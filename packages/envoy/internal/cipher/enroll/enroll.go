@@ -935,7 +935,7 @@ func (s *Service) endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind,
 	var dormant bool
 	var owner *string
 	if mode == endMayCarry {
-		if _, err := tx.Exec(ctx, `select 1 from grants where enrollment_id=$1 and revoked_at is null for no key update`, id); err != nil {
+		if _, err := tx.Exec(ctx, `select 1 from grants where enrollment_id=$1 order by id for no key update`, id); err != nil {
 			return endedEnrollment{}, err
 		}
 		if err := tx.QueryRow(ctx, `select coalesce(e.session_id,'') <> '' and e.carry_principal is not null and (

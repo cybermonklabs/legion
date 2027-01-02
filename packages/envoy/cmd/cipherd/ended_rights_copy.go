@@ -15,8 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
 
-// lostNamesLate leaves the most of a look for the hub while the broker's own database hangs.
-const lostNamesLate = time.Second
+const (
+	// lostNamesLate leaves the most of a look for the hub while the broker's own database hangs.
+	lostNamesLate = time.Second
+
+	rightsAtOnce = 10_000
+	rightsLate   = lostNamesLate / 4
+)
 
 type endedRightsCopy struct {
 	rights  *oauthstore.Store
@@ -37,16 +42,34 @@ func (c *endedRightsCopy) copyEnds(ctx context.Context) error {
 
 // writeEnded writes the end of each token that a loss of access ended and of each right that was revoked.
 // It forgets them only after that, so a process that stops in between leaves them to the next look, and a
-// row that stands two times does no harm.
+// row that stands two times does no harm. Of a large backlog of rights it writes the newest first, in
+// portions that each stay written, and leaves to the next looks what does not fit into rightsLate.
 func (c *endedRightsCopy) writeEnded(ctx context.Context) error {
 	ctx, cancel := c.clock.WithTimeout(ctx, lostNamesLate)
 	defer cancel()
-	lost, err := c.rights.UnwrittenEnds(ctx)
-	if err != nil {
-		return err
+	rightsErr := c.writeRevoked(ctx)
+	return errors.Join(rightsErr, c.writeLost(ctx))
+}
+
+func (c *endedRightsCopy) writeRevoked(ctx context.Context) error {
+	began := c.clock.Now()
+	for {
+		written, err := c.rights.HandOnEndedRights(ctx, rightsAtOnce, func(ctx context.Context, rights []oauthstore.EndedRight) error {
+			ended := make([]ends.End, len(rights))
+			for i, right := range rights {
+				ended[i] = ends.End{Kind: right.Kind, Record: right.Record, Cause: right.Cause}
+			}
+			return c.writeAll(ctx, ended)
+		})
+		if err != nil || written < rightsAtOnce || c.clock.Now().Sub(began) >= rightsLate {
+			return err
+		}
 	}
-	revoked, err := c.rights.EndedRights(ctx)
-	if err != nil || len(lost)+len(revoked) == 0 {
+}
+
+func (c *endedRightsCopy) writeLost(ctx context.Context) error {
+	lost, err := c.rights.UnwrittenEnds(ctx)
+	if err != nil || len(lost) == 0 {
 		return err
 	}
 	losses := make([]string, len(lost))
@@ -57,18 +80,16 @@ func (c *endedRightsCopy) writeEnded(ctx context.Context) error {
 			ended = append(ended, ends.End{Kind: "token", Record: token, Cause: "access_lost"})
 		}
 	}
-	numbers := make([]int64, len(revoked))
-	for i, right := range revoked {
-		numbers[i] = right.Number
-		ended = append(ended, ends.End{Kind: right.Kind, Record: right.Record, Cause: right.Cause})
-	}
-	err = logindb.InTx(ctx, c.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
-		return true, c.ends.WriteAll(ctx, tx, ended)
-	})
-	if err != nil {
+	if err := c.writeAll(ctx, ended); err != nil {
 		return err
 	}
-	return errors.Join(c.rights.EndsWritten(ctx, losses), c.rights.EndedRightsWritten(ctx, numbers))
+	return c.rights.EndsWritten(ctx, losses)
+}
+
+func (c *endedRightsCopy) writeAll(ctx context.Context, ended []ends.End) error {
+	return logindb.InTx(ctx, c.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
+		return true, c.ends.WriteAll(ctx, tx, ended)
+	})
 }
 
 func (c *endedRightsCopy) logEnded(err error) {

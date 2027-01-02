@@ -54,12 +54,8 @@ func (c *endedRightsCopy) unwritten(t *testing.T) (records []string) {
 	for _, loss := range losses {
 		records = append(records, loss.Tokens...)
 	}
-	revoked, err := c.rights.EndedRights(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, right := range revoked {
-		records = append(records, right.Record)
+	for _, right := range storetest.EndedRights(t, c.ends.Pool) {
+		records = append(records, strings.Fields(right)[1])
 	}
 	slices.Sort(records)
 	return records
@@ -116,6 +112,45 @@ func TestACopyingWritesTheRowsOfAnEndedToken(t *testing.T) {
 		if left := c.unwritten(t); !slices.Equal(left, step.left) {
 			t.Errorf("%s the names %q are left for the next copying, want %q", step.when, left, step.left)
 		}
+	}
+}
+
+func TestABacklogOfRevokedRightsHoldsUpNoEnd(t *testing.T) {
+	t.Parallel()
+	c := newCopyForTest(t)
+	const backlog = 5 * rightsAtOnce / 2
+	c.exec(t, `insert into ended_rights (kind, record, cause) select 'token', 'waits-' || place, 'token_revoked' from generate_series(1, $1) as place`, backlog)
+	c.exec(t, `insert into nats_cuts (kind, record, cause) values ('pod', 'ended', 'pod_ended')`)
+	c.revoke(t, "token", "newest", "token_revoked")
+	copies := func(times int) {
+		t.Helper()
+		for range times {
+			if err := c.copyEnds(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	copies(1)
+	open, err := c.ends.Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, row := range open {
+		found[row.Kind+" "+row.Record] = true
+	}
+	for _, end := range []string{"pod ended", "token newest"} {
+		if !found[end] {
+			t.Errorf("behind %d revoked rights the first look finds %d ends and not %q", backlog, len(found), end)
+		}
+	}
+	copies(2)
+	var rows, rights int
+	if err := c.ends.Pool.QueryRow(t.Context(), `select count(*), count(distinct record) from nats_cuts where kind = 'token' and found_at is not null`).Scan(&rows, &rights); err != nil {
+		t.Fatal(err)
+	}
+	if left := storetest.EndedRights(t, c.ends.Pool); rows != backlog+1 || rights != rows || len(left) != 0 {
+		t.Errorf("three copyings wrote %d rows of %d rights and left %d, want one row for each of %d", rows, rights, len(left), backlog+1)
 	}
 }
 

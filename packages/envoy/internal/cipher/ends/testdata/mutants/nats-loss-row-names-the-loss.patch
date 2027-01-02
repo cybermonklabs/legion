@@ -3,7 +3,7 @@
 # must fail: TestACopyingWritesTheRowsOfAnEndedToken
 --- a/packages/envoy/cmd/cipherd/ended_rights_copy.go
 +++ b/packages/envoy/cmd/cipherd/ended_rights_copy.go
-@@ -54,7 +54,7 @@
+@@ -77,7 +77,7 @@
  	for i, loss := range lost {
  		losses[i] = loss.Loss
  		for _, token := range loss.Tokens {
@@ -11,4 +11,4 @@
 +			ended = append(ended, ends.End{Kind: "token", Record: loss.Loss + token[:0], Cause: "access_lost"})
  		}
  	}
- 	numbers := make([]int64, len(revoked))
+ 	if err := c.writeAll(ctx, ended); err != nil {

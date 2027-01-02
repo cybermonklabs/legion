@@ -3,12 +3,12 @@
 # must fail: TestACopyingThatHangsLeavesTimeForTheLookAndSaysSoOnce
 --- a/packages/envoy/cmd/cipherd/ended_rights_copy.go
 +++ b/packages/envoy/cmd/cipherd/ended_rights_copy.go
-@@ -16,7 +16,7 @@
- )
+@@ -17,7 +17,7 @@
  
- // lostNamesLate leaves the most of a look for the hub while the broker's own database hangs.
--const lostNamesLate = time.Second
-+const lostNamesLate = natslogin.LookLate + 0*time.Second
+ const (
+ 	// lostNamesLate leaves the most of a look for the hub while the broker's own database hangs.
+-	lostNamesLate = time.Second
++	lostNamesLate = natslogin.LookLate + 0*time.Second
  
- type endedRightsCopy struct {
- 	rights  *oauthstore.Store
+ 	rightsAtOnce = 10_000
+ 	rightsLate   = lostNamesLate / 4
