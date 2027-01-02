@@ -1,14 +1,80 @@
 package tmux
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
+
+func TestTheOrderOfAnOhMyPiPane(t *testing.T) {
+	t.Parallel()
+	const conversation = "01a2c573-907b-73c1-982f-1973c7ba6c22"
+	for name, tc := range map[string]struct {
+		stateHome, resume, resumeFile, resumeID string
+		database                                bool
+		environment, want                       string
+	}{
+		"a new conversation in a file":             {environment: "unset XDG_STATE_HOME; "},
+		"the state home of the panes":              {stateHome: "/home/a person/state", environment: "export XDG_STATE_HOME='/home/a person/state'; "},
+		"the sessions database":                    {database: true, environment: "unset XDG_STATE_HOME; "},
+		"a conversation of the launcher":           {resume: conversation, environment: "unset XDG_STATE_HOME; ", want: conversation},
+		"a conversation of the worker shim":        {resumeFile: "/home/p/.omp/agent/sessions/--work--/1_x.jsonl", resumeID: conversation, environment: "unset XDG_STATE_HOME; ", want: conversation},
+		"a conversation that has only its file":    {resumeFile: "/home/p/.omp/agent/sessions/--work--/2026-12-30T05-36-54-907Z_" + conversation + ".jsonl", environment: "unset XDG_STATE_HOME; ", want: conversation},
+		"a file that is no conversation's by name": {resumeFile: "/home/p/notes.txt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			state := t.TempDir()
+			prompt := filepath.Join(state, "role.md")
+			spec := testSpec()
+			spec.Backend, spec.AgentProgram, spec.Model = runtime.BackendOmp, shimwire.AgentProgramOhMyPi, "gateway/a-model"
+			spec.ResumeSession, spec.ResumeSessionFile, spec.ResumeSessionID = tc.resume, tc.resumeFile, tc.resumeID
+			launcher := NewOmpAgentLauncher([]string{"nice", "-n", "5"}, "mise x omp -- omp", "/opt/omp/bin/omp").(ompLauncher)
+			start, err := launcher.agentRun(spec, Host{StateDir: state}, paneRun{promptFile: prompt, workDir: "/work", providerEnvDir: "/keys", stateHome: tc.stateHome, sessionDatabase: tc.database})
+			if tc.environment == "" {
+				if err == nil {
+					t.Fatalf("the order is %+v, want a refusal: nobody knows which conversation goes on", start)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"/bin/sh", "-c", tc.environment + `exec nice -n 5 mise x omp -- omp "$@"`, "omp", "acp"}; !slices.Equal(start.Argv, want) {
+				t.Errorf("the command is %q, want %q", start.Argv, want)
+			}
+			own := filepath.Join(state, "agents", string(spec.Claim))
+			environment := []string{"XDG_STATE_HOME=" + own, "LEGION_PROCESS_KEY_FILE=" + filepath.Join(own, processKeyFile)}
+			if !tc.database {
+				environment = append(environment, "OMP_SESSION_STORAGE=file")
+			}
+			if !slices.Equal(start.Env, environment) {
+				t.Errorf("the launcher's environment is %q, want %q", start.Env, environment)
+			}
+			if info, err := os.Stat(own); err != nil || !info.IsDir() {
+				t.Errorf("the directory of the agent's state was not made: %v", err)
+			}
+			want := shimwire.LauncherAgentOrder{
+				Program: shimwire.AgentProgramOhMyPi, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(cmp.Or(spec.ServesAs, spec.Role)),
+				Directory: "/work", Conversation: tc.want, Executable: "/opt/omp/bin/omp", Model: "gateway/a-model", RoleTextFile: prompt,
+				ProviderEnvDir: "/keys", NewTries: start.Agent.NewTries,
+			}
+			if !reflect.DeepEqual(*start.Agent, want) || start.Agent.NewTries == 0 {
+				t.Errorf("the order is %+v, want %+v", *start.Agent, want)
+			}
+			if err := start.Validate(); err != nil {
+				t.Errorf("the launcher refuses the order: %v", err)
+			}
+		})
+	}
+}
 
 func TestTheOrderOfAPaneNamesTheRoleWhoseSkillsItsAgentGets(t *testing.T) {
 	t.Parallel()
@@ -25,7 +91,7 @@ func TestTheOrderOfAPaneNamesTheRoleWhoseSkillsItsAgentGets(t *testing.T) {
 		spec.Role, spec.ServesAs = tc.role, tc.servesAs
 		spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
 		launcher := claudeLauncher{launch: ClaudeLaunch{Binary: "/bin/true", PluginDir: state, Bun: "/bin/true", Adapter: []string{"/bin/true"}, SkillInstaller: "/bin/true"}}
-		start, err := launcher.agentRun(spec, Host{StateDir: state}, prompt, state, "")
+		start, err := launcher.agentRun(spec, Host{StateDir: state}, paneRun{promptFile: prompt, workDir: state})
 		if err != nil {
 			t.Fatal(err)
 		}
