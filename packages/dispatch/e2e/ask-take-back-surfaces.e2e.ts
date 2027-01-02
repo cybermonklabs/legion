@@ -2,7 +2,8 @@
  *  Outline's question row, an ask's address in the Outline view, the Outline's Threads tab, the
  *  classic Threads tab and a dashboard ask, at 1280 and 390 px. Each row reads the server after
  *  the press: the ask is open, its answer carries withdrawn_at, and /api/v1/me/answers reports
- *  it as no longer current. */
+ *  it as no longer current. The Outline row and permalink also send a new answer with the
+ *  restored words and a different pick. */
 
 import { ASK_FORM_WORDS, ASK_RECORD_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -22,6 +23,7 @@ import { itemOf, waitingOf } from "./dashboard-support";
 import { gotoIssue } from "./issue-page";
 import { expectIssuePageDrawn, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
+import { watchWrites } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -103,15 +105,6 @@ async function expectStillOpen(askId: string, answers: number, how: string): Pro
   ).toEqual({ answer: null, answers, state: "open" });
 }
 
-async function expectWordsBack(page: Page, askId: string, how: string): Promise<void> {
-  await page.goto(`/?item=${askId}`);
-  const card = page.locator(`[data-ask-card="${askId}"]`).filter({ visible: true }).first();
-  await expect(
-    card.locator("[data-ask-answer]"),
-    `${how}: the answer's words are back`
-  ).toHaveValue(WORDS);
-}
-
 async function outlineRowTakeBack(page: Page, row: Locator, seeded: Answered, how: string) {
   const takeBack = row.getByRole("button", { name: TAKE_BACK });
   await expect(takeBack, `${how}: the focused row offers ${TAKE_BACK}`).toBeVisible();
@@ -133,7 +126,31 @@ async function outlineRowTakeBack(page: Page, row: Locator, seeded: Answered, ho
   ).toHaveCount(1);
   await expect(row.getByRole("button", { name: ASK_FORM_WORDS.clear_selection })).toHaveCount(0);
   await expectStillOpen(seeded.askId, 1, how);
-  await expectWordsBack(page, seeded.askId, how);
+
+  await second.click();
+  await expect(second).toHaveAttribute("aria-pressed", "true");
+  await row.getByRole("button", { exact: true, name: "Answer" }).click();
+  const composer = page.getByTestId("issue-composer");
+  await expect(
+    composer.getByRole("textbox", { exact: true, name: "Reply or answer" }),
+    `${how}: the Outline opens the question's composer with the restored words`
+  ).toHaveValue(WORDS);
+  const answer = composer.getByRole("button", { exact: true, name: "Answer" });
+  await expect(answer).toBeEnabled();
+  const writes = watchWrites(page, "POST", `/api/v1/asks/${seeded.askId}/answer`);
+  const comments = watchWrites(page, "POST", `/api/v1/issues/${seeded.key}/comments`);
+  await answer.click();
+
+  await expect
+    .poll(async () => (await getAsk(seeded.askId)).ask, {
+      message: `${how}: the server records the restored words and new pick as the current answer`,
+    })
+    .toMatchObject({ answer: { selected: [SECOND], text: WORDS }, state: "answered" });
+  expect(
+    writes.map((write) => write.input),
+    `${how}: the browser posts an answer`
+  ).toEqual([{ expected_edited_at: null, selected: [SECOND], text: WORDS }]);
+  expect(comments, `${how}: the browser posts no issue comment`).toEqual([]);
 }
 
 async function cardTakeBack(
@@ -199,7 +216,7 @@ for (const width of WIDTHS) {
   const phone = width === 390 ? " @phone" : "";
 
   // SLOW(>=2s): seeds an issue and an answer, then polls the server after each press.
-  test(`in the Outline at ${width} px the answerer takes back an answer from the question's row, and Clear selection unpicks an option${phone}`, async ({
+  test(`in the Outline at ${width} px the answerer takes back an answer, clears a pick and answers again${phone}`, async ({
     browser,
   }) => {
     const seeded = await seedAnswered("Outline take-back");
@@ -219,7 +236,7 @@ for (const width of WIDTHS) {
   });
 
   // SLOW(>=2s): seeds an issue and an answer, then polls the server after each press.
-  test(`at an ask's address in the Outline view at ${width} px the answerer takes back an answer, and Clear selection unpicks an option${phone}`, async ({
+  test(`at an ask's address in the Outline view at ${width} px the answerer takes back an answer, clears a pick and answers again${phone}`, async ({
     browser,
   }) => {
     const seeded = await seedAnswered("Permalink take-back");
