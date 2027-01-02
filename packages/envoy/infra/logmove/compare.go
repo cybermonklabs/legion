@@ -17,6 +17,7 @@ import (
 const (
 	readAhead = 2
 	batch     = 64
+	batchRoom = 2 << 20
 	placeWait = 2 * time.Minute
 	told      = 10
 )
@@ -86,12 +87,13 @@ func follow(ctx context.Context, at Asker, stream, name, server string, upTo uin
 		defer func() { _ = call(context.WithoutCancel(ctx), at, "CONSUMER.DELETE."+stream+"."+name, settings{}, nil) }()
 		var delivered uint64
 		for {
-			messages, err := fetch(ctx, at, apiPrefix+"CONSUMER.MSG.NEXT."+stream+"."+name, fmt.Appendf(nil, `{"batch":%d,"no_wait":true}`, batch), batch)
+			messages, err := fetch(ctx, at, apiPrefix+"CONSUMER.MSG.NEXT."+stream+"."+name, fmt.Appendf(nil, `{"batch":%d,"max_bytes":%d,"no_wait":true}`, batch, batchRoom), batch)
 			if err != nil {
 				c.failed = err
 				return
 			}
 			var some []copied
+			over := len(messages) == 0
 			for _, message := range messages {
 				meta, err := message.Metadata()
 				if err != nil {
@@ -102,7 +104,7 @@ func follow(ctx context.Context, at Asker, stream, name, server string, upTo uin
 					c.failed = fmt.Errorf("the connection lost messages before number %d", meta.Sequence.Stream)
 					return
 				}
-				if meta.Sequence.Stream > upTo {
+				if over = meta.Sequence.Stream > upTo; over {
 					break
 				}
 				some = append(some, digest(message, meta.Sequence.Stream, meta.Timestamp))
@@ -115,7 +117,7 @@ func follow(ctx context.Context, at Asker, stream, name, server string, upTo uin
 					return
 				}
 			}
-			if len(some) < batch {
+			if over {
 				return
 			}
 		}

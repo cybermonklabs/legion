@@ -148,6 +148,42 @@ func TestAFetchedMessageAnswersNoOtherRequest(t *testing.T) {
 	require.Equal(t, "the answer", string(is.answer))
 }
 
+// A batch ends where its room is used up. The server says so, but not where the last message fills the room exactly.
+func TestAReaderGoesOnWhereABatchFillsItsRoom(t *testing.T) {
+	_, url := testnats.Start(t)
+	at := Conn{testnats.Connect(t, url)}
+	require.NoError(t, createStream(t.Context(), at, settings{"name": "STORED", "subjects": []string{"stored.>"}, "storage": "memory"}))
+	const messages = 5
+	for range messages {
+		_, err := at.Request("stored.large", make([]byte, 900<<10), askWait)
+		require.NoError(t, err)
+	}
+	name, server, err := makeCursor(t.Context(), at, "STORED")
+	require.NoError(t, err)
+	c := follow(t.Context(), at, "STORED", name, server, messages)
+	for seq := range uint64(messages) {
+		one, going := c.next()
+		require.True(t, going, "message %d, after: %v", seq+1, c.failed)
+		require.Equal(t, seq+1, one.seq)
+	}
+	_, going := c.next()
+	require.False(t, going)
+	require.NoError(t, c.failed)
+
+	name, _, err = makeCursor(t.Context(), at, "STORED")
+	require.NoError(t, err)
+	take := func(room int) []*nats.Msg {
+		some, err := at.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT.STORED."+name, fmt.Appendf(nil, `{"batch":2,"max_bytes":%d,"no_wait":true}`, room), 2)
+		require.NoError(t, err)
+		return some
+	}
+	first := take(1 << 20)
+	require.Len(t, first, 1)
+	began := time.Now()
+	require.Len(t, take(len(first[0].Subject)+len(first[0].Reply)+len(first[0].Data)), 1)
+	require.GreaterOrEqual(t, time.Since(began), askWait, "the server says that the room is used up")
+}
+
 type late struct {
 	Conn
 	fetches *atomic.Int64
