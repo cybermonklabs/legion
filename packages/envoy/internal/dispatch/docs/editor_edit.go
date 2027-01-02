@@ -221,7 +221,7 @@ func findBlocks(ctx context.Context, start *batchTree, ops []model.EditOp) ([]*s
 func editorRunOn(ctx context.Context, start *batchTree, valid pmdoc.ValidDocument, changes []editorChange) (*editorRun, error) {
 	run := &editorRun{codec: start.codec, before: start.rendered, start: valid, changes: changes}
 	if served := pmdoc.ServedSchema(); run.before == nil || run.before.Layout == nil || run.before.Schema != served {
-		written, err := renderedBy(storedTextOf(ctx, start.codec), valid.Node())
+		written, err := renderedThrough(storedTextOf(ctx, start.codec), valid.Node())
 		if err != nil {
 			return nil, documentSchemaError(err)
 		}

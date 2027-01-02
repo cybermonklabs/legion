@@ -75,7 +75,7 @@ func (t codecText) writing(doc *pmdoc.Node) (doctext.Writing, error) {
 	return writings[0], nil
 }
 
-func renderedBy(text *codecText, tree *pmdoc.Node) (renderedTree, error) {
+func renderedThrough(text *codecText, tree *pmdoc.Node) (renderedTree, error) {
 	if text == nil {
 		markdown, offsets, layout, err := renderTreeWithLayout(tree)
 		return renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout}, err

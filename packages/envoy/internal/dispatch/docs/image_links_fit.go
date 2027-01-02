@@ -24,7 +24,7 @@ func fitWithoutImageLinks(text *codecText, refused error, before, after rendered
 	if err = working(); err != nil {
 		return before, after, err
 	}
-	if fitted, err = renderedBy(text, unlinked); err != nil {
+	if fitted, err = renderedThrough(text, unlinked); err != nil {
 		return before, after, err
 	}
 	fitted.droppedLinks = dropped
@@ -34,7 +34,7 @@ func fitWithoutImageLinks(text *codecText, refused error, before, after rendered
 			return before, after, err
 		}
 		unlinked, _ := pmdoc.WithoutImageLinks(before.tree)
-		written, err := renderedBy(text, unlinked)
+		written, err := renderedThrough(text, unlinked)
 		if err != nil {
 			return before, after, err
 		}
