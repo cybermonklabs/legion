@@ -16,8 +16,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory, WriteNote: "For a caller that sent " +
 			"Dispatch-Trees: 1, the document of each listed node's excerpt that is cut from a document's block and calls a footnote is " +
 			"read through the document service, for the definitions the excerpt's tree reads its calls with. " + core.DocsCompactionNote},
-		Description: "The issue's proposals that the caller may see, the nodes under the issue at the node state ?state= " +
-			"names: each {node, excerpt}, node the graph node as every read answers it (kind, id, ref, state, visibility and the rest) and " +
+		Description: "The nodes under the issue at the node state ?state= names that the caller may see: each {node, " +
+			"excerpt}, node the graph node as every read answers it (kind, id, ref, state, visibility and the rest) and " +
 			"excerpt the words an edge at it shows, null where it has none. state is required and takes proposed alone; no " +
 			"state, and any other, is 400 INVALID_QUERY. A node under the issue is the issue itself, a document of the issue " +
 			"or one of its blocks, an ask, a comment or a message of the issue or one of their blocks, and a lens, a finding, " +
