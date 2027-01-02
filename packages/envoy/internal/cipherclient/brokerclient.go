@@ -196,9 +196,10 @@ type outageGate struct {
 }
 
 // Config is what a Client trades and for whom. Paths are the mail paths that the session's program
-// can run; a trade that names them also asks for the word Member in the token's authority. Replaces
-// are the sessions that this one replaces, the newest first: each trade names the first 16 until the
-// session is admitted at the hub (Client.Admitted). A trade says nothing of either where it is empty.
+// can run; a trade that names them also asks for the word Member in the token's authority, as every trade
+// does with AsksMember. Replaces are the sessions that this one replaces, the newest first: each trade names
+// the first 16 until the session is admitted at the hub (Client.Admitted). A trade says nothing of Paths or
+// Replaces where it is empty.
 type Config struct {
 	BrokerURL            cipheraddr.Address
 	Key                  *ecdsa.PrivateKey
@@ -211,6 +212,7 @@ type Config struct {
 	AsOf                 string
 	ApproveRequest       bool
 	Paths                []string
+	AsksMember           bool
 	Replaces             []string
 	HTTP                 *http.Client
 	UserAgent            string
@@ -232,6 +234,7 @@ type Client struct {
 	asOf                 string
 	approveRequest       bool
 	paths                string
+	asksMember           bool
 	replaces             string
 	admitted             atomic.Bool
 	http                 *http.Client
@@ -279,6 +282,7 @@ func New(cfg Config) (*Client, error) {
 		asOf:                 cfg.AsOf,
 		approveRequest:       cfg.ApproveRequest,
 		paths:                strings.Join(cfg.Paths, " "),
+		asksMember:           cfg.AsksMember || len(cfg.Paths) > 0,
 		replaces:             strings.Join(cfg.Replaces[:min(len(cfg.Replaces), replacedNamed)], " "),
 		http:                 cfg.HTTP,
 		userAgent:            cfg.UserAgent,
@@ -681,6 +685,8 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 	}
 	if c.paths != "" {
 		form.Set(oauthwire.FormPaths, c.paths)
+	}
+	if c.asksMember {
 		form.Set(oauthwire.FormMember, "true")
 	}
 	if c.replaces != "" && !c.admitted.Load() {

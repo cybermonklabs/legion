@@ -431,6 +431,7 @@ The six share one module, which pins their dependency versions, and one image; t
     Of the engine's packages they alone import the NATS client.
 
   - `internal/roleservice/server` is the program: the endpoints, the two connections, and what it passes on to a listener.
+    A listener is never told that a caller is a limited member's agent, so the service holds such a call to the rule itself: it passes on none for a project that the login does not name, and takes every holder but the caller out of the listener's answer.
 
   A caller is one that the NATS auth callout proved, and it has one address for a role, whichever side serves it: the interface `server.Sender` decides that for each send.
   A request comes in on `envoy.roles.v1.send.<kind>.<identity>[.<context>]`, which the callout lets only that caller publish.

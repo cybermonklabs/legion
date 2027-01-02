@@ -62,6 +62,7 @@ const (
 	openWorkerAccount    = "system:serviceaccount:example-ns:example-open-worker"
 	privateWorkerAccount = "system:serviceaccount:example-ns:example-private-worker"
 	escapedWorkerAccount = "system:serviceaccount:example-ns:example-escaped-worker"
+	guestWorkerAccount   = "system:serviceaccount:example-ns:example-guest-worker"
 	roleServiceAccount   = "system:serviceaccount:example-ns:example-role-service"
 	listenerAccount      = "system:serviceaccount:example-ns:example-listener"
 	dispatchAccount      = "system:serviceaccount:example-ns:example-dispatch"
@@ -160,6 +161,8 @@ func (p *programs) startAuthService(t *testing.T, keys testnats.CalloutKeys) {
 	require.NoError(t, keys.WriteSeeds(p.dir))
 	secrets := filepath.Join(p.dir, "secrets.json")
 	require.NoError(t, os.WriteFile(secrets, []byte(`{"secrets":[]}`), 0o600))
+	signIn := filepath.Join(p.dir, "sign-in")
+	require.NoError(t, os.WriteFile(signIn, []byte("example"), 0o600))
 	command := exec.Command(program(t, "broker", "cipherd"))
 	command.Env = []string{
 		"BROKER_DATABASE_URL=" + testpg.URL(t),
@@ -167,7 +170,10 @@ func (p *programs) startAuthService(t *testing.T, keys testnats.CalloutKeys) {
 		"BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 		"BROKER_DRAIN_SECONDS=0",
-		"BROKER_SIGNIN=off",
+		"BROKER_SIGNIN_ISSUER=" + p.issuer.URL(),
+		"BROKER_SIGNIN_CLIENT_ID=example-client",
+		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + signIn,
+		"BROKER_SIGNIN_DOMAIN=example.com",
 		"BROKER_SECRETS_STORE=memory",
 		"BROKER_SECRETS_PREFIX=example/",
 		"BROKER_MEMORY_SECRETS_FILE=" + secrets,
@@ -176,7 +182,7 @@ func (p *programs) startAuthService(t *testing.T, keys testnats.CalloutKeys) {
 		"BROKER_API_ACCOUNTS=listener=" + listenerAccount,
 		"BROKER_SERVICE_LOGINS=legion-daemon=" + daemonAccount + " example-launcher=" + launcherAccount,
 		"BROKER_POD_REGISTRARS=" + strings.Join([]string{
-			daemonAccount + "=" + openWorkerAccount, daemonAccount + "=" + escapedWorkerAccount, launcherAccount + "=" + privateWorkerAccount,
+			daemonAccount + "=" + openWorkerAccount, daemonAccount + "=" + escapedWorkerAccount, daemonAccount + "=" + guestWorkerAccount, launcherAccount + "=" + privateWorkerAccount,
 		}, " "),
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
 		"BROKER_EXCHANGE_ACCOUNTS=" + strings.Join([]string{
@@ -184,6 +190,7 @@ func (p *programs) startAuthService(t *testing.T, keys testnats.CalloutKeys) {
 			openWorkerAccount + "=" + openProject + "=ada@example.com",
 			privateWorkerAccount + "=" + privateProject + "=grace@example.com",
 			escapedWorkerAccount + "=" + openProject + "=a&b<c>d@example.com",
+			guestWorkerAccount + "=" + openProject + "=guest@outside.example",
 		}, " "),
 		"BROKER_NATS_URLS=" + p.hub,
 		"BROKER_NATS_K8S_AUDIENCE=" + hubAudience,
@@ -422,7 +429,7 @@ func (p *programs) newSession(t *testing.T, sessionID, account, registrar string
 	require.NoError(t, err)
 	broker, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(p.broker), Key: key, Session: sessionID, HTTP: p.http,
-		Subject: cipherclient.NewProjectedToken(p.tokenFile(t, account, exchangeAudience, pod)),
+		Subject: cipherclient.NewProjectedToken(p.tokenFile(t, account, exchangeAudience, pod)), AsksMember: true,
 	})
 	require.NoError(t, err)
 	token, err := broker.Token(testwait.Context(t))
@@ -778,6 +785,16 @@ func (p *programs) liveHolder(t *testing.T) {
 			require.Equal(t, p.receivesOnce(t, holder, item.PayloadSummary).EventID, answer.EventID)
 		})
 	}
+	t.Run("session-of-a-limited-member", func(t *testing.T) {
+		role := p.role(openProject)
+		holder, guest := p.hold(t, role), p.newSession(t, "ses_guest", guestWorkerAccount, daemonAccount)
+		item := messageOf(guest)(t, role)
+		answer := guest.send(t, item)
+		require.Equal(t, native.RoleSendAnswer{
+			PublicationID: item.DedupeKey, Outcome: native.RoleSendOutcomeDelivered, EventID: p.receivesOnce(t, holder, item.PayloadSummary).EventID,
+		}, answer)
+		require.Equal(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}, guest.asks(t, role))
+	})
 }
 
 func (p *programs) noHolder(t *testing.T) {

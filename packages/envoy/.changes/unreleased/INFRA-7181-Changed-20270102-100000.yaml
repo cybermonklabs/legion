@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  While a listener still serves a role, the role service holds a limited member's agent to the same rule as for a role of its own. It passes on no read or send for a project that the agent's login does not name, and the answer names no holder but the agent itself. `envoy-probe role-send` now asks the auth service whether the person behind its session is a full member, so that it still prints the holder for one.
+time: 2027-01-02T10:00:00Z
+custom:
+  Issue: INFRA-7181
