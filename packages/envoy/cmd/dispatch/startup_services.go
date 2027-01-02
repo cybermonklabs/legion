@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -76,7 +77,7 @@ func (startup *startupState) prepareServices() {
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
-	broker := newBroker(boot.RecipientsByLookup)
+	broker := events.NewBroker()
 	startup.stopCount = broker.Count(startup.met, database.Pool)
 	broker.TimeDeliveries(events.NewLiveDelivery(startup.met, clock.Real()))
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
@@ -324,7 +325,9 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.SessionMoveLegacy = boot.SessionMoveLegacy
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
-	built.MeaningVectorArms = boot.MeaningVectorArms
+	if boot.MeaningVectorArms {
+		built.MeaningVectorArms = core.MeaningVectorArmsOn
+	}
 	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
@@ -332,6 +335,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchOneKeywordList = boot.SearchOneKeywordList
 	built.SearchOneListRestricted = boot.SearchOneListRestricted
 	built.SearchLiveMean = boot.SearchLiveMean
+	built.SearchConditionStops = boot.SearchConditionStops
 	built.SearchItemsWorkerRuns = true
 	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
@@ -360,11 +364,4 @@ func (state *startupState) postsDeps() conversations.PostsDepsInput {
 		AgentPublisher: state.agentPublisher, SessionCopyForm: state.boot.SessionCopyForm,
 		RoleSender: state.roleSender, RolesAtService: state.boot.RoleDelivery == roleDeliveryService,
 	}
-}
-
-func newBroker(recipientsByLookup bool) *events.Broker {
-	if recipientsByLookup {
-		return events.NewBroker().LeaveRecipients()
-	}
-	return events.NewBroker()
 }

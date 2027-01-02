@@ -21,6 +21,8 @@ const (
 	registrationTimeout = time.Second
 )
 
+var errUnread = errors.New("the agent's registration could not be read")
+
 // Sessions reads the registration of a live session.
 type Sessions interface {
 	Session(ctx context.Context, sessionID string) (envoy.Session, error)
@@ -35,7 +37,7 @@ func OverRelay(dial Dial, sessions Sessions, clk clock.Clock) Dial {
 		session, err := sessions.Session(reading, sessionID)
 		cancel()
 		if err != nil && !errors.Is(err, envoy.ErrNotFound) {
-			return nil, fmt.Errorf("read the registration of session %s: %w", sessionID, err)
+			return nil, fmt.Errorf("%w: session %s: %w", errUnread, sessionID, err)
 		}
 		if !slices.Contains(session.Capabilities, answersACP) {
 			return nil, agentstream.ErrNoResponder

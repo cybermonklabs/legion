@@ -7,9 +7,10 @@ body: |-
   running holder where that agent may not see the session. `holder_state` and `route_status` read
   `unknown` for a holder that is not live, with the `route_status_reason` `absence_unknown`, and
   `GET /api/v2/agents` and `GET /api/v2/agents/states` say `absence_unknown: true` beside their items.
-  `GET /api/v2/agents?ids=` and the command bar's list of agents then give `unknown`, and not `gone`, for
-  a session that the list lacks. `on` needs `DISPATCH_SESSION_DELIVERY=envoy`: without it the server,
-  `config check` and `migrate` stop and name both settings. Turn it on only once fan-out and the read
+  The command bar's list of agents then gives `unknown`, and not `gone`, for the holder of a claim that
+  the list lacks. In the OpenAPI document of `/api/v2`, the schema of the agents list is now `AgentPage`.
+  `on` needs `DISPATCH_SESSION_DELIVERY=envoy`: without it the server, `config check` and `migrate` stop
+  and name both settings. Turn it on only once fan-out and the read
   service serve the stack. `gcp:Dispatch` sets it with the new input `nativeFollowers`.
 time: 2027-01-01T19:00:00Z
 custom:

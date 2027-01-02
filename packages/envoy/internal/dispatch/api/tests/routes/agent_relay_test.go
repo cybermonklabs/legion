@@ -105,7 +105,7 @@ func TestAViewDoesNotHearThatNobodyAnswersWhileTheListenerHangs(t *testing.T) {
 		t.Fatalf("while the listener hangs the server waits until %v, want a wait that ends before the page asks again at %v", waits, pageAsksAgain)
 	}
 	fake.Advance(access.AgentStreamReplayTimeoutForTest - time.Millisecond)
-	if err := testwait.Receive(t, "the view to answer", answered); !errors.Is(err, envoy.ErrUnavailable) {
-		t.Errorf("the view answered %v, want %v", err, envoy.ErrUnavailable)
+	if err := testwait.Receive(t, "the view to answer", answered); !errors.Is(err, envoy.ErrUnavailable) || errors.Is(err, agentstream.ErrNoResponder) {
+		t.Errorf("the view answered %v, want %v, and not that nobody serves the session", err, envoy.ErrUnavailable)
 	}
 }

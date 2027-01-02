@@ -59,6 +59,7 @@ type Resolution struct {
 	Holder                 string
 	HolderState            session.State
 	Entry                  session.SessionEntry
+	EntryListed            bool
 	LastSeen               int64
 	LastSeenEntry          session.SessionEntry
 	ClaimRevision          uint64

@@ -29,10 +29,10 @@ import (
 // removed an item that list held whatever start the read's since gave its own list. Unsettled is
 // the oldest time from which the session's rows of event_recipients, of events the reader may
 // read, can still change below ID after the read took the position, but for one late write, zero
-// where none can (positionQuery): the outbox's lookup path and the catch-up pass write such a row
-// after its event, with no event that an after read walks. The late write is of a process that
-// could not record a session's copy in time: it names the session and writes its row once the event
-// is published (outbox's late_copies.go), and a position taken after the catch-up pass went by the
+// where none can (positionQuery): the catch-up pass, and an older build's outbox for an event with
+// no mark, write such a row after its event, with no event that an after read walks. The late write
+// is of an older build's process that could not record a session's copy in time: it writes the
+// session's row once the event is published, and a position taken after the catch-up pass went by the
 // event can miss it. A time of an event the reader may not read would tell the reader of it, so the
 // position holds none, and a project that the reader gains after the position ends its cursor
 // (Changes). A post's own delivery intent adds or removes its item only at events that name
@@ -256,10 +256,11 @@ const cursorCheckQuery = `
 // its comment.answered names only as answers. These arms read own, the walked events of the types
 // they read whose actor is the session.
 //
-// The session's rows of event_recipients can change with no event the walk reads: the outbox and the
-// catch-up pass write the rows of an event at or below the cursor's event after the read that took
-// the cursor, on the lookup path once a copy of the event reached the session, and the row counts
-// from its write (recipientsArm), which no event the walk reads marks. So the walk names the
+// The session's rows of event_recipients can change with no event the walk reads: the catch-up pass,
+// and an older build's outbox for an event with no mark, write the rows of an event at or below the
+// cursor's event after the read that took the cursor, that outbox once a copy of the event reached
+// the session, and the row counts from its write (recipientsArm), which no event the walk reads
+// marks. So the walk names the
 // items of the session's rows of such events at or below the cursor's event that the write did not
 // record at its commit, of an event_at from $3 on, the cursor's Unsettled held to the window (null
 // reads none, readTouched), read through event_recipients_session as the full read reads the
