@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  When a document is open in more than one tab, an edit that Dispatch refused is sent again only when
+  the person applies it. It stands once under Kept edits, and the edits that were not refused are saved
+  without it. The sentence that says that an edit was not saved stays until the browser holds no unsent
+  edit of the document. In a browser that cannot store edits, a read-only document says that unsent
+  edits are kept only in this tab.
+time: 2027-01-02T12:30:00Z
+custom:
+  Issue: INFRA-7364
