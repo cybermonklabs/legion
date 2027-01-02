@@ -124,6 +124,9 @@ func (s *Sets) answerNewServers(ctx context.Context, login *Login, deps natscall
 	nats := login.options.NATS
 	settings := calloutSettings(nats)
 	settings.URLs, settings.URLsSetting = nats.NativeURLs, config.NativeNATSURLsVariable
+	if _, err := s.today.Load().Answering(ctx); err != nil {
+		return
+	}
 	service, err := login.start(ctx, settings, deps)
 	if err == nil {
 		s.native.Store(service)

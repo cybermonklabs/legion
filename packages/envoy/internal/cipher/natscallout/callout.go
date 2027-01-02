@@ -230,7 +230,9 @@ func startAs(as part, settings Settings, deps Deps, decide DecideFunc) (*Service
 	}
 	hub := newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk)
 	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(hub.hear)}
-	options = append(options, bus.WithRedialWait(func(int, time.Duration) time.Duration { return time.Hour }))
+	if rs.redialWait != nil {
+		options = append(options, bus.WithRedialWait(rs.redialWait))
+	}
 	dial, err := bus.PrepareDial(loginName(as.connection, offered), settings.URLs, lookup, options...)
 	if err != nil {
 		return nil, connectError(settings, err)
