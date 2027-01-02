@@ -39,3 +39,13 @@ if full_suite_resource_args "$fixture"; then
   exit 1
 fi
 printf 'full-suite cgroup resource tests passed\n'
+
+if [[ $(full_suite_ref_args c0ffee c0ffee) != --repo_env=GITHUB_REF=refs/heads/main ]]; then
+  echo 'a run of a commit on main does not say so to the repository rules' >&2
+  exit 1
+fi
+if [[ -n $(full_suite_ref_args c0ffee decade) ]]; then
+  echo 'a run of a commit that main does not hold says that it is of main' >&2
+  exit 1
+fi
+printf 'full-suite ref tests passed\n'
