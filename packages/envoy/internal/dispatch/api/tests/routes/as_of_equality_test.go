@@ -29,10 +29,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const equalityGroups = 8
+// The reads of a search row take the longest, so the first searchGroups tests hold the search rows and no other.
+const (
+	equalityGroups = 9
+	searchGroups   = 3
+)
 
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1 and the seven after it are the check
-// t-routes, each on every eighth route: each route of kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1 and the eight after it are the check
+// t-routes, each on its share of the routes: each route of kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
 // nothing written after it, for each of three callers: alice, bob and a token with no person. Every
 // read at the cut is made first, once the world has settled and the event horizon has reached it;
 // the cut is the database's clock after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
@@ -69,14 +73,21 @@ const equalityGroups = 8
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
 //
-// Some of the eight tests have no search row, and testserver.WithMeaningVectorArms refuses a fixture
+// Most of the nine tests have no search row, and testserver.WithMeaningVectorArms refuses a fixture
 // that never searched: each test makes one search before its reads at the cut. The first test also
 // fails for a composed route of the class that has no row.
 func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRouteForTest, group int) {
 	var equal []testserver.AsOfRow
 	groups := map[string]int{}
-	for index, row := range append(slices.Clone(testserver.AsOfEqualityRows), testserver.MadeUpAsOfRow) {
-		groups[row.Route] = index % equalityGroups
+	searches, others := 0, 0
+	for _, row := range append(slices.Clone(testserver.AsOfEqualityRows), testserver.MadeUpAsOfRow) {
+		if apitest.AsOfSearchRoutes[row.Route] {
+			groups[row.Route] = searches % searchGroups
+			searches++
+		} else {
+			groups[row.Route] = searchGroups + others%(equalityGroups-searchGroups)
+			others++
+		}
 		if groups[row.Route] == group {
 			equal = append(equal, row)
 		}

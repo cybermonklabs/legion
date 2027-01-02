@@ -50,8 +50,8 @@ func TestEveryEventStreamIsAskedForItsCaller(t *testing.T) {
 	EveryEventStreamIsAsked(t, composed(t))
 }
 
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1 and the seven after it read each row of
-// the as_of harness at a composed route, an eighth of the rows each
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1 and the eight after it read each row of
+// the as_of harness at a composed route, its share of the rows each
 // (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen). Its world reserves a comment for its author,
 // which no server stores, so each runs where the reads keep that kind's test.
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1(t *testing.T) {
@@ -116,6 +116,14 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen8(t *testing.T) {
 		return
 	}
 	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composedWithMadeUpCases(), 7)
+}
+
+func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen9(t *testing.T) {
+	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
+		return
+	}
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composedWithMadeUpCases(), 8)
 }
 
 // TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads a composed route of kind answers of
