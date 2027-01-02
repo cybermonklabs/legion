@@ -438,26 +438,29 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	const carol, dan = "carol@example.com", "dan@example.com"
 	exec(t, s.db, `insert into people (email, member_kind) values ($1, 'full'), ($2, 'restricted') on conflict (email) do update set member_kind = excluded.member_kind`, carol, dan)
 	exec(t, s.db, `insert into session_projects_filled default values`)
-	exec(t, s.db, `insert into agent_sessions (id, person) values ('of-dan', $1)`, dan)
-	exec(t, s.db, `insert into session_owners (session_id, login) values ('core', $1), ('core-2', $1), ('secret', $2), ('both', $2), ('of-bob', $2), ('of-dan', $3)`, alice, bob, dan)
+	exec(t, s.db, `insert into agent_sessions (id, person, target_project_keys) values ('of-dan', $1, '{}'), ('listed', $2, '{CORE}')`, dan, alice)
+	exec(t, s.db, `insert into session_owners (session_id, login) values ('core', $1), ('core-2', $1), ('secret', $2), ('both', $2), ('of-bob', $2), ('of-dan', $3), ('listed', $1)`, alice, bob, dan)
 	exec(t, s.db, `insert into session_projects (session_id, project_key) values
 		('core', 'CORE'), ('core-2', 'CORE'), ('secret', 'SECRET'), ('both', 'CORE'), ('both', 'SECRET'), ('of-bob', 'CORE'), ('of-dan', 'CORE')`)
 	exec(t, s.db, `update projects set visibility = 'private', owner = $1 where key = 'SECRET'`, bob)
 	exec(t, s.db, `insert into project_access (project_key, principal_kind, principal, added_by) values
 		('SECRET', 'person', $1, '{"kind":"user","id":"bob@example.com"}'), ('CORE', 'person', $2, '{"kind":"user","id":"alice@example.com"}')`, carol, dan)
-	names := map[string]string{s.agentRoot: "s1, that nothing is known of"}
-	for name, root := range map[string]struct{ session, writer string }{
-		"core":                              {"core", ""},
-		"secret":                            {"secret", ""},
-		"an agent of both projects":         {"both", ""},
-		"an agent of who reads SECRET":      {"of-bob", ""},
-		"an agent of a restricted member":   {"of-dan", ""},
-		"an agent that nothing is known of": {"unknown", ""},
-		"core, by an agent of SECRET":       {"core", "secret"},
-		"core, by an agent of CORE":         {"core", "core-2"},
-		"secret, by an agent of CORE":       {"secret", "core"},
+	names, began := map[string]string{s.agentRoot: "s1, that nothing is known of"}, map[string]int{alice: 1}
+	for name, root := range map[string]struct{ person, session, writer string }{
+		"core":                              {alice, "core", ""},
+		"secret":                            {alice, "secret", ""},
+		"an agent of both projects":         {alice, "both", ""},
+		"an agent of who reads SECRET":      {alice, "of-bob", ""},
+		"an agent of a restricted member":   {alice, "of-dan", ""},
+		"an agent that nothing is known of": {alice, "unknown", ""},
+		"core, by an agent of SECRET":       {alice, "core", "secret"},
+		"core, by an agent of CORE":         {alice, "core", "core-2"},
+		"secret, by an agent of CORE":       {alice, "secret", "core"},
+		"dan's, with an agent held to CORE": {dan, "listed", ""},
+		"dan's, with the agent of SECRET":   {dan, "secret", ""},
+		"dan's, with an agent of their own": {dan, "of-dan", ""},
 	} {
-		author := map[string]any{"kind": "user", "id": alice}
+		author := map[string]any{"kind": "user", "id": root.person}
 		if root.writer != "" {
 			author["act"] = map[string]any{"session": root.writer}
 		}
@@ -470,6 +473,7 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 				t.Fatal(err)
 			}
 			names[id] = name + ", stored as " + kept
+			began[root.person]++
 		}
 	}
 	const answered = "It is at nine."
@@ -480,9 +484,9 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		return model.Actor{Kind: "session", ID: session, Owner: &owner,
 			Credential: &model.Credential{Session: session, Scopes: []string{model.ScopePerson}, Projects: projects}}
 	}
-	seenOf := func(query, viewer string) []string {
+	seenOf := func(query, person, viewer string) []string {
 		t.Helper()
-		rows, err := s.db.Pool.Query(t.Context(), query, alice, alice, nil, viewer)
+		rows, err := s.db.Pool.Query(t.Context(), query, person, person, nil, viewer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -507,18 +511,20 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	}
 	partly, beganAlone := 0, 0
 	for _, reader := range []struct {
-		name  string
-		actor model.Actor
+		name   string
+		person string
+		actor  model.Actor
 	}{
-		{"alice", modeltest.BrowserActor(alice)},
-		{"carol, who is listed on SECRET", modeltest.BrowserActor(carol)},
-		{"dan, a restricted member", modeltest.BrowserActor(dan)},
-		{"alice's agent on CORE", agent("elsewhere", alice, "CORE")},
-		{"the agent core itself, which began one with secret", agent("core", alice, "CORE")},
-		{"the agent core-2, which began one with core", agent("core-2", alice, "CORE")},
-		{"the agent secret itself", agent("secret", bob, "SECRET")},
-		{"carol's agent that names CORE", agent("of-carol", carol, "CORE")},
-		{"the server", model.ServerReader},
+		{"alice", alice, modeltest.BrowserActor(alice)},
+		{"carol, who is listed on SECRET", alice, modeltest.BrowserActor(carol)},
+		{"dan, a restricted member", alice, modeltest.BrowserActor(dan)},
+		{"dan, a restricted member, of what they began", dan, modeltest.BrowserActor(dan)},
+		{"alice's agent on CORE", alice, agent("elsewhere", alice, "CORE")},
+		{"the agent core itself, which began one with secret", alice, agent("core", alice, "CORE")},
+		{"the agent core-2, which began one with core", alice, agent("core-2", alice, "CORE")},
+		{"the agent secret itself", alice, agent("secret", bob, "SECRET")},
+		{"carol's agent that names CORE", alice, agent("of-carol", carol, "CORE")},
+		{"the server", alice, model.ServerReader},
 	} {
 		resolved := *cmp.Or(reader.actor.Viewer, &model.Viewer{})
 		if reader.actor.Viewer == nil {
@@ -529,14 +535,14 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		}
 		viewer := string(access.VisibilityArgument(resolved))
 		grouped := seenOf(`with `+inboxsql.SeenConversations(inboxsql.MyAgentInboxRoots, "$4")+`
-			select root_id from seen_conversations`, viewer)
+			select root_id from seen_conversations`, reader.person, viewer)
 		among := seenOf(inboxsql.MyAgentInboxRoots+`, `+access.AskedSessions(`select root.direct_session_id from roots r join comments root on root.id = r.root_id`, "$4")+`
-			select root.id from roots r join comments root on root.id = r.root_id where `+access.ConversationClauseAmongAsked("root", "$4"), viewer)
+			select root.id from roots r join comments root on root.id = r.root_id where `+access.ConversationClauseAmongAsked("root", "$4"), reader.person, viewer)
 		judged := seenOf(inboxsql.MyAgentInboxRoots+`
-			select r.root_id from roots r join comments answer on answer.reply_to = r.root_id and answer.body = '`+answered+`' where `+access.PostClause("answer", "$4"), viewer)
+			select r.root_id from roots r join comments answer on answer.reply_to = r.root_id and answer.body = '`+answered+`' where `+access.PostClause("answer", "$4"), reader.person, viewer)
 		of := func(clause func(alias, viewer string) string) []string {
 			t.Helper()
-			return seenOf(inboxsql.MyAgentInboxRoots+` select root.id from roots r join comments root on root.id = r.root_id where `+clause("root", "$4"), viewer)
+			return seenOf(inboxsql.MyAgentInboxRoots+` select root.id from roots r join comments root on root.id = r.root_id where `+clause("root", "$4"), reader.person, viewer)
 		}
 		for by, seen := range map[string][]string{"SeenConversations": grouped, "ConversationClauseAmongAsked": among, "ConversationClause": of(access.ConversationClause)} {
 			if !slices.Equal(seen, judged) {
@@ -547,7 +553,7 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		switch held := len(judged); {
 		case held == 0:
 			t.Errorf("%s reads none of the conversations, want at least one", reader.name)
-		case held < len(names):
+		case held < began[reader.person]:
 			partly++
 		}
 	}
