@@ -32,6 +32,7 @@ WEB_READS = WEB_WIDE_READS | {
     ],
     "web/src/api/results-reads.property.test.ts": ["web/src/api/results-reads-masks.txt"],
     "web/src/features/agent-view/AgentConversationPage.test.tsx": ["../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json"],
+    "web/src/features/conversation-tree/paste-rows.test.ts": [_PMDOC + "ask-block-scanner.json"],
     "web/src/features/credentials/logic/signins.test.ts": ["../contracts/fixtures/short-thumbprint.json"],
     "web/src/features/dashboard/tiles.test.ts": ["web/src/features/dashboard/fixtures/"],
     "web/src/features/doc/decision-blocks.test.ts": ["../contracts/fixtures/decision-blocks/"],
