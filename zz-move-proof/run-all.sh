@@ -31,7 +31,7 @@ build $W/old old & build "$PWD" new & wait
 [ -x $W/old.test ] && [ -x $W/new.test ] || { for h in old new; do [ -x $W/$h.test ] || { echo "=== DOES NOT BUILD $h"; grep -aE '\.go:[0-9]+' $OUT/$h.build | head -40; }; done; echo "=== END no result, a half does not build"; exit 5; }
 leaves=$(grep -ohE '^func (Test[A-Za-z0-9]*Leave)\(' "$PROOF"/old/*_test.go.txt | sed -E 's/^func (Test[A-Za-z0-9]*)\(/\1/' | sort -u)
 for l in $leaves; do ( s=$(date +%s); cd $W/old/$D; $W/old.test -test.v -test.count=1 -test.timeout 50m -test.run "^$l\$" > $OUT/old-$l.out 2>&1; echo "=== OLD $l exit $? in $(( $(date +%s) - s ))s" ) & done; wait
-for l in $leaves; do echo "=== OLD HALF $l"; grep -aE '^OLD .*(after its first run|MESSAGE|LEFT |reached)|^ *--- (FAIL|PASS)|^panic|_test.go:[0-9]+: ' $OUT/old-$l.out | cut -c1-600 | head -80; done
+for l in $leaves; do echo "=== OLD HALF $l"; grep -aE '^OLD .*(after its first run|MESSAGE|LEFT |reached|INFRA-9239|PAUSE|pause ended|runtime call after|the old worker)|^ *--- (FAIL|PASS)|^panic|_test.go:[0-9]+: ' $OUT/old-$l.out | cut -c1-900 | head -240; done
 upg=${*:-$(grep -oE '\{name: "[0-9]+[a-z]? ' $D/zz_upgrade_take_test.go | sed -E 's/\{name: "([^ ]+) /\1/')}
 retro=$(grep -oE '\{id: "r[0-9]+[a-z]?"' $D/zz_retro_take_test.go | sed -E 's/\{id: "([^"]+)"/\1/')
 [ $# -gt 0 ] && { retro=$(for r in "$@"; do case $r in r*) echo $r;; esac; done); upg=$(for r in "$@"; do case $r in r*) ;; *) echo $r;; esac; done); }
