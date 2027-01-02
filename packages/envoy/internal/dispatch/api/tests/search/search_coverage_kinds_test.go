@@ -19,7 +19,7 @@ func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
-	seedSearchCorpus(t, handler)
+	seedCoverageCorpus(t, handler, database)
 	testserver.WindowOwedOwners(t, deps)
 
 	ctx := context.Background()
@@ -142,7 +142,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	embedder := &apitest.FakeEmbedder{}
 	documentClock := clocktest.New(time.Now())
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder, DocumentClock: documentClock})
-	corpus := seedSearchCorpus(t, handler)
+	corpus := seedCoverageCorpus(t, handler, database)
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, embedder)
 

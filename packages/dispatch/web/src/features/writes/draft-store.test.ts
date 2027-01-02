@@ -13,8 +13,12 @@ function notKeptWords(): string {
   return screen.queryByTestId("drafts-not-kept")?.textContent ?? "(nothing said)";
 }
 
-function refusingStorage(): Storage {
-  const { storage } = keptTab();
+function storageWithRoomFor(units: number, storage: Storage = keptTab().storage): Storage {
+  const held = () =>
+    Array.from({ length: storage.length }, (_, index) => storage.key(index) ?? "").reduce(
+      (total, name) => total + name.length + (storage.getItem(name)?.length ?? 0),
+      0
+    );
   return {
     clear: () => storage.clear(),
     getItem: (name) => storage.getItem(name),
@@ -23,8 +27,13 @@ function refusingStorage(): Storage {
       return storage.length;
     },
     removeItem: (name) => storage.removeItem(name),
-    setItem: () => {
-      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    setItem: (name, value) => {
+      const replaced = storage.getItem(name);
+      const freed = replaced === null ? 0 : name.length + replaced.length;
+      if (held() - freed + name.length + value.length > units) {
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
+      storage.setItem(name, value);
     },
   };
 }
@@ -195,6 +204,43 @@ test("the first load drops every entry of a store the app no longer has, and non
   }).toEqual({ known: kept("bob", "Bob's reply"), retired: null });
 });
 
+test("the first load gives a Threads reply box the draft an older page kept under its former name, unless it holds its own", () => {
+  const { storage } = keptTab();
+  const kept = (body: string) =>
+    JSON.stringify({
+      login: "alice",
+      text: JSON.stringify({ body, replacement: "" }),
+      version: 1,
+    });
+  const at = (box: string, place: string) => JSON.stringify([box, "thread-1", place]);
+  const unsent = (key: string) => `dispatch.draft:unsent:${key}`;
+  storage.setItem(unsent(at("threads-message", "foot")), kept("At the foot"));
+  storage.setItem(unsent(at("threads-message", "post-1")), kept("Under a post"));
+  storage.setItem(unsent(at("threads-message", "post-2")), kept("The older words"));
+  storage.setItem(unsent(at("threads-reply", "post-2")), kept("The box's own words"));
+  const store = createDraftStore("unsent", storage);
+  store.signedIn("alice");
+  const body = (place: string) => JSON.parse(store.read(at("threads-reply", place))).body;
+  expect(["foot", "post-1", "post-2"].map(body)).toEqual([
+    "At the foot",
+    "Under a post",
+    "The box's own words",
+  ]);
+  expect(storage.getItem(unsent(at("threads-message", "foot")))).toBeNull();
+  expect(store.read(at("threads-message", "post-2"))).toContain("The older words");
+});
+
+test("the first load keeps the draft under a Threads reply box's former name in a tab with no room left", () => {
+  const { storage } = keptTab();
+  const at = (box: string) => JSON.stringify([box, "thread-1", "foot"]);
+  const older = `dispatch.draft:unsent:${at("threads-message")}`;
+  const kept = JSON.stringify({ login: "alice", text: "Not sent yet", version: 1 });
+  storage.setItem(older, kept);
+  const store = createDraftStore("unsent", storageWithRoomFor(older.length + kept.length, storage));
+  store.signedIn("alice");
+  expect(store.read(at("threads-reply"))).toBe("Not sent yet");
+});
+
 test("the reply store takes up a reply that a store of text kept, as one written while the ask was settled", () => {
   const { storage } = keptTab();
   storage.setItem(
@@ -363,7 +409,7 @@ test("freeing draft space does not promise to save a draft at another reader's a
 });
 
 test("a storage that refuses the write keeps the draft in the page, and the page says so", () => {
-  const store = createDraftStore("answer", refusingStorage());
+  const store = createDraftStore("answer", storageWithRoomFor(0));
   store.signedIn("alice");
   render(createElement(DraftsNotKept));
   act(() => store.set("ask-1", "My answer"));

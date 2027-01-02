@@ -358,17 +358,9 @@ func requireEveryStretchEmbedded(t *testing.T, owner, body string, embedded []st
 	}
 }
 
-// TestSearchAndWritesRideOutAnAzureOutage drives the real embed.AzureClient against a stand-in
-// Azure endpoint. While it answers 500, search answers its keyword hits and says it is
-// degraded, a message is still written, and the queue keeps the message's row pending rather
-// than dead-lettering it (the canary call fails too, so the failure is never the row's own).
-// Once the endpoint answers 200 and the queue runs again, the message is embedded under the
-// Azure identity, the coverage report says so, and search ranks it by meaning, not degraded.
-// The post is a message because the present's meaning search reads message windows and finds no
-// comment by meaning alone (searchMeaningUnindexedKinds).
 func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	t.Parallel()
-	const messageBody = "Recalibrate the theodolite before the survey."
+	const question = "Recalibrate the theodolite before the survey?"
 	var healthy atomic.Bool
 	azure := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !healthy.Load() {
@@ -392,7 +384,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 		for i, text := range request.Input {
 			vector := apitest.DefaultVector()
 			switch {
-			case strings.Contains(text, messageBody):
+			case strings.Contains(text, question):
 				vector = apitest.AngledVector(0.9, 2)
 			case text == "wibbleflorp":
 				vector = apitest.QueryVector()
@@ -420,24 +412,20 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	if len(degraded.Results) != 1 || degraded.Results[0].ID != issue.Key {
 		t.Fatalf("Results = %+v while Azure answers 500, want the one keyword match %q", degraded.Results, issue.Key)
 	}
-	message := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": messageBody}, "alice")
-	if message.Code != http.StatusCreated {
-		t.Fatalf("create message while Azure answers 500: status=%d body=%s", message.Code, message.Body.String())
-	}
-	messageID := apitest.DecodeBody[model.Message](t, message).ID
+	askID := apitest.CreateSearchAsk(t, handler, issue.Key, question)
 
 	ctx := context.Background()
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, client)
 	var stored, waiting, dead int
 	if err := database.Pool.QueryRow(ctx, `select
-		(select count(*) from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1),
+		(select count(*) from embeddings where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1),
 		count(*) filter (where not dead), count(*) filter (where dead)
-		from embedding_queue where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, messageID).Scan(&stored, &waiting, &dead); err != nil {
-		t.Fatalf("read the windows of the message's blocks: %v", err)
+		from embedding_queue where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1`, askID).Scan(&stored, &waiting, &dead); err != nil {
+		t.Fatalf("read the windows of the ask's parts: %v", err)
 	}
 	if stored != 0 || waiting != 1 || dead != 0 {
-		t.Fatalf("the message has %d windows in embeddings, %d that wait and %d dead while Azure answers 500, want one that waits", stored, waiting, dead)
+		t.Fatalf("the ask has %d windows in embeddings, %d that wait and %d dead while Azure answers 500, want one that waits", stored, waiting, dead)
 	}
 
 	if _, err := database.Pool.Exec(ctx, "update embedding_queue set next_attempt_at = now() where not dead"); err != nil {
@@ -449,24 +437,24 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	var identity string
 	var current bool
 	if err := database.Pool.QueryRow(ctx, `select coalesce(model, ''), embedding is not null and embedded_hash = content_hash
-		from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, messageID).Scan(&identity, &current); err != nil {
-		t.Fatalf("read the window of the message's blocks: %v", err)
+		from embeddings where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1`, askID).Scan(&identity, &current); err != nil {
+		t.Fatalf("read the window of the ask's parts: %v", err)
 	}
 	if !current || identity != client.Identity() {
-		t.Fatalf("the message's window current=%v model=%q once Azure answers 200, want current under %q", current, identity, client.Identity())
+		t.Fatalf("the ask's window current=%v model=%q once Azure answers 200, want current under %q", current, identity, client.Identity())
 	}
 	report := apitest.SearchCoverageResponse(t, handler)
 	requireCoverageIdentity(t, report, client.Identity(), "azure", "embed-v-4-0")
-	if report.Kinds.MessageBlock.Current != 1 || report.Kinds.MessageBlock.Lacking != 0 {
-		t.Errorf("message_block coverage = %+v, want the message's one window current", report.Kinds.MessageBlock)
+	if report.Kinds.AskPart.Current != 1 || report.Kinds.AskPart.Lacking != 0 {
+		t.Errorf("ask_part coverage = %+v, want the ask's one window current", report.Kinds.AskPart)
 	}
 
 	recovered := apitest.SearchResponse(t, handler, "q=wibbleflorp")
 	if recovered.Degraded != "" {
 		t.Fatalf("Degraded = %q once Azure answers 200, want empty", recovered.Degraded)
 	}
-	if len(recovered.Results) != 1 || recovered.Results[0].Kind != "message" || recovered.Results[0].ID != messageID {
-		t.Fatalf("Results = %+v once Azure answers 200, want the message %q as a meaning hit", recovered.Results, messageID)
+	if len(recovered.Results) != 1 || recovered.Results[0].Kind != "ask" || recovered.Results[0].ID != askID {
+		t.Fatalf("Results = %+v once Azure answers 200, want the ask %q as a meaning hit", recovered.Results, askID)
 	}
 }
 
@@ -489,65 +477,55 @@ func requireNoKeywordHit(t *testing.T, handler http.Handler, query string) {
 	}
 }
 
-// TestMeaningSearchFindsAMessageByItsBestBlock: a message of three paragraphs is embedded as one
-// window over all three, and a hit on that window names the block whose own text ranks highest
-// for the query, not the message's first block. A message keeps no block texts of its own, so
-// each covered block is ranked on the excerpt its row holds (searchPageAndTailReading), which
-// for paragraphs this short is the whole paragraph.
-func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
+func TestACommentFoundByItsWordsNamesItsBestBlock(t *testing.T) {
 	t.Parallel()
 	const query = "theodolite recalibration"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "BEST", "Survey gear", "Body text.")
-	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
-		"body": "Alpha notes on the mounting bracket.\n\nBeta notes on the tripod legs.\n\nThe theodolite needs recalibration before the survey.",
-	}, "alice")
-	windows := apitest.WindowTexts(t, database, "message_block", "message/"+message.ID)
+	message := searchIssueMessage(t, handler, issue.Key, "alice",
+		"Alpha notes on the mounting bracket.\n\nBeta notes on the tripod legs.\n\nThe theodolite needs recalibration before the survey.")
+	windows := apitest.WindowTexts(t, database, "comment_block", "comment/"+message)
 	if len(windows) != 1 || windows["b1"] == "" {
 		t.Fatalf("the message's windows = %v, want one window named for its first block", windows)
 	}
-	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, apitest.AngledVector(0.9, 2))
+	apitest.EmbedWindowsAs(t, database, embedder, "comment_block", "comment/"+message, apitest.AngledVector(0.9, 2))
 	apitest.ProcessAllPending(t, database, embedder)
 
 	response := apitest.SearchResponse(t, handler, "q="+url.QueryEscape(query))
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
-	hit := searchHit(t, response, "message", message.ID)
+	hit := searchHit(t, response, "comment", message)
 	if hit.BlockID == nil || *hit.BlockID != "b3" {
 		t.Fatalf("block_id = %v, want b3, the block holding the query's words", hit.BlockID)
 	}
 }
 
-// TestALongBlocksTailIsFoundByMeaning is what windows are for: one message block of the most
-// text a block may hold (contracts.DispatchBlockUnits), many times what one window holds, whose
-// only distinctive passage is at its end. The block is embedded as the pieces that cover it
-// (itemblocks.Windows), and the piece holding its tail is the only one this query matches. The
-// query shares no term with the message, so no keyword leg can find it, and the hit names the
-// long block. The block is a message's because the present finds no document or comment by
-// meaning alone (searchMeaningUnindexedKinds).
-func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
+func TestALongBlocksTailRanksItsCommentByMeaning(t *testing.T) {
 	t.Parallel()
 	const tail = "Vernier scales are read against the limb."
 	const line = "Routine survey notes repeated at length. "
-	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"notes": apitest.QueryVector()}}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
 	issue := apitest.CreateInteractionIssue(t, handler, "TAIL", "Long block", "Body text.")
 	body := strings.Repeat(line, (contracts.DispatchBlockUnits-len(tail))/len(line)) + tail
-	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
+	message := searchIssueMessage(t, handler, issue.Key, "alice", body)
 
-	block := embedLongBlocksTail(t, database, embedder, "message_block", "message/"+message.ID, tail)
+	block := embedLongBlocksTail(t, database, embedder, "comment_block", "comment/"+message, tail)
 	apitest.ProcessAllPending(t, database, embedder)
 
-	requireNoKeywordHit(t, handler, "q=wibbleflorp")
-	response := apitest.SearchResponse(t, handler, "q=wibbleflorp")
+	keywords := searchHit(t, apitest.SearchResponse(t, handler, "q=notes&keywords_only=true"), "comment", message)
+	response := apitest.SearchResponse(t, handler, "q=notes")
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
-	hit := searchHit(t, response, "message", message.ID)
+	hit := searchHit(t, response, "comment", message)
 	if hit.BlockID == nil || *hit.BlockID != block {
 		t.Fatalf("block_id = %v, want the long block %q", hit.BlockID, block)
+	}
+	if hit.Rank <= keywords.Rank {
+		t.Fatalf("the comment ranks %v by its words and windows and %v by its words alone, want the window that holds its tail to add to its rank", hit.Rank, keywords.Rank)
 	}
 }
 
@@ -596,76 +574,38 @@ func TestAnOptionIsTheHitThroughTheWindowHoldingItsQuestion(t *testing.T) {
 	}
 }
 
-// TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows is why a window arm takes
-// searchWindowCandidates candidates rather than the contracts.SearchKindDepth items it keeps.
-// One message of more than that many windows, every one of them matching the query more
-// closely than anything else, fills the message arm on its own; the arm's `distinct on (id)`
-// then yields that one message, and every other message the query matches by meaning is lost.
-// An ask, whose arm is its own, stands beside them as the rest of the page.
-//
-// The message arm reads an exact order here with no index dropped: its walk of the message
-// windows' own index (searchMeaningCandidates) finds fewer rows than its limit in a corpus this
-// small, so the arm takes the exact sort of the same rows instead, and only the candidate depth
-// decides which items survive.
-func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
+func TestMeaningSearchFindsOtherItemsPastOneAsksManyWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "CROWD", "Crowded windows", "Body text.")
-	const windowChars = 1200
-	paragraphs := make([]string, contracts.SearchKindDepth+1)
-	for index := range paragraphs {
-		line := fmt.Sprintf("Passage %04d of the long message. ", index)
-		paragraphs[index] = strings.Repeat(line, 1+windowChars/len(line))[:windowChars]
-	}
-	long := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": strings.Join(paragraphs, "\n\n")}, "alice")
-	short := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A short note on the same subject."}, "alice")
-	ask := apitest.CreateIssueAsk(t, handler, issue.Key, "One question on the same subject?")
-
-	windows := apitest.WindowTexts(t, database, "message_block", "message/"+long.ID)
-	if len(windows) <= contracts.SearchKindDepth {
-		t.Fatalf("the long message holds %d windows, want more than the %d items an arm keeps", len(windows), contracts.SearchKindDepth)
-	}
-	for index, id := range slices.Sorted(maps.Keys(windows)) {
-		embedder.Vectors[windows[id]] = apitest.AngledVector(0.9-float64(index)*0.0001, 10+index)
-	}
-	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+short.ID, apitest.AngledVector(0.5, 3))
-	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, apitest.AngledVector(0.5, 4))
+	long := apitest.CreateSearchAsk(t, handler, issue.Key, "One question of many windows?")
+	short := apitest.CreateSearchAsk(t, handler, issue.Key, "A short question on the same subject?")
+	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+short, apitest.AngledVector(0.5, 3))
 	apitest.ProcessAllPending(t, database, embedder)
+	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(long), "CROWD",
+		contracts.SearchKindDepth+1, apitest.AngledVector(0.9, 10), apitest.AskPartID(t, database, long, 0))
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	response := apitest.SearchResponse(t, handler, "q=wibbleflorp")
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
-	searchHit(t, response, "message", long.ID)
-	searchHit(t, response, "message", short.ID)
-	searchHit(t, response, "ask", ask)
+	searchHit(t, response, "ask", long)
+	searchHit(t, response, "ask", short)
 }
 
-// TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes holds a window
-// arm's project predicate inside its candidate limit. The arm takes searchWindowCandidates
-// windows through its index. A project filter above that limit would let the windows of every
-// project fill the candidate set, and would then keep whichever of them belong to the project
-// that asked, so a small project's windows lose to a larger project's nearer ones. The message
-// arm reads the project on the window row itself (meaningProjectScope.candidateProject) inside
-// its candidate select, so the limit is spent on that project alone.
-func TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes(t *testing.T) {
+func TestProjectScopedSearchFindsItsAsksPastMoreNearerWindowsThanTheArmTakes(t *testing.T) {
 	t.Parallel()
-	requireMessagesPastAnotherProjectsCrowd(t, "")
+	requireAsksPastAnotherProjectsCrowd(t, "")
 }
 
-// TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd is the test above over the joined
-// statement, which a filtered search runs (meaningStatementFor). The joined message arm reads the
-// project off the message's issue (i.project_key) inside its candidate select, as the scoped arm
-// reads the row's own column there. alice wrote every message of the fixture, so the author filter
-// keeps the crowd and the project alone cuts it.
-func TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd(t *testing.T) {
+func TestAFilteredProjectScopedSearchFindsItsAsksPastThatCrowd(t *testing.T) {
 	t.Parallel()
-	requireMessagesPastAnotherProjectsCrowd(t, "&author=alice")
+	requireAsksPastAnotherProjectsCrowd(t, "&author=alice")
 }
 
-func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filter string) {
+func requireAsksPastAnotherProjectsCrowd(t *testing.T, filter string) {
 	t.Helper()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
@@ -674,13 +614,12 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filter string) {
 
 	own := make([]string, 0, 3)
 	for index := range cap(own) {
-		message := apitest.CreateIssueMessage(t, handler, mine.Key,
-			map[string]any{"body": fmt.Sprintf("Message %d this project wants back.", index)}, "alice")
-		own = append(own, message.ID)
-		apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, apitest.AngledVector(0.5, 2+index))
+		ask := apitest.CreateSearchAsk(t, handler, mine.Key, fmt.Sprintf("Question %d this project wants back?", index))
+		own = append(own, ask)
+		apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, apitest.AngledVector(0.5, 2+index))
 	}
-	crowd := apitest.CreateIssueMessage(t, handler, loud.Key, map[string]any{"body": "A message of another project."}, "alice")
-	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), "LOUD",
+	crowd := apitest.CreateSearchAsk(t, handler, loud.Key, "A question of another project?")
+	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(crowd), "LOUD",
 		searchkit.SearchWindowCandidatesForTest+1, apitest.AngledVector(0.9, 1))
 	apitest.ProcessAllPending(t, database, embedder)
 
@@ -690,44 +629,43 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filter string) {
 		t.Fatalf("Degraded = %q, want empty", response.Degraded)
 	}
 	for _, id := range own {
-		searchHit(t, response, "message", id)
+		searchHit(t, response, "ask", id)
 	}
 
 	unscoped := apitest.SearchResponse(t, handler, "q=wibbleflorp"+filter)
-	searchHit(t, unscoped, "message", crowd.ID)
+	searchHit(t, unscoped, "ask", crowd)
 	for _, result := range unscoped.Results {
-		if result.Kind == "message" && slices.Contains(own, result.ID) {
+		if result.Kind == "ask" && slices.Contains(own, result.ID) {
 			t.Fatalf("the unscoped search returned %s, so the crowd of %d windows does not fill the arm's %d candidates and this test proves nothing",
 				result.ID, searchkit.SearchWindowCandidatesForTest+1, searchkit.SearchWindowCandidatesForTest)
 		}
 	}
 }
 
-// TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep holds q's own three filters
+// TestAFilteredMeaningSearchFindsTheAskItsFiltersKeep holds q's own three filters
 // (searchRowFilters) inside a window arm's candidate limit. The route says ?status=, ?author= and
 // ?updated_since= narrow every leg of the search (the route files of GET /api/v1/search), and the
-// message arm applies all three inside its ordered, limited candidate select
-// (searchQueryMeaningBody), in every project scope. A filter applied above that limit would let
-// one crowd of windows the filter cuts fill the candidate set, and the message the filter keeps
-// would be answered by nothing at all. A filtered search runs the joined statement whatever
-// project it names (meaningStatementFor), so there is a case here for each filter, unscoped and
-// scoped.
+// ask arm applies all three inside its ordered, limited candidate select (searchQueryMeaningBody),
+// in every project scope. A filter applied above that limit would let one crowd of windows the
+// filter cuts fill the candidate set, and the ask the filter keeps would be answered by nothing at
+// all. A filtered search runs the joined statement whatever project it names (meaningStatementFor),
+// so there is a case here for each filter, unscoped and scoped.
 //
 // The fixture is the crowd test's above with one filter's other side on every row of the crowd:
 // searchWindowCandidates+1 windows, one more than the arm takes and every one of them nearer to
-// the query than the message under test, of one real message - of bob rather than alice, on an
-// issue in todo rather than in triage, written before the watermark rather than after it. Real,
-// because each filter reads the message's own row and its issue, and a window of no message is
-// dropped by the arm's own join instead, which would hold nothing about the filters. The crowd is
-// of the same project as the message, so a project predicate cannot be what cuts it in the scoped
-// case either. The control is the same search with no filter, unscoped and scoped: there the crowd
-// is the arm's whole candidate set, so the message under test is not found, and what finds it in
-// each case is the filter.
+// the query than the ask under test, of one real ask - of bob rather than alice, on an issue in
+// todo rather than in triage, written before the watermark rather than after it. Real, because
+// each filter reads the ask's own row and its issue, and a window of no ask is dropped by the
+// arm's own join instead, which would hold nothing about the filters. The crowd is of the same
+// project as the ask, so a project predicate cannot be what cuts it in the scoped case either. The
+// control is the same search with no filter, unscoped and scoped: there the crowd is the arm's
+// whole candidate set, so the ask under test is not found, and what finds it in each case is the
+// filter.
 //
-// The issue and the ask arms read the same filters from columns of their own, so an issue and an
-// ask stand on each side of every filter too. Those arms hold no crowd: the unfiltered search finds
-// both sides, and each filter leaves its own.
-func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
+// The issue arm reads the same filters from columns of its own, so an issue stands on each side of
+// every filter too. That arm holds no crowd: the unfiltered search finds both issues, and each
+// filter leaves its own.
+func TestAFilteredMeaningSearchFindsTheAskItsFiltersKeep(t *testing.T) {
 	t.Parallel()
 	const project, cutTitle, keptTitle, spec = "FLTR", "The issue every filter cuts", "The issue every filter keeps", "Body text."
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
@@ -739,9 +677,7 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	apitest.CreateSuggestionProject(t, handler, project)
 	loud := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create bob's issue", apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues", map[string]any{"project": project, "title": cutTitle, "spec": spec}, "bob"), http.StatusCreated)).Key
-	crowd := apitest.CreateIssueMessage(t, handler, loud,
-		map[string]any{"body": "A message every filter cuts."}, "bob")
-	cutAsk := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "create bob's ask", apitest.DispatchRequest(t, handler, http.MethodPost,
+	crowd := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "create bob's ask", apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+loud+"/asks", map[string]any{"question": "Does every filter cut this ask?"}, "bob"), http.StatusCreated)).ID
 	if patch := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+loud,
 		map[string]any{"status": "todo"}, "alice"); patch.Code != http.StatusOK {
@@ -754,13 +690,9 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	}
 
 	mine := apitest.CreateSearchIssue(t, handler, project, keptTitle, spec)
-	kept := apitest.CreateIssueMessage(t, handler, mine,
-		map[string]any{"body": "A message this search wants back."}, "alice")
-	keptAsk := apitest.CreateSearchAsk(t, handler, mine, "Does every filter keep this ask?")
-	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+kept.ID, apitest.AngledVector(0.5, 2))
-	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+cutAsk, apitest.AngledVector(0.6, 5))
-	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+keptAsk, apitest.AngledVector(0.5, 6))
-	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), project,
+	kept := apitest.CreateSearchAsk(t, handler, mine, "A question this search wants back?")
+	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+kept, apitest.AngledVector(0.5, 2))
+	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(crowd), project,
 		searchkit.SearchWindowCandidatesForTest+1, apitest.AngledVector(0.9, 1))
 	apitest.ProcessAllPending(t, database, embedder)
 
@@ -772,15 +704,13 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 			query.Set("project", scope.project)
 		}
 		unfiltered := apitest.SearchResponse(t, handler, query.Encode())
-		searchHit(t, unfiltered, "message", crowd.ID)
-		if hit := apitest.SearchResultOf(unfiltered, "message", kept.ID); hit != nil {
-			t.Fatalf("the unfiltered %s search found the message %s, so the crowd of %d windows does not fill the arm's %d candidates and the filters' cases prove nothing",
-				scope.name, kept.ID, searchkit.SearchWindowCandidatesForTest+1, searchkit.SearchWindowCandidatesForTest)
+		searchHit(t, unfiltered, "ask", crowd)
+		if hit := apitest.SearchResultOf(unfiltered, "ask", kept); hit != nil {
+			t.Fatalf("the unfiltered %s search found the ask %s, so the crowd of %d windows does not fill the arm's %d candidates and the filters' cases prove nothing",
+				scope.name, kept, searchkit.SearchWindowCandidatesForTest+1, searchkit.SearchWindowCandidatesForTest)
 		}
 		searchHit(t, unfiltered, "issue", loud)
 		searchHit(t, unfiltered, "issue", mine)
-		searchHit(t, unfiltered, "ask", cutAsk)
-		searchHit(t, unfiltered, "ask", keptAsk)
 	}
 	for _, filter := range []struct{ name, value string }{
 		{"author", "alice"},
@@ -797,10 +727,9 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 				if response.Degraded != "" {
 					t.Fatalf("Degraded = %q, want empty", response.Degraded)
 				}
-				searchHit(t, response, "message", kept.ID)
+				searchHit(t, response, "ask", kept)
 				searchHit(t, response, "issue", mine)
-				searchHit(t, response, "ask", keptAsk)
-				for kind, id := range map[string]string{"message": crowd.ID, "issue": loud, "ask": cutAsk} {
+				for kind, id := range map[string]string{"ask": crowd, "issue": loud} {
 					if apitest.SearchResultOf(response, kind, id) != nil {
 						t.Errorf("the search found the %s %s, which the filter cuts", kind, id)
 					}
@@ -818,23 +747,22 @@ func TestAnEndDateLeavesOutWhatWasWrittenFromItOn(t *testing.T) {
 	const near, far, spec = "ENDA", "ENDB", ""
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
-	write := func(project, when string) map[string]string {
+	write := func(project, when string) map[string][]string {
 		t.Helper()
 		title := "Astrolabe " + when + " of " + project
 		embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = apitest.AngledVector(0.9, 2)
 		issue := apitest.CreateSearchIssue(t, handler, project, title, spec)
-		items := map[string]string{
-			"issue":    issue,
-			"document": testserver.CreateProjectDocument(t, handler, project, "Chart "+when, "# Chart\n\nThe astrolabe "+when+" the date.\n").ID,
-			"comment":  apitest.SearchComment(t, handler, issue, "alice", "The astrolabe comment "+when+" the date."),
-			"ask":      apitest.CreateSearchAsk(t, handler, issue, "Which astrolabe "+when+" the date?"),
-			"message":  searchIssueMessage(t, handler, issue, "alice", "The astrolabe message "+when+" the date."),
+		ask := apitest.CreateSearchAsk(t, handler, issue, "Which astrolabe "+when+" the date?")
+		apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, apitest.AngledVector(0.8, 3))
+		return map[string][]string{
+			"issue":    {issue},
+			"document": {testserver.CreateProjectDocument(t, handler, project, "Chart "+when, "# Chart\n\nThe astrolabe "+when+" the date.\n").ID},
+			"comment": {apitest.SearchComment(t, handler, issue, "alice", "The astrolabe comment "+when+" the date."),
+				searchIssueMessage(t, handler, issue, "alice", "The astrolabe message "+when+" the date.")},
+			"ask": {ask},
 		}
-		apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+items["ask"], apitest.AngledVector(0.8, 3))
-		apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+items["message"], apitest.AngledVector(0.7, 4))
-		return items
 	}
-	before, after := map[string]map[string]string{}, map[string]map[string]string{}
+	before, after := map[string]map[string][]string{}, map[string]map[string][]string{}
 	for _, project := range []string{near, far} {
 		apitest.CreateSuggestionProject(t, handler, project)
 		before[project] = write(project, "before")
@@ -848,11 +776,13 @@ func TestAnEndDateLeavesOutWhatWasWrittenFromItOn(t *testing.T) {
 	}
 	apitest.ProcessAllPending(t, database, embedder)
 
-	items := func(written map[string]map[string]string, projects, kinds []string) []string {
+	items := func(written map[string]map[string][]string, projects, kinds []string) []string {
 		var items []string
 		for _, project := range projects {
 			for _, kind := range kinds {
-				items = append(items, kind+" "+written[project][kind])
+				for _, id := range written[project][kind] {
+					items = append(items, kind+" "+id)
+				}
 			}
 		}
 		return items
@@ -862,8 +792,8 @@ func TestAnEndDateLeavesOutWhatWasWrittenFromItOn(t *testing.T) {
 		query url.Values
 		kinds []string
 	}{
-		{"keywords", url.Values{"q": {"astrolabe"}, "keywords_only": {"true"}}, []string{"issue", "document", "comment", "ask", "message"}},
-		{"meaning", url.Values{"q": {"wibbleflorp"}}, []string{"issue", "ask", "message"}},
+		{"keywords", url.Values{"q": {"astrolabe"}, "keywords_only": {"true"}}, []string{"issue", "document", "comment", "ask"}},
+		{"meaning", url.Values{"q": {"wibbleflorp"}}, []string{"issue", "ask"}},
 	} {
 		for _, projects := range [][]string{{near}, {near, far}} {
 			t.Run(asked.name+" of "+strings.Join(projects, " and "), func(t *testing.T) {
@@ -927,12 +857,10 @@ func TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, project, title, spec)
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to find."}, "alice")
-	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to find."}, "alice")
 	ask := apitest.CreateSearchAsk(t, handler, issue.Key, "A question to find?")
 	document := testserver.UploadSearchDocument(t, handler, issue.Key, "notes.md", "A document to find.\n")
 	testserver.WindowOwedOwners(t, deps)
 	apitest.EmbedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, apitest.AngledVector(0.9, 3))
-	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, apitest.AngledVector(0.9, 4))
 	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, apitest.AngledVector(0.9, 5))
 	apitest.EmbedWindowsAs(t, database, embedder, "document_block", document.ID, apitest.AngledVector(0.9, 6))
 	apitest.ProcessAllPending(t, database, embedder)
@@ -951,7 +879,6 @@ func TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors(t *testing.T) {
 	}
 	for _, want := range []struct{ kind, id string }{
 		{"issue", issue.Key},
-		{"message", message.ID},
 		{"ask", ask},
 	} {
 		searchHit(t, scoped, want.kind, want.id)
@@ -975,8 +902,8 @@ func TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors(t *testing.T) {
 			owned = append(owned, result)
 		}
 	}
-	if len(owned) != 3 {
-		t.Fatalf("the unscoped search found %d rows of %s, want the fixture's three the present reads by meaning; this test compares the two pages, so an unscoped page missing one proves nothing: %+v",
+	if len(owned) != 2 {
+		t.Fatalf("the unscoped search found %d rows of %s, want the fixture's two the present reads by meaning; this test compares the two pages, so an unscoped page missing one proves nothing: %+v",
 			len(owned), project, unscoped.Results)
 	}
 	if got, want := searchResultKeys(scoped.Results), searchResultKeys(owned); !slices.Equal(got, want) {

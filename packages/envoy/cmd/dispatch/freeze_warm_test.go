@@ -87,12 +87,12 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 				and version > 0 and store_version = version and store_owed_at is null and windows_owed_at is null)
 			and exists(select from comment_block_state where comment_id = $2::uuid
 				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
-			and exists(select from message_block_state where message_id = $3::uuid
+			and exists(select from comment_block_state where comment_id = $3::uuid
 				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
 			and exists(select from ask_block_state where ask_id = $4::uuid
 				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
-			and not exists(select from block_grammar_owed)
-			and not exists(select from refs_grammar_owed)
+			and not exists(select from block_grammar_owed where kind <> 'message')
+			and not exists(select from refs_grammar_owed where kind <> 'message')
 			and not exists(select from doc_settlements_pending)`, document,
 			items[refs.ItemComment], items[refs.ItemMessage], items[refs.ItemAsk]).Scan(&done); err != nil {
 			t.Fatalf("read the fixture's indexing and windows: %v", err)
@@ -181,11 +181,19 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			clear: `update comment_block_state set owed_at = null where comment_id = $1::uuid`,
 		},
 		{
-			name:  "message_block_index",
+			name:  "message_comment_block_index",
 			id:    items[refs.ItemMessage],
 			probe: "item_block_index_owed_empty",
-			owe:   `update message_block_state set owed_at = now() where message_id = $1::uuid`,
-			clear: `update message_block_state set owed_at = null where message_id = $1::uuid`,
+			owe:   `update comment_block_state set owed_at = now() where comment_id = $1::uuid`,
+			clear: `update comment_block_state set owed_at = null where comment_id = $1::uuid`,
+		},
+		{
+			name:      "message_block_index",
+			id:        items[refs.ItemMessage],
+			probe:     "item_block_index_owed_empty",
+			owe:       `update message_block_state set owed_at = now() where message_id = $1::uuid`,
+			clear:     `update message_block_state set owed_at = null where message_id = $1::uuid`,
+			wantReady: true,
 		},
 		{
 			name:  "ask_block_index",
@@ -214,13 +222,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			probe: "comment_windows_empty",
 			owe:   `update comment_block_state set windows_owed_at = now() where comment_id = $1::uuid`,
 			clear: `update comment_block_state set windows_owed_at = null where comment_id = $1::uuid`,
-		},
-		{
-			name:  "message_windows",
-			id:    items[refs.ItemMessage],
-			probe: "message_windows_empty",
-			owe:   `update message_block_state set windows_owed_at = now() where message_id = $1::uuid`,
-			clear: `update message_block_state set windows_owed_at = null where message_id = $1::uuid`,
 		},
 		{
 			name:  "ask_windows",
@@ -321,7 +322,7 @@ var freezeWarmProbes = []string{
 	"search_indexes", "boot_cursors_empty", "refs_and_search_queues_empty", "current_display_tree_done",
 	"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
 	"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
-	"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
+	"comment_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
 }
 
 type freezeWarmDebt struct {

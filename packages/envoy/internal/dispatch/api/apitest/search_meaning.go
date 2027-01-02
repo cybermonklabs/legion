@@ -183,7 +183,7 @@ func WindowTexts(t *testing.T, database *store.Store, kind, ownerKey string) map
 func WindowOwedItems(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 		owed, err := refs.ItemsOwedWindows(ctx, database.Pool, kind, "", 500)
 		if err != nil {
 			t.Fatalf("list the %ss owed their windows: %v", kind, err)

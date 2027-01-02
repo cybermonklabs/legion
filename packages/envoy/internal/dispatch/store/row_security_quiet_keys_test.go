@@ -78,8 +78,12 @@ end $$`)
 	changeRow(t, database, `create table planted_rows (id int);
 create function planted_work() returns trigger language plpgsql as $$ begin insert into planted_rows values (1); perform pg_notify('planted_channel', ''); return null; end $$;
 create trigger planted_work after update on comments for each row execute function planted_work()`)
+	var comments int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from comments`).Scan(&comments); err != nil {
+		t.Fatal(err)
+	}
 	planted := workOfFirstKeys(t, database, map[string]string{"comments": columns["comments"]})
-	if !slices.Contains(planted.ran, "planted_work") || !slices.Equal(planted.written, []string{"comments: planted_rows 1/0/0"}) || !slices.Equal(planted.notified, []string{"planted_channel"}) {
+	if !slices.Contains(planted.ran, "planted_work") || !slices.Equal(planted.written, []string{fmt.Sprintf("comments: planted_rows %d/0/0", comments)}) || !slices.Equal(planted.notified, []string{"planted_channel"}) {
 		t.Errorf("control: a trigger that writes a row and sends a notification is found as %+v", planted)
 	}
 }

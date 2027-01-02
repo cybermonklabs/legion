@@ -2,19 +2,16 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func countPerRowCopies(t *testing.T, database *store.Store) func() int {
@@ -322,9 +319,11 @@ func TestSeedThatFailsInItsVectorsLeavesThePerRowCopyEnabled(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	const check = "seed_test_refuses_message_copies"
+	const check = "seed_test_refuses_a_thread_post_copy"
+	sizes := newSizes(copyScale)
+	refused := refs.ItemComment.WindowOwnerKey(newPlan(sizes, newLegionPlan(sizes)).messages[0].ID) + "#b1"
 	if _, err := database.Pool.Exec(ctx,
-		`alter table public.meaning_vectors add constraint `+check+` check (kind <> 'message_block')`); err != nil {
+		`alter table public.meaning_vectors add constraint `+check+` check (id <> `+store.QuoteLiteral(refused)+`)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := seed(ctx, seedStoreOf(t, database), newSizes(copyScale), io.Discard); err == nil || !strings.Contains(err.Error(), check) {
@@ -437,137 +436,4 @@ func requireSameOwnerRepairs(t *testing.T, database *store.Store, present bool) 
 		t.Fatalf("the batch copy queued the owner repairs\n  %q\nwhere the per-row copy queues\n  %q", got, want)
 	}
 	t.Logf("both copies queued %q and wrote no copy", want)
-}
-
-type afterSteps struct {
-	hooks map[string]func()
-	ran   []string
-}
-
-func (a *afterSteps) Write(line []byte) (int, error) {
-	if step, _, ended := strings.Cut(string(line), ": done in "); ended {
-		if hook, ok := a.hooks[step]; ok {
-			a.ran = append(a.ran, step)
-			hook()
-		}
-	}
-	return len(line), nil
-}
-
-var copyKinds = regexp.MustCompile(`\bkind in (\('[^)]*\))`)
-
-var keyedByKindAndID = [2]*regexp.Regexp{regexp.MustCompile(`\(kind = `), regexp.MustCompile(`\(id = `)}
-
-func requireEmbeddingsProbedByTheBatch(tb testing.TB, subject string, plan json.RawMessage) {
-	tb.Helper()
-	var reads int
-	var astray []string
-	bitmaps := explaintest.BitmapHeapScans(tb, plan, "embeddings")
-	for _, node := range explaintest.Nodes(tb, plan) {
-		switch {
-		case node.Type == "Function Scan" && (node.FunctionName == "" || node.FunctionName == "unnest"):
-			if node.Loops > 1 {
-				astray = append(astray, fmt.Sprintf("%s ran %.0f times: the batch is read again for each row of what drives it", node, node.Loops))
-			}
-		case node.Relation == "embeddings" && node.Type != "ModifyTable":
-			reads++
-			index, cond := node.Index, node.IndexCond
-			probe := node.Type == "Index Scan" || node.Type == "Index Only Scan"
-			if node.Type == "Bitmap Heap Scan" && len(bitmaps) > 0 {
-				scan := bitmaps[0]
-				bitmaps = bitmaps[1:]
-				if probe = scan.Bitmap.Type == "Bitmap Index Scan" && len(scan.BitmapIndexScans) == 1; probe {
-					index, cond = scan.BitmapIndexScans[0].Index, scan.BitmapIndexScans[0].IndexCond
-				}
-			}
-			if !probe || index != "embeddings_pkey" || !keyedByKindAndID[0].MatchString(cond) || !keyedByKindAndID[1].MatchString(cond) {
-				astray = append(astray, fmt.Sprintf("%s under %q", node, cond))
-			}
-		}
-	}
-	switch {
-	case reads == 0:
-		tb.Errorf("%s reads embeddings nowhere:\n%s", subject, explaintest.Outline(tb, plan))
-	case len(astray) > 0:
-		tb.Errorf("%s reads embeddings other than by a probe of embeddings_pkey keyed on kind and id by a row of the batch: %s\n%s",
-			subject, strings.Join(astray, "; "), explaintest.Outline(tb, plan))
-	}
-}
-
-func readsEmbeddingsThrough(tb testing.TB, plan json.RawMessage, index string) bool {
-	tb.Helper()
-	for _, read := range explaintest.ScanReads(tb, plan) {
-		if read.Relation == "embeddings" && read.Node.Index == index {
-			return true
-		}
-	}
-	return false
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheBatchCopyReadsEmbeddingsByItsKeyOnTheGenericPlan(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `alter table public.embeddings set (autovacuum_enabled = false)`); err != nil {
-		t.Fatalf("turn autovacuum off on embeddings: %v", err)
-	}
-	kinds := copyKinds.FindStringSubmatch(meaningVectorCopies)
-	if kinds == nil {
-		t.Fatalf("meaningVectorCopies tests no list of kinds %s matches:\n%s", copyKinds, meaningVectorCopies)
-	}
-	kindsOnEmbeddings := explaintest.Spliced(t, meaningVectorCopies, explaintest.Part{
-		Name:   "the kinds tested on embeddings",
-		Opens:  "where e.embedding is not null and e.model is not null",
-		Closes: "\n",
-		Text:   "where e.embedding is not null and e.model is not null\n\t     and e.kind in " + kinds[1],
-	})
-	sizes := newSizes(copyScale)
-	var plan, control json.RawMessage
-	var rowKinds, ids []string
-	steps := &afterSteps{hooks: map[string]func(){
-		"owed work": func() {
-			if _, err := database.Pool.Exec(ctx, `analyze public.embeddings`); err != nil {
-				t.Fatalf("analyze embeddings before the vector step: %v", err)
-			}
-			run := &seedRun{database: database, sizes: sizes, plan: newPlan(sizes, newLegionPlan(sizes))}
-			var err error
-			if rowKinds, ids, err = run.embeddedRows(ctx); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"embeddings": func() {
-			var measured bool
-			if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stats
-				where schemaname = 'public' and tablename = 'embeddings' and attname = 'embedding')`).Scan(&measured); err != nil {
-				t.Fatalf("read whether embeddings.embedding has statistics after the vector step: %v", err)
-			}
-			if measured {
-				t.Fatal("after the vector step embeddings.embedding has statistics; want none, as it stood before its first row")
-			}
-			last := (len(ids) - 1) / embeddingBatch * embeddingBatch
-			arguments := []any{rowKinds[last:], ids[last:]}
-			plan = explaintest.ExplainBuffered(t, ctx, database.Pool,
-				explaintest.Statement{SQL: meaningVectorCopies, Args: arguments}, "force_generic_plan", "json")
-			control = explaintest.ExplainBuffered(t, ctx, database.Pool,
-				explaintest.Statement{SQL: kindsOnEmbeddings, Args: arguments}, "force_generic_plan", "json")
-		},
-	}}
-	if _, err := seed(ctx, seedStoreOf(t, database), sizes, steps); err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"owed work", "embeddings"}; !slices.Equal(steps.ran, want) {
-		t.Fatalf("the seed ran the hooks at the ends of the steps %q; want %q, in that order, so that the copy is planned under the statistics from before the vector step", steps.ran, want)
-	}
-	if !readsEmbeddingsThrough(t, control, "embeddings_vector_model") {
-		t.Fatalf("the control, the batch copy with its kinds tested on embeddings, reads embeddings through no embeddings_vector_model, so it is not the regression the check is for:\n%s",
-			explaintest.Outline(t, control))
-	}
-	explaintest.RequireControlFails(t, "the batch copy with its kinds tested on embeddings, on the generic plan", "the control",
-		"a probe of embeddings_pkey by the batch from a read through an index the statistics price at one row", control,
-		func(tb testing.TB) {
-			requireEmbeddingsProbedByTheBatch(tb, "the batch copy with its kinds tested on embeddings, on the generic plan", control)
-		})
-	requireEmbeddingsProbedByTheBatch(t, "the batch copy's generic plan", plan)
-	explaintest.LogPlan(t, "the batch copy's generic plan", plan)
 }
