@@ -1,10 +1,10 @@
+import type { Agent } from "@legion/contracts";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
 
 import { type BoardFilters, boardProjectKey, boardReadIsFallback } from "../../api/board-reads";
 import { refreshQueries } from "../../api/query-refresh";
-import type { Agent } from "../../api/types";
 import { useAgentRows } from "../refs/agent-registry";
 import { agentsQuery } from "../refs/agent-registry-data";
 

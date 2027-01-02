@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Artifact } from "@legion/contracts";
 import { render, screen } from "@testing-library/react";
 import { api } from "../../api/client";
-import type { Artifact } from "../../api/types";
 import { FileView } from "./FileView";
 import { otherType } from "./file-words";
 

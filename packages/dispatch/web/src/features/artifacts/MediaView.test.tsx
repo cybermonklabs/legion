@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import type { Artifact, Version } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { api } from "../../api/client";
-import type { Artifact, Version } from "../../api/types";
 import { unplayable } from "./file-words";
 import { MediaView } from "./MediaView";
 

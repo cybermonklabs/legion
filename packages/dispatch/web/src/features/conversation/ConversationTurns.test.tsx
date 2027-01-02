@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
+import type { HandoffSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import type { HandoffSummary } from "../../api/types";
 import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { type ConversationTurnProps, DrawnTurns, type TurnShared } from "./ConversationTurns";
 import type { Conversation } from "./conversation-model";

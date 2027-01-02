@@ -1,8 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask, TextRewrite } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { act, render, renderHook } from "@testing-library/react";
 import { createPortal } from "react-dom";
-import type { Ask, TextRewrite } from "../../api/types";
 import { renderWithEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useBlockDraws, useBlockQuestionPlacement, useBlockReceiptDrawn } from "./block-question";
 import { QuestionScroll } from "./question-scroll";
