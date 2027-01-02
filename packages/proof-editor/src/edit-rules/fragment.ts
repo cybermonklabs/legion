@@ -49,10 +49,13 @@ export function footnotesFor(run: Run): readonly string[] {
 
 type Refuse = (refusal: Cause, refused: Partial<TextRefusal>) => Error;
 
+export function refusedIn(reading: Reading): TextRefusal | undefined {
+  return "refused" in reading ? reading.refused : undefined;
+}
+
 export function spend(run: Run, piece: SentPiece, reading: Reading, refuse: Refuse): Answered {
-  if (reading.refused !== undefined) {
-    throw refuse(readerRefusal(run, piece, reading.refused), reading.refused);
-  }
+  const refused = refusedIn(reading);
+  if (refused !== undefined) throw refuse(readerRefusal(run, piece, refused), refused);
   const { limits } = run.request;
   const { elements, cells } = reading.counts;
   if (run.spent.cells + cells > limits.cells) throw refuse(tooMuchPadding(run, piece), {});

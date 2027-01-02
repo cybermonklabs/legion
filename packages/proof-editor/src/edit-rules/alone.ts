@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { reshaping, withoutUnwrittenMarks } from "../read-back.js";
+import { refusedIn } from "./fragment.js";
 import { readerRefusal, schemaRefusal } from "./reader-refusals.js";
 import type { Run } from "./run.js";
 import { DocumentWriter, footnotesOf } from "./writing.js";
@@ -21,7 +22,7 @@ export function readAlone(run: Run, doc: ProseMirrorNode, block: ProseMirrorNode
   if ("unreadable" in writing) {
     const { markdown } = writing;
     const piece = { markdown, place: "inside", footnotes: footnotesOf(run, doc) } as const;
-    const [{ refused }] = run.text.readPieces([{ ...piece, source: "stored" }]);
+    const refused = refusedIn(run.text.readPieces([{ ...piece, source: "stored" }])[0]);
     const cause = refused ? readerRefusal(run, piece, refused) : schemaRefusal(writing.unreadable);
     const unreadable = cause.message;
     return { unreadable, pads: refused?.kind === "cells", reshaped: unreadable };

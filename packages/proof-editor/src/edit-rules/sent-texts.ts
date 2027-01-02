@@ -1,5 +1,6 @@
 import { labelKey } from "../piece-reader.js";
 import type { Reading } from "../server-text.js";
+import { refusedIn } from "./fragment.js";
 import type { AgentChange, Change, Need } from "./messages.js";
 import { findQuote } from "./quotes.js";
 import { EditRefused, Lacking, type Run } from "./run.js";
@@ -84,7 +85,7 @@ export function readSentTexts(run: Run): void {
     const mayDefine = text.includes("[^");
     if (!mayDefine && (run.whole || !text.includes(":::"))) continue;
     const reading = readAlone(run, text);
-    if (reading.refused !== undefined) continue;
+    if (refusedIn(reading) !== undefined) continue;
     for (const label of labelsDefined(reading)) {
       if (!labels.has(labelKey(label))) labels.set(labelKey(label), label);
     }

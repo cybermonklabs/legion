@@ -1,7 +1,7 @@
 import type { SourceBlock } from "@legion/contracts/dispatch-editor-text";
 import { Fragment, type Mark, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { withoutUnwrittenMarks } from "../read-back.js";
-import { footnotesFor, notADocument, spend } from "./fragment.js";
+import { footnotesFor, notADocument, refusedIn, spend } from "./fragment.js";
 import { spaceAtTheEnd, spaceAtTheStart, trimmed } from "./matches.js";
 import type { AgentChange } from "./messages.js";
 import { quoted } from "./quoted.js";
@@ -179,7 +179,7 @@ function continued(run: Run, line: Nodes, written: string, { start, end }: Edges
   };
   const opening = start ? [] : textOf(written.slice(0, first));
   const ending = end ? [] : textOf(written.slice(last));
-  return Fragment.fromArray([...opening, ...line, ...ending]).children;
+  return Fragment.fromArray([...opening, ...line, ...ending]).content;
 }
 
 function htmlLine(run: Run, markdown: string, footnotes: readonly string[]): Nodes {
@@ -198,7 +198,7 @@ function htmlLine(run: Run, markdown: string, footnotes: readonly string[]): Nod
   if (blocks.length > 1) {
     throw refused(`outside Proof schema: inline markdown forms ${blocks.length} paragraphs`);
   }
-  return blocks[0].content.cut(2).children;
+  return blocks[0].cut(2).children;
 }
 
 function isLine([first, ...others]: Nodes): boolean {
@@ -242,10 +242,11 @@ export function readNewText(
   const piece = { markdown, place, footnotes } as const;
   const [reading] = run.text.readPieces([{ ...piece, source: "sent" }]);
   const { blocks, links } = reading;
-  if (reading.refused?.kind === "html" && !links) {
+  const refused = refusedIn(reading);
+  if (refused?.kind === "html" && !links) {
     return { ...own, line: lineOf(htmlLine(run, markdown, footnotes), markdown) };
   }
-  if (reading.refused === undefined && !isLine(blocks)) return { ...own, blocks };
+  if (refused === undefined && !isLine(blocks)) return { ...own, blocks };
   spend(run, piece, reading, (refusal) => notADocument("with", refusal));
   const line = blocks[0]?.children ?? [];
   if (links) {
