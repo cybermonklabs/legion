@@ -60,9 +60,11 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 		// For the wait the sweep had left when it sent the hold, less the time since this request
 		// came, from when Dispatch records it on the database's clock, as main's Dispatch recorded
 		// the wait at the refusal; its end the answer hands back for the sweep to keep (Recorded).
-		// The sweep measures the wait as GitHub's clock reads it, where GitHub sent its Date
-		// (redeliver's githubWait), so no offset between two clocks moves the hold: B2
-		// (redeliver.AppHoldEnd), 0 refused App-JWT requests an hour. Where GitHub sent no Date but
+		// The sweep measures the wait as its client read it at the refusal, no longer than
+		// GitHub's wait as GitHub's clock reads it where GitHub sent its Date (redeliver's
+		// appLimitWait), less the time since the sweep met the limit on its monotonic clock, so no
+		// offset between two clocks moves the hold but the clock limit (redeliver.AppHoldEnd): B2,
+		// 0 refused App-JWT requests an hour on a correct clock. Where GitHub sent no Date but
 		// named an end, or the sweep is of an earlier build that forwards every end GitHub named,
 		// until that end plus a second on the database's clock (B2b); and until the end Dispatch
 		// recorded for the limit before, where the sweep hands one.

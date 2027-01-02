@@ -178,8 +178,10 @@ func TestAStrikeThatCannotLandWithinItsBoundIsGivenUp(t *testing.T) {
 // first to forward it again. Here the bucket stalls every write of the hold past the strike's
 // bound, Dispatch's hold service refuses the first forward and takes later ones, and the loop's
 // interval is an hour. Once the loop waits for its next pass, two seconds on its clock must bring
-// GitHub's ten-minute limit to Dispatch within 5 s, with no second listing. Fails with the control
-// that drops the retry (controls/fb15/fb15-7-no-forward-retry.patch), under which no forward
+// GitHub's ten-minute limit to Dispatch within 5 s, with no second listing. The loop arms the
+// retry before the pass's timer, so the retry must be armed, two seconds on, when the test sees
+// the pass's timer, before the clock moves. Fails with the control that drops the retry
+// (controls/fb17/fb15-7-no-forward-retry.patch), under which no retry is armed and no forward
 // comes before the next pass.
 func TestTheLoopForwardsAnAppLimitItCouldNeitherStoreNorForwardWithinSeconds(t *testing.T) {
 	t.Parallel()
@@ -224,9 +226,12 @@ func TestTheLoopForwardsAnAppLimitItCouldNeitherStoreNorForwardWithinSeconds(t *
 		t.Fatal("UNKNOWN: the loop's first pass sent Dispatch no forward within 30 s")
 	}
 	up.Store(true)
-	h.clock.AwaitArmedWhere(t, "the loop to wait for its next pass", func(armed []time.Time) bool {
+	armed := h.clock.AwaitArmedWhere(t, "the loop to wait for its next pass", func(armed []time.Time) bool {
 		return slices.ContainsFunc(armed, func(at time.Time) bool { return at.Sub(start) > time.Minute })
 	})
+	if retry := h.clock.Now().Add(2 * time.Second); !slices.ContainsFunc(armed, retry.Equal) {
+		t.Fatalf("the loop waits for its next pass with the timers %v armed, want its forward's retry at %s among them", armed, retry.Format(time.RFC3339Nano))
+	}
 	if entry, err := h.state.Get("hold"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("UNKNOWN: the bucket holds %v (%v) though every write of the hold stalls past the strike's bound", entry, err)
 	}
