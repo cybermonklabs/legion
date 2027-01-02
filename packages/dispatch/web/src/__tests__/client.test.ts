@@ -3272,8 +3272,6 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
   const stub = stubFetch(() => new Response(null, { status: 202 }));
   const api = createApiClient(stub.fetch);
 
-  await api.unsubscribeIssueSession("CORE-1", "planner/1", keyed("press-1"));
-  await api.unsubscribeArtifactSession("artifact-1", "planner/1", keyed("press-2"));
   await api.releaseIssueClaim("CORE-1", keyed("press-3"));
   await api.disconnectGitHubAccount(keyed("press-4"));
   await api.revokeAgentToken("token-1", keyed("press-5"));
@@ -3286,18 +3284,6 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
       path,
     }))
   ).toEqual([
-    {
-      keepalive: true,
-      key: "press-1",
-      method: "DELETE",
-      path: "/api/v2/issues/CORE-1/subscribers/planner%2F1",
-    },
-    {
-      keepalive: true,
-      key: "press-2",
-      method: "DELETE",
-      path: "/api/v2/artifacts/artifact-1/subscribers/planner%2F1",
-    },
     {
       keepalive: true,
       key: null,
@@ -3314,11 +3300,13 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
   ]);
 });
 
-test("API client ends an agent's follow of a question under its key, by a PUT that says what the node is", async () => {
+test("API client ends what an agent follows under its key, by a PUT that says what the node is", async () => {
   const stub = stubFetch(() => Response.json({ state: "stopped" }));
   const api = createApiClient(stub.fetch);
 
   await api.removeAskFollower("ask-1", "planner/1", keyed("press-1"));
+  await api.unsubscribeIssueSession("CORE-1", "planner/1", keyed("press-2"));
+  await api.unsubscribeArtifactSession("artifact-1", "planner/1", keyed("press-3"));
 
   expect(
     stub.requests.map(({ body, init, path }) => ({
@@ -3328,15 +3316,19 @@ test("API client ends an agent's follow of a question under its key, by a PUT th
       method: init?.method,
       path,
     }))
-  ).toEqual([
-    {
-      body: { kind: "ask", state: "stopped" },
+  ).toEqual(
+    [
+      { key: "press-1", kind: "ask", node: "ask-1" },
+      { key: "press-2", kind: "issue", node: "CORE-1" },
+      { key: "press-3", kind: "artifact", node: "artifact-1" },
+    ].map(({ key, kind, node }) => ({
+      body: { kind, state: "stopped" },
       keepalive: true,
-      key: "press-1",
+      key,
       method: "PUT",
-      path: "/api/v2/follows/planner%2F1/ask-1",
-    },
-  ]);
+      path: `/api/v2/follows/planner%2F1/${node}`,
+    }))
+  );
 });
 
 test("API client exposes the current state with a stale state-write conflict", async () => {

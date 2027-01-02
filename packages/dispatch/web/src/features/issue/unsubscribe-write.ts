@@ -7,7 +7,7 @@ import {
   unsubscribeNameOfEarlierWrite,
 } from "./unsubscribe-words";
 
-const EARLIER_PATH = /^\/api\/v1\/(artifacts|issues)\/([^/]+)\/subscribers\/([^/]+)$/u;
+const EARLIER_PATH = /^\/api\/v[12]\/(artifacts|issues)\/([^/]+)\/subscribers\/([^/]+)$/u;
 
 export function subscribersOf(id: string): string {
   return `subscribers:${id}`;
@@ -23,6 +23,7 @@ function adoptEarlierWrite(kept: KeptWrite): KeptWrite | undefined {
     ...kept,
     carried: null,
     keyed: true,
+    ...(owners === "issues" ? { issue: owner } : {}),
     kind: "unsubscribe",
     label: unsubscribeNameOfEarlierWrite(kept.label),
     request: requestOf(owner, session),

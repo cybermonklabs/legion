@@ -158,12 +158,8 @@ const DELETES: Readonly<Record<DeleteRoute, Send>> = {
   "/api/v1/issues/{key}/claim": (api, bounds) => api.releaseIssueClaim("CORE-1", bounds),
   "/api/v1/projects/{key}/legion/daemon": (api, bounds) => api.deleteLegionDaemon("CORE", bounds),
   "/api/v2/artifacts/{id}": (api, bounds) => api.deleteArtifact("artifact-1", bounds),
-  "/api/v2/artifacts/{id}/subscribers/{session_id}": (api, bounds) =>
-    api.unsubscribeArtifactSession("artifact-1", "planner", bounds),
   "/api/v2/comments/{id}": (api, bounds) => api.send(deleteCommentRequest("comment-1"), bounds),
   "/api/v2/credential-grants/{id}": (api, bounds) => api.revokeCredentialGrant("grant-1", bounds),
-  "/api/v2/issues/{key}/subscribers/{session_id}": (api, bounds) =>
-    api.unsubscribeIssueSession("CORE-1", "planner", bounds),
   "/api/v2/machine-logins/{id}": (api, bounds) => api.revokeMachineLogin("login-1", bounds),
   "/api/v2/me/github-account": (api, bounds) => api.disconnectGitHubAccount(bounds),
   "/api/v2/me/push-subscriptions/{id}": (api, bounds) =>

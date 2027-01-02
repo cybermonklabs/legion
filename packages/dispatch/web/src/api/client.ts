@@ -773,17 +773,11 @@ function endedFollowRequest(
 }
 
 export function unsubscribeIssueRequest(key: string, sessionId: string): WriteRequest<void> {
-  return writeRequest("delete", "/api/v2/issues/{key}/subscribers/{session_id}", {
-    key,
-    session_id: sessionId,
-  });
+  return endedFollowRequest("issue", key, sessionId);
 }
 
 export function unsubscribeArtifactRequest(id: string, sessionId: string): WriteRequest<void> {
-  return writeRequest("delete", "/api/v2/artifacts/{id}/subscribers/{session_id}", {
-    id,
-    session_id: sessionId,
-  });
+  return endedFollowRequest("artifact", id, sessionId);
 }
 
 export function revokeMachineLoginRequest(credentialId: string): WriteRequest<void> {

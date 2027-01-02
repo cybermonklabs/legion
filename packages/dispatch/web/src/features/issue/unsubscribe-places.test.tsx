@@ -109,7 +109,7 @@ let sent: Sent[] = [];
 let answer: () => Promise<Response> = () => Promise.reject(new Error("no answer was given"));
 let mocks: Pick<Mock<() => unknown>, "mockRestore">[] = [];
 
-const taken = async (): Promise<Response> => new Response(null, { status: 202 });
+const taken = async (): Promise<Response> => Response.json({ state: "stopped" });
 const lost = (): Promise<Response> => Promise.reject(new TypeError("Failed to fetch"));
 const refusedBeforeKey = (code: string, status: number) => async (): Promise<Response> =>
   Response.json({ code, error: "refused" }, { status });
@@ -128,7 +128,7 @@ beforeEach(() => {
   sent = [];
   const network = globalThis.fetch;
   const answered = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    if (init?.method !== "DELETE") return network(input, init);
+    if (init?.method !== "PUT") return network(input, init);
     sent.push({
       keepalive: init.keepalive,
       key: new Headers(init.headers).get("Idempotency-Key"),
@@ -288,6 +288,7 @@ async function openQuestion(owner: {
 }
 
 interface ListPlace {
+  readonly earlier: string;
   readonly from: string;
   readonly name: string;
   readonly open: () => Promise<OpenPlace>;
@@ -297,15 +298,17 @@ interface ListPlace {
 }
 
 const ON_ISSUE = {
+  earlier: `/issues/CORE-1/subscribers/${AGENT}`,
   from: "CORE-1",
   owner: { artifact_id: null, issue_key: "CORE-1" },
-  path: `/api/v2/issues/CORE-1/subscribers/${AGENT}`,
+  path: `/api/v2/follows/${AGENT}/CORE-1`,
   saved: "CORE-1",
 } as const;
 
 const ON_DOCUMENT = {
+  earlier: `/artifacts/${DOCUMENT.id}/subscribers/${AGENT}`,
   owner: { artifact_id: DOCUMENT.id, issue_key: null },
-  path: `/api/v2/artifacts/${DOCUMENT.id}/subscribers/${AGENT}`,
+  path: `/api/v2/follows/${AGENT}/${DOCUMENT.id}`,
 } as const;
 
 const LISTS: ListPlace[] = [
@@ -562,7 +565,7 @@ test.each(LISTS)(
       }
 
       listed = [TESTER];
-      await act(async () => held.resolve(await refusedWith("SUBSCRIBER_NOT_FOUND", 404)()));
+      await act(async () => held.resolve(await refusedWith("NOT_REMOVABLE", 409)()));
       await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
       await waitFor(() => expect(other()).not.toHaveAttribute("aria-disabled", "true"));
       expect(sent).toHaveLength(1);
@@ -596,22 +599,19 @@ test.each(LISTS)(
 );
 
 test.each(LISTS)(
-  "$name says that Dispatch did not take a request for an agent that is not subscribed, and the agent leaves the list",
+  "$name takes a request for an agent that is no longer subscribed as made, and the agent leaves the list",
   async (place) => {
     answer = async () => {
       listed = [];
-      return Response.json(
-        { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" },
-        { status: 404 }
-      );
+      return taken();
     };
     const page = await place.open();
     try {
       await confirmUnsubscribe(page, userEvent.setup());
       await waitFor(() => expect(within(page.container).queryByText("Planner")).toBeNull());
-      expect(alertText(page)).toBe(NOT_TAKEN);
+      expect(alertText(page)).toBeNull();
       expect(sent).toHaveLength(1);
-      expect(pendingRows(page)).toEqual([notSaved(place)]);
+      expect(pendingRows(page)).toEqual([]);
     } finally {
       page.close();
     }
@@ -710,7 +710,6 @@ test.each(
       { code: "SESSION_SCOPE", outcome: "may have been saved", status: 403 },
       { code: "ISSUE_NOT_FOUND", outcome: "may have been saved", status: 404 },
       { code: "NOT_REMOVABLE", outcome: "was not taken", status: 409 },
-      { code: "SUBSCRIBER_NOT_FOUND", outcome: "was not taken", status: 404 },
     ].map((refusal) => ({ ...place, refusal }))
   )
 )(
@@ -751,7 +750,7 @@ test.each(LISTS)(
       await tick(5_000);
       expect(alertText(page)).toBe(`${LOST} ${NEW_REQUEST}`);
       const first = sent.length;
-      answer = refusedWith("SUBSCRIBER_NOT_FOUND", 404);
+      answer = refusedWith("NOT_REMOVABLE", 409);
       await press(within(page.container).getByRole("button", { name: "Retry" }));
       await tick(1_000);
       expect(sent).toHaveLength(first + 1);
@@ -863,7 +862,7 @@ test.each(LISTS)(
       await stopTheLateWrite(page.client);
       expect(alertText(page)).toBe(`${LOST} ${SAME_KEY}`);
       expect(pendingRows(page)).toEqual([notConfirmed(place, SAME_KEY)]);
-      answer = refusedWith("SUBSCRIBER_NOT_FOUND", 404);
+      answer = refusedWith("NOT_REMOVABLE", 409);
       await retryInPending(page);
       await tick(1_000);
       expect(alertText(page)).toBe(NOT_TAKEN);
@@ -907,7 +906,7 @@ test.each(LISTS)(
 
 const ENDINGS = [
   { ending: "taken", ends: taken, rows: 0 },
-  { ending: "refused with a 404", ends: refusedWith("SUBSCRIBER_NOT_FOUND", 404), rows: 1 },
+  { ending: "refused with a 404", ends: refusedWith("ISSUE_NOT_FOUND", 404), rows: 1 },
 ] as const;
 
 test.each(LISTS.flatMap((place) => ENDINGS.map((ending) => ({ ...ending, ...place }))))(
@@ -1103,7 +1102,7 @@ test.each(LISTS)(
       const answers = new Map<string, ReturnType<typeof Promise.withResolvers<Response>>>();
       answer = () => {
         const held = Promise.withResolvers<Response>();
-        answers.set(sent.at(-1)?.path.split("/").at(-1) ?? "", held);
+        answers.set(sent.at(-1)?.path.split("/").at(-2) ?? "", held);
         return held.promise;
       };
       const settle = async (agent: Subscriber, response: Promise<Response>) => {
@@ -1248,7 +1247,7 @@ test.each([
   }
 );
 
-type EarlierPress = Pick<ListPlace, "name" | "owner" | "path" | "saved">;
+type EarlierPress = Pick<ListPlace, "earlier" | "name" | "owner" | "path" | "saved">;
 
 const EARLIER_PRESSES: EarlierPress[] = [
   { ...ON_ISSUE, name: "the issue page, its Details or a question on an issue" },
@@ -1257,7 +1256,7 @@ const EARLIER_PRESSES: EarlierPress[] = [
 ];
 
 function keepEarlierPress(
-  { owner, path, saved }: EarlierPress,
+  { earlier, owner, saved }: EarlierPress,
   state: KeptState,
   pressedAgo = 0
 ): void {
@@ -1274,7 +1273,7 @@ function keepEarlierPress(
     made: "saved",
     presentation: "indicator",
     pressedAt: Date.now() - pressedAgo,
-    request: { method: "DELETE", path: path.replace("/api/v2/", "/api/v1/") },
+    request: { method: "DELETE", path: `/api/v1${earlier}` },
     sent: true,
     state,
     target: null,
@@ -1295,6 +1294,7 @@ function takeUpKeptWrites(): RenderResult {
 }
 
 function keepUnsentPress({ owner, path, saved }: ListPlace): void {
+  const kind = owner.issue_key === null ? "artifact" : "issue";
   const key = newSendKey();
   const kept = {
     carried: null,
@@ -1308,7 +1308,7 @@ function keepUnsentPress({ owner, path, saved }: ListPlace): void {
     made: "saved",
     presentation: "indicator",
     pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
-    request: { method: "DELETE", path },
+    request: { body: { kind, state: "stopped" }, method: "PUT", path },
     sent: false,
     state: { status: "sending" },
     subject: `subscribers:${owner.issue_key ?? owner.artifact_id}`,
@@ -1364,7 +1364,6 @@ test.each(EARLIER_PRESSES)(
 );
 
 test.each([
-  ["SUBSCRIBER_NOT_FOUND", 404],
   ["NOT_REMOVABLE", 409],
   ["SESSION_SCOPE", 403],
 ] as const)(

@@ -25,11 +25,11 @@ import { stopTrying } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { loadsDocument } from "./traffic";
 import {
+  followPath,
   plantOlderBuildRemoval,
   reportUnsubscribeRequest,
   requestElsewhere,
   type SubscriptionOwner,
-  subscriberPath,
   subscriptionEvents,
 } from "./unsubscribe-requests";
 import { withAlice } from "./users";
@@ -240,7 +240,7 @@ interface Answers {
   readonly letThrough: () => void;
 }
 
-const pressPath = ({ owner }: Subscription) => subscriberPath(owner, WORKER.session_id);
+const pressPath = ({ owner }: Subscription) => followPath(owner, WORKER.session_id);
 
 async function interceptPress(
   page: Page,
@@ -253,7 +253,7 @@ async function interceptPress(
   await page.route(
     (url) => url.pathname === pressPath(seeded),
     async (route) => {
-      if (through || route.request().method() !== "DELETE") return route.fallback();
+      if (through) return route.fallback();
       const answer = await route.fetch();
       statuses.push(answer.status());
       if (lose !== "hold") return route.abort("failed");
@@ -352,7 +352,7 @@ for (const place of PLACES) {
 
   for (const lost of [false, true]) {
     // SLOW(>=2s): a page load, and the wait of the page before it repeats a send that got no answer.
-    test(`${place.name} says that Dispatch did not take a request for an agent that is not subscribed${lost ? ", also after a send that never reached it" : ""}, and the agent leaves the list`, async ({
+    test(`${place.name} takes a request for an agent that is not subscribed as done${lost ? ", also after a send that never reached it" : ""}, and the agent leaves the list`, async ({
       browser,
     }) => {
       const seeded = await place.seed();
@@ -361,23 +361,21 @@ for (const place of PLACES) {
         await page.route(
           (url) => url.pathname === pressPath(seeded),
           async (route) => {
-            if (route.request().method() !== "DELETE") return route.fallback();
             sends += 1;
             await setInterests([]);
             return lost && sends === 1 ? route.abort("failed") : route.fallback();
           }
         );
         const { list } = await place.open(page, seeded);
-        const answered = answerTo(page, "DELETE", pressPath(seeded));
+        const answered = answerTo(page, "PUT", pressPath(seeded));
         await pressUnsubscribe(page, list);
         const answer = await answered;
-        expect(answer.status()).toBe(404);
-        expect(await answer.json()).toMatchObject({ code: "SUBSCRIBER_NOT_FOUND" });
+        expect(answer.status()).toBe(200);
+        expect(await answer.json()).toMatchObject({ state: "stopped" });
         expect(sends, "the sends of the press").toBe(lost ? 2 : 1);
         await expect(workerIn(list)).toHaveCount(0);
-        await expect(refusal(page)).toContainText(NOT_TAKEN);
-        const kept = `Not saved: ${REQUESTED_LINE} from ${place.saved} — ${NOT_TAKEN}`;
-        await expect(pendingWrites(page).getByText(kept, { exact: true })).toBeVisible();
+        await expect(refusal(page)).toHaveCount(0);
+        await expect(pendingWrites(page)).toHaveCount(0);
         expect(await subscriptionEvents(seeded.owner)).toEqual([]);
       });
     });
@@ -403,14 +401,13 @@ for (const place of PLACES) {
       for (const { agent, code, status } of REFUSED_REPEATS) {
         const line = `Unsubscribe requested for ${agent.title} from ${place.saved}`;
         await test.step(`${agent.title}'s repeat is refused with ${status}`, async () => {
-          const path = subscriberPath(seeded.owner, agent.session_id);
+          const path = followPath(seeded.owner, agent.session_id);
           const repeated = Promise.withResolvers<void>();
           const refused = Promise.withResolvers<void>();
           let sends = 0;
           await page.route(
             (url) => url.pathname === path,
             async (route) => {
-              if (route.request().method() !== "DELETE") return route.fallback();
               sends += 1;
               if (sends === 1) {
                 expect((await route.fetch()).status()).toBe(202);
@@ -446,7 +443,7 @@ for (const place of PLACES) {
 
       await test.step("a Retry on the page takes its row along", async () => {
         await page.unrouteAll({ behavior: "ignoreErrors" });
-        const taken = answerTo(page, "DELETE", subscriberPath(seeded.owner, OTHER.session_id));
+        const taken = answerTo(page, "PUT", followPath(seeded.owner, OTHER.session_id));
         await retryBeside(refusal(page)).click();
         expect((await taken).status()).toBe(202);
         await expectPendingRows(page, rows.slice(0, 1));
@@ -516,7 +513,7 @@ test("a stopped press on a question keeps its words and its Retry once the last 
     await expect(list.getByRole("button", agents)).toHaveCount(0);
     await expect(refusalText(page)).toHaveText(`${LOST} ${SAME_KEY}`);
     press.letThrough();
-    const again = replayed(page, "DELETE", pressPath(seeded));
+    const again = replayed(page, "PUT", pressPath(seeded));
     await list.getByRole("button", { exact: true, name: "Retry" }).click();
     expect((await again).status()).toBe(202);
     await expect(pendingWrites(page)).toHaveCount(0);
@@ -531,7 +528,7 @@ test("a Retry after every answer to a press was lost repeats the one request", a
   await withAlice(browser, async (page) => {
     const press = await loseEveryAnswer(page, seeded);
     press.letThrough();
-    const again = replayed(page, "DELETE", subscriberPath(seeded.owner, WORKER.session_id));
+    const again = replayed(page, "PUT", followPath(seeded.owner, WORKER.session_id));
     await refusal(page).getByRole("button", { exact: true, name: "Retry" }).click();
     expect((await again).status()).toBe(202);
     await expect(refusal(page)).toHaveCount(0);
@@ -553,7 +550,7 @@ test("a Retry once the key of a press is over 24 hours old says that it makes a 
     await expect(refusalText(page)).toHaveText(`${LOST} ${NEW_REQUEST}`);
     expect(await subscriptionEvents(seeded.owner)).toEqual(["subscription.remove_requested"]);
 
-    const anew = answerTo(page, "DELETE", subscriberPath(seeded.owner, WORKER.session_id));
+    const anew = answerTo(page, "PUT", followPath(seeded.owner, WORKER.session_id));
     await retry.click();
     expect((await anew).status()).toBe(202);
     await expect(refusal(page)).toHaveCount(0);
@@ -842,8 +839,7 @@ for (const { button, place, text } of [
       let reads = 0;
       let sends = 0;
       await page.route(
-        (url) =>
-          /\/(?:asks\/[^/]+|follows\/[^/]+\/[^/]+|subscribers(?:\/[^/]+)?)$/u.test(url.pathname),
+        (url) => /\/(?:asks\/[^/]+|follows\/[^/]+\/[^/]+|subscribers)$/u.test(url.pathname),
         async (route) => {
           if (route.request().method() === "GET") {
             reads += 1;
@@ -917,9 +913,8 @@ test("a question keeps the text and the Retry of a refused unsubscribe once its 
     );
     expect(unfollowed.status(), "the asker no longer follows its question").toBe(204);
     await page.route(
-      (url) => url.pathname === subscriberPath(seeded.owner, WORKER.session_id),
+      (url) => url.pathname === followPath(seeded.owner, WORKER.session_id),
       async (route) => {
-        if (route.request().method() !== "DELETE") return route.fallback();
         await setInterests([]);
         return route.fulfill(refusedOnce);
       }

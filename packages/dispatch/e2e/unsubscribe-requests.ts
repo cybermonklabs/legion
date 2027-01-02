@@ -10,25 +10,24 @@ export type SubscriptionOwner =
 
 type OpenRequests = Result<"/api/v2/agents/{session_id}/unsubscribe-requests", "get">;
 
-export function subscriberPath(owner: SubscriptionOwner, sessionId: string): string {
-  return owner.kind === "issue"
-    ? routeUrl("/api/v2/issues/{key}/subscribers/{session_id}", {
-        key: owner.key,
-        session_id: sessionId,
-      })
-    : routeUrl("/api/v2/artifacts/{id}/subscribers/{session_id}", {
-        id: owner.id,
-        session_id: sessionId,
-      });
+export function followPath(owner: SubscriptionOwner, sessionId: string): string {
+  return routeUrl("/api/v2/follows/{follower}/{node}", {
+    follower: sessionId,
+    node: owner.kind === "issue" ? owner.key : owner.id,
+  });
 }
 
 export async function requestElsewhere(owner: SubscriptionOwner, sessionId: string): Promise<void> {
-  const path = subscriberPath(owner, sessionId);
+  const path = followPath(owner, sessionId);
   const response = await fetch(new URL(path, baseUrl), {
-    headers: await userHeaders("bob"),
-    method: "DELETE",
+    body: JSON.stringify({
+      kind: owner.kind === "issue" ? "issue" : "artifact",
+      state: "stopped",
+    }),
+    headers: { ...(await userHeaders("bob")), "Content-Type": "application/json" },
+    method: "PUT",
   });
-  expect(response.status, `DELETE ${path} answered ${await response.text()}`).toBe(202);
+  expect(response.status, `PUT ${path} answered ${await response.text()}`).toBe(202);
 }
 
 const asProgram = {

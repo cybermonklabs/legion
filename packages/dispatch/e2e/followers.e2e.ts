@@ -136,8 +136,8 @@ test("the ask card lists the issue's subscribers and marks one whose unsubscribe
 
     const requested = page.waitForRequest(
       (request) =>
-        request.method() === "DELETE" &&
-        request.url().endsWith(`/api/v2/issues/${issue.key}/subscribers/${watcher}`)
+        request.method() === "PUT" &&
+        request.url().endsWith(`/api/v2/follows/${watcher}/${issue.key}`)
     );
     await viaIssue.getByRole("button", { name: "Unsubscribe" }).click();
     const dialog = page.getByRole("dialog", { name: "Unsubscribe" });

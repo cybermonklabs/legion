@@ -3426,8 +3426,8 @@ test("an Unsubscribe whose write lands after a live update took away the control
 
       const write = await holdFirstRequest(
         page,
-        new RegExp(`/api/v2/issues/${key}/subscribers/${UNSUBSCRIBED.session_id}(\\?|$)`),
-        { method: "DELETE" }
+        new RegExp(`/api/v2/follows/${UNSUBSCRIBED.session_id}/${key}(\\?|$)`),
+        { method: "PUT" }
       );
       await leaving.focus();
       await page.keyboard.press("Enter");

@@ -1926,19 +1926,15 @@ test.each([
 test("a resent unsubscribe is refused by a 404, since its key would answer for a first try that landed", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
-    const remove: WriteRequest = {
-      method: "DELETE",
-      path: "/api/v2/issues/CORE-1/subscribers/planner",
-    };
     const refused = resentToNothing(
       writes,
-      remove,
-      "SUBSCRIBER_NOT_FOUND",
+      unsubscribeRequest,
+      "ISSUE_NOT_FOUND",
       unsubscribeWrite.kind
     ).catch((error: unknown) => error);
     await tick(1_500);
     const refusal = await refused;
-    expect(refusal).toMatchObject({ code: "SUBSCRIBER_NOT_FOUND", status: 404 });
+    expect(refusal).toMatchObject({ code: "ISSUE_NOT_FOUND", status: 404 });
     expect(refusedByDispatch(refusal), "the 404 is no verdict").toBe(true);
     expect(row(writes)).toMatchObject({ status: "refused" });
   });
@@ -3386,8 +3382,9 @@ const earlierUnsubscribe: WriteRequest = {
 };
 
 const unsubscribeRequest: WriteRequest = {
-  method: "DELETE",
-  path: "/api/v2/issues/CORE-1/subscribers/planner",
+  body: { kind: "issue", state: "stopped" },
+  method: "PUT",
+  path: "/api/v2/follows/planner/CORE-1",
 };
 
 const access: WriteRequest = {
@@ -3529,33 +3526,37 @@ test.each([true, false])(
   }
 );
 
-test("an unsubscribe that an earlier build kept is sent as this build's own, under its key", async () => {
-  await onFakeClock(async () => {
-    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
-    const tab = keptTab();
-    const key = keyMinted(Date.now());
-    try {
-      keptUnsubscribe(tab, key);
-      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
-      writes.resume("alice");
-      await settle();
-      const own = {
-        key,
-        keyed: true,
-        kind: "unsubscribe",
-        label: "Unsubscribe requested for Planner from CORE-1",
-      };
-      expect(writes.rows()).toMatchObject([{ ...own, issue: "CORE-1", status: "sending" }]);
-      expect(tab.kept(key)).toMatchObject({ ...own, request: unsubscribeRequest });
-      expect(send.mock.calls.map(([request, bounds]) => [request, bounds.key])).toEqual([
-        [unsubscribeRequest, key],
-      ]);
-    } finally {
-      send.mockRestore();
-      tab.close();
-    }
-  });
-});
+test.each(["v1", "v2"])(
+  "an unsubscribe that an earlier build kept for %s is sent as this build's own, under its key",
+  async (version) => {
+    await onFakeClock(async () => {
+      const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+      const tab = keptTab();
+      const key = keyMinted(Date.now());
+      try {
+        const path = earlierUnsubscribe.path.replace("v1", version);
+        keptUnsubscribe(tab, key, { request: { ...earlierUnsubscribe, path } });
+        const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+        writes.resume("alice");
+        await settle();
+        const own = {
+          key,
+          keyed: true,
+          kind: "unsubscribe",
+          label: "Unsubscribe requested for Planner from CORE-1",
+        };
+        expect(writes.rows()).toMatchObject([{ ...own, issue: "CORE-1", status: "sending" }]);
+        expect(tab.kept(key)).toMatchObject({ ...own, request: unsubscribeRequest });
+        expect(send.mock.calls.map(([request, bounds]) => [request, bounds.key])).toEqual([
+          [unsubscribeRequest, key],
+        ]);
+      } finally {
+        send.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
 
 test("an unsubscribe that an earlier build kept long ago is kept as this build's own, may have been saved, and its Retry is a new write", async () => {
   await onFakeClock(async () => {
