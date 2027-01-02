@@ -46,6 +46,9 @@ func (h artifactHandlers) list(ctx context.Context, in *artifacts.ListInput) (*a
 	if err != nil {
 		return nil, err
 	}
+	if strings.HasPrefix(in.Sort, "-") {
+		page.Order = page.Order.Reversed()
+	}
 	filters.page.Limit = page.Limit
 	filters.note(ctx)
 	owner := in.Owner()

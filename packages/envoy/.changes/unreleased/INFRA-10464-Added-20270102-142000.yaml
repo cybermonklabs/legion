@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  GET /api/v2/reference-reads also takes GET /api/v2/artifacts where it reads one artifact by its slug: agent=<session id>&slug=<slug>, or project=<key>&issue=none&slug=<slug>.
+time: 2027-01-02T14:20:00Z
+custom:
+  Issue: INFRA-10464

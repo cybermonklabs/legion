@@ -9,14 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -292,12 +290,7 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 	if !sorts {
 		return route.Orders[0].Fixed
 	}
-	request, err := api.DecodeV2RequestForTest(httptest.NewRequest(http.MethodGet, "/api/v2/list", nil), route)
-	if err != nil {
-		t.Fatalf("GET %s without a query: %v", route.Pattern, err)
-	}
-	decoded, _ := core.DecodedV2(request)
-	order, named := routing.OrderNamed(route.Orders, reflect.ValueOf(decoded.Query).FieldByIndex(sort.Index).Interface().(core.QuerySort))
+	order, named := routing.OrderNamed(route.Orders, sort.Fallback.Interface().(core.QuerySort))
 	return named && order.Fixed
 }
 

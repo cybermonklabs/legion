@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "List documents, files and images, the oldest first, of exactly one of issue=, project=, agent= and ids=. Each artifact is one row: latest_version is the number of its newest version, latest_version_at and latest_version_size are when that version was written and how many bytes it stores, and version_count is how many versions there are. A document has its approval too. The versions themselves are GET /api/v2/artifacts/{id}/versions. A retired document is listed only where slug= names its exact slug or ids= its id, and its row then has retired: true. A deleted document is listed only with include_deleted=true, without its text and its blocks. An issue or a project that does not exist, or that the caller may not see, is 404. An agent's conversation that Dispatch holds no file of, or that the caller may not read, is an empty list. Without slug=, agent= needs the person scope, and no restricted member may send it. total counts the whole list on every page. At a cut the list holds the artifacts that its owner held then, each with its name, its versions and its approval of then. include=blocks gives the blocks of the newest version at the cut, and is refused with 500 FILE_MISSING or 503 FILE_STORE_UNCONFIGURED where that version stores nothing that can be read. include=text and reference= are 400 AS_OF_NOT_SERVED, and so is agent= without slug=. A document deleted at the cut is listed only with include_deleted=true. An artifact whose delete kept no row of it is not listed. An issue or a project made after the cut is 404. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_INPUT. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/approval/documents, /items/*/approval/content_sha256, /items/*/approval/content_sha256_source, /items/*/blocks/*/token, /items/*/blocks/*/embedding, /items/*/blocks/*/id, /items/*/blocks/*/table/rows/*/id, /items/*/blocks/*/table/rows/*/cells/*/id, /items/*/blocks/*/references. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+    "description": "List documents, files and images, the oldest first or, with sort=-created_at, the newest, of exactly one of issue=, project=, agent= and ids=. Each artifact is one row: latest_version is the number of its newest version, latest_version_at and latest_version_size are when that version was written and how many bytes it stores, and version_count is how many versions there are. A document has its approval too. The versions themselves are GET /api/v2/artifacts/{id}/versions. A retired document is listed only where slug= names its exact slug or ids= its id, and its row then has retired: true. A deleted document is listed only with include_deleted=true, without its text and its blocks. An issue or a project that does not exist, or that the caller may not see, is 404. An agent's conversation that Dispatch holds no file of, or that the caller may not read, is an empty list. Without slug=, agent= needs the person scope, and no restricted member may send it. total counts the whole list on every page. At a cut the list holds the artifacts that its owner held then, each with its name, its versions and its approval of then. include=blocks gives the blocks of the newest version at the cut, and is refused with 500 FILE_MISSING or 503 FILE_STORE_UNCONFIGURED where that version stores nothing that can be read. include=text and reference= are 400 AS_OF_NOT_SERVED, and so is agent= without slug=. A document deleted at the cut is listed only with include_deleted=true. An artifact whose delete kept no row of it is not listed. An issue or a project made after the cut is 404. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/approval/documents, /items/*/approval/content_sha256, /items/*/approval/content_sha256_source, /items/*/blocks/*/token, /items/*/blocks/*/embedding, /items/*/blocks/*/id, /items/*/blocks/*/table/rows/*/id, /items/*/blocks/*/table/rows/*/cells/*/id, /items/*/blocks/*/references. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
     "operationId": "getApiV2Artifacts",
     "parameters": [
       {
@@ -26,6 +26,19 @@
         "name": "as_of",
         "in": "query",
         "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "sort",
+        "in": "query",
+        "description": "The order of the rows: created_at lists the oldest first, and -created_at the newest.",
+        "schema": {
+          "default": "created_at",
+          "enum": [
+            "created_at",
+            "-created_at"
+          ],
           "type": "string"
         }
       },
@@ -195,9 +208,6 @@
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
-                },
-                {
-                  "$ref": "#/components/schemas/InputRefusedBodyProblem"
                 }
               ]
             }
@@ -267,9 +277,14 @@
       "FILE_STORE_UNCONFIGURED": 503,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_AS_OF": 400,
       "INVALID_INPUT": 400,
+      "INVALID_LIMIT": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
       "ISSUE_NOT_FOUND": 404,
       "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,

@@ -208,7 +208,7 @@ func TestEachFilterOfTheListNamesItsOwners(t *testing.T) {
 	var filters []string
 	input := reflect.TypeFor[artifacts.ListInput]()
 	for index := range input.NumField() {
-		if key := input.Field(index).Tag.Get("query"); key != "" && !slices.Contains([]string{"project", "agent", "ids"}, key) {
+		if key := input.Field(index).Tag.Get("query"); key != "" && !slices.Contains([]string{"project", "agent", "ids", "sort"}, key) {
 			filters = append(filters, key)
 		}
 	}
@@ -250,6 +250,7 @@ func TestTheListOfArtifactsRefusesAQueryInDoubt(t *testing.T) {
 		{"project=TEST&offset=1", http.StatusBadRequest, "QUERY_KEY_UNKNOWN", []string{"offset"}},
 		{"project=TEST&limit=201", http.StatusBadRequest, "INVALID_INPUT", []string{"200"}},
 		{"project=TEST&limit=21&include=text", http.StatusBadRequest, "INVALID_INPUT", []string{"20"}},
+		{"project=TEST&sort=name", http.StatusBadRequest, "INVALID_INPUT", []string{"created_at"}},
 		{"project=TEST&limit=-1", http.StatusBadRequest, "INVALID_INPUT", nil},
 		{"issue=TEST-9999", http.StatusNotFound, "ISSUE_NOT_FOUND", nil},
 		{"project=NOSUCH", http.StatusNotFound, "PROJECT_NOT_FOUND", nil},
