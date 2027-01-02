@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -82,7 +80,7 @@ func (h *Routes) EditV2(w http.ResponseWriter, r *http.Request, input EditAskV2I
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	edited := &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(ctx context.Context, _ pgx.Tx, reads *asks.Reads, written asking.Written) (any, error) {
+	edited := &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(ctx context.Context, reads *asks.Reads, written asking.Written) (any, error) {
 		written.Position = position
 		row, err := h.WrittenV2(ctx, r, reads, written)
 		return displaymodel.AskEditV2{AskWriteV2: row, WordsRevision: strconv.Itoa(row.Revision)}, err
@@ -203,7 +201,7 @@ func (h *Routes) PutAskedOf(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &input) {
 		return
 	}
-	handed := &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(ctx context.Context, _ pgx.Tx, reads *asks.Reads, written asking.Written) (any, error) {
+	handed := &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(ctx context.Context, reads *asks.Reads, written asking.Written) (any, error) {
 		ask, err := reads.AskUnchecked(ctx, written.Ask.ID)
 		return h.shaped(r, ask), err
 	}}

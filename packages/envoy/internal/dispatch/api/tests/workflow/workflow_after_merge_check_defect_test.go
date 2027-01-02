@@ -263,10 +263,18 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 
 func TestARepeatOfAFailedResultTellsTheArchitectWhereItsServerEndedBeforeIt(t *testing.T) {
 	t.Parallel()
-	for name, registered := range map[string]bool{"with an architect": true, "with no architect": false} {
+	for name, with := range map[string]struct {
+		registered bool
+		observed   string
+	}{
+		"with an architect":    {registered: true},
+		"with no architect":    {},
+		"with too long a body": {registered: true, observed: strings.Repeat("<", core.KeyedAnswerKept/5)},
+	} {
 		for _, version := range []string{"v1", "v2"} {
 			t.Run(name+" on /api/"+version, func(t *testing.T) {
 				t.Parallel()
+				registered, kept := with.registered, with.observed == ""
 				f := newLateCheck(t, registered)
 				(*api.ServerRequestKeyRenewalForTest(f.Served)) = apitest.PastTheRun
 				deps := api.ServerDepsForTest(f.Served)
@@ -281,6 +289,9 @@ func TestARepeatOfAFailedResultTellsTheArchitectWhereItsServerEndedBeforeIt(t *t
 				*api.ServerBeforeDefectNoticeForTest(f.Served) = func() { hook("before the notice") }
 
 				key, body := uuid.NewString(), apitest.ResultBody("late", "fail", lateCheckMerge, map[string]any{"failed": 1})
+				if !kept {
+					body["observed"] = with.observed
+				}
 				send := func() *httptest.ResponseRecorder {
 					return apitest.KeyedRequest(t, f.Handler, http.MethodPost, "/api/"+version+"/issues/"+f.Issue.Key+"/results", body, "alice", key)
 				}
@@ -309,7 +320,16 @@ func TestARepeatOfAFailedResultTellsTheArchitectWhereItsServerEndedBeforeIt(t *t
 				release()
 				late := apitest.WantStatus(t, "the first server, which was only cut off", apitest.AwaitResponse(t, first), http.StatusCreated)
 				requireNotices("after the first server went on")
-				kept := apitest.WantStatus(t, "the repeat after the first server's answer", send(), http.StatusCreated)
+				last := apitest.WantStatus(t, "the repeat after the first server's answer", send(), http.StatusCreated)
+				repeats := map[string]*httptest.ResponseRecorder{"the repeat": repeat, "the second repeat": again, "the last repeat": last}
+				if !kept {
+					for what, answer := range repeats {
+						if code := apitest.RefusalCode(answer.Body.Bytes()); code != apicode.AnswerNotKept.Name() {
+							t.Errorf("%s answers the code %q, want %s", what, code, apicode.AnswerNotKept.Name())
+						}
+					}
+					return
+				}
 
 				recipients := apitest.DecodeBody[struct {
 					Recipients model.WriteRecipients `json:"write_recipients"`
@@ -325,7 +345,7 @@ func TestARepeatOfAFailedResultTellsTheArchitectWhereItsServerEndedBeforeIt(t *t
 					t.Fatalf("the first answer names %+v, want known recipients, %d events and the architect %s where the issue has one: %v",
 						recipients, events, f.architect.Token, registered)
 				}
-				for what, answer := range map[string]*httptest.ResponseRecorder{"the repeat": repeat, "the second repeat": again, "the last repeat": kept} {
+				for what, answer := range repeats {
 					if !apitest.Replayed(answer) || answer.Body.String() != late.Body.String() {
 						t.Errorf("%s answers %s replayed=%v, want the first answer, %s", what, answer.Body, apitest.Replayed(answer), late.Body)
 					}

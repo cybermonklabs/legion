@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 
@@ -142,9 +141,9 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, at rewriteAddre
 		})
 		return answer
 	}
-	requested, err := h.Asks.StartRun(r.Context(), run, person, func(tx pgx.Tx, started asking.RunRequested) error {
+	requested, err := h.Asks.StartRun(r.Context(), run, person, func(reads *asks.Reads, started asking.RunRequested) error {
 		h.Kit.PartialRecipients(r.Context())
-		return h.Kit.HandOver(w, r, tx, http.StatusAccepted, answerOf(started), started.Events)
+		return h.Kit.HandOver(w, r, reads, http.StatusAccepted, answerOf(started), started.Events)
 	})
 	if requested.Found {
 		h.Kit.RunRewrite(r.Context(), worker, person, r.Method, at.route, requested, with, err)

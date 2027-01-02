@@ -68,12 +68,14 @@ It writes nothing and sends nothing, except for a failed result of a check that 
 |An accept of a suggestion|`lost`|Gives `lost` null|
 |A new message to a session|How its delivery went|Reads the message and its attempts again|
 |A message or a mention sent again|How the delivery went|Reads the attempt again|
-|A failed result of a check that runs after the merge|In `write_recipients`, the architect of the issue, who gets a notice of the defect|Sends the notice where no request has sent it yet, and names the architect|
+|A failed result of a check that runs after the merge|In `write_recipients`, the architect of the issue, who gets a notice of the defect|Sends the notice where no request has sent it yet, and names the architect. Where the first answer was over 1 MiB, it still sends the notice, and answers `ANSWER_NOT_KEPT`|
 |The switch of a project to private|Whether Envoy's list of private projects holds the project|Waits for the list again, and answers `200`, or `409 PRIVATE_LIST_BEHIND` where the list still does not hold it|
 
 These routes answer a repeat from the record they made rather than the stored body, and `/api/v2` adds others:
 
 - `POST /api/v1/agents/{session_id}/messages`
+
+- `POST /api/v2/agents/{session_id}/comments`
 
 - `POST /api/v2/broadcasts`
 
@@ -85,6 +87,7 @@ These routes answer a repeat from the record they made rather than the stored bo
 
 They answer `201` with `Idempotency-Replayed` and the resource read afresh in the first answer's shape (a broadcast with the first answer's `excluded`, less the title and the reason of a session that its sender no longer sees).
 The outbox sends what a recipient is still owed, so a recipient can still read `pending` in that answer.
+An attempt that the first answer gives as `pending` can read as settled in a later one.
 A repeat after a lost answer is that replay too, and not `409 KEY_COMMITTED`.
 
 A repeat of a `POST /api/v2/definitions` that stored its definition answers with that definition as it stands now.
@@ -206,7 +209,8 @@ Before a step changes something outside Dispatch's database, such as a revoke in
 The route asks for that point with `core.BeforeOutsideWrite`, before the outside change.
 A stored success removes the point.
 A stored refusal removes it only where the same attempt stored it and knows that it changed nothing outside, because the refusal of a repeat tells nothing of what an earlier attempt did.
-So a refusal that says that the outcome is unknown keeps the point, and so does one that follows a decision or a stop that succeeded.
+So a refusal that says that the outcome is unknown keeps the point, and so does one that follows a decision that succeeded.
+A refusal that follows a stop that succeeded keeps it too, unless the transaction that records the withdrawals stores that refusal: it then takes the point's place, and each repeat gets it.
 The route calls `core.OutsideWriteMayStand` before each such refusal.
 A step whose process died, or that the broker did not answer, keeps its point: it may have landed.
 While nothing of it is committed in Dispatch's database, it reads as `recovered`, and the same step sent again under its key asks again and gets its answer.

@@ -659,9 +659,9 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 			comment.Suggestion.Accepted != nil || comment.Anchor == nil || comment.Anchor.Orphaned {
 			rejection.SuggestionKept = true
 			kept := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
-			if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, keep, func() core.WriteAnswer {
-				return core.WriteAnswer{Status: http.StatusOK, Body: kept}
-			})); err != nil {
+			if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx, _ []model.Event) error {
+				return mutation.Keep(ctx, tx, rejection)
+			}); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -743,9 +743,9 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 				if mutation != nil && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
 					rejection.SuggestionKept = true
 					kept := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
-					if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, keep, func() core.WriteAnswer {
-						return core.WriteAnswer{Status: http.StatusOK, Body: kept}
-					})); err != nil {
+					if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx, _ []model.Event) error {
+						return mutation.Keep(ctx, tx, rejection)
+					}); err != nil {
 						s.WriteHandlerError(w, r, err)
 						return
 					}

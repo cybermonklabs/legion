@@ -175,6 +175,7 @@ type HeldRequestKey struct {
 	Problem          *apirefusal.ProblemRepresentation `json:"-" dispatch:"private"`
 	Kept             bool                              `json:"-" dispatch:"private"`
 	Unsettled        bool                              `json:"-" dispatch:"private"`
+	StepReads        json.RawMessage                   `json:"-" dispatch:"private"`
 	Recovery         json.RawMessage                   `json:"-" dispatch:"private"`
 	Finished         bool                              `json:"-" dispatch:"private"`
 	Committed        bool                              `json:"-" dispatch:"private"`

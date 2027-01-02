@@ -618,12 +618,10 @@ func (call keyedCall) sentOnce(t *testing.T, route core.ApiRouteForTest, name st
 var (
 	keyedSecrets = []string{"POST /api/v1/me/agent-tokens", "POST /api/v2/me/agent-tokens"}
 
-	// keyedReadAnew is the members that a repeat on the route reads anew, which can change once the write has landed.
 	keyedReadAnew = map[string][]string{"POST /api/v2/definitions": {"state", "definitions", "failure", "agent", "calls"}}
 
-	// keyedDeliveries is the routes on which a repeat reads anew how each attempt of the message went.
 	keyedDeliveries = []string{
-		"POST /api/v2/issues/{key}/messages", "POST /api/v2/agents/{session_id}/messages",
+		"POST /api/v1/issues/{key}/messages", "POST /api/v1/agents/{session_id}/messages",
 		"POST /api/v2/agents/{session_id}/comments", "POST /api/v2/broadcasts",
 	}
 )
@@ -662,8 +660,6 @@ func (call keyedCall) requireFirstAnswerAgain(t *testing.T, route core.ApiRouteF
 	}
 }
 
-// withPendingAttempts is again with the outcome of each attempt that first gives as pending, and with the session and the
-// envelope that first does not know yet.
 func withPendingAttempts(t *testing.T, first, again string) string {
 	t.Helper()
 	var was, is any

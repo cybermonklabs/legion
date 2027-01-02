@@ -29,6 +29,7 @@ type Reads struct {
 	pool   Pool
 	pooled bool
 	tx     store.Tx
+	writes store.Tx
 	sends  func(ctx context.Context, b *pgx.Batch) error
 	ends   func(ctx context.Context, b *pgx.Batch) error
 	Settings
@@ -64,6 +65,16 @@ func (r *Reads) In(tx refs.BatchQueryer) *Reads {
 	sends := func(ctx context.Context, b *pgx.Batch) error { return tx.SendBatch(ctx, b).Close() }
 	return &Reads{db: tx, pool: r.pool, sends: sends, ends: sends, Settings: r.Settings}
 }
+
+// OfWrite is In for the last step of the write whose transaction is tx.
+func (r *Reads) OfWrite(tx store.Tx) *Reads {
+	reads := r.In(tx)
+	reads.writes = tx
+	return reads
+}
+
+// Writes is the transaction of OfWrite, which the write that it belongs to ends, or nil.
+func (r *Reads) Writes() store.Tx { return r.writes }
 
 // InRead returns the reads of a transaction that writes nothing. In one of the request pool they read two facts as the tables' owner:
 // which event opened an ask, since a reader of an ask may see a later event of it and not that one, and how many things refer to it.

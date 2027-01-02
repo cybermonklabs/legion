@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -79,7 +78,7 @@ type Kit interface {
 	// SignedIn returns the canonical login of a person who has signed in, and refuses any other.
 	SignedIn(ctx context.Context, login string) (string, error)
 
-	HandOver(w http.ResponseWriter, r *http.Request, tx pgx.Tx, status int, body any, events []model.Event, later ...string) error
+	HandOver(w http.ResponseWriter, r *http.Request, reads *asks.Reads, status int, body any, events []model.Event, later ...string) error
 	PartialRecipients(ctx context.Context)
 	Wrote(ctx context.Context, askID string, texts []string, committed time.Time, events ...model.Event)
 	// Trees reads the display trees of an answer, or none where wanted is false.
@@ -263,17 +262,17 @@ type outcome struct {
 	w      http.ResponseWriter
 	r      *http.Request
 	status int
-	shape  func(ctx context.Context, tx pgx.Tx, reads *asks.Reads, written asking.Written) (any, error)
+	shape  func(ctx context.Context, reads *asks.Reads, written asking.Written) (any, error)
 	body   any
 }
 
-func (o *outcome) handOver(ctx context.Context, tx pgx.Tx, reads *asks.Reads, written asking.Written) (err error) {
+func (o *outcome) handOver(ctx context.Context, reads *asks.Reads, written asking.Written) (err error) {
 	if o.shape != nil {
-		if o.body, err = o.shape(ctx, tx, reads, written); err != nil {
+		if o.body, err = o.shape(ctx, reads, written); err != nil {
 			return err
 		}
 	}
-	return o.routes.Kit.HandOver(o.w, o.r, tx, o.status, o.body, written.Events)
+	return o.routes.Kit.HandOver(o.w, o.r, reads, o.status, o.body, written.Events)
 }
 
 func (o *outcome) send() {
@@ -285,13 +284,13 @@ func (o *outcome) send() {
 }
 
 func (h *Routes) shapedOutcome(w http.ResponseWriter, r *http.Request) *outcome {
-	return &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(_ context.Context, _ pgx.Tx, _ *asks.Reads, written asking.Written) (any, error) {
+	return &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(_ context.Context, _ *asks.Reads, written asking.Written) (any, error) {
 		return h.shaped(r, written.Ask), nil
 	}}
 }
 
 func (h *Routes) outcomeV2(w http.ResponseWriter, r *http.Request, position model.AnchorPosition) *outcome {
-	return &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(ctx context.Context, _ pgx.Tx, reads *asks.Reads, written asking.Written) (any, error) {
+	return &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(ctx context.Context, reads *asks.Reads, written asking.Written) (any, error) {
 		written.Position = position
 		return h.WrittenV2(ctx, r, reads, written)
 	}}

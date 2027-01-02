@@ -341,14 +341,14 @@ func (s *Server) RequestApproval(
 			}
 			return taskApprovalRequestChanged(ctx, tx, previous, current)
 		},
-	}, actor, func(ctx context.Context, tx pgx.Tx, reads *asks.Reads, requesting asking.Requesting) (err error) {
+	}, actor, func(ctx context.Context, reads *asks.Reads, requesting asking.Requesting) (err error) {
 		if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
 			status = http.StatusCreated
 		}
 		if body, err = shape(ctx, reads, answerOf(requesting.Ask)); err != nil {
 			return err
 		}
-		return core.HandOver(w, r, tx, core.WriteAnswer{Status: status, Body: body, Events: requesting.Events})
+		return core.HandOver(w, r, reads.Writes(), core.WriteAnswer{Status: status, Body: body, Events: requesting.Events})
 	})
 	if err == nil && requesting.Ask == nil {
 		body, err = shape(r.Context(), nil, answerOf(nil))

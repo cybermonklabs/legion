@@ -1356,16 +1356,27 @@ func keyedStopRecoversWithdrawals(t *testing.T, invocation string) {
 	if got := readWithdrawnMessage(t, handler, message.ID).Deliveries; len(got) != 1 || got[0].WithdrawnAt != nil {
 		t.Fatalf("failed withdrawal commit left attempts %+v", got)
 	}
-	testserver.ExpectInterrupt(t, send(nil), "recover-withdrawal", agentstream.Stopped, []string{message.ID}, "")
+	named := func() []int64 {
+		t.Helper()
+		answer := send(nil)
+		testserver.ExpectInterrupt(t, answer, "recover-withdrawal", agentstream.Stopped, []string{message.ID}, "")
+		return apitest.DecodeBody[struct {
+			Recipients model.WriteRecipients `json:"write_recipients"`
+		}](t, answer).Recipients.EventIDs
+	}
+	recovered := named()
 	want := model.CommentWithdrawnEventPayload{CommentID: message.ID, Attempt: 1, SessionID: apitest.InterruptTestSession, Target: "session:" + apitest.InterruptTestSession, TurnID: "recover-withdrawal", DirectSessionID: apitest.InterruptTestSession}
 	if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want || got[0].Actor.Kind != "user" || got[0].Actor.ID != "alice" {
 		t.Fatalf("recovered withdrawal events %+v, want one quiet withdrawal %+v by alice", got, want)
 	} else if act := got[0].Actor.Act; act == nil || act.TokenID == "" {
 		t.Errorf("the recovered withdrawal is by %+v, want alice's token, which pressed the stop", got[0].Actor)
 	}
-	testserver.ExpectInterrupt(t, send(nil), "recover-withdrawal", agentstream.Stopped, []string{message.ID}, "")
-	if got := withdrawalEvents(t, database); len(got) != 1 {
-		t.Fatalf("replayed stop left %d withdrawal events, want one", len(got))
+	again, written := named(), withdrawalEvents(t, database)
+	if len(written) != 1 {
+		t.Fatalf("replayed stop left %d withdrawal events, want one", len(written))
+	}
+	if event := []int64{written[0].ID}; !slices.Equal(recovered, event) || !slices.Equal(again, event) {
+		t.Errorf("the two repeats name the events %v and %v, want the withdrawal, %v, in both", recovered, again, event)
 	}
 	var stored string
 	if err := database.Pool.QueryRow(t.Context(), `select idempotency_key from request_keys where recovery ? 'withdrawn'`).Scan(&stored); err != nil {

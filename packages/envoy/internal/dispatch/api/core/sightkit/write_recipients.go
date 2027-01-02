@@ -41,7 +41,6 @@ type WriteValueResponse struct {
 }
 
 type WriteEventCapture struct {
-	// Seen is which of a write's events the caller of ctx may know of, read on q.
 	Seen     func(ctx context.Context, q store.Queryer, ids []int64) ([]int64, error) `json:"-" dispatch:"private"`
 	mu       sync.Mutex
 	Ids      []int64 `json:"-" dispatch:"private"`

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -31,12 +30,11 @@ func TestAWriteThatRunsAgainIsChargedAsARequestThatRanOnce(t *testing.T) {
 	}
 	for _, write := range []struct {
 		name    string
-		tracers []pgx.QueryTracer
 		between string
 		want    func(token string) charge
 	}{
 		{
-			name: "both runs accept the session", tracers: []pgx.QueryTracer{settleNeverLands{}},
+			name: "both runs accept the session",
 			want: func(string) charge { return charge{http.StatusCreated, "session", named, named} },
 		},
 		{
@@ -50,7 +48,7 @@ func TestAWriteThatRunsAgainIsChargedAsARequestThatRanOnce(t *testing.T) {
 			fake, registry := clocktest.New(callerShareStartMinute), metrics.New()
 			shares, charged := apitest.NewObservedShares(registry, fake)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				Store: tracedStore(t, write.tracers...), Clock: fake, Metrics: registry, Shares: shares,
+				Store: tracedStore(t), Clock: fake, Metrics: registry, Shares: shares,
 			})
 			(*api.ServerConflictHookForTest(served)) = &core.WriteConflictHookForTest{}
 			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)

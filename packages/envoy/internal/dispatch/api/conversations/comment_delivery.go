@@ -275,7 +275,7 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 			if attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, origin, target, claimed); err != nil {
 				return err
 			}
-			later := []string{core.LaterAnswer}
+			later := settledMembers
 			if withheld {
 				later = nil
 				if attempt, err = conversationkit.LoadReadersAttempt(ctx, tx, comment.ID, target, 1); err != nil {
@@ -323,6 +323,11 @@ func retryTargetOf(r *http.Request, comment model.Comment, target *string) (stri
 	return *target, nil
 }
 
+var settledMembers = []string{
+	"session_id", "envelope_id", "duplicate", "state", "error", "resolve_error", "reply_id", "accepted_at", "accepted_as", "withdrawn_at",
+	"command_outcome", "first_tried_at", "stopped_at", core.LaterEvents,
+}
+
 func retriedAttemptNow(s *core.Server, r *http.Request, stored []byte) (*core.WriteAnswer, error) {
 	ctx, pool := r.Context(), s.Deps.Store.Pool
 	kept, onMessageRoute, err := conversationkit.KeptAttempt(ctx, pool, stored)
@@ -336,11 +341,14 @@ func retriedAttemptNow(s *core.Server, r *http.Request, stored []byte) (*core.Wr
 	if err != nil {
 		return nil, err
 	}
-	receipts, err := conversationkit.AttemptReceipts(ctx, pool, now)
-	answer := &core.WriteAnswer{Status: http.StatusCreated, Body: now, Events: receipts}
+	answer := &core.WriteAnswer{Status: http.StatusCreated, Body: now}
 	if onMessageRoute {
 		answer.Body = core.MessageDeliveryOf(now)
 	}
+	if now.State == model.DeliveryStatePending {
+		return answer, nil
+	}
+	answer.Events, err = conversationkit.AttemptReceipts(ctx, pool, now)
 	return answer, err
 }
 

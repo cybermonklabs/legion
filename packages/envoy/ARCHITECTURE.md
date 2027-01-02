@@ -1986,7 +1986,9 @@ The six share one module, which pins their dependency versions, and one image; t
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/platform/routing/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/usecases/request_keys.go`).
 
 - A keyed Stop saves the session's reported withdrawals and the press time on its key before it writes the withdrawal rows, so that a retry can finish those writes without asking the session to stop again.
-  The save is best effort: where it fails, the Stop still writes the rows and answers, and a retry after a lost answer gets the refusal of a committed key, or asks the session again where the rows did not commit.
+  The save is best effort: where it fails, the Stop still writes the rows and answers, and a retry asks the session again only where the rows did not commit.
+  The transaction that writes the rows reads after its locks whether the caller still sees the session, and stores the answer that follows.
+  Where that read fails nothing commits, so a retry writes the rows.
   An answer that comes after the Stop's own deadline is recorded, and nothing of it is saved on the key.
   Recovery keeps only valid, distinct message IDs in their reported order, and whoever pressed Stop first.
   To a retry, a message that was withdrawn at or after the press is done, so it withdraws no other attempt of it.

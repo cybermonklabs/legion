@@ -137,8 +137,8 @@ func (k AskKit) SignedIn(ctx context.Context, login string) (string, error) {
 	return core.AllowedLogin(ctx, k.Database(), login)
 }
 
-func (k AskKit) HandOver(w http.ResponseWriter, r *http.Request, tx pgx.Tx, status int, body any, events []model.Event, later ...string) error {
-	return core.HandOver(w, r, tx, core.WriteAnswer{Status: status, Body: body, Events: events, Later: later})
+func (k AskKit) HandOver(w http.ResponseWriter, r *http.Request, reads *asks.Reads, status int, body any, events []model.Event, later ...string) error {
+	return core.HandOver(w, r, reads.Writes(), core.WriteAnswer{Status: status, Body: body, Events: events, Later: later})
 }
 
 func (k AskKit) PartialRecipients(ctx context.Context) { conversationkit.PartialWriteRecipients(ctx) }

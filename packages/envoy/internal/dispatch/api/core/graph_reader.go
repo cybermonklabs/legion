@@ -151,7 +151,7 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 func (s *Server) ViewerAfterWait(ctx context.Context) (context.Context, model.Viewer, error) {
 	again, viewer, err := s.readCallerAgain(ctx)
 	if err == nil {
-		return again, viewer, heldMemberRefusal(again, viewer)
+		return again, viewer, HeldMemberRefusal(again, viewer)
 	}
 	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
 	if carried && lazy.Read.Load() && access.SeesEveryRow(lazy.Viewer) && lazy.Epoch == s.SocketAccess.Epoch() {

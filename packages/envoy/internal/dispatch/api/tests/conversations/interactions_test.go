@@ -1199,7 +1199,7 @@ func TestARefusalThatCommitsLeavesItselfUnderItsKey(t *testing.T) {
 	handler, database, comment := orphanedSuggestion(t)
 	send := func(method, path string, body map[string]any, key string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := apitest.NewDispatchRequest(t, method, "/api/v2/comments/"+comment+path, body, "alice")
+		request := apitest.NewDispatchRequest(t, method, path, body, "alice")
 		request.Header.Set(contracts.DispatchInvocationIDHeader, "orphaned-suggestion")
 		request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
@@ -1207,17 +1207,16 @@ func TestARefusalThatCommitsLeavesItselfUnderItsKey(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		return response
 	}
-	reply := func(key string) {
+	step := func(key string) {
 		t.Helper()
-		if replied := send(http.MethodPost, "/replies", map[string]any{"body": "A step beside the accept."}, key); replied.Code != http.StatusCreated {
-			t.Fatalf("reply %s: %d %s", key, replied.Code, replied.Body.String())
-		}
+		created := send(http.MethodPost, "/api/v1/issues", map[string]any{"project": "TEST", "title": "A step " + key + " the accept"}, key)
+		apitest.WantStatus(t, "the step "+key+" the accept", created, http.StatusCreated)
 	}
 	accept := func() *httptest.ResponseRecorder {
 		t.Helper()
-		return send(http.MethodPut, "/state", map[string]any{"state": "accepted"}, "orphaned")
+		return send(http.MethodPut, "/api/v2/comments/"+comment+"/state", map[string]any{"state": "accepted"}, "orphaned")
 	}
-	reply("before")
+	step("before")
 	first := accept()
 	if first.Code != http.StatusConflict || apitest.RefusalCode(first.Body.Bytes()) != apicode.AnchorOrphaned.Name() {
 		t.Fatalf("accept orphaned suggestion: %d %s, want 409 %s", first.Code, first.Body.String(), apicode.AnchorOrphaned.Name())
@@ -1230,9 +1229,9 @@ func TestARefusalThatCommitsLeavesItselfUnderItsKey(t *testing.T) {
 	if steps := apitest.DecodeBody[struct {
 		Steps []invocations.Step `json:"invocation_steps"`
 	}](t, first).Steps; len(steps) != 1 || steps[0].Key != "before" {
-		t.Fatalf("the refusal names the steps %v of its invocation, want the reply before it alone", steps)
+		t.Fatalf("the refusal names the steps %v of its invocation, want the one before it alone", steps)
 	}
-	reply("after")
+	step("after")
 	if again := accept(); again.Code != first.Code || !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 		t.Errorf("the repeat answers %d %s, want the first refusal %s", again.Code, again.Body.String(), first.Body.String())
 	}

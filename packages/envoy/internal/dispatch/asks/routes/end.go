@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -45,7 +43,7 @@ func (h *Routes) Answer(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &input) {
 		return
 	}
-	answered := &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(_ context.Context, _ pgx.Tx, _ *asks.Reads, written asking.Written) (any, error) {
+	answered := &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(_ context.Context, _ *asks.Reads, written asking.Written) (any, error) {
 		return displaymodel.AskMentionResponse{ShapedAsk: h.shaped(r, written.Ask), People: written.People}, nil
 	}}
 	if h.answer(w, r, person, id, input, answered.handOver) {
@@ -367,7 +365,7 @@ func (h *Routes) PutStateV2(w http.ResponseWriter, r *http.Request, body any) {
 		return
 	}
 	if unchanged {
-		if put.body, err = put.shape(r.Context(), nil, h.Asks.Reads, asking.Written{Ask: ask}); err != nil {
+		if put.body, err = put.shape(r.Context(), h.Asks.Reads, asking.Written{Ask: ask}); err != nil {
 			h.Kit.Refuse(w, r, err)
 			return
 		}

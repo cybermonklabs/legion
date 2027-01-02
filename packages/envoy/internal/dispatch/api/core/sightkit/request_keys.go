@@ -2,6 +2,7 @@ package sightkit
 
 import (
 	"bytes"
+	"encoding/json"
 
 	"log/slog"
 	"maps"
@@ -46,6 +47,7 @@ type KeyedAnswer struct {
 	passedCode          string
 	Recipients          *model.WriteRecipients `json:"-" dispatch:"private"`
 	Unkeyed             bool                   `json:"-" dispatch:"private"`
+	StepReads           json.RawMessage        `json:"-" dispatch:"private"`
 }
 
 // RefusalCode is the code that a refusal's body states, "" where it states none. Of a refusal too

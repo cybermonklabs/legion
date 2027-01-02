@@ -93,6 +93,9 @@ func WaitsOn(ctx context.Context, q store.Queryer, ask Ask) (string, error) {
 	return person, nil
 }
 
+// WaitsOn is the person whom the ask waits on, as these reads find it.
+func (r *Reads) WaitsOn(ctx context.Context, ask Ask) (string, error) { return WaitsOn(ctx, r.db, ask) }
+
 // Unread is what an ask fails with that would wait on a person who does not read its project. The routes say so to the
 // caller, since the words depend on who asks and on whom the request named.
 type Unread struct{ Person string }

@@ -225,6 +225,12 @@ func TestARepeatOfOneMoreAttemptAnswersWhatBecameOfIt(t *testing.T) {
 				}
 				deliveries, head := len(sends.Targets()), apitest.EventHead(t, database)
 
+				state := `update comment_deliveries set state = $2 where comment_id = $1 and attempt = 2`
+				apitest.SeedExec(t, database, "a repeat reads the attempt before its receipt is stored", state, id, "pending")
+				if early := apitest.DecodeBody[attempt](t, again()); early.State != "pending" || early.Recipients == nil || slices.Contains(early.Recipients.EventIDs, receipt) {
+					t.Errorf("a repeat that reads the attempt as pending answers %+v, want no receipt %d", early, receipt)
+				}
+				apitest.SeedExec(t, database, "the attempt reads as settled", state, id, "sent")
 				repeat := again()
 				now := apitest.DecodeBody[attempt](t, repeat)
 				if !apitest.Replayed(repeat) || repeat.Code != http.StatusCreated || now.Attempt != 2 || now.State != "sent" || now.SessionID != "s1" || now.EnvelopeID == nil ||

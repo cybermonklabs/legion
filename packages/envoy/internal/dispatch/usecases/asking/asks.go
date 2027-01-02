@@ -122,9 +122,9 @@ type Owner struct {
 }
 
 // LastStep is the last step of a write of an ask, in its transaction. reads show the ask as the transaction
-// leaves it, and written is what the write returns, without the time of its commit, and with the events of the documents
-// that it changed before its own.
-type LastStep func(ctx context.Context, tx store.Tx, reads *asks.Reads, written Written) error
+// leaves it and stand for that transaction, and written is what the write returns, without the time of its
+// commit, and with the events of the documents that it changed before its own.
+type LastStep func(ctx context.Context, reads *asks.Reads, written Written) error
 
 type lastRead func(ctx context.Context, tx store.Tx, ofDocuments []model.Event) error
 
@@ -135,7 +135,7 @@ func (a *Asks) ending(last LastStep, written func() Written) lastRead {
 	return func(ctx context.Context, tx store.Tx, ofDocuments []model.Event) error {
 		written := written()
 		written.Events = slices.Concat(ofDocuments, written.Events)
-		return last(ctx, tx, a.Reads.In(tx), written)
+		return last(ctx, a.Reads.OfWrite(tx), written)
 	}
 }
 

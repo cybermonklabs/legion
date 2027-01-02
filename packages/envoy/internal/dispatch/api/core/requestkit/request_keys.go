@@ -820,6 +820,7 @@ type KeptAnswer struct {
 	session    string
 	settlement core.KeySettlement
 	final      bool
+	stepReads  json.RawMessage
 }
 
 func (s *Server) keptAnswerOf(r *http.Request, answer *core.KeyedAnswer, settlement core.KeySettlement) (KeptAnswer, bool, error) {
@@ -867,6 +868,7 @@ func (s *Server) keptAnswerOf(r *http.Request, answer *core.KeyedAnswer, settlem
 	}
 	return KeptAnswer{
 		status: status, headers: headers, response: response, session: accesslog.ActingSession(r.Context()), settlement: settlement,
+		stepReads: answer.StepReads,
 	}, true, nil
 }
 
@@ -879,16 +881,19 @@ const (
 	unansweredClaim = `login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null`
 )
 
-// UnsettledAnswer is the answer of a write in a recovery point: what its commit knew of it.
+// UnsettledAnswer is the answer of a write in a recovery point: what its commit knew of it. StepReads is what the last step
+// of the route reads, where the answer has no Response to read it from.
 type UnsettledAnswer struct {
-	Status   int         `json:"status"`
-	Headers  http.Header `json:"headers"`
-	Response []byte      `json:"response"`
+	Status    int             `json:"status"`
+	Headers   http.Header     `json:"headers"`
+	Response  []byte          `json:"response"`
+	StepReads json.RawMessage `json:"step_reads,omitempty"`
 }
 
 // Fill gives held this answer as the one that its key keeps.
 func (u UnsettledAnswer) Fill(held *core.HeldRequestKey) {
 	held.Status, held.Headers, held.Response, held.Kept, held.Unsettled = &u.Status, u.Headers, u.Response, u.Response != nil, true
+	held.StepReads = u.StepReads
 }
 
 func (k KeptAnswer) args(claim core.RequestKeyClaim) []any {
@@ -1123,7 +1128,7 @@ func MarkRequestKeyCommitted(
 		case kept.final:
 			claimed, answer, args = unansweredClaim, `, `+keepsAnswerColumns, kept.args(claim)
 		default:
-			unsettled, err := json.Marshal(UnsettledAnswer{Status: kept.status, Headers: kept.headers, Response: kept.response})
+			unsettled, err := json.Marshal(UnsettledAnswer{Status: kept.status, Headers: kept.headers, Response: kept.response, StepReads: kept.stepReads})
 			if err != nil {
 				return fmt.Errorf("encode the answer of a write: %w", err)
 			}

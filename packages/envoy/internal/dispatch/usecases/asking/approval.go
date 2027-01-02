@@ -69,7 +69,7 @@ var errApprovedAlready = errors.New("usecases: a person approved the requested d
 // open, it hands that request back with the documents and the summary of the new one. last is the last step of its
 // transaction, with what RequestApproval returns but for the time of its commit, and with the events of the documents that
 // it changed before its own; it does not run where the documents are approved already.
-func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who model.Actor, last func(ctx context.Context, tx store.Tx, reads *asks.Reads, requesting Requesting) error) (Requesting, error) {
+func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who model.Actor, last func(ctx context.Context, reads *asks.Reads, requesting Requesting) error) (Requesting, error) {
 	var ask asks.Ask
 	var appended []*model.Event
 	var opened bool
@@ -87,7 +87,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	}, func(ctx context.Context, tx store.Tx, ofDocuments []model.Event) error {
 		left := requesting()
 		left.Events = slices.Concat(ofDocuments, left.Events)
-		return last(ctx, tx, a.Reads.In(tx), left)
+		return last(ctx, a.Reads.OfWrite(tx), left)
 	}, func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		if requested.Approved {
 			return errApprovedAlready

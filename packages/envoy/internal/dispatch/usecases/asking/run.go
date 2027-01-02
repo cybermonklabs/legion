@@ -49,7 +49,7 @@ type RunRequested struct {
 
 // StartRun starts a run on an open question, unless one goes on. last is the last step of the transaction that starts
 // it, with what StartRun returns but for the time of its commit.
-func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor, last func(tx store.Tx, requested RunRequested) error) (RunRequested, error) {
+func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor, last func(reads *asks.Reads, requested RunRequested) error) (RunRequested, error) {
 	var requested RunRequested
 	var facts asks.Facts
 	var lock store.OwnerLock
@@ -119,7 +119,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor, last
 	}
 	started := requested
 	started.Rewrite, started.Run, started.Events = rewrite, &run, []model.Event{event}
-	if err := last(tx, started); err != nil {
+	if err := last(a.Reads.OfWrite(tx), started); err != nil {
 		return requested, err
 	}
 	if err := tx.Commit(ctx); err != nil {

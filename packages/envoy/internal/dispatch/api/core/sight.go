@@ -165,13 +165,13 @@ type heldForFullMembersKey struct{}
 func (s *Server) CallerAfterWait(ctx context.Context) (context.Context, error) {
 	ctx, viewer, err := s.readCallerAgain(ctx)
 	if err == nil {
-		err = heldMemberRefusal(ctx, viewer)
+		err = HeldMemberRefusal(ctx, viewer)
 	}
 	return ctx, err
 }
 
-// heldMemberRefusal is what HoldForFullMembers answers viewer on the route of ctx, and nil on a route that it does not hold.
-func heldMemberRefusal(ctx context.Context, viewer model.Viewer) error {
+// HeldMemberRefusal is what HoldForFullMembers answers viewer on the route of ctx, and nil on a route that it does not hold.
+func HeldMemberRefusal(ctx context.Context, viewer model.Viewer) error {
 	if message, held := ctx.Value(heldForFullMembersKey{}).(string); held {
 		return FullMemberRefusal(message, viewer)
 	}

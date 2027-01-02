@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -80,19 +78,19 @@ func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner, kee
 		opened.Ask.WaitingOnPerson = waitsOn
 		return h.created(r, opened, suggestions)
 	}
-	opened, suggestions, ok := h.open(w, r, owner, input, false, func(ctx context.Context, tx pgx.Tx, _ *asks.Reads, opened asking.Written) (err error) {
-		if waitsOn, err = asks.WaitsOn(ctx, tx, opened.Ask); err != nil {
+	opened, suggestions, ok := h.open(w, r, owner, input, false, func(ctx context.Context, reads *asks.Reads, opened asking.Written) (err error) {
+		if waitsOn, err = reads.WaitsOn(ctx, opened.Ask); err != nil {
 			return err
 		}
-		return h.handOverCreated(w, r, tx, shown(opened, h.Kit.NotOffered()), opened)
+		return h.handOverCreated(w, r, reads, shown(opened, h.Kit.NotOffered()), opened)
 	}, keep)
 	if ok {
 		h.Kit.Answer(w, http.StatusCreated, shown(opened, suggestions))
 	}
 }
 
-func (h *Routes) handOverCreated(w http.ResponseWriter, r *http.Request, tx pgx.Tx, answer any, opened asking.Written) error {
-	return h.Kit.HandOver(w, r, tx, http.StatusCreated, answer, opened.Events, "advice.suggestions")
+func (h *Routes) handOverCreated(w http.ResponseWriter, r *http.Request, reads *asks.Reads, answer any, opened asking.Written) error {
+	return h.Kit.HandOver(w, r, reads, http.StatusCreated, answer, opened.Events, "advice.suggestions")
 }
 
 // ReplayCreated answers a repeat of Create whose first answer was lost: the ask as it reads now,
@@ -131,11 +129,11 @@ func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, i
 		return
 	}
 	var row displaymodel.AskWriteV2
-	opened, suggestions, ok := h.open(w, r, owner, input, true, func(ctx context.Context, tx pgx.Tx, reads *asks.Reads, opened asking.Written) (err error) {
+	opened, suggestions, ok := h.open(w, r, owner, input, true, func(ctx context.Context, reads *asks.Reads, opened asking.Written) (err error) {
 		if row, err = h.WrittenV2(ctx, r, reads, opened); err != nil {
 			return err
 		}
-		return h.handOverCreated(w, r, tx, createdV2(row, opened, h.Kit.NotOffered()), opened)
+		return h.handOverCreated(w, r, reads, createdV2(row, opened, h.Kit.NotOffered()), opened)
 	}, keep)
 	if ok {
 		h.Kit.Answer(w, http.StatusCreated, createdV2(row, opened, suggestions))

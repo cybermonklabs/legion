@@ -16,12 +16,15 @@ import (
 // WriteAnswer is the answer to a write as its transaction knows it. Events are those that the transaction appended and the
 // handler publishes by name. Later names the members of Body that only a step after the commit can give, each of which
 // Body gives as not known, or is LaterAnswer where that step can change the status. LaterEvents is one where that step
-// appends events that the answer names too.
+// appends events that the answer names too. StepReads is what the LastStep of the route reads of Body, for a Body that is
+// larger than a key keeps.
 type WriteAnswer struct {
 	Status int           `json:"-" dispatch:"private"`
 	Body   any           `json:"-" dispatch:"private"`
 	Events []model.Event `json:"-" dispatch:"private"`
 	Later  []string      `json:"-" dispatch:"private"`
+
+	StepReads any `json:"-" dispatch:"private"`
 }
 
 // HandOver gives tx the answer to r, which the commit of tx stores under the request's Idempotency-Key with the write
@@ -55,6 +58,12 @@ func handOver(ctx context.Context, handed *HandedAnswer, tx pgx.Tx, header http.
 	if err != nil {
 		return fmt.Errorf("encode the answer of a write: %w", err)
 	}
+	var stepReads json.RawMessage
+	if answer.StepReads != nil {
+		if stepReads, err = json.Marshal(answer.StepReads); err != nil {
+			return fmt.Errorf("encode what the last step of a write reads: %w", err)
+		}
+	}
 	var recipients, named *model.WriteRecipients
 	if capture != nil && answer.Status/100 == 2 {
 		if recipients, named, err = capture.Appended(ctx, tx, answer.Events); err != nil {
@@ -69,6 +78,9 @@ func handOver(ctx context.Context, handed *HandedAnswer, tx pgx.Tx, header http.
 			held.WriteHeader(answer.Status)
 		default:
 			routing.WriteJSON(held, answer.Status, json.RawMessage(encoded))
+		}
+		if held.Passed {
+			held.StepReads = stepReads
 		}
 	}); err != nil {
 		return err
@@ -125,10 +137,18 @@ func handOverWritten(w http.ResponseWriter, r *http.Request, tx pgx.Tx, later []
 // writes or sends does so once for both.
 type LastStep func(s *Server, r *http.Request, stored []byte) (*WriteAnswer, error)
 
-// WithLastStep is held with the answer of the route's last step, where the request that held the key ended before it.
+// WithLastStep is held with the answer of the route's last step, where the request that held the key ended before it. An
+// answer that the key does not keep stays as it is, once the step is taken.
 func (s *Server) WithLastStep(r *http.Request, route KeyedRoute, held HeldRequestKey) (HeldRequestKey, error) {
-	if !held.Unsettled || !held.Kept || route.LastStep == nil {
+	if !held.Unsettled || route.LastStep == nil {
 		return held, nil
+	}
+	if !held.Kept {
+		if held.StepReads == nil {
+			return held, nil
+		}
+		_, err := route.LastStep(s, r, held.StepReads)
+		return held, err
 	}
 	whole, err := route.LastStep(s, r, held.Response)
 	if whole == nil || err != nil {

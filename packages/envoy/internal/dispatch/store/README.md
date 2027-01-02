@@ -1361,6 +1361,7 @@ At `COMMIT` the type takes the steps of the context (`WithBeforeCommit`) only wh
 So a transaction of bookkeeping alone marks no key.
 The mark stores the answer of the request too, where the handler handed it over for this transaction (`core.HandOver`, or `core.HandOverIn` for a handler that has the context of its request alone).
 After that hand-over, `Commit` refuses each other transaction of the request that wrote (`ErrWriteAfterAnswer`), since the stored answer would not hold what it did.
+A transaction of the request that commits once its handler has returned marks nothing and is not refused.
 The question whether the credential of the request still stands (`WithBeforeWrite`) is one too, and comes before that mark.
 The check before a request's write (`WithBeforeWrite`) follows no record: it runs before the transaction takes a connection, unless the transaction begins read-only.
 The step of the Legion fence (`WithFenceStep`) does not follow the record: it runs first, in each transaction that did not begin read-only, and asks PostgreSQL whether the transaction wrote, so a transaction of bookkeeping alone is fenced too.

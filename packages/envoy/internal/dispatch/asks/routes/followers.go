@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -75,7 +73,7 @@ func (h *Routes) FollowerV2(w http.ResponseWriter, r *http.Request, follows bool
 // FollowV2 makes a session follow an ask, on /api/v2.
 func (h *Routes) FollowV2(w http.ResponseWriter, r *http.Request, supplied *model.Actor) {
 	h.changeFollowerV2(w, r, true, supplied, func(session string) *outcome {
-		return &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(ctx context.Context, _ pgx.Tx, reads *asks.Reads, written asking.Written) (any, error) {
+		return &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(ctx context.Context, reads *asks.Reads, written asking.Written) (any, error) {
 			followers, err := reads.FollowersUnchecked(ctx, written.Ask.ID)
 			if err != nil {
 				return nil, err

@@ -17,15 +17,18 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -171,6 +174,108 @@ func TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent(t *testing.T) {
 			}
 		})
 	}
+}
+
+type keyedStop struct {
+	*privacyRig
+	message, key string
+}
+
+func (stop keyedStop) request(t *testing.T) *http.Request {
+	t.Helper()
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/agents/"+vaultAgent+"/interrupts", map[string]any{"turn_id": "stopped"}, bob)
+	request.Header.Set(contracts.IdempotencyKeyHeader, stop.key)
+	return request
+}
+
+func (stop keyedStop) send(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	answer := httptest.NewRecorder()
+	stop.Handler.ServeHTTP(answer, stop.request(t))
+	return answer
+}
+
+func (stop keyedStop) requireWithdrawn(t *testing.T, want int64) {
+	t.Helper()
+	if withdrawn := apitest.CountRows(t, stop.Database, `
+		select count(*) from comment_deliveries where comment_id = $1 and withdrawn_at is not null`, stop.message); withdrawn != want {
+		t.Errorf("%d attempts are recorded as withdrawn, want %d", withdrawn, want)
+	}
+}
+
+func stopThatWithdraws(t *testing.T, tracer pgx.QueryTracer, answer func(withdrawn agentstream.Frame) (agentstream.Frame, error)) keyedStop {
+	t.Helper()
+	rig := newPublicRigAt(t, tracer, false, clocktest.New(time.Now()))
+	rig.list(t, access.PrincipalPerson, bob)
+	stop := keyedStop{privacyRig: rig, message: rig.seedWithdrawable(t, vaultAgent, bob), key: uuid.NewString()}
+	rig.source.interrupt = func(string) (agentstream.Frame, error) {
+		return answer(agentstream.Frame(fmt.Sprintf(`{"v":1,"outcome":"stopped","withdrawn":[%q]}`, stop.message)))
+	}
+	return stop
+}
+
+func TestAStopWhoseCallerLosesTheAgentKeepsItsRefusal(t *testing.T) {
+	t.Parallel()
+	for name, behindALock := range map[string]bool{"while the agent answers": false, "while the stop waits for its message": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			arrived, answers := make(chan struct{}, 1), make(chan struct{})
+			stop := stopThatWithdraws(t, nil, func(withdrawn agentstream.Frame) (agentstream.Frame, error) {
+				arrived <- struct{}{}
+				<-answers
+				return withdrawn, nil
+			})
+			stop.hideVault(t)
+			first, request := httptest.NewRecorder(), stop.request(t)
+			var served sync.WaitGroup
+			served.Go(func() { stop.Handler.ServeHTTP(first, request) })
+			testwait.Receive(t, "the stop to reach the agent", arrived)
+			if behindALock {
+				hold, err := storetest.SecondProcess(t, stop.Database).Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := hold.Exec(t.Context(), `select 1 from comments where id = $1 for update`, stop.message); err != nil {
+					t.Fatal(err)
+				}
+				close(answers)
+				storetest.WaitForLockWaiters(t, hold, 1)
+				stop.unlist(t, access.PrincipalPerson, bob)
+				if err := hold.Rollback(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				stop.unlist(t, access.PrincipalPerson, bob)
+				close(answers)
+			}
+			served.Wait()
+			if first.Code != http.StatusConflict || apitest.RefusalCode(first.Body.Bytes()) != apicode.AgentNoAnswer.Name() {
+				t.Fatalf("the stop answers %d %s, want 409 %s", first.Code, first.Body, apicode.AgentNoAnswer.Name())
+			}
+			stop.requireWithdrawn(t, 1)
+			stop.list(t, access.PrincipalPerson, bob)
+			if again := stop.send(t); again.Code != first.Code || !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+				t.Errorf("once its caller sees the agent again, the repeat answers %d %s, want the first refusal %s", again.Code, again.Body, first.Body)
+			}
+		})
+	}
+}
+
+func TestAStopWhoseSightCannotBeReadRecordsNothingUntilItsRepeat(t *testing.T) {
+	t.Parallel()
+	database := &brokenDatabase{}
+	stop := stopThatWithdraws(t, database, func(withdrawn agentstream.Frame) (agentstream.Frame, error) {
+		database.broken.Store(true)
+		return withdrawn, nil
+	})
+	first := stop.send(t)
+	database.broken.Store(false)
+	if first.Code < http.StatusInternalServerError {
+		t.Errorf("the stop answers %d %s, want an error", first.Code, first.Body)
+	}
+	stop.requireWithdrawn(t, 0)
+	testserver.ExpectInterrupt(t, stop.send(t), "stopped", agentstream.Stopped, []string{stop.message}, "")
+	stop.requireWithdrawn(t, 1)
 }
 
 func withoutTheKeyNamedBack(answer *httptest.ResponseRecorder) *httptest.ResponseRecorder {
