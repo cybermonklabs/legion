@@ -73,3 +73,13 @@ func Path(owner, repo string) (string, string, error) {
 	}
 	return owner, name, nil
 }
+
+// Key is the repository that a request's repo key names. A space around the value is no part of the
+// name, and the error names the value as it came.
+func Key(raw string) (owner, name string, err error) {
+	owner, name, err = ParseGitHubRepo(strings.TrimSpace(raw))
+	if err != nil {
+		return "", "", fmt.Errorf(`repo must name a repository "owner/name" (got %q)`, raw)
+	}
+	return owner, name, nil
+}

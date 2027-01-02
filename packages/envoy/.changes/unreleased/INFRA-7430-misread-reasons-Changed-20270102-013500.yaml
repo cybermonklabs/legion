@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  An agent's edit of a large document can take much less time and memory where some blocks of the
+  document read back otherwise than they were written, such as a web address whose link was taken
+  off. It helps most with an edit that adds blocks.
+time: 2027-01-02T01:35:00Z
+custom:
+  Issue: INFRA-7430

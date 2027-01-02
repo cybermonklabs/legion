@@ -134,6 +134,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 		confirmed: newConfirmedRecord(t),
 		clock:     settings.routeClock,
 	}
+	recordFreedRoles(rig.harness.registry, *cfg)
 	if settings.routeClock == nil {
 		holdRouteBounds(rig.deps)
 	} else {

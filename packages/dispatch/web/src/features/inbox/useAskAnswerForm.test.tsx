@@ -16,13 +16,13 @@ import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answ
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { KeptWrites } from "../writes/KeptWrites";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AskCard } from "./AskCard";
 import {
   answerDraft,

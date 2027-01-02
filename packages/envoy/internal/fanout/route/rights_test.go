@@ -589,14 +589,14 @@ func TestAWithheldTextThatCannotBeReadComesWithItsError(t *testing.T) {
 
 func TestAMessageThatIsAppliedAgainIsCountedOnce(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t, func(s *State) { s.visible = failingOnce{new(bool)} })
+	w := newWorld(t, func(s *State) { s.visible = unknownAnswerOnce{new(bool)} })
 	w.list("ses_c")
 	m := w.message(agentC, envelope(agentC))
 	if _, err := w.s.Apply(m); err == nil {
-		t.Fatal("Apply gave no error for a judgement that failed")
+		t.Fatal("Apply gave no error for an answer that it does not know")
 	}
 	if got := w.s.Counts(); got != (Counts{}) {
-		t.Errorf("counts %+v after a judgement that failed, want none before the message is applied again", got)
+		t.Errorf("counts %+v after an unknown answer, want none before the message is applied again", got)
 	}
 	w.apply(m)
 	if got := w.s.Counts(); got != (Counts{AgentName: 1}) {
@@ -604,14 +604,14 @@ func TestAMessageThatIsAppliedAgainIsCountedOnce(t *testing.T) {
 	}
 }
 
-type failingOnce struct{ failed *bool }
+type unknownAnswerOnce struct{ failed *bool }
 
-func (f failingOnce) Judge(Judgement) (Answer, Shown, error) {
+func (f unknownAnswerOnce) Judge(Judgement) visible.Verdict {
 	if !*f.failed {
 		*f.failed = true
-		return NotNow, Shown{}, errors.New("no judgement")
+		return visible.Verdict{Answer: AnotherSession + 1}
 	}
-	return Whole, Shown{}, nil
+	return visible.Verdict{Answer: Whole}
 }
 
 func TestTheSourceCheckGoesByThePublicName(t *testing.T) {

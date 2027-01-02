@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -19,7 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	write, keyedFor := (&Server{Server: s}).patchIssueV2(statusChange, fields)
 	return core.RouteRow{
 		Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight:      routing.SightPath,
+		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
@@ -38,9 +41,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"rests on moves the readiness of each task that produces work and of the generated merger and retro "+
 			"checks of those that merge separately, and the daemon reads an issue again only on an event "+
 			"of it; design_gates_open, beside design_gates alone, whether the gate those documents hold is "+
-			"open, or null where the daemon does not know, which Dispatch's merge bot reads: Dispatch stores it from "+
-			"the Legion daemon of the issue's own project alone, ignores it from any other caller, and keeps the "+
-			"stored value where it is left out; and "+
+			"open, or null where the daemon does not know, which Dispatch's merge bot reads, and which keeps its "+
+			"stored value where it is left out. Both are taken from the Legion daemon of the issue's own project "+
+			"alone, on its own broker token that names the project and holds legion-status: a patch of any other "+
+			"caller that names design_gates is refused with 403, STEP_WRITER where no other rule refuses it first, and "+
+			"writes none of its fields; and "+
 			"refuse_open_foreign_children, true beside a status of "+
 			"retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open "+
 			"(any status but done, or, for retro, any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in "+
@@ -52,6 +57,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"400 INVALID_ISSUE. "+
 			issuekit.LimitedAssigneeDescription+
 			issuekit.LimitedPrioritiesDescription+
+			issuekit.LimitedRouteDescription+
 			issueFoldDescription+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
@@ -120,13 +126,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
-			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText+checkInPatchText+milestonePatchText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
 		Handler:  write,
 		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: PatchIssueV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Advice: displaymodel.WriteAdvice{},
-			Also: []routing.StatusBody{{Status: http.StatusOK, Body: core.StatusChangeAnswer{}}},
+			Also: []routing.StatusBody{
+				{Status: http.StatusOK, Body: core.StatusChangeAnswer{}},
+				{Status: http.StatusOK, Body: IssueCheckInAnswer{}},
+				{Status: http.StatusOK, Body: IssueMilestoneAnswer{}},
+			},
 			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
@@ -145,7 +155,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		KeyedFor: keyedFor,
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(issueFieldRefusals(
+		Refusals: core.DocumentRefusals(append(core.SelectedPlanRefusals(issueFieldRefusals(
 			documentkit.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, core.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
@@ -157,6 +167,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.IssueStatusInvalidRefusal,
 			ParentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
+			apicode.Refusal{Condition: apicode.DesignGateWriterNotTheDaemon, Code: apicode.StepWriter},
 			apicode.Refusal{Condition: apicode.LegionLabelRemovalNotPermitted, Code: apicode.LegionLabelNotPermitted},
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
@@ -167,6 +178,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 			apicode.Refusal{Condition: apicode.AdmissionCheckUnfenced, Code: apicode.StatusWriteInput},
-		)...)...),
+		)...), issuePartRefusals()...)...),
 	}
 })

@@ -92,7 +92,7 @@ func gapRequest(t *testing.T, issue, artifact, kind string) *http.Request {
 	case "ask":
 		body = map[string]any{"question": "Does the queued ask remain readable?", "anchor": map[string]any{"artifact": artifact, "mark_id": gapAskMark}}
 	case "version":
-		path = "/api/v1/artifacts/" + artifact + "/versions"
+		path = "/api/v2/artifacts/" + artifact + "/versions"
 		body = map[string]any{"summary": gapSummary}
 	default:
 		t.Fatalf("unknown queued request %q", kind)
@@ -348,7 +348,7 @@ func requireGapRecords(t *testing.T, rig *refusedWriteRig, issue, artifact, kind
 				t.Errorf("STORED_UNSTORED_ID version %d stores block %q absent from stored history at update %d", version.number, id, version.head)
 			}
 		}
-		read := rig.AsPerson(t, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifact, version.number), nil)
+		read := rig.AsPerson(t, http.MethodGet, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", artifact, version.number), nil)
 		if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), "Stored before the commit.") {
 			t.Errorf("read stored version %d: status=%d body=%s", version.number, read.Code, read.Body.String())
 		}
@@ -382,7 +382,7 @@ func TestServedRequestsQueuedBehindAFailedLiveWriteKeepStoredBlockIDs(t *testing
 				}
 				releaseWrite := sync.OnceFunc(func() { _, _ = rig.documents.ReleaseLiveWritePause(artifact, docs.PauseAfterFirstAppend) })
 				testcleanup.Add(t, releaseWrite)
-				failed := sentThrough(writer, rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", 2, map[string]any{
+				failed := sentThrough(writer, rig.daemonWrite(t, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", 2, map[string]any{
 					"ops":   []model.EditOp{{Op: "insert", Markdown: "Only the failed live write.", After: "Stored before the commit."}},
 					"actor": apitest.DaemonSessionOf(fenceTestProject),
 				}))
@@ -569,7 +569,7 @@ func TestServedRequestsQueuedBehindAFailedBrowserFlushKeepStoredBlockIDs(t *test
 					failGapCommit(t, rig.Database, artifact, writerBackend, outcome.commitState)
 				}
 				release := holdGapInsert(t, rig.Database, artifact, writerBackend)
-				failed := sentThrough(writer, rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/versions", 2, map[string]any{
+				failed := sentThrough(writer, rig.daemonWrite(t, http.MethodPost, "/api/v2/artifacts/"+artifact+"/versions", 2, map[string]any{
 					"summary": "The version whose commit fails", "actor": apitest.DaemonSessionOf(fenceTestProject),
 				}))
 				awaitFenceLockWait(t, rig.Database, writerBackend, 7307, "the version flushing the browser's edit", failed)
@@ -799,7 +799,7 @@ func TestServedAnchorsOnAStoredMarkThatAFailedSaveChangedKeepWhatIsStored(t *tes
 	}
 }
 
-func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadSucceedOnceTheRoomCatchesUp(t *testing.T) {
+func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadAreStoredWithTheMarksText(t *testing.T) {
 	t.Parallel()
 	const written = "Written through another process."
 	for _, kind := range []string{"comment", "ask"} {
@@ -818,7 +818,7 @@ func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadSucceedOnceTheRoomCatche
 			deps := rig.Deps
 			deps.Docs = elsewhere
 			other, _ := rig.oneConnectionServerOn(t, deps)
-			edited := testwait.Receive(t, "the other process's edit", sentThrough(other, apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+			edited := testwait.Receive(t, "the other process's edit", sentThrough(other, apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "Stored before the commit.", "markdown": written}},
 			}, "", ""), apitest.BrokerTestPerson)))
 			if edited.Code != http.StatusOK {
@@ -830,22 +830,38 @@ func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadSucceedOnceTheRoomCatche
 				return rig.Serve(request)
 			}
 
-			early := send()
-			if early.Code != http.StatusServiceUnavailable {
-				t.Errorf("%s on a mark that no save stored yet: status=%d body=%s", kind, early.Code, early.Body.String())
+			first := send()
+			if first.Code != http.StatusCreated {
+				t.Fatalf("%s on a mark that no save stored yet: status=%d body=%s", kind, first.Code, first.Body.String())
 			}
-			requireGapRecords(t, rig, issue, artifact, kind, early)
+			requireGapRecords(t, rig, issue, artifact, kind, first)
+			storedText := func() string {
+				return apitest.RenderDocument(t, apitest.LoadStoredDocument(t, rig.Database, artifact))
+			}
+			if text := storedText(); !strings.Contains(text, gapParagraph) {
+				t.Errorf("the stored document lacks the paragraph that the %s is on: %q", kind, text)
+			}
 
 			apitest.RunDocumentRoomSync(t, rig.Database, rig.documents)
 			if err := rig.documents.ReleaseRoomPersistenceHold(artifact); err != nil {
 				t.Fatal(err)
 			}
-			testwait.Eventually(t, "the room to save the browser's paragraph and to take the other process's edit", func() bool {
-				return rig.documents.RoomFigures().DurableAppends == 0 && strings.Contains(rig.liveText(t, artifact), written)
+			testwait.Eventually(t, "the room to end the browser's held save", func() bool {
+				return rig.documents.RoomFigures().DurableAppends == 0
 			})
+			for place, text := range map[string]string{
+				"open":   rig.liveText(t, artifact),
+				"stored": storedText(),
+			} {
+				for _, paragraph := range []string{gapParagraph, written} {
+					if count := strings.Count(text, paragraph); count != 1 {
+						t.Errorf("the %s document holds %q %d times, want once: %q", place, paragraph, count, text)
+					}
+				}
+			}
 			repeat := send()
-			if repeat.Code != http.StatusCreated {
-				t.Errorf("the same %s under the same key once the room has caught up: status=%d body=%s", kind, repeat.Code, repeat.Body.String())
+			if repeat.Code != http.StatusCreated || !apitest.SameJSON(t, repeat.Body.Bytes(), first.Body.Bytes()) {
+				t.Errorf("the same %s under the same key: status=%d body=%s, want the first answer %s", kind, repeat.Code, repeat.Body.String(), first.Body.String())
 			}
 			requireGapRecords(t, rig, issue, artifact, kind, repeat)
 			rig.requireNoRoomFailed(t, "after both requests")

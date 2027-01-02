@@ -149,6 +149,14 @@ func replayedPage(response *github.Response) bool {
 	return call != nil && call.replayed
 }
 
+type beforePageKey struct{}
+
+// WithBeforePage has ListSuiteCheckRuns run before ahead of each page that it asks for with ctx, and end
+// the listing with its error.
+func WithBeforePage(ctx context.Context, before func() error) context.Context {
+	return context.WithValue(ctx, beforePageKey{}, before)
+}
+
 func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
 	var response *github.Response
 	ask := func(ctx context.Context) ([]byte, int, http.Header, error) {

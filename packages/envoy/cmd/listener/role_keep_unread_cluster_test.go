@@ -856,7 +856,7 @@ func TestOnThreeServersAClaimWhileTheWalkStandsBetweenTwoBlocksRepeatsNothing(t 
 			if err != nil {
 				t.Fatal(err)
 			}
-			walk := walks.begin(0, end, leader)
+			walk := walks.begin(newKeptRoleSweep(), end, leader)
 			walkTo := func(until uint64) {
 				t.Helper()
 				for walk.through < until {
@@ -876,7 +876,7 @@ func TestOnThreeServersAClaimWhileTheWalkStandsBetweenTwoBlocksRepeatsNothing(t 
 
 			if row.behind {
 				walks.finish(walk)
-				walk = walks.begin(h.at[hubServed]["behind"], end, leader)
+				walk = walks.begin(&keptRoleSweep{from: h.at[hubServed]["behind"]}, end, leader)
 				walkTo(end.Sequence)
 				walks.finish(walk)
 				if err := drain(); err != nil {

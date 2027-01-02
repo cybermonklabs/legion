@@ -84,7 +84,11 @@ func TestEachRecipientRowNamesTheCommentOfItsEvent(t *testing.T) {
 	aboutAComment, aboutNone := 0, 0
 	for _, kind := range contracts.DispatchEventTypes {
 		id := uuid.NewString()
-		payload := `{"id": "` + id + `"}`
+		named := "id"
+		if kind == model.CommentAccepted.Type() || kind == model.CommentWithdrawn.Type() {
+			named = "comment_id"
+		}
+		payload := `{"` + named + `": "` + id + `"}`
 		decoded, _ := model.DecodeEventPayload(kind, []byte(payload))
 		want := ""
 		if comment, ok := model.DecodedEventPayload(model.Event{Type: kind, Payload: decoded}).(model.CommentEventPayload); ok {
@@ -179,7 +183,7 @@ const deletionOfTheBuildBeforeSQL = `
 	with doomed as (
 		select r.event_id, r.addressee_kind, r.addressee
 		  from event_recipients r
-		  join events e on e.id = r.event_id
+		  join event_delivery e on e.id = r.event_id
 		 where (r.addressee_kind = 'role' or not r.person_words)
 		   and r.event_id <= (select id from events where created_at < $1 order by created_at desc, id desc limit 1)
 		   and e.published_at is not null and e.created_at < $1
@@ -197,7 +201,7 @@ func TestTheDeletionPassOfTheBuildBeforeKeepsEachRowOfAComment(t *testing.T) {
 		t.Helper()
 		id := appendRecipientsEvent(t, store, kind, recipientsAgent, `{"id": "`+uuid.NewString()+`"}`, old)
 		execFixture(t, ctx, store, fmt.Sprintf("publish event %d as the build before does", id),
-			`update events set published_at = created_at + interval '1 second' where id = $1`, id)
+			`update event_delivery_state set published_at = $2 where id = $1`, id, old.Add(time.Second))
 		writeRecipientRow(t, store, id, "session", "session-reader")
 		writeRecipientRow(t, store, id, "role", "reviewer")
 		return id

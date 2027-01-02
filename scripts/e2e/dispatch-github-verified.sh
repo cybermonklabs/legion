@@ -441,6 +441,14 @@ static_dispatch() {
   CGO_ENABLED=0 go build -tags testhooks -ldflags='-s -w' -o "$1" ./cmd/dispatch
 }
 
+static_cipher_fake() {
+  if [ -d ./cmd/cipher-fake ]; then
+    static_build "$1/" ./cmd/cipher-fake
+  else
+    echo "this commit holds no ./cmd/cipher-fake: none is built"
+  fi
+}
+
 verified_binaries() {
   set -euo pipefail
   local stamp
@@ -448,6 +456,7 @@ verified_binaries() {
   mkdir -p "$dgv_verified_dir"
   static_dispatch "$dgv_verified_dir/"
   static_build "$dgv_verified_dir/" ./cmd/dev-oidc-issuer
+  static_cipher_fake "$dgv_verified_dir"
   static_server_build "$dgv_verified_dir/" ./internal/testnats/cmd/natsd
   CGO_ENABLED=0 go test -c -tags testhooks "${stamp[@]}" -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
   if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
@@ -486,6 +495,7 @@ static_binaries() {
   mkdir -p "$dgv_static_dir"
   static_dispatch "$dgv_static_dir/"
   static_build "$dgv_static_dir/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed
+  static_cipher_fake "$dgv_static_dir"
   static_server_build "$dgv_static_dir/" ./internal/testnats/cmd/natsd
   static_build "$dgv_static_dir/broker" ./cmd/cipherd
   (cd "$dgv_static_dir" && sha256sum ./*)
@@ -651,7 +661,7 @@ export dgv_pg_socket_dir dgv_pw_root
 export dgv_s3_port dgv_s3_grpc_port dgv_master_port dgv_master_grpc_port dgv_filer_port
 export dgv_filer_grpc_port dgv_volume_port dgv_volume_grpc_port
 export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard static_build static_server_build static_dispatch
-export -f nats_server_stamp
+export -f static_cipher_fake nats_server_stamp
 export -f verified_binaries listener_build static_binaries read_connections postgres_start
 export -f file_store_start file_store_ready file_store_endpoint chromium_launch go_tests profile_env
 export -f playwright_test pw_list pw_run
@@ -709,15 +719,15 @@ step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeo
 step go-api-github c-snippet "$envoy" go_tests -count=1 -v -run GitHub \
   ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ \
   ./internal/dispatch/api/tests/github/ \
-  ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/issuestate/ \
-  ./internal/dispatch/api/tests/legion/ \
-  ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/routes/
+  ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/closes/ ./internal/dispatch/api/tests/issuestate/ \
+  ./internal/dispatch/api/tests/legion/ ./internal/dispatch/api/tests/workflow/ \
+  ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/requests/ ./internal/dispatch/api/tests/routes/
 step go-api-read-class c-snippet "$envoy" go_tests -count=1 -v -run 'EveryRead|ReadClass' \
   ./internal/dispatch/api/tests/asks/ ./internal/dispatch/api/tests/checks/ \
   ./internal/dispatch/api/tests/conversations/ ./internal/dispatch/api/tests/artifacts/ \
   ./internal/dispatch/api/tests/issuelists/ ./internal/dispatch/api/tests/issues/ \
   ./internal/dispatch/api/tests/projects/ ./internal/dispatch/api/tests/rest/ \
-  ./internal/dispatch/api/tests/routes/
+  ./internal/dispatch/api/tests/requests/ ./internal/dispatch/api/tests/routes/
 step go-githuboauth c-github-account "$envoy" go_tests -count=1 -v ./internal/dispatch/githuboauth/
 step go-routes c-github-account "$envoy" go_tests -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/
 step go-cmd-dispatch c-github-account "$envoy" go_tests -count=1 -v -run 'Settings|README|GitHub' \

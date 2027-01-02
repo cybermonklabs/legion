@@ -4,11 +4,32 @@ package refs
 
 import (
 	"context"
+	"os"
+	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// GateKeepsKindsEnvForTest names node kinds, with a space between them, that the gate (gateKeeps)
+// keeps the predicate of, as if the store admitted `author` on them too. Statements are rendered
+// once for a process, so a test sets it for a child process.
+const GateKeepsKindsEnvForTest = "DISPATCH_TEST_GATE_KEEPS_KINDS"
+
+func init() {
+	named := strings.Fields(os.Getenv(GateKeepsKindsEnvForTest))
+	if len(named) == 0 {
+		return
+	}
+	storeAdmitsAuthor = sync.OnceValues(func() ([]string, string) {
+		kinds := append(graphstore.AuthorOnlyKinds(), named...)
+		return kinds, store.QuoteLiterals(kinds)
+	})
+}
 
 type keptCountHooks struct {
 	// BeforeCommit runs inside a unit that counted asks, after it wrote their counts and deleted
@@ -80,7 +101,8 @@ func runBeforeCountStatement(ctx context.Context, statement *string, toKind stri
 	}
 }
 
-// BacklinkCounts is QueueBacklinkCounts's count, sent on q as a pipeline of its own.
+// BacklinkCounts is QueueBacklinkCounts's count without the edges of excludeKinds, sent on q as a
+// pipeline of its own.
 func BacklinkCounts(
 	ctx context.Context,
 	q BatchQueryer,
@@ -90,13 +112,15 @@ func BacklinkCounts(
 	excludeKinds []string,
 ) (map[string]int, error) {
 	counts := make(map[string]int, len(ids))
-	batch := &pgx.Batch{}
-	if err := QueueBacklinkCounts(ctx, batch, who, toKind, ids, excludeKinds, counts); err != nil {
-		return nil, err
-	}
-	if batch.Len() == 0 {
+	if len(ids) == 0 {
 		return counts, nil
 	}
+	statement, args, err := backlinkCountStatement(ctx, who, toKind, ids, excludeKinds)
+	if err != nil {
+		return nil, err
+	}
+	batch := &pgx.Batch{}
+	queueCountStatement(batch, toKind, statement, args, counts)
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}

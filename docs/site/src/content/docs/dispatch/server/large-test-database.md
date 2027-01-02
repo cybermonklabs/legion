@@ -7,6 +7,7 @@ Use an empty, disposable database for the seed: it writes fixed keys, so it refu
 Do not start a server to migrate the measurement database: its text tree fill can end on the empty database and pass over the seeded rows.
 For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed, which needs the schema of `legion-envoy-v88.0.0` or a later release and refuses an older one.
 Keep the profile, the scale and the seed's build the same for before-and-after measurements: the fixed random seed and base time make the generated corpus comparable.
+A post of an issue thread is an issue comment, a root or a reply in its root's thread, so the seed writes no message.
 The seed's Legion counts follow production's for each issue that Legion worked, so that the largest project's admission page at `--scale 1` is at least as large as production INFRA's was.
 
 ```sh
@@ -51,6 +52,13 @@ The seed prints subjects that a measurement can bind (`reportSubjects`), such as
 Measure with durability on and memory pinned, and record these settings beside each measurement: `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `shared_buffers`, `maintenance_work_mem` and `effective_cache_size`; a small `shared_buffers` can decide a share-of-plan reading on its own.
 With asynchronous commits, the closing vacuum can run before commit WAL is flushed and leave pages without all-visible bits, which changes index-only-scan costs.
 
+Take no row count and no size from a database on which you timed writes, because their rows are still there.
+Restore the database first, or compare the count with one from a copy on which nobody timed writes.
+
+Give a time from disk as the number of pages that came from the disk and the time for each, because the total alone says nothing of another disk or another size.
+Empty the machine's file cache before the reading as well as PostgreSQL's shared buffers: PostgreSQL counts a page from that cache as read.
+Where a statement needs tens of thousands of scattered rows, read in its plan whether it fetches them by one index lookup after another or by a bitmap, because `= any(array(...))` in the SQL does not decide that.
+
 **What the seeded documents do not carry.**
 A seeded document has version rows without ygo state, so `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown and no token for it.
 For write measurements of a document, create one through the API and overwrite it; the version-insert triggers do not depend on who wrote earlier versions.
@@ -80,6 +88,8 @@ Check the response bodies of the same requests, except the four Inbox reads and 
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
 go test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
 ```
+
+To refresh the baseline after a change that moves an answer on purpose, run the check from `packages/envoy/internal/dispatch/api` with `-args -expert-press-update <head>`: it rewrites in `testdata/expert_press_baseline.json` only the cases whose bytes differ, recording `<head>` for each, and its diff is what to read before keeping it.
 
 For the negative control, add `-args -expert-press-drop-claimant`.
 The browser ask read must fail the byte comparison because the control removes its `claimant` field.

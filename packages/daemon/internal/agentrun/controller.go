@@ -19,7 +19,8 @@ import (
 var (
 	// ErrStale refuses an order for a conversation that is not open here. Nothing changed.
 	ErrStale = errors.New("this agent does not have that conversation open")
-	// ErrBusy refuses a compaction while a turn runs, or while turn admission is closed. Nothing changed.
+	// ErrBusy refuses a compaction while a turn runs, while a message waits for the next turn, or while turn
+	// admission is closed. Nothing changed.
 	ErrBusy = errors.New("the agent is not idle")
 	// ErrNotKnown says that the program did not confirm an order in time, and can still follow it.
 	ErrNotKnown = errors.New("the agent program did not confirm it in time")
@@ -36,10 +37,14 @@ var (
 //
 // Taken says whether an order is taken at all before ctx ends. It gives none.
 // TurnAdmission closes and opens the agent's turn admission, and reads it. It names no conversation.
+//
+// TaskWaits says that the daemon's notice of launch reached the agent's Envoy session, by a way that need not pass
+// through the runner. The runner then holds the launch as it holds one whose notice it gave the agent itself.
 type Orders interface {
 	CancelTurn(ctx context.Context, conversation, turn string) (cancelled bool, err error)
 	Compact(ctx context.Context, conversation, instructions string) (Compaction, error)
 	Taken(ctx context.Context) bool
+	TaskWaits(conversation string, launch journal.Launch) error
 	TurnAdmission
 }
 
@@ -90,6 +95,16 @@ func (r *runner) CancelTurn(ctx context.Context, conversation, turn string) (boo
 	}
 }
 
+func (r *runner) TaskWaits(conversation string, launch journal.Launch) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closing || conversation != r.conversation {
+		return ErrStale
+	}
+	r.waitsFor(launch)
+	return nil
+}
+
 func (r *runner) Compact(ctx context.Context, conversation, instructions string) (Compaction, error) {
 	t, err := r.beginCompaction(conversation, instructions)
 	if err != nil {
@@ -115,7 +130,11 @@ func (r *runner) beginCompaction(conversation, instructions string) (*turn, erro
 	case !r.free() || r.owes():
 		return nil, fmt.Errorf("%w: a turn is about to start", ErrBusy)
 	}
-	switch err := r.begin(journal.KindCompact, "", compactPrompt(instructions)); {
+	prompt := compactPrompt(instructions)
+	if held, _ := r.commandWaits(prompt); held {
+		return nil, fmt.Errorf("%w: a message waits for the next turn", ErrBusy)
+	}
+	switch err := r.begin(journal.KindCompact, "", prompt); {
 	case errors.Is(err, ErrAdmissionClosed):
 		return nil, fmt.Errorf("%w: %w", ErrBusy, err)
 	case err != nil:
@@ -124,6 +143,7 @@ func (r *runner) beginCompaction(conversation, instructions string) (*turn, erro
 	return r.turn, nil
 }
 
+// compactPrompt is the command that all programs take. Codex reads no instructions.
 func compactPrompt(instructions string) []acp.ContentBlock {
 	return []acp.ContentBlock{acp.TextBlock(strings.TrimSpace("/compact " + instructions))}
 }

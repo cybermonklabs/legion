@@ -1,26 +1,27 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` event below is a picture failing to load, which user-event has no form for.
-import { fireEvent, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { seedChunk } from "../../__tests__/registry-states";
+import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
 import { namesValues } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PictureViewerHost } from "../refs/PictureViewer";
 import { Body, bodyOf, openAsk } from "./ask-body-fixture";
 
 beforeAll(warmMarkdownRenderer);
 
-afterEach(() => {
-  for (const dialog of document.querySelectorAll("dialog")) dialog.remove();
-});
-
 const WEB_PICTURE = "https://ci.example.test/flip-rate.png";
-const STORED_PICTURE = "/api/v1/issues/CORE-1/artifacts/rollout-png/versions/1";
+const STORED_PICTURE = "/api/v2/artifacts/artifact-rollout-png/versions/1";
 const FRAME_SIZE = ["h-48", "w-full", "overflow-hidden"];
+const ISSUE = issueSummary([pictureDocument("rollout-png")]);
 
 function draw(node: ReactNode) {
   const queryClient = new QueryClient({
@@ -34,9 +35,15 @@ function draw(node: ReactNode) {
     kind: "user",
     login: "alice",
   });
-  queryClient.setQueryData(["subscribers", "CORE-1"], []);
+  queryClient.setQueryData(["subscribers", "CORE-1"], { rows: [] });
   seedChunk(queryClient, namesValues({ sessions: ["session-1"] }), []);
-  return renderCard(node, queryClient).view;
+  return renderCard(
+    <>
+      {node}
+      <PictureViewerHost />
+    </>,
+    queryClient
+  ).view;
 }
 
 function cardQuestion(container: HTMLElement): HTMLElement {
@@ -49,8 +56,8 @@ function askingWith(line: string) {
   return openAsk({ question: `Which release path?\n\nThe map shows both.\n\n${line}` });
 }
 
-function lightbox(): HTMLDialogElement | null {
-  return document.querySelector<HTMLDialogElement>('dialog[data-testid="picture-lightbox"]');
+function lightbox(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[role="dialog"][data-testid="picture-lightbox"]');
 }
 
 function frameOf(picture: HTMLElement): HTMLElement {
@@ -72,7 +79,7 @@ test("a web picture in the card's question keeps a fixed frame, and a click open
     );
 
     await user.click(picture);
-    await waitFor(() => expect(lightbox()?.open).toBe(true));
+    await waitFor(() => expect(lightbox()).not.toBeNull());
     expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe(WEB_PICTURE);
     expect(lightbox()?.querySelector("img")?.className.split(" ")).toEqual(
       expect.arrayContaining(["max-h-full", "max-w-full"])
@@ -91,7 +98,7 @@ test("a keyboard opens the card's question picture at full size", async () => {
     opener.focus();
     expect(opener).toHaveFocus();
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(lightbox()?.open).toBe(true));
+    await waitFor(() => expect(lightbox()).not.toBeNull());
     expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe(WEB_PICTURE);
   } finally {
     view.unmount();
@@ -102,8 +109,9 @@ test("a press a screen reader sends to the picture's button opens it at full siz
   const view = draw(<Body framed ask={askingWith(`![Flip rate](${WEB_PICTURE})`)} />);
   try {
     const question = within(cardQuestion(view.container));
-    (await question.findByRole("button", { name: "Flip rate" })).click();
-    expect(lightbox()?.open).toBe(true);
+    const opener = await question.findByRole("button", { name: "Flip rate" });
+    act(() => opener.click());
+    expect(lightbox()).not.toBeNull();
   } finally {
     view.unmount();
   }
@@ -128,22 +136,29 @@ test("a failed picture keeps the card's frame, with its alt text reachable", asy
 
 test("a stored picture in the card's question keeps the same frame and opens at full size", async () => {
   const user = userEvent.setup();
+  const issue = Promise.withResolvers<IssueReferenceSummary>();
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockReturnValue(issue.promise);
   const view = draw(
     <Body framed ask={askingWith("![Rollout map](dispatch://CORE-1/artifact/rollout-png@v1)")} />
   );
   try {
     const question = within(cardQuestion(view.container));
+    const frame = frameOf(await question.findByRole("link", { name: "Rollout map" }));
+    expect(frame.className.split(" ")).toEqual(expect.arrayContaining(FRAME_SIZE));
+    await act(async () => issue.resolve(ISSUE));
     const picture = await question.findByRole("img", { name: "Rollout map" });
     expect(picture).toHaveAttribute("src", STORED_PICTURE);
-    expect(frameOf(picture).className.split(" ")).toEqual(expect.arrayContaining(FRAME_SIZE));
+    expect(frameOf(picture)).toBe(frame);
+    expect(frame.className.split(" ")).toEqual(expect.arrayContaining(FRAME_SIZE));
     expect(picture.className.split(" ")).toEqual(
       expect.arrayContaining(["size-full", "object-contain"])
     );
 
     await user.click(picture);
-    await waitFor(() => expect(lightbox()?.open).toBe(true));
+    await waitFor(() => expect(lightbox()).not.toBeNull());
     expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe(STORED_PICTURE);
   } finally {
+    getIssueSummary.mockRestore();
     view.unmount();
   }
 });
@@ -154,6 +169,7 @@ for (const [kind, words, src] of [
 ] as const) {
   test(`a ${kind} picture inside a link keeps the card's frame, and a click follows the link`, async () => {
     const user = userEvent.setup();
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(ISSUE);
     const view = draw(<Body framed ask={askingWith(`[${words}](https://ci.example.test/run)`)} />);
     const followed: string[] = [];
     const record = (event: MouseEvent) => {
@@ -176,6 +192,7 @@ for (const [kind, words, src] of [
       expect(lightbox()).toBeNull();
     } finally {
       document.removeEventListener("click", record);
+      getIssueSummary.mockRestore();
       view.unmount();
     }
   });

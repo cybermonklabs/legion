@@ -16,6 +16,12 @@ import (
 // made then counts as one that could not be made.
 const BesideTemplateLimit = 2 * time.Minute
 
+// Beside names the templates that RunBesideFrom makes beside the tests: OpenFrom's and filled ones.
+type Beside struct {
+	From   []From
+	Filled []Filled
+}
+
 // RunBesideFrom is RunEagerFrom for from and before, and makes the templates of beside beside the
 // package's parallel tests: none of them starts until a test first asks for one of them, so no
 // serial test runs beside them, and then all of them start, at most half of GOMAXPROCS, or two, at
@@ -31,10 +37,10 @@ const BesideTemplateLimit = 2 * time.Minute
 // binary ends to a later binary's sweep. Their builds use connections beside the slot of the one
 // test that waits for them, so such a binary uses more connections than its slots. The search
 // tests' TestMain makes the search-at-a-cut corpus and the hidden-rows templates this way.
-func RunBesideFrom(run func() int, from []From, before, beside []Filled) int {
+func RunBesideFrom(run func() int, from []From, before []Filled, beside Beside) int {
 	return runPackage(0, 0, func(int) int { return run() }, func(raw string, atOnce int) {
-		makeEagerly(raw, atOnce, from, before, nil, madeBeforeTests)
-		templatesBeside.prepare(raw, atOnce, nil, beside)
+		makeEagerly(raw, atOnce, from, before, madeBeforeTests)
+		templatesBeside.prepare(raw, atOnce, beside.From, beside.Filled)
 	})
 }
 
@@ -42,7 +48,7 @@ func RunBesideFrom(run func() int, from []From, before, beside []Filled) int {
 // package's parallel tests, as RunBesideFrom makes its Filled ones.
 func RunFromBeside(run func() int, beside ...From) int {
 	return runPackage(0, 0, func(int) int { return run() }, func(raw string, atOnce int) {
-		makeEagerly(raw, atOnce, nil, nil, nil, madeBeforeTests)
+		makeEagerly(raw, atOnce, nil, nil, madeBeforeTests)
 		templatesBeside.prepare(raw, atOnce, beside, nil)
 	})
 }
@@ -81,7 +87,7 @@ func (b *besideTemplates) prepare(raw string, atOnce int, from []From, filled []
 			b.from[each.Key] = each.From.Key
 		}
 	}
-	b.begin = func() { b.making.Go(func() { makeEagerly(raw, atOnce, from, filled, nil, b.made) }) }
+	b.begin = func() { b.making.Go(func() { makeEagerly(raw, atOnce, from, filled, b.made) }) }
 }
 
 func (b *besideTemplates) made(key string, build func() error) {

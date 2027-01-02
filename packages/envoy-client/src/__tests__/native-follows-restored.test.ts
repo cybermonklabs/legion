@@ -43,8 +43,8 @@ test("rules 7 and 10: a stop before the save repeats the notice of a restored to
   }
 });
 
-test("rule 10: a start that recovers nothing tells of no restored topic, and its sign-in does not wait", () => {
-  const state = answer(newFollows({ changes: [marked], isNew: false }), other);
+test("rule 10: a start with a saved list that recovers nothing tells of no restored topic, and its sign-in does not wait", () => {
+  const state = answer(remembered(hostList(["U"]), { changes: [marked] }), other);
   expect(told(state)).toEqual([]);
   expect(nextList(state, 0)).toMatchObject({ start: true });
 });

@@ -10,41 +10,27 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
-	t.Helper()
-	routes := map[refs.ItemKind]string{}
-	for _, declared := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
-		if declared.Method != http.MethodDelete || declared.ID == nil || !strings.HasSuffix(declared.Pattern, "/{id}") {
-			continue
-		}
-		path := declared.Pattern
-		kind := refs.ItemKind(declared.ID.Kind)
-		if _, _, err := conversations.PostHistoryOwnerForTest(kind); err != nil {
-			continue
-		}
-		if held, twice := routes[kind]; twice {
-			t.Fatalf("two routes delete a %s, %s and %s: give the second posts of its own", kind, held, path)
-		}
-		routes[kind] = path
-	}
-	return routes
+func deletesAPost(route core.ApiRouteForTest) bool {
+	return route.Version == core.ApiV1ForTest && route.Method == http.MethodDelete && strings.HasSuffix(route.Pattern, "/{id}") &&
+		route.IDs != nil && refs.ItemKind(route.IDs.Kind) == refs.ItemComment
 }
 
 func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	t.Parallel()
-	documentService, handler, database := testserver.BrowserDocumentService(t)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Register: apptest.RegisterModules})
+	documentService := testserver.RoutedDocuments(t, served)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Every correction event", "The zarquoninsertedwords quick brown fox")
-	routes := correctionDeleteRoutes(t)
+	visits := apptest.VisitsOf(t, false, deletesAPost)
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "zarquonmessageroot opens the thread\n\nIts second paragraph.",
@@ -85,11 +71,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	if response := apitest.PutCommentState(t, handler, accepted.ID, "accepted", "alice"); response.Code != http.StatusOK {
 		t.Fatalf("accept the suggestion: status=%d body=%s", response.Code, response.Body.String())
 	}
-	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-		Kind:  docs.MarkSuggestion,
-		ID:    "m-insert",
-		Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-	}, "zarquoninsertedwords ")
+	apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), "zarquoninsertedwords ")
 	insert := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "zarquoninsertbody adds a word",
 		"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-insert"},
@@ -115,38 +97,40 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	type madePost struct {
 		name, id, author string
 		kind             refs.ItemKind
+		route            string
 		words            []string
 		froze            string
 		standing         bool
 	}
+	const messageRoute, commentRoute = "/api/v1/messages/{id}", "/api/v1/comments/{id}"
 	posts := []madePost{
-		{name: "the message's plain reply", id: messageReply.ID, author: "bob", kind: refs.ItemMessage,
-			words: []string{"zarquonmessagereply"}, froze: "zarquonmessageroot"},
-		{name: "the message's block reply", id: messageBlockReply.ID, author: "bob", kind: refs.ItemMessage,
+		{name: "the message's plain reply", id: messageReply.ID, author: "bob", kind: refs.ItemComment, route: messageRoute,
+			words: []string{"zarquonmessagereply"}},
+		{name: "the message's block reply", id: messageBlockReply.ID, author: "bob", kind: refs.ItemComment, route: messageRoute,
 			words: []string{"zarquonmessageblockreply"}, froze: "zarquonmessageroot"},
-		{name: "the comment's plain reply", id: commentReply.ID, author: "bob", kind: refs.ItemComment,
+		{name: "the comment's plain reply", id: commentReply.ID, author: "bob", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquoncommentreply"}},
-		{name: "the comment's block reply", id: commentBlockReply.ID, author: "bob", kind: refs.ItemComment,
+		{name: "the comment's block reply", id: commentBlockReply.ID, author: "bob", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquoncommentblockreply"}, froze: "zarquoncommentroot"},
-		{name: "the ask's reply", id: askReply.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the ask's reply", id: askReply.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonaskreply"}, froze: "zarquonaskoption"},
-		{name: "the message", id: message.ID, author: "alice", kind: refs.ItemMessage,
+		{name: "the message", id: message.ID, author: "alice", kind: refs.ItemComment, route: messageRoute,
 			words: []string{"zarquonmessageroot"}},
-		{name: "the comment", id: comment.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the comment", id: comment.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquoncommentroot"}},
-		{name: "the anchored comment", id: anchored.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the anchored comment", id: anchored.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonanchored"}},
-		{name: "the suggestion", id: suggestion.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the suggestion", id: suggestion.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonsuggestion", "zarquonsuggestedwords"}},
-		{name: "the accepted suggestion", id: accepted.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the accepted suggestion", id: accepted.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonacceptedbody"}},
-		{name: "the pending insert", id: insert.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the pending insert", id: insert.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquoninsertbody"}},
-		{name: "the comment on the inserted words", id: onInsert.ID, author: "bob", kind: refs.ItemComment,
+		{name: "the comment on the inserted words", id: onInsert.ID, author: "bob", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonquoter"}},
-		{name: "the document comment's block reply", id: documentReply.ID, author: "bob", kind: refs.ItemComment,
+		{name: "the document comment's block reply", id: documentReply.ID, author: "bob", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquondocumentreply"}, froze: "zarquondocumentroot"},
-		{name: "the document comment", id: documentRoot.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the document comment", id: documentRoot.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquondocumentroot"}},
 		{name: "the ask", id: ask.ID, kind: refs.ItemAsk,
 			words: []string{"zarquonaskquestion", "zarquonaskoption"}, standing: true},
@@ -177,10 +161,11 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 			continue
 		}
 		before := apitest.LastEventID(t, database)
-		path := strings.Replace(routes[post.kind], "{id}", post.id, 1)
+		path := strings.Replace(post.route, "{id}", post.id, 1)
 		if response := apitest.DispatchRequest(t, handler, http.MethodDelete, path, nil, post.author); response.Code != http.StatusOK {
-			t.Fatalf("delete %s through DELETE %s: status=%d body=%s", post.name, routes[post.kind], response.Code, response.Body.String())
+			t.Fatalf("delete %s through DELETE %s: status=%d body=%s", post.name, post.route, response.Code, response.Body.String())
 		}
+		visits.AddNamed(http.MethodDelete + " " + post.route)
 		appended, err := database.Pool.Query(context.Background(), `
 			select type, coalesce(payload->>'id', '') from events where id > $1 order by id
 		`, before)
@@ -258,7 +243,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 		t.Errorf("the events table stores no correction event of the project document, so its comments' corrections go unread")
 	}
 
-	events := decodedIssueEvents(t, handler, issue.Key)
+	events := apitest.DecodedIssueEvents(t, handler, issue.Key)
 	if len(events) >= core.MaxEventPageForTest {
 		t.Fatalf("the issue's events fill a whole page (%d), so the read may leave correction events out", len(events))
 	}

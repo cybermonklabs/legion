@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -35,8 +36,9 @@ func (b *bodyCutMidway) Read(p []byte) (int, error) {
 	return 0, b.cause
 }
 
-func holdUnreadableBody(t *testing.T, logged *apitest.LogBuffer, handler http.Handler, request *http.Request, canary, operation string) {
+func holdUnreadableBody(t *testing.T, logged *apitest.LogBuffer, handler http.Handler, request *http.Request, canary, operation string, fields ...string) {
 	t.Helper()
+	before := logged.Len()
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	var problem struct {
@@ -55,7 +57,7 @@ func holdUnreadableBody(t *testing.T, logged *apitest.LogBuffer, handler http.Ha
 	if problem.Error != "could not read the request body" || problem.Detail != problem.Error {
 		t.Errorf("the refusal reads %q (detail %q), want the fixed words could not read the request body", problem.Error, problem.Detail)
 	}
-	logs := logged.String()
+	logs := logged.String()[before:]
 	for _, leaked := range []string{canary, "10.0.0.7", "10.0.0.9", "connection reset"} {
 		if strings.Contains(response.Body.String(), leaked) {
 			t.Errorf("the refusal names %q of the failed read: %s", leaked, response.Body.String())
@@ -64,7 +66,7 @@ func holdUnreadableBody(t *testing.T, logged *apitest.LogBuffer, handler http.Ha
 			t.Errorf("the API's log names %q of the failed read: %s", leaked, logs)
 		}
 	}
-	apitest.RequireConversionLog(t, logs, "", "dispatch: a request body could not be read", apicode.RequestBodyUnreadable.Name(), []string{operation})
+	apitest.RequireConversionLog(t, logs, "", "dispatch: a request body could not be read", apicode.RequestBodyUnreadable.Name(), []string{operation}, fields...)
 }
 
 // A JSON body whose read fails partway is refused 400 REQUEST_BODY_UNREADABLE on a route in the
@@ -142,4 +144,52 @@ func TestAKeyedProblemFormWriteRefusesAnUnreadableBodyInFixedWords(t *testing.T)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(contracts.IdempotencyKeyHeader, "unreadable-body")
 	holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/issues")
+}
+
+// A write of the delivery settings or of a project's Legion daemon, and a Rewrite without a key, read
+// their body in their handler. Each refuses one whose read fails in the same fixed words, whatever
+// came before the failure. A write on /api/v1 keeps INVALID_JSON with the read's own words.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
+func TestAHandlersOwnReadRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
+	const canary = "ghs_" + "canaryOfAFailedSettingsRead"
+	logged := apitest.CaptureDebugLog(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CUTS", "name": "Cut bodies",
+	}, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", created.Code, created.Body.String())
+	}
+	ask := apitest.CreateIssueAsk(t, handler, testserver.CreateTestIssue(t, handler, "TEST", "An issue with a question"), "Which store keeps the records?")
+	cut := errors.New("read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary)
+	const daemon = "/api/v2/projects/{key}/legion/daemon"
+	for _, write := range []struct {
+		method, route, reader string
+		caller                http.Header
+	}{
+		{http.MethodPut, "/api/v2/settings/delivery", "/api/delivery/settings_delivery.go:", apitest.AsUser("alice")},
+		{http.MethodPut, daemon, "/api/legion/settings_legion.go:", apitest.AsUser("alice")},
+		{http.MethodDelete, daemon, "/api/legion/settings_legion.go:", apitest.WithBearer(testserver.PersonalTokenHolding(t, database, model.ScopeSettings))},
+		{http.MethodPost, "/api/v2/asks/{id}/rewrites", "/asks/routes/rewriting.go:", apitest.AsUser("alice")},
+	} {
+		for place, start := range map[string]string{"inside its JSON": `{"actor":`, "after its JSON": `{} `, "behind a syntax error": `{] `} {
+			t.Run(write.method+" "+write.route+" "+place, func(t *testing.T) {
+				request := httptest.NewRequest(write.method, strings.NewReplacer("{key}", "CUTS", "{id}", ask).Replace(write.route), &bodyCutMidway{start: start, cause: cut})
+				request.Header = write.caller.Clone()
+				request.Header.Set("Content-Type", "application/json")
+				holdUnreadableBody(t, logged, handler, request, canary, write.method+" "+write.route, write.reader)
+			})
+		}
+	}
+	t.Run("a write on /api/v1", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/projects", &bodyCutMidway{start: `{"key":`, cause: errors.New("connection reset by peer")})
+		request.Header = apitest.AsUser("alice")
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		const want = `{"code":"INVALID_JSON","error":"invalid JSON body: connection reset by peer"}` + "\n"
+		if response.Code != http.StatusBadRequest || response.Body.String() != want {
+			t.Errorf("answered %d %s, want 400 %s", response.Code, response.Body.String(), want)
+		}
+	})
 }

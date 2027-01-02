@@ -31,24 +31,26 @@ func searchTestServed(options apitest.SearchTestOptions, served *api.ServerForTe
 	(*api.ServerEmbedBudgetForTest(served)) = cmp.Or(options.EmbedBudget, apitest.PastTheRun)
 	(*api.ServerWriteSearchBudgetForTest(served)) = cmp.Or(options.WriteSearchBudget, apitest.PastTheRun)
 	served.KeywordListWideRows = options.KeywordListWideRows
-	served.MeaningVectorExactWindows = options.MeaningVectorExactWindows
-	served.MeaningWalkSettings = options.MeaningWalkSettings
-	served.MeaningGraphTuning = options.MeaningGraphTuning
+	served.Hooks.MeaningVectorExactWindows = options.MeaningVectorExactWindows
+	served.Hooks.MeaningWalkSettings = options.MeaningWalkSettings
+	served.Hooks.MeaningGraphTuning = options.MeaningGraphTuning
 	served.MeaningColdBudget = options.MeaningColdBudget
-	served.MeaningQueueHelpers = options.MeaningQueueHelpers
-	served.ForceMeaningVectorWalk = options.ForceMeaningVectorWalk
+	served.Hooks.MeaningQueueHelpers = options.MeaningQueueHelpers
+	served.Hooks.ForceMeaningVectorWalk = options.ForceMeaningVectorWalk
 }
 
 func searchTestRelatedBound(options apitest.SearchTestOptions, served *api.ServerForTest) {
 	withRelatedBound(served, options.RelatedBound)
 }
 
+// WithMeaningVectorArms runs a test on a server that finds no kind in meaning_vectors, and on one that
+// finds every kind there.
 func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions), open ...func(*testing.T) *store.Store) {
 	t.Helper()
-	for _, arms := range []bool{false, true} {
-		name := "arms off"
-		if arms {
-			name = "arms on"
+	for _, arms := range []core.MeaningVectorArms{core.MeaningVectorArmsOff, core.MeaningVectorArmsAll} {
+		name, on := "arms off", arms != core.MeaningVectorArmsOff
+		if on {
+			name = "all arms on"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -60,7 +62,7 @@ func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions)
 			}
 			options := TestServerOptions{Store: database}
 			options.MeaningVectorArms = arms
-			if arms {
+			if on {
 				apitest.SeedExec(t, options.Store, "an unfinished meaning vector fill", `update meaning_vectors_fill set done = false`)
 				apitest.FillMeaningVectors(t, t.Context(), options.Store)
 			}
@@ -71,12 +73,12 @@ func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions)
 			}
 			for _, registered := range servers {
 				AwaitBackgroundWrites(t, registered.Served)
-				want := core.FillNotDoneForTest
-				if arms {
-					want = core.FillDoneForTest
+				want := core.FillNotDone
+				if on {
+					want = core.FillDone
 				}
-				if got := searchkit.ServerMeaningVectorArmsFillForTest(registered.Served.Server, t.Context(), options.Store.Pool, false); got != want {
-					t.Errorf("the server selects meaning vector fill state %d, want %d with arms on: %t", got, want, arms)
+				if got := searchkit.ServerMeaningVectorArmsFillForTest(registered.Served.Server, t.Context(), options.Store.Pool, core.MeaningVectorArmsOff); got != want {
+					t.Errorf("the server selects meaning vector fill state %d, want %d with arms on: %t", got, want, on)
 				}
 			}
 			records := SearchRecordsWhere(t, options.Store, "true")
@@ -87,7 +89,7 @@ func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions)
 				if record.KeywordsOnly {
 					continue
 				}
-				want := arms && record.Filters.AsOf == ""
+				want := on && record.Filters.AsOf == ""
 				if vectors := strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest); vectors != want {
 					t.Errorf("search %s for %q as of %q recorded shape %q, want vector arms running: %t", record.ID, record.Words, record.Filters.AsOf, record.Shape, want)
 				}

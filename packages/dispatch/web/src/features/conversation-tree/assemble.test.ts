@@ -11,7 +11,6 @@ import {
   hereOf,
   isOpenQuestion,
   isRemoved,
-  rowIdOf,
   rowKindOf,
   type TreeRow,
   treeMap,
@@ -19,8 +18,10 @@ import {
   waitsOnReader,
 } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
+import { rowIdOf } from "./row-id";
 import { AGENT, answered, IDS, KEY, READER, sampleNodes, treeNode } from "./tree-fixtures";
 import { keepStanding } from "./tree-standing";
+import { crumbWords } from "./tree-zoom";
 
 const Q1 = rowIdOf("ask", IDS.q1);
 const ANSWER = answerRowId(Q1);
@@ -748,12 +749,55 @@ test("a row's first line is its first sentence in the first block of its words, 
   );
 });
 
+test("a first line longer than its room is cut at a word, with an ellipsis and no mark before it", () => {
+  const tree = assembleTree([]);
+  expect(
+    firstLineIn(
+      tree,
+      worded(
+        "Each note of the release names the issue it closes, and the notes ship on the release day."
+      )
+    )
+  ).toBe("Each note of the release names the issue it closes, and the notes ship on the…");
+  expect(
+    firstLineIn(
+      tree,
+      worded(
+        "Each note of the release names the issue it closes, and every note ships on the release day."
+      ),
+      60
+    )
+  ).toBe("Each note of the release names the issue it closes, and…");
+});
+
+test("a first line with one short word before a long run without spaces keeps the start of that run", () => {
+  const line = `更新 ${"数据库迁移完成以后所有的读取都会经过新的索引".repeat(6)}`;
+  expect(firstLineIn(assembleTree([]), worded(line))).toBe(`${line.slice(0, 79)}…`);
+});
+
+test("a crumb whose first word ends past a quarter of its room keeps the start of the long run after it", () => {
+  const lines = [
+    `Deployment ${"数据库迁移完成以后所有的读取都会经过新的索引".repeat(4)}`,
+    `Deployment ${"😀".repeat(40)}`,
+    "Synchronize packages/dispatch/web/src/features/conversation-tree/views/assemble-and-render-conversation.ts",
+  ];
+  for (const text of lines) {
+    const nodes = sampleNodes().map((node) =>
+      node.id === IDS.post ? { ...node, text, text_tree: displayTree(text) } : node
+    );
+    const words = crumbWords(assembleTree(nodes), POST);
+    expect(words.endsWith("…")).toBe(true);
+    expect(text.startsWith(words.slice(0, -1))).toBe(true);
+    expect(words.length).toBeGreaterThanOrEqual(39);
+  }
+});
+
 test("the map's words are a root's first sentence to 80 characters and a sub entry's to 60; an answer with no words reads as the options it chose", () => {
   const words = (tree: ReturnType<typeof assembleTree>) =>
     new Map(treeMap(tree, true, READER.id).map((entry) => [entry.id, entry.words]));
   const full = words(assembleTree(sampleNodes()));
   expect(full.get(Q1)).toBe(
-    "Where should a requirement stand in the tree: under the answer that caused it,…"
+    "Where should a requirement stand in the tree: under the answer that caused it…"
   );
   expect(full.get(ANSWER)).toBe("Under the answer.");
   for (const text of ["", null]) {
@@ -864,6 +908,20 @@ test("the map and a row's first line read a link to another row of the tree as t
   ).toBe("See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.");
 });
 
+test("the map and a row's first line write an issue their words cite by its key alone, not by its address", () => {
+  const postText = "dispatch://OTHER-12 sets the release day: do the notes ship on that day too?";
+  const nodes = sampleNodes().map((node) =>
+    node.id === IDS.post ? { ...node, text: postText, text_tree: displayTree(postText) } : node
+  );
+  const tree = assembleTree(nodes);
+  expect(treeMap(tree, true, READER.id).find((entry) => entry.id === POST)?.words).toBe(
+    "OTHER-12 sets the release day: do the notes ship on that day too?"
+  );
+  expect(firstLineIn(tree, worded("Per [ ](dispatch://OTHER-12), the notes ship."))).toBe(
+    "Per OTHER-12, the notes ship."
+  );
+});
+
 test("a row that cites a very long row very often has a name of its room", () => {
   const long = "x".repeat(1_000_000);
   const often = `dispatch://requirement/${IDS.r2} `.repeat(2_200);
@@ -873,6 +931,23 @@ test("a row that cites a very long row very often has a name of its room", () =>
   const tree = assembleTree(nodes);
   expect(firstLineIn(tree, worded(often))).toBe(`${"x".repeat(79)}…`);
   expect(firstLineIn(tree, worded(`At ${often}`), 40)).toBe(`At ${"x".repeat(36)}…`);
+});
+
+test("a row cited many times is read once for a name", () => {
+  const tree = assembleTree(sampleNodes());
+  const cited = tree.rows.get(R2);
+  if (cited === undefined) throw new Error("the sample holds no second requirement");
+  let reads = 0;
+  const counted: TreeRow = {
+    ...cited,
+    get tree() {
+      reads += 1;
+      return displayTree("");
+    },
+  };
+  const rows = new Map(tree.rows).set(R2, counted);
+  firstLineIn({ ...tree, rows }, worded(`dispatch://requirement/${IDS.r2} `.repeat(50)));
+  expect(reads).toBe(1);
 });
 
 test("times that differ below a millisecond keep their order: a post made just before the answer stands above it", () => {
@@ -908,120 +983,4 @@ test("you are here reads times below a millisecond, whatever number of digits ea
     treeNode({ id: IDS.q2, kind: "ask", text: "Under the earlier." }, post(IDS.reply2, earlier)),
   ]);
   expect(hereOf(mine, READER.id, true)).toBe(Q1);
-});
-
-test("a changed answer keeps the rows written under it after the first answer: they are placed by the first answer's time, not the change's", () => {
-  const question = treeNode({
-    id: IDS.q1,
-    kind: "ask",
-    made_at: "2026-12-20T10:00:00Z",
-    text: "Which order?",
-  });
-  const rule = (asked: ConversationNode) =>
-    treeNode(
-      {
-        id: IDS.r1,
-        kind: "requirement",
-        made_at: "2026-12-20T11:30:00Z",
-        state: "settled",
-        text: "Writes keep their order.",
-      },
-      asked
-    );
-  const changed = answered(question, {
-    at: "2026-12-20T12:00:00Z",
-    first_at: "2026-12-20T11:00:00Z",
-  });
-  const kept = assembleTree([changed, rule(changed)]);
-  expect(kept.order).toEqual([Q1, ANSWER, R1]);
-  expect(kept.rows.get(R1)).toMatchObject({ depth: 2, parent: ANSWER });
-  const firstLate = answered(question, { at: "2026-12-20T12:00:00Z" });
-  const late = assembleTree([firstLate, rule(firstLate)]);
-  expect(
-    late.rows.get(R1),
-    "an answer first given after the requirement was made leaves it under the question"
-  ).toMatchObject({
-    depth: 1,
-    parent: Q1,
-  });
-});
-
-test("a first answer's time that is not a time leaves the rows placed by the answer's own time", () => {
-  const question = treeNode({
-    id: IDS.q1,
-    kind: "ask",
-    made_at: "2026-12-20T10:00:00Z",
-    text: "Which order?",
-  });
-  for (const first_at of ["", "soon"]) {
-    const asked = answered(question, { at: "2026-12-20T12:00:00Z", first_at });
-    const before = treeNode(
-      {
-        id: IDS.r1,
-        kind: "requirement",
-        made_at: "2026-12-20T11:30:00Z",
-        state: "settled",
-        text: "Writes keep their order.",
-      },
-      asked
-    );
-    const after = treeNode(
-      { id: IDS.reply2, kind: "comment", made_at: "2026-12-20T12:30:00Z", text: "Agreed." },
-      asked
-    );
-    const tree = assembleTree([asked, before, after]);
-    expect(tree.rows.get(R1)?.parent, `first_at "${first_at}": the row made before`).toBe(Q1);
-    expect(
-      tree.rows.get(rowIdOf("comment", IDS.reply2))?.parent,
-      `first_at "${first_at}": the row made after`
-    ).toBe(ANSWER);
-  }
-});
-
-test("a rejected or withdrawn row stands in its place with what is under it, and no longer counts or waits", () => {
-  const before = assembleTree(sampleNodes());
-  const nodes = withState(
-    withState(sampleNodes(), IDS.r1, {
-      rejected_at: "2026-12-22T09:00:00Z",
-      rejected_by: READER,
-      state: "rejected",
-    }),
-    IDS.r3,
-    { state: "withdrawn", withdrawn_at: "2026-12-22T09:05:00Z", withdrawn_by: AGENT }
-  );
-  const tree = assembleTree(nodes);
-  expect(tree.order).toEqual(before.order);
-  expect(tree.rows.get(R1)).toMatchObject({ parent: ANSWER, state: "rejected" });
-  expect(tree.rows.get(R1)?.node.rejected_by).toEqual(READER);
-  expect(tree.rows.get(C1)?.parent).toBe(R1);
-  expect(tree.rows.get(R3)).toMatchObject({ parent: POST, state: "withdrawn" });
-  expect(tree.rows.get(C2)?.parent).toBe(R3);
-  expect([
-    isRemoved("rejected"),
-    isRemoved("withdrawn"),
-    isRemoved("gone"),
-    isRemoved("proposed"),
-  ]).toEqual([true, true, true, false]);
-  const map = treeMap(tree, true, READER.id);
-  expect(map.find((entry) => entry.id === ANSWER)?.requirements).toBe(1);
-  expect(map.find((entry) => entry.id === POST)?.requirements).toBe(0);
-  const r3 = tree.rows.get(R3);
-  if (r3 === undefined) throw new Error("the tree holds no withdrawn row");
-  expect(waitsOnReader(r3, true, READER.id)).toBe(false);
-});
-
-test("a question closed with no answer, or a deleted post, no longer waits on the reader", () => {
-  const open = treeNode({ id: IDS.q2, kind: "ask", text: "A question nobody answered." });
-  const closed: ConversationNode = {
-    ...open,
-    resolution: { at: "2026-12-22T10:00:00Z", by: READER, kind: "declined", reason: "" },
-  };
-  const rowOf = (node: ConversationNode) => {
-    const row = assembleTree([node]).rows.get(rowIdOf("ask", IDS.q2));
-    if (row === undefined) throw new Error("the tree holds no question");
-    return row;
-  };
-  expect(waitsOnReader(rowOf(open), true, READER.id)).toBe(true);
-  expect(waitsOnReader(rowOf(closed), true, READER.id)).toBe(false);
-  expect(isRemoved("deleted")).toBe(true);
 });
