@@ -537,6 +537,9 @@ function TreeRowView({
       id={rowDomId(row.id)}
       role="treeitem"
       style={depthStyle(depth)}
+      onContextMenu={(event) => {
+        if (event.button !== 2 && event.target === event.currentTarget) event.preventDefault();
+      }}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: row.id }}
       {...point.row}

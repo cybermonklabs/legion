@@ -9,6 +9,7 @@ import { pressChord } from "./keyboard";
 import { openRail } from "./rail";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
+import { newIssue, posts, rowOf } from "./tree-keyboard";
 import { assertPageFits } from "./unclipped";
 import { signIn, withAlice } from "./users";
 
@@ -317,4 +318,66 @@ test("with the setting on, an issue's loading, failure, absence and refused addr
   await page.goto(`/issues/${issue.key}/no-such-tab`);
   await expect(heading).toHaveText("Page not found");
   if (isPhone) await assertPageFits(page);
+});
+
+// SLOW(>=2s): one post seeded and one load of the issue's tree
+test("Shift+F10 and the Menu key on a Conversation row open the row's menu, not the browser's, and Escape gives the focus back to the row", async ({
+  page,
+}) => {
+  const key = await newIssue("The row menu from the keyboard");
+  const [post] = await posts(key, 0, 1);
+  if (post === undefined) throw new Error("no post seeded");
+  await page.setViewportSize(desktop);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${post}`);
+  await expect(row).toBeVisible();
+  for (const press of ["Shift+F10", "ContextMenu"]) {
+    await row.focus();
+    await page.keyboard.press(press);
+    await expect(page.getByRole("menu"), press).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(row, press).toBeFocused();
+  }
+  const kept = (button: number) =>
+    row.evaluate(
+      (element, pressed) =>
+        element.dispatchEvent(
+          new MouseEvent("contextmenu", { bubbles: true, button: pressed, cancelable: true })
+        ),
+      button
+    );
+  expect(await kept(0), "the keyboard's contextmenu on the row is default-prevented").toBe(false);
+  expect(await kept(2), "the right mouse press keeps the browser's menu").toBe(true);
+});
+
+test.describe("a reader whose Conversation choice is today's", () => {
+  test.use({ conversation: "today", issuePage: "nothing stored" });
+
+  // SLOW(>=2s): two tabs of one context, one on the issue's Threads and one on Settings
+  test("an open Threads address stays on Threads, behind ?threads=1, when another tab turns the new page off", async ({
+    context,
+    page,
+  }) => {
+    const issue = await seedIssue();
+    await page.setViewportSize(desktop);
+    await page.goto(`/issues/${issue.key}/threads`);
+    await expect(newPageHeading(page)).toHaveText(issue.title);
+    await expect(page.getByRole("heading", { name: "Page not found" })).toHaveCount(0);
+
+    const second = await context.newPage();
+    await second.setViewportSize(desktop);
+    await second.goto("/settings");
+    await settingsDrawn(second);
+    const preview = second.getByRole("region", { name: "Preview" });
+    await preview.getByText("New issue page", { exact: true }).click();
+    await expect(
+      preview.getByRole("checkbox", { exact: true, name: "New issue page" })
+    ).not.toBeChecked();
+
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/threads\\?threads=1$`, "u"));
+    await expectTodaysPage(page);
+    await expectOpenTab(page, "Threads");
+    await expect(page.getByRole("heading", { name: "Page not found" })).toHaveCount(0);
+  });
 });
