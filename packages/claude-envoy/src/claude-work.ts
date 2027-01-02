@@ -78,7 +78,6 @@ const SYNTHETIC_MODEL = "<synthetic>"
 const COMMAND_OPEN = "<command-name>"
 
 function isOneNotice(content: string): boolean {
-  if (content.lastIndexOf(NOTIFICATION_OPEN) !== 0) return false
   const last = content.length - NOTIFICATION_CLOSE.length
   if (content.indexOf(NOTIFICATION_CLOSE) !== last) return false
   let at = QUEUED_HEAD.exec(content)?.[0].length ?? -1

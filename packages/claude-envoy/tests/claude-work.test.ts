@@ -1384,6 +1384,13 @@ const reported = (notices: readonly string[]) =>
       return `<task-notification>${head}\n<status>completed</status>\n<summary>Agent other finished</summary>\n<result>It wrote:\n${fields}\nDone.</result>\n</task-notification>`
     }),
   )
+const kept = (notices: readonly string[]) =>
+  notices.map((notice) =>
+    notice.replace(
+      "\n</task-notification>",
+      "\n<worktree><worktreePath>/src/a<task-notification>b/.claude/worktrees/agent-1</worktreePath><worktreeBranch>worktree-agent-1</worktreeBranch></worktree>\n</task-notification>",
+    ),
+  )
 const fenced = (notices: readonly string[]) =>
   [
     ["```", "```"],
@@ -1443,6 +1450,12 @@ test.each([
   ],
   ["Claude Code's queue entries", "completed", alone, [{ operation: "enqueue" }]],
   ["Claude Code's removed queue entries", "completed", alone, [{ operation: "remove" }]],
+  [
+    "Claude Code's queue entries that name a kept worktree with the tag in its path",
+    "completed",
+    kept,
+    [{ operation: "enqueue" }],
+  ],
   ["Claude Code's delivery of them", "completed", inOne, [delivered]],
   [
     "Claude Code's delivery that names its origin",
