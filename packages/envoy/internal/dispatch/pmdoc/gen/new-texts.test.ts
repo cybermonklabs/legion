@@ -21,7 +21,7 @@ describe("the new texts", () => {
 
   test("have an id each, and hold changed texts of the corpus", () => {
     expect(new Set(drawn.map(({ id }) => id)).size).toBe(400);
-    expect(drawn.filter(({ id }) => id.startsWith("corpus:"))).toHaveLength(160);
+    expect(drawn.filter(({ id }) => id.startsWith("corpus:"))).toHaveLength(134);
   });
 
   test("have mixed texts of many lengths in one run", () => {
@@ -29,6 +29,14 @@ describe("the new texts", () => {
       .filter(({ id }) => id.startsWith("mixed:"))
       .map(({ md }) => md.split("\n").length);
     expect(new Set(lengths).size).toBeGreaterThan(10);
+  });
+
+  test("put blanks that the two sides count otherwise into small constructs", () => {
+    const constructs = drawn.filter(({ id }) => id.startsWith("construct:"));
+    expect(constructs).toHaveLength(66);
+    for (const blank of ["\v", "\f", "\u00a0"]) {
+      expect(constructs.some(({ md }) => md.includes(blank))).toBe(true);
+    }
   });
 
   test("put an emoji of two code units beside a mark", () => {

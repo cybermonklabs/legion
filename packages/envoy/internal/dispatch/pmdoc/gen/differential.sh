@@ -96,7 +96,7 @@ build() {
     git -C "$repo" archive "$2" packages/envoy | tar -x -C "$root"
     tree=$root/packages/envoy/internal/dispatch/pmdoc
     cp "$pmdoc/differential_test.go" "$tree/"
-    if [ "${3:-}" = drop-judgment ]; then rm -f "$tree/differential_gate_test.go"; fi
+    rm -f "$tree/differential_gate_test.go"
   fi
   (cd "$tree" && GOWORK=off go test -tags testhooks -c -o "$out/$1.test" .)
 }
@@ -104,7 +104,7 @@ if [ "$built" = 1 ]; then
   if [ "$no_base" = 0 ]; then cp "$base_build/pmdoc.test" "$out/base.test"; fi
   cp "$head_test" "$out/head.test"
 else
-  if [ "$no_base" = 0 ]; then build base "$base" drop-judgment; fi
+  if [ "$no_base" = 0 ]; then build base "$base"; fi
   build head "$head"
 fi
 
@@ -125,6 +125,7 @@ if [ "$no_base" = 0 ] && [ -z "$base_editor" ]; then
   bundleBase "$base_editor"
 fi
 
+rm -rf "$out/head" "$out/base" "$out/base-read" "$out/report.jsonl"
 corpus=$out/corpus.jsonl
 : > "$corpus"
 if [ "$only_new_texts" = 0 ]; then

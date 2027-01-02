@@ -23,6 +23,9 @@ for file in "$@"; do
     *) cp "$file" "$gen/" ;;
   esac
 done
+while IFS= read -r workspace; do
+  mkdir -p "$work/root/$workspace"
+done < "$(dirname "$(readlink -f "$install")")/workspaces.txt"
 bash "$publisher" publish "$install" "$work/root"
 
 ln -s "$bun" "$work/bin/bun"

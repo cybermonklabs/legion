@@ -43,8 +43,7 @@ bun_script_test(
     tools = ["node"],
 )
 
-# The rules of judge.ts, which says what gen/differential.sh found in the readings of both sides, and
-# the texts that new-texts.ts makes for it.
+# The rules of judge.ts, and the texts that new-texts.ts makes for it.
 bun_test(
     name = "bun_test",
     size = "small",
