@@ -121,9 +121,8 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 }
 
 func searchSnippetLaterals(texts string, seen int) string {
-	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
-		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
-		true, searchParam(seen))
+	visibleBlock := `case when r.kind = 'document' then ` + refs.VisibleKindGated(refs.BlockNodeKind, `ar.ref_key || '#' || covered.block_id`, searchParam(seen)) +
+		` else ` + refs.VisibleEndGated(searchItemBlockKinds, `r.kind || '_block'`, `r.kind || '/' || r.id || '#' || covered.block_id`, true, searchParam(seen)) + ` end`
 	return fmt.Sprintf(`%[1]s  -- The window is selected beside the headline as well, so the scan has the very text
   -- ts_headline read and can set the headline back into it (pmdoc.SearchSnippet).
   left join lateral (
@@ -278,8 +277,8 @@ func searchPresentOrder(a string) string {
 var (
 	SearchRowNodeKinds = []string{"issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment), string(refs.ItemMessage)}
 
-	SearchRowKinds   = refs.KindsOf(SearchRowNodeKinds...)
-	searchBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
+	SearchRowKinds       = refs.KindsOf(SearchRowNodeKinds...)
+	searchItemBlockKinds = refs.KindsOf(refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
 )
 
 func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
@@ -287,7 +286,7 @@ func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
 }
 
 func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown string, seen int) string {
-	return searchKindsCTE(keywordLegs, exclude, seen) + `ranked as (
+	return searchKindsCTE(keywordLegs, exclude, shown, seen) + `ranked as (
   select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
          count(*) over (partition by kind) as matches
     from kinds

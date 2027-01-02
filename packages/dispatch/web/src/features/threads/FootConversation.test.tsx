@@ -1,16 +1,15 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { Ask, AskRead, Comment } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { ApiError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { removeReaderReads } from "../../api/query-client";
-import type { Ask, AskRead, Comment } from "../../api/types";
 import { HeldFoot, HeldFootSlot, useReplySent } from "../ask-body/held-foot";
 import { AskThread, type AskThreadQuery, replySubject } from "../inbox/AskThread";
 import { clarificationSubject } from "../inbox/clarification-write";

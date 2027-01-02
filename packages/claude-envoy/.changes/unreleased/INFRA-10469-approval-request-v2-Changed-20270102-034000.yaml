@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `dispatch request-approval` sends its request to Dispatch's `/api/v2/artifacts/{id}/approval-requests`.
+  It prints what it printed before.
+time: 2027-01-02T03:40:00Z
+custom:
+  Issue: INFRA-10469

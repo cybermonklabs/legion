@@ -28,6 +28,7 @@ const (
 	architectOperationsPart = "architect-operations.md"
 	controllerPart          = "controller.md"
 	claudePart              = "claude-mechanics.md"
+	codexPart               = "codex-mechanics.md"
 )
 
 type Parts struct {
@@ -166,7 +167,7 @@ func newComposer(dir string, source map[string][]byte, options Options) (*Compos
 	c := &Composer{dir: dir, taskByCommand: options.TaskByCommand}
 	parts := slices.Sorted(maps.Keys(resolved))
 	if c.taskByCommand {
-		parts = []string{claudePart, podPart, commonPart}
+		parts = []string{claudePart, codexPart, podPart, commonPart}
 		for typ, part := range stepParts {
 			if claim.ByCommand(typ.ServesAs()) {
 				parts = append(parts, part)
