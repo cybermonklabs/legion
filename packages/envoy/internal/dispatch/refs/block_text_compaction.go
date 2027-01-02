@@ -259,7 +259,7 @@ func compactBlockTextsWithin(ctx context.Context, pool blockTextCompactionPool, 
 		return BlockTextCompactionBatch{Next: after}, err
 	}
 	if batch.WALBytes, err = store.WALSince(ctx, pool, walStart); err != nil {
-		batch.Unmeasured = fmt.Errorf("read WAL after block text compaction: %w", err)
+		return batch, fmt.Errorf("read WAL after block text compaction: %w", err)
 	}
 	return batch, nil
 }
@@ -340,7 +340,7 @@ func (batch *BlockTextCompactionBatch) keepPlace(ctx context.Context, tx pgx.Tx)
 	case !next.whole() && batch.Done:
 		due, rested := next.Began.Add(changedBlockTextsPeriod), next.Now.Add(changedBlockTextsRest)
 		if due.Before(rested) {
-			due = rested
+			due = next.Began.Add(changedBlockTextsPeriod)
 		}
 		_, err = tx.Exec(ctx, `update document_block_text_compaction set changed_since = $1, changed_due_at = $2,
 			changed_began = null, changed_artifact = null where singleton`,

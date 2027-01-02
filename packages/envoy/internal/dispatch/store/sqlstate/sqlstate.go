@@ -50,7 +50,7 @@ func (s State) Is(codes ...string) bool { return s.code != "" && slices.Contains
 // tells them apart.
 func (s State) HitTimeLimit() bool {
 	return s.Is(TransactionTimeout) ||
-		s.Is(pgerrcode.QueryCanceled) && s.err != nil && strings.Contains(s.err.Message, "statement timeout")
+		s.Is(pgerrcode.QueryCanceled) && s.err != nil && strings.Contains(s.err.Message, "canceling")
 }
 
 func (s State) CardinalityViolation() bool {

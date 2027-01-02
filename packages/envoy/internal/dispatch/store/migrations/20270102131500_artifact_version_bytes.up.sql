@@ -60,8 +60,8 @@ begin
         source := 0;
         size := octet_length(literal);
       elsif op @? 'strict $ ? (@.size() == 2
-          && @[0] >= 0 && @[0] <= 1073741823 && @[0].floor() == @[0]
-          && @[1] >= 0 && @[1] <= 1073741823 && @[1].floor() == @[1])' then
+          && @[0] >= 0 && @[0] <= 1073741823
+          && @[1] >= 0 && @[1] <= 1073741823)' then
         literal := null;
         source := (op -> 0)::integer;
         size := (op -> 1)::integer;

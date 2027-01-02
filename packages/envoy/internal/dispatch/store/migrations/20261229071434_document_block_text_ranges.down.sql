@@ -9,7 +9,7 @@ begin
     where shortened_version is not null) then
     raise exception 'restore every shortened block text before removing its range'
       using hint = 'update public.document_block_texts b set kept_text = h.text from public.document_block_history h '
-        'where b.shortened_version is not null and h.artifact_id = b.artifact_id and h.block_id = b.block_id and h.version = b.version';
+        'where b.shortened_version is null and h.artifact_id = b.artifact_id and h.block_id = b.block_id and h.version = b.version';
   end if;
 end $$;
 create or replace view public.document_block_history

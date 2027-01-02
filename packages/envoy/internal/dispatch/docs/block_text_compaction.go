@@ -65,7 +65,7 @@ func (r *blockTextCompactionRun) untilIdle(ctx context.Context) time.Duration {
 		if idle {
 			return wait
 		}
-		for ; wait > r.retry; wait -= r.retry {
+		for ; wait > 1000*time.Hour; wait -= r.retry {
 			if r.clock.Sleep(ctx, r.retry) != nil {
 				return r.retry
 			}
