@@ -10,10 +10,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/ciphercontrol"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
@@ -158,7 +159,7 @@ func replayedBrokerRefusal(form refusalform.Form, codes []apicode.Code, status i
 	if _, brokers := BrokerMessageOnWire(status, parsed.Code); parsed.AnswerID == "" && !brokers && answersItself(form, codes, status, parsed.Code) {
 		return nil, false
 	}
-	code, refusal := BrokerRefusalOnV1(&cipher.Error{Status: status, Code: parsed.Code, Body: stored})
+	code, refusal := BrokerRefusalOnV1(&ciphercontrol.RefusedError{Status: status, Refusal: cipherwire.Refusal{Code: parsed.Code}, Body: stored})
 	apirefusal.WriteBody(answer, nil, form, code, 0, func(string) any { return refusal })
 	return answer.Body.Bytes(), true
 }

@@ -1903,7 +1903,7 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			}
 		})
 		expired := storedRoleClaim(t, reg, role)
-		outcome, err := reg.releaseReadExpiredRoleClaim(context.Background(), role, expired, 0)
+		outcome, err := reg.releaseReadExpiredRoleClaim(context.Background(), role, expired, 0, nil)
 		if err != nil || outcome != ExpiredRoleClaimReleased {
 			t.Fatalf("releaseReadExpiredRoleClaim = (%v, %v), want ExpiredRoleClaimReleased", outcome, err)
 		}
