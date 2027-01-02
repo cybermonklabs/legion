@@ -24,8 +24,9 @@ import (
 
 const (
 	// defaultBlockBatchSize is the most rows and links that an early batch of a pass writes. The last one
-	// also writes what no early batch may.
-	defaultBlockBatchSize = 2000
+	// also writes what no early batch may. A batch of this size takes about half of lockedBatchTime where the
+	// database has none of the index's pages in memory.
+	defaultBlockBatchSize = 1000
 	// defaultBlockPassRun is the time after which a run for one document lets the loop go on to the
 	// others.
 	defaultBlockPassRun = 30 * time.Second
@@ -596,7 +597,7 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 		result.outcome = batchOvertaken
 		return result, nil
 	}
-	result.large = len(pass.blocks) > defaultBlockBatchSize
+	result.large = len(pass.blocks) > deferBlockIndexBlocks
 	if unindexed || result.large {
 		result.owedSince = since
 	}
