@@ -6,18 +6,36 @@ model=tests/models/agentsession
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?the test must provide an output directory}
 [[ $PWD == "${LEGION_TEST_CHECKOUT:?apply controls only in a private checkout}" ]]
 export LC_ALL=C NO_COLOR=1 FORCE_COLOR=0
-# apply_patch PATCH [ARG...] applies PATCH as proof-controls-applies.sh checked it: whitespace must match
-# exactly, whatever git's settings say, and each file it names must be a regular file, since git
-# patches a symlink as a link and the check reads the file's content.
+# apply_patch PATCH applies PATCH as proof-controls-applies.sh checked it: to copies of the files it
+# names, outside any git repository, with whitespace matched exactly, so neither git's settings nor
+# the checkout's attributes (such as `text` or core.autocrlf) can change where a hunk lands. Each file
+# must be a regular file, since git patches a symlink as a link and the check reads file content.
+# The patched copies replace the checkout's files, and restore_files puts the first originals back
+# byte for byte: the check proves only where PATCH lands going forward, and a reverse apply could
+# match another module.
+tmp=${TEST_TMPDIR:-${TMPDIR:-/tmp}}
+saved=$(mktemp -d "$tmp/control-saved.XXXXXXXX")
 apply_patch() {
-  local file
+  local work file files=()
+  work=$(mktemp -d "$tmp/control-apply.XXXXXXXX")
   while IFS=$'\t' read -r _ _ file; do
     if [[ ! -f $file || -L $file ]]; then
       printf 'control: %s patches %s, which is not a regular file\n' "$1" "$file" >&2
       exit 1
     fi
+    mkdir -p -- "$work/${file%/*}" "$saved/${file%/*}"
+    cp -p -- "$file" "$work/$file"
+    [[ -e $saved/$file ]] || cp -p -- "$file" "$saved/$file"
+    files+=("$file")
   done < <(git apply --numstat -- "$1")
-  git -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply "${@:2}" -- "$1"
+  GIT_CEILING_DIRECTORIES=${work%/*} git -C "$work" -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn \
+    apply -- "$PWD/$1"
+  for file in "${files[@]}"; do
+    cp -p -- "$work/$file" "$file"
+  done
+}
+restore_files() {
+  cp -pR -- "$saved/." .
 }
 
 case ${1:-} in
@@ -71,7 +89,7 @@ case ${1:-} in
       exit 1
     fi
 
-    apply_patch "$model/faults/summary-drifts.patch" --reverse
+    restore_files
     clean=$out/summary-drifts.clean.log
     rc=0
     "${simulation[@]}" >"$clean" 2>&1 || rc=$?
