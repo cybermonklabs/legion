@@ -645,8 +645,9 @@ func supervisedClaimSQL(alias string) string {
 		alias + `.issue) || '-' || coalesce(` + alias + `.payload->>'role', ''))`
 }
 
-const outboxLaneFree = `not (outbox.kind = any($4::text[]) and exists (select 1 from outbox running
-			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($4::text[]) and running.lease_until > $1))`
+var outboxLaneFree = builtSQL(`not (outbox.kind = any($4::text[]) and exists (select 1 from outbox running
+			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($4::text[]) and running.lease_until > $1
+				and not (` + sameStopSQL("running", "outbox") + `)))`)
 
 var outboxPauseFree = builtSQL(pauseFreeClause(pauseHolds))
 
