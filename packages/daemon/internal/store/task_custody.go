@@ -256,6 +256,20 @@ func (s *Store) PendingTaskTake(ctx context.Context, issue, task string) (SavedT
 	return saved, saved.RequestID != "", err
 }
 
+// TaskTakeAnswered reports whether Dispatch answered or refused a take of the issue team's task at this readiness
+// revision and input basis. ReserveTaskTakeWithBasis reserves no new take there, so the task roster takes the task
+// again only after its readiness changes.
+func (s *Store) TaskTakeAnswered(ctx context.Context, issue, task string, revision int64, basis string) (bool, error) {
+	return ReadOnly(ctx, s.pool, "read whether a task take was answered", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var answered bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from task_take_requests r join task_issue_custody c on c.team_run = r.team_run
+			where c.issue = $1 and r.issue = $1 and r.task_key = $2 and (r.attempt is not null or r.refused)
+			  and r.readiness_revision = $3 and coalesce(r.take_basis, 'null'::jsonb) = coalesce(nullif($4, '')::jsonb, 'null'::jsonb))`,
+			issue, task, revision, basis).Scan(&answered)
+		return answered, err
+	})
+}
+
 func (s *Store) ReserveTaskTake(ctx context.Context, issue, task string, revision int64) (SavedTaskTake, error) {
 	return s.ReserveTaskTakeWithBasis(ctx, issue, task, revision, "")
 }

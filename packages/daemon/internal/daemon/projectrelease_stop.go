@@ -742,10 +742,23 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 			architect, why := takenTaskWorkerIsArchitect(snapshot, slot)
 			unknown = cmp.Or(unknown, why)
 			stopHeld := pending && !taskTakeStale(slot, take) && marks.StopHoldsTake(take.ReservedOutboxRow)
-			if architect && !stopHeld {
-				return starts()
+			if !architect || stopHeld {
+				continue
 			}
-			continue
+			if !pending || taskTakeStale(slot, take) {
+				basis, err := taskTakeBasis(slot)
+				if err != nil {
+					return false, "", err
+				}
+				answered, err := st.TaskTakeAnswered(ctx, issue.Key, slot.Key, slot.ReadinessRevision, basis)
+				if err != nil {
+					return false, "", err
+				}
+				if answered {
+					continue
+				}
+			}
+			return starts()
 		}
 		if !taskSlotRunsOn(slot, team) {
 			continue

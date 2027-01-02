@@ -74,13 +74,9 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 			pending = false
 		}
 		if !pending {
-			var basis string
-			if len(slot.DependencyInputs) != 0 {
-				encoded, err := json.Marshal(slot.DependencyInputs)
-				if err != nil {
-					return err
-				}
-				basis = string(encoded)
+			basis, err := taskTakeBasis(slot)
+			if err != nil {
+				return err
 			}
 			saved, err = w.bootStore.ReserveTaskTakeWithBasis(ctx, snapshot.Issue, slot.Key, slot.ReadinessRevision, basis)
 			if errors.Is(err, store.ErrTaskCustodyChanged) {
@@ -116,6 +112,14 @@ func taskSlotLaunchReady(slot dispatch.WorkflowTaskSlot) bool {
 
 func taskTakeStale(slot dispatch.WorkflowTaskSlot, take store.SavedTaskTake) bool {
 	return slot.Ready && take.ReadinessRevision < slot.ReadinessRevision
+}
+
+func taskTakeBasis(slot dispatch.WorkflowTaskSlot) (string, error) {
+	if len(slot.DependencyInputs) == 0 {
+		return "", nil
+	}
+	encoded, err := json.Marshal(slot.DependencyInputs)
+	return string(encoded), err
 }
 
 func taskSlotTakes(slot dispatch.WorkflowTaskSlot, pending bool) bool {
