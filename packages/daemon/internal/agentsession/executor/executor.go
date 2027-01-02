@@ -682,7 +682,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		return e.refuseStart(ctx, r, spec.Output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher,
 			Proof: "the log refused the fork right before the reaper was asked to fork: " + err.Error()}, err)
 	}
-	sup, err := e.startToolwrap(ctx, &spec, gen, attempt)
+	sup, err := e.startToolwrap(ctx, &spec, gen, attempt, launcher)
 	if err != nil {
 		// Two shapes, told apart by proof rather than by where the failure happened. A failure
 		// carrying ErrNoFork cloned nothing, so there is nothing to release and the call ends as
@@ -792,10 +792,25 @@ type supervisor struct {
 	exited  chan struct{}
 }
 
+// handoffLaunch closes a consumed call or helper right against the child the reaper reports for
+// it, as openGeneration closes the reaper's own right against the reaper. A right left consumed
+// is a generation idleByLog never releases, so each completed session would keep its reaper, its
+// client and its state for the executor's life. A failure leaves the right consumed, as it was
+// before, and is logged: the generation is then kept, which is safe.
+func (e *Executor) handoffLaunch(ctx context.Context, session uuid.UUID, what string, attempt, launcher uuid.UUID, child reaper.Child) {
+	reporter, err := e.credential()
+	if err == nil {
+		err = e.cfg.Log.HandoffLaunchTicket(ctx, session, reporter, attempt, launcher, "the reaper forked "+what, forkerOf(child))
+	}
+	if err != nil {
+		e.cfg.Logf("executor: close the fork right of %s against its child: %v", what, err)
+	}
+}
+
 // startToolwrap starts the call's helper and follows it. The helper is forked by this
 // generation's reaper, never by this process: the fork right admitted for the call is the
 // reaper's, and the reaper is what waits for the child, because it is the parent.
-func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *generation, attempt uuid.UUID) (*supervisor, error) {
+func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *generation, attempt, launcher uuid.UUID) (*supervisor, error) {
 	if gen == nil || gen.launcher == nil {
 		return nil, ErrNoReaperLaunch
 	}
@@ -845,6 +860,7 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 		return nil, fmt.Errorf("launch toolwrap through the reaper: %w", err)
 	}
 	// Past this line a process exists. No failure below may claim nothing was cloned.
+	e.handoffLaunch(ctx, spec.Session, "call "+spec.Call, attempt, launcher, child)
 	sup := &supervisor{in: inW, pid: child.PID, attempt: attempt,
 		answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{})}
 	key := callKey{session: spec.Session, call: spec.Call}

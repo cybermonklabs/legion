@@ -88,7 +88,7 @@ func (e *Executor) LaunchHelper(ctx context.Context, h Helper) (HelperChild, err
 		return HelperChild{}, fmt.Errorf("%w: %w", ErrNoHelperGeneration, ErrNoReaperLaunch)
 	}
 	defer e.releaseUse(h.Session, gen)
-	attempt, _, err := e.admitHelper(ctx, h.Session, h.Epoch, h.ID, gen)
+	attempt, launcher, err := e.admitHelper(ctx, h.Session, h.Epoch, h.ID, gen)
 	if err != nil {
 		return HelperChild{}, err
 	}
@@ -102,6 +102,7 @@ func (e *Executor) LaunchHelper(ctx context.Context, h Helper) (HelperChild, err
 	if err != nil {
 		return HelperChild{}, fmt.Errorf("launch helper through the reaper: %w", err)
 	}
+	e.handoffLaunch(ctx, h.Session, "helper "+h.ID, attempt, launcher, child)
 	return HelperChild{
 		PID: child.PID, StartTicks: child.Start, Attempt: attempt,
 		Incarnation: e.incarnation, Generation: gen.number, CgroupID: gen.cgroupID,
