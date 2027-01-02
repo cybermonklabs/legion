@@ -29,9 +29,15 @@ done
 ! grep -q 'DISPATCH_ROLES' <<<"$api" || fail "three servers of every role are given a DISPATCH_ROLES"
 sql_proxy_pod Deployment dispatch "$fake/applied.yaml" | jq -e --arg run "$(jq -r .data.run "$fake/lock.json")" '
   {matchLabels: {"dispatch-loadtest/run": $run, "dispatch-loadtest/deployment": "dispatch"}} as $own
-  | .affinity == {podAntiAffinity: {requiredDuringSchedulingIgnoredDuringExecution: [{topologyKey: "kubernetes.io/hostname", labelSelector: $own}]}}
+  | .affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0] == {topologyKey: "kubernetes.io/hostname", labelSelector: $own}
     and .topologySpreadConstraints == [{topologyKey: "topology.kubernetes.io/zone", maxSkew: 1, minDomains: 2, whenUnsatisfiable: "DoNotSchedule", labelSelector: $own}]' >/dev/null ||
   fail "the three servers are not each on a node of its own and spread over zones as production's are: $(sql_proxy_pod Deployment dispatch "$fake/applied.yaml" | jq -c '{affinity, topologySpreadConstraints}')"
+for one in "Deployment dispatch" "Job runner"; do
+  sql_proxy_pod ${one% *} "${one#* }" "$fake/applied.yaml" | jq -e --arg run "$(jq -r .data.run "$fake/lock.json")" '
+    .affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution | length == 2 and .[1] == {topologyKey: "kubernetes.io/hostname", labelSelector:
+      {matchLabels: {"app.kubernetes.io/part-of": "dispatch-loadtest"}, matchExpressions: [{key: "dispatch-loadtest/run", operator: "NotIn", values: [$run]}]}}' >/dev/null ||
+    fail "the $one may share its node with another run's pod: $(sql_proxy_pod ${one% *} "${one#* }" "$fake/applied.yaml" | jq -c .affinity)"
+done
 selects "$(doc_of Service dispatch)" "$api" || fail "Service dispatch does not select the three servers"
 grep -q -- 'scale deployment dispatch --replicas 3' "$fake/kubectl.log" || fail "up did not start three servers: $(grep 'scale deployment' "$fake/kubectl.log")"
 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
@@ -57,7 +63,7 @@ three=$(bash "$cluster" "${flags[@]}" --dispatch-replicas 3 2>"$tmp/out") || fai
 jq -ne --argjson a "$one" --argjson b "$three" '($b["requests.cpu"] - $a["requests.cpu"] - 24.1 | fabs) < 0.001 and $b.pods - $a.pods == 2
   and ($b["requests.memory"] - $a["requests.memory"]) / 1073741824 == 2 * (24 + 4 + 0.0625)' >/dev/null ||
   fail "two more servers of 9 CPUs and 24Gi, each with a proxy of 3 CPUs and 4Gi, are not in what the run asks of the quota: one $one, three $three"
-pass "up --dispatch-replicas 3 --dispatch-cpu 9 --dispatch-memory 24Gi renders and starts three servers of every role behind Service dispatch, each on a node of its own and spread over zones as production's are, keeps them in state.json and gives none a role; replay-prepare and step refuse them; --layout split and a malformed count or size are refused before anything is made; shape --print-requests counts each server and its proxy"
+pass "up --dispatch-replicas 3 --dispatch-cpu 9 --dispatch-memory 24Gi renders and starts three servers of every role behind Service dispatch, each on a node of its own and spread over zones as production's are, lets no other run's pod onto a server's or the runner's node, keeps them in state.json and gives none a role; replay-prepare and step refuse them; --layout split and a malformed count or size are refused before anything is made; shape --print-requests counts each server and its proxy"
 }
 
 part_fleet_roles() {
