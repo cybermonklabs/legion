@@ -15,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -29,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const noMetaLeader = `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`
@@ -161,6 +160,79 @@ func TestASendAClaimAReleaseAndALookupWorkInTheSilenceAfterTheConnectionBroke(t 
 	}
 }
 
+func newReconnectedRig(t *testing.T, small, rest keyAnswer) *silenceRig {
+	t.Helper()
+	rig := newSilenceRig(t, noSuchStore, noSuchStore)
+	rig.answers[bus.RoleGroupSmall], rig.answers[bus.RoleGroupRest] = small, rest
+	rig.link = func() rolePassLifetime { return rolePassLifetime{reconnects: 1} }
+	rig.asked = nil
+	return rig
+}
+
+var actsOfAListener = []rolelease.Act{rolelease.ActClaim, rolelease.ActRenewal, rolelease.ActRelease, rolelease.ActReadHolder, rolelease.ActGiveOut, rolelease.ActAnswer}
+
+func TestAllCallsOverANewSilentConnectionShareOneLookAtEachGroup(t *testing.T) {
+	t.Parallel()
+	rig := newReconnectedRig(t, silence, silence)
+	var calls sync.WaitGroup
+	for range 3 {
+		for _, act := range actsOfAListener {
+			calls.Go(func() {
+				if err := rig.stillServes(t.Context(), act, sidesRole); err != nil {
+					t.Errorf("the act %q hears %v, want it done as on a hub without a role service", act, err)
+				}
+			})
+		}
+	}
+	calls.Wait()
+	if _, err := rig.storeCondition(t.Context(), sidesRole); err != nil {
+		t.Errorf("a send hears %v, want it stored", err)
+	}
+	if _, err := (storeMoves{rig.roleSides}).Notes(t.Context())(sidesRole); err != nil {
+		t.Errorf("the look after a write hears %v, want that the listener serves the role", err)
+	}
+	if len(rig.asked) != len(roleKeys) {
+		t.Errorf("the calls looked at %q, want one look at each group over the new connection", rig.asked)
+	}
+}
+
+func TestAnySignOfARoleServiceOverANewConnectionStopsEachCall(t *testing.T) {
+	t.Parallel()
+	nobody, record := storesSay(errStoreNobody, errStoreNobody), onSide(roles.GroupService, 3)
+	for name, row := range map[string]struct {
+		small, rest keyAnswer
+		cutoffOf    contracts.CutoffGroup
+		unread      error
+	}{
+		"a cutoff of the small group":       {small: silence, rest: silence, cutoffOf: contracts.CutoffSmall},
+		"a cutoff of every other role":      {small: silence, rest: silence, cutoffOf: contracts.CutoffRest},
+		"cutoffs that nobody can read":      {small: silence, rest: silence, unread: errors.New("no answer")},
+		"a record of the small group":       {small: record, rest: silence},
+		"a record of every other role":      {small: silence, rest: record},
+		"no responders for the small group": {small: nobody, rest: silence},
+		"no responders for the other group": {small: silence, rest: nobody},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newReconnectedRig(t, row.small, row.rest)
+			rig.last = func(_ context.Context, _, subject string) (bus.StreamValue, error) {
+				if row.cutoffOf != "" && subject == holderCutoffSubject(row.cutoffOf) {
+					return bus.StreamValue{Data: contracts.CutoffValue(7)}, nil
+				}
+				return bus.StreamValue{}, row.unread
+			}
+			for _, act := range actsOfAListener {
+				if rig.stillServes(t.Context(), act, sidesRole) == nil {
+					t.Errorf("the act %q goes on by what the listener read over the old connection", act)
+				}
+			}
+			if _, err := rig.storeCondition(t.Context(), sidesRole); err == nil {
+				t.Error("a send goes on by what the listener read over the old connection")
+			}
+		})
+	}
+}
+
 func TestASendAClaimAReleaseAndALookupStopTenSecondsAfterAServerHadNobodyForTheStores(t *testing.T) {
 	t.Parallel()
 	rig := newSilentHubRig(t)
@@ -178,10 +250,6 @@ type leaderlessHub struct {
 	*testnats.Cluster
 	follower int
 	others   []int
-}
-
-func claimStream(replicas int) nats.StreamConfig {
-	return nats.StreamConfig{Name: roleClaimStream, Subjects: []string{"$KV." + bus.RoleClaimBucket + ".>"}, AllowDirect: true, Replicas: replicas}
 }
 
 func startLeaderlessHub(t *testing.T) *leaderlessHub {

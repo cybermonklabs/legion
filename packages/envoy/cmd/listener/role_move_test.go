@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -380,8 +381,11 @@ func TestACutoffWithoutARecordOfAnyGroupStopsTheListener(t *testing.T) {
 			t.Parallel()
 			rig := newRouterRig(t, none, none)
 			cutoffs := map[string]string{}
+			var asking sync.Mutex
 			var asked []string
 			rig.last = func(_ context.Context, _, subject string) (bus.StreamValue, error) {
+				asking.Lock()
+				defer asking.Unlock()
 				asked = append(asked, subject)
 				return bus.StreamValue{Data: []byte(cutoffs[subject])}, nil
 			}
