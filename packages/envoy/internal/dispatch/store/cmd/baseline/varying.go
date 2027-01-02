@@ -372,7 +372,8 @@ const (
 	losesRevoke   = `The entry in dumpedBlocks is enough only if each object that the REVOKE names is gone. ` + leftObject + ` Each object that is left loses the REVOKE. The next run prints a line that names each table, sequence, function, type, domain and schema that is left, until a new baseline holds the REVOKE for it. For a REVOKE on another kind of object, or on all objects of a schema, the line says that the command did not look. These lines do not stop the run. They do not name an object to which a DO block gave another name, or a function with an argument whose type has another name. Look for these yourself.`
 	repeatsRevoke = `A new migration on main must repeat the REVOKE, outside of a DO block, for each object that is left, with the name and the argument types that it has now. For a table or a sequence of schema public, make the cut after a deploy of it, because the proof compares their rights. For each other object, it must be on main before you run this command again, because no proof shows the loss.`
 	inNewDatabase = `The migration also runs on each deployed database, where the row has a value of its own. This statement changes the row only in a new database, where the older file ran some minutes ago. So each deployed database must have run that file more than one hour before. Make the cut after a deploy of the new migration. Put the name of the older file in place of <file>:
-     update <table> set <column> = <value> where <key> and exists (select from public.schema_migrations where name = '<file>' and applied_at > now() - interval '1 hour');`
+     update <table> set <column> = <value> where <key> and ` + onlyWhereNew + `;`
+	onlyWhereNew = `exists (select from public.schema_migrations where name = '<file>' and applied_at > now() - interval '1 hour')`
 )
 
 const (
@@ -397,7 +398,7 @@ Ask one question for each statement: does pg_dump of a clean server show what th
       - for text or JSON, the text itself.
     Each new database then holds this one value, also when it lies in the past.`
 	ofAVaryingColumn = `A migration writes a value into the column that changes with each run, such as a random number, or with the time zone of the session, such as current_date.
-  - If a clock gives the value and the migration changes it, such as the day current_date, or if the migration gives a fixed time that PostgreSQL converts in the time zone of the session: No list can carry such a value, so a new migration on main must write ` + fixedValue + ` ` + inNewDatabase + `
+  - If a clock gives the value and the migration changes it, such as the day current_date, if a clock stands in a primary key or in a table without one, or if the migration gives a fixed time that PostgreSQL converts in the time zone of the session: No list can carry such a value, so a new migration on main must write ` + fixedValue + ` ` + inNewDatabase + `
   - If a function of its own gives the value, such as gen_random_uuid(), and the list kinds does not hold that function, add a kind: the function, the assertion that a check can prove, and the expression that computes the value again.
 `
 	ofAChangedClock = `A migration changed the clock before it stored it, and a baseline would write the clock alone. No list and no kind carries such a value, so a new migration on main must write another one:
@@ -406,6 +407,10 @@ Ask one question for each statement: does pg_dump of a clean server show what th
   - In place of a part of the clock, such as its day, write ` + fixedValue + `
   - If each statement stores the plain clock, nothing is lost, but the command cannot tell which file wrote the value, because a later file changed the row. This happens if a file calls a function that an older file made, if a block builds the INSERT at run time, or if the trigger of one file wrote the clock. Write the plain clock into the row again.
 ` + inNewDatabase + `
+`
+	ofASequence = `A migration gives a sequence a number of its own run, such as the day, and a baseline would hold the number of this cut. No list can carry such a number, so a new migration on main must give the sequence a fixed one that is not below a number in use. ` + inNewDatabase + `
+   For a sequence, use this statement in place of the last one:
+     select setval('<sequence>', <number>) where ` + onlyWhereNew + `;
 `
 	ofTheSchemas = `A statement wrote a value of its own run, such as the day, into a default, a constraint, a comment or a name. It can stand in a DO block or in a function, or be a plain text such as 'today'. A time without a zone also differs. The line does not name the migration: find it with the git grep line below.
 No list can carry such a value, so a new migration on main must set the default, the constraint, the comment or the name again, for example with ALTER TABLE. It must drop no table. Write the value that a deployed database holds now, and a time with its zone, such as '2027-01-31 09:00:00+00'. Read it there, because the values in the lines above are those of the two replays. This statement runs in every database, with no condition. If each new row must take its own day, write a default that PostgreSQL computes for it, such as current_date. If a migration also made rows that took the older default, the next run stops for them, so the new migration must give these rows a plain value too, each by its key. ` + inNewDatabase + `

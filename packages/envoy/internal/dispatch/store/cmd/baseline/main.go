@@ -187,11 +187,14 @@
 // baseline. Where a table, a sequence, a function, a type, a domain or a schema that it names is
 // left after the files, and the baseline does not make the same REVOKE for it, the cut or the proof
 // prints a line for the reviewer of the cut (leftOf), and does not stop: the migration that takes
-// the right again can be newer than the source of the cut. For a REVOKE on another kind of object,
-// or on all objects of a schema, the line says that the command did not look. No line names an
-// object to which a block gave another name, a function with an argument whose type has another
-// name, or an object of a REVOKE that stands inside a declared block. None comes for a REVOKE from
-// PUBLIC alone on a function, a type or a domain, because the dump writes that itself.
+// the right again can be newer than the source of the cut. None comes for a REVOKE from PUBLIC alone
+// on a function, a type or a domain, because the dump writes that itself. The command cannot look
+// for the object of such a REVOKE for three causes:
+//
+//   - a block gave the object, or the type of a function's argument, another name: no line names it;
+//   - the REVOKE names all objects of a schema, or an object of another kind, such as a language or a
+//     database: the line holds the REVOKE and says that the command did not look;
+//   - the REVOKE stands inside a declared block or function: no line comes.
 //
 // The proof finds a lost REVOKE on a table or a sequence from the rights in two databases, one built
 // by the source commit's set and one by the baseline, where new tables and sequences are open to
@@ -228,28 +231,28 @@
 // everything else on those two tables too, so the cut refuses a replay where either is not as the
 // runner makes it: one with a constraint, a row policy, a trigger, an index or a setting of its
 // own; it can miss a change in the order of a table's columns, in its tablespace or in its access
-// method.
+// method. Nor does it see that a file took a comment away from an object of PostgreSQL itself.
 //
 // The cut replays the files two times, in two time zones that never have the same day, and compares
 // the two databases. Each zone is less than 16 hours from UTC, because PostgreSQL does not read a
-// larger offset back from a text. A cell that differs varies: it needs a kind, and the plain value of the kind's
-// clock must be what the files left (clockTime), or the cut stops. Where the two schemas differ, a
-// statement wrote a value of its own run into an object, and the cut stops too. It stops for a time
-// that a file gives without a zone as well, since that is another time in another zone, and for a
-// fixed time that a file stores as text, JSON, a day or a time without a zone, since PostgreSQL
-// writes it in the zone of the session. A clock too can stand only in a timestamp with time zone: in
-// each other column the baseline's plain clock takes the zone of the server that loads it, so the cut
-// stops there. The second replay starts one minute after the end of the first, so a clock value that
-// a file rounds to the minute differs too. The cut does not find:
+// larger offset back from a text. The second replay starts one minute after the first one ended, so
+// a clock value that a file rounds to the minute differs too. A cell that differs varies: it needs a
+// kind, and the plain value of the kind's clock must be what the files left (clockTime), or the cut
+// stops. Where the two schemas or the two sequences differ, or rows differ as a whole, a statement
+// wrote a value of its own run, and the cut stops too. It stops for each value that depends on the
+// time zone of the server: a time without its zone in a timestamp with time zone, a fixed time with
+// its zone that a file stores as text, JSON, a day or a time without a zone, and a clock in a column
+// of any type but timestamp with time zone. There the baseline's plain clock would take the zone of
+// the server that loads it. Two causes hide a value from it:
 //
-//   - an interval that a file adds to a clock, where the result still lies in the run of that file;
-//   - a clock value that a file rounds to a step between a minute and an hour, such as 15 minutes, in
-//     each zone: both replays can give the same value;
-//   - a clock value that a file rounds to more than a minute in a fixed zone, such as date_trunc('day', now(), 'UTC') or
-//     date_bin('1 hour', clock_timestamp(), timestamptz '2000-01-01 00:00+00'): both replays give
-//     the same value, and the baseline holds the one of the cut;
-//   - a clock value that a file rounds to a week, a month, a quarter or a year, in each zone: the
-//     two days of the replays are mostly in the same one.
+//   - the interval that a file adds to a clock is too short: the result still lies in the run of a
+//     file that writes the column or the row;
+//   - the file rounds a clock to a value that is equal in both replays. Such a step is longer than a
+//     minute in a fixed zone, as in date_trunc('day', now(), 'UTC') or date_bin('1 hour',
+//     clock_timestamp(), timestamptz '2000-01-01 00:00+00'). In each zone, it is a step such as 15
+//     minutes, because the two zones differ by 26 hours and 30 minutes, or a week, a month, a quarter
+//     or a year. The cut prints the file and the line of each date_bin and date_trunc that the newest
+//     baseline does not cover, and does not stop for one (roundingsIn).
 //
 // joinedRights writes the columns of one table with the same right, role and grant option as one
 // GRANT, in the order of the dump, where pg_dump writes one GRANT for each column, because each

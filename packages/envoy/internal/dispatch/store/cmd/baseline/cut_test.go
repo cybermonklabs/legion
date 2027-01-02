@@ -249,6 +249,31 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		}
 	})
 
+	for _, row := range []struct {
+		name  string
+		files crafted
+		cut   int
+		pause time.Duration
+	}{
+		{"a clock with an offset that ends in the run of the next file", crafted{"0002_extra.up.sql": "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, clock_timestamp() + interval '3 seconds');\n", "0003_next.up.sql": "select pg_sleep(4);\n"}, 3, 0},
+		{"a clock with an offset that ends after the replay and before the check", crafted{"0002_extra.up.sql": "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, clock_timestamp() + interval '10 seconds');\n"}, 2, 10 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			repo := newScratchRepo(t)
+			commit := repo.commit(refusalSet(t).with(row.files))
+			repo.setMain(commit)
+			log := watched{at: "cut: replayed the ", do: func() { time.Sleep(row.pause) }}
+			_, err := cutBaseline(context.Background(), &log, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: row.cut, version: cutVersion, lists: shipped})
+			if log.do != nil {
+				t.Fatalf("the cut did not say that it replayed the files: %s", log.String())
+			}
+			if asks := (undecided{}); !errors.As(err, &asks) || asks.advice != ofAChangedClock || !strings.Contains(err.Error(), "late.at in the first replay") || !strings.Contains(err.Error(), "0002_extra.up.sql:2") {
+				t.Errorf("the cut answers %v; want a question to a person on late.at", err)
+			}
+		})
+	}
+
 	login := loginOf(t, server)
 	const afterReplay = "the replay made what no baseline carries"
 	for _, row := range []struct {
@@ -259,6 +284,10 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		{"a clock with an offset in the last file", "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, clock_timestamp() + interval '30 seconds');\n", []string{"late.at in the first replay", "clock time", "0002_extra.up.sql:2"}},
 		{"a transaction time with an offset", "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, now() + interval '30 seconds');\n", []string{"late.at in the first replay", "transaction time", "0002_extra.up.sql:2"}},
 		{"the day of the session", "create table dated (id integer primary key, day date);\ninsert into dated values (1, current_date);\n", []string{"dated.day", secondZone, "0002_extra.up.sql:2"}},
+		{"the day of the session in a key", "create table dated (day date primary key);\ninsert into dated values (current_date);\n", []string{"differ in more than cells", "dated: row", "is in the first and not in the second"}},
+		{"the day of the session in a table without a key", "create table dated (day date);\ninsert into dated values (current_date);\n", []string{"differ in more than cells", "dated has no primary key"}},
+		{"the day of the session in a sequence", "create sequence numbers;\nselect setval('numbers', to_char(now(), 'YYYYMMDD')::bigint);\n", []string{"the sequences of two replays differ", firstZone, secondZone, "sequence numbers"}},
+		{"the day of the session in the name of a table", "do $do$ begin execute format('create table %I (id integer primary key)', 'dated_' || current_date); end $do$;\n", []string{"the schemas of two replays differ", "dated_"}},
 		{"the day of a transaction time", "create table dated (id integer primary key, day date);\ninsert into dated values (1, now());\n", []string{"dated.day in the first replay", "transaction time", "0002_extra.up.sql:2"}},
 		{"a transaction time in a column without a zone", "create table late (id integer primary key, at timestamp);\ninsert into late values (1, now() at time zone 'UTC');\n", []string{"late.at in the first replay", "transaction time", "timestamp without time zone", "0002_extra.up.sql:2"}},
 		{"a clock in a column without a zone", "create table late (id integer primary key, at timestamp);\ninsert into late values (1, clock_timestamp() at time zone 'UTC');\n", []string{"late.at in the first replay", "clock time", "timestamp without time zone", "0002_extra.up.sql:2"}},
@@ -321,7 +350,7 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 				t.Fatalf("the cut answers %v; want a question to a person", err)
 			}
 			for words, of := range map[string]string{
-				"differs between two replays": ofAVaryingColumn, "the files leave another value": ofAChangedClock,
+				"differs between two replays": ofAVaryingColumn, "differ in more than cells": ofAVaryingColumn, "the sequences of two replays differ": ofASequence, "the files leave another value": ofAChangedClock,
 				"the schemas of two replays differ": ofTheSchemas, afterReplay: ofAnObject, "the replay's default privileges": ofAnObject,
 			} {
 				if strings.Contains(asks.Error(), words) {

@@ -315,10 +315,13 @@ func TestTheStatementThatACutPrintsForAValueOfItsOwnRunLetsTheNextCutPass(t *tes
 	const older, newer = "20261202000001_moments.up.sql", "20261202000002_moments.up.sql"
 	_, printed, _ := strings.Cut(inNewDatabase, "<file>:\n")
 	printed, _, _ = strings.Cut(printed, "\n")
+	_, printedForASequence, _ := strings.Cut(ofASequence, "in place of the last one:\n")
 	values := crafted{older: "create table moments (id integer primary key, due timestamptz, launch timestamptz, day date, note jsonb, here timestamp, there timestamp);\n" +
-		"insert into moments values (1, clock_timestamp() + interval '1 hour', '2027-01-31', current_date, to_jsonb(timestamptz '2027-01-31 09:00:00+00'), now() at time zone 'UTC', timestamptz '2027-01-31 09:00:00+00');\n"}
+		"insert into moments values (1, clock_timestamp() + interval '1 hour', '2027-01-31', current_date, to_jsonb(timestamptz '2027-01-31 09:00:00+00'), now() at time zone 'UTC', timestamptz '2027-01-31 09:00:00+00');\n" +
+		"create sequence numbers;\nselect setval('numbers', to_char(now(), 'YYYYMMDD')::bigint);\n"}
 	corrected := values.with(crafted{newer: strings.NewReplacer("<table>", "moments", "<key>", "id = 1", "<file>", older,
-		"<column> = <value>", `due = clock_timestamp(), launch = '2027-01-31 09:00:00+00', day = '2027-01-31', note = '"2027-01-31T09:00:00+00:00"', here = '2027-01-31 09:00:00', there = '2027-01-31 09:00:00'`).Replace(printed) + "\n"})
+		"<column> = <value>", `due = clock_timestamp(), launch = '2027-01-31 09:00:00+00', day = '2027-01-31', note = '"2027-01-31T09:00:00+00:00"', here = '2027-01-31 09:00:00', there = '2027-01-31 09:00:00'`).Replace(printed) + "\n" +
+		strings.NewReplacer("<sequence>", "numbers", "<number>", "20270131", "<file>", older).Replace(printedForASequence)})
 	c := newCutCheckout(t, corrected)
 	if code, _, _ := c.run("--database-url", c.server, "--recorded", "production="+c.recorded); code != exitDone {
 		t.Errorf("the run exited %d; want %d", code, exitDone)
@@ -334,7 +337,7 @@ func TestTheStatementThatACutPrintsForAValueOfItsOwnRunLetsTheNextCutPass(t *tes
 		}
 		defer func() { _ = conn.Close(t.Context()) }()
 		var held string
-		if err := conn.QueryRow(t.Context(), "select moments::text from moments").Scan(&held); err != nil {
+		if err := conn.QueryRow(t.Context(), "select moments::text || (select last_value from numbers) from moments").Scan(&held); err != nil {
 			t.Fatal(err)
 		}
 		return held
@@ -356,10 +359,14 @@ func TestASetWithoutTheFormsThatACutStopsForGivesAProvenBaseline(t *testing.T) {
 		"create table launches (id integer primary key, at timestamptz);\ninsert into launches values (1, '2027-01-31 00:00:00+00');\n" +
 		"create table child (id integer primary key references next_b (id));\n" +
 		"create function f() returns integer language sql as $$ select 1 $$;\ncreate function g() returns integer language sql as $$ select 1 $$;\n" +
-		"revoke execute on function f(), g() from public;\n"})
-	code, _, _ := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+		"revoke execute on function f(), g() from public;\ncreate function hour_of(at timestamptz) returns timestamptz language sql as $$ select date_bin('1 hour', at, '2000-01-01') $$;\n",
+		"20261202000002_after.up.sql": "create table after_it (id integer primary key);\n"})
+	code, stdout, _ := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
 	if code != exitDone {
 		t.Errorf("the run exited %d; want %d", code, exitDone)
+	}
+	if lines := strings.Count(stdout, " rounds a time "); lines != 1 || !strings.Contains(stdout, "cut: 20261202000001_plain.up.sql:14 rounds a time ") {
+		t.Errorf("the run names %d roundings; want the one of line 14", lines)
 	}
 }
 

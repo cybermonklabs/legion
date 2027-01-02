@@ -166,20 +166,8 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 		}
 	}
 	_, _ = fmt.Fprintf(log, "cut: replayed the %d files of %s through version %d twice\n", len(prefix), from, in.cut)
-	cells, problem, err := varyingCellsOf(ctx, first.URL(), second.URL())
-	if err != nil {
-		return "", err
-	}
-	if problem != "" {
-		return "", errors.New(problem)
-	}
-	varying := byColumn(cells, atKeyOfFirst)
-	found, records, problems := kindsOf(prefix, varying)
-	for _, record := range records {
-		_, _ = fmt.Fprintf(log, "cut: %s\n", record)
-	}
-	if len(problems) > 0 {
-		return "", errors.Join(problems...)
+	for _, place := range roundingsIn(prefix) {
+		_, _ = fmt.Fprintf(log, "cut: %s rounds a time with date_bin or date_trunc, and the command cannot judge it: two replays can round their clocks to one value. If the statement rounds a stored time, this line needs no work. If it writes a rounded clock into an empty database, the baseline holds the value of this cut, and a new migration on main must write a fixed one. This line does not stop the run\n", place)
 	}
 	firstSchema, err := dbcompare.SchemaDump(ctx, first.URL())
 	if err != nil {
@@ -191,6 +179,28 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	}
 	if diff := dbcompare.SchemaDiff(firstSchema, secondSchema); diff != "" {
 		return "", undecided{fmt.Errorf("the schemas of two replays differ, one in the time zone %s and one in %s, so a statement writes a value of its own run into an object, which a baseline would hold for ever:\n%s", firstZone, secondZone, diff), ofTheSchemas}
+	}
+	sequences, err := compareSequences(ctx, "the first", first.URL(), "the second", second.URL())
+	if err != nil {
+		return "", err
+	}
+	if len(sequences) > 0 {
+		return "", undecided{fmt.Errorf("the sequences of two replays differ, one in the time zone %s and one in %s: %s", firstZone, secondZone, strings.Join(sequences, "; ")), ofASequence}
+	}
+	cells, problem, err := varyingCellsOf(ctx, first.URL(), second.URL())
+	if err != nil {
+		return "", err
+	}
+	if problem != "" {
+		return "", undecided{errors.New(problem), ofAVaryingColumn}
+	}
+	varying := byColumn(cells, atKeyOfFirst)
+	found, records, problems := kindsOf(prefix, varying)
+	for _, record := range records {
+		_, _ = fmt.Fprintf(log, "cut: %s\n", record)
+	}
+	if len(problems) > 0 {
+		return "", errors.Join(problems...)
 	}
 	changed, err := checkKinds(ctx, [][2]string{{"the first replay", first.URL()}}, ended, byColumn(cells, atPlace), found)
 	if err != nil {
@@ -307,6 +317,24 @@ func replayedFiles(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.
 		return nil, errors.New("the version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
 	}
 	return slices.DeleteFunc(slices.Clone(source), func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Version > cut }), nil
+}
+
+var rounding = regexp.MustCompile(`(?i)\bdate_(?:bin|trunc)\s*\(\s*('(?:microseconds|milliseconds|second|minute)')?`)
+
+func roundingsIn(files []pgmigrate.Migration) []string {
+	newest, baselined := pgmigrate.NewestBaseline(files)
+	var places []string
+	for _, m := range files {
+		if m.Baseline != nil || baselined && coversVersion(newest, m.Version) {
+			continue
+		}
+		for i, line := range strings.Split(m.SQL, "\n") {
+			if slices.ContainsFunc(rounding.FindAllStringSubmatch(line, -1), func(call []string) bool { return call[1] == "" }) {
+				places = append(places, fmt.Sprintf("%s:%d", m.Name, i+1))
+			}
+		}
+	}
+	return places
 }
 
 func copyFiles(files fs.FS, migrations []pgmigrate.Migration, dir string) error {

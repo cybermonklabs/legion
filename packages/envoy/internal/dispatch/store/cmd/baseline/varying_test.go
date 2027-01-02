@@ -208,7 +208,7 @@ func TestAClockTimeLiesInTheRunOfAFileThatWroteIt(t *testing.T) {
 		t.Errorf("the clock of a file whose row a later one changed, or of the trigger of a later file, fails its assertion:%s", findingsOf(findings))
 	}
 	for _, row := range []struct{ name, change, end string }{
-		{"an offset that ends in the run of a file between its own and the last", "alter table clocked_t disable trigger clocked_t_stamped; update schema_migrations set applied_at = applied_at + interval '1 hour' where version > 3; update clocked_t set at = at + interval '30 minutes' where id = 2", atTheCheck},
+		{"an offset that ends in the run of a file between its own and the last", "alter table clocked_t disable trigger clocked_t_stamped; update schema_migrations set applied_at = applied_at + interval '1 hour' where version > 3; update clocked_t set at = at + interval '30 minutes' where id = 2", "clock_timestamp() + interval '2 hours'"},
 		{"an offset that ends after the replay", "alter table clocked_t disable trigger clocked_t_stamped; update schema_migrations set applied_at = applied_at - interval '1 hour'; update clocked_t set at = at - interval '1 hour'; delete from schema_migrations where version > 1; update clocked_t set at = at + interval '30 minutes' where id = 2",
 			"(select applied_at + interval '1 minute' from schema_migrations where version = 1)"},
 	} {
@@ -219,6 +219,20 @@ func TestAClockTimeLiesInTheRunOfAFileThatWroteIt(t *testing.T) {
 				t.Errorf("the clock with an offset passes its assertion:%s", findingsOf(findings))
 			}
 		})
+	}
+}
+
+func TestTheCutNamesEachRoundingThatTheNewestBaselineLacks(t *testing.T) {
+	t.Parallel()
+	const older, covered, added = "0002_baseline.up.sql", "0001_covered.up.sql", "0003_added.up.sql"
+	hour := "select date_trunc('hour', now());\n"
+	files := crafted{covered: hour}
+	set := files.with(crafted{
+		older: baselineOver(t, files, covered),
+		added: "select date_trunc('second', now()), DATE_TRUNC( 'minute', now());\nselect 1;\n" + hour + "select date_bin (interval '1 day', now(), '2000-01-01');\nselect update_date_trunc('day');\n",
+	})
+	if got := roundingsIn(set.load(t)); !slices.Equal(got, []string{added + ":3", added + ":4"}) {
+		t.Errorf("the cut names the roundings %q; want those of lines 3 and 4 of %s", got, added)
 	}
 }
 
