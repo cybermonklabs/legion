@@ -20,25 +20,39 @@ transcript_to "$evidence/transcript.log"
 
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 nats_version=v2.15.4
-test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
+upgrade_test=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
+test_name=$upgrade_test
 
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
   [replace-unsafe]=the-task-stays-in-its-pod-on-the-first-image
   [discard-task]=the-task-resumes-in-its-session-with-its-unpushed-work
   [discard-work]=the-task-resumes-in-its-session-with-its-unpushed-work
+  [discard-pushed]=the-successors-first-turn-keeps-the-task-and-pushed-work
+  [old-workspace-hold]=the-due-upgrade-evicts-the-original-pod
 )
 declare -A control_reason=(
   [controller-minute]="a turn of the project's controller agreeing the upgrade's minute did not happen"
   [replace-unsafe]="the original issue pod is absent or changed:"
   [discard-task]="the daemon lists a different session after the upgrade:"
   [discard-work]="the resumed task's workspace does not hold unpushed work "
+  [discard-pushed]="the successor's workspace does not hold pushed work "
+  [old-workspace-hold]="the restored workspace hold kept the original pod "
 )
-usage() { echo "usage: $0 [--positive | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
-runs=(positive controller-minute replace-unsafe discard-task discard-work)
+usage() { echo "usage: $0 [--positive | --all-published | --test <GoTestName> | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
+runs=(positive all-published controller-minute replace-unsafe discard-task discard-work discard-pushed old-workspace-hold)
 case "${1:-}" in
   "") ;;
   --positive) runs=(positive) ;;
+  --all-published) runs=(all-published) ;;
+  --test)
+    if [ "$#" -ne 2 ] || [[ ! $2 =~ ^Test[[:upper:]_][[:alnum:]_]*$ ]] || [ "$2" = "$upgrade_test" ]; then
+      usage
+      exit 2
+    fi
+    test_name=$2
+    runs=("$test_name")
+    ;;
   --control)
     if [ -z "${2:-}" ] || [ -z "${control_step[${2:-}]:-}" ]; then
       usage
@@ -101,7 +115,7 @@ trap cleanup EXIT
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the proof runs on amd64 (x86_64) only, since the gVisor release it installs and the binaries it builds are amd64; this host is $(uname -m)"
-for tool in docker go git openssl jq kubectl curl zstd tar awk sha256sum sha512sum python3; do
+for tool in docker go git bun openssl jq kubectl curl zstd tar awk sha256sum sha512sum python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 if [ -n "${LEGION_E2E_KIND:-}" ]; then
@@ -130,6 +144,15 @@ mapfile -t nats_flags <<< "$nats_stamp"
 # It runs in the worker image, whose C library must be as new as this host's.
 CGO_ENABLED=1 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
   fail "the driver did not build"
+case " ${runs[*]} " in
+  *" old-workspace-hold "*)
+    python3 "$root/scripts/e2e/lib/automatic-upgrade-old-hold.py" "$root/packages/daemon/internal/daemon/podupdate.go" "$work" ||
+      fail "could not apply the old workspace hold control"
+    CGO_ENABLED=1 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e \
+      -overlay "$work/old-workspace-hold.json" -o "$work/old-workspace-hold.test" ./internal/daemon ||
+      fail "the old workspace hold control did not build"
+    ;;
+esac
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build "${nats_flags[@]}" -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
@@ -195,9 +218,15 @@ note "Postgres $pg at $pg_ip on the kind network: the daemon's store by its name
 pass
 
 run_driver() {
-  local name=$1 control='' out status host
+  local name=$1 control='' published=0 out status host missing binary="$work/automatic-upgrade.test"
   local -a proof_status
-  [ "$name" = positive ] || control=$name
+  case "$name" in
+    positive) ;;
+    "$test_name") ;;
+    all-published) published=1 ;;
+    old-workspace-hold) control=$name; binary="$work/old-workspace-hold.test" ;;
+    *) control=$name ;;
+  esac
   out=$evidence/$name
   mkdir -p "$out"
   kind_k delete sandboxes --all -n legion --wait=true --timeout=300s >/dev/null 2>&1 || true
@@ -215,6 +244,7 @@ run_driver() {
   (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
   set +e
   docker exec -e LEGION_E2E_HOST="$host" -e LEGION_E2E_UPGRADE_CONTROL="$control" \
+    -e LEGION_E2E_UPGRADE_ALL_PUBLISHED="$published" \
     -e LEGION_E2E_DAEMON_LOG="$out/daemon.log" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_IMAGE_NEW="$new_image" \
@@ -222,7 +252,7 @@ run_driver() {
     -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
     -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" \
     -e LEGION_E2E_PREBUILT_ENVOY="$work/bin" \
-    "$driver" "$work/automatic-upgrade.test" -test.count=1 -test.timeout=150m -test.v -test.run "^$test_name\$" 2>&1 |
+    "$driver" "$binary" -test.count=1 -test.timeout=150m -test.v -test.run "^$test_name\$" 2>&1 |
     tee "$out/proof.log"
   proof_status=("${PIPESTATUS[@]}")
   set -e
@@ -231,9 +261,35 @@ run_driver() {
   [ "${proof_status[1]}" -eq 0 ] || fail "could not write this run's driver output to $out/proof.log"
   status=${proof_status[0]}
   if [ -z "$control" ]; then
-    [ "$status" -eq 0 ] || fail "the driver failed (exit $status); its FAIL line is in $out/proof.log, its report in $out/report.json"
+    [ "$status" -eq 0 ] || fail "the driver failed (exit $status); see $out/proof.log"
     missing=$(go_tests_passed "$out/proof.log" "$test_name") ||
       fail "the driver printed no --- PASS line for $missing: it skipped, or -test.run matched no test; its output is in $out/proof.log"
+    if [ "$test_name" != "$upgrade_test" ]; then
+      note "the named test $test_name passed: $out/proof.log"
+      return
+    fi
+    jq -e --argjson published "$published" '
+      [.steps[] | select(.ok) | .name] as $steps |
+      $steps == [
+        "boot-on-the-image-the-run-starts-from",
+        "the-task-holds-work-and-an-open-person-request",
+        "the-daemon-and-worker-image-upgrade-drains-the-pod",
+        "the-task-resumes-in-its-session-with-its-unpushed-work",
+        "the-task-stays-in-its-pod-on-the-first-image",
+        "a-start-in-a-missing-slot-makes-the-upgrade-due",
+        "the-worker-exits-while-its-pod-and-task-stay",
+        "the-due-upgrade-evicts-the-original-pod",
+        "the-successors-first-turn-keeps-the-task-and-pushed-work",
+        "no-controller-took-a-turn"
+      ] and
+      .allPublished == ($published == 1) and
+      .originalProcess.pid > 0 and
+      (.originalExited | type == "string") and
+      (.evictedUID | length > 0) and
+      (.successor.uid | length > 0) and
+      .successor.uid != .evictedUID and
+      .successorTurn > 0
+    ' "$out/report.json" >/dev/null || fail "the driver's report lacks a required upgrade observation: $out/report.json"
     note "the proof passed: $out/report.json"
     return
   fi
@@ -254,6 +310,14 @@ run_driver() {
     discard-work)
       grep -q '^   the control abandoned the local commit ' "$out/proof.log" ||
         fail "the discard-work control did not abandon the commit; see $out/proof.log"
+      ;;
+    discard-pushed)
+      grep -q '^   the control abandoned pushed commit .* in the successor$' "$out/proof.log" ||
+        fail "the discard-pushed control did not abandon the pushed commit in the successor; see $out/proof.log"
+      ;;
+    old-workspace-hold)
+      grep -q '^   the old workspace reader found unpublished commit .* after the original process exited$' "$out/proof.log" ||
+        fail "the old workspace hold control did not read unpublished work after process exit; see $out/proof.log"
       ;;
   esac
   note "the control $control failed as expected: $got"
