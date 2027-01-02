@@ -2,7 +2,12 @@ import type { MyReplyRow } from "@legion/contracts";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
 import { answers, type Endpoint, getEndpoint } from "../endpoint";
-import { agentConversation, type DirectPostInput, directPost } from "../endpoints/agent-messages";
+import {
+  agentConversation,
+  type DirectPost,
+  type DirectPostInput,
+  directPost,
+} from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { shellEndpoints } from "../endpoints/shell";
 import { tree } from "../endpoints/threads";
@@ -11,10 +16,18 @@ import { agentSession, person, world } from "../world";
 import type { Scenario } from "./scenario";
 
 const PLANNER = agentSession({
+  capabilities: ["aside", "btw", "steer"],
   dir: "/work/src/app",
   host: "pod-planner",
   session_id: "01a2c0de-0000-7000-8000-000000000011",
   title: "Planner",
+});
+const WATCHER = agentSession({
+  capabilities: [],
+  dir: "/work/src/app",
+  host: "pod-watcher",
+  session_id: "01a2c0de-0000-7000-8000-000000000013",
+  title: "Watcher",
 });
 const BUILDER = "01a2c0de-0000-7000-8000-000000000012";
 const TAKEN = {
@@ -22,6 +35,13 @@ const TAKEN = {
   accepted_at: "2027-01-01T12:00:00Z",
   write_receipt_at: "2027-01-01T12:00:05Z",
 } as const;
+const FAILED: DirectPostInput["attempts"] = [
+  {
+    envelope_id: "9348a15081c04ace71e737fd5d46e0f1",
+    error: "the session did not answer",
+    state: "failed",
+  },
+];
 
 const SENDS: readonly (readonly [string, DirectPostInput["attempts"]])[] = [
   [
@@ -29,16 +49,7 @@ const SENDS: readonly (readonly [string, DirectPostInput["attempts"]])[] = [
     [{ accepted_as: "user_turn" }, { reply_id: "r-other", session_id: BUILDER }],
   ],
   ["Accepted and answered here", [{ accepted_as: "user_turn", reply_id: "r-own" }]],
-  [
-    "Failed before the accept",
-    [
-      {
-        envelope_id: "9348a15081c04ace71e737fd5d46e0f1",
-        error: "the session did not answer",
-        state: "failed",
-      },
-    ],
-  ],
+  ["Failed before the accept", FAILED],
   [
     "Withdrawn here, then kept for the role",
     [{ withdrawn_at: "2027-01-01T12:00:00Z" }, { session_id: null, state: "queued" }],
@@ -73,37 +84,83 @@ export function agentSendScenario(): Scenario {
     replyTo: "m0",
     session: PLANNER.session_id,
   });
-  const thread = {
-    kind: "agent",
-    priority_from: null,
-    read_through: at(1),
-    ref: `/agents/${PLANNER.session_id}/live`,
-    reply: {
-      author: planner,
-      created_at: answer.created_at,
-      first_line: answer.body,
-      first_line_tree: tree(answer.body),
-      id: answer.id,
-      kind: "reply",
-    },
-    resolved_priority: null,
-    session: { id: PLANNER.session_id, name: PLANNER.title },
-    subject: sent[0]?.body ?? "",
-    subject_tree: tree(sent[0]?.body ?? ""),
-    thread_id: "m0",
-    unread: true,
-    unread_count: 1,
-    unread_reply_ids: [answer.id],
-    version: 1,
-  } satisfies MyReplyRow;
+  const watcherAsked = directPost({
+    at: at(50),
+    attempts: [{ accepted_as: "user_turn", reply_id: "w-answer" }],
+    author: alice,
+    body: "Is the build green?",
+    id: "w0",
+    session: WATCHER.session_id,
+  });
+  const watcherAnswer = directPost({
+    answers: "w0",
+    at: at(48),
+    attempts: [],
+    author: { id: WATCHER.session_id, kind: "session" },
+    body: "It is green.",
+    id: "w-answer",
+    replyTo: "w0",
+    session: WATCHER.session_id,
+  });
+  const watcherFailed = directPost({
+    at: at(38),
+    attempts: FAILED,
+    author: alice,
+    body: "Failed before the accept",
+    id: "w1",
+    replyTo: "w0",
+    session: WATCHER.session_id,
+  });
+  const threadOf = (
+    session: Pick<typeof PLANNER, "session_id" | "title">,
+    root: Pick<DirectPost, "body" | "id">,
+    reply: DirectPost
+  ) =>
+    ({
+      kind: "agent",
+      priority_from: null,
+      read_through: at(1),
+      ref: `/agents/${session.session_id}/live`,
+      reply: {
+        author: reply.author,
+        created_at: reply.created_at,
+        first_line: reply.body,
+        first_line_tree: tree(reply.body),
+        id: reply.id,
+        kind: "reply",
+      },
+      resolved_priority: null,
+      session: { id: session.session_id, name: session.title },
+      subject: root.body,
+      subject_tree: tree(root.body),
+      thread_id: root.id,
+      unread: true,
+      unread_count: 1,
+      unread_reply_ids: [reply.id],
+      version: 1,
+    }) satisfies MyReplyRow;
+  const threads = [
+    threadOf(PLANNER, { body: sent[0]?.body ?? "", id: "m0" }, answer),
+    threadOf(WATCHER, watcherAsked, watcherAnswer),
+  ];
   const inbox: Endpoint = {
     answer: () => {
+      const count = threads.length;
       const body: MeInbox = {
-        counts: { asks_waiting: 0, by_type: { thread: 1 }, needs_you: 1, threads_unread: 1 },
-        items: [
-          { at: thread.reply.created_at, kind: "thread", labels: [], thread, type: "thread" },
-        ],
-        total: 1,
+        counts: {
+          asks_waiting: 0,
+          by_type: { thread: count },
+          needs_you: count,
+          threads_unread: count,
+        },
+        items: threads.map((thread) => ({
+          at: thread.reply.created_at,
+          kind: "thread" as const,
+          labels: [],
+          thread,
+          type: "thread" as const,
+        })),
+        total: count,
       };
       return { ...answers(body), headers: { [DISPATCH_AS_OF_HEADER]: at(0) } };
     },
@@ -113,20 +170,23 @@ export function agentSendScenario(): Scenario {
   };
   const replies = getEndpoint(
     "/api/v1/me/replies",
-    () => ({ as_of: at(0), limit: 0, offset: 0, rows: [thread], total: 1 }),
+    () => ({ as_of: at(0), limit: 0, offset: 0, rows: threads, total: threads.length }),
     ["issue", "kind", "limit", "state"]
   );
   const [first, ...later] = sent;
   const rows = first === undefined ? [] : [{ ...first, replies: [...later, answer], unread: true }];
+  const watcherRows = [{ ...watcherAsked, replies: [watcherAnswer, watcherFailed], unread: true }];
   return {
-    description: "a conversation with an agent in the Inbox, whose Sends met four fates",
+    description:
+      "two agent conversations in the Inbox: the Planner's Sends met six fates, and Watcher, " +
+      "which advertises no delivery mode, has the same failed Send",
     endpoints: [
-      agentConversation(() => rows),
+      agentConversation((_world, session) => (session === WATCHER.session_id ? watcherRows : rows)),
       ...replacing(shellEndpoints, inbox, replies),
       ...agentEndpoints,
       agentStates,
     ],
     start: "/",
-    world: world({ agentSessions: [PLANNER], at: at(0), signedInAs: person("alice") }),
+    world: world({ agentSessions: [PLANNER, WATCHER], at: at(0), signedInAs: person("alice") }),
   };
 }
