@@ -129,7 +129,6 @@ export function CodeGroup({
         failure={sources.failure}
         message={STATE_LINES.architecture_sources_unreadable}
         onRetry={sources.retry}
-        read
         retrying={sources.retrying}
         {...sourcesRetry}
       />

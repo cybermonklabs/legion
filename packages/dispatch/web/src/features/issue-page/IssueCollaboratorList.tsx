@@ -98,7 +98,6 @@ export function IssueCollaboratorList({
       failure={query.errorUpdateCount}
       message={ANSWER_LINES.collaborators_unreadable}
       onRetry={retryRead(query)}
-      read
       {...retry}
       retrying={query.isFetching}
     />

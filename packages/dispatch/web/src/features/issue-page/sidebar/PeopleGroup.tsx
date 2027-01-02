@@ -2,7 +2,7 @@ import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/
 import { Description, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useId, useRef } from "react";
 
-import { apiErrorMessage } from "../../../api/client";
+import { apiErrorMessage, isAgentListRefilling } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
@@ -122,7 +122,7 @@ export function PeopleGroup({
           {routeFailureShown ? <OpensDetailsAt row="route" /> : null}
           {routeFailureShown ? (
             <DetailsErrorLine
-              error={fieldFailure.error}
+              error={isAgentListRefilling(fieldFailure.error) ? fieldFailure.error : undefined}
               failure={fieldFailure.count}
               message={
                 closedStoppedNote(

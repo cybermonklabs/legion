@@ -107,7 +107,6 @@ export function HistoryNewest({
           failure={log.errorUpdateCount}
           message={ANSWER_LINES.history_unreadable}
           onRetry={retryRead(log)}
-          read
           {...retry}
           retrying={log.isFetching}
         />

@@ -111,7 +111,6 @@ export function SubscribersList({
           failure={subscribers.errorUpdateCount}
           message={STATE_LINES.subscribers_unreadable}
           onRetry={subscribers.refetch}
-          read
           {...readRetry}
           retrying={subscribers.fetching}
         />

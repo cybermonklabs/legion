@@ -1764,7 +1764,7 @@ test("a read that fails again in the same words is said again, while Retry keeps
   try {
     await screen.findByRole("link", { name: issueLinkName("CORE-3") });
     await waitFor(() => expect(titles).toHaveBeenCalledTimes(1));
-    const failed = (await blockedByRow().findByRole("alert")).querySelector("p");
+    const failed = await blockedByRow().findByRole("alert");
     const retry = blockedByRow().getByRole("button", { name: TITLES_RETRY });
 
     titles.mockImplementationOnce(() => retried.promise);
@@ -1778,7 +1778,7 @@ test("a read that fails again in the same words is said again, while Retry keeps
       )
     );
 
-    const failedAgain = blockedByRow().getByRole("alert").querySelector("p");
+    const failedAgain = blockedByRow().getByRole("alert");
     expect(failedAgain).toHaveTextContent(TITLES_NOT_LOADED);
     expect(
       failedAgain,

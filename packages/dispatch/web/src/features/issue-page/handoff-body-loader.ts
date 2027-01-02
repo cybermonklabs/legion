@@ -131,12 +131,12 @@ export class HandoffBodyLoader {
     return () => this.#listeners.delete(listener);
   }
 
-  refusal(id: string): unknown {
-    return this.#failed.get(id)?.error;
-  }
-
   state(id: string): HandoffBodyState {
     return this.#states.get(id) ?? IDLE;
+  }
+
+  error(id: string): unknown {
+    return this.#failed.get(id)?.error;
   }
 
   #held(id: string): boolean {

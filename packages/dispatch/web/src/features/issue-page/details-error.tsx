@@ -1,20 +1,13 @@
 import { hashKey, type QueryKey } from "@tanstack/react-query";
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 
-import {
-  AGENT_LIST_REFILLING,
-  canReadAgain,
-  isAgentListRefilling,
-  type WriteMethod,
-} from "../../api/client";
+import type { WriteMethod } from "../../api/client";
+import { QueryError } from "../../components/QueryError";
 import {
   type RetryHandOff,
   type useFocusHandOff,
   useRetryHandOff,
 } from "../../hooks/useFocusHandOff";
-import { pageFailedText } from "../../theme/classes";
-import { pageQuietText, pressClearanceAround } from "../../theme/shell-classes";
-import { PageButton } from "./PageButton";
 import { CONTROL_LABELS } from "./page-words";
 
 export interface DetailsErrorLineProps {
@@ -22,7 +15,6 @@ export interface DetailsErrorLineProps {
   readonly failure?: number;
   readonly message: string;
   readonly onRetry?: () => void;
-  readonly read?: boolean;
   readonly refused?: string | undefined;
   readonly retryRef?: Ref<HTMLButtonElement>;
   readonly retried?: RefObject<boolean>;
@@ -30,48 +22,29 @@ export interface DetailsErrorLineProps {
 }
 
 export function DetailsErrorLine({
-  error,
   failure,
-  message,
   onRetry,
-  read = false,
-  refused,
-  retryRef,
   retried,
-  retrying = false,
+  ...line
 }: DetailsErrorLineProps): ReactNode {
-  const helps = !read || canReadAgain(error);
-  const [helped, setHelped] = useState(helps);
-  if (!retrying && helped !== helps) setHelped(helps);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `failure` is the trigger, not a read
   useEffect(() => {
     if (retried !== undefined) retried.current = false;
   }, [failure, retried]);
   return (
-    <div className={`flex flex-wrap items-center gap-3 text-sm ${pressClearanceAround}`}>
-      {isAgentListRefilling(error) ? (
-        <p className={pageQuietText} data-testid="agent-list-refilling" role="status">
-          {AGENT_LIST_REFILLING}
-        </p>
-      ) : (
-        <p className={pageFailedText} key={failure} role="alert">
-          {message}
-        </p>
-      )}
-      {onRetry === undefined || !helped ? null : (
-        <PageButton
-          onClick={() => {
-            if (retried !== undefined) retried.current = true;
-            onRetry();
-          }}
-          pending={retrying}
-          ref={retryRef}
-          {...(refused === undefined ? {} : { refused })}
-        >
-          {CONTROL_LABELS.retry}
-        </PageButton>
-      )}
-    </div>
+    <QueryError
+      {...line}
+      callerMovesFocus
+      failure={failure}
+      onRetry={
+        onRetry &&
+        (() => {
+          if (retried !== undefined) retried.current = true;
+          onRetry();
+        })
+      }
+      retryLabel={CONTROL_LABELS.retry}
+    />
   );
 }
 

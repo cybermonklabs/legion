@@ -218,7 +218,6 @@ function AskThreadFacts({
             failure={own.errorUpdateCount}
             message={ANSWER_LINES.ask_thread_unreadable}
             onRetry={retryRead(own)}
-            read
             {...retry}
             retrying={own.isFetching}
           />

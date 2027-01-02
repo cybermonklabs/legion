@@ -100,7 +100,6 @@ function HistoryReadLine({
       failure={read.errorUpdateCount}
       message={neverRead ? unread : notRefreshed}
       onRetry={retryRead(read)}
-      read
       {...handOff}
       retrying={read.isFetching}
     />
@@ -269,13 +268,17 @@ export function IssueHistory({
   const drawn = useMemo(() => historyDownTo(days, shownEnd), [days, shownEnd]);
   const pressReads = older && drawn.left <= HISTORY_PAGE;
   const short = asked ? pressReads : end === undefined && older && drawn.left === 0 && !keptBeyond;
-  const [heldFailure, setHeldFailure] = useState<{ failure: number; pages: number }>();
+  const [heldFailure, setHeldFailure] = useState<{
+    error: Error | null;
+    failure: number;
+    pages: number;
+  }>();
   const pagesHeld = log.data?.pages.length ?? 0;
   const pageFailure =
     log.isFetchNextPageError && !log.isFetchingNextPage
       ? heldFailure?.failure === log.errorUpdateCount && heldFailure.pages === pagesHeld
         ? heldFailure
-        : { failure: log.errorUpdateCount, pages: pagesHeld }
+        : { error: log.error, failure: log.errorUpdateCount, pages: pagesHeld }
       : heldFailure !== undefined && log.hasNextPage && pagesHeld <= heldFailure.pages
         ? heldFailure
         : undefined;
@@ -528,10 +531,9 @@ export function IssueHistory({
   const failed = saysFailure ? (
     <div ref={failure} {...listFocus}>
       <DetailsErrorLine
-        error={log.error}
+        error={(pageFailure ?? log).error}
         failure={pageFailure?.failure ?? log.errorUpdateCount}
         message={ANSWER_LINES.history_unreadable}
-        read
         onRetry={() => {
           const active = document.activeElement;
           if (

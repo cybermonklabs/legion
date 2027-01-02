@@ -11,7 +11,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { ACTION_BOUND_MS, ARM_ON_PRESS } from "../../components/focus-place";
 import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { runningAgent } from "../credentials/agent-fixture";
@@ -617,6 +617,32 @@ test("a Retry whose read failed again is answered: a read that answers on its ow
     await settled();
     expect(retry.isConnected, "the read that answered left the line").toBe(false);
     expect(focusName(), "a read the reader did not press for took Retry away").toBe(PAGE);
+  } finally {
+    box.unmount();
+    client.clear();
+    restore();
+  }
+});
+
+test("a Retry of Details whose read Dispatch then refuses goes, and hands the focus on", async () => {
+  const restore = chromiumLayout();
+  const answers = [new Error("no answer"), new ApiError(403, { code: "FORBIDDEN" })];
+  let reads = 0;
+  const read = () => Promise.reject(answers[reads++]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const box = drawBox(true, null, () => (
+    <QueryClientProvider client={client}>
+      <FailedRow read={read} />
+    </QueryClientProvider>
+  ));
+  try {
+    const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
+    await take(retry, "key");
+    await waitFor(() => expect(retry.isConnected).toBe(false));
+    await settled();
+    expect(screen.getByText("The row could not be read.")).toBeTruthy();
+    expect(focusName()).toBe("Collapse");
+    expect(reads).toBe(2);
   } finally {
     box.unmount();
     client.clear();
