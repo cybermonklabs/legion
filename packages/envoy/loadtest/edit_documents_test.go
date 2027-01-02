@@ -195,7 +195,7 @@ func TestNewVersionsReadAsManyTextsAsProductions(t *testing.T) {
 	if _, _, all := c.drawnTexts(t, old, 2000); within(all.mean(), allMean, 0.1*allMean) {
 		t.Fatalf("without production's documents a new version reads %.1f texts, as production's %.1f: this seed cannot show the draw", all.mean(), allMean)
 	}
-	_, d := c.following(t, classedProduction(), classedRecord(1), 0, classedRoutes()...)
+	mr, d := c.following(t, classedProduction(), classedRecord(1), 0, classedRoutes()...)
 	const draws = 6000
 	specs, others, all := c.drawnTexts(t, d, draws)
 	for _, kind := range []struct {
@@ -227,6 +227,7 @@ func TestNewVersionsReadAsManyTextsAsProductions(t *testing.T) {
 	if plan == nil || plan.Planned == nil || !within(plan.Planned.All.Versions, 104, 0.5) || !within(plan.Planned.All.MeanTexts, allMean, 0.5) {
 		t.Errorf("the plan is %+v, want production's 104 later versions an hour with a mean of %.2f texts", plan, allMean)
 	}
+	t.Run("and their own texts are read once", func(t *testing.T) { readsTextsOnce(t, c, mr, d) })
 }
 
 func TestAnEditedDocumentKeepsItsShareOverTheReplicasOfACopy(t *testing.T) {
@@ -650,6 +651,52 @@ func TestTheRunCountsTheTextsAndTheQuestionRowsOfItsNewVersions(t *testing.T) {
 				t.Errorf("with the table %t the rows before the writes are %+v, want %+v", table, record.Questions, want)
 			}
 		})
+	}
+}
+
+func readsTextsOnce(t *testing.T, c targetCopy, mr *mixRun, d *mixDrawer) {
+	ctx := t.Context()
+	ws := d.s.edits
+	cells := d.s.pools.edits.moves()
+	ws.movesWithin(cells)
+	ids := slices.Concat(cells...)
+	if err := ws.prepare(ctx, ids); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if !ws.slot(id).read {
+			t.Errorf("the texts of document %s are read in the window, want them read at the set-up", id)
+		}
+	}
+	ws.keptBytes.Store(mixUploadWalkBytes)
+	r := rand.New(rand.NewPCG(5, 8))
+	uploaded := 0
+	for range 40 {
+		req, ok := d.draw(r)
+		if !ok {
+			t.Fatal("a draw named no document")
+		}
+		if upload, ok := req.body.(*mixNewVersion); ok {
+			uploaded++
+			if status := c.send(t, mr, req); status/100 != 2 || !ws.slot(upload.id).read {
+				t.Fatalf("the upload of a new version was answered %d and its document's texts are kept: %t; want them kept for the next one", status, ws.slot(upload.id).read)
+			}
+		}
+	}
+	if uploaded == 0 {
+		t.Fatal("40 draws held no upload of a new version")
+	}
+	form, err := versions.ReadForm(ctx, c.database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for size, want := range map[int]int{600_000: 2, 300_000: 3} {
+		c.exec(t, `delete from artifact_versions where artifact_id = $1::uuid and number > 2`, ids[0])
+		c.exec(t, `insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
+			select gen_random_uuid(), $1::uuid, n, n || repeat('x', $2::int), '[]', false, now() from generate_series(3, 9) n`, ids[0], size)
+		if vs, err := readEditVersions(ctx, c.database.Pool, form, ids[0], mixNewestVersions); err != nil || len(vs) != want {
+			t.Errorf("of a document with %d characters %d texts are kept (%v), want %d", size, len(vs), err, want)
+		}
 	}
 }
 
