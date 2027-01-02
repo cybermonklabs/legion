@@ -449,7 +449,7 @@ func makeTaskCopy(bounded context.Context, cmd *cobra.Command, ws workspaceProce
 }
 
 func warmTaskCopy(cmd *cobra.Command, ws workspaceProcess, dir string) {
-	if err := detachCodegraphBuild(dir, ws.tempDir(), []string{"worker-shim", "host", shimwire.OpWarmCodegraphPodRun, dir}); err != nil {
+	if err := detachCodegraphBuild(dir, ws.tempDir(), []string{"pane-host", shimwire.OpWarmCodegraphPodRun, dir}); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s: the CodeGraph index of %s is not built: %v\n", cmd.CommandPath(), dir, err)
 	}
 }

@@ -16,12 +16,12 @@ import {
 import { LoadingLine } from "../../components/LoadingLine";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useFocusHandOff, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { pageMarkBg } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { DetailsErrorLine, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine } from "./details-error";
 import type { HandoffBodyReads } from "./handoff-band";
 import { type HandoffBodyLoader, handoffBodyQuery } from "./handoff-body-loader";
 import { handoffRows, jsonText } from "./handoff-rows";
@@ -152,6 +152,7 @@ function HandoffFields({
     return (
       <span className="mt-1 block" id={id} ref={failure}>
         <DetailsErrorLine
+          error={loader?.error(handoffId)}
           failure={failures}
           message={ANSWER_LINES.handoff_unreadable}
           onRetry={() => loader?.retry(handoffId)}

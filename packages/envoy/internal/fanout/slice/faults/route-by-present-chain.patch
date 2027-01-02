@@ -5,7 +5,7 @@ diff --git a/packages/envoy/internal/fanout/oldlog/history.go b/packages/envoy/i
  			continue
  		}
  		entry, err := v.find(ctx)
-+		if recorded, _ := w.stores.Recorded(ctx, name); name != session && len(recorded) > 0 {
++		if recorded, _ := w.stores.Recorded(ctx, name, ancestry); name != session && len(recorded) > 0 {
 +			present := recorded[0].Entry
 +			present.FirstSeq, present.Seq = present.Seq, mark.LogSeq
 +			entry, err = &present, nil

@@ -621,6 +621,9 @@ test("the top distinguishes unsupported, probing, retrying, loading and the star
   const next = acceptHistoryPage(paging, read, [turn(1)], undefined, 2);
   expect(next.history.top).toEqual({ kind: "start" });
   expect(next.conversation.historyMessages).toEqual(new Set(["t1"]));
+  const cut = acceptHistoryPage(paging, read, [turn(1)], undefined, 2, false);
+  expect(cut.history.top).toEqual({ kind: "unsupported" });
+  expect(historyTopControl(cut.history, true)).toEqual({ kind: "unavailable" });
 });
 
 test("an interrupted top retry returns to a plain page and a new failure shows an error", () => {

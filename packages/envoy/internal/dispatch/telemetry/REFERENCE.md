@@ -14,7 +14,7 @@ Every copy of an event the bus carries holds one payload, so those columns hold 
 
 ## The reader
 
-The reader is Redpanda Connect 4.123.0 on `reader/redpanda-connect.yaml` (`telemetry.ReaderConfig`), which the envoy image ships at `/usr/local/share/legion/telemetry/redpanda-connect.yaml`.
+The reader is Redpanda Connect 4.123.0 on `packages/envoy/eventstoreaccess/redpanda-connect.yaml` (`eventstoreaccess.ReaderConfig`), which the envoy image ships at `/usr/local/share/legion/telemetry/redpanda-connect.yaml`.
 It binds the JetStream durables `clickhouse-notifications` (stream `ENVOY_NOTIFICATIONS`) and `clickhouse-ci` (stream `ENVOY_CI_EVENTS`) as they are; it makes and changes no stream and no durable.
 It inserts one batch at a time, of at most 500 messages, 8 MiB or 5 s of them, and acknowledges a message only once the insert, with every view under it, has returned, so the bus delivers again what a failed or unanswered insert did not store.
 The 5 s are longer than an insert usually takes, because they also pass while a full batch waits for the insert before it.
@@ -25,8 +25,8 @@ A durable that does not exist yet fails its input's connect, which Redpanda Conn
 
 It reads the bus in one of two forms, each a configuration of its own:
 
-- `telemetry.ReaderConfig`, the file itself, connects as a NATS user with a password: a hub whose secrets broker admits the reader takes the issuer-signed JWT as the password of the user `clickhouse`.
-- `telemetry.ReaderNkeyConfig` is the same file with each input's `user` and `password` replaced by `nkey_file`, for a hub that admits the reader as a static nkey user: it signs the server's challenge with the nkey seed in that file (connect v4.123.0 `internal/impl/nats/auth.go`, `authConfToOptions` lines 130-135).
+- `eventstoreaccess.ReaderConfig`, the file itself, connects as a NATS user with a password: a hub whose secrets broker admits the reader takes the issuer-signed JWT as the password of the user `clickhouse`.
+- `eventstoreaccess.ReaderNkeyConfig` is the same file with each input's `user` and `password` replaced by `nkey_file`, for a hub that admits the reader as a static nkey user: it signs the server's challenge with the nkey seed in that file (connect v4.123.0 `internal/impl/nats/auth.go`, `authConfToOptions` lines 130-135).
   A file that is missing or holds no user seed, and a seed whose user the hub does not know, fail each input's connect, which Redpanda Connect tries again as it does for a missing durable.
 
 One file cannot hold both forms: Redpanda Connect refuses at its start an auth block whose `user` and `password` are both empty, even beside `nkey_file`, and one that sets `nkey_file` beside a user or a password (`auth.go`, `AuthFromParsedConfig` lines 208-226 and 229-251).
@@ -40,7 +40,7 @@ It reads its settings from the environment; each that its form reads is required
 | `LEGION_READER_NATS_PASSWORD` | `ReaderConfig` alone: that user's password. |
 | `LEGION_READER_NATS_NKEY_FILE` | `ReaderNkeyConfig` alone: the path of a file holding the NATS user's nkey seed. |
 | `LEGION_READER_CLICKHOUSE_ADDRESS` | ClickHouse's native interface, `host:port`. |
-| `LEGION_READER_CLICKHOUSE_USER` | A ClickHouse user of the role `legion_bus_writer`, or one granted that role's grants (`telemetry.BusWriterGrants`) itself. |
+| `LEGION_READER_CLICKHOUSE_USER` | A ClickHouse user of the role `legion_bus_writer`, or one granted that role's grants (`eventstoreaccess.BusWriterGrants`) itself. |
 | `LEGION_READER_CLICKHOUSE_PASSWORD` | That user's password, URL-safe: it goes into a DSN as it is. |
 | `LEGION_READER_HTTP_ADDRESS` | Where it answers `/ping`, `/ready` and `/metrics`; `0.0.0.0:4195` by default. |
 
@@ -100,9 +100,9 @@ A failed pass guarantees no correction.
 
 - The database `events`, made before the first migration, with the `Replicated` engine: the migrations' access statements run `ON CLUSTER events`, the cluster of that database.
 - ClickHouse's access entities (roles and grants) in replicated storage, a `<replicated>` entry of `<user_directories>`. A server that keeps them in `local_directory` holds each one on the replica that made it alone, and the migrations run once, so a replica the autoscaler adds later has no role and refuses its users' queries.
-- The schema login (`DISPATCH_CLICKHOUSE_SCHEMA_USER`) with `telemetry.SchemaGrants`: on `events.*`, SELECT and INSERT with the grant option and every CREATE, ALTER and DROP of tables and views; CREATE ROLE; ALTER ROLE on `legion_reader` and on `legion_dispatch_reader`, one grant each (`GRANT ALTER ROLE ON legion_reader TO <schema login>`, and the same `ON legion_dispatch_reader`), which the timeline migration needs to give those roles the join setting, and which lets it change no other role; and `GRANT CLUSTER ON *.*`, which an `ON CLUSTER` statement needs. It holds no CREATE SETTINGS PROFILE: the readers' limits are their roles' own settings, and that grant alone would let a leaked schema password make every login read-only. It is the definer of every view, so it keeps those grants for as long as the store runs.
-- A ClickHouse user for the reader, of `legion_bus_writer` or holding its grants (`telemetry.BusWriterGrants`) itself, with a URL-safe password, and the reader's network reach: the hub's NATS port and ClickHouse's native port.
-- The reader's NATS login, with the info, pull and acknowledgement of its two durables and every reply inbox (`natsgrant.ClickHouse`): a user and password for `telemetry.ReaderConfig`, or a static nkey user, its seed in a file, for `telemetry.ReaderNkeyConfig`.
+- The schema login (`DISPATCH_CLICKHOUSE_SCHEMA_USER`) with `eventstoreaccess.SchemaGrants`: on `events.*`, SELECT and INSERT with the grant option and every CREATE, ALTER and DROP of tables and views; CREATE ROLE; ALTER ROLE on `legion_reader` and on `legion_dispatch_reader`, one grant each (`GRANT ALTER ROLE ON legion_reader TO <schema login>`, and the same `ON legion_dispatch_reader`), which the timeline migration needs to give those roles the join setting, and which lets it change no other role; and `GRANT CLUSTER ON *.*`, which an `ON CLUSTER` statement needs. It holds no CREATE SETTINGS PROFILE: the readers' limits are their roles' own settings, and that grant alone would let a leaked schema password make every login read-only. It is the definer of every view, so it keeps those grants for as long as the store runs.
+- A ClickHouse user for the reader, of `legion_bus_writer` or holding its grants (`eventstoreaccess.BusWriterGrants`) itself, with a URL-safe password, and the reader's network reach: the hub's NATS port and ClickHouse's native port.
+- The reader's NATS login, with the info, pull and acknowledgement of its two durables and every reply inbox (`natsgrant.ClickHouse`): a user and password for `eventstoreaccess.ReaderConfig`, or a static nkey user, its seed in a file, for `eventstoreaccess.ReaderNkeyConfig`.
 - The users of `legion_reader` and `legion_dispatch_reader`.
 
 ## Tables
@@ -181,19 +181,19 @@ The table has no version column. Until a merge folds them, it can hold two rows 
 
 ### events.dispatch_records
 
-The Legion records of a run of an issue (`step.recorded`, `plan.recorded`), rows of Dispatch's event log that no issue owns, one row for each Dispatch event id.
+The workflow records of an issue (`step.recorded`, `plan.recorded`, `milestone.recorded`), one row for each Dispatch event id.
 `legion_reader` reads them through `events.dispatch_records_public`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `event_id` | `UInt64` | Dispatch's event id. |
-| `type` | `LowCardinality(String)` | `step.recorded` or `plan.recorded`. |
+| `type` | `LowCardinality(String)` | `step.recorded`, `plan.recorded` or `milestone.recorded`. |
 | `project` | `LowCardinality(String)` | The project key. |
-| `issue_key` | `String` | The issue the run is of. |
+| `issue_key` | `String` | The issue the record describes. |
 | `actor_kind` | `LowCardinality(String)` | Who wrote it. |
 | `actor_id` | `String` | The session id or the person's login. |
 | `issued_at` | `DateTime64(3, 'UTC')` | The event's time in Dispatch's log. |
-| `payload` | `String` | The step or the plan, JSON. |
+| `payload` | `String` | The step, plan or milestone change in JSON. |
 | `subject` | `String` | The subject it arrived on. |
 | `project_key` | `String` | The record's project, which the private rule reads. |
 | `owner` | `String` | As `events.dispatch_events`' `owner`. |

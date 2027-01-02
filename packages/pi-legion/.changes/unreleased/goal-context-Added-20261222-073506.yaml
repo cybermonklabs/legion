@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A root architect gets the approved goal, the open plan tasks with their state, and the last goal check on its first request after a compaction, a restart or a hand-off. An ordinary wake does not repeat the context. The context lists the `read_goal_context` calls that recover any omitted lines. Where Dispatch selects no plan for the root, the context says that the root runs no task. Where the daemon cannot read the tree's plans and tasks from Dispatch, the context and `read_goal_context` give the cause the daemon names.
+time: 2026-12-22T07:35:06Z
+custom:
+    Issue: INFRA-9410

@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
@@ -90,6 +91,116 @@ func TestSandboxTaskScopeEndUsesTheRecordedTerminatedPodAfterRestart(t *testing.
 	}
 	if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); err != nil {
 		t.Fatalf("release using the same process proof: %v", err)
+	}
+}
+
+func TestTerminalPodNeedsProofOfTheRolesEnd(t *testing.T) {
+	t.Parallel()
+	const roles = runtime.IssuePodContainer
+	stopped := corev1.ContainerStatus{Name: roles, State: corev1.ContainerState{
+		Terminated: &corev1.ContainerStateTerminated{ExitCode: 137},
+	}}
+	running := corev1.ContainerStatus{Name: roles, State: corev1.ContainerState{
+		Running: &corev1.ContainerStateRunning{},
+	}}
+	otherRunning := running
+	otherRunning.Name = "other-role"
+	otherStopped := stopped
+	otherStopped.Name = "other-role"
+
+	for _, tc := range []struct {
+		name       string
+		node       string
+		statuses   []corev1.ContainerStatus
+		gone       bool
+		twoRoles   bool
+		namedEnded bool
+		allEnded   bool
+	}{
+		{name: "failed with running role", node: "node", statuses: []corev1.ContainerStatus{running}},
+		{name: "failed with terminated role", node: "node", statuses: []corev1.ContainerStatus{stopped}, namedEnded: true, allEnded: true},
+		{name: "failed before scheduling", namedEnded: true, allEnded: true},
+		{name: "failed after scheduling with no status", node: "node"},
+		{name: "pod gone", gone: true, namedEnded: true, allEnded: true},
+		{name: "one of two roles still running", node: "node", twoRoles: true, statuses: []corev1.ContainerStatus{stopped, otherRunning}, namedEnded: true},
+		{name: "one of two roles missing status", node: "node", twoRoles: true, statuses: []corev1.ContainerStatus{otherStopped}},
+		{name: "both roles terminated", node: "node", twoRoles: true, statuses: []corev1.ContainerStatus{stopped, otherStopped}, namedEnded: true, allEnded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pod *corev1.Pod
+			if !tc.gone {
+				pod = &corev1.Pod{
+					Spec:   corev1.PodSpec{NodeName: tc.node, Containers: []corev1.Container{{Name: roles}}},
+					Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: tc.statuses},
+				}
+				pod.UID = "recorded-pod"
+				if tc.twoRoles {
+					pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "other-role"})
+				}
+			}
+			if ended, _ := taskScopeEndedInPod(pod, roles, time.Time{}); ended != tc.namedEnded {
+				t.Errorf("named role ended %t, want %t", ended, tc.namedEnded)
+			}
+			if ended, _ := taskScopeEndedInPod(pod, "", time.Time{}); ended != tc.allEnded {
+				t.Errorf("all roles ended %t, want %t", ended, tc.allEnded)
+			}
+		})
+	}
+}
+
+func TestPreparedTaskStartUsesOnlyContainerEvidenceForItsGeneration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		startAfter time.Duration
+		sharedPID  bool
+		hostPID    bool
+		noTime     bool
+		absent     bool
+		terminal   bool
+		child      bool
+	}{
+		{name: "restart after preparation", startAfter: time.Second, absent: true},
+		{name: "restart before preparation", startAfter: -time.Second},
+		{name: "shared PID namespace", startAfter: time.Second, sharedPID: true},
+		{name: "host PID namespace", startAfter: time.Second, hostPID: true},
+		{name: "no preparation time", startAfter: time.Second, noTime: true},
+		{name: "terminal pod with earlier termination", startAfter: -time.Second, terminal: true},
+		{name: "terminal pod with fresh termination", startAfter: time.Second, terminal: true, absent: true},
+		{name: "terminal pod with fresh termination and a reported child", startAfter: time.Second, terminal: true, child: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			container := restartedContainer(runtime.IssuePodContainer, outOfMemoryEnd)
+			phase := corev1.PodRunning
+			eventAt := metav1.NewTime(rigNow.Add(tc.startAfter))
+			if tc.terminal {
+				phase = corev1.PodFailed
+				container.State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{FinishedAt: eventAt}}
+			} else {
+				container.State.Running.StartedAt = eventAt
+			}
+			name := SandboxName(workerToken)
+			labels := claimLabels(claim.RoleTester)
+			pod := podObject(name, recorded, sandboxUID, labels, oneContainerStatus(phase, container))
+			pod.Spec.HostPID = tc.hostPID
+			pod.Spec.ShareProcessNamespace = new(tc.sharedPID)
+			g := newRig(t, []k8sruntime.Object{pod}, withoutController())
+			loc := rolesLocator(workerToken, recorded)
+			loc.PreparedOn = &runtime.LauncherConnection{LauncherID: "old-launcher", ConnectionID: "old-connection"}
+			if !tc.noTime {
+				loc.PreparedOn.PreparedAt = rigNow
+			}
+			if tc.child {
+				g.reportLauncher(workerToken, shimwire.LauncherState{
+					Child: &shimwire.LauncherChild{Generation: loc.Sandbox.Generation, PID: 42},
+				})
+			}
+			found, absent, err := g.r.ReadPreparedTaskStart(g.ctx, loc)
+			if found != tc.child || absent != tc.absent || err != nil {
+				t.Fatalf("prepared start found %t, absent %t, error %v, want found %t and absent %t", found, absent, err, tc.child, tc.absent)
+			}
+		})
 	}
 }
 
@@ -206,12 +317,13 @@ func TestSandboxReportsCheckoutMismatchOnlyForTheExactSetupExit(t *testing.T) {
 func TestSandboxSendsWorktreeOnlyToTheCapableRoleInTheKeptPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		worktrees  bool
-		revision   string
-		program    string
-		shared     bool
-		obstructed bool
+		name                string
+		worktrees           bool
+		revision            string
+		program             string
+		shared              bool
+		obstructed          bool
+		checkoutDisposition shimwire.StartDisposition
 	}{
 		{name: "earlier launcher with a recorded revision", revision: "0123456789012345678901234567890123456789"},
 		{name: "earlier launcher with no recorded revision"},
@@ -220,12 +332,15 @@ func TestSandboxSendsWorktreeOnlyToTheCapableRoleInTheKeptPod(t *testing.T) {
 		{name: "shared legacy role", shared: true},
 		{name: "shared Claude program", shared: true, program: shimwire.AgentProgramClaudeCode},
 		{name: "assigned Claude program", worktrees: true, program: shimwire.AgentProgramClaudeCode, revision: "0123456789012345678901234567890123456789"},
-		{name: "obstructed Claude checkout", worktrees: true, program: shimwire.AgentProgramClaudeCode, revision: "0123456789012345678901234567890123456789", obstructed: true},
+		{name: "obstructed Claude checkout", worktrees: true, program: shimwire.AgentProgramClaudeCode, revision: "0123456789012345678901234567890123456789", obstructed: true, checkoutDisposition: shimwire.StartNotStarted},
+		{name: "obstructed Claude checkout with cleanup unproved", worktrees: true, program: shimwire.AgentProgramClaudeCode, revision: "0123456789012345678901234567890123456789", obstructed: true, checkoutDisposition: shimwire.StartMayHaveRun},
+		{name: "obstructed Claude checkout without a disposition", worktrees: true, program: shimwire.AgentProgramClaudeCode, revision: "0123456789012345678901234567890123456789", obstructed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			g := newRig(t, nil, func(g *rig, _ *Options) {
 				g.taskWorktrees, g.refuseTaskCheckout = tc.worktrees, tc.obstructed
+				g.checkoutDisposition = tc.checkoutDisposition
 				if tc.program != "" {
 					g.agentPrograms = []string{tc.program}
 				}
@@ -255,8 +370,12 @@ func TestSandboxSendsWorktreeOnlyToTheCapableRoleInTheKeptPod(t *testing.T) {
 			switch {
 			case tc.obstructed:
 				var mismatch runtime.MissingCheckout
-				if loc.Sandbox != nil || !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != tc.revision || len(starts) != 1 {
-					t.Fatalf("failed checkout = %+v, %v, %d start requests, want a typed refusal of %s", loc, err, len(starts), tc.revision)
+				proven := tc.checkoutDisposition == shimwire.StartNotStarted
+				if loc.Sandbox != nil || len(starts) != 1 || err == nil ||
+					errors.As(err, &mismatch) != proven ||
+					proven && mismatch.CheckoutMismatchRevision() != tc.revision ||
+					errors.Is(err, runtime.ErrNoProcessStarted) != proven {
+					t.Fatalf("failed checkout = %+v, %v, %d start requests, want checkout mismatch and no-process proof only when cleanup is known", loc, err, len(starts))
 				}
 			case tc.worktrees || tc.shared:
 				if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != sibling.Sandbox.PodUID || len(starts) != 1 {
