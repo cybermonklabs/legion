@@ -2,12 +2,47 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+func TestTheMigrationNamesAnEventThatWaitsWithNoRecordedRecipientsAndGoesOn(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, migrationBefore(t, 20270102054500))
+	var event int64
+	if err := database.Pool.QueryRow(ctx, appendDeliveryEvent, 1).Scan(&event); err != nil {
+		t.Fatalf("append an event as a server that records no recipients does: %v", err)
+	}
+	var mu sync.Mutex
+	var warnings []string
+	recording := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+			if notice.SeverityUnlocalized == "WARNING" {
+				mu.Lock()
+				defer mu.Unlock()
+				warnings = append(warnings, notice.Message)
+			}
+		}
+	})
+
+	if err := recording.Migrate(ctx); err != nil {
+		t.Fatalf("migrate while the event waits: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.ContainsFunc(warnings, func(warning string) bool { return strings.Contains(warning, fmt.Sprintf("{%d}", event)) }) {
+		t.Errorf("the migration warned of %q, want one warning that names event %d", warnings, event)
+	}
+}
 
 func TestAControllerFeedRecordsItsControllersRoleAlsoWhereItsCauseHasNoMark(t *testing.T) {
 	t.Parallel()

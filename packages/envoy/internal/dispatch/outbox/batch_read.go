@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
 type pendingEvent struct {
@@ -25,11 +24,9 @@ type pendingEvent struct {
 	nextAttempt    *time.Time
 	attempts       int
 	destinations   []string
-	marked         bool
 	recipients     []eventRecipient
 	refused        map[string]string
 	slug           string
-	routing        routing
 	candidates     []int64
 	windowSize     int
 	ownerSeq       int
@@ -38,7 +35,6 @@ type pendingEvent struct {
 	undecoded      error
 	record         *recordIssue
 	mayBeSent      bool
-	asksUnfollow   bool
 	reachesNobody  bool
 	anyPrivate     bool
 	private        bool
@@ -69,11 +65,6 @@ const batchProjectSQL = `coalesce(e.project_key, i.project_key, ar.project_key, 
 
 const controllerFeedOwnerPrefix = "controller-feed:"
 
-type routing struct {
-	route    *string
-	claimant string
-}
-
 // protectionUnread stands for the columns of access.ProtectedProjectsSQL and access.LoginsSQL, and for replacesLimited, in a
 // read whose events are not sent.
 const protectionUnread = `'{}'::text[], false, null::text[], null::jsonb, false`
@@ -87,8 +78,7 @@ func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey, pro
 	select e.id, coalesce(i.last_seq, ar.last_seq, p.last_seq, 0),
 	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
 	       e.seq, e.type, e.actor, e.notify, e.created_at, ` + payload + `, e.attempt_count,
-	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-	       ` + recipients.IssueSessionClaimantSQL + `,
+	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''),
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `,
 	       ` + access.AnyPrivateProjectSQL + `, ` + access.PrivateProjectSQL(batchProjectSQL) + `, ` + access.SomebodyMissesSQL(batchProjectSQL) + `,
@@ -100,7 +90,6 @@ func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey, pro
 	cross join lateral (select ` + columns + ` from event_delivery where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id
-	left join issues ai on ai.key = ar.issue_key
 	left join projects p on p.key = e.project_key
 	left join issues ri on e.issue_key is null and e.artifact_id is null and e.project_key is null
 	  and e.type = any(` + recordTypes + `::text[]) and ri.key = ` + recordKey + `
@@ -183,8 +172,7 @@ func eventLoginsSQL(project string) string {
 }
 
 // Catch-up rows describe prior deliveries and decide nothing; including them would add copies.
-const eventRecipientsSQL = `exists (select from event_recipients_written w where w.event_id = e.id),
-	       (select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason,
+const eventRecipientsSQL = `(select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason,
 	                                            'follows_thread', r.follows_thread, 'undecided', r.place < 0)
 	                         order by abs(r.place), r.addressee_kind, r.addressee)
 	        from event_recipients r where r.event_id = e.id and r.reason <> '` + model.RecipientReasonPublished + `')`
@@ -283,8 +271,6 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 		&destinations,
 		&refused,
 		&item.slug,
-		&item.routing.route,
-		&item.routing.claimant,
 		&owner,
 		&item.due,
 		&item.nextAttempt,
@@ -292,7 +278,6 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 		&item.windowSize,
 		&recordKey,
 		&recordProject,
-		&item.marked,
 		&recorded,
 		&item.anyPrivate,
 		&item.private,
@@ -334,7 +319,7 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 		return item, true
 	}
 	item.event.Payload, item.undecoded = decodeStoredPayload(item.event.Type, payload)
-	item.event, item.asksUnfollow = asPublished(item.event)
+	item.event = asPublished(item.event)
 	if refused != nil {
 		if err := json.Unmarshal(refused, &item.refused); err != nil {
 			item.failure = fmt.Errorf("decode event refused destinations: %w", err)

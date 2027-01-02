@@ -1,13 +1,18 @@
 -- 20270102054500_waiting_controller_feed_recipients.up.sql: every controller.feed has its mark
 -- (event_recipients_written) and its one row (event_recipients), the project's controller role, whatever the event
--- that caused it recorded. An outbox that looks up no recipients sends a feed without them to nobody.
+-- that caused it recorded. An outbox that looks up no recipients sends an event without them to no session and no role.
+--
+-- Another event without its mark can wait too, where a server older than legion-envoy-v102.7.0 wrote it, or one with
+-- DISPATCH_RECIPIENTS_AT_COMMIT=off. Its rows name only those whom an earlier try reached, so this file cannot complete
+-- them, and nothing ends such an event by its age, so a refusal could hold a database back for good. The first block
+-- warns of those events instead: each goes to its own topic and to the rows that it has.
 --
 -- append_controller_feed asks no longer whether the cause has a mark, so a feed of a server that marks no event, which
 -- can write beside this release during a roll, has both too. The replacement takes no table lock and keeps the
 -- function's grants.
 --
 -- A feed waits without limit while no session holds its project's controller role, so one written before the
--- function recorded anything can still wait. The block below gives each such feed its mark and its row.
+-- function recorded anything can still wait. The last block gives each such feed its mark and its row.
 --
 -- The outbox of the release before can run beside that block. So the block locks the feeds' events in the order of
 -- their ids, and only a later statement reads which of them are still unpublished: a record of that outbox that waits
@@ -16,6 +21,20 @@
 --
 -- first_try_unknown is true where an earlier try left a trace in the feed's delivery and no row says when it was, as
 -- that outbox sets it. at_commit is false, because the feed's own write recorded nothing.
+do $$
+declare
+  unmarked bigint[];
+begin
+  select array_agg(o.id order by o.id) into unmarked
+  from public.event_delivery_outstanding o
+  where not o.feed and not exists (select from public.event_recipients_written w where w.event_id = o.id);
+  if unmarked is not null then
+    raise warning '% events wait for their delivery with no record of whom they tell, so each reaches only its own topic and whom an earlier try reached; the first of them are %',
+      cardinality(unmarked), unmarked[1:100];
+  end if;
+end;
+$$;
+
 create or replace function public.append_controller_feed(
   p_project text, p_event bigint, p_type text, p_actor jsonb, p_changes jsonb, p_words text
 ) returns void language plpgsql set search_path = pg_catalog, public, pg_temp as $$
