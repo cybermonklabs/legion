@@ -6999,7 +6999,7 @@ function installDelivery(
     const owner = vars.relay;
     if (owner === undefined) return;
     vars.relay = undefined;
-    void owner.held.end();
+    owner.held.end();
     if (vars.shuttingDown) vars.stoppedRelay = owner;
     for (const [claim, onReturn] of owner.waitingHandoffs) {
       onReturn?.();
@@ -12567,10 +12567,9 @@ function installSessionLifecycle(
           error: messageFor(error),
         })
       );
-      const heldEnded = vars.stoppedRelay?.held.end();
       await Promise.all([
         deregistered,
-        Promise.race([Promise.all([replies, closed, heldEnded]), deadline.promise]),
+        Promise.race([Promise.all([replies, closed]), deadline.promise]),
         saved,
       ]);
     } finally {
