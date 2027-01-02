@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"reflect"
 	"testing"
 	"time"
 
@@ -74,11 +73,14 @@ func TestComposedTaskCustodyStaleReportLive(t *testing.T) {
 
 	stale := c.workerReport(formerWorker, report.Facts{Summary: "Report of the released launch", Commit: head, Body: `{}`})
 	after := c.results(source.Key, open.Key, former, holder)
-	if !reflect.DeepEqual(before, after) {
-		t.Fatalf("stale-report: the stale report of launch %d of %s changed the current result: before %+v, after %+v", oldLaunch.Number, former, before, after)
+	if now, was := after.current(), before.current(); now != was {
+		t.Fatalf("stale-report: the stale report of launch %d of %s changed the current holder or its result: before %+v, after %+v", oldLaunch.Number, former, was, now)
 	}
 	if stale.Status != report.Historical || !stale.ForLaunch(source.Key, former, uint64(oldLaunch.Number), formerWorker.start.Session) {
-		t.Fatalf("stale-report: Dispatch kept the stale report of launch %d of %s at %s as %+v, want it kept as history", oldLaunch.Number, former, head, stale)
+		t.Fatalf("stale-report: Dispatch answered the stale report of launch %d of %s at %s with status %s (%+v), want it kept as history", oldLaunch.Number, former, head, stale.Status, stale)
+	}
+	if now, was := after.Attempts[former], before.Attempts[former]; now != was {
+		t.Fatalf("stale-report: the stale report of launch %d of %s changed the result of its retired attempt: before %+v, after %+v", oldLaunch.Number, former, was, now)
 	}
 	if final := c.custody(source.Key, open.Key); final.Attempt != holder || final.Closed {
 		t.Fatalf("stale-report: the stale report of %s left %s as %+v, want the new holder %s", former, open.Key, final, holder)
@@ -126,6 +128,15 @@ func (c *liveCustodyRig) workerReport(w composedWorker, facts report.Facts) repo
 type liveCustodyResult struct {
 	Holder, TeamRun string
 	Attempts        map[string]liveCustodyAttemptResult
+}
+
+type liveCustodyCurrent struct {
+	Holder, TeamRun string
+	Result          liveCustodyAttemptResult
+}
+
+func (r liveCustodyResult) current() liveCustodyCurrent {
+	return liveCustodyCurrent{Holder: r.Holder, TeamRun: r.TeamRun, Result: r.Attempts[r.Holder]}
 }
 
 type liveCustodyAttemptResult struct {
