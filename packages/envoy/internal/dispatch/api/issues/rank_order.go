@@ -20,6 +20,7 @@ const (
 	rankOrderPlaces  = 4
 	rankOrderRest    = time.Second
 	rankOrderGiveWay = 200 * time.Millisecond
+	rankOrderWait    = 2 * time.Second
 	rankOrderLook    = 5 * time.Second
 	rankOrderRead    = 5 * time.Second
 )
@@ -249,7 +250,7 @@ func (s *Server) appendRankOrderEvent(ctx context.Context, project string, take 
 	var published model.Event
 	var exists bool
 	if err := s.Deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
-		Name: "project-order", Subject: project, GiveWay: rankOrderGiveWay,
+		Name: "project-order", Subject: project, GiveWay: rankOrderGiveWay, Wait: rankOrderWait,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
 				return err
