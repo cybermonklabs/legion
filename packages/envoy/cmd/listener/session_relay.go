@@ -785,8 +785,7 @@ func (m *sessionRelays) registeredAgain(sessionID string, was, now session.Sessi
 	if now.AdmissionToken != was.AdmissionToken {
 		return true
 	}
-	_, held := m.delivery.rowsHeld.held(sessionID)
-	return now.RepositoryGap == was.RepositoryGap && (!held || now.UpdatedAt != was.UpdatedAt)
+	return now.RepositoryGap == was.RepositoryGap
 }
 
 func (r *relayRun) dropWake() {
