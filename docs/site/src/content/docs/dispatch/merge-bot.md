@@ -1297,6 +1297,10 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   and comment links for an issue require access to that issue's project, even if the pull request
   claimed another issue when staging began. This does not redact retry target or key fields. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
+- `GET /api/internal/merge-bot/staging`, for Dispatch's own programs alone, reads the same stagings
+  page by page. The answer is `{items, total, next}`: `limit` stagings on a page (50 unless given, at
+  most 200), the number of all the day's stagings, and the address of the next page, null on the last.
+  `GET /api/internal/merge-bot/shadow` gives the `dispatch` command the shadow report.
 - `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
   refused or whose failure was posted on that day, or a layer of which landed that day, and each
   unit row open at that day's start (written before it, and neither confirmed nor its failure
