@@ -218,8 +218,6 @@ func (run *taskBranchRun) addVersion(ids ...string) {
 	}
 }
 
-// addTask gives the plan's version the task current under key, and Dispatch an attempt of key that was
-// taken with the id id: after a rename of id to current, the attempt is of the task before the rename.
 func (run *taskBranchRun) addTask(key, id, current string) {
 	t := run.t
 	t.Helper()
@@ -244,7 +242,6 @@ func (run *taskBranchRun) addTask(key, id, current string) {
 		LaunchReady: true, ReadinessRevision: 6}
 }
 
-// fileName is key with each slash a dash, for a file, a session or an agent named for a task.
 func fileName(key string) string {
 	return strings.ReplaceAll(key, "/", "-")
 }
@@ -429,10 +426,6 @@ func (run *taskBranchRun) requirePulls(branches map[string]string) {
 }
 
 // taskBranchDispatch confirms each launch in the issue's working copy and retires an ended launch
-// without a report. As Dispatch does, it keeps the launches of the snapshot's attempts in the order
-// that it first confirmed them, each with the first branch that a confirmation named for it
-// (Binding.Branch). It loses the answer to the next confirmation of each attempt in lost, after it
-// kept the launch.
 type taskBranchDispatch struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
@@ -478,7 +471,6 @@ func (d *taskBranchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attempt
 	return report.Confirmation{Placement: &placement}, nil
 }
 
-// lose loses the answer to the next confirmation of attempt.
 func (d *taskBranchDispatch) lose(attempt string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -488,8 +480,6 @@ func (d *taskBranchDispatch) lose(attempt string) {
 	d.lost[attempt] = true
 }
 
-// branchOf names the branch of the task key of the snapshot's plan, as Dispatch reads it from the
-// launches that it confirmed (report.TaskBranches).
 func (d *taskBranchDispatch) branchOf(key string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()

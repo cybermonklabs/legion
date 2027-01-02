@@ -188,21 +188,12 @@ func TestTheDaemonReadsTheBranchThatItGivesATaskAsABranchOfTheIssue(t *testing.T
 	}
 }
 
-// dispatchReads keeps the launches of the issue's tasks in the order that Dispatch confirmed them,
-// with the branch that the daemon named for each, beside what the daemon records of them. lost holds
-// the place in starts of each launch whose confirmation's answer was lost, by attempt.
 type dispatchReads struct {
 	recorded launches
 	starts   []report.TaskBranchStart
 	lost     map[string]int
 }
 
-// start launches attempt at placement as the daemon does (Choose), names the chosen branch to Dispatch
-// in the launch's next confirmation, and checks that Dispatch names the same branch for the attempt's
-// task from the launches so far (report.TaskBranches). The daemon names no branch for a task that
-// pushes no work (taskLaunchBranch), and records its launch alone. Where the answer to an earlier
-// confirmation of the launch was lost (lose), Dispatch holds the launch already, and the daemon
-// confirms it again.
 func (d *dispatchReads) start(t *testing.T, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement) {
 	t.Helper()
 	at, again := d.lost[attempt.ID]
@@ -226,9 +217,6 @@ func (d *dispatchReads) start(t *testing.T, snapshot dispatch.WorkflowSnapshot, 
 	}
 }
 
-// lose has Dispatch confirm the launch of attempt at placement, but the daemon gets no answer. So the
-// daemon records the launch with no branch, and names none to Dispatch until it confirms the launch
-// again (start).
 func (d *dispatchReads) lose(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement) {
 	if d.lost == nil {
 		d.lost = map[string]int{}
@@ -238,7 +226,6 @@ func (d *dispatchReads) lose(snapshot dispatch.WorkflowSnapshot, attempt dispatc
 	d.recorded.all = append(d.recorded.all, Launch{TaskKey: attempt.TaskKey, Attempt: attempt.ID})
 }
 
-// imported adds a launch that the daemon did not start, as of a task imported on placement.
 func (d *dispatchReads) imported(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement) {
 	d.starts = append(d.starts, report.TaskBranchStart{TaskKey: attempt.TaskKey, Plan: attempt.PlanID, ID: cmp.Or(attempt.Definition.ID, attempt.Task),
 		Generation: snapshot.Plan.Generation, Place: placement.PlaceKey, PullRequest: placement.PullRequest > 0,

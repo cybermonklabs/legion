@@ -276,8 +276,6 @@ func newLostResultRig(t *testing.T, first supervise.Clock) *lostResultRig {
 	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != launch.BindingID {
 		t.Fatalf("premise: the worker was sent %+v, want the one delivery of binding %s", prompts, launch.BindingID)
 	}
-	// The launch confirms once, and once more to name the branch that its brief gives
-	// (report.Binding.Branch), which the daemon records only after the first answer.
 	if asked := client.confirmationsAsked(); len(asked) != 2 || asked[0] != asked[1] {
 		t.Fatalf("premise: the launch asked Dispatch for %v, want its confirmation and the one that names its branch", asked)
 	}

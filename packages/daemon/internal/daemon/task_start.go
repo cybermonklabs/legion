@@ -586,8 +586,6 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 		}
 	}
 	if err == nil {
-		// Each confirmation names the branch that the daemon recorded for the launch in an earlier pass,
-		// so Dispatch holds it before the agent can report (report.Binding.Branch).
 		held, readErr := s.w.bootStore.TaskLaunchBranch(ctx, s.launch)
 		if readErr != nil {
 			return true, readErr
@@ -679,9 +677,6 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 	if err != nil {
 		return delivery, false, err
 	}
-	// The launch's later confirmations name the branch that it holds now: the one that binds the
-	// text, and the one before its process is bound. An agent that attaches to its process gets its
-	// brief with no later confirmation, so a branch recorded in this pass is named in one more.
 	named := s.binding.Branch == held
 	s.binding.Branch = held
 	roleType := cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType)

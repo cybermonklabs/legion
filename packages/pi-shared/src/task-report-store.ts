@@ -251,7 +251,6 @@ function parseSavedReport(saved: string): z.output<typeof pendingSubmission> {
 
 type ReportPull = WorkflowRunReportInput["pull_request"];
 
-// Each field the report gives for its pull request, GitHub's IDs included, in one order.
 function pullFields(pull: ReportPull): string {
   if (pull === undefined || pull === null) return "";
   return JSON.stringify(
@@ -287,13 +286,6 @@ function takenVerdict(store: Database, identity: string, submission: string): st
   }
 }
 
-// A refusal answers the same caller input again. A report that a different one replaced before
-// Dispatch answered it keeps its request key: a later call with its input and pull request takes it
-// back (replaced), so Dispatch's answer to it can be read again, before a pending report that names
-// the same pull request. A pending report takes a new call that names the same pull request with the
-// same IDs. Else a kept receipt answers each later call of the launch, as Dispatch keeps one report
-// for each launch, unless Dispatch refused that report's key for a conflict and the call's input is
-// another (refusedForOtherInput).
 function savedReportFor(
   store: Database,
   identity: string,
@@ -333,9 +325,6 @@ function savedReportFor(
   return undefined;
 }
 
-// pend makes submission the launch's pending report. A different pending report, whose answer
-// Dispatch has not given, keeps its request key among the replaced reports, under its caller input.
-// A report that Dispatch refused for a conflict is not sent again once another one is pending.
 function pend(store: Database, identity: string, submission: string): void {
   store.run(
     `INSERT INTO replaced_reports
@@ -363,10 +352,6 @@ function pend(store: Database, identity: string, submission: string): void {
   );
 }
 
-// endConflict ends a report that Dispatch refused for good because the launch holds a different
-// report. A pending report goes. A report that a different one replaced keeps no key: it becomes a
-// refusal of its caller input, so a call with it again gets the same answer and leaves its
-// replacement pending. It runs in the caller's transaction.
 function endConflict(store: Database, report: SavedReport, callerInput: string): void {
   if (report.settled !== 0) return;
   const mark = [report.identity, report.submission];
@@ -440,9 +425,6 @@ export class TaskReportStore {
     }
   }
 
-  // find answers the saved report that a call takes (savedReportFor). It takes a replaced report back
-  // as save does, so the call sends that report under its key without building it again from a
-  // checkout that can have moved on.
   find(
     identity: TaskReportIdentity,
     callerInput: string,

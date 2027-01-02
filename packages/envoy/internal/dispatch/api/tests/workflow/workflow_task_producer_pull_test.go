@@ -206,8 +206,6 @@ func TestTheNoticeOfATesterWaitNamesBothPullRequestsWhereTheTaskBranchHoldsTwoAt
 	}
 }
 
-// branchPullFixture plans work that merges and its checker, a tester unless checker names another
-// role. The fixture's pull request stands at the work's commit on the branch of task, in state.
 func branchPullFixture(t *testing.T, task, state string, checker ...string) testserver.TaskSettlementFixture {
 	t.Helper()
 	role, id := "tester", "test"
@@ -223,8 +221,6 @@ func branchPullFixture(t *testing.T, task, state string, checker ...string) test
 	return f
 }
 
-// reportWithoutPull launches the work at the fixture's commit with no pull request and takes its
-// report, which names no pull request. It answers the work's attempt.
 func reportWithoutPull(t *testing.T, f testserver.TaskSettlementFixture) string {
 	t.Helper()
 	work, producer := f.Take(t, "work", f.Team), f.Worker(t, "session-branch-pull-producer")
@@ -236,8 +232,6 @@ func reportWithoutPull(t *testing.T, f testserver.TaskSettlementFixture) string 
 	return work
 }
 
-// testAtHead launches the tester at the fixture's commit with no pull request, publishes its one
-// check passed there, and takes its report. It answers the tester's receipt.
 func testAtHead(t *testing.T, f testserver.TaskSettlementFixture, version int) string {
 	t.Helper()
 	test, tester := f.Take(t, "test", f.Team), f.Worker(t, "session-branch-pull-tester")
@@ -264,7 +258,6 @@ func storedDecision(t *testing.T, f testserver.TaskSettlementFixture, receipt st
 	return decision
 }
 
-// mergerPull reads the pull request that the merger of work names, as Dispatch reads the workflow.
 func mergerPull(t *testing.T, f testserver.TaskSettlementFixture, work string) (string, int) {
 	t.Helper()
 	stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)

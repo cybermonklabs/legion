@@ -494,12 +494,8 @@ type AttemptLaunch struct {
 	ReviewBase        string            `json:"-"`
 	BindingID         string            `json:"binding_id,omitempty"`
 	ReviewComparison  *ReviewComparison `json:"-"`
-	// ConfirmedAt is when Dispatch confirmed the launch, or nil for a launch that it confirmed before
-	// it kept the time, or that an import brought.
-	ConfirmedAt *time.Time `json:"-"`
-	// Branch is the branch that the daemon named for the launch (Binding.Branch), or empty where it
-	// named none.
-	Branch string `json:"-"`
+	ConfirmedAt       *time.Time        `json:"-"`
+	Branch            string            `json:"-"`
 }
 
 // TaskDecision is Dispatch's judgement, distinct from an agent's submitted verdict.

@@ -74,8 +74,6 @@ func TestALaunchThatNamesABranchOfAnotherIssueIsRefused(t *testing.T) {
 	}
 }
 
-// confirmWithBranch confirms the first launch of attempt at the fixture's commit with no pull request,
-// as the daemon does, naming branch, and wants status.
 func confirmWithBranch(t *testing.T, f testserver.TaskSettlementFixture, attempt string, worker testserver.TourCaller, binding, branch string, status int) *httptest.ResponseRecorder {
 	t.Helper()
 	response := f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{

@@ -437,9 +437,6 @@ var (
 	laterTaskGive  = regexp.MustCompile(`^([2-9]|[1-9][0-9]+)$`)
 )
 
-// isTaskSlug reports whether a task's id stands in its branch as it is: 1 to 40 lowercase letters,
-// digits and hyphens that start with a letter or a digit, and none of "lock", "removing" and
-// "join", which the daemon's other branches take.
 func isTaskSlug(id string) bool {
 	return taskBranchSlug.MatchString(id) && !slices.Contains([]string{"lock", "removing", "join"}, id)
 }

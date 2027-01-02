@@ -6,7 +6,6 @@ import (
 )
 
 const (
-	// beforeLaunchConfirmedAtVersion is a migration before the one that adds confirmed_at.
 	beforeLaunchConfirmedAtVersion = 20270101231000
 	launchConfirmedAtVersion       = 20270102020242
 )
@@ -19,7 +18,6 @@ func TestALaunchThatNamesNoConfirmationTimeTakesTheTimeOfItsInsert(t *testing.T)
 	t.Parallel()
 	ctx := t.Context()
 	db := openMigratedTestStore(t, beforeLaunchConfirmedAtVersion)
-	// Each launch is of its own attempt, whose id names its task, as a confirmation writes it.
 	launch := func(what, run string) {
 		execFixture(t, ctx, db, what, `
 			insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
