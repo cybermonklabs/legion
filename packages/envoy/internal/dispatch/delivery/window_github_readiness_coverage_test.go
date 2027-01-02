@@ -917,6 +917,127 @@ func TestGitHubReadinessSweepEndCutsShortAStampPastItsBound(t *testing.T) {
 	}
 }
 
+// TestGitHubReadinessCutSecondReadStillWakesTheRepairItOwes: GitHub holds the first read of
+// acme/widgets at its merge queue, and acme/other reads again one interval later. In that second
+// read GitHub answers #7 UNKNOWN, so #7 owes the readiness repair another read, and then holds the
+// next review page of #8, in the same batch as #7. In "cut", GitHub then answers acme/widgets: its
+// first read ends, and the sweep's end cuts the second read of acme/other. In the control, GitHub
+// answers the review page and the second read ends by itself. In both, the repair has a wake since
+// the second read began. The reviewer of INFRA-9374 wrote the scenario (review 6587798210 on #22076).
+//
+// Fails where the wake of the repair goes out after the batch, on the read's context: a cut between
+// #7's write and that wake leaves #7 owed with no wake, and the repair, which holds no timer for a
+// read it was not woken for, waits for another wake or the next sweep.
+func TestGitHubReadinessCutSecondReadStillWakesTheRepairItOwes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		cut  bool
+	}{{"control, the second read ends by itself", false}, {"cut", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			const slow, fast = "acme/widgets", "acme/other"
+			ctx := t.Context()
+			sweepClock := clocktest.New(windowTestStart)
+			r, fake := newWindowTestReconcileWithClock(t, &windowTestCI{}, clocktest.New(windowTestStart), slow, fast)
+			r.clock = sweepClock
+			onInstallationTwo(t, r, fake)
+			seedWindowHead(t, ctx, r.pool, slow, 8, "main")
+			seedWindowHead(t, ctx, r.pool, fast, 8, "main")
+			r.WithGitHubReadiness([]string{slow, fast})
+			good := []map[string]any{readinessTestPullAt(7, "head-7", "MERGEABLE"), readinessTestPullAt(8, "head-8", "MERGEABLE")}
+			paged := readinessTestPullAt(8, "head-8", "MERGEABLE")
+			paged["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "page-1"}, "nodes": []any{}}
+			unknown := []map[string]any{readinessTestPullAt(7, "head-7", "UNKNOWN"), paged}
+			fake.readinessRepos = map[string]bool{slow: true, fast: true}
+			fake.pulls = good
+			fake.reviewPageHead = "head-8"
+			fake.nextReviews = map[int][]any{8: {}}
+			fake.readinessBranchRules = []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
+			primeReadiness(t, r)
+			slowHeld, slowRelease := make(chan struct{}, 1), make(chan struct{})
+			reviewHeld, reviewRelease := make(chan struct{}, 1), make(chan struct{})
+			answerSlow, answerReview := sync.OnceFunc(func() { close(slowRelease) }), sync.OnceFunc(func() { close(reviewRelease) })
+			defer answerSlow()
+			defer answerReview()
+			fake.mu.Lock()
+			fake.beforeQueueOf = func(ctx context.Context, repo string) {
+				if repo == fast {
+					return
+				}
+				select {
+				case slowHeld <- struct{}{}:
+				default:
+				}
+				select {
+				case <-slowRelease:
+				case <-ctx.Done():
+				}
+			}
+			fake.beforeReviews = func() {
+				select {
+				case reviewHeld <- struct{}{}:
+				default:
+				}
+				<-reviewRelease
+			}
+			fake.mu.Unlock()
+			wakes := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
+			done := make(chan error, 1)
+			go func() { done <- r.sweepGitHubReadiness(ctx) }()
+			testwait.Receive(t, "GitHub holding the first read of "+slow, slowHeld)
+			next := windowTestStart.Add(windowReadinessSweepInterval)
+			sweepClock.AwaitArmedAt(t, "the second read of "+fast, next)
+			notificationsBeforeMarker(t, ctx, r.pool, wakes, MergeWindowRefreshChannel)
+			fake.mu.Lock()
+			fake.pulls = unknown
+			fake.mu.Unlock()
+			sweepClock.Set(next)
+			testwait.Receive(t, "GitHub holding the review page of #8 in the second read of "+fast, reviewHeld)
+			if !readinessRetryOwed(t, r, fast, 7) {
+				t.Fatalf("control: #7 of %s owes the repair no read after GitHub answered it UNKNOWN", fast)
+			}
+			fake.mu.Lock()
+			fake.pulls = good
+			fake.mu.Unlock()
+			if tc.cut {
+				answerSlow()
+				if err := testwait.Receive(t, "the end of the sweep", done); err != nil {
+					t.Fatalf("the sweep returned %v; want no error, as each first read was complete", err)
+				}
+				if due := r.readinessDue(fast); !due.Equal(next) {
+					t.Fatalf("control: %s is due at %v; want %v, as the sweep's end cut its second read", fast, due, next)
+				}
+			} else {
+				answerReview()
+				sweepClock.AwaitArmedAt(t, "the third read of "+fast+" once its second read has ended", next.Add(windowReadinessSweepInterval))
+			}
+			if readinessRetryOwed(t, r, fast, 7) && notifiedBeforeMarker(t, ctx, r.pool, wakes, MergeWindowRefreshChannel) == nil {
+				t.Errorf("#7 of %s owes the repair a read, and the repair had no wake since the second read began", fast)
+			}
+			answerSlow()
+			testwait.Receive(t, "the end of the sweep", done)
+		})
+	}
+}
+
+func readinessTestPullAt(number int, head, mergeable string) map[string]any {
+	p := readinessTestPull(mergeable, "base")
+	p["number"], p["headRefOid"], p["headRefName"] = number, head, "branch-"+head
+	p["potentialMergeCommit"] = map[string]any{"oid": "test-merge-" + head, "statusCheckRollup": nil,
+		"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}}
+	return p
+}
+
+func readinessRetryOwed(t *testing.T, r *WindowReconcile, repo string, number int) bool {
+	t.Helper()
+	var owed bool
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(github_readiness_fence->>'retry' = 'true', false)
+		from pull_request_window_facts where repo = $1 and number = $2`, repo, number).Scan(&owed); err != nil {
+		t.Fatalf("read the repair's retry of #%d of %s: %v", number, repo, err)
+	}
+	return owed
+}
+
 // TestGitHubReadinessScheduleReadsEachRepositoryAtItsOwnTime: acme/widgets was last read at the
 // start of the test's clock, and acme/other two minutes later. The schedule's first sweep, five
 // minutes after the start, reads acme/widgets at once, and acme/other in the same sweep once five
