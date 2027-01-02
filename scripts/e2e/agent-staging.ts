@@ -2156,7 +2156,7 @@ async function selfTest() {
       { door: "dispatch", listen: 0, upstream: to(upstream) },
       { door: "store", listen: 0, upstream: to(echo) },
     ],
-    () => podsRead.promise.then(() => new Map([["127.0.0.1", "T-1"]]))
+    () => podsRead.promise.then(() => pods)
   );
   const starting = slow.on(order("dispatch refuse")).catch(() => "ended");
   slow.off("T-1");
