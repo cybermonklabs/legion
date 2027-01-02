@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The pod instructions tell a task session to end its turn after it pushes its task's pull request
+  and wait for Dispatch's CI-result message. The message comes once for each head: red at the first
+  failed required check, with the failed checks' log links and the required checks still running,
+  and green when every required check passed or was skipped. A caller of a subagent waits for that
+  message or for CI on Envoy.
+time: 2027-01-02T12:39:57Z
+custom:
+    Issue: INFRA-10581

@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Dispatch sends one CI-result message for each head of a pull request that an open issue holds.
+  It sends the message when the first required check fails (red) and when every required check
+  passed or was skipped (green), and again only when that verdict changes. The message names the
+  failed required checks with their log links, the required checks that have not finished, and the
+  failed checks that are not required. The required checks are the branch rules of the pull request;
+  without rules, every check counts and green also waits until every run is in. A cancelled required
+  check gives no verdict, and Dispatch's own checks never count. The message goes as a direct message
+  to the live session of each current task of the issue that works on that pull request, and to a
+  session that claims the issue when it holds no role on the issue and is not the Legion daemon.
+  Each session gets one message for each repository, pull request, head and verdict.
+time: 2027-01-02T12:38:07Z
+custom:
+    Issue: INFRA-10581

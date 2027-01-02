@@ -62,7 +62,7 @@
   No close or pod update reads the workspace or keeps the pod for unpushed work.
   After replacement, fetch that ref separately from the recorded repository and check the exact commit. Keep the recovery branch out of the pull request, review and handoff.
 
-- **Subagents and CI.** Tell each subagent to read the assigned head's checks once if its task needs CI status and report pending checks as pending. The subagent returns without watching or polling. It sleeps only in a rate-limit wait under **GitHub App budget** and in the shell wait for a claimed copy under **CI reads**. Its caller waits for CI on Envoy.
+- **Subagents and CI.** Tell each subagent to read the assigned head's checks once if its task needs CI status and report pending checks as pending. The subagent returns without watching or polling. It sleeps only in a rate-limit wait under **GitHub App budget** and in the shell wait for a claimed copy under **CI reads**. Its caller waits for Dispatch's CI-result message or for CI on Envoy.
 
 ### Working with Legion
 
@@ -79,6 +79,7 @@
   Repeat no CI or pull request read in a loop or after a `sleep`.
   The resends after a rate-limit wait are the only exception.
   Run no `gh run watch` or `gh pr checks --watch`.
+  After you push your task's pull request, end your turn and wait for Dispatch's CI-result message. Dispatch sends it once for each head: red at the first failed required check, with each failed check's log link and the required checks still running, and green when every required check passed or was skipped. Read a failed check's log from its link.
   A settled check or your wait's deadline wakes you. <!-- task_by_command: no -->
   A shell script waiting for pull request checks can run `legion gh wait-ci --repo OWNER/REPO --pr NUMBER --sha FULL_SHA --timeout DURATION`.
   Use the repository spelling from GitHub and read the settlement JSON for check conclusions.

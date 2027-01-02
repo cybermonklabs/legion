@@ -84,6 +84,12 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
 
 ## Wait for CI or a merge
 
+Dispatch sends a CI-result message for a pull request that an open Dispatch issue holds.
+A Legion task session on that pull request gets it, and so does a session that claims the issue and holds no role on it.
+It comes once for each head: red at the first failed required check, with each failed check's log link and the required checks still running, and green when every required check passed or was skipped.
+If you get it, push, end your turn and wait for it. Do not poll GitHub. Read a failed check's log from its link.
+Otherwise, follow the steps below.
+
 1. **Subscribe for CI before reading the pull request.** Use `notifications.github.<owner>.<repo>.pr.<n>.checks` for continuous integration (CI).
    If you need to learn which checks are required, read GitHub once.
 2. **Wait for the head's result.** If checks are pending, end your turn and wait for a `checks` event with the head's `sha`.
