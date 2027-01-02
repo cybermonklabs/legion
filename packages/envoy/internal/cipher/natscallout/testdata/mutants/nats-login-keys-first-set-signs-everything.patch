@@ -3,7 +3,7 @@
 # must fail: TestTheAnswerIsSignedByTheSetThatOpened
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -395,7 +395,8 @@
+@@ -386,7 +386,8 @@
  			}
  			return
  		}

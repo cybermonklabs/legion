@@ -3,7 +3,7 @@
 # must fail: TestItsOwnRefusedTriesCostNothing
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -415,12 +415,6 @@
+@@ -406,12 +406,6 @@
  		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
  	}
  	kind := credentialKind(req)

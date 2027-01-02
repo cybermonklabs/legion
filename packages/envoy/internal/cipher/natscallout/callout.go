@@ -226,7 +226,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 			}
 			return conn, nil
 		}, s.deliver)
-		login.follow(&loginLoop{hub: login.hub, offered: offered, now: clk.Now, report: func(answer loginAnswer) { s.takeLoginAnswer(login, answer) }})
+		login.follow((&loginLoop{hub: login.hub, offered: offered, now: clk.Now, report: func(answer loginAnswer) { s.takeLoginAnswer(login, answer) }}).run)
 	}
 	go s.beatWhileTurning()
 	go s.countWhileRunning()
@@ -375,20 +375,11 @@ func (a *answerer) hubGaveUp(claims *jwt.AuthorizationRequestClaims, received ti
 	}
 }
 
-func (a *answerer) open(sealed []byte, server string) (opened []byte, by loginKeys, err error) {
-	for _, by = range a.keys {
-		if opened, err = by.xkey.Open(sealed, server); err == nil {
-			return opened, by, nil
-		}
-	}
-	return nil, by, err
-}
-
 func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	serverXKey := msg.Header.Get(serverXKeyHeader)
 	data, by := msg.Data, a.keys[0]
 	if serverXKey != "" {
-		opened, opener, err := a.open(data, serverXKey)
+		opened, opener, err := unseal(a.keys, data, serverXKey)
 		if err != nil {
 			if a.drops.add(dropUnopened) {
 				a.drops.note(dropUnopened, "did not open with the service's curve key: "+err.Error())

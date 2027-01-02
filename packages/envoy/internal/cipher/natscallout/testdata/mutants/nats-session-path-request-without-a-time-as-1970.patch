@@ -3,7 +3,7 @@
 # must fail: TestTheServiceTakesAHubRequestThatNamesNoTime/without_its_time
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -411,9 +411,7 @@
+@@ -402,9 +402,7 @@
  		ServerTags: claims.Server.Tags,
  		Received:   received.now,
  	}

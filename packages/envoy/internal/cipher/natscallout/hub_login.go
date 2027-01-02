@@ -79,6 +79,15 @@ func (k Keys) read(clickHouseIssuer string) (loginKeys, error) {
 	return loginKeys{issuer: issuer, xkey: xkey, user: user, shown: issuer.public[:shownKeyLength]}, nil
 }
 
+func unseal(keys []loginKeys, sealed []byte, server string) (opened []byte, by loginKeys, err error) {
+	for _, by = range keys {
+		if opened, err = by.xkey.Open(sealed, server); err == nil {
+			return opened, by, nil
+		}
+	}
+	return nil, by, err
+}
+
 // hubLogin is the service's connection with one set of its keys: what the hub says of these keys, and the
 // queue that they hold there.
 type hubLogin struct {
@@ -90,12 +99,12 @@ type hubLogin struct {
 	stopped chan struct{}
 }
 
-func (l *hubLogin) follow(loop *loginLoop) {
+func (l *hubLogin) follow(run func(context.Context)) {
 	ctx, stop := context.WithCancel(context.Background())
 	l.stop, l.stopped = stop, make(chan struct{})
 	go func() {
 		defer close(l.stopped)
-		loop.run(ctx)
+		run(ctx)
 	}()
 }
 
