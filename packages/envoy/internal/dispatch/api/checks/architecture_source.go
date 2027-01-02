@@ -253,7 +253,7 @@ func (s *Server) SourceAccessError(r *http.Request, err error, repo, branch stri
 		s.LogSourceAccess(r.Context(), err)
 		return core.Errorf(apicode.SourceAccess, "%s", sourceAccessMessage(words, repo, branch))
 	}
-	if core.RequestAPIVersion(r) != core.ApiV2 || !githubreads.Unanswered(err) {
+	if core.RequestAPIVersion(r) != core.ApiV2 || !sourceCheckUnanswered(r.Context(), err) {
 		return err
 	}
 	s.Log().Warn("dispatch: GitHub did not answer a source's access check",
@@ -263,6 +263,11 @@ func (s *Server) SourceAccessError(r *http.Request, err error, repo, branch stri
 		refusal.RetryAfter = ratelimit.RetryAfterSeconds(limited.Wait)
 	}
 	return refusal
+}
+
+func sourceCheckUnanswered(ctx context.Context, err error) bool {
+	_, broken := errors.AsType[*githubapp.ResponseReadError](err)
+	return githubreads.Unanswered(err) || broken && ctx.Err() == nil
 }
 
 func (s *Server) LogSourceAccess(ctx context.Context, err error) {
