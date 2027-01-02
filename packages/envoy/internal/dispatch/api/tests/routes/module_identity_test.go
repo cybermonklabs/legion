@@ -75,6 +75,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/session-moves":         {postCall: noObject},
 	"POST /api/v2/session-moves/assign":  {postCall: noObject},
 	"POST /api/v2/session-moves/consume": {postCall: noObject},
+	"POST /api/v2/sessions/owner-record": {postCall: noObject},
 })
 
 func credentialStateWithScopes(state string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {

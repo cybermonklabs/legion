@@ -61,5 +61,19 @@ func sessionMoveTourSteps() []TourStep {
 				return reserved(t, tour, map[string]any{})
 			},
 		},
+		{
+			Method: http.MethodPost, Pattern: "/sessions/owner-record", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				now := time.Now().UTC()
+				return TourRequest{
+					Body: map[string]any{
+						"session_id": uuid.NewString(), "person": "alice@example.com", "atespace": "person-alice",
+						"actor_uid": uuid.NewString(), "state": "suspended", "suspended_since": now.Format(time.RFC3339Nano),
+						"title": "A suspended session", "host_label": "alice-devpods", "projects": []string{}, "generation": now.Format(time.RFC3339Nano),
+					},
+					As: TourBearer(tour.ServiceTokens.MintAs(t, apitest.SessionMoveWatch)),
+				}
+			},
+		},
 	}
 }

@@ -3,10 +3,11 @@
 -- One row for each session whose actor an owner runs, as that owner last sent it to
 -- POST /api/v2/sessions/owner-record: the session's person, its actor, its state (suspended, running or
 -- ended), since when it is suspended, its title, its machine group (host_label) and the project keys as
--- its token names them, NULL where the owner named none. The lists of agents show a suspended session
+-- its token names them, an empty array where it names none. The lists of agents show a suspended session
 -- from this row while the Envoy listener lists it unresponsive or no longer lists it, under the same
--- session id. A write stands only where its generation is strictly later than the row's
--- (generation, generation_submicro), the owner's time of its saved change at nanosecond precision.
+-- session id. An ended row stays, so that an older write sent late cannot list the session again. A
+-- write stands only where its generation, the owner's time of its saved change in Unix nanoseconds, is
+-- strictly greater than the row's.
 --
 -- The table is new, and the release before names it nowhere, so a rollback is an image rollback. The
 -- read role (dispatch_reader) reads the columns, which hold no credential.
@@ -21,18 +22,17 @@ create table public.owner_session_records (
   suspended_since timestamptz,
   title text not null,
   host_label text not null,
-  projects text[],
-  generation timestamptz not null,
-  generation_submicro smallint not null check (generation_submicro between 0 and 999),
+  projects text[] not null,
+  generation bigint not null,
   recorded_at timestamptz not null default statement_timestamp(),
-  check (state <> 'suspended' or suspended_since is not null)
+  check ((state = 'suspended') = (suspended_since is not null))
 );
 
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (session_id, person, atespace, actor_uid, state, suspended_since, title, host_label, projects,
-      generation, generation_submicro, recorded_at) on public.owner_session_records to dispatch_reader;
+      generation, recorded_at) on public.owner_session_records to dispatch_reader;
   end if;
 end
 $$;

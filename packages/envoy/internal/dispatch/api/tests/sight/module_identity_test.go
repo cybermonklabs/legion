@@ -33,6 +33,7 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"POST /api/v2/session-moves",
 	"POST /api/v2/session-moves/assign",
 	"POST /api/v2/session-moves/consume",
+	"POST /api/v2/sessions/owner-record",
 	"PUT /api/v2/credential-requests/{id}/state",
 	"PUT /api/v2/credential-requests/{id}/state: approved already by its approver",
 	"PUT /api/v2/credential-requests/{id}/state: denied",

@@ -21,4 +21,9 @@ var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
 		return CallerSend{Target: "/api/v2/session-moves/consume", Body: map[string]any{"session_id": apitest.TourSession,
 			"sandbox_uid": callerSessionMoveSandbox, "person": "alice"}}
 	},
+	"POST /api/v2/sessions/owner-record": func(_ *testing.T, _ *testserver.RouteTour) CallerSend {
+		return CallerSend{Target: "/api/v2/sessions/owner-record", Body: map[string]any{"session_id": apitest.TourSession,
+			"person": "alice@example.com", "atespace": "person-alice", "actor_uid": "callers-actor", "state": "running",
+			"suspended_since": nil, "title": "", "host_label": "alice-devpods", "projects": []string{}, "generation": "2026-12-21T14:25:00Z"}}
+	},
 })

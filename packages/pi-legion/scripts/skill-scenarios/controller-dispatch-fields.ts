@@ -775,6 +775,13 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([["POST", "/api/v2/sessions/owner-record"]]),
+    fields: exclusions([
+      "actor_uid atespace generation host_label person projects.[] session_id state suspended_since title",
+      "the owner's record of a session: identifiers, state, timestamps, and the title and machine group the owner copied",
+    ]),
+  },
+  {
     match: routes([["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"]]),
     fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
