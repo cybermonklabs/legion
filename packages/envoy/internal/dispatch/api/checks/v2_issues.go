@@ -125,17 +125,18 @@ func (s *Server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, RetractionUnchangedBy(body, actor)); !ok {
 		return
 	}
-	result, err := readCheckResult(r.Context(), s.Deps.Store.Pool, id)
+	pool := s.StoreOf(r.Context()).Pool
+	result, err := readCheckResult(r.Context(), pool, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	retraction, err := standingRetraction(r.Context(), s.Deps.Store.Pool, id)
+	retraction, err := standingRetraction(r.Context(), pool, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.WithholdUnseenSupersession(r.Context(), s.Deps.Store.Pool, &result); err != nil {
+	if err := core.WithholdUnseenSupersession(r.Context(), pool, &result); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the result that %s supersedes: %w", id, err))
 		return
 	}

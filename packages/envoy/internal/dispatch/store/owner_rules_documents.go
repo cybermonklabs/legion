@@ -38,3 +38,8 @@ const OwnerChecksResultsRepository ownerrule.Rule = "check an admitted results t
 // recorded it, so the rule also reads the plan, the steps and the role holders of the issue that holds the result. No
 // result, issue, writer or role that the caller may not see is returned.
 const OwnerJudgesChecks ownerrule.Rule = "judge a check by every result recorded for it"
+
+// OwnerRecordsResults stores what a caller writes about a result that they see, once the server has taken it. The row policies
+// compare no words: they give a carried pass, and what is written about it, the projects of every pass at the commit that it was
+// carried from, and refuse the row to a caller who sees its words in one of those passes (core.SeenResults) and not every pass.
+const OwnerRecordsResults ownerrule.Rule = "record what a caller writes about a result that they see"

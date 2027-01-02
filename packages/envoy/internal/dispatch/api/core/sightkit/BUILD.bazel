@@ -28,7 +28,6 @@ go_library(
         "covered_repositories.go",
         "envoy_resolve.go",
         "graph_reader.go",
-        "hidden_rows.go",
         "internal_calls.go",
         "invocation_refusals.go",
         "issue_role_holders.go",

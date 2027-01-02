@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,8 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // SeenResults are the results that the request's viewer sees, in their order. results holds every result of one check: a
@@ -34,7 +37,11 @@ func WithheldResults(ctx context.Context, results []displaymodel.CheckResult) ma
 	if !ViewerHidesRows(ctx) {
 		return nil
 	}
-	sight := resultSight{results: results, sees: IssueKeySeen(ctx), seen: make(map[string]bool, len(results))}
+	return resultsWithheldFrom(IssueKeySeen(ctx), results)
+}
+
+func resultsWithheldFrom(sees func(issue string) bool, results []displaymodel.CheckResult) map[string]bool {
+	sight := resultSight{results: results, sees: sees, seen: make(map[string]bool, len(results))}
 	withheld := map[string]bool{}
 	for index := range results {
 		if !sight.of(&results[index]) {
@@ -86,8 +93,8 @@ func recordedBefore(earlier, later *displaymodel.CheckResult) bool {
 	return cmp.Or(earlier.CreatedAt.Compare(later.CreatedAt), strings.Compare(earlier.ID, later.ID)) < 0
 }
 
-// WithholdUnseenSupersession drops what result says of an earlier result whose issue the request's viewer
-// does not see.
+// WithholdUnseenSupersession drops what result says of an earlier result that the request's viewer does not see
+// (SeesResult).
 func WithholdUnseenSupersession(ctx context.Context, q Queryer, result *displaymodel.CheckResult) error {
 	if result.Supersession == nil {
 		return nil
@@ -99,26 +106,63 @@ func WithholdUnseenSupersession(ctx context.Context, q Queryer, result *displaym
 	return err
 }
 
-// SeesResult is whether the request's viewer sees the issue that the result with this id is recorded on. A viewer does not
-// see a result that the row policies hide, nor one that is gone.
-func SeesResult(ctx context.Context, q Queryer, id string) (bool, error) {
+// SeesResult is whether the request's viewer sees the result with this id, by the rule of SeenResults. A viewer does not see
+// one that is gone. It reads under store.OwnerJudgesChecks.
+func SeesResult(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	if !ViewerHidesRows(ctx) {
 		return true, nil
 	}
-	defer AuthTimeOf(ctx).Span()()
-	var issue string
-	err := q.QueryRow(ctx, `select issue_key from check_results where id = $1`, id).Scan(&issue)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return IssueKeySeen(ctx)(issue), nil
+	return resultSeenBy(ctx, q, IssueKeySeen(ctx), id)
 }
 
-// ProjectKeptResult is a kept answer that is a check result, less what it says of an earlier result whose issue the
-// request's viewer does not see.
+// ReadSightRow is whether the row that path names is there, and whether viewer sees it. A result is seen by the rule of
+// SeenResults, for which a route that names one declares store.OwnerJudgesChecks.
+func ReadSightRow(ctx context.Context, q store.Queryer, of routing.ProjectPath, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
+	found, sees, err = sightkit.ReadSightRow(ctx, q, of, path, viewer)
+	if !sees || of != routing.ProjectPathResult || access.SeesEveryRow(viewer) {
+		return found, sees, err
+	}
+	id, _ := access.CanonicalID(path.PathValue("id"))
+	sees, err = resultSeenBy(ctx, q, func(issue string) bool { return viewer.Reads(LegionProjectOf(issue)) }, id)
+	return found, sees, err
+}
+
+// ReadCallerRow is ReadSightRow for a caller to whom nothing is hidden too.
+func ReadCallerRow(ctx context.Context, q store.Queryer, of routing.ProjectPath, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
+	if access.SeesEveryRow(viewer) {
+		viewer = *model.ServerViewer
+	}
+	return ReadSightRow(ctx, q, of, path, viewer)
+}
+
+func resultSeenBy(ctx context.Context, q store.Queryer, sees func(issue string) bool, id string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
+	var results []displaymodel.CheckResult
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			select r.id::text, r.issue_key, r.commit_sha, r.verdict, r.run, r.surface, r.negative_control, r.carried_from, r.event_seq, r.created_at
+			from check_results named
+			join check_results r on r.check_artifact_id = named.check_artifact_id and r.check_block_id = named.check_block_id
+				and (r.id = named.id or named.carried_from is not null and r.verdict = 'pass')
+			where named.id = $1`, id)
+		if err != nil {
+			return err
+		}
+		results, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (result displaymodel.CheckResult, err error) {
+			err = row.Scan(&result.ID, &result.IssueKey, &result.CommitSHA, &result.Verdict, &result.Run, &result.Surface,
+				&result.NegativeControl, &result.CarriedFrom, &result.EventSeq, &result.CreatedAt)
+			return result, err
+		})
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether the caller sees the result %s: %w", id, err)
+	}
+	withheld := resultsWithheldFrom(sees, results)
+	return slices.ContainsFunc(results, func(result displaymodel.CheckResult) bool { return result.ID == id && !withheld[id] }), nil
+}
+
+// ProjectKeptResult is a kept answer that is a check result, less what it says of an earlier result that the request's
+// viewer does not see.
 func ProjectKeptResult(ctx context.Context, q Queryer, body []byte) ([]byte, error) {
 	var result displaymodel.CheckResult
 	if err := json.Unmarshal(body, &result); err != nil {

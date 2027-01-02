@@ -138,8 +138,16 @@ func (s *Server) projectScopeRefusal(
 	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
-	if route.HidesRow != nil && !reads.Reads(belongsTo) {
-		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+	if route.HidesRow != nil {
+		sees := reads.Reads(belongsTo)
+		if sees && route.ProjectOf == routing.ProjectPathResult {
+			if _, sees, err = core.ReadCallerRow(ctx, q, route.ProjectOf, path, reads); err != nil {
+				return err
+			}
+		}
+		if !sees {
+			return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+		}
 	}
 	if second := s.SecondProjectResolverFor(*route); second != nil {
 		stop := core.AuthTimeOf(ctx).Span()

@@ -112,7 +112,9 @@ func (s *Server) retractCheckResultAs(
 	retraction := model.CheckResultRetraction{
 		ResultID: resultID, Reason: reason, Session: core.SessionOf(actor), Actor: actor, EventSeq: &seq,
 	}
-	if err := insertCheckResultRetraction(r.Context(), tx, &retraction); err != nil {
+	if err := store.AsOwner(r.Context(), tx, store.OwnerRecordsResults, func(tx pgx.Tx) error {
+		return insertCheckResultRetraction(r.Context(), tx, &retraction)
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
@@ -204,10 +206,10 @@ func claimingSession(ctx context.Context, q core.Queryer, key string) (string, e
 // (refuseRetractionOfUncoveredCheck). This read takes no row lock, so it leaves the transaction
 func ReadRetractedResult(ctx context.Context, q core.Queryer, id string) (retractedResult, error) {
 	var result retractedResult
-	err := q.QueryRow(ctx, `
+	err := readOfResult(ctx, q, `
 		select issue_key, check_issue_key, check_block_id, commit_sha, session
 		from check_results where id = $1
-	`, id).Scan(&result.IssueKey, &result.CheckIssueKey, &result.CheckBlockID,
+	`, id, &result.IssueKey, &result.CheckIssueKey, &result.CheckBlockID,
 		&result.CommitSHA, &result.Session)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return retractedResult{}, missingResultV1(id)
@@ -253,9 +255,17 @@ func ProjectOfRetractedCheck(ctx context.Context, q core.Queryer, path core.Path
 	`, id))
 }
 
+// readOfResult reads a row about a result that the caller sees as the tables' owner, since the row policies can hide from them a
+// carried pass whose words they see in another pass (core.SeenResults).
+func readOfResult(ctx context.Context, q core.Queryer, sql, id string, into ...any) error {
+	return store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		return q.QueryRow(ctx, sql, id).Scan(into...)
+	})
+}
+
 func resultIsRetracted(ctx context.Context, q core.Queryer, id string) (bool, error) {
 	var retracted bool
-	err := q.QueryRow(ctx, `select true from check_result_retractions where result_id = $1`, id).Scan(&retracted)
+	err := readOfResult(ctx, q, `select true from check_result_retractions where result_id = $1`, id, &retracted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -268,9 +278,9 @@ func resultIsRetracted(ctx context.Context, q core.Queryer, id string) (bool, er
 func standingRetraction(ctx context.Context, q core.Queryer, id string) (model.CheckResultRetracted, error) {
 	var retraction model.CheckResultRetracted
 	var actorJSON []byte
-	if err := q.QueryRow(ctx, `
+	if err := readOfResult(ctx, q, `
 		select reason, actor, created_at from check_result_retractions where result_id = $1
-	`, id).Scan(&retraction.Reason, &actorJSON, &retraction.CreatedAt); err != nil {
+	`, id, &retraction.Reason, &actorJSON, &retraction.CreatedAt); err != nil {
 		return model.CheckResultRetracted{}, fmt.Errorf("read the retraction of result %s: %w", id, err)
 	}
 	if err := json.Unmarshal(actorJSON, &retraction.Actor); err != nil {

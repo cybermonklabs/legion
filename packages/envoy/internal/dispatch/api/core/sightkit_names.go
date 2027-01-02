@@ -496,20 +496,12 @@ func ReadActiveTaskTeamRun(ctx context.Context, q store.Queryer, issue string, p
 	return sightkit.ReadActiveTaskTeamRun(ctx, q, issue, project, run)
 }
 
-func ReadCallerRow(ctx context.Context, q store.Queryer, of routing.ProjectPath, path wirekit.PathValues, viewer model.Viewer) (bool, bool, error) {
-	return sightkit.ReadCallerRow(ctx, q, of, path, viewer)
-}
-
 func ReadExactTaskApprovalBasis(ctx context.Context, q store.Queryer, artifact string, version int) (sightkit.TaskApprovalBasis, error) {
 	return sightkit.ReadExactTaskApprovalBasis(ctx, q, artifact, version)
 }
 
 func ReadProvenSessionsShared(ctx context.Context, tx pgx.Tx, project string) (bool, error) {
 	return sightkit.ReadProvenSessionsShared(ctx, tx, project)
-}
-
-func ReadSightRow(ctx context.Context, q store.Queryer, of routing.ProjectPath, path wirekit.PathValues, viewer model.Viewer) (bool, bool, error) {
-	return sightkit.ReadSightRow(ctx, q, of, path, viewer)
 }
 
 func ReadTaskApprovalBasis(ctx context.Context, q store.Queryer, artifact string) (sightkit.TaskApprovalBasis, error) {

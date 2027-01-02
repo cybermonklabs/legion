@@ -200,8 +200,8 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, viewer model.View
 	if err != nil {
 		return displaymodel.CheckResult{}, fmt.Errorf("read the earlier check result: %w", err)
 	}
-	if !core.IssueKeySeen(ctx)(earlier.IssueKey) {
-		return displaymodel.CheckResult{}, invalidSupersessionPair()
+	if seen, err := core.SeesResult(ctx, q, earlier.ID); err != nil || !seen {
+		return displaymodel.CheckResult{}, cmp.Or(err, invalidSupersessionPair())
 	}
 	if callerProject.Tied() {
 		project, private, err := core.IssueProject(ctx, q, earlier.IssueKey)
@@ -329,8 +329,11 @@ func invalidSupersessionPair() error {
 	return core.Errorf(apicode.ResultSupersessionInput, "supersedes must name a strictly earlier measurement of the same check words, subject, program, and commit in the same repository")
 }
 
-func readCheckResult(ctx context.Context, q core.Queryer, id string) (displaymodel.CheckResult, error) {
-	result, err := checkkit.ScanCheckResult(q.QueryRow(ctx, checkkit.CheckResultSelect+` where id = $1`, id))
+func readCheckResult(ctx context.Context, q core.Queryer, id string) (result displaymodel.CheckResult, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		result, err = checkkit.ScanCheckResult(q.QueryRow(ctx, checkkit.CheckResultSelect+` where id = $1`, id))
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultNotFound, "result not found")
 	}

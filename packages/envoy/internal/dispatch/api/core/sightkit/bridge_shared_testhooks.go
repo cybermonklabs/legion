@@ -90,8 +90,6 @@ var PersonCredentialForTest = PersonCredential
 
 const PullRequestIssuesSQLForTest = pullRequestIssuesSQL
 
-var ReadSightRowForTest = ReadSightRow
-
 const ResolutionAttemptsForTest = ResolutionAttempts
 
 var SeenAskStatementForTest = SeenAskStatement

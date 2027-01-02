@@ -92,7 +92,7 @@ var (
 	PersonCredentialForTest          = sightkit.PersonCredentialForTest
 	ProofStoreFaultForTest           = sightkit.ProofStoreFaultForTest
 	ProvesServiceAloneForTest        = sightkit.ProvesServiceAloneForTest
-	ReadSightRowForTest              = sightkit.ReadSightRowForTest
+	ReadSightRowForTest              = ReadSightRow
 	ReadTaskPlanHolderForTest        = sightkit.ReadTaskPlanHolderForTest
 	SeenAskStatementForTest          = sightkit.SeenAskStatementForTest
 	ServesServiceTokenForTest        = sightkit.ServesServiceTokenForTest

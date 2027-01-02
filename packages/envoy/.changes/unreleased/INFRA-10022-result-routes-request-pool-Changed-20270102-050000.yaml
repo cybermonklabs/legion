@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The two routes that take a result back (`POST /api/v1/results/{id}/retract` and `PUT /api/v2/results/{id}/state`) run on the server's request pool, where the row policies hold them while row security is on or a member is limited. While every project is public, no answer changes. Answers about one result to a caller who does not see every project follow the same rule as elsewhere.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10022
