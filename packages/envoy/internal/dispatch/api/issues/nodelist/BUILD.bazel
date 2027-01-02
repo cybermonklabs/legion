@@ -40,6 +40,8 @@ go_library(
 
 go_test(
     name = "nodelist_test",
+    size = "small",
+    timeout = "short",
     srcs = ["place_test.go"],
     embed = [":nodelist"],
 )

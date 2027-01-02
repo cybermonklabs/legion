@@ -13,7 +13,11 @@ import type {
   MyAnswersResponse,
   MyRepliesResponse,
 } from "@legion/contracts";
-import type { ReferencedByRowsV2, SearchResultsV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  NodeList as NodePage,
+  ReferencedByRowsV2,
+  SearchResultsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   type Mutation,
   partialMatchKey,
@@ -54,7 +58,6 @@ import {
   withRenamedVersion,
 } from "./corrected-post-marks";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
-import type { NodePage } from "./node-list";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { keepingUnanswered, replaceQueryData } from "./query-client";
 import { byViewer } from "./write-events";
