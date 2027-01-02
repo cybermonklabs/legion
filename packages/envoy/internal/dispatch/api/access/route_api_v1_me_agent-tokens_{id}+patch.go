@@ -12,7 +12,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:     http.MethodPatch,
-	Pattern:    "/api/v1/me/agent-tokens/{id}",
+	Pattern:    "/api/v1/me/agent-tokens/{id}", Ended: routing.EndedV1,
 	Caller:     routing.Caller{Kind: routing.CallerPersonApprove},
 	Sight:      routing.SightOwn,
 	OwnerRules: []ownerrule.Rule{store.OwnerManagesPersonalTokens},

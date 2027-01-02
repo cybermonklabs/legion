@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPost,
-	Pattern:     "/api/v1/credential-requests/machine-lookup",
+	Pattern:     "/api/v1/credential-requests/machine-lookup", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerPersonApprove},
 	Sight:       routing.SightOpenOnly,
 	Description: "Resolve a pending machine login by its typed confirmation code, returning its facts.",

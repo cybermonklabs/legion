@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPut,
-	Pattern:     "/api/v1/me/agents/{session_id}/state",
+	Pattern:     "/api/v1/me/agents/{session_id}/state", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerPerson},
 	Sight:       routing.SightOpenOnly,
 	Description: "Clear an agent's conversation for the caller (cleared_before hides exchanges at or before it), mark it read (read_through only moves forward), mark some of its replies read by id (read_replies, the session's own messages), and/or pin it to the caller's sidebar (pinned: true pins it, false unpins it, and neither touches the Clear); answers the session's state, as GET /api/v1/me/agents/state gives it. " + hiddenAgentMarkText,
