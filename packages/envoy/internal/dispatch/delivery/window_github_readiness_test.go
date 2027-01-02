@@ -70,7 +70,7 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 	const pullID int64 = 9007199254740993
 	pull := func(repository, id string) map[string]any {
 		p := readinessTestPull("CONFLICTING", "base")
-		p["fullDatabaseId"] = id
+		p["fullDatabaseId"], p["reviewDecision"] = id, "REVIEW_REQUIRED"
 		p["repository"] = map[string]any{"fullDatabaseId": repository}
 		if observedBase != "" {
 			p["baseRefOid"] = observedBase
@@ -234,6 +234,7 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			}
 			incomplete := readinessTestPull("CONFLICTING", "base")
 			delete(incomplete, "baseRef")
+			incomplete["reviewDecision"] = "REVIEW_REQUIRED"
 			fake.pulls = []map[string]any{incomplete}
 			other := func(number int) map[string]any {
 				p := windowTestPull(number, "main")
@@ -432,6 +433,56 @@ func TestReadinessRecordsWhyACheckRollupIsUnread(t *testing.T) {
 	got = r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
 	if got.HeadChecks == nil || len(got.HeadChecks.Contexts) != 0 || len(cost.unread) != 0 {
 		t.Fatalf("empty rollup: checks = %+v, unread causes = %v", got.HeadChecks, cost.unread)
+	}
+}
+
+// GitHub's CONFLICTING decides nothing for the merge bot: just before the merge call git merges the
+// tested head into the default branch itself (dispatch://INFRA-7964/spec#b-r-land). So the read of a
+// conflicting pull request keeps the rules and the checks at its head, with which the bot judges it.
+// The review-required control is outside a native task and keeps neither.
+func TestReadinessKeepsTheRulesAndHeadChecksOfAConflictingPullRequest(t *testing.T) {
+	t.Parallel()
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := newReadinessTestReconcile(t)
+	for _, row := range []struct {
+		name, mergeable, review string
+		candidate               bool
+	}{
+		{"conflicting", "CONFLICTING", "APPROVED", true},
+		{"a review required", "MERGEABLE", "REVIEW_REQUIRED", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := readinessTestPull(row.mergeable, "base")
+			body["reviewDecision"] = row.review
+			body["potentialMergeCommit"] = nil
+			body["readinessHead"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 23)
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pull windowGitHubPull
+			if err := json.Unmarshal(raw, &pull); err != nil {
+				t.Fatal(err)
+			}
+			cost := &windowPassCost{}
+			cost.rememberReadinessRules(repo, "main", mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
+				Checks: mergewindow.BranchRules{Read: true}}, nil, windowTestStart)
+			got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
+			if got == nil || got.MergeCommit != "" || got.MergeChecks != nil {
+				t.Fatalf("readiness = %+v, want one with no test merge", got)
+			}
+			kept := got.Rules != nil && got.HeadChecks != nil && got.HeadChecks.Commit == "head-7" && got.HeadShows("ci-ok")
+			if got.NonCandidate == row.candidate || kept != row.candidate {
+				t.Fatalf("non_candidate=%t rules=%+v head checks=%+v; want candidate=%t with the rules and head checks only then",
+					got.NonCandidate, got.Rules, got.HeadChecks, row.candidate)
+			}
+			if row.mergeable == "CONFLICTING" && got.Conflict != "CONFLICTING" {
+				t.Fatalf("conflict = %q, want GitHub's CONFLICTING kept", got.Conflict)
+			}
+		})
 	}
 }
 
@@ -1375,6 +1426,16 @@ func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 
 func TestNativeReviewCheckPolicySurvivesMissingApprovalAndMerge(t *testing.T) {
 	t.Parallel()
+	for _, mergeable := range []string{"UNKNOWN", "CONFLICTING"} {
+		t.Run(mergeable, func(t *testing.T) {
+			t.Parallel()
+			testNativeReviewCheckPolicySurvivesMissingApprovalAndMerge(t, mergeable)
+		})
+	}
+}
+
+func testNativeReviewCheckPolicySurvivesMissingApprovalAndMerge(t *testing.T, mergeable string) {
+	t.Helper()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	seedWindowRepository(t, ctx, r.pool)
@@ -1386,7 +1447,8 @@ func TestNativeReviewCheckPolicySurvivesMissingApprovalAndMerge(t *testing.T) {
 	scope := windowReadinessRepo{windowRepo: repo, trunk: "main", taskSubjects: map[int]windowReadinessTaskSubject{
 		7: {head: "head-7", base: "main", repositoryID: repositoryID, pullID: pullID},
 	}}
-	p := readinessTestPull("UNKNOWN", "base")
+	p := readinessTestPull(mergeable, "base")
+	p["baseRefOid"] = "base"
 	p["reviewDecision"], p["fullDatabaseId"] = "REVIEW_REQUIRED", pullID
 	p["repository"] = map[string]any{"fullDatabaseId": repositoryID}
 	fake.direct[7] = p

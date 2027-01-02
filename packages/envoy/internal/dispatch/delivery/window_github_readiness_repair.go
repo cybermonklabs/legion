@@ -101,11 +101,11 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 
 // refreshGitHubReadiness reads again the GitHub facts each repository owes, and answers when to run
 // again: soon where more stays owed than one run reads, or a landing member's read did not cover
-// it; at the end of the settle margin of a ruleset wake (mergewindow.RulesSettle) where one waits
-// for it, since no read stores facts until then (storeReadinessSubject); at the earliest time a pull
-// request asked for (Retry) whose read stayed uncovered after an invalidation or got no conflict
-// result, whose facts stay owed with no wake to come, later after each such read in a row
-// (windowReadinessRetry, windowConflictRetry);
+// it and no read of the repository failed; at the end of the settle margin of a ruleset wake
+// (mergewindow.RulesSettle) where one waits for it, since no read stores facts until then
+// (storeReadinessSubject); at the earliest time a pull request asked for (Retry) whose read stayed
+// uncovered after an invalidation or got no conflict result, whose facts stay owed with no wake
+// to come, later after each such read in a row (windowReadinessRetry, windowConflictRetry);
 // windowReadinessRetryAfter after a run that failed, or whose read of facts it owes stored nothing;
 // and never (zero) where nothing is owed.
 func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time, error) {
@@ -174,6 +174,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 			continue
 		}
 		r.readinessRulesFirst(cost.requests.Observe(ctx, repo.full), scope, numbers[:n], &cost)
+		var landing, failed bool
 		for start := 0; start < n; start += windowReadinessCheckBatch {
 			end := min(n, start+windowReadinessCheckBatch)
 			uncovered, err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers[start:end], nil, &cost)
@@ -182,15 +183,15 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", full, err))
-				if errors.Is(err, errReadinessIncomplete) {
-					more = more || due[start].landing
-					continue
+				if readinessReadsEnd(ctx, err) {
+					failed = true
+					break
 				}
-				break
+				failed = failed || !errors.Is(err, errReadinessIncomplete)
 			}
-			more = more || due[start].landing
+			landing = landing || due[start].landing
 		}
-		more = more || len(due) > n
+		more = more || landing && !failed || len(due) > n
 		if err := r.readinessRetryAt(ctx, full, now, &settleAt); err != nil {
 			errs = append(errs, err)
 		}
@@ -327,6 +328,11 @@ func readinessIncompleteOnly(err error) bool {
 		return readinessIncompleteOnly(e.Unwrap())
 	}
 	return errors.Is(err, errReadinessIncomplete)
+}
+
+func readinessReadsEnd(ctx context.Context, err error) bool {
+	_, limited := githubapp.AsRateLimit(err)
+	return limited || err != nil && ctx.Err() != nil
 }
 
 func (r *WindowReconcile) readMergedReviewChecks(ctx context.Context, repo windowRepo, cost *windowPassCost) error {

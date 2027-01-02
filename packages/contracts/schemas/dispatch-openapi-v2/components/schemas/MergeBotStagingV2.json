@@ -10,6 +10,9 @@
       },
       "type": "array"
     },
+    "discard_reason": {
+      "type": "string"
+    },
     "ended_at": {
       "format": "date-time",
       "type": [
@@ -28,6 +31,12 @@
     },
     "id": {
       "type": "string"
+    },
+    "landing_failure": {
+      "type": "string"
+    },
+    "landing_wait": {
+      "$ref": "#/components/schemas/MergeBotLandingWaitV2"
     },
     "left": {
       "items": {

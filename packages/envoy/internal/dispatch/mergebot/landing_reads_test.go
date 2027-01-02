@@ -147,14 +147,12 @@ func TestMergeBotRechecksEachMemberBeforeItsOwnMerge(t *testing.T) {
 
 			r.landSteps(t, g, 2)
 
-			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
-				t.Fatalf("merges = %v, want only #1 merged before #2 failed; calls=%v", got, g.calls)
+			d := departures(t, r, r.first(t).ID)[2]
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #3 head-3"}) || d.reason != mergebot.LeftNotReady {
+				t.Fatalf("merges = %v #2 departure=%+v, want #2 read again before its merge, gone, and #3 merged; calls=%v", got, d, g.calls)
 			}
-			if g.check("head-2") == "success" || g.check("head-3") == "success" {
-				t.Fatalf("an unmerged member still holds a successful merge check; calls=%v", g.calls)
-			}
-			if landed(t, r) || landingFailure(t, r) == "" {
-				t.Fatalf("the landing did not stop at #2's recheck: staging=%+v calls=%v", r.first(t), g.calls)
+			if g.check("head-2") == "success" {
+				t.Fatalf("#2 holds a successful merge check; calls=%v", g.calls)
 			}
 		})
 	}
@@ -212,7 +210,7 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 				return nil
 			}}
 		}, false},
-		{"head moved after its pull request read", "Head branch was modified", func(_ *stagingRig, g *landingGitHub) {
+		{"head moved after its pull request read", "member head, state or base changed", func(_ *stagingRig, g *landingGitHub) {
 			g.onPost = func(post githubapp.CheckRunPost) {
 				if post.HeadSHA == "head-3" && post.Conclusion == "success" {
 					g.pulls[3].head = "head-3-moved"
@@ -224,10 +222,13 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 			r, g := newLandingRig(t)
 			row.change(r, g)
 			r.landSteps(t, g, 3)
-			if !slices.Equal(g.applied, []int{1, 2}) || landed(t, r) || !strings.Contains(landingFailure(t, r), row.failure) {
-				t.Fatalf("merged %v, staging=%+v failure=%q, want #1 and #2 merged and the landing stopped naming %q; calls=%v logs=%s", g.applied, r.first(t), landingFailure(t, r), row.failure, g.calls, r.logs.String())
+			if row.called {
+				r.landSteps(t, g, 1)
 			}
-			for _, head := range []string{"head-3", "head-3-moved", "head-4"} {
+			if d := departures(t, r, r.first(t).ID)[3]; !slices.Equal(g.applied, []int{1, 2, 4}) || !landed(t, r) || landingFailure(t, r) != "" || !strings.Contains(d.test, row.failure) {
+				t.Fatalf("merged %v, staging=%+v failure=%q #3 departure=%+v, want #3 gone naming %q and the others merged; calls=%v logs=%s", g.applied, r.first(t), landingFailure(t, r), d, row.failure, g.calls, r.logs.String())
+			}
+			for _, head := range []string{"head-3", "head-3-moved"} {
 				if g.check(head) == "success" {
 					t.Fatalf("unmerged head %s holds merge-bot success; calls=%v", head, g.calls)
 				}
@@ -241,13 +242,11 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 	}
 }
 
-// The bot reads readiness again just before each merge (INFRA-7964's "Readiness facts", and R16's
-// recheck before each merge, dispatch://INFRA-7964/spec#b-r-timeout-ready). Here #3's issue
-// facts stop passing once the landing's first merge is done, and #3's results rest on no CI. Before
-// each merge the landing reads every member it has left, in order, so before #2's merge it reads #2
-// and then #3, finds #3 not ready and stops; it reads #4 and #5 not at all. A landing that, after
-// its first merge, reads again only the members whose results rest on CI merges #3 on the answer it
-// read before #1's merge.
+// The bot reads readiness again just before each merge. Here #3's issue facts stop passing once the
+// landing's first merge is done, and #3's results rest on no CI. Before each merge the landing reads
+// every member it has left, in order, so before #2's merge it finds #3 not ready. #3 leaves, and the
+// others merge. A landing that, after its first merge, reads again only the members whose results
+// rest on CI merges #3 on the answer it read before #1's merge.
 func TestMergeBotLandingReadsEachMembersReadinessAgainBeforeItsMerge(t *testing.T) {
 	r, g, _ := newIssueLandingRig(t, 5)
 	var mu sync.Mutex
@@ -270,25 +269,30 @@ func TestMergeBotLandingReadsEachMembersReadinessAgainBeforeItsMerge(t *testing.
 			mu.Unlock()
 		}
 	}
-	r.landSteps(t, g, 3)
-	failure := landingFailure(t, r)
-	if !slices.Equal(g.applied, []int{1}) || landed(t, r) || !strings.Contains(failure, "member #3 is not ready") {
-		t.Fatalf("merged %v, failure %q; want #1 merged and the landing stopped at #3, read again and not ready, before #2's merge; calls=%v logs=%s",
-			g.applied, failure, g.calls, r.logs.String())
+	r.landSteps(t, g, 4)
+	mu.Lock()
+	defer mu.Unlock()
+	requireThirdLeftNotReady(t, r, g, reads)
+}
+
+func requireThirdLeftNotReady(t *testing.T, r *stagingRig, g *landingGitHub, reads map[int]int) {
+	t.Helper()
+	d := departures(t, r, r.first(t).ID)[3]
+	if !slices.Equal(g.applied, []int{1, 2, 4, 5}) || !landed(t, r) || d.reason != mergebot.LeftNotReady || !strings.Contains(d.test, "member #3 is not ready") {
+		t.Fatalf("merged %v, #3 departure %+v; want #3 read again before its merge, gone not ready, and the others merged; calls=%v logs=%s",
+			g.applied, d, g.calls, r.logs.String())
 	}
 	if slices.Contains(g.merges(), "merge #3 head-3") || g.check("head-3") == "success" {
 		t.Fatalf("#3 was asked to merge or holds merge-bot success after its readiness stopped passing; calls=%v", g.calls)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if reads[2] != 1 || reads[3] != 1 || reads[4] != 0 || reads[5] != 0 {
-		t.Fatalf("after #1's merge the landing read the issue results %v; want #2 and #3 once each, before #2's merge, and #4 and #5 not at all", reads)
+	if reads[3] != 1 || reads[2] == 0 || reads[4] == 0 || reads[5] == 0 {
+		t.Fatalf("after #1's merge the landing read %v; want #3 once, and each other member before its own merge", reads)
 	}
 }
 
-// The same rule with R16's own fact: #3's own ci stops passing once the landing's first merge is
-// done. Before #2's merge the landing reads #2 and #3 again, finds #3's own ci not passed and
-// stops; it reads #4 and #5 not at all.
+// The same rule with the own ci of a pull request: #3's own ci stops passing once the landing's first
+// merge is done. Before #2's merge the landing reads #3 again and finds its own ci not passed, and #3
+// leaves.
 func TestMergeBotLandingReadsEachMembersOwnCIAgainBeforeItsMerge(t *testing.T) {
 	r, g, _ := newIssueLandingRig(t, 5)
 	var mu sync.Mutex
@@ -311,15 +315,8 @@ func TestMergeBotLandingReadsEachMembersOwnCIAgainBeforeItsMerge(t *testing.T) {
 			mu.Unlock()
 		}
 	}
-	r.landSteps(t, g, 3)
-	failure := landingFailure(t, r)
-	if !slices.Equal(g.applied, []int{1}) || landed(t, r) || !strings.Contains(failure, "member #3 is not ready") {
-		t.Fatalf("merged %v, failure %q; want #1 merged and the landing stopped at #3, its own ci read again and not passed, before #2's merge; calls=%v",
-			g.applied, failure, g.calls)
-	}
+	r.landSteps(t, g, 4)
 	mu.Lock()
 	defer mu.Unlock()
-	if reads[2] != 1 || reads[3] != 1 || reads[4] != 0 || reads[5] != 0 {
-		t.Fatalf("after #1's merge the landing read the own ci %v; want #2 and #3 once each, before #2's merge, and #4 and #5 not at all", reads)
-	}
+	requireThirdLeftNotReady(t, r, g, reads)
 }
