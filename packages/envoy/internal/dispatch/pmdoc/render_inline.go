@@ -371,8 +371,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
 				flankFirst = afterRun && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
 				for _, mark := range next[common:] {
-					opensLine := position.atLineStart && r.b.Len() == marksFrom && (marksFrom == 0 || marksFrom != r.checkboxEnd)
-					r.openInlineMark(mark, nodes, index, spelling.codeAlone, opensLine)
+					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
 				}
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
@@ -441,7 +440,15 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 		case "image":
 			r.closeMarks(active, escapePipes)
 			active = nil
-			r.writeSyntax(imageMarkdown(n, context))
+			image := attrsOf[ImageAttrs](n.Attrs.Core)
+			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
+			picture := "![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes)
+			if link, linkTitle, linked := imageLink(n); linked {
+				r.writeSyntax("[" + picture + titleSuffix(title, escapePipes) + ")](" +
+					escapeLinkDestination(link, escapePipes) + titleSuffix(linkTitle, escapePipes) + ")")
+			} else {
+				r.writeSyntax(picture + titleSuffix(title, escapePipes) + ")")
+			}
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
 			r.closeMarks(active, escapePipes)
@@ -473,9 +480,8 @@ func (r *renderer) endLine(continues bool) {
 	r.heldLineStart = nil
 	written := r.b.Bytes()
 	lineFrom := markdownLineStart(written, candidate.at)
-	line, offset := string(written[lineFrom:]), candidate.at-lineFrom
-	checkbox := taskCheckboxText(line, offset) && (line[offset+1] != '\t' || checkboxTab(line[:offset+1]))
-	if candidate.char == '[' && !checkbox && !strings.Contains(line, "]:") {
+	line := string(written[lineFrom:])
+	if candidate.char == '[' && !taskCheckboxText(line, candidate.at-lineFrom) && !strings.Contains(line, "]:") {
 		return
 	}
 	width := utf8.RuneLen(candidate.char)
@@ -487,13 +493,10 @@ func (r *renderer) endLine(continues bool) {
 			readFrom = markdownLineStart(written, lineFrom-1)
 			before = string(written[readFrom:lineFrom])
 		}
+		offset := candidate.at - lineFrom
 		judged, rewritten := line, line[:offset]+escape+line[offset+width:]
-		if checkbox {
-			judged = line[:offset] + "[ " + line[offset+2:]
-		}
 		if continues {
-			continued := "\n" + candidate.prefix + "x"
-			judged, rewritten = judged+continued, rewritten+continued
+			judged, rewritten = judged+"\nx", rewritten+"\nx"
 		}
 		htmlBlock := candidate.char == '<' && candidate.firstOnLine && htmlBlockStart(line[offset:], candidate.afterLine)
 		var reads bool
@@ -513,7 +516,7 @@ func (r *renderer) endLine(continues bool) {
 			return
 		}
 	}
-	tail := line[offset+width:]
+	tail := line[candidate.at-lineFrom+width:]
 	r.b.Truncate(candidate.at)
 	r.b.WriteString(escape)
 	r.b.WriteString(tail)
@@ -556,7 +559,7 @@ func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
 	r.recordMarkRuns(from, r.b.Len())
 }
 
-func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone, opensLine bool) {
+func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool) {
 	if mark.Type == "link" {
 		r.labelBrackets = linkLabelBrackets(bracketsInLinkLabel(nodes, index, mark))
 	}
@@ -564,15 +567,10 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone, op
 		r.writeSyntax(openMark(mark))
 		return
 	}
-	end := index + 1
-	for !alone && end < len(nodes) && isCodeText(nodes[end]) {
-		end++
+	if alone {
+		nodes, index = nodes[index:index+1], 0
 	}
-	value := inlineCodeText(nodes[:end], index)
-	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(value)
-	if len(r.inlineCodeFence) > 2 && opensCodeBlock(value, nodes, end, opensLine) {
-		r.inlineCodeFence = shortestCodeFence(value)
-	}
+	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
 	r.writeSyntax(r.inlineCodeFence)
 	if r.inlineCodePadded {
 		r.writeSyntax(" ")
@@ -592,123 +590,16 @@ func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
 	r.inlineCodePadded = false
 }
 
-func inlineCodeFence(value string) (string, bool) {
-	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
-}
-
-func inlineCodeText(nodes []*Node, index int) string {
+func inlineCodeFence(nodes []*Node, index int) (string, bool) {
 	var content strings.Builder
 	for _, node := range nodes[index:] {
-		if !isCodeText(node) {
+		if node.Type != "text" || !HasMark(node, "inlineCode") {
 			break
 		}
 		content.WriteString(node.Text)
 	}
-	return content.String()
-}
-
-func isCodeText(node *Node) bool {
-	return node.Type == "text" && HasMark(node, "inlineCode")
-}
-
-func opensCodeBlock(value string, nodes []*Node, end int, opensLine bool) bool {
-	first := strings.IndexByte(value, '\n')
-	if first < 0 {
-		return false
-	}
-	if opensLine && !strings.Contains(value[:first], "`") {
-		return true
-	}
-	indent := value[strings.LastIndexByte(value, '\n')+1:]
-	if inlineCodePadding(value) {
-		indent += " "
-	}
-	if len(indent) > 3 || strings.Trim(indent, " ") != "" {
-		return false
-	}
-	return !backtickFollowsOnLine(nodes, end)
-}
-
-func backtickFollowsOnLine(nodes []*Node, end int) bool {
-	link, linked := linkMark(nodes[end-1])
-	for index := end; index <= len(nodes); index++ {
-		var written string
-		var next Mark
-		var continues bool
-		if index < len(nodes) {
-			written = inlineSource(nodes[index])
-			next, continues = linkMark(nodes[index])
-		}
-		if linked && (!continues || !sameMark(link, next)) {
-			written = closeMark(link, false) + written
-		}
-		link, linked = next, continues
-		line, _, ended := strings.Cut(written, "\n")
-		if strings.Contains(line, "`") {
-			return true
-		}
-		if ended {
-			return false
-		}
-	}
-	return false
-}
-
-func linkMark(node *Node) (Mark, bool) {
-	if node.Type == "text" {
-		for _, mark := range node.Marks {
-			if mark.Type == "link" {
-				return mark, true
-			}
-		}
-	}
-	return Mark{}, false
-}
-
-func inlineSource(node *Node) string {
-	switch node.Type {
-	case "hardbreak":
-		return "\n"
-	case "image":
-		return imageMarkdown(node, inlineContext{})
-	case "html":
-		return attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
-	case "footnote_reference":
-		return attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
-	}
-	if isCodeText(node) {
-		return "`"
-	}
-	return node.Text
-}
-
-func imageMarkdown(node *Node, context inlineContext) string {
-	image := attrsOf[ImageAttrs](node.Attrs.Core)
-	picture := "![" + imageAlt(image.Alt.Value(), context) + "](" + escapeImageSource(image.Src.Value(), context.tableCell) +
-		titleSuffix(image.Title.Value(), context.tableCell) + ")"
-	if link, title, linked := imageLink(node); linked {
-		return "[" + picture + "](" + escapeLinkDestination(link, context.tableCell) + titleSuffix(title, context.tableCell) + ")"
-	}
-	return picture
-}
-
-func shortestCodeFence(value string) string {
-	countScanWork(len(value))
-	held, run := map[int]bool{}, 0
-	for index := range len(value) {
-		if value[index] == '`' {
-			run++
-			continue
-		}
-		held[run] = true
-		run = 0
-	}
-	held[run] = true
-	length := 1
-	for held[length] {
-		length++
-	}
-	return strings.Repeat("`", length)
+	value := content.String()
+	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
 }
 
 func inlineCodePadding(value string) bool {
