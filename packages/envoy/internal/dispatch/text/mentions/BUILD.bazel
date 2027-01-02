@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "heads_kept.go",
         "mentions.go",
+        "names.go",
         "nohooks.go",
         "runes.go",
         "testhooks.go",
@@ -30,6 +31,7 @@ go_test(
         "heads_kept_test.go",
         "key_cases_test.go",
         "mentions_test.go",
+        "names_test.go",
         "origins_test.go",
         "refs_test.go",
         "runes_hooks_test.go",

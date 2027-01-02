@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  An edit of a large document holds the document's lock for less time. Dispatch now looks for the
+  references in the document's text before the edit takes the lock, and under it only from the first
+  block that changed to the last. The stored references are the same as before.
+time: 2027-01-01T18:05:00Z
+custom:
+  Issue: INFRA-7430
