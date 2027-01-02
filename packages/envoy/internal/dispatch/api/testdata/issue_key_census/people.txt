@@ -1,0 +1,2 @@
+people.ChangeInput path.email none
+people.PersonChange registration none
