@@ -397,7 +397,7 @@ func (c *factCollector) addPR(i int) {
 
 func (c *factCollector) addFacts(i int, rank bool) {
 	w, p := c.w, &c.w.prs[i]
-	w.factReads++
+	w.countFactRead()
 	if w.strictQueueUnread[i] {
 		c.addQueue(i)
 	}
@@ -1601,12 +1601,13 @@ func (w *window) untried(q int, fact string) bool {
 	if w.prs[q].Head == "" || (w.draftUnread(q) || w.memberDraftUnread(q)) && fact == w.unreadLayer[q].Unread {
 		return true
 	}
+	// reach[q] holds q itself (walk), so this also asks about q's own queue place.
 	for k := range w.reach[q] {
 		if w.olderQueueFact(k, fact) {
 			return true
 		}
 	}
-	return w.olderQueueFact(q, fact)
+	return false
 }
 
 func (w *window) olderQueueFact(k int, fact string) bool {

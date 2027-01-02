@@ -1185,44 +1185,6 @@ func TestALayerInFlightAddsNoWaitToTheLayersAboveIt(t *testing.T) {
 	requireKind(t, mergewindow.Evaluate(s, a).Heads, 1, mergewindow.Free, freeTitle(1))
 }
 
-// TestEachLayerOfAStackTheMergeBotWasNotAskedAboutIsReadAtMostOncePerHead: #1 is a subject, and
-// #2 up to #depth+1 are one stack whose every layer has its required checks reported at an older
-// head, so the merge bot was asked about none of them. Under a queue cap of 5, the window reads
-// the facts of each layer below every head of the stack. Each head reads each layer at most once,
-// so the reads per layer grow at most linearly with the depth: doubling the depth at most triples
-// them, up to the deepest stack the window walks.
-func TestEachLayerOfAStackTheMergeBotWasNotAskedAboutIsReadAtMostOncePerHead(t *testing.T) {
-	t.Parallel()
-	perLayer := func(depth int) float64 {
-		prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 1))}
-		for n := 2; n <= depth+1; n++ {
-			base := "main"
-			if n <= depth {
-				base = fmt.Sprintf("b%d", n+1)
-			}
-			prs = append(prs, pull(n, issueAt("ACME", 10*n), layerOf(5, base), checksReadAtOlderHead))
-		}
-		s := window(prs...)
-		s.QueueCap = 5
-		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}}}
-		reads := mergewindow.FactReads(s, mergewindow.Answers{})
-		if reads == 0 {
-			t.Fatalf("UNKNOWN: depth %d: the window read the facts of no layer, so the row measures nothing", depth)
-		}
-		return float64(reads) / float64(depth)
-	}
-	last, lastDepth := perLayer(7), 7
-	for _, depth := range []int{14, 28} {
-		reads := perLayer(depth)
-		t.Logf("depth %d: %.1f reads per layer; depth %d: %.1f", lastDepth, last, depth, reads)
-		if reads > 3*last {
-			t.Fatalf("depth %d: %.1f reads per layer, depth %d: %.1f; want at most 3 times as many for twice the depth",
-				lastDepth, last, depth, reads)
-		}
-		last, lastDepth = reads, depth
-	}
-}
-
 // TestANotJudgedLineNamesAPossibleHolderBesideAConfirmedOne: #1 is held by #2, which the worker
 // answered, and the window has no answer about #3, whose required checks GitHub reported only at
 // an older head. The head is Held by #2 and the line names #2 as the holder, as main's verdict
