@@ -45,7 +45,7 @@ func downloadRoutes(t *testing.T) (http.Handler, []apitest.DownloadRoute) {
 	}
 	return handler, []apitest.DownloadRoute{
 		{Name: "by id", Owner: "/api/v1/issues/" + readByID, ReadsIssue: true, Version: func(artifact model.Artifact, number int) string {
-			return fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifact.ID, number)
+			return fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", artifact.ID, number)
 		}},
 		{Name: "by issue and slug", Owner: "/api/v1/issues/" + readBySlug, ReadsIssue: true, Version: bySlug("/api/v1/issues/" + readBySlug)},
 		{Name: "by project and slug", Owner: "/api/v1/projects/FILES", Version: bySlug("/api/v1/projects/FILES")},
