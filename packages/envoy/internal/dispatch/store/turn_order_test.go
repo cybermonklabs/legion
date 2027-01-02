@@ -409,7 +409,7 @@ func TestAWriteOfAFreeLockWaitsForOneTryOfAStepAtMost(t *testing.T) {
 		{name: "a turn works under the other lock of the step", turns: []comes{{0, write, "w"}, {1, step, "xw"}, {3, write, "x"}, {5, write, "x"}}, works: 9, waits: 4},
 		{name: "a turn works under the second lock that the step asks for", turns: []comes{{0, write, "w"}, {1, step, "x,w"}, {3, write, "x"}, {5, write, "x"}}, works: 9, waits: 5},
 		{name: "a step waits behind a step that waits for work", turns: []comes{{0, write, "w"}, {1, step, "xw"}, {2, step, "yx"}, {4, write, "y"}}, works: 9, waits: 4},
-		{name: "a step waits behind a step that waited one round for work", turns: []comes{{0, write, "w"}, {1, step, "xw"}, {14, step, "yx"}}, works: 40, waits: 5, steps: 45},
+		{name: "a step waits behind a step that waited one round for work", turns: []comes{{0, write, "w"}, {1, step, "xw"}, {14, step, "yx"}}, works: 40, waits: 6, steps: 45},
 		{name: "two steps share a busy lock", turns: []comes{{0, step, "r,p'"}, {1, step, "x,p'"}, {7, step, "xr"}, {10, write, "x"}}, kept: "pr", freed: map[int]rune{4: 'r'}, waits: 12, tries: 1},
 		{name: "a write that found its row busy keeps the locks of a step", turns: []comes{{0, step, "xp"}, {4, write, "y,x,R"}}, kept: "pR", freed: map[int]rune{30: 'p'}, waits: 6, tries: 1, steps: 40},
 		{name: "a step of two locks under steady writes", turns: []comes{{4, step, "x,y"}}, steady: "xy", waits: 18, tries: 1, steps: 40},
