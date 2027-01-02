@@ -116,16 +116,48 @@ test("a live socket that opens only after the page was given up on fails at each
 }, 60_000);
 
 test("a page without the live socket fails at each size", async () => {
-  const settleMs = LIMITS.settleMs;
-  LIMITS.settleMs = 2_000;
-  try {
-    expect(failures(await fixture.shot("/no-socket.html"))).toEqual(
-      eachSize("the live socket /ws/live did not open")
-    );
-  } finally {
-    LIMITS.settleMs = settleMs;
-  }
+  expect(failures(await fixture.shot("/no-socket.html"))).toEqual(
+    eachSize("the live socket /ws/live did not open")
+  );
 }, 60_000);
+
+test("a responsive page without a live socket is diagnosed at the settle deadline", async () => {
+  const { pollMs, settleMs, stuckMs } = LIMITS;
+  LIMITS.settleMs = 1_200;
+  LIMITS.pollMs = LIMITS.settleMs + pollMs;
+  LIMITS.stuckMs = Number.POSITIVE_INFINITY;
+  let settleReads = 0;
+  try {
+    const taken = await observedPage("/no-socket.html", ["Projects ready"], async (page) => {
+      const goto = page.goto.bind(page);
+      page.goto = async (...args) => {
+        const response = await goto(...args);
+        await page.waitForLoadState("load");
+        await page.getByText("Projects ready", { exact: true }).waitFor();
+        return response;
+      };
+      const evaluate = page.evaluate.bind(page);
+      page.evaluate = (...args: Parameters<Page["evaluate"]>) => {
+        const marks: unknown = args[1];
+        if (
+          typeof marks === "object" &&
+          marks !== null &&
+          "capture" in marks &&
+          marks.capture === undefined
+        ) {
+          settleReads++;
+        }
+        return evaluate(...args);
+      };
+    });
+    expect(failures(taken)).toEqual(["desktop: the live socket /ws/live did not open"]);
+    expect(settleReads).toBe(1);
+  } finally {
+    LIMITS.pollMs = pollMs;
+    LIMITS.settleMs = settleMs;
+    LIMITS.stuckMs = stuckMs;
+  }
+}, 10_000);
 
 test("a live socket that opens and then closes fails at each size", async () => {
   expect(failures(await fixture.shot("/closing.html"))).toEqual(
