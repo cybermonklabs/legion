@@ -9,12 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/comments/{id}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight:      routing.SightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
 		Description: "Move a comment's thread to a state, its body by state. {state: resolved} resolves it, for any " +
 			"caller, a bearer naming its session in actor; it is also how a suggestion that can no longer be accepted or " +
 			"rejected is closed. {state: open} reopens a resolved thread root (a reply or an ask thread's comment is " +

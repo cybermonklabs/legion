@@ -243,14 +243,8 @@ func ValidateIssueParent(ctx context.Context, q core.Queryer, key string, caller
 	if err != nil {
 		return err
 	}
-	chain := append([]string{parent}, above...)
-	for index, ancestor := range chain {
-		if ancestor == key {
-			seen := core.IssueKeySeen(ctx)
-			pathKeys := slices.DeleteFunc(slices.Clone(chain[:index+1]), func(ancestor string) bool { return !seen(ancestor) })
-			path := key + " → " + strings.Join(pathKeys, " → ")
-			return core.Errorf(apicode.ParentCycle, "would create a cycle: %s", path)
-		}
+	if path, cycle := refs.AncestorsFrom(parent, above).PathTo(key, core.IssueKeySeen(ctx)); cycle {
+		return core.Errorf(apicode.ParentCycle, "would create a cycle: %s → %s", key, strings.Join(path, " → "))
 	}
 	return RefuseParentTooDeep(ctx, q, key, parent)
 }
@@ -258,7 +252,8 @@ func ValidateIssueParent(ctx context.Context, q core.Queryer, key string, caller
 // RefuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
 func RefuseParentTooDeep(ctx context.Context, q core.Queryer, child, parent string) error {
 	var above, below int
-	if err := q.QueryRow(ctx, `
+	if err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		with recursive up as (
 			select parent_key, 1 as depth from issues where key = $1
 			union all
@@ -273,7 +268,8 @@ func RefuseParentTooDeep(ctx context.Context, q core.Queryer, child, parent stri
 			where d.depth <= $3
 		)
 		select coalesce((select max(depth) from up), 0), coalesce((select max(depth) from down), 0)
-	`, parent, child, core.ParentDepthCap).Scan(&above, &below); err != nil {
+	`, parent, child, core.ParentDepthCap).Scan(&above, &below)
+	}); err != nil {
 		return err
 	}
 	if above+below <= core.ParentDepthCap {
