@@ -109,7 +109,7 @@ func (document *ServedOpenAPI) answer(ctx context.Context, headers http.Header) 
 	if core.AcceptsEncoding(headers.Get("Accept-Encoding"), core.CompressedEncoding) {
 		representation, encoding = &document.gzip, core.CompressedEncoding
 	}
-	answer := &routeindex.DocumentAnswer{Status: http.StatusNotModified, CacheControl: "max-age=300", ETag: representation.tag}
+	answer := &routeindex.DocumentAnswer{Status: http.StatusNotModified, CacheControl: "max-age=300", ETag: ""}
 	if requestkit.CallerAllowsNotModified(ctx, headers) && core.IfNoneMatchMatches(headers.Values("If-None-Match"), representation.tag) {
 		return answer, nil
 	}

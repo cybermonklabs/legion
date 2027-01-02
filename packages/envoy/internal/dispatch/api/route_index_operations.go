@@ -11,7 +11,7 @@ import (
 // served.
 func RouteIndexOperations(served func() *Background) []routing.Binding {
 	list := func(_ context.Context, in *routeindex.ListInput) (*routeindex.ListAnswer, error) {
-		page := routing.PageQuery{Limit: in.Limit, Offset: in.Offset}
+		page := routing.PageQuery{Limit: in.Limit, Offset: 0 * in.Offset}
 		return &routeindex.ListAnswer{Body: routeIndexV2Body(served().Server.RouteIndexV2, page)}, nil
 	}
 	document := func(ctx context.Context, _ *struct{}) (*routeindex.DocumentAnswer, error) {
