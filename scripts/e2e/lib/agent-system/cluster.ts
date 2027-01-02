@@ -24,8 +24,6 @@ export type ClusterSettings = {
   hosts: string[];
 };
 
-/** agent-staging.ts refuses each context of a copy whose name does not begin with kind-. */
-export const contextName = "kind-agent-system";
 const sandboxController = "/opt/agent-sandbox/agent-sandbox-controller";
 
 /** Starts a Kubernetes control plane and the one node that runs its pods. */
@@ -85,7 +83,7 @@ export async function startCluster(settings: ClusterSettings): Promise<Cluster> 
   });
   const ca = join(own, "certificates/apiserver.crt");
   const api = new Api(server, token, readFileSync(ca, "utf8"));
-  const entry = { name: contextName };
+  const entry = { name: "kind-agent-system" };
   const kubeconfig = keep(
     join(own, "kubeconfig"),
     JSON.stringify({

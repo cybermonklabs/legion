@@ -3,6 +3,7 @@
 #   The first process of a container. It runs as root of a user namespace of its own, with mount and
 #   process namespaces, and becomes the container's command as user 1000.
 #   CONTAINER_DIR/mounts has one line for each mount: source, path, ro or rw, with tabs between.
+#   A line with "gone" in the place of ro or rw takes the path of the image away.
 #   Each directory of the image is an overlay of its own, since no overlay may stand on a directory
 #   with mounts below it, such as /. What the container writes outside its volumes is in memory.
 set -eu
@@ -25,7 +26,8 @@ for one in /*; do
     mountpoint -q "$one" || mkdir -p "$root/.layers/$name/upper" "$root/.layers/$name/work"
   fi
 done
-while IFS=$tab read -r source path _; do
+while IFS=$tab read -r source path how; do
+  [ "$how" != gone ] || continue
   path=$(realpath -m "$path")
   rest=${path#/}
   name=${rest%%/*}
@@ -43,11 +45,14 @@ mount --rbind /.node/dev /dev
 mount --rbind /.node/sys /sys
 mount -t proc proc /proc
 while IFS=$tab read -r source path how; do
+  if [ "$how" = gone ]; then
+    rm -rf "$path"
+    continue
+  fi
   if [ -d "/.node$source" ]; then mkdir -p "$path"; elif [ ! -e "$path" ]; then mkdir -p "${path%/*}" && : >"$path"; fi
   mount --bind "/.node$source" "$path"
   [ "$how" = rw ] || mount -o remount,bind,ro "$path"
 done <"/.node$dir/mounts"
-sleep 2147483647 </dev/null >/dev/null 2>&1 &
 echo ready >"/.node$dir/ready"
 shift
 cwd=$1
