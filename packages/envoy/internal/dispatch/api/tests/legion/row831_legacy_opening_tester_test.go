@@ -32,6 +32,7 @@ import (
 )
 
 func TestLegacyOpeningTesterRequiresCurrentRepositoryProof(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		unproved bool
@@ -198,6 +199,7 @@ func TestLegacyOpeningTesterRequiresCurrentRepositoryProof(t *testing.T) {
 }
 
 func TestSignedDeletedHeadSupersedesSameUpdateDirectProof(t *testing.T) {
+	t.Parallel()
 	for _, window := range []bool{false, true} {
 		for _, directFirst := range []bool{false, true} {
 			for _, closeIssue := range []bool{false, true} {
@@ -210,6 +212,7 @@ func TestSignedDeletedHeadSupersedesSameUpdateDirectProof(t *testing.T) {
 }
 
 func TestSignedDeletionOfRenamedPullSupersedesItsFormerRepositoryProof(t *testing.T) {
+	t.Parallel()
 	for _, directFirst := range []bool{false, true} {
 		for _, closeIssue := range []bool{false, true} {
 			t.Run(fmt.Sprintf("direct_first=%t/close=%t", directFirst, closeIssue), func(t *testing.T) {
