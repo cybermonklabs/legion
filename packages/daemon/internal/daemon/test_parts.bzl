@@ -130,6 +130,14 @@ _UNSAVED_PROJECTS = [
     "TestTheDaemonOfEachProjectCountsOnlyItsOwnUnsavedConversations",
 ]
 
+_DELIVERED_END_TIMEOUT = [
+    "TestDeliveredEndRecoveryCountsAnotherIssueWhenTheFirstTimesOut",
+]
+
+_MARK_LAUNCH = [
+    "TestAMarkTheLaunchCouldNotWriteStaysDue",
+]
+
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another (the custom
 # roles tests, one such rig for each of at most three cases, side by side), and two together do not fit one
 # small test's 60 s on a busy runner. In a shard of daemon_test, such a test can start after most of the
@@ -176,6 +184,8 @@ PART_TESTS = (
     + _ADMISSION_GRANT
     + _POD_UPDATE_ORDERS
     + _UNSAVED_PROJECTS
+    + _DELIVERED_END_TIMEOUT
+    + _MARK_LAUNCH
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
@@ -596,6 +606,39 @@ def daemon_test_parts(daemon_test_env):
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_delivered_end_timeout_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_DELIVERED_END_TIMEOUT),
+        ],
+        deadline = 120,
+        shared = True,
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_mark_launch_test",
+        case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_mark_launch_test.tsv",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_MARK_LAUNCH),
+        ],
+        deadline = 120,
+        shared = True,
+        tools = [
+            "jj",
+            "tmux",
+        ],
     )
 
     for name, test in _ATTESTATION.items():
