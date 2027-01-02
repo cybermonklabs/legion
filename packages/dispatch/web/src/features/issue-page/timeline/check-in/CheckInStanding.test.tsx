@@ -1,4 +1,4 @@
-import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { ChipText } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -7,9 +7,14 @@ import { installIntersectionObserver } from "../../../../__tests__/intersection-
 import { api } from "../../../../api/client";
 import { inboxQuery, issueMilestonesQuery, whoAmIQuery } from "../../../../api/queries";
 import { CHECK_IN_STANDING_WORDS } from "../../../inbox/check-ins/CheckInStandingChips";
-import { commentQuery } from "../../../refs/reference-target";
+import { warmMarkdownRenderer } from "../../../refs/markdown-engine";
+import { askReferenceQuery, commentQuery } from "../../../refs/reference-target";
 import { hoursFromNow, TIMELINE_NOW } from "../timeline-fixture";
 import { CheckInStanding } from "./CheckInStanding";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const KEY = "CORE-1";
 const READER = "lead@example.test";
@@ -399,4 +404,47 @@ test("a row reads its milestone list again on a live event only while it is near
   } finally {
     screen.restore();
   }
+});
+
+test("a row holds no Waiting on you for a From you that the server reads as needing nothing, nor for an item whose every linked question has ended; an item with no link, or a question not read, still holds it", async () => {
+  setSystemTime(TIMELINE_NOW);
+  const report = (fromYou: readonly string[]) => (queries: QueryClient) =>
+    queries.setQueryData(commentQuery(THREAD).queryKey, heldThread(fromYou) as never);
+  expect(
+    await rowChips(report(["Nothing now. I will ask for approval after the trial."])),
+    "words after Nothing now"
+  ).toEqual([]);
+  const linked = "Approve [the plan](dispatch://CORE-1/ask/ask-1).";
+  expect(
+    await rowChips((queries) => {
+      report([linked])(queries);
+      queries.setQueryData(askReferenceQuery("ask-1").queryKey, {
+        ask: { id: "ask-1", state: "answered" },
+      } as never);
+    }),
+    "every linked question answered"
+  ).toEqual([]);
+  expect(await rowChips(report([linked])), "a linked question not read").toEqual([
+    CHECK_IN_STANDING_WORDS.waiting_on_you,
+  ]);
+  expect(await rowChips(report(["Approve the plan."])), "no link").toEqual([
+    CHECK_IN_STANDING_WORDS.waiting_on_you,
+  ]);
+  expect(
+    await rowChips((queries) => {
+      report([linked])(queries);
+      queries.setQueryData(inboxQuery().queryKey, [
+        {
+          id: "ask-1",
+          issue_key: KEY,
+          question: "Is the plan right?",
+          snoozed_until: null,
+          state: "answered",
+          waiting_on: "agent",
+          waiting_on_person: null,
+        },
+      ] as never);
+    }),
+    "a linked question the reader's own Inbox holds as answered, with no read of it"
+  ).toEqual([]);
 });

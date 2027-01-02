@@ -26,6 +26,9 @@ go_test(
 # keep
 filegroup(
     name = "reads_dispatch",
-    srcs = ["testdata/page-texts.json"],
+    srcs = [
+        "testdata/from-you-needs-reader.json",
+        "testdata/page-texts.json",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )

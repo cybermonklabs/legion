@@ -20,6 +20,7 @@ import { finishedSince } from "../since-last-check";
 import { Timeline } from "../Timeline";
 import { CheckInHead, type CheckInHeadFacts } from "./CheckInHead";
 import { unmetBlockers, useInboxAskStates, useInboxAsks } from "./CheckInStanding";
+import { useLinkedAsks } from "./linked-asks";
 import { inboxAskOfIssue, waitingOnYou } from "./waiting-on-you";
 
 export const CHECK_IN_CHART_WORDS = {
@@ -71,6 +72,7 @@ export function CheckInChart({
       thread === undefined ? undefined : checkInReport([thread.comment, ...(thread.replies ?? [])]),
     [thread]
   );
+  const linked = useLinkedAsks(report?.fields?.from_you, true);
   const taskNames = useMemo(
     () => new Map((read?.tasks ?? []).map((task) => [task.key, task.label])),
     [read?.tasks]
@@ -100,7 +102,8 @@ export function CheckInChart({
       : waitingOnYou(
           standing?.waitingOnYou,
           inboxAskOfIssue(asks, issueKey, reader),
-          report?.fields?.from_you
+          report?.fields?.from_you,
+          linked
         ),
   };
   // The chart stands for an issue with milestones; with neither a report form nor milestones the

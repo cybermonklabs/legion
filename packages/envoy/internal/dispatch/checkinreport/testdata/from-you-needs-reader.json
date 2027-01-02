@@ -1,0 +1,182 @@
+[
+  {
+    "name": "nothing now, then a plan",
+    "item": "Nothing now. I will ask for approval after the trial.",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "nothing now alone",
+    "item": "Nothing now",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "nothing now in bold, then a plan",
+    "item": "**Nothing now.** I ask after the trial.",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "nothing now, then a colon",
+    "item": "Nothing now: the trial decides.",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "nothing now, then a semicolon",
+    "item": "Nothing now; I ask tomorrow.",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "nothing now with an exclamation mark",
+    "item": "Nothing now!",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "nothing now with a question mark",
+    "item": "Nothing now?",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "nothing now in capitals",
+    "item": "NOTHING NOW",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "nothing",
+    "item": "Nothing.",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "none",
+    "item": "None",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "n/a",
+    "item": "N/A",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "tbd",
+    "item": "TBD",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "a dash",
+    "item": "-",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "empty",
+    "item": "",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "spaces only",
+    "item": "   ",
+    "needs_reader": false,
+    "asks": {}
+  },
+  {
+    "name": "an act",
+    "item": "Approve the rollout plan by noon.",
+    "needs_reader": true,
+    "asks": {}
+  },
+  {
+    "name": "nothing now, then a comma and an act",
+    "item": "Nothing now, but approve the plan tomorrow.",
+    "needs_reader": true,
+    "asks": {}
+  },
+  {
+    "name": "nothing new",
+    "item": "Nothing new to approve yet.",
+    "needs_reader": true,
+    "asks": {}
+  },
+  {
+    "name": "a linked question",
+    "item": "Your answer by 3 January: do [these statements](dispatch://ACME-1/ask/ask-1) say what the proxy must do?",
+    "needs_reader": true,
+    "asks": {}
+  },
+  {
+    "name": "an answered question",
+    "item": "Approve [the plan](dispatch://ACME-1/ask/ask-1).",
+    "asks": {
+      "ask-1": "answered"
+    },
+    "needs_reader": false
+  },
+  {
+    "name": "a resolved question",
+    "item": "Approve [the plan](dispatch://ACME-1/ask/ask-1).",
+    "asks": {
+      "ask-1": "resolved"
+    },
+    "needs_reader": false
+  },
+  {
+    "name": "an open question",
+    "item": "Approve [the plan](dispatch://ACME-1/ask/ask-1).",
+    "asks": {
+      "ask-1": "open"
+    },
+    "needs_reader": true
+  },
+  {
+    "name": "one question open of two",
+    "item": "Answer [one](dispatch://ACME-1/ask/ask-1) and [two](/issues/ACME-1/asks/ask-2).",
+    "asks": {
+      "ask-1": "answered",
+      "ask-2": "open"
+    },
+    "needs_reader": true
+  },
+  {
+    "name": "both questions ended, in either link form",
+    "item": "Answer [one](dispatch://ACME-1/ask/ask-1) and [two](/issues/ACME-1/asks/ask-2).",
+    "asks": {
+      "ask-1": "answered",
+      "ask-2": "resolved"
+    },
+    "needs_reader": false
+  },
+  {
+    "name": "an ended question and one the reader cannot see",
+    "item": "Answer [one](dispatch://ACME-1/ask/ask-1) and [two](dispatch://ACME-1/ask/ask-2).",
+    "asks": {
+      "ask-1": "answered"
+    },
+    "needs_reader": true
+  },
+  {
+    "name": "a question link in a code span",
+    "item": "Approve `[the plan](dispatch://ACME-1/ask/ask-1)` now.",
+    "asks": {
+      "ask-1": "answered"
+    },
+    "needs_reader": true
+  },
+  {
+    "name": "no link, with an ended question elsewhere",
+    "item": "Approve the rollout plan by noon.",
+    "asks": {
+      "ask-1": "answered"
+    },
+    "needs_reader": true
+  }
+]

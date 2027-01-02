@@ -9,6 +9,7 @@ import { eventRefreshTargets } from "../../../../api/event-refresh";
 import { inboxQuery, whoAmIQuery } from "../../../../api/queries";
 import { refreshQueries } from "../../../../api/query-refresh";
 import { warmMarkdownRenderer } from "../../../refs/markdown-engine";
+import { askReferenceQuery } from "../../../refs/reference-target";
 import { AppProviders } from "../../slots/stage-fixtures";
 import { hoursFromNow, TIMELINE_NOW, timelineRead, timelineTask } from "../timeline-fixture";
 import { TIMELINE_WORDS } from "../timeline-words";
@@ -307,4 +308,29 @@ test("a check-in with no report form and no milestones names only the next check
   );
   expect(formed.view.container.querySelector("[data-inbox-check-in-plain]")).toBeNull();
   expect(formed.view.container.querySelector("[data-timeline]")).toBeNull();
+});
+
+test("a pane's head holds no Waiting on you for a From you that needs nothing by the server's rule, nor for an item whose every linked question has ended, as the issue's row does", async () => {
+  setSystemTime(TIMELINE_NOW);
+  serve(
+    () => Promise.resolve([milestone({})]),
+    ["Nothing now. I will ask for approval after the trial."]
+  );
+  expect(await headWaiting(drawn().view.container), "words after Nothing now").toBeNull();
+  cleanup();
+  for (const spy of spies.splice(0)) spy.mockRestore();
+
+  serve(
+    () => Promise.resolve([milestone({})]),
+    [`Approve [the plan](dispatch://${KEY}/ask/ask-1).`]
+  );
+  const { view } = drawn((client) =>
+    client.setQueryData(askReferenceQuery("ask-1").queryKey, {
+      ask: { id: "ask-1", state: "answered" },
+    } as never)
+  );
+  expect(await headWaiting(view.container), "every linked question answered").toBeNull();
+  expect(view.container.querySelector("[data-check-in-head-report]")?.textContent).toContain(
+    "Answered"
+  );
 });

@@ -1,6 +1,5 @@
 import type { ApprovalGateLine } from "@legion/contracts";
 import { ChipText, DisclosureButton } from "@legion/design/ui";
-import { useQueries } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { IssueCheckIn } from "../../../../api/client";
@@ -17,21 +16,19 @@ import {
 import {
   type CheckInReport,
   type CheckInReportFields,
-  linkedAsks,
   saysNothing,
 } from "../../../inbox/check-ins/check-in-report";
 import { buildInboxPath, parseInboxSearch } from "../../../inbox/inbox-route";
 import { RowApprovalMark } from "../../../inbox/RowMarks";
 import { TURN_BYLINE_LINE, TurnByline } from "../../../inbox/TurnByline";
 import { MarkdownBody } from "../../../refs/MarkdownBody";
-import { useLoadedEngine } from "../../../refs/parsed-references";
-import { askReferenceQuery } from "../../../refs/reference-target";
 import { referenceRouteFromHref } from "../../../refs/routes";
 import { WHOLE_TEXT } from "../../../refs/task-comments";
 import { escapeMarkdownText } from "../../../threads/selection-markdown";
 import type { IssueStanding } from "../issue-standing";
 import { type FinishedSince, finishedCounts } from "../since-last-check";
 import { useInboxAskStates } from "./CheckInStanding";
+import { itemEnded, type LinkedAsks, useLinkedAsks } from "./linked-asks";
 import type { WaitingOnYou } from "./waiting-on-you";
 
 export const CHECK_IN_HEAD_WORDS = {
@@ -103,7 +100,7 @@ export function CheckInHead({
   /** The titles of the issue's plan tasks by their ids, for the report's task lines. */
   taskNames?: ReadonlyMap<string, string> | undefined;
 }): ReactNode {
-  const asks = useAskStates(report?.fields?.from_you);
+  const asks = useLinkedAsks(report?.fields?.from_you, true);
   const rows = report?.fields === undefined ? undefined : saidRows(report.fields, taskNames, asks);
   const day = useMemo(() => {
     const format = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
@@ -357,13 +354,6 @@ interface ReportItem {
   readonly text: string;
 }
 
-/** The asks each From you item links, by the item's text, and the states Dispatch reads for
- *  them, by their ids. */
-interface LinkedAsks {
-  readonly links: ReadonlyMap<string, readonly string[]>;
-  readonly states: ReadonlyMap<string, string>;
-}
-
 interface SaidRows {
   readonly blocked: readonly ReportItem[];
   readonly doing: readonly ReportItem[];
@@ -372,39 +362,10 @@ interface SaidRows {
   readonly tasks: readonly ReportItem[];
 }
 
-/** The states of the asks the From you items link, by their ids, read as their links read
- *  them; an ask not yet read has none. */
-function useAskStates(fromYou: readonly string[] | undefined): LinkedAsks {
-  const { engine } = useLoadedEngine();
-  const links = useMemo(
-    () =>
-      new Map(
-        (fromYou ?? []).map((item) => [item, engine === undefined ? [] : linkedAsks(engine, item)])
-      ),
-    [engine, fromYou]
-  );
-  const ids = useMemo(() => [...new Set([...links.values()].flat())], [links]);
-  const reads = useQueries({ queries: ids.map((id) => askReferenceQuery(id)) });
-  return {
-    links,
-    states: new Map(
-      ids.flatMap((id, index): [string, string][] => {
-        const state = reads[index]?.data?.ask.state;
-        return state === undefined ? [] : [[id, state]];
-      })
-    ),
-  };
-}
-
-/** How an item's linked asks ended, where Dispatch reads every one of them as answered or
- *  resolved; none for an item that links no ask or an open one. */
+/** The word after a From you item whose questions have all ended (`itemEnded`). */
 function doneWord(text: string, asks: LinkedAsks | undefined) {
-  const states = (asks?.links.get(text) ?? []).map((id) => asks?.states.get(id));
-  if (states.length === 0 || !states.every((state) => state === "answered" || state === "resolved"))
-    return undefined;
-  return states.every((state) => state === "resolved")
-    ? CHECK_IN_HEAD_WORDS.resolved
-    : CHECK_IN_HEAD_WORDS.answered;
+  const ended = itemEnded(text, asks);
+  return ended === undefined ? undefined : CHECK_IN_HEAD_WORDS[ended];
 }
 
 /** The report's items that say something; a blocked item as its name, then its cause; a task line

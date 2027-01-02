@@ -140,12 +140,28 @@ test("a check-in no agent has answered has no head report", () => {
   expect(checkInReport([comment("a", AGENT, "   ")])).toBeUndefined();
 });
 
-test("a report's text says nothing when it is empty, nothing or none, in any case, with or without a full stop", () => {
-  for (const text of ["", "  ", "Nothing", "nothing.", "None", "NONE."]) {
-    expect(saysNothing(text)).toBe(true);
+test("a report's text says nothing by the server's own rule: empty, a dash, or a word such as nothing, none, tbd or n/a, in any case and with any marks around it", () => {
+  for (const text of [
+    "",
+    "  ",
+    "Nothing",
+    "nothing.",
+    "None",
+    "NONE.",
+    "-",
+    "--",
+    "...",
+    "tbd",
+    "TODO",
+    "n/a",
+    "unclear",
+    "**none**",
+    "`nothing`",
+  ]) {
+    expect(saysNothing(text), text).toBe(true);
   }
-  for (const text of ["Nothing from you until Monday.", "None of the tests fail.", "-"]) {
-    expect(saysNothing(text)).toBe(false);
+  for (const text of ["Nothing from you until Monday.", "None of the tests fail.", "no"]) {
+    expect(saysNothing(text), text).toBe(false);
   }
 });
 

@@ -33,7 +33,29 @@ export interface AgentMessage {
   readonly overall: string | undefined;
 }
 
-const NOTHING = /^(?:nothing|none)\.?$/iu;
+/** The words that say nothing once their marks and spaces are gone, as the server reads them
+ *  (`emptyWords` in checkinreport.go). */
+const EMPTY_WORDS: ReadonlySet<string> = new Set([
+  "",
+  "-",
+  "--",
+  "?",
+  "??",
+  "...",
+  "tbd",
+  "todo",
+  "n/a",
+  "na",
+  "none",
+  "nothing",
+  "unknown",
+  "unclear",
+  "x",
+  "same",
+  "tba",
+]);
+/** The marks that the server's `bare` reads as a gap between words. */
+const BARE_GAP = /[\s.!*_`"']/u;
 /** "Overall:" as a label, in bold or not: the colon makes it one, so a sentence that begins with
  *  the word keeps it. */
 const OVERALL_LABEL = /^\s*(?:\*\*|__)?\s*overall\s*(?::\s*(?:\*\*|__)?|(?:\*\*|__)\s*:)\s*/iu;
@@ -57,10 +79,48 @@ export function linkedAsks(engine: MarkdownEngine, text: string): readonly strin
   return [...new Set(ids)];
 }
 
-/** Whether a report's text says nothing: empty, "nothing" or "none". Such a row is not drawn. */
+/** A text as the server's `bare` reads it: its words in lower case, each run of spaces and of the
+ *  marks . ! * _ ` " ' one space between them, none at either end. */
+function bare(text: string): string {
+  let words = "";
+  let gap = false;
+  for (const character of text) {
+    if (BARE_GAP.test(character)) {
+      gap = true;
+      continue;
+    }
+    if (gap && words !== "") words += " ";
+    gap = false;
+    words += character;
+  }
+  return words.toLowerCase();
+}
+
+/** A text as the server's `Field` makes it: no byte order mark, each control character and run of
+ *  spaces one space, none at either end, and a lone "-" empty. */
+function field(text: string): string {
+  const words = text
+    .replaceAll("\ufeff", "")
+    .replace(/[\p{Cc}\s\u2028\u2029]+/gu, " ")
+    .trim();
+  return words === "-" ? "" : words;
+}
+
+/** Whether a report's text says nothing, by the server's rule (`Empty` in checkinreport.go): only
+ *  spaces, marks and words such as "none" or "tbd". Such a row is not drawn. */
 export function saysNothing(text: string): boolean {
-  const words = text.trim();
-  return words === "" || NOTHING.test(words);
+  return EMPTY_WORDS.has(bare(text));
+}
+
+/**
+ * Whether a From you item asks the reader to act now, by the server's rule (`NeedsReader` in
+ * checkinreport.go): it says something, and its first part, up to the first . ! ? ; or :, is not
+ * "Nothing now". The server's examples (testdata/from-you-needs-reader.json) hold both sides to it.
+ */
+export function needsReader(item: string): boolean {
+  const first = field(item);
+  const end = first.search(/[.!?;:]/u);
+  return !saysNothing(item) && bare(end < 0 ? first : first.slice(0, end)) !== "nothing now";
 }
 
 function firstLine(text: string): string {

@@ -15,6 +15,7 @@ import { commentQuery } from "../../../refs/reference-target";
 import { wallClock } from "../../plan-filter/gantt-time";
 import { type InboxAskStates, issueCourse, milestoneSteps } from "../issue-course";
 import { useMilestonesShown } from "../milestone-due-write";
+import { useLinkedAsks } from "./linked-asks";
 import { inboxAskOfIssue, waitingOnYou } from "./waiting-on-you";
 
 /** How many issues the issue waits for that are not done, where its record says. */
@@ -79,13 +80,15 @@ export function CheckInStanding({
   const asks = useInboxAsks();
   const inbox = useInboxAskStates();
   const fromYou = useHeldFromYou(threadId);
+  // The row reads no ask: it takes the states the pane's reads and the Inbox's own asks hold.
+  const linked = useLinkedAsks(fromYou, false, inbox);
   const course =
     milestones === undefined
       ? undefined
       : issueCourse(milestoneSteps(milestones, clock), Date.now(), reader, inbox);
   const waiting =
     (fromYou === undefined && fromYouOnRow) ||
-    waitingOnYou(course?.waitingOnYou, inboxAskOfIssue(asks, issueKey, reader), fromYou) !==
+    waitingOnYou(course?.waitingOnYou, inboxAskOfIssue(asks, issueKey, reader), fromYou, linked) !==
       undefined;
   return (
     <>
