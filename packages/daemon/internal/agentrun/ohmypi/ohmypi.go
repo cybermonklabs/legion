@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
@@ -42,10 +43,11 @@ var errUnwritten = errors.New("Oh My Pi did not say that it has written the turn
 // RoleText is the file with the role's text. Model is the model, or empty for the one of Oh My Pi's own
 // settings. ToolServers are the tool servers that the agent gets beside those of its own settings.
 //
-// Oh My Pi keeps its conversation in the sessions database, because the launcher does not see the files in the
-// home of a role. Sessions is the URL by which the launcher itself reaches that database, where the launcher
-// serves the role's way to it. Without it, the launcher reads the URL from the file that the environment
-// names for Oh My Pi.
+// The environment says whether Oh My Pi keeps its conversation in the sessions database or in a file. SeesFiles is
+// true where the launcher sees the files in the home of the role, as in a tmux pane. In a pod it does not, so there
+// the conversation must be in the database. Sessions is the URL by which the launcher itself reaches that database,
+// where the launcher serves the role's way to it. Without it, the launcher reads the URL from the file that the
+// environment names for Oh My Pi.
 type Settings struct {
 	Program     []string
 	Environment []string
@@ -55,15 +57,18 @@ type Settings struct {
 	Model       string
 	ToolServers []acp.McpServer
 	Sessions    string
+	SeesFiles   bool
 }
 
 // OhMyPi is Oh My Pi, for one run. The launcher reaches the sessions database by databaseURL, or by the URL in
-// databaseFile when that is empty.
+// databaseFile when that is empty. When sessionsDir is not empty, the conversation is in a file below it instead.
 type OhMyPi struct {
 	settings     Settings
 	agentDir     string
 	databaseURL  string
 	databaseFile string
+	sessionsDir  string
+	disk         rows.Disk
 
 	mu        sync.Mutex
 	conn      *acpclient.Conn
@@ -98,14 +103,23 @@ func Prepare(settings Settings) (*OhMyPi, error) {
 	if err != nil {
 		return nil, err
 	}
-	file := env[ompsessions.DSNFileVariable]
+	o := &OhMyPi{settings: settings, agentDir: agentDir, disk: rows.Disk{Sync: rows.Sync}, read: map[string]bool{}, paid: map[string]bool{}}
+	storage := env[ompsessions.StorageVariable]
+	if storage == ompsessions.FileStorage && settings.SeesFiles {
+		if o.sessionsDir, err = ompdirs.SessionsDir(env, settings.Directory); err != nil {
+			return nil, err
+		}
+		return o, nil
+	}
+	o.databaseURL, o.databaseFile = settings.Sessions, env[ompsessions.DSNFileVariable]
 	switch {
-	case env[ompsessions.StorageVariable] != ompsessions.SQLStorage:
-		return nil, fmt.Errorf("the launcher reads a conversation of Oh My Pi only in the sessions database, and this start does not have %s=%s", ompsessions.StorageVariable, ompsessions.SQLStorage)
-	case settings.Sessions == "" && file == "":
+	case storage != ompsessions.SQLStorage:
+		return nil, fmt.Errorf("the launcher cannot read the conversation of Oh My Pi where this start keeps it, %s=%s: it needs %s, or in a tmux pane also %s",
+			ompsessions.StorageVariable, storage, ompsessions.SQLStorage, ompsessions.FileStorage)
+	case o.databaseURL == "" && o.databaseFile == "":
 		return nil, fmt.Errorf("%s=%s, and %s names no file", ompsessions.StorageVariable, ompsessions.SQLStorage, ompsessions.DSNFileVariable)
 	}
-	return &OhMyPi{settings: settings, agentDir: agentDir, databaseURL: settings.Sessions, databaseFile: file, read: map[string]bool{}, paid: map[string]bool{}}, nil
+	return o, nil
 }
 
 // Skills names Oh My Pi's own directory of skills.
@@ -187,6 +201,9 @@ func (o *OhMyPi) Capabilities() acp.ClientCapabilities {
 func (o *OhMyPi) Withholds() map[string]string {
 	return map[string]string{"plan": legionacp.ReasonPlanMode}
 }
+
+// PlanSetting names the mode, which has the plan mode as one of its values.
+func (o *OhMyPi) PlanSetting() acp.SessionConfigId { return "mode" }
 
 // Asks is false: Oh My Pi does not say when it asks the model, so each of its turns counts as asking it.
 func (o *OhMyPi) Asks() bool { return false }
