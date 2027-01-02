@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "resource",
-    srcs = ["paging.go"],
+    srcs = [
+        "paging.go",
+        "resource.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/resource",
     visibility = [
         "//dispatch:__subpackages__",
@@ -10,6 +13,7 @@ go_library(
     ],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/keyset",
         "//packages/envoy/internal/dispatch/platform/routing",
     ],
@@ -19,7 +23,10 @@ go_test(
     name = "resource_test",
     size = "small",
     timeout = "short",
-    srcs = ["paging_test.go"],
+    srcs = [
+        "paging_test.go",
+        "resource_test.go",
+    ],
     services = ["postgres_dispatch"],
     deps = [
         ":resource",

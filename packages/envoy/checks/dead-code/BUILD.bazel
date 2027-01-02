@@ -24,6 +24,7 @@ _PENDING = [
     "internal/dispatch/envoy",
     "internal/dispatch/subjectnames",
     # keep: huma-kit
+    "internal/dispatch/platform/resource",
     "internal/dispatch/platform/routing",
     # keep: delivery
     "internal/dispatch/delivery",
