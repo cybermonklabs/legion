@@ -1,0 +1,40 @@
+{
+  "name": "prompt-no-record",
+  "hook": "prompt",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-prompt-hook.ts"
+  ],
+  "stdin": "{\"session_id\": \"01a2c32f-41ea-7930-af61-c1b043981a73\", \"turn_id\": \"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\", \"cwd\": \"/source\", \"hook_event_name\": \"UserPromptSubmit\", \"model\": \"gpt-5.5\", \"permission_mode\": \"default\", \"prompt\": \"Go on here.\", \"transcript_path\": \"${ROOT}/home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl",
+      "text": "{\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"cli_version\":\"0.180.0\"}}\n{\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"turn_attribution\":{\"turn_id\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"turn_trigger\":\"user\"}}}\n{\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"cwd\":\"/source\"}}\n"
+    }
+  ],
+  "normalize": [
+    {
+      "pattern": "re:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+      "replace": "${UUID}"
+    },
+    {
+      "pattern": "re:(\"hook\":\\{\"pid\":\\d+,\"started\":\")\\d+\"",
+      "replace": "$1${HOOK_START}\""
+    },
+    {
+      "pattern": "re:\\{\"at\":\\d+\\}",
+      "replace": "{\"at\":${MS}}"
+    }
+  ],
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
