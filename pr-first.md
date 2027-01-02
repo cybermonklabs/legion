@@ -27,7 +27,7 @@
 
 These fail for a cause that is not this change:
 
-- The target `daemon_step_models_chain_test` fails on `main` `454c76d704` too, also when it runs alone. A planner's step still counts as running after 30 seconds, or the test's own 55 seconds run out. With this change on the older `main` `d61a40279a` it passed.
+- The target `daemon_step_models_chain_test` fails on `main` `454c76d704` too, also when it runs alone. A planner's step still counts as running after 30 seconds, or the test's own 55 seconds run out. With this change on the older `main` `d61a40279a` it passed. It fails since #22009, and INFRA-10468 has the report.
 - `first-message-receipt.sh` and `first-message-phase.sh` fail on `main` too, at the same line: a restarted daemon does not find the file of its Dispatch token (`rig_live_test.go:484`).
 - `first-message-scope.sh` fails on `main` too, at the same line: the worker's transcript does not get its first message within 3 minutes (`first_message_scope_live_test.go:112`).
 @@LEFT@@

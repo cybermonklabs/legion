@@ -43,7 +43,7 @@ Outside the Go files, `packages/daemon` names `/api/v1` only in text that calls 
 
 These fail for a cause that is not this change:
 
-- The target `daemon_step_models_chain_test` fails on `main` `454c76d704` too, in the same place, also when it runs alone: a planner's step still counts as running after 30 seconds. With this change on the older `main` `d61a40279a` it passed.
+- The target `daemon_step_models_chain_test` fails on `main` `454c76d704` too, in the same place, also when it runs alone: a planner's step still counts as running after 30 seconds. With this change on the older `main` `d61a40279a` it passed. It fails since #22009, and INFRA-10468 has the report.
 - `role-holders-real-sessions.sh` fails on `main` too, at the same line: the daemon does not start a task claim within 3 minutes (`role_holders_real_sessions_live_test.go:1389`). Its steps before that one pass.
 - `TestComposedWorkflowReturnLifecycleLive` fails on `main` too, in the same five cases with the same messages. Four wait for `issue.pull_request_attribution_changed`, which does not come. In the fifth, Dispatch refuses a plan in which no task checks work.
 @@LEFT@@

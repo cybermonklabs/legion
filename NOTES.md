@@ -87,3 +87,4 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - 05:39Z: last-reader passed at 6f445f7fea (goal-context-reader.sh exit 0), run 20270102T052853Z-6f445f7fea77-89af. goal-check-live.sh --stage-only fails on last-five and base-five.
 - 05:40Z: goal-check-live.sh --stage-only stopped on both commits because LEGION_E2E_GH_HELP_PATH was not set (my setup, not main). last-goalcheck runs it at 6f445f7fea with /usr/local/libexec/gh-real: run 20270102T054003Z-6f445f7fea77-3ac0
 - 05:42Z: last-goalcheck had no gh (the runner removes it). last-goalcheck2 downloads the pinned gh 2.106.0: run 20270102T054240Z-6f445f7fea77-ba0b
+- 05:44Z: cause of the chain failure on main: #22009 (chain-before 470c3f87a6 passed, run 20270102T053234Z-470c3f87a6f4-0322; chain-at 12f49adb41 failed, run 20270102T053236Z-12f49adb41ec-61df). Reported: dispatch://INFRA-10468/comment/4e49b293-92c2-43e5-bb04-a7eb857b6f4c, its architect told.
