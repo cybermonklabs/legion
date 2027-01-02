@@ -110,6 +110,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	ctx := context.Background()
 	proof := newLiveProofOn(t, lineNATS(t))
 	proof.cfg.Models = []string{planProberModel}
+	rootPauseRuntime(t, stands, &proof.cfg)
 	if stands == "lostworker" {
 		proof.cfg.LaunchFailureLimit = 1
 	}

@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -17,6 +19,23 @@ import (
 
 // rootStands says whether a store of TestLineLeave is a root that waits in awaiting_children over a child at work.
 func rootStands(stands string) bool { return strings.HasPrefix(stands, "root") }
+
+// rootPauseRuntime gives the daemon of a paused root store the runtime that production runs and that a pause
+// needs (pause.Unavailable refuses runtime tmux), as firstMessagePauseRuntime does; its agents stay the rig's.
+func rootPauseRuntime(t *testing.T, stands string, cfg *config.Config) {
+	if !rootStands(stands) || !strings.HasSuffix(stands, "paused") {
+		return
+	}
+	cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
+		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
+		RepositoryCache: config.DefaultRepositoryCache(),
+		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
+	}}
+	if setting, unavailable := pause.Unavailable(*cfg); unavailable {
+		t.Fatalf("the pause configuration of %s is unavailable: %s", stands, setting)
+	}
+}
 
 // leaveRoot brings a root issue with the default steps to wait in awaiting_children over one child whose first
 // agent is in its turn: with no step of its own begun (rootwaits), after its planner passed (rootplanned; the
@@ -45,8 +64,12 @@ func leaveRoot(t *testing.T, r *ownerStepsRig, name, stands string) (*stepClaima
 		child = r.childInBacklog()
 		seen := testwait.Holds(45*time.Second, 100*time.Millisecond, func() bool { return known(child) })
 		fmt.Printf("OLD %s the old daemon holds the child %s before the root's gate opens: %t\n", name, child, seen)
-		fmt.Printf("OLD %s the root's gate opened into %s\n", name, r.firstStep())
-		waits("the root waits for its child, and no step of its own began")
+		opened := r.firstStep()
+		fmt.Printf("OLD %s the root's gate opened into %s\n", name, opened)
+		if opened == phase.Planning {
+			r.worker(claim.RolePlanner)
+		}
+		waits("the root waits for its child, and no step of its own finished")
 	case "rootplanned", "rootplannednohead":
 		r.openGate(phase.Planning)
 		planner := r.worker(claim.RolePlanner)
@@ -91,6 +114,7 @@ func leaveRoot(t *testing.T, r *ownerStepsRig, name, stands string) (*stepClaima
 	}
 	worker := r.workerOf(child, first)
 	worker.take()
+	r.workerOf(child, claim.RoleArchitect)
 	time.Sleep(3 * time.Second)
 	fmt.Printf("OLD %s the child %s stands in %s, its %s is in its turn; the root stands in %s\n", name, child, phaseOf(child), first, phaseOf(root))
 	if phaseOf(root) != phase.AwaitingChildren {
