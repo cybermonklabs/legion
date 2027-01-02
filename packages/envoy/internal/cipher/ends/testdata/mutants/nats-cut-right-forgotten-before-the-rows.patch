@@ -1,23 +1,23 @@
-# nats-cut-right-forgotten-before-the-rows: a look forgets the revoked rights before it has written their rows, so a look that stops in between loses them.
+# nats-cut-right-forgotten-before-the-rows: a copying forgets the revoked rights before it has written their rows, so one that stops in between loses them.
 # package: ./cmd/cipherd/
-# must fail: TestALookWritesTheRowsOfAnEndedToken
---- a/packages/envoy/cmd/cipherd/connection_cut.go
-+++ b/packages/envoy/cmd/cipherd/connection_cut.go
-@@ -167,13 +167,16 @@
+# must fail: TestACopyingWritesTheRowsOfAnEndedToken
+--- a/packages/envoy/cmd/cipherd/ended_rights_copy.go
++++ b/packages/envoy/cmd/cipherd/ended_rights_copy.go
+@@ -62,13 +62,16 @@
  		numbers[i] = right.Number
  		ended = append(ended, ends.End{Kind: right.Kind, Record: right.Record, Cause: right.Cause})
  	}
-+	if err := l.rights.EndedRightsWritten(ctx, numbers); err != nil {
++	if err := c.rights.EndedRightsWritten(ctx, numbers); err != nil {
 +		return err
 +	}
- 	err = logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
- 		return true, l.ends.WriteAll(ctx, tx, ended)
+ 	err = logindb.InTx(ctx, c.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
+ 		return true, c.ends.WriteAll(ctx, tx, ended)
  	})
  	if err != nil {
  		return err
  	}
--	return errors.Join(l.rights.EndsWritten(ctx, losses), l.rights.EndedRightsWritten(ctx, numbers))
-+	return l.rights.EndsWritten(ctx, losses)
+-	return errors.Join(c.rights.EndsWritten(ctx, losses), c.rights.EndedRightsWritten(ctx, numbers))
++	return errors.Join(c.rights.EndsWritten(ctx, losses))
  }
  
- func (l *cutLooks) logEnded(err error) {
+ func (c *endedRightsCopy) logEnded(err error) {

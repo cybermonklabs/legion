@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -131,7 +132,7 @@ func TestTheHubRefusesAnEndedOrigin(t *testing.T) {
 			s.awaitRow(t, earlier, "to be found", `found_at is not null`)
 			lastLook := valueOf[time.Time](t, s, `select found_at from nats_cuts where number = $1`, earlier)
 			held := s.door.holdNextAnswer()
-			awaitTime(t, lastLook.Add(lookEvery-beforeTheLook))
+			awaitTime(t, lastLook.Add(natslogin.LookEvery-beforeTheLook))
 			signing := p.signInMeanwhileAt(first, token)
 			testwait.Receive(t, "the sign-in to be judged", held.judged)
 			judged := time.Now()

@@ -1,12 +1,12 @@
 # nats-loss-names-stop-the-look: a look ends where the broker's own database does not give the names, so the rows that stand are asked about no more.
-# package: ./cmd/cipherd/
+# package: ./internal/cipher/natslogin/
 # must fail: TestALookGoesOnWithoutTheNames
---- a/packages/envoy/cmd/cipherd/connection_cut.go
-+++ b/packages/envoy/cmd/cipherd/connection_cut.go
-@@ -109,6 +109,9 @@
+--- a/packages/envoy/internal/cipher/natslogin/cut.go
++++ b/packages/envoy/internal/cipher/natslogin/cut.go
+@@ -110,6 +110,9 @@
+ 		l.metrics.late.Inc([2]string{"part", hubPart})
  	}
- 	endsErr := l.writeEnded(ctx)
- 	l.logEnded(endsErr)
+ 	endsErr := l.copyEnds(ctx)
 +	if endsErr != nil {
 +		return endsErr
 +	}

@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -408,7 +409,7 @@ func (s *cutStand) awaitCutsAt(t *testing.T, server string) {
 	t.Helper()
 	for _, broker := range s.brokers {
 		testwait.WithinPolling(t, time.Minute, 50*time.Millisecond, "an auth process to sign in at "+server+" to cut connections", func() bool {
-			return len(recordsWith(broker.Log(), cutSignedIn, map[string]any{"server": server})) > 0
+			return len(recordsWith(broker.Log(), natslogin.CutSignedIn, map[string]any{"server": server})) > 0
 		})
 	}
 }
@@ -604,7 +605,7 @@ func (s *cutStand) requireLogged(t *testing.T, user, cause, server string, ends 
 	t.Helper()
 	testwait.WithinPolling(t, soon, 50*time.Millisecond, fmt.Sprintf("an auth process to log that it cut %s at %s for %s", user, server, cause), func() bool {
 		return slices.ContainsFunc(s.brokers, func(broker *brokerProcess) bool {
-			return slices.ContainsFunc(recordsWith(broker.Log(), cutOfOne, map[string]any{"user": user, "cause": cause, "server": server, "outcome": "cut"}), func(line map[string]any) bool {
+			return slices.ContainsFunc(recordsWith(broker.Log(), natslogin.CutOfOne, map[string]any{"user": user, "cause": cause, "server": server, "outcome": "cut"}), func(line map[string]any) bool {
 				_, numbered := line["connection"].(float64)
 				_, sized := line["pending_bytes"].(float64)
 				of, _ := line["ends"].([]any)
