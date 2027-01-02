@@ -1,0 +1,21 @@
+TABLES: 521 lines in 76 files of the whole join; the group changed 154 paths
+   code old packages/envoy/internal/dispatch/sidebyside/comparison/fields.go:140 "search_term_totals.snapshot": "a snapshot of transaction ids (the oldest running, the next to come, those run
+   code old packages/envoy/internal/dispatch/store/row_security_classes.go:223 "embedding_window_states":        {Class: RowSecurityLink, NobodyWhen: noneOf(windowOwnerOf("owner_key")), Par
+   code old packages/envoy/internal/dispatch/store/row_security_classes.go:458 "search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text"
+   code old packages/envoy/internal/dispatch/store/row_security_classes.go:459 "search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items"},
+   code old packages/envoy/internal/dispatch/store/row_security_classes.go:460 "search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its wor
+   code old packages/envoy/internal/dispatch/store/row_security_classes.go:525 "server_process_excerpts_owed_by_document": {Class: RowSecurityNone},
+   code old packages/envoy/internal/dispatch/store/row_security_classes.go:526 "server_process_fence_protocols":           {Class: RowSecurityNone, Surface: "content"},
+   code old packages/envoy/internal/dispatch/store/row_security_classes.go:527 "server_process_keyword_spec_vectors":      {Class: RowSecurityNone, Surface: "content"},
+   code old packages/envoy/internal/dispatch/store/row_security_classes.go:528 "server_process_mergeable_barriers":        {Class: RowSecurityNone},
+   code old packages/envoy/internal/dispatch/store/row_security_classes.go:529 "server_process_rank_lock_order":           {Class: RowSecurityNone},
+   code old packages/envoy/internal/dispatch/store/row_security_classes.go:530 "server_process_version_forms":             {Class: RowSecurityNone, Surface: "content"},
+   code old packages/envoy/internal/dispatch/store/row_security_content.go:69 "document_indexed_versions", "document_search", "embedding_issue_sources", "embedding_window_states",
+   code old packages/envoy/internal/dispatch/store/row_security_content.go:79 "search_opened_hits", "search_records", "search_term_queue", "search_term_stats", "search_term_totals",
+   code old packages/envoy/internal/dispatch/store/row_security_content.go:91 "search_items_queue", "search_items_unwritten", "server_process_excerpts_owed_by_document",
+   code old packages/envoy/internal/dispatch/store/row_security_insert_pass.go:39 "check_state_sets", "check_states", "comment_fallback_copies", "document_search", "embedding_window_states", "
+   code old packages/envoy/internal/dispatch/store/row_security_one_plan.go:106 "embedding_window_states_row_security_stamp()",
+   code old packages/envoy/internal/dispatch/store/row_security_policies.go:97 "route_roster_session_projects", "search_term_queue", "search_term_stats", "search_term_totals",
+   code GROUP packages/envoy/internal/dispatch/store/sqlfunctions_generated.go:390 "embedding_window_states_row_security_stamp":    {},
+NAMES: 220 removed names in 2069 added lines of the group, whole repository: 0 hits
+EXCERPT MARKS: readers of a null excerpt_version in files of the group:

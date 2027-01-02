@@ -105,3 +105,13 @@ Closed: #22171 had landed the same file on main.
 - 220 removed names, 197,003 added lines of the group: 7 hits; 6 in Go files, none left at the join; 1 in the move map tools/moves/registry/20270102040000-dispatch-block-index-split/table.
 - Migrations 20270102034217 and 20270102034500 only update project_key on existing rows of embedding_window_states.
 - OPEN: run it again on the join with g0102-5b (no final ref at 11:23Z). The verdict must say that the search covers the group's files and name the join.
+
+## 12:17Z to 12:40Z: the second join, read, no open finding
+- Implementer's scratch `97387af8ef5c` (branch small-rows-train-2) = d25a01fdebef + group draft `eb50b83d0658` + repairs. Read whole against 93f05e81 (ours.py): all explained. Six points answered (message c586deb64c37ce4f0fd56b593f2f32ec). The docs test of moved posts STAYS: #22385 left the group.
+- NOT on main: eb50b83d0658 (main 608de48389e at 12:19Z); final ref g0102-5b is 22525e23fb32, six e2e/testdata files apart. I asked them to push the merge with the commit that lands on main.
+- Reader search on that join: readers-5b.txt. No program code reads the ten tables. New hits are harmless (excerpts.go lookup; a common BUILD file name).
+- v91.0.0 (9e081569) writes server_process_mergeable_barriers, v92.0.0 (0d59cc50) only deletes.
+- Pair for the train: `8dd2ab4c9200` = #21499 + #20148 (3a6673358ca7) + #22458 (2ebd10035280). The 13 files are right. TWO TESTS WILL FAIL there (Register without SchemaVersion, refused by #22458's trigger, schema < 25): cmd/dispatch/boot_repairs_test.go:76 and api/tests/issues/unusual_link_test.go:140. They come from the group. Told implementer-8 (b02d17b94abfffc565eee1db4c8f9ac9).
+- Reader search on the pair: readers-22458.txt and readers-21499.txt.
+- #22573: I approved it and missed a gap: droppedRelations (migration_lock_forms_test.go:88) knows only kinds r, p, v, in current_schema(). Architect's decision (ee118832b9ae5e08b453e70146e0e5c4): the pull request stays, the fix (reviewer-11's 14cedbf0a922 and 2f3f6e70e417) goes into second-wave, and I read it there.
+- Result of the pair's search: no reader, 0 removed names in #22458 and in #21499. Architect told at about 12:36Z.
