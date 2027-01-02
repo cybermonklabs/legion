@@ -13,10 +13,12 @@
 -- planner plans these CTEs again at each of their uses, and a read with a 300 ms bound then failed
 -- (TestASlowReadOfTheNeedsStopsNothingElseInAPass). quiet_heads reads its unnest through a subquery
 -- of its own: a set-returning function in one arm of a union keeps a filter on that column out of
--- every arm, and its ci_workflow_runs arm would then read each repository's runs at the head. The
--- CTEs stay not materialized: a materialized CTE takes no head filter, so one head's read would read
--- every open head. quiet_heads' former-heads test names a former head through its row's head
--- repository too. Need 12 stays as 20261230123000 wrote it.
+-- every arm, and its ci_workflow_runs arm, which has no index on head_sha alone, would then read every
+-- merge-group and default-branch run of 30 days. needs gives each need's number as a constant, so a
+-- reader that asks for some needs (need 12 for the gap reads, 10 and 12 for the read of all commits)
+-- drops the other arms before it plans them. The CTEs stay not materialized: a materialized CTE takes
+-- no head filter, so one head's read would read every open head. quiet_heads' former-heads test names
+-- a former head through its row's head repository too. Need 12 stays as 20261230123000 wrote it.
 --
 -- Its number is above every migration of the set it was merged into: the runner applies each file a
 -- database has not recorded in version order (pgmigrate.PlanRun), so a file numbered below
@@ -321,17 +323,38 @@ need12 as (
 ),
 needs (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status,
     gone, can_hold, requests) as (
-    select * from need1
-    union all select * from need2
-    union all select * from need3
-    union all select * from need4
-    union all select * from need5
-    union all select * from need6
-    union all select * from need7
-    union all select * from need8
-    union all select * from need9
-    union all select * from need10
-    union all select * from need12
+    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 1, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
+    from need1 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
+    union all
+    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 2, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
+    from need2 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
+    union all
+    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 3, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
+    from need3 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
+    union all
+    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 4, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
+    from need4 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
+    union all
+    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 5, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
+    from need5 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
+    union all
+    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 6, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
+    from need6 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
+    union all
+    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 7, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
+    from need7 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
+    union all
+    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 8, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
+    from need8 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
+    union all
+    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 9, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
+    from need9 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
+    union all
+    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 10, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
+    from need10 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
+    union all
+    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 12, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
+    from need12 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
 )
 select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, n.need, n.origin,
     head.last_delivery_at as head_last_delivery_at, n.read_at, n.read_status, n.can_hold,
