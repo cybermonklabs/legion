@@ -132,14 +132,15 @@ func TestDistinctBlockIDsFollowTheEditsOfATree(t *testing.T) {
 					t.Errorf("%s: block %d keeps its ids and is a copy", at, place)
 				}
 			}
-			after := ValidDocument{doc: edited, ids: read.heldIDs().movedTo(edited)}
+			was := read.DistinctBlockIDs().ListForTest()
+			after := ValidDocument{doc: edited, ids: read.HeldBlockIDs().movedTo(edited)}
 			if (after.ids != nil) != (given == 0) {
 				t.Fatalf("%s: the ids follow the edit: %t, and %d blocks have no id of their own", at, after.ids != nil, given)
 			}
-			if after.ids != nil && read.heldIDs() != nil {
-				t.Fatalf("%s: the ids that followed the edit still stand for the tree before it", at)
+			if !slices.Equal(read.HeldBlockIDs().ListForTest(), was) {
+				t.Fatalf("%s: the ids of the tree before the edit changed with the edit", at)
 			}
-			if fresh := (ValidDocument{doc: edited}).DistinctBlockIDs(); !reflect.DeepEqual(after.DistinctBlockIDs(), fresh) {
+			if fresh := (ValidDocument{doc: edited}).DistinctBlockIDs(); after.ids != nil && !slices.Equal(after.ids.ListForTest(), fresh.ListForTest()) {
 				t.Fatalf("%s: the ids that followed the edit are not those of the tree", at)
 			}
 			switch written := len(blockIDSet(edited)); {

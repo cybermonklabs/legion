@@ -18,7 +18,8 @@ type commitHooks struct {
 	afterForkPointPosition     atomic.Pointer[func(room string)]
 	afterColdForkDecoded       atomic.Pointer[func(room string)]
 	beforeOpenRead             atomic.Pointer[func(room string)]
-	aroundStep                 atomic.Pointer[func(room string, txn *crdt.Transaction) (wrote func())]
+	aroundStep                 atomic.Pointer[func(step *liveStep) (ended func())]
+	inStep                     atomic.Pointer[func(room string, txn *crdt.Transaction) (wrote func())]
 	afterDifferenceTaken       atomic.Pointer[func(room string, bytes int)]
 	beforeReadPointDrain       atomic.Pointer[func(room string)]
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
@@ -79,8 +80,15 @@ func (h *commitHooks) openRead(room string) {
 	}
 }
 
-func (h *commitHooks) writesInStep(room string, txn *crdt.Transaction) (wrote func()) {
+func (h *commitHooks) stepBegins(step *liveStep) (ended func()) {
 	if hook := h.aroundStep.Load(); hook != nil {
+		return (*hook)(step)
+	}
+	return func() {}
+}
+
+func (h *commitHooks) writesInStep(room string, txn *crdt.Transaction) (wrote func()) {
+	if hook := h.inStep.Load(); hook != nil {
 		return (*hook)(room, txn)
 	}
 	return func() {}

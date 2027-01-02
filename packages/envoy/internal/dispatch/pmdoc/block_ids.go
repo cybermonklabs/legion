@@ -291,10 +291,33 @@ func withBlockIDs(node *Node, seen map[string]struct{}, mint func() string) *Nod
 	return withChangedChildren(node, out, func(child *Node) *Node { return withBlockIDs(child, seen, mint) })
 }
 
-// DistinctBlockIDs is the ids of the blocks of one tree in which each block has a storable id of its own.
+// DistinctBlockIDs is the ids of the blocks of one tree in which each block has a storable id of its own. It never
+// changes, so many edits of one tree may share it.
 type DistinctBlockIDs struct {
-	tree *Node
-	held map[string]struct{}
+	tree  *Node
+	held  map[string]struct{}
+	moved map[string]bool
+}
+
+const (
+	blockIDHeapBytes = 32
+	movedIDsBeside   = 64
+)
+
+// HeapBytes is about what ids holds on the heap beside the blocks of its tree.
+func (ids *DistinctBlockIDs) HeapBytes() int64 {
+	if ids == nil {
+		return 0
+	}
+	return int64(len(ids.held)+len(ids.moved)) * blockIDHeapBytes
+}
+
+func (ids *DistinctBlockIDs) holds(id string) bool {
+	if held, moved := ids.moved[id]; moved {
+		return held
+	}
+	_, held := ids.held[id]
+	return held
 }
 
 // WithDistinctBlockIDs is d with DistinctBlockIDs worked out.
@@ -303,9 +326,16 @@ func (d ValidDocument) WithDistinctBlockIDs() ValidDocument {
 	return d
 }
 
+// WithBlockIDsAfter is WithDistinctBlockIDs for a document that was read again after the one of before. It reads the
+// ids of the blocks that are other nodes than in that one.
+func (d ValidDocument) WithBlockIDsAfter(before *DistinctBlockIDs) ValidDocument {
+	d.ids = before.movedTo(d.doc)
+	return d.WithDistinctBlockIDs()
+}
+
 // DistinctBlockIDs is the ids of the blocks of d, and nil where BlockIDRepairCount would count one of them.
 func (d ValidDocument) DistinctBlockIDs() *DistinctBlockIDs {
-	if ids := d.heldIDs(); ids != nil || d.doc == nil {
+	if ids := d.HeldBlockIDs(); ids != nil || d.doc == nil {
 		return ids
 	}
 	ids := &DistinctBlockIDs{tree: d.doc, held: make(map[string]struct{}, len(d.doc.Children))}
@@ -318,7 +348,9 @@ func (d ValidDocument) DistinctBlockIDs() *DistinctBlockIDs {
 	return ids
 }
 
-func (d ValidDocument) heldIDs() *DistinctBlockIDs {
+// HeldBlockIDs is the DistinctBlockIDs that d holds, and nil where WithDistinctBlockIDs did not work them out or found
+// none. It reads no block.
+func (d ValidDocument) HeldBlockIDs() *DistinctBlockIDs {
 	if d.ids == nil || d.ids.tree != d.doc {
 		return nil
 	}
@@ -326,23 +358,46 @@ func (d ValidDocument) heldIDs() *DistinctBlockIDs {
 }
 
 func (ids *DistinctBlockIDs) movedTo(tree *Node) *DistinctBlockIDs {
-	if ids == nil {
-		return nil
+	if ids == nil || ids.tree == tree {
+		return ids
 	}
 	changes := ids.changesTo(tree)
 	if changes.lacking || changes.repeated {
 		return nil
 	}
+	next := &DistinctBlockIDs{tree: tree, held: ids.held, moved: maps.Clone(ids.moved)}
 	for id, times := range changes.times {
-		switch {
-		case times < 0:
-			delete(ids.held, id)
-		case times > 0:
-			ids.held[id] = struct{}{}
+		if times != 0 {
+			next.move(id, times > 0)
 		}
 	}
-	ids.tree = tree
-	return ids
+	if len(next.moved) > movedIDsBeside+len(next.held)/8 {
+		next.join()
+	}
+	return next
+}
+
+func (ids *DistinctBlockIDs) move(id string, held bool) {
+	if _, before := ids.held[id]; before == held {
+		delete(ids.moved, id)
+		return
+	}
+	if ids.moved == nil {
+		ids.moved = make(map[string]bool)
+	}
+	ids.moved[id] = held
+}
+
+func (ids *DistinctBlockIDs) join() {
+	joined := maps.Clone(ids.held)
+	for id, held := range ids.moved {
+		if held {
+			joined[id] = struct{}{}
+		} else {
+			delete(joined, id)
+		}
+	}
+	ids.held, ids.moved = joined, nil
 }
 
 // WithBlockIDs answers what the function WithBlockIDs does for tree, an edit of the tree of ids that holds each
@@ -361,7 +416,7 @@ func (ids *DistinctBlockIDs) WithBlockIDs(tree *Node) *Node {
 	mint := func() string {
 		for {
 			id := MintBlockID()
-			if _, held := ids.held[id]; !held {
+			if !ids.holds(id) {
 				return id
 			}
 		}
@@ -383,8 +438,7 @@ func (ids *DistinctBlockIDs) changesTo(tree *Node) blockIDChanges {
 	changes := blockIDChanges{times: make(map[string]int)}
 	changes.between(ids.tree, tree)
 	for id, times := range changes.times {
-		_, held := ids.held[id]
-		changes.repeated = changes.repeated || times > 1 || held && times > 0
+		changes.repeated = changes.repeated || times > 1 || times > 0 && ids.holds(id)
 	}
 	return changes
 }

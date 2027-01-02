@@ -17,11 +17,13 @@ type roomTree struct {
 	schema pmdoc.Schema
 	weight int64
 	used   time.Time
+	ids    *pmdoc.DistinctBlockIDs
 }
 
 type keptBlocks struct {
 	schema pmdoc.Schema
 	nodes  []*pmdoc.Node
+	ids    *pmdoc.DistinctBlockIDs
 }
 
 func (r *roomRendering) keptTree() keptBlocks {
@@ -38,6 +40,18 @@ func (r *roomRendering) standingTree() keptBlocks {
 	return r.standingBlocks()
 }
 
+func (r *roomRendering) keepBlockIDs(ids *pmdoc.DistinctBlockIDs) {
+	r.tree.mu.Lock()
+	defer r.tree.mu.Unlock()
+	if ids == nil || ids == r.tree.ids || r.tree.used.IsZero() {
+		return
+	}
+	r.tree.ids = ids
+	r.resident.mu.Lock()
+	defer r.resident.mu.Unlock()
+	r.chargeTreeLocked()
+}
+
 func (r *roomRendering) renewTree() {
 	r.tree.mu.Lock()
 	defer r.tree.mu.Unlock()
@@ -47,7 +61,7 @@ func (r *roomRendering) renewTree() {
 }
 
 func (r *roomRendering) standingBlocks() keptBlocks {
-	kept := keptBlocks{schema: r.tree.schema, nodes: make([]*pmdoc.Node, len(r.blocks))}
+	kept := keptBlocks{schema: r.tree.schema, nodes: make([]*pmdoc.Node, len(r.blocks)), ids: r.tree.ids}
 	for index := range r.blocks {
 		kept.nodes[index] = r.blocks[index].tree
 	}
@@ -125,7 +139,7 @@ func (r *roomRendering) forgetBlocks() {
 	for index := range r.blocks {
 		r.blocks[index].tree = nil
 	}
-	r.tree.weight = 0
+	r.tree.weight, r.tree.ids = 0, nil
 }
 
 func (r *roomRendering) checkTree(live *crdt.Doc, kept keptBlocks, read *pmdoc.Node) {
@@ -147,6 +161,6 @@ func (r *roomRendering) checkTree(live *crdt.Doc, kept keptBlocks, read *pmdoc.N
 }
 
 func (r *roomRendering) chargeTreeLocked() {
-	r.resident.tree = r.tree.weight
+	r.resident.tree = r.tree.weight + r.tree.ids.HeapBytes()
 	r.chargeKeptLocked()
 }

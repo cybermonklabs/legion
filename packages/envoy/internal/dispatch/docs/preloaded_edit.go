@@ -27,7 +27,7 @@ type preloadedEdit struct {
 	text       summedText
 	unstored   roomPoint
 	foldFirst  bool
-	planned    bool
+	ids        *pmdoc.DistinctBlockIDs
 	again      accesslog.EditCase
 }
 

@@ -54,8 +54,10 @@ const (
 	// so the edit loaded it under the lock. Each case below is one in which the edit copied the open
 	// document under its lock; an edit of none of them writes without a copy.
 	EditClosedDocument EditCase = "closed_document"
+	// EditLaterWrite: an earlier write of the edit's transaction had changed the document.
+	EditLaterWrite EditCase = "later_write"
 	// EditNoOpenTree: the edit holds no reading of the open document, as where that is outside the block
-	// schema, or its transaction had read or written the document before.
+	// schema, or its transaction had read the document before.
 	EditNoOpenTree EditCase = "no_open_tree"
 	// EditBlocksWithoutID: a block of the document has no id of its own, so the edit gives it one first.
 	EditBlocksWithoutID EditCase = "blocks_without_id"

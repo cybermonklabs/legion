@@ -32,7 +32,7 @@ func reportKeptTreeProblems() bool { return tellKeptTreeProblems(os.Stderr, take
 
 func tellKeptTreeProblems(out io.Writer, problems []string) bool {
 	for _, problem := range problems[:min(len(problems), keptTreeProblemsTold)] {
-		fmt.Fprintln(out, "docs: an edit took blocks from its room's tree that its copy does not hold:", problem)
+		fmt.Fprintln(out, "docs: an edit and its open document differ:", problem)
 	}
 	return len(problems) > 0
 }

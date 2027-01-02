@@ -33,7 +33,7 @@ func TestAnEditReadsTheDocumentsTreeOnceInFiveMinutes(t *testing.T) {
 			database := storetest.Open(t)
 			id := createDocument(t, database, "# First")
 			service, idle := newIdleClockService(t, database)
-			service.checkKeptTree = nil
+			leavesOpenDocumentsUnchecked(service)
 			holdRoomsResident(t, service)
 			seedServiceText(t, service, id, proseMarkdown(t, document.size))
 			if err := service.warmLiveDocument(t.Context(), id); err != nil {

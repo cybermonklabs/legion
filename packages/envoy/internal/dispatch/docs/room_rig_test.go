@@ -99,7 +99,7 @@ func storedUpdatesInOrder(t *testing.T, database *store.Store, artifactID string
 	return updates
 }
 
-func storedDocument(t *testing.T, database *store.Store, artifactID string) *crdt.Doc {
+func documentOfStoredRows(t *testing.T, database *store.Store, artifactID string) *crdt.Doc {
 	t.Helper()
 	document := newDocumentCopy()
 	for _, update := range storedUpdatesInOrder(t, database, artifactID) {

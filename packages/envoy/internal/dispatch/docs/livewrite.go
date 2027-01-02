@@ -537,7 +537,7 @@ func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc
 		if copied.loaded.Doc, point, read, err = s.forkPoint(write.artifactID, live, write.clientID, nil); err != nil {
 			return nil, err
 		}
-		if copied.planned || copied.room != instance || copied.seq != point.seq {
+		if copied.room != instance || copied.seq != point.seq {
 			copied.read, copied.rendered = markedTree{}, nil
 		}
 		copied.room, copied.seq = instance, point.seq
@@ -643,7 +643,7 @@ func (w *liveWrite) takeCold(edit preloadedEdit) {
 }
 
 func (w *liveWrite) holdCopy(copied preloadedEdit) {
-	copied.read, copied.rendered, copied.blocks = markedTree{}, nil, nil
+	copied.read, copied.rendered, copied.blocks, copied.ids = markedTree{}, nil, nil, nil
 	w.copied = copied
 }
 

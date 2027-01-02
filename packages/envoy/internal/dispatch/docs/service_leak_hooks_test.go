@@ -12,6 +12,8 @@ func init() { newServiceHook = recordBuiltService }
 
 func recordBuiltService(service *Service) {
 	service.checkKeptTree = checkKeptTree
+	around := checkStep
+	service.commitHooks.aroundStep.Store(&around)
 	entry := builtService{service: weak.Make(service), test: buildingTest()}
 	builtServicesMu.Lock()
 	defer builtServicesMu.Unlock()

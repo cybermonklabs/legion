@@ -93,7 +93,7 @@ func TestDistinctBlockIDsReadOnlyTheBlocksThatAnEditChanged(t *testing.T) {
 		if whole := settles >= all; whole != test.whole || !whole && settles > 20 {
 			t.Errorf("%s: the edit gets its ids from %d of %d nodes, want all of them: %t", test.name, settles, all, test.whole)
 		}
-		if follows := reads(func() { doc.heldIDs().movedTo(test.edited) }); follows > 20 {
+		if follows := reads(func() { doc.HeldBlockIDs().movedTo(test.edited) }); follows > 20 {
 			t.Errorf("%s: the ids follow the edit through %d of %d nodes", test.name, follows, all)
 		}
 	}

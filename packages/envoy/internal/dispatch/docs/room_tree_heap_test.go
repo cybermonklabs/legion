@@ -50,7 +50,7 @@ func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 			t.Logf("TREE|%s|%d bytes|%d elements", document.name, measured.Bytes, measured.Elements)
 			database := storetest.Open(t)
 			service, server := newTestServiceInstance(t, database)
-			service.checkKeptTree = nil
+			leavesOpenDocumentsUnchecked(service)
 			holdRoomsResident(t, service)
 			ids := createDocuments(t, database, 2)
 			openAndCloseFirstDocument(t, service, server.URL, ids[0])

@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -1378,7 +1377,7 @@ func TestAnEditReadsAgainWhatChangedInTheOpenDocument(t *testing.T) {
 						t.Errorf("%s: read a copy: %v", at, err)
 					} else if kept := op.write.prepared.tree.Node(); !kept.EqualWithBlockIDs(want) {
 						t.Errorf("%s: the tree of the edit is not that of a copy", at)
-					} else if valid, err := pmdoc.ValidateDocument(kept, "test"); err != nil || !reflect.DeepEqual(op.write.prepared.tree.DistinctBlockIDs(), valid.DistinctBlockIDs()) {
+					} else if valid, err := pmdoc.ValidateDocument(kept, "test"); err != nil || !slices.Equal(op.write.prepared.tree.DistinctBlockIDs().ListForTest(), valid.DistinctBlockIDs().ListForTest()) {
 						t.Errorf("%s: the block ids of the edit are not those of its tree (%v)", at, err)
 					}
 					return nil
@@ -1447,7 +1446,7 @@ func TestAnEditBesideATypingPageReadsOnlyTheTypedBlockAndCopiesNothing(t *testin
 			waitForLandedAppends(t, service, artifactID)
 			want := "Alpha" + strings.Repeat("!", row.before+row.between) + " paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n"
 			waitForPersistedProofText(t, service.store, artifactID, want)
-			if problem := copyDifference(peer.room(), storedDocument(t, service.store, artifactID)); problem != "" {
+			if problem := copyDifference(peer.room(), documentOfStoredRows(t, service.store, artifactID)); problem != "" {
 				t.Errorf("the open document and the stored one: %s", problem)
 			}
 		})

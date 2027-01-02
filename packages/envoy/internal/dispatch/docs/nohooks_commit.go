@@ -20,6 +20,8 @@ func (*commitHooks) coldForkDecoded(string) {}
 
 func (*commitHooks) openRead(string) {}
 
+func (*commitHooks) stepBegins(*liveStep) (ended func()) { return func() {} }
+
 func (*commitHooks) writesInStep(string, *crdt.Transaction) (wrote func()) { return func() {} }
 
 func (*commitHooks) differenceTaken(string, int) {}

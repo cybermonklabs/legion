@@ -53,7 +53,7 @@ func (s *Service) readOpen(edit *preloadedEdit, live *crdt.Doc) (open bool) {
 		laid = rendering.withSettledReading()
 		s.readInView(edit, room, rendering)
 	})
-	edit.render(laid, nil)
+	edit.render(rendering, laid, nil)
 	if rendered := edit.rendered; rendered != nil {
 		sum := pmdoc.TextSum(rendered.Markdown)
 		edit.text = summedText{markdown: rendered.Markdown, sha256: sum[:]}
@@ -64,7 +64,7 @@ func (s *Service) readOpen(edit *preloadedEdit, live *crdt.Doc) (open bool) {
 func (s *Service) readInView(edit *preloadedEdit, room *roomInstance, rendering *roomRendering) {
 	kept := rendering.keptTree()
 	s.forkTrees.read.Add(1)
-	edit.read, edit.rendered, edit.blocks, edit.planned = markedTree{schema: kept.schema}, nil, nil, false
+	edit.read, edit.rendered, edit.blocks, edit.ids = markedTree{schema: kept.schema}, nil, nil, kept.ids
 	tree, err := pmdoc.ReadUnsharedKeeping(rendering.fragment, kept.schema, kept.nodes)
 	if err != nil {
 		edit.room = nil
@@ -75,12 +75,13 @@ func (s *Service) readInView(edit *preloadedEdit, room *roomInstance, rendering 
 	edit.blocks = pmdoc.ReadBlocks(rendering.fragment, tree.Node())
 }
 
-func (e *preloadedEdit) render(laid *layoutRendering, before *pmdoc.RenderedDocument) {
+func (e *preloadedEdit) render(room *roomRendering, laid *layoutRendering, before *pmdoc.RenderedDocument) {
 	tree := e.read.tree.Node()
 	if tree == nil {
 		return
 	}
-	e.read.tree = e.read.tree.WithDistinctBlockIDs()
+	e.read.tree = e.read.tree.WithBlockIDsAfter(e.ids)
+	room.keepBlockIDs(e.read.tree.HeldBlockIDs())
 	if laid.madeUnder(e.read.schema) {
 		e.rendered = laid.of(tree)
 	} else if rendered, err := renderedDocumentOf(e.read.schema, e.read.tree); err == nil {
@@ -102,7 +103,11 @@ func (s *Service) openStep(ctx context.Context, write *liveWrite) (*liveStep, er
 	if edit == nil {
 		edit = &preloadedEdit{artifactID: write.artifactID}
 	}
-	if edit.loaded.Doc != nil || write.fork != nil || write.finished || len(write.updates) > 0 {
+	if edit.loaded.Doc != nil || write.fork != nil || write.finished {
+		return nil, nil
+	}
+	if len(write.updates) > 0 {
+		accesslog.EditOf(ctx).WorkedAgain(accesslog.EditLaterWrite)
 		return nil, nil
 	}
 	live, _, err := s.roomOfWrite(ctx, write)
@@ -139,7 +144,7 @@ func (s *Service) stepOn(write *liveWrite, live *crdt.Doc, edit *preloadedEdit) 
 	s.serviceSeams.runAfterForkAuthorsTake(write.artifactID)
 	before, again := edit.rendered, false
 	point, read, settles, err := s.atPoint(write.artifactID, live, func(point roomPoint, _ *crdt.ApplyView) {
-		if again = edit.planned || edit.room != instance || edit.seq != point.seq || edit.read.schema != pmdoc.ServedSchema(); again {
+		if again = edit.room != instance || edit.seq != point.seq || edit.read.schema != pmdoc.ServedSchema(); again {
 			s.readInView(edit, instance, rendering)
 		}
 	})
@@ -150,13 +155,13 @@ func (s *Service) stepOn(write *liveWrite, live *crdt.Doc, edit *preloadedEdit) 
 		return nil, err
 	}
 	if again {
-		edit.render(read.rendering, before)
+		edit.render(rendering, read.rendering, before)
 	}
 	switch {
 	case edit.read.tree.Node() == nil || edit.read.schema != pmdoc.ServedSchema():
 		edit.drop(accesslog.EditNoOpenTree)
 		return nil, nil
-	case edit.read.tree.DistinctBlockIDs() == nil:
+	case edit.read.tree.HeldBlockIDs() == nil:
 		edit.drop(accesslog.EditBlocksWithoutID)
 		return nil, nil
 	}
@@ -171,7 +176,6 @@ func (s *Service) stepOn(write *liveWrite, live *crdt.Doc, edit *preloadedEdit) 
 		write.rendered = edit.rendered
 	}
 	write.copied = preloadedEdit{artifactID: edit.artifactID, text: edit.text}
-	edit.planned = true
 	return &liveStep{live: live, rendering: rendering, seq: point.seq, structs: structs, blocks: edit.blocks}, nil
 }
 
@@ -232,11 +236,12 @@ func (s *Service) writeInStep(ctx context.Context, op *liveOperation, edit *batc
 	step, write := op.step, op.write
 	write.clientID = crdt.NewClientID()
 	client, fragment := write.clientID, step.rendering.fragment
-	undone := false
+	undone, ended := false, s.commitHooks.stepBegins(step)
 	defer func() {
 		if !undone {
 			s.checkStepUndone(write.artifactID, step, client)
 		}
+		ended()
 	}()
 	var check *lossCheck
 	update, err := step.live.Speculate(client, nil, func(txn *crdt.Transaction) error {
