@@ -203,7 +203,7 @@ func deliverySettledElsewhere(repo, head, kind, object, context, attempt, delive
 					(` + strings.Join([]string{repo, head, kind, object, context, attempt, delivery}, ", ") + `)
 				and o.stream_epoch <> ` + epoch + `
 				and ((o.raw_seq <= o.answered_through and ` + receiptTakesAnswer("o.", at, id) + `)
-					or (o.delivery_settled_at is not null and (` + at + ` is null
+					or (o.delivery_settled_at is not null and (true or ` + at + ` is null
 						or (o.status_created_at, coalesce(o.status_id, 0)) is not distinct from (` + at + `, coalesce(` + id + `, 0))))))`
 }
 
