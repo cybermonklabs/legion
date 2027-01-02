@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -194,8 +195,8 @@ func TestAnEndStaysOpenWhileOneServerIsSilent(t *testing.T) {
 	for server, conn := range answering {
 		requireCutInTime(t, conn, ended, p.name+" at "+server)
 	}
-	testwait.WithinPolling(t, time.Until(ended.Add(rowOverdue+3*lookLate)), 100*time.Millisecond, "the end to count as overdue for a silent server", func() bool { return s.silentOverdue(t) == 1 })
-	testwait.Pause(2 * lookLate)
+	testwait.WithinPolling(t, time.Until(ended.Add(natslogin.RowOverdue+3*natslogin.LookLate)), 100*time.Millisecond, "the end to count as overdue for a silent server", func() bool { return s.silentOverdue(t) == 1 })
+	testwait.Pause(2 * natslogin.LookLate)
 	if s.finished(t, number) || s.silentOverdue(t) != 1 {
 		t.Errorf("%s after the end, with %s silent, the end is finished: %t, and it counts %v times as overdue; want it open and one time", time.Since(ended).Round(time.Second), silent.name, s.finished(t, number), s.silentOverdue(t))
 	}
@@ -234,7 +235,7 @@ func TestTheCutWorksWithOneSetAwayFromTheStart(t *testing.T) {
 		requireCutInTime(t, conn, ended, p.name+" on "+there.set+" alone")
 		othersStay()
 	}
-	testwait.WithinPolling(t, time.Until(ended.Add(rowOverdue+3*lookLate)), 100*time.Millisecond, "both ends to count as overdue for a silent server", func() bool { return s.silentOverdue(t) == float64(len(rows)) })
+	testwait.WithinPolling(t, time.Until(ended.Add(natslogin.RowOverdue+3*natslogin.LookLate)), 100*time.Millisecond, "both ends to count as overdue for a silent server", func() bool { return s.silentOverdue(t) == float64(len(rows)) })
 	for set, number := range rows {
 		if s.finished(t, number) {
 			t.Errorf("the end whose connection was on %s is finished, and the other set was never asked", set)
@@ -281,6 +282,6 @@ func TestAServerThatItsSettingLacksIsToldWithTheSetting(t *testing.T) {
 	s := newBothSetsStand(t)
 	s.start(t, append(s.knowingBoth(), "BROKER_NATS_SERVER_NAMES=n1,n2,no-server", "BROKER_NATIVE_NATS_SERVER_NAMES=m1,m2,no-new-server"))
 	for setting, server := range map[string]string{config.NATSServerNamesVariable: "n3", config.NativeNATSServerNamesVariable: "m3"} {
-		s.brokers[0].AwaitRecord(t, cutUnnamed, map[string]any{"setting": setting, "server": server})
+		s.brokers[0].AwaitRecord(t, natslogin.CutUnnamed, map[string]any{"setting": setting, "server": server})
 	}
 }

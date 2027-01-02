@@ -2,7 +2,7 @@
 // login's own database (internal/cipher/logindb), and the pods and accounts that the operator ended.
 //
 // The transaction that ends a record writes a row with Write. A token, a credential and a binding stand in
-// the broker's own database, so a look of the broker writes theirs with WriteAll. The row is open until each
+// the broker's own database, so the broker copies theirs with WriteAll. The row is open until each
 // server of the hub has answered that it holds none of the record's connections, however long that takes.
 // Each end is a row of its own, also of a record whose last row is still open, since a connection can
 // begin between two ends. A kind is spelled as natscallout spells it on a connection's label, and nothing
@@ -34,6 +34,13 @@ const (
 	causePath    = "path_changed"
 
 	portion = 20_000
+)
+
+// The parts of the cut that Looked and LastLook keep apart. PartHub is a look: it reads the open rows and asks the
+// hub's servers about them. PartCopy is the broker's copying of the ends that stand in its own database.
+const (
+	PartHub  = "hub"
+	PartCopy = "copy"
 )
 
 // Store holds the rows in the tables of Schema, which logindb makes.
@@ -93,14 +100,16 @@ func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string)
 	return s.write(ctx, tx, kind, record, cause, nil)
 }
 
-// WriteAll writes the row of each of ends in tx with one statement, however many there are.
+// WriteAll writes the row of each of ends in tx with one statement, however many there are. Each of them
+// was committed before this call, in the broker's own database, so its row counts as found from now on. It
+// never waits for Open to find it, and a backlog of them holds up no end that Write wrote.
 func (s Store) WriteAll(ctx context.Context, tx pgx.Tx, ends []End) error {
 	kinds, records, causes := make([]string, len(ends)), make([]string, len(ends)), make([]string, len(ends))
 	for i, end := range ends {
 		kinds[i], records[i], causes[i] = end.Kind, end.Record, end.Cause
 	}
-	if _, err := tx.Exec(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause)
-		select kind, record, cause from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause)`, kinds, records, causes); err != nil {
+	if _, err := tx.Exec(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause, found_at)
+		select kind, record, cause, clock_timestamp() from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause)`, kinds, records, causes); err != nil {
 		return fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
 	}
 	return nil
@@ -191,7 +200,7 @@ func (s Store) Finish(ctx context.Context, numbers []int64) error {
 	return nil
 }
 
-// LastLook answers when any process was last done with part of the looks and how long ago that is, both by
+// LastLook answers when any process was last done with part of the cut and how long ago that is, both by
 // the database's clock, and the zero of each where none ever was.
 func (s Store) LastLook(ctx context.Context, part string) (at time.Time, since time.Duration, err error) {
 	err = s.Pool.QueryRow(ctx, `select done_at, clock_timestamp() - done_at from `+s.table("nats_cut_looks")+` where part = $1`, part).Scan(&at, &since)
@@ -204,7 +213,7 @@ func (s Store) LastLook(ctx context.Context, part string) (at time.Time, since t
 	return at, since, nil
 }
 
-// Looked stores that this process is done with part of the looks now.
+// Looked stores that this process is done with part of the cut now.
 func (s Store) Looked(ctx context.Context, part string) error {
 	if _, err := s.Pool.Exec(ctx, `insert into `+s.table("nats_cut_looks")+` (part, done_at) values ($1, clock_timestamp())
 		on conflict (part) do update set done_at = excluded.done_at`, part); err != nil {

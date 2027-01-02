@@ -616,9 +616,13 @@ func main() {
 		}
 		startCut := func() {}
 		if cfg.NATS.ServerNames != nil {
-			cut, err := newConnectionCut(cfg.NATS, login.Database, login.Ends, oauthStore, registry)
+			cut, err := natslogin.NewCut(natslogin.CutOptions{Login: login})
 			fatal(err)
-			startCut = func() { cut.run(ctx) }
+			startCut = func() { cut.Run(ctx) }
+			copying, err := openEndedRightsCopy(login, oauthStore)
+			fatal(err)
+			defer copying.close()
+			go copying.run(ctx, login.Database.Ready())
 			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(slices.Concat(cfg.NATS.ServerNames, cfg.NATS.NativeServerNames), ","))
 		} else {
 			slog.Info("NATS connection cut", "state", "off",
