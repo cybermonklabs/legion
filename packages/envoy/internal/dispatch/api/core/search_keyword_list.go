@@ -621,27 +621,19 @@ var searchTotalFilled = func() (statements [searchSeveralProjects + 1][2]string)
 	return statements
 }()
 
-func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, until time.Time) (statement string, err error) {
+func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, until time.Time) (filled bool, err error) {
 	if p.lists != searchOneKeywordList || engine.parts() != searchWordsAlone || !searchKeywordListCounts(p.Kinds.candidateKinds(), p.missingIndexes, path) {
-		return "", nil
+		return false, nil
 	}
 	statements := searchTotalFilled[p.projectScope()]
 	read := statements[0]
 	if access.SeesEveryRow(p.Viewer) {
 		read = statements[1]
 	}
-	var filled bool
 	if err := tx.QueryRow(ctx, read, engine.ranked, p.projectArgument(), access.VisibilityArgument(p.Viewer)).Scan(&filled); err != nil {
-		return "", fmt.Errorf("read whether a word of the search fills its total: %w", err)
+		return false, fmt.Errorf("read whether a word of the search fills its total: %w", err)
 	}
-	if err := setSearchRemainingBound(ctx, tx, p, until, 0); err != nil {
-		return "", err
-	}
-	if !filled {
-		return "", nil
-	}
-	statement, _ = p.keywordListRead(path, searchKeywordListCountedDepths, engine.parts())
-	return statement, nil
+	return filled, setSearchRemainingBound(ctx, tx, p, until, 0)
 }
 
 type searchKeywordLists uint8
@@ -723,19 +715,17 @@ func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters
 	if err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
-	if counted != "" {
-		statement, depths = counted, searchKeywordListCountedDepths
-		read.matched = new(int64(searchTotalCap + 1))
-	}
 	batch := 0
-	if counted != "" && parameters.countedBatch {
-		if batch, err = parameters.keywordListBatch(ctx, tx, read.engine, depths.scan, until); err != nil {
-			return searchBM25Read{path: read.path}, err
+	if counted {
+		depths = searchKeywordListCountedDepths
+		read.matched = new(int64(searchTotalCap + 1))
+		if parameters.countedBatch {
+			if batch, err = parameters.keywordListBatch(ctx, tx, read.engine, depths.scan, until); err != nil {
+				return searchBM25Read{path: read.path}, err
+			}
+			depths.batched = true
 		}
-		depths.batched = batch > 0
-		if depths.batched {
-			statement, _ = parameters.keywordListRead(path, depths, read.engine.parts())
-		}
+		statement, _ = parameters.keywordListRead(path, depths, read.engine.parts())
 	}
 	for {
 		if batch > 0 {

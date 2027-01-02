@@ -114,6 +114,7 @@ go_test(
         "search_items_workers_measure_test.go",
         "search_items_workers_test.go",
         "search_joined_plan_test.go",
+        "search_keyword_list_batch_test.go",
         "search_keyword_list_bound_test.go",
         "search_keyword_list_edge_test.go",
         "search_keyword_list_nearest_hidden_test.go",

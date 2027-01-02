@@ -166,6 +166,11 @@ So the search first counts the rows of these sorts in the same projects, and the
 For a reader who sees every row, it counts the waiting rows and the deleted documents of every project, which costs less.
 Where there are more than 1,000 rows of the other three sorts (`searchKeywordListUnsure`), no total is known and the scan reads to 1,001.
 While a project's counts are being filled they are too low, never too high, so they can only send the scan to 1,001.
+With `DISPATCH_SEARCH_KEYWORD_BATCH=counted` the scan of 350 rows also says how many rows pg_textsearch looks for at first (`keywordListBatch`).
+pg_textsearch looks for a number of best rows, passes over the postings that cannot be among them, and looks again for twice as many where the scan reads on past them.
+A search of every project looks for a quarter more rows than the scan reads, since it passes over few.
+A search that names projects asks the same kept counts how many of the best rows of all readable projects hold 350 rows of its own: first those that hold its rarest word, then those of the next one, and never fewer than the projects' share of the items asks for.
+The number rests on counts of projects that the reader may read alone, and it changes how long the scan takes and no row that it gives.
 Both scans give the same list, and no row that the reader may not read chooses between them.
 They give the same total too, but for one case: the index cuts a text at 262,144 bytes that have no white space among them, and a word at that cut is in the counts and not in the index.
 A search with exactly 1,000 results can then answer "1,000 or more".

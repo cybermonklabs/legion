@@ -102,6 +102,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 	},
+	"DISPATCH_SEARCH_KEYWORD_BATCH": func(t *testing.T) {
+		for value, counted := range map[string]bool{"": false, "extension": false, "counted": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_BATCH": value})
+			if options := appContextOptions(boot, routes.AppContextOptions{}); boot.SearchCountedBatch != counted || options.SearchCountedBatch != counted {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_BATCH=%q: SearchCountedBatch = %v, and the router is handed %v, want %v", value, boot.SearchCountedBatch, options.SearchCountedBatch, counted)
+			}
+		}
+		for _, value := range []string{"Counted", " counted", "on", "off", "1"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_BATCH": value}, `DISPATCH_SEARCH_KEYWORD_BATCH="`+value+`" (expected counted or extension)`)
+		}
+	},
 	"DISPATCH_SEARCH_ITEMS_WRITERS": func(t *testing.T) {
 		for value, want := range map[string]int{"": 0, "1": 1, "8": 8} {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_ITEMS_WRITERS": value}); boot.SearchItemsWriters != want {
