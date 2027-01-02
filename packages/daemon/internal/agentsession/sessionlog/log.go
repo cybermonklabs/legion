@@ -49,6 +49,7 @@ type Log interface {
 	ResolveExecutor(ctx context.Context, id string) (Executor, error)
 	ExecutorIncarnations(ctx context.Context, ids []string) (map[string]uuid.UUID, error)
 	RemoveExecutor(ctx context.Context, id string) error
+	Spend(ctx context.Context, key string, day time.Time) (float64, error)
 }
 
 // AppendOpts are AppendInput's conditions, judged under the session row's lock. IfIdle refuses the
@@ -69,7 +70,9 @@ type AppendOpts struct {
 // (uuid.Nil asks Create to use the new id, or the parent's root for a child). Detached children are
 // not cancelled when their parent closes. Key names a session uniquely among its parent's children,
 // or among roots of the same owner. After the creation checks pass, Create with a key already
-// taken there returns that session instead of creating another.
+// taken there returns that session instead of creating another. BudgetKey names the daily budget
+// (harness.budgets) whose day's spend the session's model calls count against, or none; a child
+// carries its parent's.
 type SessionSpec struct {
 	Parent      *uuid.UUID
 	Root        uuid.UUID
@@ -82,6 +85,7 @@ type SessionSpec struct {
 	Depth       int
 	Tools       []string
 	Env         map[string]string
+	BudgetKey   string
 }
 
 // Executor is an executor's record: where it serves, and the bearer token it accepts. Only the

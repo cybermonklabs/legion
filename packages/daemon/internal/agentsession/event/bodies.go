@@ -232,7 +232,7 @@ type WorkspaceRef struct {
 
 // CancelApplied is the body of KindCancelApplied: the driver stopped Turn and killed its running
 // calls. A missing "code" key reads as CodeCancelled. Go omits the key when Code is empty. Limit
-// names the limit that stopped a cost_limit turn (LimitTurnSeconds), when one did.
+// names the limit that stopped a cost_limit turn (LimitTurnSeconds, LimitBudget), when one did.
 type CancelApplied struct {
 	Turn   int      `json:"turn"`
 	Killed []string `json:"killed"`
@@ -263,8 +263,13 @@ type TurnEnded struct {
 	Limit     string   `json:"limit,omitempty"`
 }
 
-// LimitTurnSeconds is the limit of a turn stopped at its agent definition's turn_seconds.
-const LimitTurnSeconds = "turn_seconds"
+// LimitTurnSeconds is the limit of a turn stopped at its agent definition's turn_seconds, and
+// LimitBudget that of a turn that started when its session's budget key had spent its day's
+// budget.
+const (
+	LimitTurnSeconds = "turn_seconds"
+	LimitBudget      = "budget"
+)
 
 // TurnCode is how a turn ended.
 type TurnCode string

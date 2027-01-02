@@ -4,6 +4,7 @@ go_library(
     name = "agentdef",
     srcs = [
         "agentdef.go",
+        "budget.go",
         "modeltable.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/agentdef",
@@ -20,6 +21,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "agentdef_test.go",
+        "budget_test.go",
         "modeltable_test.go",
     ],
     data = glob(["testdata/**"]),

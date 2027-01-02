@@ -5,6 +5,7 @@ go_library(
     name = "sessionlog",
     srcs = [
         "append.go",
+        "budget.go",
         "log.go",
         "pg.go",
         "quarantine.go",

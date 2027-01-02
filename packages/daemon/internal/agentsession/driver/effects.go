@@ -23,7 +23,10 @@ const mayHaveRunText = "This call may have run: the executor could not account f
 func (s *session) do(eff core.Effect) error {
 	switch e := eff.(type) {
 	case core.StartTurn:
-		return s.write(event.KindTurnStarted, event.TurnStarted{Turn: int(e.Turn), InputSeqs: seqs(e.Inputs)})
+		if err := s.write(event.KindTurnStarted, event.TurnStarted{Turn: int(e.Turn), InputSeqs: seqs(e.Inputs)}); err != nil {
+			return err
+		}
+		return s.stopAtDailyBudget(e.Turn)
 	case core.CallModel:
 		return s.callModel(e)
 	case core.PlanTool:

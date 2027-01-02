@@ -342,12 +342,13 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
 			state, open_turn, pending_inputs, open_calls, child_end_published, compact_pending, close_pending, created_at, owner, ancestors,
 			definition_origin, definition_digest, case when quarantined then fault_reason else '' end, fault_count,
-			case when quarantined then coalesce(unreadable_at, 0) else 0 end
+			case when quarantined then coalesce(unreadable_at, 0) else 0 end, budget_key
 		from sessions where id = $1`, sid)).Scan(
 		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Detached, &h.Spec.Agent,
 		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &leaseOwner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
 		&state, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls, &h.ChildEndPublished, &h.CompactPending, &h.ClosePending,
-		&h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt)
+		&h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt,
+		&h.Spec.BudgetKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession
 	}

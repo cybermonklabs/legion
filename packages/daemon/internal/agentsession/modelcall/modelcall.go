@@ -26,7 +26,9 @@ import (
 // this window and Input what was added since, so the provider's cache mark falls where the previous
 // request wrote its entry. ToolChanges limit the tools the model may call without changing Tools;
 // a route whose model cannot render them fails its attempt (Call). StreamLimit and ReplyLimit,
-// when set, lower the bytes a reply may stream and keep below the client's own bounds.
+// when set, lower the bytes a reply may stream and keep below the client's own bounds. OnPace
+// hears when an attempt waits for its model's token quota (Client.Pacer), OnWait when the provider
+// asked for a wait, as a rate limit's retry-after.
 type Request struct {
 	System          string
 	HeadDigest      string
@@ -44,6 +46,7 @@ type Request struct {
 	Time            time.Duration
 	OnText          func(delta string) error
 	OnWait          func(until time.Time)
+	OnPace          func(until time.Time)
 }
 
 // Route is one model a call may try: the route the definition resolved to, the agentloop model
@@ -119,13 +122,14 @@ type Outcome struct {
 type Caller func(context.Context, agentloop.CallRequest) (agentloop.CallResult, error)
 
 // Client makes a session's model calls. A nil Model calls agentloop.Call, and a nil Tracer takes
-// the global tracer provider's.
+// the global tracer provider's. Pacer, when set, holds each attempt to its model's token quota.
 type Client struct {
 	Model            Caller
 	Tracer           trace.Tracer
 	Session          Session
 	CostLimit, Spent float64
 	RequirePrice     bool
+	Pacer            *Pacer
 }
 
 const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
@@ -257,6 +261,12 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 }
 
 func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, route Route, req Request) Attempt {
+	reservation, err := c.pace(ctx, route, req)
+	if err != nil {
+		a := Attempt{Route: route, Err: err, ReplayHead: req.HeadDigest}
+		a.Code = code(ctx, a)
+		return a
+	}
 	ctx, span := tracer.Start(ctx, "chat "+route.Model.ID, trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(
 			attribute.String("gen_ai.operation.name", "chat"),
@@ -288,6 +298,9 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 	a := Attempt{Route: route, Result: result, Err: err, ReplayHead: req.HeadDigest}
 	a.Code = code(ctx, a)
 	u := result.AttemptUsage()
+	if err := reservation.Settle(context.WithoutCancel(ctx), u.Input+u.Output+u.CacheRead+u.CacheWrite); err != nil {
+		span.RecordError(err)
+	}
 	span.SetAttributes(
 		attribute.String("gen_ai.response.model", a.ServedModel()),
 		attribute.Int("gen_ai.usage.input_tokens", u.Input),
@@ -300,6 +313,29 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 		span.SetStatus(codes.Error, failure(a))
 	}
 	return a
+}
+
+// pace reserves the attempt's estimated tokens, its request's input and output bounds, from its
+// model's quota, and waits until the reservation is due, telling req.OnPace when it waits. A caller
+// that gives up while it waits settles the reservation with no tokens.
+func (c Client) pace(ctx context.Context, route Route, req Request) (Reservation, error) {
+	if c.Pacer == nil {
+		return Reservation{}, nil
+	}
+	r, err := c.Pacer.Reserve(ctx, paceKey(route), RequestTokens(req, route.Model.Endpoint.Kind)+outputBudget(route, req))
+	if err != nil {
+		return Reservation{}, fmt.Errorf("reserve %s's token quota: %w", route.Route, err)
+	}
+	if r.Until.IsZero() {
+		return r, nil
+	}
+	if req.OnPace != nil {
+		req.OnPace(r.Until)
+	}
+	if err := r.wait(ctx); err != nil {
+		return Reservation{}, errors.Join(err, r.Settle(context.WithoutCancel(ctx), 0))
+	}
+	return r, nil
 }
 
 const (

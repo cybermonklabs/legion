@@ -103,7 +103,9 @@ func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.D
 	return executor.NewDirectory(log.ResolveExecutor, &http.Client{Timeout: timeout})
 }
 
-// Config is a driver's setting. Log, Executor, Owner and Agents are required.
+// Config is a driver's setting. Log, Executor, Owner and Agents are required. Budgets are the
+// daily budgets that a session's budget key names (harness.budgets); Pacer, when set, holds model
+// calls to their token quotas (harness.model_quotas).
 type Config struct {
 	Log                                                   sessionlog.Log
 	Activity                                              func(delta int)
@@ -127,6 +129,8 @@ type Config struct {
 	CompactAt                                             int
 	ShakeProtectTokens, ShakeMinSavings, KeepRecentTokens int
 	CostLimit                                             float64
+	Budgets                                               agentdef.Budgets
+	Pacer                                                 *modelcall.Pacer
 	MemoryBudget                                          int64
 	MemoryBeside                                          int64
 	MemoryLimit                                           func(int64) int64
@@ -283,6 +287,9 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	}
 	if cfg.SetGCPercent != nil && cfg.GCPercent < 1 {
 		return nil, errors.New("driver: GCPercent must be at least 1")
+	}
+	if err := cfg.Budgets.Validate(); err != nil {
+		return nil, fmt.Errorf("driver: %w", err)
 	}
 	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}, forgotten: map[uuid.UUID]forgotten{},
 		window: deploymentWindow(cfg.Deployment)}

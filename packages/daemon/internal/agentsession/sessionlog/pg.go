@@ -388,11 +388,12 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 		ownerText := owner.String()
 		err := tx.QueryRow(ctx, pg.Write(`
 			insert into sessions (id, parent_id, root_id, depth, detached, agent, agent_digest, workspace, tools, env, create_key, owner, ancestors,
-				definition_origin, definition_digest)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, case when $14 = '' then '' else $7 end)
+				definition_origin, definition_digest, budget_key)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, case when $14 = '' then '' else $7 end, $15)
 			on conflict do nothing
 			returning id`,
-			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key, ownerText, ancestors, s.AgentOrigin)).Scan(&created)
+			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key, ownerText, ancestors, s.AgentOrigin,
+			s.BudgetKey)).Scan(&created)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if s.Parent == nil {
 				return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is null and owner = $1 and create_key = $2`,

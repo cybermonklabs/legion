@@ -98,7 +98,10 @@ func (s *session) callModel(e core.CallModel) error {
 			return nil
 		}
 		req.OnWait = func(until time.Time) {
-			live.Wait(sid, turn, until, "the provider's rate limit")
+			live.Wait(sid, turn, until, waitRateLimited)
+		}
+		req.OnPace = func(until time.Time) {
+			live.Wait(sid, turn, until, waitPacer)
 		}
 		return req
 	}
@@ -304,9 +307,12 @@ func (s *session) failReply(e core.CallModel, code event.TurnCode, cause error) 
 	return s.catchUp()
 }
 
+// client makes the session's model calls: a session whose model calls count against a daily
+// budget, as one under a turn cost limit, calls only routes with input and output prices.
 func (s *session) client() modelcall.Client {
-	c := modelcall.Client{Model: s.d.cfg.Model, Tracer: s.d.cfg.Tracer, RequirePrice: s.d.cfg.CostLimit > 0,
-		Session: modelcall.Session{ID: s.id, Root: s.head.Spec.Root, Agent: s.head.Spec.Agent}}
+	c := modelcall.Client{Model: s.d.cfg.Model, Tracer: s.d.cfg.Tracer, Pacer: s.d.cfg.Pacer,
+		RequirePrice: s.d.cfg.CostLimit > 0 || s.head.Spec.BudgetKey != "",
+		Session:      modelcall.Session{ID: s.id, Root: s.head.Spec.Root, Agent: s.head.Spec.Agent}}
 	if s.state.Phase == core.Running && s.state.Cancel == core.CancelNone {
 		c.CostLimit, c.Spent = s.d.cfg.CostLimit, s.facts.turn.Usage.CostUSD
 	}

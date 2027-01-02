@@ -23,11 +23,16 @@ type refusal struct{ err error }
 func (r *refusal) Error() string { return r.err.Error() }
 
 // StartChild validates the child's definition before recording a start. The fenced creation
-// commits the child, its pinned agent definition reference and its first wake input together.
+// commits the child, its pinned agent definition reference and its first wake input together. A
+// child spends from its parent's budget key, so its definition must price every model it calls.
 func (s *session) StartChild(ctx context.Context, c tools.Child, start func() error) (uuid.UUID, error) {
 	body, path, err := s.d.cfg.Agents(c.Agent)
+	var def agentdef.Definition
 	if err == nil {
-		_, err = agentdef.Parse(body)
+		def, err = agentdef.Parse(body)
+	}
+	if err == nil && s.head.Spec.BudgetKey != "" {
+		err = s.d.cfg.Deployment.RequirePrices(def)
 	}
 	if err != nil {
 		return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, err)}
@@ -40,7 +45,7 @@ func (s *session) StartChild(ctx context.Context, c tools.Child, start func() er
 	spec := sessionlog.SessionSpec{
 		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached,
 		Agent: c.Agent, AgentDigest: digest, AgentOrigin: path, Workspace: s.workspace,
-		Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
+		Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env, BudgetKey: s.head.Spec.BudgetKey,
 	}
 	if err := start(); err != nil {
 		return uuid.Nil, err
