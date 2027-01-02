@@ -1231,6 +1231,20 @@ describe("mail starts no earlier than the latest follow after an accepted remova
       leftBetween: saved(20_000, left("p1", "removed")),
       askedOffByAnother: saved(20_000, left("p2", "failed")),
       clockSetBack: saved(20_000, [], 12_001),
+      leftWithoutAnEnd: saved(20_000, left("p1", "pending")),
+      leftInVain: saved(20_000, left("p1", "failed")),
+      askedOffByAPerson: saved(20_000, [
+        act("follow", "p2", 3, [T], { at: 16_500 }),
+        {
+          kind: "removal",
+          process: "p1",
+          session: SESSION,
+          topics: [T],
+          message: { eventId: "removal-1", topics: [T], storedAt: 15_000 },
+          at: 15_000,
+          calls: 3,
+        },
+      ]),
     }).toEqual({
       first: [],
       atTheAllowance: [],
@@ -1238,6 +1252,9 @@ describe("mail starts no earlier than the latest follow after an accepted remova
       leftBetween: [],
       askedOffByAnother: [],
       clockSetBack: [],
+      leftWithoutAnEnd: [],
+      leftInVain: [["follow-keeps-its-time", T]],
+      askedOffByAPerson: [],
     });
   });
 });

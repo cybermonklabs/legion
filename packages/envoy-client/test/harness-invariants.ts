@@ -476,6 +476,16 @@ function followSince(
   return isAfterRemoval ? first : undefined;
 }
 
+function mayHaveEnded({ schedule }: Observation, follow: Placed, topic: string): boolean {
+  return schedule.some((entry, position) => {
+    if (entry.kind !== "removal" && entry.kind !== "unfollow") return false;
+    if (!holds(entry.topics, topic)) return false;
+    return entry.kind === "removal"
+      ? (entry.message?.storedAt ?? entry.at) > follow.at
+      : entry.outcome === "pending" && position > follow.position;
+  });
+}
+
 function savedSince({ durable }: Observation, topic: string): number | undefined {
   const saved = Object.entries(durable.consumer?.follows ?? {})
     .filter(([key]) => topicIdentity(key) === topic)
@@ -746,6 +756,7 @@ function followKeepsItsTime(observation: Observation, report: Report): void {
     const first = standingFollow(acts, topic);
     const start = savedSince(observation, topic);
     if (first === undefined || start === undefined || askedOffSince(first, topic)) continue;
+    if (mayHaveEnded(observation, first, topic)) continue;
     if (start > first.at + CLOCK_ALLOWANCE_MS) {
       report({
         invariant: "follow-keeps-its-time",
