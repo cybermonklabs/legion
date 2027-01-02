@@ -513,7 +513,7 @@ func WithoutBlocks(err error) (string, bool) {
 	switch {
 	case errors.Is(err, ErrNoBlocks):
 		return err.Error(), true
-	case errors.As(err, &refusal) && refusal.Status == http.StatusConflict && (refusal.Code == "DOC_SCHEMA" || refusal.Code == "DOC_NEWER_CONTENT"):
+	case errors.As(err, &refusal) && refusal.Status == http.StatusConflict && (refusal.Code == DocumentSchema || refusal.Code == DocumentNewerContent):
 		return strconv.Itoa(refusal.Status) + " " + refusal.Error(), true
 	}
 	return "", false
@@ -543,6 +543,11 @@ var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 var ErrDocumentNotFound = errors.New("dispatch holds no such document")
 
 const ArtifactNotFound = "ARTIFACT_NOT_FOUND"
+
+const (
+	DocumentSchema       = "DOC_SCHEMA"
+	DocumentNewerContent = "DOC_NEWER_CONTENT"
+)
 
 func artifactNotFound(refusal *Error) bool {
 	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The daemon sends the record of a plan once when Dispatch refuses it with `409 DOC_SCHEMA`, because
+  the stored document that holds the plan has a fault. It logs the refusal as a warning and drops the
+  record, as it does for each other final refusal. Before, it took only `400 INVALID_MARKDOWN` for
+  that fault as final, and would have sent the record again for as long as the document stayed
+  broken. `409 DOC_NEWER_CONTENT` still keeps the record for its next run.
+time: 2027-01-02T14:15:00Z
+custom:
+  Issue: INFRA-10464
