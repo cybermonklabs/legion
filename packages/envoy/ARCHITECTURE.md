@@ -1412,7 +1412,7 @@ The six share one module, which pins their dependency versions, and one image; t
   No copy holds a page's update that waits for a missing one, because the store keeps it apart as a guarded range (`doc_guarded_ranges`), and a newer row brings it once the missing one is stored.
   So such an update makes an edit load again under its lock only where it was stored after the edit's load.
   A load restores such parts in the order of their rows, one after the other, and joins only neighbours that have at most 1 MiB together (`joinSmallUpdates`).
-  None of them lands before the last one is restored, so edits that wait together are judged together.
+  None of them lands before the last one is restored, so edits that wait together are judged together, and only once (`applyGuardedUpdates`).
   A copy whose room keeps no rendering under the served block schema is rendered before the lock too.
   An opening that runs again keeps what the edit prepared, but `ApplyOps` writes into it, so a second run of the edit itself after a schema install loads its own.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.

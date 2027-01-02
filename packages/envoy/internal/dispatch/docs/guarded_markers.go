@@ -674,18 +674,37 @@ func joinSmallUpdates(updates [][]byte) ([][]byte, error) {
 	return joined, nil
 }
 
-func applyGuardedUpdates(doc *crdt.Doc, judge *roomRendering, updates [][]byte) error {
-	if judge == nil {
-		judge = &roomRendering{}
+var guardedRestore = originOfAGuardedRestore()
+
+func originOfAGuardedRestore() (origin any) {
+	doc := crdt.New()
+	defer doc.Destroy()
+	doc.OnAfterTransaction(func(txn *crdt.Transaction) { origin = txn.Origin })
+	if err := doc.ApplyGuardedUpdateV1(emptyUpdateV1); err != nil {
+		panic(err)
 	}
-	defer judge.messages.partsToCome.Store(false)
-	for index, update := range updates {
-		judge.messages.partsToCome.Store(index < len(updates)-1)
-		if err := doc.ApplyGuardedUpdateV1(update); err != nil {
-			return err
+	return origin
+}
+
+func applyGuardedUpdates(doc *crdt.Doc, updates [][]byte) (err error) {
+	restore := func() {
+		for err == nil && len(updates) > 0 {
+			update := updates[0]
+			updates = updates[1:]
+			if refused := doc.ApplyGuardedUpdateV1(update); refused != nil {
+				err = refused
+			}
 		}
 	}
-	return nil
+	inObserver := false
+	defer doc.OnAfterTransaction(func(txn *crdt.Transaction) {
+		if txn.Origin == guardedRestore && !inObserver {
+			inObserver = true
+			restore()
+		}
+	})()
+	restore()
+	return err
 }
 
 func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {

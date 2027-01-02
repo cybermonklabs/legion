@@ -984,6 +984,32 @@ func TestSmallWaitingPartsAreJoinedInTheOrderOfTheirRows(t *testing.T) {
 	}
 }
 
+func TestReadyPartsAreJudgedInOneLanding(t *testing.T) {
+	t.Parallel()
+	parts := make([][]byte, 3)
+	for index := range parts {
+		writer := crdt.New(crdt.WithClientID(crdt.ClientID(index + 1)))
+		text := writer.GetText("text")
+		writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "x", nil) })
+		parts[index] = crdt.EncodeStateAsUpdateV1(writer, nil)
+	}
+	doc := newDocumentCopy()
+	testcleanup.Add(t, doc.Destroy)
+	landings := 0
+	doc.SetApplyCheck(func(origin any, _ *crdt.ApplyView) error {
+		if isGuardedLanding(origin) {
+			landings++
+		}
+		return nil
+	})
+	if err := applyGuardedUpdates(doc, parts); err != nil {
+		t.Fatal(err)
+	}
+	if landed := doc.GetText("text").ToString(); landings != 1 || landed != "xxx" {
+		t.Errorf("the parts were judged in %d landings and the document reads %q, want one landing and %q", landings, landed, "xxx")
+	}
+}
+
 func waitingUpdate(t *testing.T, guarded guardedPart) []byte {
 	t.Helper()
 	update, err := mergeUpdates(guarded.updates)
