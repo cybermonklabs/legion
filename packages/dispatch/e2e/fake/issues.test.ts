@@ -227,6 +227,7 @@ test("a known issue without a thread has empty comment lists and an empty activi
     threads: scenario.world.threads.filter((thread) => thread.issue.key !== key),
   });
   const path = `/api/v1/issues/${key}/comments`;
+  const threads = `/api/v2/issues/${key}/comment-threads`;
 
   expect((await readIssue(running, key)).key).toBe(key);
   expect(await call(running, "GET", path)).toEqual({ body: [], status: 200 });
@@ -234,25 +235,25 @@ test("a known issue without a thread has empty comment lists and an empty activi
     body: [],
     status: 200,
   });
-  expect(
-    await call(running, "GET", `${path}?artifact=${artifact}&limit=100&order=activity`)
-  ).toEqual({
-    body: { before: null, remaining: 0, threads: [] },
+  expect(await call(running, "GET", `${threads}?artifact=${artifact}&limit=100`)).toEqual({
+    body: { items: [], limit: 100, offset: 0, total: 0 },
     status: 200,
   });
   expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
 
-  const unknown = "/api/v1/issues/CORE-999999/comments";
-  for (const suffix of ["", "?order=activity"]) {
-    const response = await call(running, "GET", `${unknown}${suffix}`);
+  const unknown = [
+    "/api/v1/issues/CORE-999999/comments",
+    "/api/v2/issues/CORE-999999/comment-threads",
+  ];
+  for (const path of unknown) {
+    const response = await call(running, "GET", path);
     expect(response.status).toBe(501);
     expect(response.body).toMatchObject({ code: "FAKE_UNANSWERED" });
   }
   const { unanswered } = await report(running);
-  expect(unanswered.map((entry) => entry.split(": ", 1)[0])).toEqual([
-    `GET ${unknown}`,
-    `GET ${unknown}?order=activity`,
-  ]);
+  expect(unanswered.map((entry) => entry.split(": ", 1)[0])).toEqual(
+    unknown.map((path) => `GET ${path}`)
+  );
 });
 
 test("GET /api/v1/me/state answers {} before the person marks any issue, on the contract", async () => {
@@ -997,7 +998,7 @@ test("the Threads tab's reads answer an issue with no events or handoffs, and re
     status: 400,
   });
   const events = "/api/v1/issues/CORE-12/events";
-  const comments = "/api/v1/issues/CORE-12/comments";
+  const threads = "/api/v2/issues/CORE-12/comment-threads";
 
   for (const query of [
     "?after=0&limit=1",
@@ -1025,42 +1026,21 @@ test("the Threads tab's reads answer an issue with no events or handoffs, and re
   expect(await get(`${events}?after=1&order=desc`)).toEqual(
     invalid("after cannot be combined with before or order=desc")
   );
-  expect(await get(`${comments}?person=in&limit=20&order=activity`)).toEqual({
-    body: { before: null, remaining: 0, threads: [] },
+  expect(await get(`${threads}?person=in&limit=20`)).toEqual({
+    body: { items: [], limit: 20, offset: 0, total: 0 },
     status: 200,
   });
-  expect(await get(`${comments}?limit=20`)).toEqual(
-    invalid("limit must be absent without order=activity; with it, one integer from 1 to 100")
-  );
-  expect(await get(`${comments}?person=in`)).toEqual(
-    invalid("person must be absent without order=activity; with it, one value: in or none")
-  );
-  expect(await get(`${comments}?before=x`)).toEqual(
-    invalid(
-      "before must be absent without order=activity; with it, one position: a UTC timestamp with " +
-        "six fractional digits and Z, a comma, and a lower-case UUID"
-    )
-  );
-  expect(await get(`${comments}?order=newest`)).toEqual(invalid("order must be activity"));
-  expect(await get(`${comments}?order=activity&order=activity`)).toEqual(
-    invalid("order must be activity")
-  );
-  expect(await get(`${comments}?order=activity&limit=101`)).toEqual(
-    invalid("limit must be one integer from 1 to 100")
-  );
-  expect(await get(`${comments}?order=activity&person=out`)).toEqual(
-    invalid("person must be one value: in or none")
-  );
-  expect(await get(`/api/v1/comments/${ask}`)).toEqual({
-    body: { code: "NOT_FOUND", error: "not found" },
-    status: 404,
-  });
-  expect(await get("/api/v1/comments/7430fab")).toEqual(
-    invalid(
-      "comment id must be a whole uuid or a unique prefix of 8 characters or more",
-      "COMMENT_ID_INPUT"
-    )
-  );
+  for (const limit of ["0", "101", "ten"]) {
+    expect(await get(`${threads}?limit=${limit}`)).toMatchObject(
+      invalid("limit must be one integer from 1 to 100", "INVALID_LIMIT")
+    );
+  }
+  for (const id of [ask, "7430fab"]) {
+    expect(await get(`/api/v2/comments/${id}`)).toMatchObject({
+      body: { code: "COMMENT_NOT_FOUND", error: `no comment has the id ${id}` },
+      status: 404,
+    });
+  }
   for (const spelled of [
     ask,
     ask.toUpperCase(),
@@ -1080,7 +1060,7 @@ test("the Threads tab's reads answer an issue with no events or handoffs, and re
   }
   for (const path of [
     `${events}?ids=1`,
-    "/api/v1/comments/019a2c01",
+    "/api/v2/comments/019a2c01",
     "/api/v1/issues/CORE-404/events?limit=1&order=desc",
     "/api/v1/issues/CORE-404/comments",
   ]) {
@@ -1285,6 +1265,78 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
     });
   }
   expect(await report(running)).toEqual({ checked: 24, offContract: [], unanswered: [] });
+});
+
+test("the Decisions tab reads the stock lease question and its saved selection", async () => {
+  const { running, world: held } = shell();
+  const question = "The lease handover passed its checks. Ship it to the merge queue now?";
+  const ref = `dispatch://CORE-12/ask/${LEASE_ASK}`;
+  const path = "/api/v1/issues/CORE-12/decisions";
+  const read = await call(running, "GET", path);
+  expect(read.status).toBe(200);
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
+
+  changeIssueState(held, "CORE-12", { conversationNodes: true });
+  const switched = await call(running, "GET", path);
+  expect(switched.status).toBe(501);
+  expect(switched.body).toMatchObject({ code: "FAKE_UNANSWERED" });
+  expect((await report(running)).unanswered).toHaveLength(1);
+
+  expect(read).toMatchObject({
+    body: {
+      decisions: [{ asks: [LEASE_ASK], kind: "person", ref, text: question }],
+      document: null,
+      entries: [
+        {
+          answer_state: "answered",
+          answered_by: "alice",
+          document: null,
+          node: { id: LEASE_ASK, kind: "ask" },
+          question,
+          ref,
+          selected: ["Ship"],
+          state: "live",
+        },
+      ],
+      open_questions: [],
+    },
+    status: 200,
+  });
+});
+
+test("full Decisions keeps issue questions separate from Spec marks and refuses unsupported reads", async () => {
+  const running = twoQuestions();
+  const path = "/api/v1/issues/CORE-21/decisions";
+  expect(await call(running, "GET", path)).toMatchObject({
+    body: {
+      decisions: [{ asks: ["q-answered"], kind: "person" }],
+      document: null,
+      entries: [
+        { answer_state: "open", node: { id: "q-open", kind: "ask" }, question: "Open?" },
+        {
+          answer_state: "answered",
+          node: { id: "q-answered", kind: "ask" },
+          question: "Answered?",
+          selected: ["Yes"],
+        },
+      ],
+      open_questions: [],
+    },
+    status: 200,
+  });
+  expect(await call(running, "GET", `${path}?view=spec-marks`)).toEqual({
+    body: { decisions: [], document: null, entries: [], open_questions: [] },
+    status: 200,
+  });
+  for (const unsupported of [`${path}?limit=1`, "/api/v1/issues/CORE-404/decisions"]) {
+    expect(await call(running, "GET", unsupported)).toMatchObject({
+      body: { code: "FAKE_UNANSWERED" },
+      status: 501,
+    });
+  }
+  const seen = await report(running);
+  expect(seen.offContract).toEqual([]);
+  expect(seen.unanswered).toHaveLength(2);
 });
 
 test("the Dashboard and Spec tab reads leave unanswered what the world does not hold", async () => {

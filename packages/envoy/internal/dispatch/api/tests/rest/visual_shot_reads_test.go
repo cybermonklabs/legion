@@ -488,7 +488,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 			t.Errorf("GET %s: status=%d body=%s, want 200: the read must answer for its statements to be its handler's", target, response.Code, response.Body.String())
 			continue
 		}
-		if pattern == "/api/v1/reference-reads" {
+		if pattern == "/api/v2/reference-reads" {
 			requireEveryMemberAnswered(t, target, response)
 		}
 		violations, seen := shotWriteViolations(shotReadChannel, "GET "+pattern, ran)

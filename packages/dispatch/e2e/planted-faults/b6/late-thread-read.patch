@@ -33,7 +33,7 @@ new file mode 100644
 +      ?.slice("reply:".length);
 +    if (read || inFlight > 0 || row == null) return;
 +    read = true;
-+    void realFetch(`/api/v1/comments/${encodeURIComponent(row)}`).catch(() => undefined);
++    void realFetch(`/api/v2/comments/${encodeURIComponent(row)}`).catch(() => undefined);
 +  }, 1_000);
 +};
 +const interceptFetch = (...args: Parameters<typeof fetch>) => {

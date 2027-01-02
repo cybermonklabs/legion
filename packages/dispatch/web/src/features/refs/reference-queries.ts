@@ -80,7 +80,10 @@ export const REFERENCE_READ = {
   retryOnMount: notAnsweredMissing,
 } as const;
 
+type AnswerReader = (body: never) => unknown;
+
 interface SingleReadMarks {
+  readonly answer?: AnswerReader;
   readonly enables?: true;
   readonly unannounced?: true;
 }
@@ -89,10 +92,11 @@ export function singleRead(
   pattern: string,
   params: Readonly<Record<string, string | undefined>>,
   query?: Readonly<Record<string, string | undefined>>,
-  { enables, unannounced }: SingleReadMarks = {}
+  { answer, enables, unannounced }: SingleReadMarks = {}
 ): {
   meta?: {
     readonly referenceRead: string;
+    readonly referenceReadAnswer?: AnswerReader;
     readonly referenceReadEnables?: true;
     readonly referenceReadUnannounced?: true;
   };
@@ -102,6 +106,7 @@ export function singleRead(
   return {
     meta: {
       referenceRead: routeUrl(pattern, params, query),
+      ...(answer === undefined ? {} : { referenceReadAnswer: answer }),
       ...(enables === undefined ? {} : { referenceReadEnables: enables }),
       ...(unannounced === undefined ? {} : { referenceReadUnannounced: unannounced }),
     },
@@ -115,6 +120,7 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
   const read = options.meta?.referenceRead;
   if (together === undefined || typeof read !== "string") return options;
   const enables = options.meta?.referenceReadEnables === true;
+  const answer = options.meta?.referenceReadAnswer as ((body: unknown) => unknown) | undefined;
   const freshness =
     options.meta?.referenceReadUnannounced === true
       ? {}
@@ -149,7 +155,8 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
           );
         if (sibling !== undefined) return sibling.state.data;
       }
-      return together.read(read, enables, refresh);
+      const body = together.read(read, enables, refresh);
+      return answer === undefined ? body : body.then(answer);
     },
   } as TOptions;
 }

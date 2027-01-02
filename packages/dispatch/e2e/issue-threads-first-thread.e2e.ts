@@ -310,7 +310,7 @@ for (const under of PAGES) {
     const seeded = await seed();
     await page.setViewportSize({ height: 900, width: 1440 });
     const { promise: released, resolve: release } = Promise.withResolvers<void>();
-    await page.route(/\/api\/v1\/issues\/[^/]+\/(?:comments|messages|asks)\?/, async (route) => {
+    await page.route(/\/api\/v[12]\/issues\/[^/]+\/(?:comment-threads|asks)\?/, async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       await released;
       return route.fallback();

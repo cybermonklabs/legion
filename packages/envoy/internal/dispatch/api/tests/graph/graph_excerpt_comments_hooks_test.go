@@ -88,7 +88,7 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		fmt.Fprintf(&markdown, "Row %d.\n\n", index+1)
 	}
 	document := testserver.CreateProjectDocument(t, handler, "CUTS", "Cuts", markdown.String())
-	blocks := apitest.DecodeBody[[]apitest.BlockWithReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, document.ID, "alice")
 	if len(blocks) != len(rows) {
 		t.Fatalf("the document's blocks are %+v, want one for each of the %d rows", blocks, len(rows))
 	}
