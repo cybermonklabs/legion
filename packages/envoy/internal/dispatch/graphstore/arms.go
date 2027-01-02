@@ -2,9 +2,7 @@ package graphstore
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,42 +20,26 @@ type Claim struct {
 }
 
 func WriteArms(first int, nodes []Node, tuples []Tuple, claims []Claim) (string, []any, error) {
-	return WriteArmsWhere(first, nodes, tuples, claims, ConditionalTuples{})
-}
-
-// ConditionalTuples are relations a statement appends only where Where is true: an SQL condition over
-// the statement's own arms, so that what it reads and the append are one act.
-type ConditionalTuples struct {
-	Where  string
-	Tuples []Tuple
-}
-
-// WriteArmsWhere is WriteArms with conditional's tuples beside the others.
-func WriteArmsWhere(first int, nodes []Node, tuples []Tuple, claims []Claim, conditional ConditionalTuples) (string, []any, error) {
-	sql, params, _, err := writeArms(first, nodes, tuples, claims, conditional, true)
+	sql, params, _, err := writeArms(first, nodes, tuples, claims, true)
 	return sql, params, err
 }
 
 func WriteArmsUncaused(first int, nodes []Node) (string, []any, Uncaused, error) {
-	return writeArms(first, nodes, nil, nil, ConditionalTuples{}, false)
+	return writeArms(first, nodes, nil, nil, false)
 }
 
-func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditional ConditionalTuples, states bool) (string, []any, Uncaused, error) {
-	stated := slices.Concat(tuples, conditional.Tuples)
-	if err := checkBaseValues(nodes, stated, claims); err != nil {
+func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states bool) (string, []any, Uncaused, error) {
+	if err := checkBaseValues(nodes, tuples, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
-	if err := refusePointersInArms(stated, claims); err != nil {
+	if err := refusePointersInArms(tuples, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
 	if err := refuseConversationInArms(nodes, tuples, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
 	relations, values := splitTuples(tuples)
-	if _, attributes := splitTuples(conditional.Tuples); len(attributes) > 0 || len(conditional.Tuples) > 0 && conditional.Where == "" {
-		return "", nil, Uncaused{}, errors.New("graphstore: conditional tuples are relations with a condition")
-	}
-	if len(nodes) == 0 && len(stated) == 0 && len(claims) == 0 {
+	if len(nodes) == 0 && len(tuples) == 0 && len(claims) == 0 {
 		return "", nil, Uncaused{}, nil
 	}
 	var arms []string
@@ -95,21 +77,6 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 		add(func(at int) string {
 			return `graph_relations_appended as (
 	` + tupleInsert(at, after) + repeatKey + `
-)`
-		}, args)
-	}
-	if len(conditional.Tuples) > 0 {
-		args, err := tupleParams(conditional.Tuples)
-		if err != nil {
-			return "", nil, Uncaused{}, err
-		}
-		where := conditional.Where
-		if after != "" {
-			where = after + " and (" + where + ")"
-		}
-		add(func(at int) string {
-			return `graph_conditional_relations_appended as (
-	` + tupleInsert(at, where) + repeatKey + `
 )`
 		}, args)
 	}

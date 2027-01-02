@@ -170,7 +170,7 @@ func New(deps Deps) *Outbox {
 		deps.batches = &batchCapability{}
 	}
 	deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
-	deps.late = &lateCopies{store: deps.Store, kept: map[lateCopyKey]lateCopy{}}
+	deps.late = &lateCopies{store: deps.Store, kept: map[lateCopyKey]string{}}
 	o := &Outbox{
 		deps:        deps,
 		instance:    cmp.Or(deps.Instance, uuid.New()),

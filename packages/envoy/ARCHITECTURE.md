@@ -1316,11 +1316,16 @@ The six share one module, which pins their dependency versions, and one image; t
   If one did, this clause would fail the write, and a clause with no column would pass over the fact.
   `ChangeNode` has no conflict clause for the same reason.
 
+- No program writes the graph's link `delivered_to`.
+  Whom an event reached stands in `event_recipients` and in the event's `published_destinations`, and what became of each attempt stands in `comment_deliveries`.
+  A link beside them would say the same a second time, and would be one more write of each delivery.
+  The links that are stored stay.
+
 - A write that removes a block of a comment, a message or an ask deletes the links that the block held, in the same transaction.
   The reads of an issue's references and the counts of backlinks rest on that: they list and count each row of `comment_block_refs`, `message_block_refs` and `ask_block_refs` without a look-up of its block, so a writer that left such a row would have it shown.
   The rule does not cover `block_refs`, the links of a document's blocks.
 
-- A write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
+- A write commits each event's static recipients in the event's transaction, and the outbox and a keyed replay read them there, so neither chooses a recipient from later routing state.
   It reads them while it holds the lock of the event's owner, so its read of the sessions that wrote a document visits each different list of sessions once, by an index, and not each of the document's versions (`recipients.DocumentCreditsSQL`).
   Until the catalog reads that index valid it reads every version, since the same walk without the index reads the versions again for each list.
   Under the row policies it reads every version too, because Postgres takes no index there by a function that is not leakproof, such as this index's.
@@ -1328,23 +1333,18 @@ The six share one module, which pins their dependency versions, and one image; t
   A mention of a role counts for a session from the first attempt that names that session.
   The outbox decides that copy by every attempt of the mention: it holds the edit while one can still reach the session, sends it where none did, and sends nothing where one did.
   A pending attempt of a role that names no session yet can reach the role's holder alone, or any session while the holder cannot be read.
-  An edit with no mark follows the same rule.
-  `events.NewBroker` records them, so no writer can forget to, and `DISPATCH_RECIPIENTS_AT_COMMIT=off` has the server, and each command that writes events, leave them to the outbox's lookups.
+  `events.NewBroker` records them, so no writer can forget to.
+  The outbox sends an event to the rows that it has and to its own topic.
   The write reads an issue's route in SQL, where a route that does not parse names nobody, so the trigger `issues_route_parses` refuses to store one.
   A role recipient stays a role until delivery resolves its holder.
   The answers view reads recorded session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
-  An event with no mark keeps the lookup path, whose record names each session that a copy reached.
-  Each pass looks up the recipients of an event with no mark again, so if a publisher is killed between a send and its record and the route changes before the next pass, a late copy can follow a newer event to the same session.
-  That ends once every waiting event has a mark.
-  The lookup path writes a recipient row of a session only once NATS has confirmed its send.
-  Where a fast batch's answer is that confirmation, it writes the row only while the batch's take still holds the publisher hold, since a later take may have sent the event again.
   Each row of an event about a comment stays for good, whoever wrote the comment.
   A row that is written with its event says that the event goes to its addressee, and why, and only `published_destinations` says that a copy arrived: a session whose row has a negative place gets none where a mention brought it the edit.
-  Once an event is published and a day and an hour old, the maintenance pass deletes its mark and each other session's row that no person's words made.
+  Once an event is published and a day and an hour old, the maintenance pass deletes each other session's row that no person's words made.
   It deletes another role's row once a day and an hour have passed since the event was published.
   A trigger writes the comment's id into the row (`comment_id`), so that a build that does not know the column writes it too.
   While its event stands, a second trigger keeps a row that has a `comment_id`, with no error, so a statement that deletes one answers `DELETE 0`, and who must delete one sets `comment_id` to null first.
-  A session's row of a person's words that is older than the first trigger can have no `comment_id`, which no reader needs yet.
+  Each row of an event about a comment has its `comment_id`, also one that is older than the first trigger, because the view `comment_reached_sessions`, from which a person's list comes, reads it.
 
 - `internal/dispatch/attempts` writes each attempt to deliver a post (`TestOnlyAttemptsWritesItsTables`).
   The key fill of `internal/dispatch/store` writes an attempt too, without its lock: its access keys and the author of its error, and no other column (`TestTheKeyFillWritesOnlyTheKeysOfAnAttempt`).
@@ -2503,9 +2503,9 @@ The six share one module, which pins their dependency versions, and one image; t
   A row holds what the list is ordered and filtered by, and never what can change with no write of the item, the ask or its document: the reader's access to the item's project (`access.ProjectClause`) is tested when the list is read, in the count and in the page, the labels of the item's issue are read from `issues` then too, and the root that an item names is walked for the page.
 
 - `person_nodes` holds one narrow row for each node that a person wrote or received (`GET /api/v1/people/{login}/nodes`, `GET /api/v2/nodes?person=`), and `person_node_hours` counts its comments by project and UTC hour.
-  They are the source of nothing: each value is computed from `graph_tuples`, `comments`, `issues` and `artifacts`, and can be made again.
+  They are the source of nothing: each value is computed from `graph_tuples`, `comment_reached_sessions`, `comments`, `issues` and `artifacts`, and can be made again.
   They answer only a reader from whom nothing is hidden (`access.SeesEveryRow`): a full member, while no project is private and none is being prepared to be private (`dispatch_privacy_active()`).
-  As soon as one is, that holds for no person, a member of the project included, and every page comes from `graph_tuples`, as the item after the next one says.
+  As soon as one is, that holds for no person, a member of the project included, and every page comes from `graph_tuples` and `comment_reached_sessions`, as the last item on these lists says.
   A kept row cannot answer such a reader, because it says that the person received a node and not through which session, and whether a reader sees a session follows from every project that the session touched.
 
   | Table | What it holds | The nearest table | Why that one cannot do it |
@@ -2518,26 +2518,37 @@ The six share one module, which pins their dependency versions, and one image; t
   A page adds up the person's hours for its total and its place, and reads the entries of its own hours alone, so its cost grows with the hours of the history and not with the list.
   It sums the hours by day, and looks at single hours only in its own days: a running sum over every hour of a long history takes longer than a page may.
   A comment that is gone or that only its author may see keeps its row and its count: the read finds the few such comments of the whole store first (`refs.UnlikeComments`) and takes them off.
+  A direct post, a comment on no issue and on no document, is on no list and has no row, for its writer and for the person whose session received it.
+  No statement gives a standing comment another issue or document (`checks/comment-place`), so nothing has to put one on a list later.
   An entry of any other kind is in no count, because it can enter or leave the list with no write of a tie, so each read judges those one by one.
   A row of a kind that no list shows says so in `listed`, and the pages leave it out.
   Whether a person's page exists for a reader is a question of its own, because a person can hold only such nodes: it asks the projects of the hours, and then each row outside the counts.
 
-- Only `person_nodes_bring` writes the rows and the counts: the triggers on `graph_tuples`, `comments` and `artifacts` call it in the writing transaction, and the release pass `person-nodes-fill` for what was stored before the triggers.
-  Once that pass has ended, no later release runs it again: nothing compares the rows with the graph, so a pass of a new name repairs once what a fault of a trigger left wrong.
+- The view `comment_reached_sessions` is the one rule for what a person received: the sessions that each comment reached, as the records of its deliveries say it.
+  A comment reached a session where `event_recipients` holds the session for an event about the comment and `published_destinations` of that event names it, or where an attempt in `comment_deliveries` says that it reached the session.
+  A sent or a queued attempt says so by its state, and `reached_at` says it of an attempt that failed after it had reached its session.
+  A trigger of the database sets `reached_at` at each write of an attempt and never takes it back, so nothing that fails later takes a comment off a list.
+  No program reads the graph's link `delivered_to`.
+
+- Only `person_nodes_bring` writes the rows and the counts: the triggers on `graph_tuples`, `comments`, `artifacts`, `event_recipients`, `event_delivery_state` and `comment_deliveries` note what it has to read again, for the commit of the writing transaction, and the release pass `person-nodes-from-records` calls it for what was stored before the triggers.
+  Each of the two records of a copy, its row of `event_recipients` and its name in `published_destinations`, can come first, in a transaction of its own.
+  So both have a trigger, each notes the session and the comment without a look at the other, and the commit asks the view under the session's lock.
+  None of these triggers fails for a comment or an event that is gone, and none asks for the lock of a row, because an outbox whose record fails sends its event again.
+  Once the pass has ended, no later release runs it again: nothing compares the rows with their sources, so a pass of a new name repairs once what a fault of a trigger left wrong.
   A repair by hand of comments or of a document's project can also leave a row wrong: the header of `20261231213002_comments_person_nodes.up.sql` names the two cases and the call that puts them right.
-  The function reads the graph again instead of trusting what the write says, so the order in which the writes of one person commit does not matter.
+  The function reads its sources again instead of trusting what the write says, so the order in which the writes of one person commit does not matter.
   The writes of one person take turns, on a lock that a transaction takes in the second round of its commit, after every trigger that waited when the commit began.
   So a save holds a person for the last milliseconds of its commit, and none of its triggers asks for a lock after that; a commit-time trigger that starts another one with a lock of its own would let two saves wait for each other (`TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes`).
   The tie of a session to its person comes from `graph_tuples`, and never from `session_owners`: a token that may only record results writes no row there, and its session's deliveries are in the list all the same.
   Each write that a session proves states that tie again, so a save looks at the session's deliveries only where the tie differs from the one before it.
-  Then it reads them from `graph_tuples_person_nodes_in` alone: without that index, the first tie of a session with thousands of deliveries runs past the limit of a statement.
+  Then it reads them by the session, from `event_recipients_of_session` and `comment_deliveries_session`: without those indexes, the first tie of a session with thousands of deliveries runs past the limit of a statement.
 
-- For a reader from whom something is hidden, the list of what a person wrote and received comes from `graph_tuples`: the read steps from one session of the person to the next and reads the newest `alias_of` tie of each, since each write that a session proves states its tie again, so a session holds dozens of equal ties.
+- For a reader from whom something is hidden, the list of what a person wrote comes from `graph_tuples`, and that of what they received from `comment_reached_sessions`: the read steps from one session of the person to the next and reads the newest `alias_of` tie of each, since each write that a session proves states its tie again, so a session holds dozens of equal ties.
   It takes no session from `session_owners`: a token that may only record results writes no row there, and its session's tie counts for the list all the same.
   Only a delivery to a session that the reader sees puts a node on the list, in its rows, its total and the relations of a row: otherwise the list would say that the person has an agent that the reader may not see.
   Such a reader sees no session that has neither an owner nor a project on record, so its tie does not count for them.
   Each page reads the whole list, so a person's longest list takes such a reader seconds, on every page.
-  The sessions, the deliveries to them and what the person wrote come from `graph_tuples_person_nodes_in` alone, because the longest list has more than 200,000 of them and a visit to the table for each takes longer from disk than a statement may run.
+  The sessions and what the person wrote come from `graph_tuples_person_nodes_in` alone, because a person has hundreds of thousands of such ties and a visit to the table for each takes longer from disk than a statement may run.
   A column that this read needs and the index lacks brings those visits back.
   While the index is missing, a step can read every tie of the person: a person with a few hundred sessions waits a little longer, and the longest list runs past the limit of a statement.
 
@@ -2882,7 +2893,6 @@ The six share one module, which pins their dependency versions, and one image; t
   `envoy-dispatch issue-records` names no such reader, so it applies the rule to each `result.superseded` as long as it leaves any private project out.
   A payload that does not decode into its type is logged with the event's id and type and is published to those who follow its owner, with the same members withheld as from any other.
   From a payload that does not decode, code may read a member of the stored JSON by its name only to add, replace or withhold what it adds, replaces or withholds of one that decodes.
-  A notifying event of a type that this build does not declare, as a newer build writes during a deploy, also goes to its owner's route.
   An event whose payload does not decode is never read as an event with empty members, because a missing recipient or author would then look like an event that names none.
   It is quiet only where each event of its type is, since a session that should have woken would otherwise hear nothing of it.
   An event whose recipients were recorded at its commit goes to those who follow its owner and to those recipients, and not to the present route, whether or not this build decodes its payload.
@@ -2909,7 +2919,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The read of a batch's events and the record of what the batch came to compare the take beside the process: each take writes an id of its own to the hold's row (`duty.Hold.TakeID`), so a statement that the database runs late, after the same process has taken the hold again, finds another take.
   A batch's events are read only while the row records the turn's take and is live, so a process that was paused and wakes on a stopped clock reads no new event beside its successor; a read that finds another take ends the turn as a lost hold.
   Events it had read before the pause can still go out, which is why the record compares the take too.
-  An event of which a fast batch's answer covered any subject is marked published, and that subject recorded as reached and as a delivery in the graph, only while the row still records the turn's take, since a later take may have sent the event again meanwhile; a single publish's answer is recorded whoever holds the hold.
+  An event of which a fast batch's answer covered any subject is marked published, and that subject recorded as reached, only while the row still records the turn's take, since a later take may have sent the event again meanwhile; a single publish's answer is recorded whoever holds the hold.
   The record's transaction ends on the server at the record's own deadline (`transaction_timeout`), since a process that freezes with a part of the request sent would otherwise keep the batch's events locked while its connection stands, and its successor could record none of them.
   Neither `idle_in_transaction_session_timeout` nor `statement_timeout` ends it: a session that waits for the rest of a request is active and runs no statement.
   A send has one logical message id alone and in a batch: the bus makes it (`bus.StoredMsgID`) from the old form of its destination's name, which `storedCopy` (`internal/dispatch/outbox/batch.go`) alone decides, and not from the subject that the message is stored on.
@@ -2917,9 +2927,7 @@ The six share one module, which pins their dependency versions, and one image; t
   So a resend is a repeat while the stream's 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`) holds that id, also where the copies of a batch whose answer was lost go again alone.
 
 - The outbox still names a session whose copy arrived when the turn's own record does not hold that copy: a send of the pass met the hold's deadline, the turn's take was gone, the record failed, or another process's record had published the event first.
-  The process keeps such a copy in memory, and once it reads the copy's event as published it adds the session to the event's `published_destinations`, with the delivery in the graph (`internal/dispatch/outbox/late_copies.go`).
-  For an event with no mark that is about a comment or whose words a person wrote, it also writes the session's row of `event_recipients` in the same transaction: a session's answers list a person's words that were sent to it from that row, and the row of a comment's event stays for good.
-  It waits for that because no attempt sends a copy of a published event: a name added earlier could hold back the next holder's send of a copy that the stream then lost.
+  The process keeps such a copy in memory, and once it reads the copy's event as published it adds the session to the event's `published_destinations` (`internal/dispatch/outbox/late_copies.go`).
   It does this before each wait for the hold and after each scan of a turn that goes on, when no batch of its own runs.
   A process that stops or dies first names nobody, as one that dies between a single publish's answer and its record.
   An answer that comes after its pass has stopped is not read, so its copy is not kept: one batch that meets the hold's deadline stops the others in this way.
@@ -2987,18 +2995,18 @@ The six share one module, which pins their dependency versions, and one image; t
   Pending commands stay outside the queue, and so do events whose append writes them as published.
   The append writes state in its statement.
   Two triggers on `events` keep the queue in step: one queues a new event, and gives an event that the database writes itself its state, in that same transaction, and one reschedules an event whose payload, type, author, owner or time changes.
-  Settlement locks its events in id order and then their state, and changes the state alone.
+  Settlement locks the state rows of its events in id order, and changes the state alone.
   One settlement writes every owner whose last answer is in by then, and the answers that arrive while it runs are taken before the next one.
   Its state, queue, recipient and graph changes share one SQL statement, so a failed settlement records none of them.
   A settlement that the database refuses for its data is written again owner by owner within the same time limit, so only the owner whose data is refused stays unrecorded; after any other failure every owner of it does.
   The events of an owner left unrecorded are sent again under the same message ids.
   Single acknowledgements and refusals can be recorded after a lost take; batched acknowledgements, scheduling and owed snapshots require the current take.
   A settlement accepts a late recipient row only while the event remains unpublished, so it cannot appear below a session-answer cursor that no longer waits for the event.
-  The row of a session's late copy is the exception: `internal/dispatch/outbox/late_copies.go` writes it once the event is published.
-  So a session-answer cursor waits for a person's event until one minute after its publish (`positionQuery` in `internal/dispatch/sessionanswers`).
-  That write locks the events' state rows alone, in id order as a settlement does, names the session among the event's destinations, and schedules nothing again.
+  A session's late copy adds no recipient row: `internal/dispatch/outbox/late_copies.go` names the session among the event's destinations once the event is published.
+  The outbox of an older build does write that row then, so a session-answer cursor waits for a person's event until one minute after its publish (`positionQuery` in `internal/dispatch/sessionanswers`).
+  That write locks the events' state rows alone, in id order as a settlement does, and schedules nothing again.
 
-- The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency, of a role's holder or of the recipients of an unmarked event (`internal/dispatch/outbox/owed.go`).
+- The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency or of a role's holder (`internal/dispatch/outbox/owed.go`).
   The count and the read of the oldest item list owed events from `event_delivery_outstanding`, as the publisher does, and take their delivery values from `event_delivery`.
   The publisher hold's holder makes that read beside its sends, in one read-only snapshot under one deadline, and a scrape of `/metrics` reads only its last answer.
   A read that cannot name what every event owes publishes no count at all, since a partial count reads as a smaller backlog.
@@ -3036,7 +3044,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A feed names no strategic priority, whoever gets it: for a change of one, or of those that an issue serves, it names the issues of its project that the change touches, and in the project of the changed issue that issue alone.
   It names the 20 with the lowest numbers and says how many more there are, and the controller reads the priorities from Dispatch.
   The trigger runs at commit so that every event and row of the write is in place, and as the owner so that a feed reaches a project the writer cannot read.
-  A feed records its recipient, the project's controller role, exactly where the event that caused it recorded its own (`event_recipients_written`): the database cannot see the server's setting, and the cause's mark tells what its writer did.
+  The function that stores a feed also writes its one recipient, the project's controller role, because the broker, which records the recipients of every other event, does not see a feed.
   A second trigger takes the rows of the projects a feed may number when the event is appended, in key order, so the feed's commit does not wait, under the advisory lock of `priority_members`, for a project row that a create holds.
   A write that changes no priority, a description or owner edit of a priority, a title or rank write that keeps the value, and the copies a priority write leaves on the issues below it give no feed of their own.
   No writer can hand the broker an event that a trigger stored, so the process that committed the write looks its feeds up after the commit, in the background, to count them among its committed events.

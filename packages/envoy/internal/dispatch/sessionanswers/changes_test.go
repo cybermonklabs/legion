@@ -253,7 +253,7 @@ func TestAnAfterReadCarriesARowSettledAfterTheCursor(t *testing.T) {
 	}
 	cursor := f.position(t)
 
-	storetest.SettleWithRows(t, f.database, event, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
+	storetest.WriteLateRecipientRows(t, f.database, event, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
 		{Kind: model.RecipientKindSession, Addressee: answersReader, Reason: model.RecipientReasonRoute, Place: 1},
 	})
 	change := f.changesSince(t, answersReader, cursor)
@@ -272,7 +272,6 @@ func TestACommitTimeRowOfAnUnsettledEventIsNotReadAgain(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The shard is back.", at: at})
 	f.writeEvent(recipientsEvent{owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: at, publishedAt: &at})
-	f.mark("comment.created", comment.ID)
 	f.recipient("comment.created", comment.ID, model.RecipientKindSession, answersReader, model.RecipientReasonRoute, 1, true)
 	f.send()
 	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}
