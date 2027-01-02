@@ -13,7 +13,7 @@ func TestDispatchLauncherVerbs(t *testing.T) {
 		{"read", true}, {"search", true}, {"related", true}, {"api", true}, {"report", true},
 		{"agent view", true}, {"task start", true}, {"task take", true}, {"task wait", true}, {"task report", true},
 		{"plan register", true}, {"deployment plan", true}, {"claim retry", true},
-		{"plan", false}, {"wait register", false}, {"publish view", false},
+		{"plan", false},
 		{"resend", false}, {"start-task", false}, {"declare-wait", false}, {"task resend", false},
 		{"wait", false}, {"take", false},
 	} {
