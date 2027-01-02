@@ -294,14 +294,7 @@ Repair the defect in the first delivery.
 	landed := f.landDeliveryPull(listener, "retained-protected-merge", deliveryPull, true)
 	requireArchive("after protected merge")
 
-	pending := f.readClose("after-merge-check-pending", issue.Key)
-	if pending.State != "open" || pending.Disposition != nil {
-		t.Fatalf("cancellation must leave Close blocked until the agreed check passes: %+v", pending)
-	}
-	refusal := f.closeRequest("close-before-agreed-pass", team, pending, uuid.NewString(), http.StatusConflict, http.StatusOK)
-	if refusal.Outcome != "refused" || refusal.Code == nil || *refusal.Code != "CLOSE_CHECK_PENDING" {
-		t.Fatalf("cancellation must leave Close blocked until the agreed check passes: %+v", refusal)
-	}
+	requireRepairClosePending(t, f, team, delivery.start.Task, check)
 	if state := f.readClose("still-open-without-agreed-pass", issue.Key); state.State != "open" || state.Disposition != nil {
 		t.Fatalf("the issue closed before its agreed result: %+v", state)
 	}
@@ -322,12 +315,65 @@ Repair the defect in the first delivery.
 		t.Fatalf("the agreed check did not record a result: %s (%v)", written, err)
 	}
 	requireArchive("after the agreed check result")
-	f.verifyClose(team)
+	closeEvent := f.verifyClose(team)
+	closes := slices.DeleteFunc(scratchEventsOf(t, f.board.base, issue.Key), func(event scratchEvent) bool {
+		return event.Type != "issue.closed"
+	})
+	if len(closes) != 1 || strconv.FormatInt(closes[0].ID, 10) != closeEvent {
+		t.Fatalf("the repair lifecycle must close exactly once with its verified event %s: %+v", closeEvent, closes)
+	}
 	if closed := requireArchive("after verified close"); closed != wantArchive {
 		t.Fatalf("verified close changed the original archive: %+v, want %+v", closed, wantArchive)
 	}
 	f.finish([]composedWorkerStart{initial.start, reviewer.start, original.start, delivery.start, checker.start},
 		[]report.Receipt{first, defect, archivedWork, retained, deliveryCheck})
+}
+
+func requireRepairClosePending(t *testing.T, f *composedOutside, team composedTeam, deliveryTask, check string) {
+	t.Helper()
+	const assertion = "cancellation must leave Close blocked until the agreed check passes"
+	for try := range 8 {
+		suffix := strconv.Itoa(try + 1)
+		pending := f.readClose("after-merge-check-pending-"+suffix, team.issue)
+		if pending.State != "open" || pending.Disposition != nil {
+			t.Fatalf("%s: %+v", assertion, pending)
+		}
+		refusal := f.closeRequest("close-before-agreed-pass-"+suffix, team, pending, uuid.NewString(), http.StatusConflict, http.StatusOK)
+		if refusal.Outcome != "refused" || refusal.Code == nil {
+			t.Fatalf("%s: %+v", assertion, refusal)
+		}
+		switch *refusal.Code {
+		case "CLOSE_CHECK_PENDING":
+			if !slices.ContainsFunc(pending.Blockers, func(blocker composedCloseBlocker) bool {
+				return blocker.Rule == *refusal.Code && slices.Contains(blocker.Keys, check)
+			}) {
+				t.Fatalf("%s: the Close read omitted %s: %+v", assertion, check, pending)
+			}
+			return
+		case "CLOSE_REVISION_STALE":
+			changes := slices.DeleteFunc(scratchEventsOf(t, f.board.base, team.issue), func(event scratchEvent) bool {
+				return event.Seq <= *pending.Revision || event.Seq > *refusal.Revision
+			})
+			composedCapture(t, f.name+"-close-revision-events-"+suffix+".json", changes)
+			if len(changes) == 0 || int64(len(changes)) != *refusal.Revision-*pending.Revision ||
+				slices.ContainsFunc(changes, func(event scratchEvent) bool {
+					var changed report.TaskChanged
+					if event.Type != "workflow.task.changed" || json.Unmarshal(event.Payload, &changed) != nil {
+						return true
+					}
+					settled := event.Actor == (scratchActor{Kind: "system", ID: "dispatch-check-states"}) &&
+						(changed.Task == "delivery" || changed.Task == "delivery-check")
+					retro := event.Actor == refusal.Actor && strings.HasPrefix(changed.Task, "generated/retro/") &&
+						strings.HasSuffix(changed.Task, "/"+deliveryTask)
+					return !settled && !retro
+				}) {
+				t.Fatalf("unexpected issue events advanced the Close revision from %d to %d: %+v", *pending.Revision, *refusal.Revision, changes)
+			}
+		default:
+			t.Fatalf("%s: Close refused with %s", assertion, *refusal.Code)
+		}
+	}
+	t.Fatal("the issue revision kept changing before Close could answer about the agreed check")
 }
 
 func archivePlanCLI(t *testing.T, f *composedOutside, issue string) func(string, string, int, ...string) []byte {
