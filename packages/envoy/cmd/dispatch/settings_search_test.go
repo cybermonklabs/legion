@@ -113,6 +113,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_BATCH": value}, `DISPATCH_SEARCH_KEYWORD_BATCH="`+value+`" (expected counted or extension)`)
 		}
 	},
+	"DISPATCH_SEARCH_KEYWORD_TITLES": func(t *testing.T) {
+		for value, listed := range map[string]bool{"": false, "ranked": false, "listed": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_TITLES": value})
+			if options := appContextOptions(boot, routes.AppContextOptions{}); boot.SearchListedTitles != listed || options.SearchListedTitles != listed {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_TITLES=%q: SearchListedTitles = %v, and the router is handed %v, want %v", value, boot.SearchListedTitles, options.SearchListedTitles, listed)
+			}
+		}
+		for _, value := range []string{"Listed", " listed", "on", "off", "1"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_TITLES": value}, `DISPATCH_SEARCH_KEYWORD_TITLES="`+value+`" (expected listed or ranked)`)
+		}
+	},
 	"DISPATCH_SEARCH_ITEMS_WRITERS": func(t *testing.T) {
 		for value, want := range map[string]int{"": 0, "1": 1, "8": 8} {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_ITEMS_WRITERS": value}); boot.SearchItemsWriters != want {

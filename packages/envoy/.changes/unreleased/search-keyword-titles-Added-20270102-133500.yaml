@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `DISPATCH_SEARCH_KEYWORD_TITLES=listed` lists the titles that hold every word of a search before it
+  ranks them, in place of reading the titles' index by score past those that lack a word. Titles that
+  have exactly the last score of the list now stand by their age. The default, `ranked`, changes
+  nothing.
+time: 2027-01-02T13:35:00Z
+custom:
+  Issue: search-keyword-titles

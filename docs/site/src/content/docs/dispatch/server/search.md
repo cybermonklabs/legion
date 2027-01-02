@@ -259,6 +259,10 @@ Keep the kind's ctid lookup written as `(s.kind = 'X') is true` so a btree on ki
 PostgreSQL does not inline a function with a `SET` clause, and restores the settings when the function returns.
 The BM25 expression indexes on `text || ''` and `name || ''` keep ordered scans of bare `text` and `name` from choosing the all-kind indexes.
 The Boolean name scan avoids walking many partial name matches to find the few names that contain every ranking word.
+It does so where at most 100 names hold every word; where more do, the scan of the names by their score ranks a name by any of the words and passes over each that lacks one.
+With `DISPATCH_SEARCH_KEYWORD_TITLES=listed` the one keyword list instead lists the names that hold every word, up to 5,000 of them (`SearchKeywordListTitlesListed`), and ranks those by the score of the own index of their kind.
+Where more names hold every word, it reads that index by score to the end of the score that the name at place 100 has.
+Both ways take the same names, and of those that have exactly the last score the newest, so names that the reader may not read can change which way a search goes and no name that it gives.
 Its operand bound is `searchBM25BooleanOperands`, which reflects pg_textsearch 1.5.1's Boolean-scan limit.
 A name, the stored one and the one a query types, reads each `-`, `_`, `.` and `/` as a space (`store.SearchNameWords`), since PostgreSQL's parser keeps a word written between slashes, as `legion` in `Dispatch/Legion/Envoy`, inside one token of the vector.
 The same holds for a number inside a key, which the parser reads as a signed number: the vector of `SRCH-1042 follow-up` holds `-1042`, and its name the word `1042`, so `1042` finds that title.

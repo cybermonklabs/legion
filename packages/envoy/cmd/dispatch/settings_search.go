@@ -20,6 +20,7 @@ const (
 	searchPagesWarmBytesSetting        = "DISPATCH_SEARCH_PAGES_WARM_BYTES"
 	searchConditionStopSetting         = "DISPATCH_SEARCH_CONDITION_STOP"
 	searchKeywordBatchSetting          = "DISPATCH_SEARCH_KEYWORD_BATCH"
+	searchKeywordTitlesSetting         = "DISPATCH_SEARCH_KEYWORD_TITLES"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -74,6 +75,10 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "How many rows of a keyword index a search for words alone looks for at first, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one` and the search names projects with few rows or one of its words already fills its total. " +
 				"`extension` leaves that number to pg_textsearch, which takes it from PostgreSQL's guess of how many rows the search's tests let through. `counted` sets it to the number of best rows that hold the rows which the search needs, from the kept counts of each word in the projects that the reader may read. " +
 				"The more rows pg_textsearch looks for, the fewer postings it can leave out; where it looks for too few, it looks again for twice as many. Both values give the same items in the same order with the same total. Read once at boot; any other value stops the boot."},
+		{Name: searchKeywordTitlesSetting, Default: "`ranked`", Required: "no",
+			Description: fmt.Sprintf("How a search finds the titles of issues and documents that hold every word it looks for, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. "+
+				"`ranked` reads the keyword index of the titles in the order of the score, which ranks a title by any of the words, and passes over each title that lacks one until it has %[1]d of a kind. So words that are common one by one and rare together make it read much of the index. `listed` first lists the titles that hold every word, up to %[2]d of them, and ranks only those. Where more hold every word, it reads the index of the titles to the end of the score of the title at place %[1]d. "+
+				"Both values give the titles with the best scores. Among titles that have exactly the score of the one at place %[1]d, `listed` takes the newest, and `ranked` those that come first in the table. Read once at boot; any other value stops the boot.", contracts.SearchKindDepth, core.SearchKeywordListTitlesListed)},
 		{Name: searchPagesWarmBytesSetting, Default: "PostgreSQL's `effective_cache_size`", Required: "no",
 			Integer: &integerRule{Min: 1, Max: math.MaxInt64, Expected: "a positive whole number of bytes, such as 107374182400"},
 			Description: "How many bytes of the pages of `search_items` are read into the memory of the database's machine after each start of the database, at most. With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one process whose roles include `worker` reads them once for each start, so that the first searches with quotes do not wait for the disk: the index of the long texts, the table, the long texts and the index by words, in this order, and the one that no longer fits as far as there is room. " +
@@ -100,6 +105,17 @@ func searchCountedBatch(env settingValues) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("%s=%q (expected counted or extension)", searchKeywordBatchSetting, value)
+	}
+}
+
+func searchListedTitles(env settingValues) (bool, error) {
+	switch value := env.get(searchKeywordTitlesSetting); value {
+	case "", "ranked":
+		return false, nil
+	case "listed":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected listed or ranked)", searchKeywordTitlesSetting, value)
 	}
 }
 
