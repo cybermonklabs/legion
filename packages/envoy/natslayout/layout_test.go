@@ -1089,6 +1089,7 @@ func TestTheRecordsOfMovesCrossAsTheMoveToolsCallsAndTheListenersTwoReadsAlone(t
 		"$JS.API.STREAM.INFO.KV_envoy_session_consumers":    "KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers": "KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_interests":         "KV_envoy_interests",
+		"$JS.API.STREAM.INFO.KV_envoy_known_sessions":       "KV_envoy_known_sessions",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions":    "KV_envoy_known_sessions",
 		"$JS.API.STREAM.INFO.KV_envoy_fanout":               "KV_envoy_fanout",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_fanout":            "KV_envoy_fanout",

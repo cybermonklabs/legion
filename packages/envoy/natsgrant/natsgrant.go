@@ -115,8 +115,9 @@ func Presence() []string {
 // host's sessions share may write none, and a listener under either set registers no session. The direct
 // Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
-// and last the listener's one call to the role service, the read of the successors of a role's holder
-// (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
+// then the listener's one call to the role service, the read of the successors of a role's holder
+// (native.RoleChainSubject) under its own machine id in the listener's spelling, and last the read of
+// several roles' holders in one request (RolesTogether). The reads of the
 // records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
 // not in listenerGrant, since Host is built on that and a host's sessions share Host's user, and who
 // sees an address can answer on it. Edge reads the records on its own machine's inbox.
@@ -159,8 +160,8 @@ func Listener(machineID string, storeWords []string) Permissions {
 
 const migrationNames = bus.StreamConsumerNamesSubject
 
-// RolesTogether reads the newest records of several keys of the holders' bucket in one request. It names no key, so
-// its caller can read the holder of every role: no edge listener holds it, and reads each key by itself.
+// RolesTogether reads the newest records of several keys of the holders' bucket in one request. Edge lacks it, as it
+// lacks every direct get of a bucket, and an edge listener reads one key at a time.
 const RolesTogether = jsAPI + "DIRECT.GET." + kvStream + bus.RoleClaimBucket
 
 func successorsRead(machineID string) []string {
@@ -284,7 +285,7 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
 // so it retires no merge-state record.
 //
-// It holds no read of the successors of a role's holder: a chain names sessions of projects that the edge
+// It holds no read of the successors of a role's holder: the answer names sessions of projects that the edge
 // does not serve, and the role service gives an edge listener no answer to it.
 //
 // It holds no read of the stream's consumer names (migrationNames), which Listener adds after the
@@ -731,8 +732,8 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
 // the stream's consumer names, which a start that owns the stream makes (migrationNames), the two
 // leader reads of the records of moves (TransferReads), the read of the successors of a role's holder,
-// whose answer lies below its account replies, the addresses of the server's answers about the records
-// of moves (bus.TransferReplyPrefix), its own account replies, for storeWords as
+// whose answer lies below its account replies, the addresses of the server's answers about
+// those records (bus.TransferReplyPrefix), its own account replies, for storeWords as
 // Listener takes them, and the listener's side of the endpoints for the Dispatch of its
 // machine id: their requests in the endpoints' queue group and the answers, but no request, which
 // Dispatch alone makes. It reads the sessions' presence records, which say whether the recipient of a
@@ -1116,10 +1117,11 @@ const SessionMoveInbox = ReplyRoot + "._session_move"
 // records and their keys (TransferReads), the notification stream's info and stored messages, any
 // consumer's info there, a session's selection record with the info of its store
 // (consumernames.SessionBucket), its interests and its known-session record, and of the new path
-// fan-out's places and the read service's records. Each read is the leader's, since a move is
-// decided on what the stream holds now. It asks the read service to end the list of any session
-// (native.CatchupMoveEndPrefix). It holds no consumer create, delete, pull or ack, no mailbox, no
-// direct get and no publish on a notification topic.
+// fan-out's places and the read service's records. The info of the known-session store lists the
+// sessions that the listeners know, for a repair of every record. Each read is the leader's, since a
+// move is decided on what the stream holds now. It asks the read service to end the list of any
+// session (native.CatchupMoveEndPrefix). It holds no consumer create, delete, pull or ack, no mailbox,
+// no direct get and no publish on a notification topic.
 func SessionMove() Permissions {
 	publish := append([]string{kvSubjects + native.TransfersBucket + ".>"}, TransferReads()...)
 	publish = append(publish,
@@ -1127,6 +1129,7 @@ func SessionMove() Permissions {
 		jsAPI+"STREAM.MSG.GET."+bus.Stream,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
 		jsAPI+"STREAM.INFO."+kvStream+consumernames.SessionBucket,
+		jsAPI+"STREAM.INFO."+kvStream+bus.KnownSessionBucket,
 	)
 	for _, bucket := range []string{consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
 		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket)

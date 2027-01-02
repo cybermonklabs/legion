@@ -17,8 +17,8 @@ const (
 	StandingClaimAgain
 )
 
-// MayAct says whether a session may confirm a message of the role under epoch. MayDecide builds on it for the
-// other calls of a holder. The lease has to name both the session and the epoch. A role without a lease is answered with StandingClaimAgain, so that no agent
+// MayAct says whether a session holds the role under epoch, and so may confirm a message of its mail. The
+// lease has to name both. A role without a lease is answered with StandingClaimAgain, so that no agent
 // takes a lost lease for a lost role. It never looks at the presence. A call that came through a listener whose
 // ceiling leaves the role's project out gets StandingUnknown: that listener learns nothing, and the session
 // keeps its role.
@@ -35,8 +35,8 @@ func MayAct(f Facts, by Caller, epoch uint64) Standing {
 	return StandingSuperseded
 }
 
-// MayDecide is MayAct for a read of the mail, a refusal and a release. Once a holder has claimed at the
-// service by itself, such a call through a listener is superseded: it comes from an older client of the
+// MayDecide is the rule for a read of the mail, a refusal and a release. It is MayAct, and one more: once a
+// holder has claimed at the service by itself, such a call through a listener is superseded: it comes from an older client of the
 // session, which could refuse what the newer one takes, or give up its role. A receipt still counts, since
 // the older client has handled that message.
 func MayDecide(f Facts, by Caller, epoch uint64) Standing {

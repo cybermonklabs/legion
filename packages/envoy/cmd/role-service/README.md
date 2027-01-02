@@ -555,8 +555,8 @@ For a message that it forwards, the listener logs `listener role send does not w
 
 Beside the sends, the service answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` on `envoy.roles.v1.<call>.session.<session>.<context>`, `read` from a daemon and from Dispatch too, `holders` from Dispatch, and `successors` from a listener and from `catchup`.
 A listener of every project hears `successors` under the reply prefix of its other calls, `_INBOX_envoy.listener.<machine id>.roles.<context>`.
-A listener of some projects may not ask, and gets no answer: a chain names sessions of other projects.
-`catchup` hears no answer to `successors` yet: the service answers under `_INBOX_envoy.catchup.<identity>.roles.` alone, since `catchup` keeps other inboxes beside that one, and no grant lets the service publish there.
+A listener of some projects may not ask, and gets no answer: the answer names sessions of other projects.
+On a hub `catchup` hears no answer to `successors` yet: the service answers it under `_INBOX_envoy.catchup.<identity>.roles.` alone, since `catchup` keeps other inboxes beside that one, and no grant lets the service publish there.
 
 A `successors` request of the kind `chain` names every session that the asked one replaced, and one of the kind `replaced_by` every session that replaced it, each directly or through another.
 Two sessions can each take a role of one session, so the second answer can part into branches, and its rows name both.

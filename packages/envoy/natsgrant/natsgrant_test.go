@@ -154,6 +154,7 @@ func TestSessionMoveIsExactly(t *testing.T) {
 			"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
 			"$JS.API.STREAM.INFO.KV_envoy_session_consumers",
+			"$JS.API.STREAM.INFO.KV_envoy_known_sessions",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_interests",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
