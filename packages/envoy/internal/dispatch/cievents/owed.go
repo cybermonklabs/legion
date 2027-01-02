@@ -94,9 +94,7 @@ func MarkOpenHeadsOwed(ctx context.Context, q execer) error {
 		    select n.issue_key from named n where n.url ~ '`+refs.PullRequestURLPattern+`'
 		  ) owed
 		  order by owed.issue_key
-		)
-		union all
-		select verification_owe_open_heads()`); err != nil {
+		)`); err != nil {
 		return fmt.Errorf("mark check states and verification owed for open pull requests: %w", err)
 	}
 	return nil
