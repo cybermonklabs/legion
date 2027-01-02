@@ -188,12 +188,15 @@ func TestPrintBotBootJudgementRespectsRefusedCheckMintBackoff(t *testing.T) {
 
 // JournalDecisions gives, from the snapshot and the evaluation that a pass hands the merge bot,
 // what that pass recorded in the decision journal (merge_window_decisions), so the bot can tell
-// where a later pass, of either replica, decided otherwise of a pull request. The control: the pass
-// judged both pull requests of the pair.
+// where a later pass, of either replica, decided otherwise of a pull request. Both pull requests of
+// the pair are approved, so the pass judges both: #2 free and #1, whose change conflicts with #2's
+// above it, held. The control: the pass judged both pull requests of the pair.
 func TestBotEvaluationNamesWhatItsPassJournals(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	h := newPair(t).h
+	x := newPair(t)
+	h := x.h
+	h.Approve(2, x.q)
 	var judged []map[int]mergewindow.JournalDecision
 	h.Evaluator.WantsJudgement = func(repo string) bool { return repo == mergewindowtest.Repo }
 	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
