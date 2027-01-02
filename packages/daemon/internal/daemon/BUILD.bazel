@@ -394,6 +394,33 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "line_leave_test",
+    size = "medium",
+    timeout = "eternal",
+    of = "daemon_test",
+    args = [
+        "-test.v",
+        "-test.run",
+        anchored(["TestLineStores"]),
+    ],
+    data = _DAEMON_TEST_DATA + ["//bazel/postgres", "//bazel/postgres:bin_postgres"],
+    deadline = 3000,
+    env = _DAEMON_TEST_ENV | {
+        "LINE_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    },
+    tags = [
+        "exclusive-if-local",
+        "manual",
+        "x86_64",
+    ],
+    tools = [
+        "jj",
+        "tmux",
+    ],
+)
+
+# keep
 go_tagged_inner(
     name = "rig_binary",
     of = "daemon_test",
