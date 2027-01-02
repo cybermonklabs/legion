@@ -45,6 +45,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals:    stepWriteRefusals(),
 		RefusalForm: routing.RefusalProblem,
 		Going: goingapi.Declared{Own: goingapi.OwnApproval, Row: "Record the commits of your acceptance", Picks: goingAcceptancePicks, Words: goingAcceptanceWords, Once: true,
-			Example: "my acceptance of this issue accepts commit 9f2e1c0", Unfilled: goingAcceptanceUnfilled("fix_check", "type", "agent")},
+			Example: "my acceptance of this issue accepts commit 9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a", Unfilled: goingAcceptanceUnfilled("actor", "fix_check", "type", "agent")},
 	}
 })

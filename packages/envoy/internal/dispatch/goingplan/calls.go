@@ -160,7 +160,8 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		return shown, err
 	}
 	pattern, record, err := callTarget(ctx, lookups, operation, values)
-	if errors.Is(err, errPastPages) {
+	unread := errors.Is(err, errPastPages)
+	if unread {
 		shown.Also, err = pastPagesWords, nil
 	}
 	nameValues(&shown, lookups, operation, pattern, record)
@@ -169,14 +170,18 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		if changes {
 			pattern, record, err = changedRecord(ctx, lookups, operation, values, pattern, record)
 			if errors.Is(err, errPastPages) {
-				shown.Also, err = pastPagesWords, nil
+				unread, shown.Also, err = true, pastPagesWords, nil
 			}
 		}
 		if err == nil && record != nil {
 			shown.Before, err = shownMembers(lookups, operation, pattern, call, record)
 		}
 		if err == nil && operation.Once {
-			err = heldOnce(operation, call, shown.Before, shown.Also == pastPagesWords)
+			if record == nil && !unread {
+				err = refusal("the target does not exist or is not available to this person")
+			} else {
+				err = heldOnce(operation, call, shown, unread)
+			}
 		}
 	}
 	if err == nil && lookups.Was != nil {
@@ -185,18 +190,12 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	return shown, err
 }
 
-func heldOnce(operation goingapi.Operation, call goingapi.Call, before json.RawMessage, unread bool) error {
-	if unread {
+func heldOnce(operation goingapi.Operation, call goingapi.Call, shown Observation, unread bool) error {
+	var held map[string]json.RawMessage
+	if unread || json.Unmarshal(shown.Before, &held) != nil {
 		return refusal("it cannot read whether the record already holds a value that this write sends, and Dispatch keeps a value that it records")
 	}
-	var held map[string]json.RawMessage
-	if json.Unmarshal(before, &held) != nil {
-		return nil
-	}
-	for _, member := range slices.Sorted(maps.Keys(call.Body)) {
-		if _, fixed := operation.Picks[member]; fixed {
-			continue
-		}
+	for _, member := range shown.Fields {
 		sent, err := json.Marshal(call.Body[member])
 		if value, holds := held[member]; err == nil && holds && string(value) != "null" && !SameValue(value, sent) {
 			return refusal("it already records %s %s, and Dispatch keeps a value that it records", cmp.Or(operation.Word(member), member), value)

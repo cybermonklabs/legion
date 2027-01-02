@@ -211,25 +211,52 @@ func (f *filler) fill() error {
 			return err
 		}
 	}
+	now := f.request.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
 	for _, field := range fields {
-		if with, stamped := f.operation.Now[field.name]; stamped && !touched(field) && f.body[with] != nil {
-			f.put(field, f.request.Now.UTC().Format(time.RFC3339))
+		with, stamped := f.operation.Now[field.name]
+		if !stamped || f.body[with] == nil || f.body[field.name] != nil {
+			continue
 		}
+		if touched(field) {
+			return ask("I can only record the moment you ask as its %[1]s, and your words name another. To record it as of now, ask again without that %[1]s.", f.worded(field.name))
+		}
+		f.put(field, now.UTC().Format(time.RFC3339))
 	}
 	if err := f.write(prose); err != nil {
+		return err
+	}
+	if err := f.together(); err != nil {
 		return err
 	}
 	return f.changesSomething(fields)
 }
 
+func (f *filler) worded(member string) string {
+	return cmp.Or(f.operation.Word(member), memberWords(member))
+}
+
+func (f *filler) together() error {
+	for _, members := range f.operation.Together {
+		held := slices.IndexFunc(members, func(member string) bool { return f.body[member] != nil })
+		missing := slices.IndexFunc(members, func(member string) bool { return f.body[member] == nil })
+		if held >= 0 && missing >= 0 {
+			return ask("I have its %s and not its %[2]s, and it takes the two together. What is its %[2]s?", f.worded(members[held]), f.worded(members[missing]))
+		}
+	}
+	return nil
+}
+
 func (f *filler) changesSomething(fields []field) error {
-	if f.operation.Method != http.MethodPatch {
+	if f.operation.Method != http.MethodPatch && !f.operation.Once {
 		return nil
 	}
 	var members []string
 	for _, field := range fields {
 		if !field.query {
-			members = append(members, cmp.Or(f.operation.Word(field.name), strings.ReplaceAll(field.name, "_", " ")))
+			members = append(members, f.worded(field.name))
 		}
 	}
 	for name := range f.body {
@@ -1454,7 +1481,7 @@ func (f *filler) summary() string {
 	said, headed := f.operation.Head(), f.operation.Heading
 	var shown []string
 	for _, segment := range strings.Split(f.operation.Pattern, "/") {
-		if name, placeholder := strings.CutPrefix(segment, "{"); placeholder {
+		if name, placeholder := strings.CutPrefix(segment, "{"); placeholder && segment != "{"+f.operation.New+"}" {
 			name = strings.TrimSuffix(name, "}")
 			shown = append(shown, f.shownOr(name, f.path[name]))
 			headed = strings.ReplaceAll(headed, "{"+name+"}", f.shownOr(name, f.path[name]))

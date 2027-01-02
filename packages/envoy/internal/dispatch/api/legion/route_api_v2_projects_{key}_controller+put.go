@@ -38,13 +38,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ControllerClearNotTheDaemonOrAPerson, Code: apicode.RoleHolderForbidden},
 		},
 		RefusalForm: routing.RefusalProblem,
-		Going: goingapi.Declared{Own: goingapi.OwnAccess, Picks: map[string]any{"session": nil}, Row: "Clear the Legion controller of",
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, Picks: map[string]any{"session": nil, "status_session": nil}, Row: "Clear the Legion controller of",
 			Example: "clear the Legion controller of this project",
 			Since:   goingapi.Since{Read: "GET /projects/{key}/controller", Members: []string{"session", "status_session"}},
 			Heading: "Clear the Legion controller of {key}: its writes stop for the whole project until its daemon publishes again",
 			Unfilled: map[string]string{
-				"status_session": "a clear sends none, so that it takes the null of session",
-				"revision":       "only the daemon sends a revision, and Dispatch ignores one that a person sends",
+				"revision": "only the daemon sends a revision, and Dispatch ignores one that a person sends",
 			}},
 	}
 })

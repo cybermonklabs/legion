@@ -1,11 +1,6 @@
 package issues
 
-import (
-	"encoding/json"
-	"strconv"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-)
+import "github.com/sjawhar/envoy/internal/contracts"
 
 var goingResultWords = map[string]string{
 	"check": "check", "commit": "commit", "excluded": "excluded", "failed": "failed", "negative_control": "negative control",
@@ -19,9 +14,8 @@ var goingResultUnfilled = map[string]string{
 }
 
 var goingAcceptancePicks = map[string]any{
-	"task": contracts.AssigneeAcceptanceTask, "step": json.Number(strconv.Itoa(contracts.AssigneeAcceptancePlace)),
-	"kind": contracts.AssigneeAcceptanceKind, "role": contracts.AssigneeAcceptanceRole,
-	"generation": json.Number(strconv.Itoa(contracts.AssigneeAcceptanceGeneration)),
+	"task": contracts.AssigneeAcceptanceTask, "step": contracts.AssigneeAcceptancePlace, "kind": contracts.AssigneeAcceptanceKind,
+	"role": contracts.AssigneeAcceptanceRole, "generation": contracts.AssigneeAcceptanceGeneration,
 }
 
 var goingAcceptanceWords = map[string]string{
