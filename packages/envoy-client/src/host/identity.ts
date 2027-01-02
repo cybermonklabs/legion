@@ -87,7 +87,7 @@ export interface Held {
 export const STILL_HELD = Infinity;
 
 export function namesOf(identity: HandledIdentity): readonly Name[] {
-  const { sessionId, source, person, sender, wordsDigest } = identity;
+  const { sessionId, source, sender, wordsDigest } = identity;
   const isSessionMail = identity.sessionMail === true || source === "agent" || source === "envoy";
   if (isSessionMail && (sender === undefined || wordsDigest === undefined)) return [];
   const spoken = isSessionMail ? [sender, wordsDigest] : [];
@@ -114,11 +114,10 @@ export function namesOf(identity: HandledIdentity): readonly Name[] {
     const { id, target, attempt } = post;
     names.push({ ...name("attempt", origin, id, target, attempt), editedAt });
   }
-  if (person === undefined && key !== undefined) names.push(name("message", origin, key));
-  if (key !== undefined && (person !== undefined || source === "dispatch"))
+  if (post === undefined && key !== undefined) names.push(name("message", origin, key));
+  if (key !== undefined && (post !== undefined || source === "dispatch"))
     names.push({ ...name("later-attempt", origin, "key", key), editedAt });
-  else if (person !== undefined)
-    names.push({ ...name("later-attempt", origin, person.id), editedAt });
+  else if (post !== undefined) names.push({ ...name("later-attempt", origin, post.id), editedAt });
   return names;
 }
 
@@ -146,7 +145,7 @@ export function repeats(held: Held, next: HandledIdentity, now: number): boolean
   const post = postOf(next);
   if (mode !== undefined && post !== undefined && post.mode !== mode) return false;
   return namesOf(next).some((name) => {
-    if (seenAt === undefined && next.person !== undefined && name.rule !== "attempt") return false;
+    if (seenAt === undefined && post !== undefined && name.rule !== "attempt") return false;
     if (
       name.rule === "later-attempt" &&
       (seenAt === undefined || !(now - seenAt < DELIVERY_DUPLICATE_WINDOW_MS))

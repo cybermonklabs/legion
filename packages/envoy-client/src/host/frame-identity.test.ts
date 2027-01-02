@@ -220,7 +220,7 @@ describe("a message that an older server sent and the session ended before its u
       delivery: { attempt, mode: "steer" },
     };
     const payload = asLateMessage(JSON.stringify(sent));
-    const names = { event_id: `late-${attempt}`, dedupe_key: `${ID}:${attempt}` };
+    const names = { event_id: `late-${attempt}`, dedupe_key: `agent.${SESSION}.${ID}:steer` };
     return arrives(mail({ ...names, source: "dispatch", source_session: undefined, payload }))
       .identity;
   };
@@ -236,14 +236,36 @@ describe("a message that an older server sent and the session ended before its u
     ["refused", { kind: "refused", shown: false, reason: "the queue is full" }],
     ["failed", { kind: "failed", shown: false, reason: "no answer" }],
   ] as const)("stays away when it was %s, and its Retry and a correction arrive", (_, outcome) => {
-    const view = found(projectRecords(BINDING, [{ ...completion(ended, outcome), ...BINDING }]));
-    const decided = (next: HandledIdentity) =>
-      decideDelivery(view, next, undefined, T0 + HOUR).kind;
+    for (const held of [ended, late(1)]) {
+      const view = found(projectRecords(BINDING, [{ ...completion(held, outcome), ...BINDING }]));
+      const decided = (next: HandledIdentity) =>
+        decideDelivery(view, next, undefined, T0 + HOUR).kind;
+      expect({
+        again: decided(late(1)),
+        retry: decided(late(2)),
+        corrected: decided(late(1, NOON)),
+      }).toEqual({ again: "handled", retry: "unseen", corrected: "unseen" });
+    }
+  });
+
+  test("shows once with the same words, and again with corrected ones", () => {
+    const seen = completion(late(1), { kind: "conversation", shown: true, effect: SEEN });
+    const view = found(projectRecords(BINDING, [{ ...seen, ...BINDING }]));
+    const decided = (next: HandledIdentity, after = HOUR) =>
+      decideDelivery(view, next, undefined, T0 + after).kind;
     expect({
       again: decided(late(1)),
       retry: decided(late(2)),
+      laterRetry: decided(late(2), 73 * HOUR),
       corrected: decided(late(1, NOON)),
-    }).toEqual({ again: "handled", retry: "unseen", corrected: "unseen" });
+      correctedRetry: decided(late(2, NOON)),
+    }).toEqual({
+      again: "handled",
+      retry: "handled",
+      laterRetry: "unseen",
+      corrected: "unseen",
+      correctedRetry: "unseen",
+    });
   });
 });
 
