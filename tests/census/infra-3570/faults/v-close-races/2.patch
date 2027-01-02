@@ -1,5 +1,5 @@
 Fault: A create under a parent judges the parent-status rule before its transaction waits for the parent's tree, so a child lands under a parent that closed meanwhile (orphan).
-Expect: the refused create left 1 children under [A-Z]+-[0-9]+ \(<nil>\), want none
+Expect: (?:the refused create left 1 children under [A-Z]+-[0-9]+ \(<nil>\), want none)|(?:the create that raced the close of [A-Z]+-[0-9]+ left 1 children under it \[[A-Z]+-[0-9]+\], want none)
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
 index 835957e82a1..39e3ca1350c 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go

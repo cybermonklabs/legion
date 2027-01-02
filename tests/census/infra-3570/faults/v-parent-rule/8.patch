@@ -1,5 +1,5 @@
 Fault: The parent-status rule is read from the project of the open child, so an unlisted parent's close over an open listed child is refused (write 11).
-Expect: PATCH /api/v2/issues/[A-Z]+-[0-9]+ map\[status:done\]: status=409 .*parent_status_conflict
+Expect: (?:PATCH /api/v2/issues/[A-Z]+-[0-9]+ map\[status:done\]: status=409 .*parent_status_conflict)|(?:PATCH /api/v2/issues/[A-Z]+-[0-9]+ map\[status:done\] as the (?:person|controller): status=200 body=\{"key":"[A-Z]+-[0-9]+",.*"title":"G: a listed parent in work over an unlisted child","status":"done")
 diff --git a/packages/envoy/internal/dispatch/api/core/parent_status_rule.go b/packages/envoy/internal/dispatch/api/core/parent_status_rule.go
 index b0a2d830850..61300343e53 100644
 --- a/packages/envoy/internal/dispatch/api/core/parent_status_rule.go

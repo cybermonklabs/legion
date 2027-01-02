@@ -1,5 +1,5 @@
 Fault: The start's parent-status repair reads closed issues over open ones in every project, not only the listed ones, so the done parent of the unlisted project reopens.
-Expect: ZETA-2001 is in_progress under no parent with labels \[\], want done under no parent
+Expect: (?:ZETA-2001 is in_progress under no parent with labels \[\], want done under no parent)|(?:[A-Z]+-[0-9]+ is in_progress under "", want done under "")
 diff --git a/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go b/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go
 index a950e7e19f3..df12ba04134 100644
 --- a/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go

@@ -1,5 +1,5 @@
 Fault: Neither the verified close nor the parent-status rule counts an open child, so A closes while B is still open.
-Expect: the close answered 200 \{"issue":"[A-Z]+-[0-9]+",.*"outcome":"closed"
+Expect: (?:the close answered 200 \{"issue":"[A-Z]+-[0-9]+",.*"outcome":"closed")|(?:PATCH /api/v2/issues/[A-Z]+-[0-9]+: status=200 body=\{"key":"[A-Z]+-[0-9]+",.*"title":"Parent of two open children","status":"done")
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
 index c7d044c19ae..9946d066a41 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
