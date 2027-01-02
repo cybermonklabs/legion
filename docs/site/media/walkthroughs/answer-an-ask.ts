@@ -147,7 +147,7 @@ const answerAnAsk: Walkthrough<Seeded> = {
         await expect(retryRow(page)).toHaveCount(0);
         await expect(waitingOnYou(page, String(countBefore - 1))).toBeVisible();
         await ring(page, waitingOnYou(page));
-        await linger(page, 1.5);
+        await linger(page, 2.6);
         cue("open");
         const open = specLink(page);
         await ring(page, open);
