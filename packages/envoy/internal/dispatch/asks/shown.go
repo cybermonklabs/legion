@@ -184,8 +184,7 @@ type Answer struct {
 	// Total counts the asks of a case that takes a Page, over all its pages, and OnHuman and OnAgent
 	// the open ones of Across by whose turn it is.
 	Total, OnHuman, OnAgent int
-	// Rest counts those that Filter.Behind keeps.
-	Rest int
+	Rest                    int
 	// Viewer is the access that Across or Waiting chose the asks by. It is nil where there are none,
 	// and for the other cases.
 	Viewer *model.Viewer
@@ -368,16 +367,15 @@ func OpenQuestions(key, spec string) Case {
 	}}
 }
 
-// Filter narrows Across. A zero field narrows nothing.
+// Filter narrows Across. A zero field narrows nothing. Under Issue or Artifact, State is that of the ask
+// alone, so an open ask of a closed issue is open. Document narrows the asks of Issue to those of the
+// document's blocks and quotes, with the sources of the questions that it copied. Behind is the condition of
+// the asks of a page and of all later ones: its first argument is $first, and Answer.Rest counts them.
 type Filter struct {
-	// Issue and Artifact are what the asks stand on. Under one of them State is that of the ask alone, so
-	// an open ask of a closed issue is open.
 	Issue, Artifact string
-	// Document is a document of Issue, and narrows its asks to those of the document's blocks and quotes,
-	// with the sources of the questions that it copied.
-	Document string
-	State    string
-	Projects []string
+	Document        string
+	State           string
+	Projects        []string
 	// WaitsOn is a login that the asks wait on.
 	WaitsOn       *string
 	WaitsOnNobody bool
@@ -387,9 +385,7 @@ type Filter struct {
 	IDs []string
 	// Created orders by the time of the ask alone, and Descending the other way round.
 	Created, Descending bool
-	// Behind is the condition of the asks of a page and of all later ones, with its arguments, of which the
-	// first is $first. Answer.Rest counts them. Nil is a list that is paged by an offset.
-	Behind func(first int) (condition string, arguments []any)
+	Behind              func(first int) (condition string, arguments []any)
 }
 
 // ByCreation is the order of a Filter that is Created.
