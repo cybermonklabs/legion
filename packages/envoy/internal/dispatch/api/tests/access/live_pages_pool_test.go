@@ -15,16 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func holdRequestConnections(t *testing.T, pool *store.Pool) (release func()) {
-	t.Helper()
-	horizon, err := pool.Horizon()
-	if err != nil {
-		t.Fatalf("open the pool of the requests' safe horizon: %v", err)
-	}
-	shared, observations := storetest.HoldConnections(t, pool, 0), storetest.HoldConnections(t, horizon, 0)
-	return func() { shared(); observations() }
-}
-
 func holdLiveConnections(t *testing.T, pool *store.Pool) (release func()) {
 	t.Helper()
 	live, err := pool.LivePoolForTest()
@@ -54,7 +44,7 @@ func TestAnOpenPageIsServedWhileRequestsHoldEveryConnection(t *testing.T) {
 	board.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("HUB")))
 	board.Snapshot(t, "board")
 
-	holdRequestConnections(t, served.Pool)
+	storetest.HoldRequestConnections(t, served.Pool)
 	const title = "Changed while requests hold every connection"
 	apitest.ChangeIssue(t, elsewhere, "HUB-4", map[string]any{"title": title}, "alice")
 

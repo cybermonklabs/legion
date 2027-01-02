@@ -144,11 +144,11 @@ func TestASocketWhoseCredentialIsRevokedClosesWithinTenSeconds(t *testing.T) {
 			return release
 		}, 200 * time.Millisecond, unanswered},
 		"every connection is held": {func(t *testing.T, pair *testserver.CheckPair) func() {
-			requests, live := holdRequestConnections(t, pair.B.Database.Pool), holdLiveConnections(t, pair.B.Database.Pool)
+			requests, live := storetest.HoldRequestConnections(t, pair.B.Database.Pool), holdLiveConnections(t, pair.B.Database.Pool)
 			return func() { requests(); live() }
 		}, 200 * time.Millisecond, unanswered},
 		"every connection of a request is held": {func(t *testing.T, pair *testserver.CheckPair) func() {
-			return holdRequestConnections(t, pair.B.Database.Pool)
+			return storetest.HoldRequestConnections(t, pair.B.Database.Pool)
 		}, requestkit.DefaultSocketCheckBoundForTest, gws.CloseError{Code: gws.ClosePolicyViolation}},
 	} {
 		t.Run(name, func(t *testing.T) {

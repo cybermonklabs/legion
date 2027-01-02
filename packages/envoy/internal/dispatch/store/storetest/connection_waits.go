@@ -76,3 +76,15 @@ func HoldConnections(t testing.TB, pool interface {
 	}
 	return release
 }
+
+// HoldRequestConnections holds every connection of pool that a request can use: those of the shared pool
+// and those of the requests' safe horizon. The live pages' pool stays free.
+func HoldRequestConnections(t testing.TB, pool *store.Pool) (release func()) {
+	t.Helper()
+	horizon, err := pool.Horizon()
+	if err != nil {
+		t.Fatalf("open the pool of the requests' safe horizon: %v", err)
+	}
+	shared, observations := HoldConnections(t, pool, 0), HoldConnections(t, horizon, 0)
+	return func() { shared(); observations() }
+}
