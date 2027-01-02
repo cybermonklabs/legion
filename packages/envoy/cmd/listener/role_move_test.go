@@ -1,0 +1,244 @@
+//go:build testhooks
+
+package main
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/rolestore"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+const (
+	keptMessages = "notifications.envoy.kept."
+	keptCutoffs  = keptMessages + "cutoff."
+)
+
+func (r *sidesRig) moves(t *testing.T, to roles.Group) {
+	t.Helper()
+	leaves := roles.GroupService
+	if to.Side == roles.GroupService {
+		leaves = roles.GroupListener
+	}
+	js, err := r.admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	small := onListener(sidesSmall)
+	rolestoretest.Serve(t, r.admin, small, movingFrom(leaves))
+	stopped, err := js.GetLastMsg("KV_"+bus.RoleGroupsBucket, "$KV."+bus.RoleGroupsBucket+"."+bus.RoleGroupRest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := roles.DecodeGroup(bus.RoleGroupRest, stopped.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holders, cutoff := bus.RoleLeasesBucket, contracts.CutoffValue(group.Number)
+	if leaves == roles.GroupListener {
+		holders = bus.RoleClaimBucket
+		for number := range uint64(contracts.RoleCutoffs) {
+			if _, err := js.Publish(contracts.KeptCutoffSubject(contracts.CutoffRest, number), cutoff); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	rolestoretest.Put(t, r.admin, holders, contracts.CutoffKey(contracts.CutoffRest), cutoff)
+	rolestoretest.Serve(t, r.admin, small, to)
+}
+
+func TestAMessageThatIsStoredLateReachesTheSideThatServesItsRoleByNow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		held   bool
+		status int
+	}{{"held", true, http.StatusOK}, {"free", false, http.StatusAccepted}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSidesRig(t, onListener(sidesSmall), onListener())
+			holder, sender := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+			if row.held {
+				rig.takes(t, holder, sidesHolder, sidesRole)
+			}
+			rig.awaitHandoverIdle(t, sidesRole)
+			sides, moved := rig.deps.sides, false
+			last := sides.last
+			sides.last = func(ctx context.Context, stream, subject string) (bus.StreamValue, error) {
+				value, err := last(ctx, stream, subject)
+				if stream == bus.Stream && !moved {
+					moved = true
+					rig.moves(t, onService())
+					rig.stop()
+					rig.startService(t)
+					if row.held {
+						rig.claimsDirectly(t, sidesHolder, sidesRole)
+					}
+				}
+				return value, err
+			}
+			before := rig.storedByTheListener(t)
+			requireStatus(t, rig.publish(t, sender, sidesOther, sidesRole, "late"), row.status, "a send whose role moves before it is stored")
+			if !moved {
+				t.Fatal("UNKNOWN: the send asked for no cutoff of the log, so the role never moved")
+			}
+			after := rig.storedByTheListener(t)
+			maps.DeleteFunc(after, func(subject string, _ uint64) bool { return strings.HasPrefix(subject, keptCutoffs) })
+			if !maps.Equal(before, after) {
+				t.Errorf("the log of the listener went from %v to %v, want nothing stored there", before, after)
+			}
+			if copies := rig.mailOf(t, sidesRole); copies != 1 {
+				t.Errorf("the service holds %d copies of the message, want one", copies)
+			}
+		})
+	}
+}
+
+func TestACallInAStopIsDoneOnWhicheverSideServesAfterIt(t *testing.T) {
+	t.Parallel()
+	for _, after := range []roles.Group{onListener(), onService()} {
+		for _, act := range []struct {
+			name   string
+			status int
+			do     func(rig *sidesRig, t *testing.T, token string) *httptest.ResponseRecorder
+			done   func(rig *sidesRig, t *testing.T) (atListener, atService bool)
+		}{
+			{"a claim", http.StatusOK, func(rig *sidesRig, t *testing.T, token string) *httptest.ResponseRecorder {
+				return rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole})
+			}, func(rig *sidesRig, t *testing.T) (bool, bool) {
+				return rig.claimAtListener(t, sidesRole).HolderSessionID == sidesHolder, rig.storedHolder(t, sidesRole).session == sidesHolder
+			}},
+			{"a send", http.StatusAccepted, func(rig *sidesRig, t *testing.T, token string) *httptest.ResponseRecorder {
+				return rig.publish(t, token, sidesHolder, sidesRole, "in-a-stop")
+			}, func(rig *sidesRig, t *testing.T) (bool, bool) {
+				kept := 0
+				for subject, count := range rig.storedByTheListener(t) {
+					if strings.HasPrefix(subject, keptMessages) && !strings.HasPrefix(subject, keptCutoffs) {
+						kept += int(count)
+					}
+				}
+				return kept == 1, rig.mailOf(t, sidesRole) == 1
+			}},
+		} {
+			t.Run(act.name+" before "+string(after.Side), func(t *testing.T) {
+				t.Parallel()
+				rig := newSidesRig(t, onListener(sidesSmall), onListener())
+				token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+				rig.readsTheMove(t)
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() { answered <- act.do(rig, t, token) }()
+				testwait.Eventually(t, "the call to wait for the end of the stop", func() bool {
+					rig.deps.sides.mu.Lock()
+					defer rig.deps.sides.mu.Unlock()
+					return rig.deps.sides.changed != nil
+				})
+				if after.Side == roles.GroupService {
+					rig.moves(t, after)
+				} else {
+					rolestoretest.Serve(t, rig.admin, onListener(sidesSmall), after)
+				}
+				requireStatus(t, testwait.Receive(t, "the call to end", answered), act.status, act.name+" that came in the stop")
+				atListener, atService := act.done(rig, t)
+				if serves := after.Side == roles.GroupService; atListener == serves || atService != serves {
+					t.Errorf("%s is done at the listener: %t, at the service: %t, and %s serves the role", act.name, atListener, atService, after.Side)
+				}
+			})
+		}
+	}
+}
+
+func TestAClaimThatTheServiceNoLongerServesIsDoneAtTheListener(t *testing.T) {
+	t.Parallel()
+	rig := newSidesRig(t, onListener(sidesSmall), onService())
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	current := rig.readKeys.Load()
+	before := map[string]rolestore.GroupRead{}
+	for _, key := range roleKeys {
+		read, err := (*current)(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[key] = read
+	}
+	stale := readKey(func(_ context.Context, key string) (rolestore.GroupRead, error) { return before[key], nil })
+	rig.readKeys.Store(&stale)
+	rig.moves(t, onListener())
+	defer rig.atCall(1, func() { rig.readKeys.Store(current) })()
+	calls := rig.watchCalls(t)
+	requireStatus(t, rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole}), http.StatusOK, "a claim of a role that went back to the listener")
+	if heard := rig.heard(t, calls); len(heard) == 0 {
+		t.Error("UNKNOWN: the service got no call, so the listener knew of the move before it could be told")
+	}
+	if claim, lease := rig.claimAtListener(t, sidesRole), rig.storedHolder(t, sidesRole); claim.HolderSessionID != sidesHolder || lease.session != "" {
+		t.Errorf("the claim stands as %+v at the listener and as %+v at the service, want it at the listener alone", claim, lease)
+	}
+}
+
+func TestACutoffWithoutARecordOfAnyGroupStopsTheListener(t *testing.T) {
+	t.Parallel()
+	none := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
+	small, rest := holderCutoffSubject(contracts.CutoffSmall), holderCutoffSubject(contracts.CutoffRest)
+	for _, row := range []struct {
+		name    string
+		cutoffs map[string]string
+		unread  error
+		away    roleAway
+	}{
+		{"none", nil, nil, ""},
+		{"of the small group", map[string]string{small: `{"v":1,"number":7}`}, nil, roleStoresLost},
+		{"of every other role", map[string]string{rest: `{"v":1,"number":7}`}, nil, roleStoresLost},
+		{"of a move that nobody can number", map[string]string{rest: `{"v":1}`}, nil, roleStoresLost},
+		{"a value that no mover wrote", map[string]string{small: "ses_gone"}, nil, ""},
+		{"a store that does not answer", nil, errors.New("no answer"), roleKeyUnread},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRouterRig(t, none, none)
+			rig.last = func(_ context.Context, _, subject string) (bus.StreamValue, error) {
+				return bus.StreamValue{Data: []byte(row.cutoffs[subject])}, row.unread
+			}
+			rig.lookAll(t)
+			side := roles.GroupListener
+			if row.away != "" {
+				side = roles.GroupMoving
+			}
+			rig.require(t, "with that cutoff at the start", sidesRole, side, row.away)
+		})
+	}
+	for _, role := range []string{sidesSmall, sidesRole} {
+		t.Run("one that comes while the listener serves "+role, func(t *testing.T) {
+			t.Parallel()
+			rig := newRouterRig(t, none, none)
+			cutoffs := map[string]string{}
+			var asked []string
+			rig.last = func(_ context.Context, _, subject string) (bus.StreamValue, error) {
+				asked = append(asked, subject)
+				return bus.StreamValue{Data: []byte(cutoffs[subject])}, nil
+			}
+			rig.lookAll(t)
+			looked := len(rig.asked)
+			asked = nil
+			if err := rig.stillServes(t.Context(), rolelease.ActHeartbeat, role); err != nil || !slices.Equal(asked, []string{small, rest}) || len(rig.asked) != looked {
+				t.Errorf("without a cutoff the act hears %v after the cutoffs %q and %d reads of the records, want nothing but both cutoffs", err, asked, len(rig.asked)-looked)
+			}
+			cutoffs[small] = `{"v":1,"number":7}`
+			away, is := awayOf(rig.stillServes(t.Context(), rolelease.ActClaim, role))
+			if !is || away.why != roleStoresLost {
+				t.Errorf("once a cutoff stands the act hears %v, want that the stores of the role service are lost", away)
+			}
+		})
+	}
+}

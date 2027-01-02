@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -115,10 +117,7 @@ func (s *roleSides) stillServes(ctx context.Context, act rolelease.Act, role str
 	if s == nil {
 		return nil
 	}
-	_, err := s.mayGoOn(ctx, act, role, func(ctx context.Context, group contracts.CutoffGroup) (uint64, error) {
-		cutoff, err := s.holderCutoff(ctx, group)
-		return cutoff.Number, err
-	})
+	_, err := s.mayGoOn(ctx, act, role, storeMoves{s}.Cutoff)
 	return err
 }
 
@@ -140,33 +139,42 @@ func (k roleKey) note(atLeader bool) rolelease.GroupNote {
 	return k.group.Note(atLeader)
 }
 
-func (s *roleSides) mayGoOn(ctx context.Context, act rolelease.Act, role string, cutoffOf func(context.Context, contracts.CutoffGroup) (uint64, error)) (rolelease.GroupSight, error) {
+// mayGoOn asks for the cutoffs of both groups where no note was ever written. A mover writes one before the other side
+// serves, so as long as none stands, this listener serves each role as on a hub without a role service.
+func (s *roleSides) mayGoOn(ctx context.Context, act rolelease.Act, role string, cutoffOf store.RoleCutoffOf) (store.RoleSight, error) {
 	keys, atLeader := s.now(), false
 	if link := s.link(); keys.small.on != link || keys.rest.on != link {
 		keys, atLeader = s.freshKeys(ctx), true
 	}
-	var of contracts.CutoffGroup
-	var cutoff rolelease.Cutoff
+	var sight store.RoleSight
 	for ; ; keys, atLeader = s.freshKeys(ctx), true {
 		key, group, why := keys.keyOf(role)
 		if why != "" {
-			return rolelease.GroupSight{}, s.away(role, why)
+			return store.RoleSight{}, s.away(role, why)
 		}
-		sight := rolelease.GroupSight{Note: key.note(atLeader)}
-		if sight.Note.Side == rolelease.SideListener {
-			if group != of {
+		sight.Note = key.note(atLeader)
+		of := []contracts.CutoffGroup{group}
+		if key.none {
+			of = []contracts.CutoffGroup{contracts.CutoffSmall, contracts.CutoffRest}
+		}
+		switch {
+		case sight.Note.Side != rolelease.SideListener:
+			sight.Cutoff, sight.CutoffOf = rolelease.Cutoff{}, nil
+		case !slices.Equal(of, sight.CutoffOf):
+			cutoff := rolelease.Cutoff{Known: true}
+			for _, group := range of {
 				number, err := cutoffOf(ctx, group)
 				if err != nil {
 					away := s.away(role, roleCutoffUnread)
 					away.cause = err
 					return sight, away
 				}
-				of, cutoff = group, rolelease.Cutoff{Known: true, Number: number}
-				sight.Note.AtLeader = false
+				cutoff.Number = max(cutoff.Number, number)
 			}
-			sight.Cutoff = cutoff
+			sight.Cutoff, sight.CutoffOf = cutoff, of
+			sight.Note.AtLeader = key.none && cutoff.Number == 0
 		}
-		switch rolelease.MayGoOn(act, rolelease.SideListener, sight) {
+		switch rolelease.MayGoOn(act, rolelease.SideListener, sight.GroupSight) {
 		case rolelease.GoOnNow:
 			return sight, nil
 		case rolelease.GoOnReadLeader:
@@ -178,4 +186,35 @@ func (s *roleSides) mayGoOn(ctx context.Context, act rolelease.Act, role string,
 		}
 		return sight, s.away(role, roleCutOff)
 	}
+}
+
+type storeMoves struct{ *roleSides }
+
+func (m storeMoves) MayGoOn(ctx context.Context, act rolelease.Act, role string, cutoff store.RoleCutoffOf) (store.RoleSight, error) {
+	return m.mayGoOn(ctx, act, role, cutoff)
+}
+
+func (m storeMoves) Cutoff(ctx context.Context, group contracts.CutoffGroup) (uint64, error) {
+	cutoff, err := m.holderCutoff(ctx, group)
+	return cutoff.Number, err
+}
+
+func (m storeMoves) Notes(ctx context.Context) store.RoleNotes {
+	keys := m.now()
+	if !keys.small.none || keys.small.on != m.link() || keys.unfit(keys.small) != "" {
+		keys = m.freshKeys(ctx)
+	}
+	return func(role string) (rolelease.GroupNote, error) {
+		key, _, why := keys.keyOf(role)
+		if why != "" {
+			return rolelease.GroupNote{}, m.away(role, why)
+		}
+		return key.note(true), nil
+	}
+}
+
+func (m storeMoves) Unsure(role string, cause error) error {
+	away := m.away(role, roleCutoffUnread)
+	away.cause, away.maybeDone = cause, true
+	return away
 }

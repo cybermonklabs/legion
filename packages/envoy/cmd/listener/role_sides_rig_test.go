@@ -83,7 +83,7 @@ func (r *sidesRig) afterGuards(t *testing.T, asks int32, then func()) {
 			then()
 		}
 		return err
-	}, r.deps.sides.namesHolder)
+	}, r.deps.sides.namesHolder, storeMoves{r.deps.sides})
 }
 
 func (r *sidesRig) stopService(t *testing.T) {
@@ -207,7 +207,7 @@ func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 	r.deps.delivery.known = r.deps.known
 	r.deps.delivery.roleLaneElsewhere = r.met.NewCounter("test_role_lane_elsewhere_total", "for the test")
 	r.deps.presence = &presenceWriter{client: r.harness.client, clock: r.deps.clk(), logger: r.harness.config.logger, writes: newPresenceWrites(r.met)}
-	r.deps.registry.GuardRoles(sides.serves, sides.namesHolder)
+	r.deps.registry.GuardRoles(sides.serves, sides.namesHolder, storeMoves{sides})
 	r.rebuildRoutes()
 }
 

@@ -600,26 +600,7 @@ func (r *Registry) RoleClaimFromLeader(ctx context.Context, role string) (RoleCl
 }
 
 func (r *Registry) readRoleRecordFromLeader(ctx context.Context, role string) (claim RoleClaim, writeRev uint64, floorEpoch uint64, err error) {
-	roles := r.roles()
-	leader, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LeaderEntry, error) { return roles.ReadFromLeader(ctx, role) })
-	switch {
-	case answered && ctx.Err() != nil && errors.Is(err, ctx.Err()):
-		return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", DiagnosticName(role), ctx.Err())
-	case !answered, err != nil:
-		return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", DiagnosticName(role), err)
-	case leader.Kind == bus.LeaderAbsent:
-		return RoleClaim{}, 0, 0, nil
-	case leader.Kind == bus.LeaderMarker:
-		return RoleClaim{}, leader.Revision, parseHeaderEpoch(leader.Header), nil
-	case leader.Kind == bus.LeaderServerWritten:
-		return RoleClaim{}, 0, 0, fmt.Errorf("%w: role %s's key holds a message the server wrote", ErrMalformedRoleClaim, DiagnosticName(role))
-	}
-	claim, err = DecodeRoleClaim(leader.Value)
-	if err != nil {
-		return RoleClaim{}, 0, 0, err
-	}
-	claim.Revision = leader.Revision
-	return claim, leader.Revision, claim.epochFloor(), nil
+	return readRoleRecordFromLeaderOf(ctx, r.roles(), role)
 }
 
 func (r *Registry) readRoleRecordPastFromLeader(ctx context.Context, role string, writeRev uint64) (RoleClaim, uint64, uint64, error) {

@@ -76,7 +76,17 @@ type roleAwayError struct {
 func (e *roleAwayError) Unwrap() error { return e.cause }
 
 func (e *roleAwayError) Is(target error) bool {
-	return target == store.ErrServedElsewhere && e.why == roleAtService
+	switch target {
+	case store.ErrServedElsewhere:
+		return e.why == roleAtService
+	case store.ErrRoleMoved:
+		return e.moved()
+	}
+	return false
+}
+
+func (e *roleAwayError) moved() bool {
+	return !e.maybeDone && (e.why == roleMoves || e.why == roleAtService)
 }
 
 func (e *roleAwayError) Error() string {

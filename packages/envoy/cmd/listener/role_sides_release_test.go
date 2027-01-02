@@ -204,7 +204,7 @@ func TestARemovalOfAllThatStopsOnceARoleIsFreeSaysThatItMayHaveBeenCarriedOut(t 
 			return sides.away(role, roleKeyUnread)
 		}
 		return sides.serves(role)
-	}, sides.namesHolder)
+	}, sides.namesHolder, storeMoves{sides})
 	answer := rig.release(t, token, sidesHolder, "epoch-1")
 	requireStatus(t, answer, http.StatusServiceUnavailable, "a removal of all that stops at its second role")
 	if said := answer.Body.String(); !strings.Contains(said, "The call may have been carried out: send the same call again") || strings.Contains(said, "Nothing was stored or changed") {
@@ -213,7 +213,7 @@ func TestARemovalOfAllThatStopsOnceARoleIsFreeSaysThatItMayHaveBeenCarriedOut(t 
 	if first, second := rig.claimAtListener(t, sidesRole), rig.claimAtListener(t, sidesSmall); first.HolderSessionID != "" || second.HolderSessionID != sidesHolder {
 		t.Errorf("after the removal the claims are %+v and %+v, want the first role free and the second held", first, second)
 	}
-	rig.deps.registry.GuardRoles(sides.serves, sides.namesHolder)
+	rig.deps.registry.GuardRoles(sides.serves, sides.namesHolder, storeMoves{sides})
 	requireStatus(t, rig.release(t, token, sidesHolder, "epoch-1"), http.StatusOK, "the same removal again")
 	if second := rig.claimAtListener(t, sidesSmall); second.HolderSessionID != "" {
 		t.Errorf("after the same removal again the second role has the claim %+v", second)

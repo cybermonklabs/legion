@@ -1160,7 +1160,7 @@ func main() {
 	})
 	var lists *roleLists
 	if sides != nil {
-		registry.GuardRoles(sides.serves, sides.namesHolder)
+		registry.GuardRoles(sides.serves, sides.namesHolder, storeMoves{sides})
 		lists = &roleLists{registry: registry, sides: sides, dispatch: dispatchPrincipal}
 	}
 	mergeStateSubs.set(registry)

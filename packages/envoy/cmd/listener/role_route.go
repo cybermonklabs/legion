@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -75,11 +76,21 @@ func respondPassed(msg *nats.Msg, body []byte, header http.Header) error {
 }
 
 func movedMeanwhile(err error) bool {
-	if errors.Is(err, errRoleSideChanged) {
-		return true
+	if away, is := awayOf(err); is {
+		return away.moved()
 	}
-	away, is := awayOf(err)
-	return is && !away.maybeDone && (away.why == roleMoves || away.why == roleAtService)
+	return errors.Is(err, errRoleSideChanged) || errors.Is(err, store.ErrRoleMoved)
+}
+
+// movedSince is asked where the role service did not do a claim or a release. It says "try again" to both while the
+// listener serves the role.
+func (s *roleSides) movedSince(ctx context.Context, role string, side roleSide, err error) bool {
+	if _, is := awayOf(err); !is {
+		return false
+	}
+	s.freshKeys(ctx)
+	now := s.of(role)
+	return now.side != side.side || now.number != side.number
 }
 
 func (s *roleSides) atSide(ctx context.Context, call rolelease.Act, role string, passedOn bool, here func() error, there func(roleSide) error) error {
@@ -94,6 +105,9 @@ func (s *roleSides) atSide(ctx context.Context, call rolelease.Act, role string,
 			return s.away(role, roleMoves)
 		} else {
 			err = there(side)
+			if call == rolelease.ActClaim && s.movedSince(ctx, role, side, err) {
+				continue
+			}
 		}
 		if s == nil || !movedMeanwhile(err) {
 			return err
