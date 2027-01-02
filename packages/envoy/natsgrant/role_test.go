@@ -253,7 +253,7 @@ func TestAListenersEntryIsRefusedForAnotherKind(t *testing.T) {
 
 func TestAListenersEntryOfNotEveryProjectCallsNoRoleService(t *testing.T) {
 	calls := []string{"envoy.roles.v1.>"}
-	answers := natsgrant.ListenerAccountReplyPrefix("example-hub", native.RoleReplyToken)
+	answers := natsgrant.ListenerAccountReplyPrefix("example-hub", native.RoleReplyToken) + "."
 	hearsAnswers := func(entry string) bool { return strings.HasPrefix(entry, answers) }
 	for _, kind := range []string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDispatchListener} {
 		every, err := natsgrant.ListenerEntry(kind, "example-hub", storeWords, true)

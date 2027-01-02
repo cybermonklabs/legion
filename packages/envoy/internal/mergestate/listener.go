@@ -28,10 +28,9 @@ type Subscribers interface {
 	Read(ctx context.Context, pulls ...PullRequest) (Followers, error)
 }
 
-// Followers is what one Read of Subscribers found. Sessions reads the interest bucket anew at each call, and the
-// lists in the log as the Read found them, for the pull requests that the Read was given. Whole is false where
-// those lists could not be read, so a session that only the log knows is missing: a later scan then brings it the
-// conflict that stands.
+// Followers is what one Read of Subscribers found in the lists in the log. Sessions answers for the pull requests
+// that the Read was given. Whole is false where those lists could not be read, so sessions are missing: a later
+// scan then brings them the conflict that stands.
 type Followers interface {
 	Whole() bool
 	Sessions(p PullRequest) []string

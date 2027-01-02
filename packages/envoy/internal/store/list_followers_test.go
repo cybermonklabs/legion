@@ -192,6 +192,7 @@ func TestTheProgramCallIndexKeepsTopicsOutsideCIAndPullRequests(t *testing.T) {
 		t.Fatalf("team followers = %+v, %v", got, err)
 	}
 	lists.store(t, "ses_team", listentry.List{Topics: []string{"notifications.team.gadgets.>"}})
+	lists.holds(t, "a changed list", following("ses_team", "notifications.team.gadgets.>"))
 	lists.follows(t, "a changed list drops its former topic", false, topic)
 	lists.follows(t, "a changed list keeps a wildcard", true, "notifications.team.gadgets.all")
 	lists.store(t, "ses_team", listentry.List{Ended: "session"})
