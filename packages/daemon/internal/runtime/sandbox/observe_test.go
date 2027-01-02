@@ -108,8 +108,8 @@ func TestWaitingForClusterRoomCountsOnlyCurrentProjectIssuePods(t *testing.T) {
 		pod := podObject(name, name+"-pod", uid, issue, corev1.PodStatus{})
 		unscheduledBecause(older, inUse)(pod)
 		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, uid, modeRunning, issue), pod}, withTestBootTimeout(), withoutController())
-		if got, err := g.r.WaitingForClusterRoom(); err != nil || got != 1 {
-			t.Fatalf("pods waiting for room = %d, %v; want the issue pod that mounts no claim", got, err)
+		if got, err := g.r.WaitingForClusterRoom(); err != nil || got != 0 {
+			t.Fatalf("pods waiting for room = %d, %v; want none for a claim refusal on a claimless pod", got, err)
 		}
 	})
 }
@@ -366,17 +366,14 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			want: runtime.Alive,
 		},
 		{
-			row: "6 a pod still behind scheduling gates past the boot timeout",
-			objects: append(withPod(modeRunning, nil, recorded, sandboxUID, unscheduledFor(3*time.Second), func(p *corev1.Pod) {
-				p.Status.Conditions[0].Reason = "SchedulingGated"
-				p.Status.Conditions[0].Message = "waiting for scheduling gates"
-			}), &corev1.Event{
+			row: "6 unscheduled past the boot timeout",
+			objects: append(withPod(modeRunning, nil, recorded, sandboxUID, unscheduledFor(3*time.Second)), &corev1.Event{
 				ObjectMeta:     metav1.ObjectMeta{Name: name + ".1", Namespace: testNamespace},
 				InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: name, UID: recorded},
-				Type:           "Warning", Reason: "FailedScheduling", Message: "waiting for scheduling gates",
+				Type:           "Warning", Reason: "FailedScheduling", Message: "0/3 nodes are available: 3 node(s) had untolerated taint",
 			}),
 			want:   runtime.Gone,
-			detail: []string{"unscheduled for 3s, past the boot timeout 2s (PodScheduled=False SchedulingGated", "events: Warning FailedScheduling: waiting for scheduling gates"},
+			detail: []string{"unscheduled for 3s, past the boot timeout 2s (PodScheduled=False Unschedulable", "events: Warning FailedScheduling: 0/3 nodes are available: 3 node(s) had untolerated taint"},
 		},
 		{
 			row:     "6 unscheduled within the boot timeout is alive",

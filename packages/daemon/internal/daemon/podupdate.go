@@ -678,14 +678,17 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 			return err
 		}
 		group := s.machinesGroup(issue)
-		if scopeErr = s.endOutsideTaskScopesBeforeReplacement(ctx, pod, group); scopeErr != nil {
-			return fmt.Errorf("%w: %w", errReplacementNotDue, errors.Join(scopeErr, s.releaseRoundMembers(ctx, issue, recorded.Operation)))
-		}
 		if err := s.roundRoomLastWord(ctx, issue, round, group); err != nil {
 			if releaseErr := s.releaseRoundMembers(ctx, issue, recorded.Operation); releaseErr != nil {
 				s.log.Warn("supervise: cannot release a refused pod replacement's claims", "issue", issue, "round", round, "error", releaseErr)
 			}
 			return err
+		}
+		if err := pauseHolds(); err != nil {
+			return err
+		}
+		if scopeErr = s.endOutsideTaskScopesBeforeReplacement(ctx, pod, group); scopeErr != nil {
+			return fmt.Errorf("%w: %w", errReplacementNotDue, errors.Join(scopeErr, s.releaseRoundMembers(ctx, issue, recorded.Operation)))
 		}
 		return pauseHolds()
 	}
@@ -1664,7 +1667,8 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 	round := supervise.PodRoundAfter(pod, room.Withdrawals)
 	if sweep.roomWaits > 0 && room.ActiveFor < podUpdateRoomBound {
 		s.log.Info("supervise: no update round opens because "+podUpdateRoomReason,
-			"issue", issue, "pod", pod, "since", room.Since, "waits", sweep.roomWaits, "reasons", reasons)
+			"issue", issue, "pod", pod, "since", room.Since, "limit_at_if_unpaused", clock.now.Add(podUpdateRoomBound-room.ActiveFor).UTC(),
+			"waits", sweep.roomWaits, "reasons", reasons)
 		return podOpeningStep{roomHeld: true}
 	}
 	if inFlight, again := sweep.reposts(issue, round); again {

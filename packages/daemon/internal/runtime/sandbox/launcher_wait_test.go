@@ -435,10 +435,7 @@ func TestALaunchReplacesAPodItsNodeNeverStartedOncePastTheBootTimeout(t *testing
 			go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
 			status := notReadyToStart(g.now.Load().Add(tc.reported))
 			if tc.scheduledBefore > 0 {
-				status = func(p *corev1.Pod) {
-					p.Status = unscheduledFor(0)
-					p.Status.Conditions[0].Reason = "SchedulingGated"
-				}
+				status = func(p *corev1.Pod) { p.Status = unscheduledFor(0) }
 			}
 			g.pendingPod(name, status)
 			g.eventually("the store to hold the pod's status", func() bool {

@@ -133,7 +133,8 @@ func (s *supervision) roundRoomLastWord(ctx context.Context, issue, round string
 		return fmt.Errorf("%w: record the update round's withdrawal for cluster room: %w", errReplacementNotDue, err)
 	}
 	s.log.Info("supervise: update round withdrawn because "+podUpdateRoomReason,
-		"issue", issue, "pod", pod, "round", round, "since", room.Since, "waits", waits)
+		"issue", issue, "pod", pod, "round", round, "since", room.Since,
+		"limit_at_if_unpaused", now.Add(podUpdateRoomBound-room.ActiveFor).UTC(), "waits", waits)
 	s.endWithdrawnRoomRound(issue, round, group)
 	return errors.Join(errReplacementNotDue, errPodUpdateWithdrawn)
 }

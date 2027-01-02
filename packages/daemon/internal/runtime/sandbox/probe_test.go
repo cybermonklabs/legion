@@ -1532,6 +1532,33 @@ Output: mount.nfs: Connection timed out for ` + export + ` on /var/lib/kubelet/p
 	}
 }
 
+func TestSchedulingBlockRequiresCapacityReason(t *testing.T) {
+	t.Parallel()
+	boot := testOptions().BootTimeout
+	for _, tc := range []struct {
+		name, message string
+		wantRoom      bool
+	}{
+		{name: "cpu shortage", message: "0/3 nodes are available: 3 Insufficient cpu.", wantRoom: true},
+		{name: "memory shortage alongside a taint", message: "0/3 nodes are available: 1 node(s) had untolerated taint, 2 Insufficient memory.", wantRoom: true},
+		{name: "unprefixed measured capacity", message: "192 Insufficient cpu, 192 Insufficient memory, 2 node(s) were unschedulable, 227 node(s) had untolerated taint(s), 44 node(s) didn't match Pod's node affinity/selector", wantRoom: true},
+		{name: "ephemeral storage shortage", message: "0/3 nodes are available: 3 Insufficient ephemeral-storage.", wantRoom: true},
+		{name: "pod limit", message: "0/3 nodes are available: 3 Too many pods.", wantRoom: true},
+		{name: "taints", message: "0/3 nodes are available: 3 node(s) had untolerated taint."},
+		{name: "affinity", message: "0/3 nodes are available: 3 node(s) didn't match Pod's node affinity/selector. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."},
+		{name: "unknown reason", message: "0/3 nodes are available: 3 scheduling plugin declined placement."},
+		{name: "capacity words within an unrelated reason", message: "0/3 nodes are available: 3 scheduler plugin ruled out Insufficient cpu."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{}
+			unscheduledBecause(boot+time.Second, tc.message)(pod)
+			if got := schedulingBlockOf(pod, nil).waitingForRoom(rigNow, boot); got != tc.wantRoom {
+				t.Fatalf("waiting for room with %q = %t, want %t", tc.message, got, tc.wantRoom)
+			}
+		})
+	}
+}
+
 func TestProbeImageRefusesAClaimThatIsNotThere(t *testing.T) {
 	t.Parallel()
 	team := corev1.Volume{Name: "team", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "team-share"}}}

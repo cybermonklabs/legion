@@ -650,10 +650,20 @@ func schedulingBlockOf(pod *corev1.Pod, volumes []corev1.Volume) schedulingBlock
 		block.kind = schedulingUnboundClaims
 	case strings.Contains(c.Message, readWriteOncePodInUse) && mountsBlockClaim(volumes):
 		block.kind = schedulingClaimInUse
-	default:
+	case schedulerLacksCapacity(c.Message):
 		block.kind, block.since = schedulingCapacity, scheduledSince(pod, c)
 	}
 	return block
+}
+
+var schedulerCapacityReason = regexp.MustCompile(`(?:^|, )[1-9][0-9]* (?:Insufficient (?:cpu|memory|ephemeral-storage)|Too many pods)(?:, |\.?$)`)
+
+func schedulerLacksCapacity(message string) bool {
+	reasons, _, _ := strings.Cut(message, ". preemption: ")
+	if _, aggregate, ok := strings.Cut(reasons, " nodes are available: "); ok {
+		reasons = aggregate
+	}
+	return schedulerCapacityReason.MatchString(reasons)
 }
 
 func scheduledSince(pod *corev1.Pod, condition *corev1.PodCondition) time.Time {

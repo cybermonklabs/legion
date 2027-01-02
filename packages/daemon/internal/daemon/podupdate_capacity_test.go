@@ -154,6 +154,13 @@ func wantUnaskedRound(t *testing.T, rig *podUpdateRig, role claim.Role) supervis
 	return c
 }
 
+func wantCapacityLimit(t *testing.T, log map[string]any, want time.Time) {
+	t.Helper()
+	if got := log["limit_at_if_unpaused"]; got != want.Format(time.RFC3339) {
+		t.Errorf("the cluster room log gives the limit at %v, want %v if the project keeps running: %+v", got, want, log)
+	}
+}
+
 func TestARoundDoesNotOpenWhileAPodWaitsForRoom(t *testing.T) {
 	t.Parallel()
 	const worker = claim.RoleImplementer
@@ -184,6 +191,7 @@ func TestARoundDoesNotOpenWhileAPodWaitsForRoom(t *testing.T) {
 		if !start || !count || !drift {
 			t.Errorf("the capacity hold log = %+v, want its start %s, wait count 7, and would-be drift %q", logged, podUpdateStart, podUpdateDrift)
 		}
+		wantCapacityLimit(t, logged, podUpdateStart.Add(3*time.Hour))
 	}
 	answer, asked, err := rig.s.postRequestedPodUpdate(rig.ctx, podUpdateIssue)
 	if err == nil || !capacityReason(err.Error()) || answer.Opened || len(asked) != 0 {
@@ -283,7 +291,7 @@ func TestARoundAtItsEndIsWithdrawnWhileAPodWaitsForRoom(t *testing.T) {
 						role.role, c.UpdateRound, podOf(c.Locator), c.UpdateSignalledAt, c.UpdateTaskedAt, podUpdatePod)
 				}
 			}
-			wantCapacityLog(t, rig.logs.String()[logStart:], "withdraw")
+			wantCapacityLimit(t, wantCapacityLog(t, rig.logs.String()[logStart:], "withdraw"), rig.clock.Now().Add(3*time.Hour))
 			wantCapacityWithdrawalNotices(t, rig)
 			c := rig.awaitClaim(worker, "the task that the round held to be acknowledged", func(c supervise.Claim) bool {
 				return c.Pending != nil && c.Pending.ID == original.Pending.ID && !c.Pending.DeliveredAt.IsZero()
@@ -310,6 +318,87 @@ func TestARoundAtItsEndIsWithdrawnWhileAPodWaitsForRoom(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestAWithdrawnControllerRequestOpensAFreshRoundWhenRoomReturns(t *testing.T) {
+	t.Parallel()
+	const worker = claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(worker))
+	rig.ownsKeptVolume(roundPodMadeAt)
+	var waiting atomic.Int64
+	clusterRoomFor(rig, &waiting)
+	route := newPodUpdateRoute(t, rig.s, rig.sup, rig.log)
+	route.answered(podUpdateIssue, requestedRound)
+	original := rig.awaitInRound(worker, podUpdateRound)
+	rig.reportsNothingRunning(worker)
+
+	waiting.Store(1)
+	sweepCapacityRound(rig)
+	rig.awaitClaim(worker, "the controller's withdrawn round to end", func(c supervise.Claim) bool {
+		return c.UpdateRound == ""
+	})
+	wantCapacityWithdrawalNotices(t, rig)
+	sweepCapacityRound(rig)
+	rig.wantNoRound("after withdrawing the controller's request while the cluster is still full")
+	wantCapacityPodKept(t, rig, 1)
+
+	waiting.Store(0)
+	rig.clock.advance(time.Second)
+	sweepCapacityRound(rig)
+	fresh := wantUnaskedRound(t, rig, worker)
+	if fresh.UpdateRound == original.UpdateRound || fresh.UpdateReasons != original.UpdateReasons ||
+		!fresh.UpdateOpenedAt.Equal(rig.clock.Now()) || podOf(fresh.Locator) != podUpdatePod {
+		t.Fatalf("the first sweep with room reopened %+v, want a fresh controller-requested round on the kept pod", fresh)
+	}
+	rig.reportsNothingRunning(worker)
+	calls := rig.awaitReplacement(1, "when the fresh controller-requested round is due")
+	if len(calls) != 1 || podOf(calls[0].Pod.Locator) != podUpdatePod {
+		t.Fatalf("the fresh round replaced %+v, want exactly the kept pod %s", calls, podUpdatePod)
+	}
+}
+
+type roomWithOutsideScope struct {
+	clusterRoomTestRuntime
+	stops atomic.Int64
+}
+
+func (r *roomWithOutsideScope) StopTaskScope(context.Context, runtime.Locator, uint64) error {
+	r.stops.Add(1)
+	return nil
+}
+
+func TestRoomDisappearingDuringReplacementPreparationKeepsOutsideTasks(t *testing.T) {
+	t.Parallel()
+	const worker = claim.RoleImplementer
+	gate := newLastWordGate()
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+		return &heldPreparationStore{Store: st, gate: gate}
+	}}, readyWorker(worker))
+	rig.ownsKeptVolume(roundPodMadeAt)
+	scopeEnded := rig.bindOutsideTask(rig.claimOf(worker))
+	var waiting atomic.Int64
+	rt := &roomWithOutsideScope{clusterRoomTestRuntime: clusterRoomTestRuntime{Runtime: rig.rt, waiting: &waiting}}
+	rig.s.runtime = rt
+	rig.drifts(podUpdateDrift)
+	sweepCapacityRound(rig)
+	rig.awaitInRound(worker, podUpdateRound)
+	rig.reportsNothingRunning(worker)
+
+	swept := rig.sweepHeldAt(gate.entered)
+	waiting.Store(1)
+	close(gate.release)
+	testwait.Receive(t, "the replacement preparation to finish", swept)
+	if stopped, recorded := rt.stops.Load(), scopeEnded(); stopped != 0 || recorded {
+		t.Fatalf("the withdrawn round stopped %d outside task scopes (recorded end %t), want no stops or recorded ends", stopped, recorded)
+	}
+	rig.awaitClaim(worker, "the capacity withdrawal to end the round", func(c supervise.Claim) bool {
+		return c.UpdateRound == "" && c.PodReplacement == (supervise.PodReplacementHold{})
+	})
+	if n := rig.replacementRecords(); n != 0 {
+		t.Fatalf("the withdrawn round left %d replacement records, want none", n)
+	}
+	wantCapacityPodKept(t, rig, 1)
+	wantCapacityWithdrawalNotices(t, rig)
 }
 
 func wantCapacityWithdrawalNotices(t *testing.T, rig *podUpdateRig) {
@@ -607,10 +696,12 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 
 		bound := first.Add(4 * time.Hour)
 		for _, at := range []time.Time{first.Add(3 * time.Hour), bound.Add(-time.Second)} {
+			logStart := len(rig.logs.String())
 			rig.clockAt(at)
 			sweepCapacityRound(rig)
 			rig.wantNoRound("before three running hours of the capacity hold")
 			wantNoCapacityPodAction(t, rig)
+			wantCapacityLimit(t, wantCapacityLog(t, rig.logs.String()[logStart:], "no update round"), bound)
 		}
 		rig.clockAt(bound)
 		logStart := len(rig.logs.String())
