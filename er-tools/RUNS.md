@@ -11,8 +11,8 @@ Code: `infra-8402/edits-rules-wip` at `76ffb00535`. Nothing else is unpushed.
 
 ## Open
 
-1. `probe2.ts` (run with `probe.sh probe2.ts`) names each `replace` of the 413 examples that Go takes and the editor's code does not: 15 edits. At most 14 are a task item whose first paragraph is emptied before another paragraph, which is the writer's case that implementer-16 has. Find the cause of the others.
-2. Then finish `reply-draft.md` and post it under the comment `04f7da8f-df1e-43ec-8129-33a8551241b3` of INFRA-8402. Its numbers count edits and examples apart: each example gives up to four edits.
-3. Take in the four recorded answers. `refused` must not come back in the row `emptied-only-paragraph-of-a-task-item`.
+1. The reply to `04f7da8f-df1e-43ec-8129-33a8551241b3` is posted. 15 edits of 10 examples still differ (109, 111, 115, 131, 133, 136, 137, 140, 142 and 171), all in the writer: the first paragraph of a list item is emptied and another paragraph follows. implementer-16 has the repair in the next commit on `infra-8402/reading-editor-next`.
+2. Add a recorded row for the plain list item (example 171), beside `emptied-first-paragraph-of-a-task-item`.
+3. Take in the recorded answers of four rows. `refused` must not come back in the row `emptied-only-paragraph-of-a-task-item`.
 4. Read the Bazel results. `deadcode` names `pmdoc.LayoutOf` until `legion/INFRA-8402.reading-room` is joined.
-5. Merge implementer-16's commit from `infra-8402/reading-editor-next`, take rows out of `STILL_DIFFER`, run the full try and the 413 examples again.
+5. Merge the commit from `infra-8402/reading-editor-next`, take rows out of `STILL_DIFFER`, run the full try and the 413 examples again (`probe.sh probe2.ts` is the quick way).

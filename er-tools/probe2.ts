@@ -8,7 +8,7 @@ const ROWS = "H4sIALEAOWsC/+y9227jypIt+r6/wqjzluhuiHdpAWcD5wrs935rNUTOsuYso2taXr
 
 test("probe", async () => {
   const text = await createServerText(serverBlockSchema);
-  const rows = Buffer.from(gunzipSync(Buffer.from(ROWS, "base64"))).toString("utf8").split("\n").map(recordedEdit);
+  const rows = Buffer.from(gunzipSync(Buffer.from(ROWS, "base64"))).toString("utf8").split("\n").filter(Boolean).map(recordedEdit);
   let same = 0;
   for (const row of rows) {
     try {
