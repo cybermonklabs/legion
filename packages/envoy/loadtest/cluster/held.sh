@@ -573,7 +573,7 @@ held_bus_differs() {
 }
 
 held_bus_up() {
-  local claims=() pod held words="the run's NATS stays"
+  local claims=() pod held held_log words="the run's NATS stays"
   held_bus_wants
   if "$BUS_NEW"; then
     HUB_CLAIM_GI=$BUS_GI
@@ -600,7 +600,8 @@ held_bus_up() {
   if "$BUS_NEW"; then
     bus_apply
     held=$(state .postgres.volume)
-    hub_claims_wait "${held%Gi}" tenfold
+    held_log=$(state ".postgres.log_volume // \"$PG_LOG_VOLUME_DEFAULT\"")
+    hub_claims_wait "${held%Gi}" "${held_log%Gi}" tenfold
     bus_ready
   else
     listeners_apply

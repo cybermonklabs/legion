@@ -82,6 +82,10 @@ for d in yaml.safe_load_all(open(sys.argv[1])):
             for n in range(spec.get("replicas", 1)):
                 made.append({"kind": "PersistentVolumeClaim", "metadata": {"name": "%s-%s-%d" % (c["metadata"]["name"], key[1], n),
                     "labels": c["metadata"].get("labels", {})}})
+        for v in (spec.get("template", {}).get("spec") or {}).get("volumes") or []:
+            for n in range(spec.get("replicas", 1) if "ephemeral" in v else 0):
+                made.append({"kind": "PersistentVolumeClaim", "metadata": {"name": "%s-%d-%s" % (key[1], n, v["name"]),
+                    "labels": v["ephemeral"]["volumeClaimTemplate"]["metadata"].get("labels", {})}})
         if o["kind"] in ("Deployment", "StatefulSet", "Job"):
             made.append({"kind": "Pod", "metadata": {"name": key[1] + "-x7k2p", "labels": spec["template"]["metadata"].get("labels", {})}})
 print(json.dumps(made))
@@ -171,7 +175,8 @@ pass "end-run fails, naming it, where a part named as the run's carries no run l
 
 incluster=$(jq -c --arg run "$run" '[.[] | .metadata.name |= (sub("^own7-"; "") | sub("-own7-nats"; "-nats"))]
   + [{kind: "StatefulSet", metadata: {name: "postgres", labels: {"dispatch-loadtest/run": $run}}},
-     {kind: "PersistentVolumeClaim", metadata: {name: "data-postgres-0", labels: {"dispatch-loadtest/run": $run}}}]' <<<"$objects")
+     {kind: "PersistentVolumeClaim", metadata: {name: "data-postgres-0", labels: {"dispatch-loadtest/run": $run}}},
+     {kind: "PersistentVolumeClaim", metadata: {name: "postgres-0-private-log", labels: {"dispatch-loadtest/run": $run}}}]' <<<"$objects")
 fill "$incluster"
 end_run "$end_run_store" --run "$run" --at "$at"
 { ((RC == 0)) && [ "$(names)" = "$others_names" ]; } ||
@@ -212,8 +217,8 @@ main() {
     jq -n --arg kind "${o%%/*}" --arg name "${o#*/}" --arg r "$LONE_RUN" "{items: [{kind: \$kind, metadata: {name: \$name, labels: {\"dispatch-loadtest/run\": \$r}}}]}" >"$STORE"
     printf "%s %s\n" "$o" "$(end_run_ids own7 "")"
   done
-}' StatefulSet/own7-postgres Service/own7-postgres PersistentVolumeClaim/own7-data-own7-postgres-0 Secret/own7-postgres-credentials Secret/own7-loadtest-run-state
-{ ((RC == 0)) && [ "$(grep -c " $run\$" "$tmp/out")" = 5 ]; } || fail "end-run does not find a named run by each part of its own Postgres or its kept state alone: exit $RC: $(cat "$tmp/out")"
+}' StatefulSet/own7-postgres Service/own7-postgres PersistentVolumeClaim/own7-data-own7-postgres-0 PersistentVolumeClaim/own7-postgres-0-private-log Secret/own7-postgres-credentials Secret/own7-loadtest-run-state
+{ ((RC == 0)) && [ "$(grep -c " $run\$" "$tmp/out")" = 6 ]; } || fail "end-run does not find a named run by each part of its own Postgres or its kept state alone: exit $RC: $(cat "$tmp/out")"
 pass "end-run finds a named run of which one part of its Postgres or its kept state alone is left"
 
 # shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
@@ -258,6 +263,11 @@ for doc in yaml.safe_load_all(open(sys.argv[1])):
                 name = "%s-%s-%d" % (claim["metadata"]["name"], meta["name"], n)
                 made["PersistentVolumeClaim", name] = {"kind": "PersistentVolumeClaim",
                     "metadata": {"name": name, "labels": claim["metadata"].get("labels", {})}}
+        for volume in (spec.get("template", {}).get("spec") or {}).get("volumes") or []:
+            for n in range(spec.get("replicas", 1) if "ephemeral" in volume else 0):
+                name = "%s-%d-%s" % (meta["name"], n, volume["name"])
+                made["PersistentVolumeClaim", name] = {"kind": "PersistentVolumeClaim",
+                    "metadata": {"name": name, "labels": volume["ephemeral"]["volumeClaimTemplate"]["metadata"].get("labels", {})}}
 print(json.dumps(list(made.values())))
 PY
   ) || fail "$what's created objects do not parse"
