@@ -273,17 +273,15 @@ type intentLane struct {
 // ones for the rest of the pass, whatever changed since (earlierUnreadIntentSQL). Once one settled,
 // the pass ends and is due again at once, since that may free an older intent that it held back (D2)
 // or the rest of its lane.
-//
-// Returns again (an intent settled, so the pass is due at once), failed (a read or a relay failed)
-// and fenced (the publisher hold was lost or its deadline passed).
-func (o *Outbox) relayDueIntents(ctx context.Context, hold fence) (again, failed, fenced bool) {
+func (o *Outbox) relayDueIntents(ctx context.Context, hold fence) intentPassEnd {
 	if o.deps.Intents == nil || ctx.Err() != nil {
-		return false, false, false
+		return intentPassEnd{}
 	}
 	if o.pastDeadline(hold) {
-		return false, false, true
+		return intentPassEnd{fenced: true}
 	}
 	relayOnly := o.deps.Publisher == nil
+	var pass intentPassEnd
 	var last *model.DeliveryIntent
 	for {
 		intents, err := o.loadDuePassIntents(ctx, relayOnly, last)
@@ -291,22 +289,38 @@ func (o *Outbox) relayDueIntents(ctx context.Context, hold fence) (again, failed
 			if ctx.Err() == nil {
 				slog.Error("dispatch outbox: read due delivery intents", "instance", o.instance, "error", err)
 			}
-			return false, true, false
+			pass.failed = true
+			return pass
 		}
-		settled, readFailed, lost := o.relayPassIntents(ctx, hold, intents, relayOnly)
-		failed = failed || readFailed
-		if lost || settled || len(intents) < batchSize || ctx.Err() != nil {
-			return settled && !lost, failed, lost
+		pass.join(o.relayPassIntents(ctx, hold, intents, relayOnly))
+		if pass.fenced || pass.settled || len(intents) < batchSize || ctx.Err() != nil {
+			return pass
 		}
 		last = &intents[len(intents)-1]
 	}
 }
 
+// intentPassEnd is how an intent pass, one read of it or one lane ended. settled says that an intent settled, so the
+// pass is due at once, failed that a read or a relay failed, and fenced that the publisher hold was lost or its deadline
+// passed. leftWaiting says that a relay left its intent waiting and recorded no time for the next try: its send limit
+// passed before the send, its bound proved not passed yet, or another sender holds the attempt. Nothing tells the pass
+// when such an intent can go on, so it comes back for it as it does after a failure.
+type intentPassEnd struct {
+	settled, failed, leftWaiting, fenced bool
+}
+
+func (end *intentPassEnd) join(other intentPassEnd) {
+	end.settled = end.settled || other.settled
+	end.failed = end.failed || other.failed
+	end.leftWaiting = end.leftWaiting || other.leftWaiting
+	end.fenced = end.fenced || other.fenced
+}
+
 // relayPassIntents relays the intents one read of the intent pass answered, in their lanes, and
-// reports whether one settled, whether a relay failed and whether the hold was lost.
+// answers how those ended together.
 func (o *Outbox) relayPassIntents(
 	ctx context.Context, hold fence, intents []model.DeliveryIntent, relayOnly bool,
-) (settledAny, failed, fenced bool) {
+) (read intentPassEnd) {
 	// One resolution of the roles these intents name, which their destination keys and
 	// their copy-rule reads share.
 	roleHolders := o.resolveIntentPassRoles(ctx, intents)
@@ -340,12 +354,11 @@ func (o *Outbox) relayPassIntents(
 			// trip poolguard.ErrNestedAcquire.
 			workerCtx := poolguard.ForConcurrentWorker(workers)
 			for lane := range queue {
-				laneFailed, laneFenced, laneSettled := o.relayIntentLane(workerCtx, hold, passDeps, lane, relayOnly)
+				end := o.relayIntentLane(workerCtx, hold, passDeps, lane, relayOnly)
 				mu.Lock()
-				failed, fenced = failed || laneFailed, fenced || laneFenced
-				settledAny = settledAny || laneSettled
+				read.join(end)
 				mu.Unlock()
-				if laneFenced {
+				if end.fenced {
 					stopWorkers()
 				}
 			}
@@ -359,7 +372,7 @@ func (o *Outbox) relayPassIntents(
 	}
 	close(queue)
 	wg.Wait()
-	return settledAny, failed, fenced
+	return read
 }
 
 // relayIntentLane relays one lane's intents in the lane's order, up to chainRelayWindow of them at
@@ -377,13 +390,13 @@ func (o *Outbox) relayPassIntents(
 // intent pending and stops the lane.
 // An intent already relaying behind one that did not settle is stopped by its turn before its send
 // and leaves its intent pending, with no try counted. The answers are
-// read in the lane's order: a settled intent sets settledAny, a relay error or a failed copy-rule
-// read sets failed, a refused fence or a passed deadline sets fenced, and a relay its turn stopped
-// counts nothing; every relay the lane started has answered before it returns. deps carries the
-// kill seams the relay's fence fires.
+// read in the lane's order: a settled intent sets settled, a relay error or a failed copy-rule
+// read sets failed, a refused fence or a passed deadline sets fenced, an intent left waiting with no
+// time for its next try sets leftWaiting, and a relay its turn stopped counts nothing; every relay
+// the lane started has answered before it returns. deps carries the kill seams the relay's fence fires.
 func (o *Outbox) relayIntentLane(
 	ctx context.Context, hold fence, deps Deps, lane intentLane, relayOnly bool,
-) (failed, fenced, settledAny bool) {
+) (end intentPassEnd) {
 	// relaying are the answers of the relays in flight, in the lane's order; last is the turn of
 	// the latest relay launched, which the next one waits on.
 	var relaying []<-chan laneAnswer
@@ -397,7 +410,7 @@ func (o *Outbox) relayIntentLane(
 				break
 			}
 			if o.pastDeadline(hold) {
-				fenced, stopped = true, true
+				end.fenced, stopped = true, true
 				break
 			}
 
@@ -414,7 +427,7 @@ func (o *Outbox) relayIntentLane(
 						slog.Error("dispatch outbox: read copy rule for delivery intent",
 							"instance", o.instance, "intent_id", intent.ID, "error", err)
 					}
-					failed, stopped = true, true
+					end.failed, stopped = true, true
 					break
 				}
 				if by != nil {
@@ -428,7 +441,7 @@ func (o *Outbox) relayIntentLane(
 			next++
 		}
 		if len(relaying) == 0 {
-			return failed, fenced, settledAny
+			return end
 		}
 		answer := <-relaying[0]
 		relaying = relaying[1:]
@@ -437,17 +450,18 @@ func (o *Outbox) relayIntentLane(
 			// An intent before it did not settle, which stopped the lane already: this one made
 			// no send and left its intent as it found it.
 		case errors.Is(answer.err, errIntentFenced):
-			fenced, stopped = true, true
+			end.fenced, stopped = true, true
 		case answer.err != nil:
 			if ctx.Err() == nil {
 				slog.Error("dispatch outbox: relay delivery intent",
 					"instance", o.instance, "intent_id", answer.intent.ID, "error", answer.err)
 			}
-			failed, stopped = true, true
+			end.failed, stopped = true, true
 		case answer.outcome.Settled:
-			settledAny = true
+			end.settled = true
 		default:
 			stopped = true
+			end.leftWaiting = end.leftWaiting || !answer.outcome.Retry || answer.outcome.SendWindowPassed
 		}
 	}
 }
@@ -576,8 +590,9 @@ type intentPassDue struct {
 }
 
 // nextIntentPass reads, on the database's clock, the moment nothing notifies the intent pass of:
-// the earliest back-off of a pending delivery intent the pass can take. A pass that failed is
-// tried again retry.BaseDelay later and does not read it.
+// the earliest back-off of a pending delivery intent the pass can take. A pass that failed, or that
+// left an intent waiting with no time for its next try (intentPassEnd), is tried again
+// retry.BaseDelay later and does not read it.
 //
 // A back-off already past is no wait at all, and the pass arms retry.BaseDelay for it instead: a
 // pass reads those intents and may settle none of them - an attempt another sender holds, a key
@@ -588,8 +603,8 @@ type intentPassDue struct {
 // The claims' renewal is no part of it: keepIntentClaimsRenewed renews on a ticker of its own,
 // and an intent whose claim cannot be renewed - its attempt answered by a reply, settled by a
 // delete, or taken by another sender - would be read here as due at once, pass after pass.
-func (o *Outbox) nextIntentPass(ctx context.Context, failed bool) intentPassDue {
-	if failed {
+func (o *Outbox) nextIntentPass(ctx context.Context, pass intentPassEnd) intentPassDue {
+	if pass.failed || pass.leftWaiting {
 		return intentPassDue{relay: retry.BaseDelay, relaying: true}
 	}
 	eligibility := ""
@@ -648,20 +663,20 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 	due := true
 	for {
 		if due {
-			again, failedPass, fenced := o.relayDueIntents(ctx, hold)
+			pass := o.relayDueIntents(ctx, hold)
 			if ctx.Err() != nil {
 				return
 			}
-			if fenced {
+			if pass.fenced {
 				close(lost)
 				return
 			}
-			due = again
+			due = pass.settled
 			stopTimer()
 			if due {
 				continue
 			}
-			next := o.nextIntentPass(ctx, failedPass)
+			next := o.nextIntentPass(ctx, pass)
 			if next.relaying {
 				timer = o.clock.NewTimer(next.relay)
 				elapsed = timer.C()

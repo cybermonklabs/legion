@@ -83,9 +83,8 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 						t.Fatalf("the event scan ended %+v", end)
 					}
 				} else {
-					_, failed, fenced := box.relayDueIntents(context.Background(), unfenced{})
-					if failed || fenced {
-						t.Fatalf("the intent pass failed=%v fenced=%v", failed, fenced)
+					if pass := box.relayDueIntents(context.Background(), unfenced{}); pass.failed || pass.fenced {
+						t.Fatalf("the intent pass failed=%v fenced=%v", pass.failed, pass.fenced)
 					}
 				}
 
@@ -232,8 +231,8 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 		t.Fatalf("publish the messages' events: %v", err)
 	}
 	box := holding(t, rig.deps(t))
-	if _, failed, fenced := box.relayDueIntents(context.Background(), unfenced{}); failed || fenced {
-		t.Fatalf("the intent pass failed=%v fenced=%v", failed, fenced)
+	if pass := box.relayDueIntents(context.Background(), unfenced{}); pass.failed || pass.fenced {
+		t.Fatalf("the intent pass failed=%v fenced=%v", pass.failed, pass.fenced)
 	}
 	if sends := listener.sendsUnder(fresh.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
 		t.Fatalf("the fresh control's sends = %v, want one stored send", sends)
