@@ -193,6 +193,49 @@ func TestBranchComparisonsOfARenamedRepositoryRunTogether(t *testing.T) {
 	}
 }
 
+func TestARateLimitEndsTheComparisonsOfALinkedRepository(t *testing.T) {
+	t.Parallel()
+	const atOnce, results = 8, 12
+	pair := newParityPair(t, apitest.FixtureAppPEM(t))
+	issue := pair.Issue(t, "RLL", apitest.AfterMergeAndDefaultChecks)
+	var commits []string
+	for index := range results {
+		commits = append(commits, fmt.Sprintf("%040x", 0xc0000000+index))
+	}
+	pair.github.linksTo(parityLinked{held: commits, states: map[int]string{9: "merged"}})
+	pair.each(func(stack *parityStack) { storeLinkedMerge(t, stack, issue) })
+	for _, sha := range commits {
+		pair.Record(t, issue, "k5", sha)
+	}
+	calls := map[*parityStack]*openCalls{}
+	pair.each(func(stack *parityStack) {
+		held := newOpenCalls(atOnce)
+		calls[stack] = held
+		stack.github.intercepts(func(w http.ResponseWriter, _ *http.Request, route string) bool {
+			if route != parityCompare {
+				return false
+			}
+			held.hold()
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 77."}`)
+			return true
+		})
+	})
+	read := pair.Read(t, issue, "a read that GitHub refuses for a rate limit")
+	for _, stack := range []*parityStack{pair.writer, pair.readOnly} {
+		if asked := calls[stack].asked.Load(); asked == 0 || asked > atOnce {
+			t.Errorf("%s asked for %d comparisons of %d results, want no more than the %d that were open when GitHub refused the first", stack.who, asked, results, atOnce)
+		}
+	}
+	for _, result := range apitest.CheckOf(t, read.writer, "k5").Results {
+		if stood := result.CommitStands; stood.Answer != model.CommitUnknown || stood.Reason != model.ReasonReadFailed {
+			t.Errorf("the result at %s stands %q for %q, want %q for %q", result.CommitSHA, stood.Answer, stood.Reason, model.CommitUnknown, model.ReasonReadFailed)
+		}
+	}
+}
+
 func TestALinkedRepositorysResultsAskGitHubOnlyForTheAnswersTheyUse(t *testing.T) {
 	t.Parallel()
 	const (
@@ -342,6 +385,27 @@ func TestALinkedRepositorysResultsAskGitHubOnlyForTheAnswersTheyUse(t *testing.T
 				"s1 result 2 other_commit",
 				"s2 result 3 other_commit",
 				"s2 result 4 other_commit",
+			},
+		},
+		{
+			name:    "GitHub fails one of three comparisons",
+			checks:  apitest.AfterMergeAndDefaultChecks,
+			before:  storeLinkedMerge,
+			results: []recorded{{check: "k5", commit: one}, {check: "k5", commit: two}, {check: "k5", commit: three}},
+			after: func(_ *testing.T, stack *parityStack, _ string) {
+				stack.github.intercepts(func(w http.ResponseWriter, r *http.Request, route string) bool {
+					fails := route == parityCompare && strings.Contains(r.PathValue("basehead"), two)
+					if fails {
+						w.WriteHeader(http.StatusInternalServerError)
+					}
+					return fails
+				})
+			},
+			calls: map[string]int{parityRepository: 1, linkedRepository: 1, linkedCompare: 3},
+			stands: []string{
+				"k5 result 0 at_basis branch main of acme/tools",
+				"k5 result 1 unknown acme/tools read_failed",
+				"k5 result 2 other_commit acme/tools",
 			},
 		},
 		{

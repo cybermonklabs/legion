@@ -26,13 +26,7 @@ func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, checks
 			continue
 		}
 		compared := c.comparisonOf(ctx, check)
-		if compared.mergeUnread != "" {
-			continue
-		}
 		for _, result := range check.Results {
-			if _, decided := c.standsWithoutBranch(ctx, *check, compared, result); decided {
-				continue
-			}
 			target, _, decided := c.branchTargetOf(ctx, *check, compared, result)
 			if decided || target.exact {
 				continue
@@ -74,9 +68,6 @@ func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, checks
 func (c *ComparisonReader) commitStands(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
-	if stands, decided := c.standsWithoutBranch(ctx, check, compared, result); decided {
-		return stands
-	}
 	target, stands, decided := c.branchTargetOf(ctx, check, compared, result)
 	if decided {
 		return stands
@@ -207,6 +198,9 @@ type branchTarget struct {
 func (c *ComparisonReader) branchTargetOf(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) (target branchTarget, stands model.ResultCommitStands, decided bool) {
+	if stands, decided := c.standsWithoutBranch(ctx, check, compared, result); decided {
+		return branchTarget{}, stands, true
+	}
 	exactRefs := compared.exactRefs
 	repo, answered := c.RepositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
