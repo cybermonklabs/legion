@@ -421,7 +421,7 @@ func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	var north string
 	for id, window := range windows {
 		if strings.Contains(window, "north harbour") {
-			north = id
+			north = document.ID + "#" + id
 		}
 	}
 	zeroed, err := database.Pool.Exec(context.Background(), `update meaning_vectors set embedding = array_fill(0::real, array[1536])::vector::halfvec(1536)

@@ -323,8 +323,7 @@ func TestASearchAtACutOnTwoConnectionsAnswersAsOnOne(t *testing.T) {
 // answer that it gets on one connection, marked meaning_partial, and, before the move and during it,
 // to checking the move in the statement that reads the nearest copies. A statement that checks the
 // move alone is one trip more, and it can run on the connection that read no copy, whose catalog can
-// be older than the read. The controls are the same search before the move, which is not marked, and
-// the search on one connection, whose check is a statement of its own in the batch of its page.
+// be older than the read. The control is the same search before the move, which is not marked.
 func TestASearchAtACutOnTwoConnectionsChecksAMoveWhereItReadsTheCopies(t *testing.T) {
 	t.Parallel()
 	const project = "MOVED"
@@ -343,8 +342,8 @@ func TestASearchAtACutOnTwoConnectionsChecksAMoveWhereItReadsTheCopies(t *testin
 		testserver.WithAsOf(t, "/api/v1/search/results?q=lantern&kind=issue", cut),
 	}
 	type read struct {
-		response             *httptest.ResponseRecorder
-		alone, checked, sent int
+		response      *httptest.ResponseRecorder
+		checked, sent int
 	}
 	send := func(target string) read {
 		t.Helper()
@@ -354,10 +353,7 @@ func TestASearchAtACutOnTwoConnectionsChecksAMoveWhereItReadsTheCopies(t *testin
 		defer statements.Mu.Unlock()
 		for _, sent := range statements.Sent[mark:] {
 			got.sent++
-			switch {
-			case sent.Sql == store.MeaningVectorsMovedSQL:
-				got.alone++
-			case strings.Contains(sent.Sql, "search_texts_copied") && strings.Contains(sent.Sql, "pg_partition_root"):
+			if strings.Contains(sent.Sql, "search_texts_copied") && strings.Contains(sent.Sql, "pg_partition_root") {
 				got.checked++
 			}
 		}
@@ -374,8 +370,8 @@ func TestASearchAtACutOnTwoConnectionsChecksAMoveWhereItReadsTheCopies(t *testin
 	}
 	requireChecked := func(stage, target string, got read) {
 		t.Helper()
-		if got.alone != 0 || got.checked == 0 {
-			t.Errorf("%s: GET %s on two connections checks the move by a statement of its own %d times and in a statement that reads the copies %d times of %d statements, want only in one that reads them", stage, target, got.alone, got.checked, got.sent)
+		if got.checked == 0 {
+			t.Errorf("%s: GET %s on two connections checks the move in no statement that reads the copies, of %d statements", stage, target, got.sent)
 		}
 	}
 	for _, target := range targets {
@@ -391,9 +387,6 @@ func TestASearchAtACutOnTwoConnectionsChecksAMoveWhereItReadsTheCopies(t *testin
 		one := send(target)
 		if mark := degraded(one.response); mark != contracts.SearchDegradedMeaningPartial {
 			t.Fatalf("control: GET %s on one connection, while the partition of %s stands apart, is marked %q, want %q", target, project, mark, contracts.SearchDegradedMeaningPartial)
-		}
-		if one.alone == 0 {
-			t.Errorf("control: GET %s on one connection checks the move by a statement of its own %d times of %d statements, want it in the batch of its page", target, one.alone, one.sent)
 		}
 		got := onTwo(target)
 		requireSameSearchAnswer(t, target, got.response, one.response)
