@@ -33,7 +33,10 @@ func insertSearchFileVersion(artifact string, number int, text string) []searchI
 	return []searchItemsStatement{searchItemsSQL(`
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
 		values ($1, $2, convert_to($3, 'UTF8'), 'text/plain', octet_length($3), encode(sha256(convert_to($3, 'UTF8')), 'hex'), '[]')`,
-		artifact, number, text)}
+		artifact, number, text),
+		searchItemsSQL(`
+		insert into events (artifact_id, seq, type, actor, payload, notify)
+		values ($1, $2, 'artifact.version', $3, '{}', false)`, artifact, number, searchItemsAuthorJSON)}
 }
 
 func insertSearchFile(id, slug, text string) []searchItemsStatement {
@@ -45,6 +48,7 @@ func insertSearchFile(id, slug, text string) []searchItemsStatement {
 
 func deleteSearchFile(id string) []searchItemsStatement {
 	return []searchItemsStatement{
+		searchItemsSQL(`delete from events where artifact_id = $1`, id),
 		searchItemsSQL(`delete from artifact_versions where artifact_id = $1`, id),
 		searchItemsSQL(`delete from artifacts where id = $1`, id),
 	}
@@ -281,6 +285,9 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 						kind = "a file's deletion"
 					}
 					latencies[kind] = append(latencies[kind], read.Sub(write.sent))
+					if took := read.Sub(write.sent); took > 1500*time.Millisecond {
+						t.Logf("SLOW the %s of %s: %v, last of its round: %t", stage.name, kind, took.Round(time.Millisecond), write.item.key.id == run[len(run)-1].key.id)
+					}
 				case bounded && read.After(giveUpAt):
 					t.Fatalf("the %s of %s %s is not in search_items %v after it was sent, and the test binary's deadline is near",
 						stage.name, write.item.key.kind, write.item.key.id, read.Sub(write.sent).Round(time.Millisecond))
