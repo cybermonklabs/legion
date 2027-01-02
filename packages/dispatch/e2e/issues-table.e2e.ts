@@ -26,7 +26,6 @@ import {
 import { contrastOf, expectReadable } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
-import { insertMenu } from "./document-pages";
 import {
   chooseDisplay,
   control,
@@ -47,6 +46,7 @@ import { blankPlaces, withFontlessPage } from "./fontless";
 import {
   discardPending,
   dismissBanner,
+  offerReload,
   openWithFloats,
   refuseChanges,
   refuseStartNext,
@@ -756,8 +756,7 @@ test("with the update banner shown, every control of the selection bar takes a p
     const page = await context.newPage();
     await serveNextBuild(page);
     await page.goto("/projects/CORE/issues");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(updateBanner(page)).toBeVisible();
+    await offerReload(page);
     await page.getByRole("checkbox", { name: `Select ${other.key}`, exact: true }).check();
     const bar = page.getByRole("toolbar");
     await expect(bar.getByRole("button")).toHaveText([
@@ -797,8 +796,7 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
     await page.setViewportSize({ width: 1600, height: 1000 });
     await routeFloats(page, refused.key);
     await page.goto("/projects/CORE/issues");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
+    await offerReload(page);
     const select = (key: string) =>
       page.getByRole("checkbox", { name: `Select ${key}`, exact: true });
     await refuseStartNext(page, refused.key);
@@ -2046,14 +2044,17 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
         const grey = await themeGround(page, "--color-surface-muted");
         const white = await themeGround(page, "--color-surface");
         const triangles = lines.getByRole("button", { name: /^(?:Open|Close) / });
-        if (path === "/priorities") {
-          for (const triangle of await triangles.all()) await triangle.click();
-          await expect(lines.first()).toContainText("No description is written.");
-          await expect(lines.last().locator("[data-proof-block-name]")).toHaveText("callout");
-        } else await expect(lines.locator("[data-priority-source]")).toHaveCount(2);
+        if (path !== "/priorities")
+          await expect(lines.locator("[data-priority-source]")).toHaveCount(2);
         for (let at = 0; at < count; at += 1) {
           const where = `${path} in ${colorScheme}, row ${at + 1}`;
           const line = lines.nth(at);
+          if (path === "/priorities") {
+            await line.getByRole("button", { name: /^Open / }).click();
+            await expect(line.getByRole("textbox", { name: "Description of " })).toHaveText(
+              [/^$/, /^callout/][at] ?? ""
+            );
+          }
           await page.mouse.move(0, 0);
           await expectClear(line, `${where} at rest`);
           expect(await pinnedGrounds(line), `${where}, pinned cells at rest`).toEqual(
@@ -2090,7 +2091,7 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
 });
 
 // SLOW(>=2s): load the Priorities table and wait for a search while a description is written.
-test("in dark the # list and the Insert menu that open in a priority's row keep their own grey under the mouse", async ({
+test("in dark the # list that opens in a priority's row keeps its own grey under the mouse, and its words can be read", async ({
   browser,
 }) => {
   await searchable("Ranked", "issue", await seedTableRows());
@@ -2110,14 +2111,6 @@ test("in dark the # list and the Insert menu that open in a priority's row keep 
     expect(await groundOf(line), "the row under the mouse").toBe(grey);
     await expect.poll(() => groundOf(marked), { message: "the marked reference" }).toBe(grey);
     await expectReadable(references, "in the # list");
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.press("Backspace");
-    await page.keyboard.type("/");
-    const choice = insertMenu(page).locator("[data-highlighted]");
-    await expect(choice).toBeVisible();
-    expect(await groundOf(line), "the row under the mouse").toBe(grey);
-    await expect.poll(() => groundOf(choice), { message: "the marked choice" }).toBe(grey);
   } finally {
     await context.close();
   }

@@ -232,7 +232,7 @@ a {
   --tw-prose-counters: var(--color-ink-muted-strong);
 }
 
-[data-list-row] :is([role="listbox"], [role="menu"]) {
+[data-list-row] [role="listbox"] {
   --color-ink-muted: var(--app-ink-muted);
   --color-surface-hover: var(--app-surface-hover);
 }

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The second key of a two-key shortcut, such as `t w`, counts when it is pressed less than a second after the first, also when a busy page reads it later.
+time: 2027-01-01T21:58:29Z
+custom:
+  Issue: INFRA-8370

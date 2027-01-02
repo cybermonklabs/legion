@@ -120,7 +120,7 @@ const PALETTE_RULES: Readonly<Record<string, readonly [palette: Palette, expect:
   "[data-palette=icon-rail]": [ICON_RAIL_PALETTE, ownColour],
   "[data-list-row]": [LIST_ROW_PALETTE, ownColour],
   "@media(hover:hover){[data-list-row]:hover": [POINTED_ROW_PALETTE, ownColour],
-  "[data-list-row]:is([role=listbox],[role=menu])": [OPEN_IN_ROW_PALETTE, appColour],
+  "[data-list-row][role=listbox]": [OPEN_IN_ROW_PALETTE, appColour],
   [APP_ROLES]: [
     { ...PAGE_PALETTE, ...OPEN_IN_ROW_PALETTE },
     (role) => [`--app-${role}`, `var(--color-${role})`],
