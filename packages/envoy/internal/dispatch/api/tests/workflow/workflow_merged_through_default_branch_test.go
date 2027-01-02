@@ -251,40 +251,60 @@ func TestAttestedCommitWithoutAMergeTaskStaysOffTheDefaultBranch(t *testing.T) {
 
 func TestCloseNamesTheUnverifiedInputOfAJoinedDelivery(t *testing.T) {
 	t.Parallel()
-	const included, missing = "included-work", "missing-work"
-	const head = apitest.TaskWorkflowHead
+	const included, missing, innerInput = "included-work", "missing-work", "inner-work"
+	const head, innerPull = apitest.TaskWorkflowHead, apitest.SettlementPull + 1
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": included, "role": "implementer", "merges": false},
 		map[string]any{"id": missing, "role": "implementer", "merges": false},
-		map[string]any{"id": "join", "role": "joiner", "needs": []string{included, missing}, "merges": true})
+		map[string]any{"id": innerInput, "role": "implementer", "merges": false},
+		map[string]any{"id": "inner-join", "role": "joiner", "needs": []string{innerInput}, "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "needs": []string{included, missing, "inner-join"}, "merges": true})
 	apitest.SeedExec(t, f.Database, "record the protected default branch", `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
 	for _, input := range []struct{ name, commit string }{
 		{included, head},
 		{missing, apitest.LifecycleNextHead},
+		{innerInput, strings.Repeat("d", 40)},
 	} {
 		attempt := f.Take(t, input.name, f.Team)
 		worker := f.Worker(t, "session-"+input.name)
 		binding := f.ConfirmRevision(t, attempt, worker, input.commit)
 		f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Input ready", Commit: input.commit, Body: "{}"})
 	}
+	f.ServeTaskPullIdentity(apitest.SettlementRepo, innerPull)
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, innerPull, head, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, innerPull)
+	inner, passInner := f.StartOn(t, "inner-join", apitest.SettlementRepo, innerPull, head)
+	passInner()
 	join, pass := f.StartOn(t, "join", apitest.SettlementRepo, apitest.SettlementPull, head)
 	pass()
 	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, head, f.Issue.Key, "main", strings.Repeat("c", 40))
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, innerPull, head, f.Issue.Key, "main", strings.Repeat("e", 40))
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, innerPull)
 
-	snapshot := f.Workflow(t)
-	if pull := snapshot.Pull(apitest.SettlementRepo, apitest.SettlementPull); pull == nil || !pull.Protected {
-		t.Fatalf("the join has no protected merge in the test: %+v", pull)
+	snapshot, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if result := apitest.TaskAttemptIn(t, snapshot, join); result.Delivered {
-		t.Fatal("the join delivered work with an unverified input")
+	for _, id := range []string{join, inner} {
+		attempt := snapshot.Attempt(id)
+		if attempt == nil {
+			t.Fatalf("the workflow does not hold attempt %s", id)
+		}
+		if pull := snapshot.DeliveryPull(attempt); pull == nil || !pull.Protected {
+			t.Fatalf("attempt %s has no protected merge in the test: %+v", id, pull)
+		}
+		if attempt.Delivered {
+			t.Fatalf("attempt %s delivered work with an unverified input", id)
+		}
 	}
 	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 	refused := testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)),
 		apicode.CloseDeliveryMissing, "join", missing)
-	if strings.Contains(refused.Reason, included) {
-		t.Fatalf("the refusal names the input already in the join: %s", refused.Reason)
+	if strings.Count(refused.Reason, missing) != 1 || strings.Contains(refused.Reason, included) ||
+		strings.Contains(refused.Reason, innerInput) {
+		t.Fatalf("the refusal must name only %s once: %s", missing, refused.Reason)
 	}
 }

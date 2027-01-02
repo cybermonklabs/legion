@@ -190,19 +190,33 @@ func (w *TaskWorkflow) ReportMergeInclusion(attempt *TaskAttempt) (key MergeIncl
 // unknown evidence is not delivery (R51). Each set of inputs is read before any delivery changes, so
 // the order of the attempts changes nothing.
 func (w *TaskWorkflow) holdJoinedDeliveries() {
-	joined := make(map[*TaskAttempt]map[string]*TaskAttempt)
+	w.unverifiedJoinedInputs = make(map[string][]string)
 	for i := range w.Attempts {
-		if a := &w.Attempts[i]; a.Delivered {
-			joined[a] = w.MergeContributors(a)
+		attempt := &w.Attempts[i]
+		if !attempt.Delivered {
+			continue
+		}
+		pull := w.DeliveryPull(attempt)
+		var missing []string
+		for key, input := range w.MergeContributors(attempt) {
+			if input == attempt || w.pullHoldsJoinedInput(pull, input.Report) {
+				continue
+			}
+			name := input.Task
+			if task := w.Plan.TaskByKey(key); task != nil {
+				name = task.ID
+			}
+			missing = append(missing, name)
+		}
+		if len(missing) > 0 {
+			slices.Sort(missing)
+			w.unverifiedJoinedInputs[attempt.ID] = slices.Compact(missing)
 		}
 	}
-	for a, contributors := range joined {
-		pull := w.DeliveryPull(a)
-		for _, input := range contributors {
-			if input != a && !w.pullHoldsJoinedInput(pull, input.Report) {
-				a.Delivered = false
-				break
-			}
+	for i := range w.Attempts {
+		attempt := &w.Attempts[i]
+		if len(w.unverifiedJoinedInputs[attempt.ID]) > 0 {
+			attempt.Delivered = false
 		}
 	}
 }
@@ -212,29 +226,12 @@ func (w *TaskWorkflow) pullHoldsJoinedInput(pull *TaskPull, receipt *report.Rece
 		(pull.Head == receipt.Commit || pull.State != "merged" || slices.Contains(w.pullFacts(pull).provedReceipts, receipt.ID))
 }
 
-func (w *TaskWorkflow) protectedMergeHoldsSource(source *TaskAttempt, pull *TaskPull) bool {
-	return source != nil && source.Report != nil && pull != nil && pull.Protected && w.DeliveryMerge(pull) != "" &&
-		(w.pullHoldsReport(pull, source.Report) || w.mergeInclusions[w.mergeInclusionOf(source, pull)])
-}
-
-// UnverifiedJoinedInputNames gives the plan IDs of inputs whose work the protected merge has not verified.
-func (w *TaskWorkflow) UnverifiedJoinedInputNames(source *TaskAttempt, pull *TaskPull) []string {
-	if !w.protectedMergeHoldsSource(source, pull) {
+// UnverifiedJoinedInputNames gives the plan IDs of inputs that held this attempt's joined delivery.
+func (w *TaskWorkflow) UnverifiedJoinedInputNames(attempt *TaskAttempt) []string {
+	if attempt == nil {
 		return nil
 	}
-	var names []string
-	for key, input := range w.MergeContributors(source) {
-		if input == source || w.pullHoldsJoinedInput(pull, input.Report) {
-			continue
-		}
-		name := input.Task
-		if task := w.Plan.TaskByKey(key); task != nil {
-			name = task.ID
-		}
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return slices.Compact(names)
+	return w.unverifiedJoinedInputs[attempt.ID]
 }
 
 // JoinedInputProof is one joined input whose passed commit a post-merge read must find inside the
@@ -255,7 +252,9 @@ type JoinedInputProof struct {
 // but not the inputs': the read here proves them. It also returns nil when an input has no standing
 // pass, or no launch review base to read from: that input stays unknown, so the delivery stays held.
 func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) []JoinedInputProof {
-	if !w.protectedMergeHoldsSource(source, pull) || source.Delivered || w.HasJoinedApproval(pull, source.Report.ID) {
+	if source == nil || source.Delivered || source.Report == nil || pull == nil || !pull.Protected ||
+		w.DeliveryMerge(pull) == "" || !w.pullHoldsReport(pull, source.Report) && !w.mergeInclusions[w.mergeInclusionOf(source, pull)] ||
+		w.HasJoinedApproval(pull, source.Report.ID) {
 		return nil
 	}
 	var proofs []JoinedInputProof
