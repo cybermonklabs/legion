@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "hours": {
+      "$ref": "#/components/schemas/HoursPage"
+    },
     "items": {
       "items": {
         "$ref": "#/components/schemas/IssueRow"
