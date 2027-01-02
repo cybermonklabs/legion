@@ -22,6 +22,11 @@ count against the other's deadline or against `:bun_test_dispatch_io`'s.
 `:bun_test_dispatch_file_read_count` runs `dispatch-file-read-count.test.ts` under its own
 60-second limit: its processes read several hundred MiB through stdin and pipes to count each
 `-file` flag's read to the byte.
+`:bun_test_dispatch_file_read_alias_count` does the same through `/dev/stdin`, `/dev/fd/0` and
+`/proc/self/fd/0`, one part target for each path, and
+`:bun_test_dispatch_file_read_bound` and `:bun_test_dispatch_launcher_body_bound` run
+`dispatch-file-read-bound.test.ts` and `dispatch-launcher-body-bound.test.ts` outside
+`:bun_test_dispatch`, so that target keeps its margin under the same limit.
 In `BUILD.bazel`, the `bin/dispatch.ts` entry of
 `_RUNTIME_READS` names each test file and test helper in this package that starts
 it under Bazel. Targets in other packages take the CLI through the public

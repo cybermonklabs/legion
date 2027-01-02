@@ -39,6 +39,7 @@ _RUNTIME_READS = {
         "src/__tests__/dispatch-delivery-rank.test.ts",
         "src/__tests__/dispatch-file-read-bound.test.ts",
         "src/__tests__/dispatch-job-result.test.ts",
+        "src/__tests__/dispatch-launcher-body-bound.test.ts",
         "src/__tests__/dispatch-launcher-cli.test.ts",
         "src/__tests__/dispatch-launcher-cli-integration.test.ts",
         "src/__tests__/dispatch-launcher-cli-integration-extra.test.ts",
@@ -53,6 +54,7 @@ _RUNTIME_READS = {
     "README.md": "src/__tests__/native-session-readme.test.ts",
     "scripts/build-dispatch-cli.sh": "src/__tests__/dispatch-cli.test.ts",
     "src/dispatch-cli.ts": "src/__tests__/dispatch-file-read-count.test.ts",
+    "src/__tests__/tracked-fetch.ts": "src/__tests__/dispatch-file-read-count.test.ts",
     "src/__tests__/fixtures/command-surface.json": "src/__tests__/dispatch-command-surface.test.ts",
     "src/process-exit.ts": "src/__tests__/process-exit.test.ts",
     ":ci_report_fixtures": "src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts",
@@ -140,9 +142,15 @@ _PACKAGE_EXPORTS = ["src/__tests__/package-exports.test.ts"]
 
 _DISPATCH_FILE_READ_COUNT = ["src/__tests__/dispatch-file-read-count.test.ts"]
 
+_DISPATCH_FILE_READ_ALIAS_COUNT = ["src/__tests__/dispatch-file-read-alias-count.test.ts"]
+
+_DISPATCH_FILE_READ_BOUND = ["src/__tests__/dispatch-file-read-bound.test.ts"]
+
+_DISPATCH_LAUNCHER_BODY_BOUND = ["src/__tests__/dispatch-launcher-body-bound.test.ts"]
+
 _DISPATCH_TESTS = glob(
     ["src/__tests__/dispatch-*.test.ts"],
-    exclude = _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_FILE_READ_COUNT + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _LONG + _STACK_TESTS,
+    exclude = _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_FILE_READ_ALIAS_COUNT + _DISPATCH_FILE_READ_BOUND + _DISPATCH_FILE_READ_COUNT + _DISPATCH_IO + _DISPATCH_LAUNCHER_BODY_BOUND + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _LONG + _STACK_TESTS,
 )
 
 _SETTINGS_TESTS = glob(["src/__tests__/envoy-*.test.ts"])
@@ -282,7 +290,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_FILE_READ_COUNT + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_SESSION + _NATIVE_SESSION_LONG + _NATIVE_SESSION_ORDERS + _NATIVE_SESSION_REPLACED_PLAYS + _NATIVE_SESSION_SEARCH + _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_SESSION_HUB_LIVE + _TRANSPORT_PATH + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_FILE_READ_ALIAS_COUNT + _DISPATCH_FILE_READ_BOUND + _DISPATCH_FILE_READ_COUNT + _DISPATCH_IO + _DISPATCH_LAUNCHER_BODY_BOUND + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_SESSION + _NATIVE_SESSION_LONG + _NATIVE_SESSION_ORDERS + _NATIVE_SESSION_REPLACED_PLAYS + _NATIVE_SESSION_SEARCH + _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_SESSION_HUB_LIVE + _TRANSPORT_PATH + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -302,7 +310,9 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_dispatch", _DISPATCH_TESTS),
         ("bun_test_dispatch_config_cli", _DISPATCH_CONFIG_CLI),
         ("bun_test_dispatch_config_shapes", _DISPATCH_CONFIG_SHAPES),
+        ("bun_test_dispatch_file_read_bound", _DISPATCH_FILE_READ_BOUND),
         ("bun_test_dispatch_io", _DISPATCH_IO),
+        ("bun_test_dispatch_launcher_body_bound", _DISPATCH_LAUNCHER_BODY_BOUND),
         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
         ("bun_test_dispatch_subcommands", _DISPATCH_SUBCOMMANDS),
     ]
@@ -326,6 +336,33 @@ envoy_bun_test_parts(
         )
         for name, path in [
             ("dash", "-"),
+            ("dev_stdin", "/dev/stdin"),
+            ("dev_fd", "/dev/fd/0"),
+            ("proc_fd", "/proc/self/fd/0"),
+        ]
+    ],
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test_parts(
+    name = "bun_test_dispatch_file_read_alias_count",
+    size = "small",
+    srcs = _DISPATCH_FILE_READ_ALIAS_COUNT,
+    api = True,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _DISPATCH_FILE_READ_ALIAS_COUNT],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    parts = [
+        (
+            name,
+            "the bytes the real reader takes through each stdin alias, counted exactly through %s, " % path,
+        )
+        for name, path in [
             ("dev_stdin", "/dev/stdin"),
             ("dev_fd", "/dev/fd/0"),
             ("proc_fd", "/proc/self/fd/0"),
