@@ -200,15 +200,27 @@ type windowObservationMode struct {
 
 type lockedWindowObservation struct {
 	found, replace, unread, current bool
+	firstRead                       lockedWindowFirstRead
 }
 
 func lockWindowObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, encoded []byte) (lockedWindowObservation, error) {
 	var batch pgx.Batch
 	batch.Queue(`select settlement is distinct from $4::jsonb, unread from pull_request_event_window_checks
 		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head, encoded)
-	// A second statement takes its snapshot after the first gets the row lock.
-	batch.Queue(`select ci_window_evidence_current($1, $3, $4)
-		from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded)
+	// The second statement takes its snapshot after the first gets the row lock.
+	// Take the settlement lock here too to keep the lock order if the row
+	// appeared between statements. The caller still treats that case as missing.
+	batch.Queue(`with settled as materialized (
+		select ci_window_evidence_current($1, $3, $4) as is_current
+		from pull_request_event_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 for update
+	)
+	select settled.is_current, history.records, history.required_check_started_at
+	from settled
+	left join lateral (
+		select records, required_check_started_at from pull_request_window_check_first_reads
+		where repo = case when settled.is_current then $1 end and number = $2 and head_sha = $3 for update
+	) history on true`, repo, number, head, encoded)
 	results := tx.SendBatch(ctx, &batch)
 	var held lockedWindowObservation
 	if err := results.QueryRow().Scan(&held.replace, &held.unread); err != nil {
@@ -217,14 +229,14 @@ func lockWindowObservation(ctx context.Context, tx pgx.Tx, repo string, number i
 			return held, err
 		}
 		if closeErr != nil {
-			return held, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, closeErr)
+			return held, fmt.Errorf("check freshness and lock first-read history of %s#%d at %s: %w", repo, number, head, closeErr)
 		}
 		return held, nil
 	}
 	held.found = true
-	if err := results.QueryRow().Scan(&held.current); err != nil {
+	if err := results.QueryRow().Scan(&held.current, &held.firstRead.records, &held.firstRead.startedAt); err != nil {
 		_ = results.Close()
-		return held, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
+		return held, fmt.Errorf("check freshness and lock first-read history of %s#%d at %s: %w", repo, number, head, err)
 	}
 	return held, results.Close()
 }
@@ -290,7 +302,7 @@ func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, 
 	if !held.found || !held.current {
 		return keepDelayedRead()
 	}
-	advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
+	advanced, err := mergeWindowFirstCheckRead(ctx, tx, repo, number, head, stamp, &held.firstRead)
 	if err != nil {
 		return false, err
 	}

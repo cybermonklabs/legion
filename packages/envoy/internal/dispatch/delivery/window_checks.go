@@ -425,7 +425,18 @@ func windowObservedAt(ctx context.Context) time.Time {
 	return time.Now()
 }
 
+type lockedWindowFirstRead struct {
+	records   []byte
+	startedAt *time.Time
+}
+
 func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, number int, head string, read mergewindow.CheckReads) (bool, error) {
+	return mergeWindowFirstCheckRead(ctx, tx, repo, number, head, read, nil)
+}
+
+// A nil firstRead means the history still needs to be locked. A locked read
+// with nil records means no row was visible at the lock statement's snapshot.
+func mergeWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, number int, head string, read mergewindow.CheckReads, firstRead *lockedWindowFirstRead) (bool, error) {
 	required, apps, known, err := windowCheckRulesOf(ctx, tx, repo)
 	if err != nil {
 		return false, err
@@ -438,25 +449,33 @@ func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 	if at, started := mergewindow.RequiredCheckStartedAt(repo, read, required, apps); known && started {
 		start = &at
 	}
-	var raw []byte
-	var heldStart *time.Time
-	lock := func() error {
-		return tx.QueryRow(ctx, `select records, required_check_started_at from pull_request_window_check_first_reads
-			where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &heldStart)
+	lock := func() (lockedWindowFirstRead, error) {
+		var row lockedWindowFirstRead
+		err := tx.QueryRow(ctx, `select records, required_check_started_at from pull_request_window_check_first_reads
+			where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&row.records, &row.startedAt)
+		return row, err
 	}
-	switch err := lock(); {
-	case errors.Is(err, pgx.ErrNoRows):
+	var row lockedWindowFirstRead
+	if firstRead != nil {
+		row = *firstRead
+	} else {
+		row, err = lock()
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+	}
+	if row.records == nil {
 		tag, err := tx.Exec(ctx, `insert into pull_request_window_check_first_reads (repo, number, head_sha, records, required_check_started_at)
 			values ($1, $2, $3, $4, $5) on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, start)
 		if err != nil || tag.RowsAffected() == 1 {
 			return tag.RowsAffected() == 1, err
 		}
-		if err := lock(); err != nil {
+		row, err = lock()
+		if err != nil {
 			return false, err
 		}
-	case err != nil:
-		return false, err
 	}
+	raw, heldStart := row.records, row.startedAt
 	var held mergewindow.CheckReads
 	if err := json.Unmarshal(raw, &held); err != nil {
 		return false, err
