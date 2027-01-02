@@ -1,4 +1,10 @@
--- Run it once no process of this release serves, since that release writes these columns. A view
+-- Run it once no process of this release serves, since that release writes these columns, and only
+-- after the receipt stream is fenced: switch the CI lane to legacy and suspend it, stop every listener of
+-- this release and wait until none runs, prove that dispatch-ci-receipts settled every receipt in
+-- ENVOY_CI_RECEIPTS (the stream's incarnation and last sequence, the consumer's acknowledgement floor and
+-- its position row), and purge ENVOY_CI_RECEIPTS. The intake of the release before reads a first receipt's lower bound as its copy's
+-- sequence, so a first receipt left in the stream, pending or replayed to a durable created again, would
+-- come back as a held receipt (docs/site/src/content/docs/dispatch/server/ci-repair.md). A view
 -- cannot lose a column in place, so the file makes ci_receipt_uncovered again without copy_seq, as
 -- 20261224000932_ci_receipt_copy_stream made it, and ci_repair_needs, which reads it, as
 -- 20261230123000_ci_repair_gap_reads made it, with their grants to the read role dispatch_reader.
