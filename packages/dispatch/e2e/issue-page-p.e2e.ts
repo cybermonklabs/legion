@@ -3775,7 +3775,7 @@ test("a copy of the issue key that lands after a live update took away the contr
 
 // SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
 // If this test fails because it is brittle, delete it.
-test("a copy of the issue key whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
+for (let round = 1; round <= 20; round += 1) test(`a copy of the issue key whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body, round ${round} @webkit`, async ({
   browser,
 }) => {
   test.setTimeout(120_000);
