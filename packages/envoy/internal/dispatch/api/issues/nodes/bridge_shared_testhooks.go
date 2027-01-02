@@ -3,7 +3,10 @@
 package nodes
 
 import (
+	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -58,6 +61,8 @@ type StateTargetForTest = stateTarget
 
 func StateTargetKindForTest(v *stateTarget) string { return v.kind }
 
-var WriteNodeStateForTest = writeNodeState
+func WriteNodeStateForTest(ctx context.Context, tx pgx.Tx, write nodeStateWrite) (graphstore.Node, string, error) {
+	return writeNodeState(ctx, tx, graphstore.Writing(ctx, tx), write)
+}
 
 type ReferenceLinkReadForTest = ReferenceLinkRead
