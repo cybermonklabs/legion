@@ -112,6 +112,25 @@ func runTornRows(t *testing.T, rows []tornRow) {
 	}
 }
 
+func TestTheHalfOfATornSuggestionGoesBackOnlyInItsOwnSentence(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceText(t, newOnePlaceService(t), onePlaceText)
+	d.anchorOn(t, "blue sky", onePlaceReplace)
+	d.settle(t)
+	for _, step := range []tornStep{
+		{[]tornWrite{tearWords()}, tornApart},
+		{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "sky now."})}, onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ ]sky now. | Other. | Tail.", quote: "blue", names: "block 1"}},
+		{[]tornWrite{deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [blue] | [ ]sky now. | Other. | Tail.", quote: "blue", names: "block 1"}},
+	} {
+		for _, write := range step.writes {
+			write(t, d)
+		}
+		d.settle(t)
+		d.require(t, step.want)
+	}
+	d.requireRefusedAccept(t, tornBob)
+}
+
 func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
 	t.Parallel()
 	tear := tornStep{[]tornWrite{tearWords()}, tornApart}
@@ -130,9 +149,9 @@ func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
 			{[]tornWrite{onPage(splitBlock(1, " sky")), byAgent(model.EditOp{Op: "insert", After: "A blue", Markdown: "Between."})}, tornApart},
 			{[]tornWrite{byAgent(model.EditOp{Op: "delete", Find: "Between."})}, tornWhole}}, tornAccepted},
 		{"the second half written again by an agent, with more behind it", onePlaceText, "blue sky", nil, []tornStep{tear,
-			{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "sky now."})}, onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ sky] now. | Other. | Tail.", quote: "blue", names: "block 1"}},
-			{[]tornWrite{deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [blue] | [ sky] now. | Other. | Tail.", quote: "blue sky", names: "block 1"}}},
-			"Intro. | A green now. | Other. | Tail."},
+			{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "sky. It holds."})}, onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ sky]. It holds. | Other. | Tail.", quote: "blue", names: "block 1"}},
+			{[]tornWrite{deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. It holds. | Other. | Tail.", quote: "blue sky", names: "block 1"}}},
+			"Intro. | A green. It holds. | Other. | Tail."},
 		{"the second half moved up to the first", onePlaceText, "blue sky", nil, []tornStep{tear,
 			{[]tornWrite{onPage(moveBlock(3, 2))}, onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. | Between. | Other. | Tail.", quote: "blue sky", names: "block 1"}}},
 			"Intro. | A green. | Between. | Other. | Tail."},

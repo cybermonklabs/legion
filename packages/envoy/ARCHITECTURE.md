@@ -781,9 +781,16 @@ The six share one module, which pins their dependency versions, and one image; t
   It runs after each operation.
   The mark goes back only where its words stood exactly once in their block before the operation, and stand exactly once after it in the block with that id and the blocks that the operation made.
   It goes back on all its words or on none, and never on a part of a longer word.
+  Where the block with that id has the same text before and after the operation, the mark keeps its offset in it, also where its words stand there twice.
   Where one operation of an edit takes the words out and a later one writes them again, `pmdoc.KeepLostPlaces` puts the mark back after the last operation, by the same rule and only in the block that held it.
-  In every other case the mark stays as the operation left it, so a comment never moves to other words that read the same.
-  Both read only the top-level blocks that changed, so their cost follows the edit.
+  A mark over several blocks comes back there in the block that lost its words where each other block that still holds the mark holds all its words of it.
+  An accept changes the words that a suggestion stands on, so a suggestion goes back only in the block that held it, and only where its whole sentence there is the same before and after, white space apart.
+  A sentence ends at a word that ends in `.`, `!` or `?`, or at the edge of its textblock.
+  A comment or an ask can come to stand on the same words in another sentence, or in a block that the operation made.
+  In every other case the mark stays as the operation left it.
+  A comment can stand in two blocks: where a page types inside the commented words at the same moment as an agent's edit moves these words to another block, the typed letters keep the mark in the old block, and the words have it in the new one.
+  Both search only the textblocks that changed, and those beside them that hold another part of the same mark, so the cost of an operation follows what it changes.
+  They search each changed top-level block whole where the document repeats a block id or has a block without one, and where text beside the change has no block id: an id must name one block for the smaller search to answer as the whole one does.
   An upload has a rule of its own, above, because it has to find the block first.
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.
