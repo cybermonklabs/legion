@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -40,9 +41,25 @@ func (c Conn) Ask(ctx context.Context, subject string, body []byte) ([]byte, err
 	defer cancel()
 	answer, err := c.RequestWithContext(ctx, subject, body)
 	if err != nil {
-		return nil, err
+		return nil, refusal(c.Conn, subject, err)
 	}
 	return answer.Data, nil
+}
+
+func refusal(conn *nats.Conn, subject string, err error) error {
+	said := conn.LastError()
+	if !errors.Is(said, nats.ErrPermissionViolation) {
+		return err
+	}
+	text, inbox := said.Error(), conn.Opts.InboxPrefix
+	if !strings.Contains(text, strconv.Quote(subject)) && (inbox == "" || !strings.Contains(text, `"`+inbox)) {
+		return err
+	}
+	user := conn.Opts.User
+	if signsIn := conn.Opts.UserInfo; signsIn != nil {
+		user, _ = signsIn()
+	}
+	return fmt.Errorf("the servers refuse the login %s: %w", user, said)
 }
 
 const roomUsed = "Message Size Exceeds MaxBytes"
@@ -73,7 +90,7 @@ func (c Conn) Fetch(ctx context.Context, subject string, body []byte, n int) ([]
 			return messages, nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, refusal(c.Conn, subject, err)
 		}
 		switch status := message.Header.Get("Status"); {
 		case status == "":

@@ -1431,7 +1431,8 @@ take nothing, and each sender sends again. Use it once every session is on the p
 itself, and so does a wait of more than a minute (`--limit`). After that the log is on the new servers, and
 the command says to start it again. `back` goes back by hand, until a new store has taken a message.
 
-**When the command dies,** start it again: `switch` goes on and `back` goes back. What it needs to know
+**When the command dies,** start it again: `switch` goes on and `back` goes back. A `switch` that died on its
+own way back ends that first, and then needs a new copy. What it needs to know
 stands in the stores' metadata, under `envoy_log_move`, and for the number of the listener's pods in the
 annotation `envoy-infra-log-move/pods` of its Deployment. `envoy-infra topology apply` leaves a store with
 that entry as it is, and says so. Run two of these commands never at once, and change the listener's
