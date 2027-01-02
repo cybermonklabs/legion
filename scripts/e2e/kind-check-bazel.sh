@@ -34,6 +34,9 @@ cp scripts/e2e/controls/pending-native-start/premature-pod-replacement.patch "$w
 
 sed 's/^Expect:.*/Expect: the finder miss must hold the unaccounted generation:/' \
   "$work/$map/faults/$check/3.patch" > "$work/$map/faults/$check/finder-miss-live-original.patch"
+sed 's/^Expect:.*/Expect: AssertionError: 0 != 1.*\\[filtered\\]/' \
+  "$work/$map/faults/$check/7.1.patch" >"$work/$map/faults/$check/7.1.patch.next"
+mv "$work/$map/faults/$check/7.1.patch.next" "$work/$map/faults/$check/7.1.patch"
 awk -F '\t' '
   $2 == "none" && $4 == "TestTaskBootRecoveryPreservesAnIssuedGenerationWhenTheFinderMisses" {
     target = "//packages/daemon/internal/daemon:daemon_real_task_process_test";
@@ -42,6 +45,11 @@ awk -F '\t' '
     next;
   }
   $2 == "none" && $4 == "TestInstalledAddedAgentAcrossRestart" { next }
+  $3 == "//packages/daemon/internal/runtime/sandbox:sandbox_test_shard_3" &&
+    $4 == "TestSandboxFindsTheRecordedTaskGenerationAfterDaemonRestart" {
+    # The shard requires its complete inventory. The test part shares its binary and accepts a case filter.
+    $3 = "//packages/daemon/internal/runtime/sandbox:sandbox_postgres_test";
+  }
   { print }
 ' OFS='\t' "$rows" > "$rows.next"
 mv "$rows.next" "$rows"

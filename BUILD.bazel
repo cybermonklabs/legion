@@ -235,7 +235,7 @@ tool_harness_test(
         name = name,
         size = "small",
         src = "//bazel/sh:python-unittest.sh",
-        args = [
+        args = (["--junit-xml"] if name == "ci_package_results_test" else []) + [
             ".github/scripts",
             "ci_build_and_test_test." + case,
         ],
