@@ -1048,6 +1048,12 @@ func StreamCaptures(topic string) bool {
 	return slices.ContainsFunc(streamCarriedSubjects, func(subject string) bool { return takesLiteral(subject, topic) })
 }
 
+// streamCanCapture reports whether a publish to topic lands in the stream once it carries the envoy
+// lanes too (StreamCapturableSubjects), read as StreamCaptures reads a topic.
+func streamCanCapture(topic string) bool {
+	return slices.ContainsFunc(StreamCapturableSubjects(), func(subject string) bool { return takesLiteral(subject, topic) })
+}
+
 func takesLiteral(subject, topic string) bool {
 	for {
 		literal, after, star := strings.Cut(subject, "*")

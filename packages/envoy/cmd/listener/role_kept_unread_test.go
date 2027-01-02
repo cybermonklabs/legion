@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -184,15 +185,16 @@ func TestAKeptRoutineEventThatMayBeStoredAlreadyIsParkedAndReachesItsHolderOnce(
 		}
 	}
 	for _, row := range []struct {
-		name   string
-		damage func(t *testing.T, rig *passRig, reads *bustest.UnreadableReads)
+		name        string
+		damage      func(t *testing.T, rig *passRig, reads *bustest.UnreadableReads)
+		parksUnread bool
 	}{
 		{"the forward that NATS names as stored cannot be read", func(t *testing.T, rig *passRig, reads *bustest.UnreadableReads) {
 			agent := contracts.LegacyAgentSubject(passHolder)
 			reads.Damage(agent, rig.stored(t, agent)[0].Sequence)
-		}},
-		{"the forward's answer is lost, and then the lane cannot be read", losesTheForwardAndThen(bus.KeptRoleSubject(passRole))},
-		{"the forward's answer is lost, and then the lane's cursor cannot be read", losesTheForwardAndThen(bus.KeptRoleCursorSubject(passRole))},
+		}, false},
+		{"the forward's answer is lost, and then the lane cannot be read", losesTheForwardAndThen(bus.KeptRoleSubject(passRole)), false},
+		{"the forward's answer is lost, and then the lane's cursor cannot be read", losesTheForwardAndThen(bus.KeptRoleCursorSubject(passRole)), true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -211,9 +213,15 @@ func TestAKeptRoutineEventThatMayBeStoredAlreadyIsParkedAndReachesItsHolderOnce(
 			answered := rig.start(t, passOf(t, passDispatch(), item))
 			claim()
 			receivePassed(t, "the event again", answered).require(t, "the event again", http.StatusAccepted)
-			requireRefusedRead(t, reads)
+			if row.parksUnread {
+				rig.requireParkedUnread(t, reads, item.EventID)
+			} else {
+				requireRefusedRead(t, reads)
+			}
 			rig.deps.delivery = readable
 			reads.Heal()
+			sweepKeptRoleLanes(testwait.Context(t), *readable, newKeptRoleSweep())
+			awaitKeptHandoversIdle(t, readable, passRole)
 			rig.awaitLaneDrained(t)
 			rig.awaitParkedLaneDrained(t)
 			rig.send(t, passOf(t, passDispatch(), item)).requireOwnRepeat(t, "the event once more", item.EventID)
@@ -229,6 +237,20 @@ func (r *passRig) awaitParkedLaneDrained(t *testing.T) {
 		return err == nil && head.last != 0 && !head.left
 	})
 	awaitKeptHandoversIdle(t, r.deps.delivery, passRole)
+}
+
+func (r *passRig) requireParkedUnread(t *testing.T, reads *bustest.UnreadableReads, eventID string) {
+	t.Helper()
+	if sent := reads.Reads(); slices.ContainsFunc(sent, func(read bustest.StoredRead) bool { return read.Unread }) {
+		t.Fatalf("a damaged read was tried, want the routine copy parked before any: %+v", sent)
+	}
+	var parked []string
+	for _, copy := range r.copies(t, bus.KeptRoleOrdinarySubject(passRole)) {
+		parked = append(parked, copy.EventID)
+	}
+	if !slices.Equal(parked, []string{eventID}) {
+		t.Fatalf("the role's lane of parked routine copies holds the events %q, want %s once", parked, eventID)
+	}
 }
 
 func TestALaneThatADrainCannotReadWhileTheRetryWalksIsReadAgain(t *testing.T) {

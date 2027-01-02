@@ -144,6 +144,18 @@ func (a *Authority) State(ctx context.Context, sessionID string) (listenerwire.C
 	return a.state(sessionID), nil
 }
 
+// AdvanceEpoch raises the recipient's epoch by one, as the Dispatch store's epoch statement does: a
+// session with no stored epoch (epoch 1) goes to 2.
+func (a *Authority) AdvanceEpoch(sessionID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if epoch, ok := a.epochs[sessionID]; ok {
+		a.epochs[sessionID] = epoch + 1
+	} else {
+		a.epochs[sessionID] = 2
+	}
+}
+
 func permitValid(permit bus.DeliveryPermit) bool {
 	return permit.Sequence != 0 && bus.ConcreteSubject(permit.ID) && !strings.ContainsRune(permit.ID, '.')
 }

@@ -478,6 +478,16 @@ func storedByAnotherWrite(err error) bool {
 	return errors.Is(err, errStoredByAnotherWrite)
 }
 
+// StoredOnAnotherSubjectError reports that the stream already holds the message id on another subject.
+type StoredOnAnotherSubjectError struct {
+	Sequence uint64
+	Subject  string
+}
+
+func (e *StoredOnAnotherSubjectError) Error() string {
+	return fmt.Sprintf("bus: the stream holds the message id at sequence %d on %q", e.Sequence, e.Subject)
+}
+
 func (c *Client) readStoredDuplicate(ctx context.Context, session string, effect nats.Msg, refusal error) (StoredAck, error) {
 	messageID := effect.Header.Get(nats.MsgIdHdr)
 	probe := nats.Header{}
@@ -500,6 +510,9 @@ func (c *Client) readStoredDuplicate(ctx context.Context, session string, effect
 	}
 	plain := stored.Subject == effect.Subject && header.Get(ControllerDeliveryEpochHeader) == ""
 	if !plain && !c.admittedOnOtherForm(ctx, session, stored, header, effect) {
+		if stored.Subject != effect.Subject {
+			return StoredAck{}, errors.Join(refusal, &StoredOnAnotherSubjectError{Sequence: stored.Sequence, Subject: stored.Subject})
+		}
 		return StoredAck{}, refusal
 	}
 	return StoredAck{Sequence: stored.Sequence, Duplicate: true}, nil

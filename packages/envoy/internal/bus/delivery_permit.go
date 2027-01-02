@@ -179,7 +179,7 @@ func (c *Client) commitDeliveryPermitAt(ctx context.Context, permit DeliveryPerm
 	if err != nil {
 		return StoredAck{}, err
 	}
-	if effect.Subject == subject || !StreamCaptures(effect.Subject) {
+	if effect.Subject == subject || !streamCanCapture(effect.Subject) {
 		return StoredAck{}, fmt.Errorf("invalid reserved notification subject %q", effect.Subject)
 	}
 	effect.Header = maps.Clone(effect.Header)

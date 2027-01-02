@@ -64,6 +64,7 @@ type privateRigOptions struct {
 	logs         io.Writer
 	relay        *relayRig
 	clock        clock.Clock
+	deliveryGate bool
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -90,6 +91,9 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		}
 		if options.clock != nil {
 			relays.clock = options.clock
+		}
+		if options.deliveryGate {
+			relays.cfg.controllerDeliveryGate = true
 		}
 	}
 	var rig *edgeRig

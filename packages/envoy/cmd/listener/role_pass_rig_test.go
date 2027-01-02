@@ -92,6 +92,11 @@ func (r *privateRig) admitRoutineForwards(t *testing.T) *controllerdeliverytest.
 	return gate
 }
 
+func (r *passRig) advanceDeliveryEpoch(t *testing.T, session string) {
+	t.Helper()
+	r.authority.AdvanceEpoch(session)
+}
+
 func (r *passRig) publishCopy(ctx context.Context, session, subject string, item contracts.Envelope, msgID string) error {
 	if item.ControllerDelivery != contracts.ControllerDeliveryRoutine || !bus.RequiresControllerDeliveryClass(subject, item) {
 		return r.harness.client.PublishStoredAs(ctx, subject, item, msgID)
