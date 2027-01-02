@@ -52,7 +52,7 @@ func TestEachLoaderNamesTheNodeItLoads(t *testing.T) {
 			node, loads := nodes[lookup]
 			identity, names := named[index][lookup]
 			kinds[row.kind] = kinds[row.kind] || loads
-			if want := (nodeIdentity{kind: node.Kind, id: node.ID, project: node.Project, direct: node.direct}); names != loads || identity != want {
+			if want := (nodeIdentity{kind: graphstore.AddressKind(node.Kind, node.ID), id: node.ID, project: node.Project, direct: node.direct}); names != loads || identity != want {
 				t.Errorf("%s: %v is named %+v (%t) and loads as %+v (%t)", reader.name, lookup, identity, names, want, loads)
 			}
 		}
@@ -116,7 +116,7 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 			values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 0, 'paragraph', 'sum', 'comment', 1, now())
 		)
 		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-		values ('comment', $1::uuid, 'b1', 'blocks', 'artifact', 'ACME-1/own', '2026-01-02T00:00:00Z'::timestamptz - interval '99 hours')`, id(6)); err != nil {
+		values ('comment', $1::uuid, 'b1', 'serves', 'artifact', 'ACME-1/own', '2026-01-02T00:00:00Z'::timestamptz - interval '99 hours')`, id(6)); err != nil {
 		t.Fatalf("link the document from a block of a comment: %v", err)
 	}
 	setCommentAuthor(t, ctx, database.Pool, id(1), undecodableAuthor)

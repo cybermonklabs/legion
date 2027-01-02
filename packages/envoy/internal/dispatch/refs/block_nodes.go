@@ -394,8 +394,6 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents, b.placedPositions)
 }
 
-// planBlockRefs plans the links of the version's blocks against those that index holds. It answers what the graph is
-// told, which is who decided each decision, and the links that the document holds once the indexing is written.
 func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
 	written := make(map[blockPair]struct{}, len(b.pairs))
 	for _, pair := range b.pairs {
@@ -435,9 +433,6 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 	return decided, append(held, b.added...), nil
 }
 
-// takeWholeTextEvents gives a new link the position that the whole text has for its target, and on a first indexing
-// its time. A block whose text is newer than that cites the target at an event after it: at the older event, a reader of
-// later mentions who was given the reference would never be given this link.
 func (b *BlockIndexing) takeWholeTextEvents(ctx context.Context, q store.Queryer) error {
 	whole, err := wholeTextLinks(ctx, q, b.artifactID)
 	if err != nil || len(whole) == 0 {
@@ -461,9 +456,6 @@ func (b *BlockIndexing) takeWholeTextEvents(ctx context.Context, q store.Queryer
 	return nil
 }
 
-// citingTextSince is since when the text stands of each block whose new link can take the position of the whole text.
-// The plan has no date of a block whose row it does not write, such as one that an earlier batch wrote without all of
-// its links: the row of the block has it.
 func (b *BlockIndexing) citingTextSince(ctx context.Context, q store.Queryer, whole map[Target]indexedLink) (map[string]time.Time, error) {
 	since := make(map[string]time.Time, len(b.ids))
 	for position, id := range b.ids {
@@ -496,7 +488,6 @@ func (b *BlockIndexing) citingTextSince(ctx context.Context, q store.Queryer, wh
 	return since, nil
 }
 
-// wholeTextLinks is the links of the document that no block of it holds yet.
 func wholeTextLinks(ctx context.Context, q store.Queryer, artifactID string) (map[Target]indexedLink, error) {
 	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
 		select `+linkTargetKind+`, l.to_id, l.created_at, l.source_seq, l.source_event from text_links l
@@ -550,7 +541,6 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	})
 }
 
-// isDecision says that the link says who decided a decision. No text says that, so the graph alone has it.
 func (p blockPair) isDecision() bool { return p.kind == graphstore.LinkDecidedBy }
 
 func placeBlocks(nodes versionNodes) (placed, parents []int) {

@@ -477,7 +477,6 @@ func (query ReferencedByQuery) lists(edge model.GraphEdge) bool {
 	return !slices.Contains(itemKinds, ItemKind(item)) || edge.Node.IssueKey == nil || *edge.Node.IssueKey != query.Issue
 }
 
-// resolvedNodeKind is the kind that an answer gives a node whose kind in the registry is kind.
 func resolvedNodeKind(kind string) string {
 	if kind == ItemMessage.BlockKind() {
 		return BlockNodeKind
@@ -485,8 +484,6 @@ func resolvedNodeKind(kind string) string {
 	return graphstore.StoredLinkKind(kind)
 }
 
-// lists is whether the set holds the nodes of kind, a kind of the registry. A page of the release before names a finding
-// lens_block.
 func (kinds ReferencedByKinds) lists(kind string) bool {
 	return kinds.held[resolvedNodeKind(kind)] || kind == graphstore.KindLensBlock && kinds.held[kind]
 }

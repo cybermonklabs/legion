@@ -306,9 +306,6 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 	case query.Direction == "out":
 		arms = edgesOut + ` and g.from_id = ` + id + ` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
 		if document {
-			// The document's own edges name it by its uuid, but the one the store states out of it
-			// with no projection row behind it, which names it by its ref_key (edgeFrom), read through
-			// that ref_key.
 			refKey := `(select a.ref_key from artifacts a where a.id = ` + blocks + `::uuid)`
 			arms += `
 			union all

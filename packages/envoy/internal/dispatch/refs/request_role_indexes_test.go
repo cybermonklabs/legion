@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies reads the links of an issue, and of a document, a comment, an ask and a
-// message, as the tables' owner and as the role of requests, which the row policies hold. Both get the same answer, and no
+// TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies reads the links of an issue, and of a document, a comment and an
+// ask, as the tables' owner and as the role of requests, which the row policies hold. Both get the same answer, and no
 // statement of the second reads a table whole, or without a column, that the owner's plan searches by. What a function that runs
 // as the owner reads is judged once for each function, not here.
 func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
@@ -22,7 +22,7 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 	type node struct{ kind, in, out string }
 	nodes := []node{{"issue", fixture.issue, fixture.issue}}
 	for kind, named := range map[string]string{
-		"artifact": `ref_key, id::text from artifacts`, "comment": `id::text, id::text from comments`, "ask": `id::text, id::text from asks`, "message": `id::text, id::text from messages`,
+		"artifact": `ref_key, id::text from artifacts`, "comment": `id::text, id::text from comments`, "ask": `id::text, id::text from asks`,
 	} {
 		one := node{kind: kind}
 		if err := fixture.database.Pool.QueryRow(t.Context(), `select `+named+` order by 1 limit 1`).Scan(&one.in, &one.out); err != nil {

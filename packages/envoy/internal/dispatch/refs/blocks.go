@@ -69,8 +69,6 @@ type BlockIndex struct {
 	partial     bool
 }
 
-// indexedLink is a link that a block of the text holds: since when it stands, the event that gives it its
-// position, and the event that made it, both nil until an event has it.
 type indexedLink struct {
 	blockPair
 	createdAt              time.Time
@@ -128,8 +126,6 @@ func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID strin
 	return whole, nil
 }
 
-// storedLinks is the links of artifactID that its blocks hold, of every kind where kinds is nil, and who decided
-// each of its decisions, which only the graph states.
 func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds []string) ([]indexedLink, error) {
 	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
 		select l.block_id, l.kind, `+linkTargetKind+`, l.to_id, block.ask is not null, l.created_at, l.source_seq, l.source_event
@@ -1691,8 +1687,6 @@ func uuidAfter(after string) string {
 	return after
 }
 
-// citedBlocks is, of the document's blocks named by ids, each that a text other than a direct post
-// links to, as a block target.
 func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []string) ([]Target, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -1845,7 +1839,6 @@ func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[
 	return stored, respellable, rows.Err()
 }
 
-// blockPair is one link a block holds: the block's id, the edge's kind and its target.
 type blockPair struct {
 	blockID string
 	kind    graphstore.LinkKind
@@ -1854,14 +1847,10 @@ type blockPair struct {
 	ofQuestion bool
 }
 
-// pairScope is the links of a document that one reconcile may delete (planBlockRefs): those of the kinds
-// kinds held by the blocks blocks, which are sorted.
 type pairScope struct {
 	kinds, blocks []string
 }
 
-// reaches says the reconcile may delete pair: every link where there is no scope, and where there is one, a
-// link of one of its kinds held by one of its blocks.
 func (s *pairScope) reaches(pair blockPair) bool {
 	if s == nil {
 		return true

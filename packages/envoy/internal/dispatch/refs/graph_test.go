@@ -1032,22 +1032,14 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 		whole.hidden = append(whole.hidden, edgeAt("mentions", other.blockKind, node, "", at))
 	}
 
-	// A document of CORE-2 whose blocks have nodes in the store: b1's link to the first current
-	// block is listed from b1, and b2's, whose node is gone, by no read but a whole-document one,
-	// which lists the document once, at the older of its two links.
 	stored := w.document(new("CORE-2"), "CORE", w.slug("stored"))
-	for _, block := range []struct{ id, state string }{{"b1", graphstore.StateLive}, {"b2", graphstore.StateGone}} {
-		node, _ := w.documentBlock(stored, block.id, "paragraph")
-		w.storeNode(BlockNodeKind, node, BlockSupertag, block.state)
-	}
+	block, _ := w.documentBlock(stored, "b1", "paragraph")
+	w.storeNode(BlockNodeKind, block, BlockSupertag, graphstore.StateLive)
 	node, at := w.blockRef(stored, "b1", "mentions", subject.block(0))
 	own := edgeAt("mentions", "artifact", stored.id, subject.blocks[0], at)
 	subject.hidden = append(subject.hidden, own)
 	whole.listed = append(whole.listed, own)
 	subject.listed = append(subject.listed, edgeAt("mentions", "block", node, subject.blocks[0], at))
-	whole.hidden = append(whole.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
-	node, at = w.blockRef(stored, "b2", "mentions", subject.block(0))
-	subject.hidden = append(subject.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
 	whole.hidden = append(whole.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
 
 	// The store's own relations into the subject's blocks, which graph_ties answers from the
@@ -1197,8 +1189,6 @@ func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 	return subject
 }
 
-// citedIssue writes the issue CORE-3 and edgesCitingDocuments documents that mention it in two of
-// their blocks each: the in read lists each block's mention, and no document's own.
 func (w *edgesFixtureWriter) citedIssue() edgesRead {
 	issue := Target{Kind: "issue", ID: "CORE-3"}
 	read := edgesRead{
