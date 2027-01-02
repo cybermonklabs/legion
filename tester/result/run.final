@@ -1,0 +1,5 @@
+At d25a01fdeb, beside v102.6.0 and v102.7.1, every case and control: 20270102T081159Z-d25a01fdebef-0e52.
+Carried from c5aef53665, beside v102.0.0 and v102.3.0, every case and control: 20270102T064634Z-c5aef536659d-ccfa, and 20270102T072902Z-c5aef536659d-f43f for the writes of both builds (in the first run a slip in the tester's test, a project key that was too long, stopped them).
+Why carried: between the two commits this change repairs one test, and main brings no migration and no other code under the store, documents, processes, upkeep or access packages. An independent reader read the diff and agreed.
+Migration tests at d25a01fdeb, store_test, 52 of 52: 20270102T081005Z-d25a01fdebef-8b45.
+Logs: gs://theorem-build-io/out/legion/<run>/pod.log. Tests and scripts: branch scratch/INFRA-10507-tester-small-rows.

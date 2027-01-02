@@ -41,3 +41,7 @@ To do after the pod change: read the kept run f43f in the bucket; store.sh at d2
 - CarryReader (independent reader): CARRY the runs beside v102.0.0 and v102.3.0 from c5aef53665 to d25a01fdeb, if the runs beside v102.6.0 and v102.7.1 pass there. Nothing that differs reaches what was measured: no migration, no non-test Go file under store, docs, processes, refs, upkeep, embedqueue, legion, access or api. Strongest counter-argument: the outbox looks up task holders for more event types.
 - implementerProof: verified in the logs. 20270102T081039Z-d25a01fdebef-cc5c: 8 of 8 pass at d25a01fdeb. 20270102T064551Z-c5aef536659d-1193: 221 of 226 at c5aef53665, the five red ones are those eight's targets.
 - Left: store_test and all sets at d25a01fdeb (run ids: see `gcloud storage ls gs://theorem-build-io/out/legion/ | grep d25a01fdebef`), fresh reader, record, handoff.
+
+## 09:02Z
+- Run 0e52 at d25a01fdeb ended: every set beside v102.6.0 and v102.7.1 exits as it must, each control for its own reason. 348 and 354 of each write kept, slowest 622 ms; slowest during a migration 364 ms.
+- Drafts are final (result/*.final). Left: fresh reader (VerdictReader, files in dl10507/verdict), dispatch result at d25a01fdeb, handoff. Next head: merge with #15987, carry.
