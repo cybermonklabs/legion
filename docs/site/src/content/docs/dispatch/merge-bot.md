@@ -492,7 +492,9 @@ wait for unread checks at a run's conclusion and at a landing does not apply to 
 heads are proven changed or closed is retired under version-fenced publication locks. The bot
 consumes a half, emptied or the same as the latest result, only while the group it read at the
 step's start is still the repository's latest group; after the window records a new group, the
-half stays pending for the next step, which reads that group.
+half stays pending for the next step, which reads that group. The consumption holds the
+repository's judgement mark shared until it commits, and recording a group locks that mark, so
+no newer group is recorded between the consumption's read of the latest group and its commit.
 
 The latest staging that ended on a result stands for its members at its base, so the bot does
 not stage the same members at that base again. A pending half with the same members and heads as
@@ -805,12 +807,14 @@ stamp of a good read (`build_read_at`), so a build that only it reads can end as
 While the run waits at its conclusion for a fact the window still owes, such as a member's
 unread checks, the bot records the wait on the push (`waited_at`, at the first step of the wait
 and then at most every 3 minutes, `StagingWaitMark`), and the verdict budget counts from the
-later of the completion and that record. A staging whose push holds a recorded wait also keeps
-waiting, and recording, while the bot holds no evaluation of the window's current input: the
-window has not published it, for example while GitHub refuses its Checks-write token, so the bot
-can judge no readiness. So no part of a wait for the window counts toward the stall budget; the
-wait for unread checks ends instead at its own 30-minute bound from the run's completion, at the
-first step past it that judges readiness (see "Failure, retry and cause-finding"). A read of the
+later of the completion and that record. The record never moves back: a write whose transaction
+began before a stored record keeps the stored one. A staging whose push holds a recorded wait
+also keeps waiting, and recording, while the bot holds no evaluation of the window's current
+input: the window has not published it, for example while GitHub refuses its Checks-write
+token, so the bot can judge no readiness. So no part of a wait for the window counts toward the
+stall budget; the wait for unread checks ends instead at its own 30-minute bound from the run's
+completion, at the first step past it that judges readiness (see "Failure, retry and
+cause-finding"). A read of the
 run that fails after the wait still has the budget less the time since the
 last record (under 3 minutes plus one step) before the staging stalls, and reads that fail for
 30 minutes after the last recorded wait end the staging `stalled`. A staging that has

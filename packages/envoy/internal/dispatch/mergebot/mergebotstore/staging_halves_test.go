@@ -5,9 +5,12 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {
@@ -70,6 +73,83 @@ func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {
 	}
 	if split, half, ok, err := s.NextHalf(t.Context(), g.Repo, nil); err != nil || ok {
 		t.Fatalf("consumed/staged half was read again: %s %v %v %v", split.ID, half, ok, err)
+	}
+}
+
+// A group recorded while a half is consumed on the group before it waits for the consumption to
+// commit: the consumption holds the judgement mark that recording a group locks. So a half is
+// never consumed on a group that a newer group replaced before the consumption committed.
+func TestAHalfIsNotConsumedOnAGroupThatANewerGroupReplacedMeanwhile(t *testing.T) {
+	t.Parallel()
+	s, p := openStore(t)
+	g := group(t, p, "acme/widgets", day)
+	record(t, s, g)
+	parent := mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: g.ID, BaseSHA: g.BaseSHA, Members: g.Members}
+	if ok, err := s.StartStaging(t.Context(), parent, nil); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := s.EndStaging(t.Context(), g.Repo, parent.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{7, 8}, {9}}, mergebot.ModeLand); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	held, err := p.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback(t.Context()) }()
+	if _, err := held.Exec(t.Context(), `select from merge_bot_stagings where repo=$1 and id=$2 for update`, g.Repo, parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		ok  bool
+		err error
+	}
+	consumed, recorded := make(chan result, 1), make(chan result, 1)
+	go func() {
+		ok, err := s.ConsumeStagingHalf(t.Context(), g.Repo, parent.ID, []int{9}, nil, g.ID)
+		consumed <- result{ok, err}
+	}()
+	waiting := func() int {
+		var n int
+		if err := p.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	testwait.Until(t, "the consumption waiting on the split's row", func() (int, bool) { n := waiting(); return n, n == 1 })
+	newer := g
+	newer.ID = newID(t)
+	newer.Judgement = g.Judgement + 1
+	newer.PassAt = day.Add(time.Hour)
+	newer.BaseSHA = "newer"
+	go func() {
+		ok, err := s.RecordGroup(t.Context(), newer)
+		recorded <- result{ok, err}
+	}()
+	var early *result
+	testwait.Until(t, "the newer group recorded, or waiting on the consumption", func() (int, bool) {
+		select {
+		case r := <-recorded:
+			early = &r
+			return 0, true
+		default:
+		}
+		n := waiting()
+		return n, n == 2
+	})
+	if err := held.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c := testwait.Receive(t, "the consumption", consumed)
+	r := early
+	if r == nil {
+		later := testwait.Receive(t, "the newer group", recorded)
+		r = &later
+	}
+	if c.err != nil || r.err != nil || !r.ok {
+		t.Fatalf("consumption = %v %v, newer group recorded = %v %v", c.ok, c.err, r.ok, r.err)
+	}
+	if early != nil && c.ok {
+		t.Fatalf("the half was consumed on group %s after group %s was recorded", g.ID, newer.ID)
 	}
 }
 

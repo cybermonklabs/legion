@@ -9,7 +9,9 @@ body: |-
   A wait for the window does not count toward the staging's stall budget. A pending half that
   waits for a member's unread checks holds no staging, and a half that selects the members the bot
   tested last at the same base is consumed. A half is consumed only while the group the bot read is
-  the latest one, and past the 30 minutes the bot does not read the member's issue.
+  the latest one, and no newer group is recorded until the consumption commits. A recorded wait
+  never moves back to an earlier time. Past the 30 minutes the bot does not read the member's
+  issue.
 time: 2026-12-31T13:47:47Z
 custom:
   Issue: INFRA-7964

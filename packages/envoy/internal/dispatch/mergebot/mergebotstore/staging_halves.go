@@ -182,6 +182,14 @@ func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUI
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var marked bool
+	err = tx.QueryRow(ctx, `select true from merge_bot_marks where repo=$1 and kind='judgement' for share`, repo).Scan(&marked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	var latest uuid.UUID
 	err = tx.QueryRow(ctx, `select id from merge_bot_groups where repo=$1
 		order by judgement desc,pass_at desc,id desc limit 1`, repo).Scan(&latest)
