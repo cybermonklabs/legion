@@ -499,7 +499,7 @@ jobs:
             sudo auditctl -a always,exit -F arch=b32 -S execve,execveat -k legion-exec
             sudo auditctl -l >"$audit/rules.txt"
             sudo auditctl -s >"$audit/status-before.txt"
-            grep -E '^max_log_file|^max_log_file_action' /etc/audit/auditd.conf >"$audit/auditd-conf.txt"
+            sudo grep -E '^(max_log_file|max_log_file_action|space_left|admin_space_left) ' /etc/audit/auditd.conf >"$audit/auditd-conf.txt"
             local marker
             marker=legion-audit-marker-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
             printf '%s\n' "$marker" >"$audit/marker.txt"
@@ -1003,10 +1003,14 @@ jobs:
             done
             hits=$(audit_text | grep -cF -f "$P/patterns-fault-3-password-argument")
             printf 'fault-3-password-argument: %s audit lines hold its password\n' "$hits" | tee -a "$audit/scan.txt"
-            audit_text | grep -F -f "$P/patterns-fault-3-password-argument" | grep 'type=EXECVE' | grep -F 'a0="psql"' | head -n 1 |
+            audit_text | grep -F -f "$P/patterns-fault-3-password-argument" | grep 'type=EXECVE' |
               sed -f "$P/redact-fault-3-password-argument.sed" >"$audit/fault-3-records.txt"
-            if [ "$hits" -ge 1 ] && grep -Fq 'a0="psql"' "$audit/fault-3-records.txt" && grep -Fxq 'reverted=yes' "$E/p2-skew/fault-3-password-argument/patch.txt"; then
-              record CAUGHT live-3-password-argument "fault 3: with 3.patch applied to the actual driver, the exec audit holds the generated password in $hits records, psql's argument among them: $(head -n 1 "$audit/fault-3-records.txt" | grep -o 'a0="psql".*' | cut -c1-160)"
+            local programs psql_record
+            programs=$(grep -o ' a0="[^"]*"' "$audit/fault-3-records.txt" | sort | uniq -c | awk '{printf "%s%s x%s", sep, $2, $1; sep=", "}')
+            psql_record=$(grep -E ' a[0-9]+="[^"]*psql"' "$audit/fault-3-records.txt" | head -n 1 | grep -o ' a[0-9]*=.*' | cut -c1-200)
+            printf 'exec records that hold the password, by program: %s\nfirst psql record (redacted):%s\n' "$programs" "$psql_record" | tee -a "$audit/scan.txt"
+            if [ "$hits" -ge 1 ] && [ -n "$psql_record" ] && grep -Fq '[redacted]' <<<"$psql_record" && grep -Fxq 'reverted=yes' "$E/p2-skew/fault-3-password-argument/patch.txt"; then
+              record CAUGHT live-3-password-argument "fault 3: with 3.patch applied to the actual driver, the exec audit holds the generated password in $hits lines; exec records by program: $programs; psql's record (password redacted):$psql_record"
             else
               record MISSED live-3-password-argument "$hits audit lines; see p7-password"
             fi
