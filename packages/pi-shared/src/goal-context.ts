@@ -1,7 +1,7 @@
 import { parseBlockFragment } from "@legion/contracts/dispatch-block-ref";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { LegionGoalState } from "@legion/contracts/legion-api";
-import { DispatchServiceError, type RouteAnswer } from "@legion/envoy-client/dispatch-http";
+import type { RouteAnswer } from "@legion/envoy-client/dispatch-http";
 import { dispatchDocumentRef, dispatchIssueRef } from "@legion/envoy-client/dispatch-owner";
 import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
@@ -110,25 +110,26 @@ type GoalBoard = {
 const versionNumber = /* @__PURE__ */ lazySchema("goalContextVersionNumber", () =>
   z.number().int().positive()
 );
-const reviewList = /* @__PURE__ */ lazySchema("goalContextReviewList", () =>
-  z.array(
-    z.object({
-      version: versionNumber,
-      state: z.enum(["approved", "changes_requested"]),
-      kind: z.string().optional(),
-      actor: z.object({ kind: z.string(), id: z.string() }),
-    })
-  )
+const reviewPage = /* @__PURE__ */ lazySchema("goalContextReviewPage", () =>
+  z.object({
+    items: z.array(
+      z.object({
+        version: versionNumber,
+        state: z.enum(["approved", "changes_requested"]),
+        kind: z.string().optional(),
+        actor: z.object({ kind: z.string(), id: z.string() }),
+      })
+    ),
+    total: z.number().int().nonnegative(),
+  })
 );
 const issueSpec = /* @__PURE__ */ lazySchema("goalContextIssueSpec", () =>
   z.object({ primary_artifact_id: z.string().min(1) })
 );
-const documentSlug = /* @__PURE__ */ lazySchema("goalContextDocumentSlug", () =>
-  z.object({ slug: z.string().min(1) })
-);
 const versionDocument = /* @__PURE__ */ lazySchema("goalContextVersionDocument", () =>
   z.object({
-    number: versionNumber,
+    slug: z.string().min(1),
+    selected_version: z.object({ number: versionNumber }),
     markdown: z.string(),
     blocks: z.array(
       z.object({
@@ -141,15 +142,19 @@ const versionDocument = /* @__PURE__ */ lazySchema("goalContextVersionDocument",
     ),
   })
 );
-const liveDocument = /* @__PURE__ */ lazySchema("goalContextLiveDocument", () =>
+const documentList = /* @__PURE__ */ lazySchema("goalContextDocumentList", () =>
   z.object({
-    version: z.nullable(versionNumber),
-    markdown: z.string(),
-    unsettled: z.boolean().optional(),
+    items: z.array(
+      z.object({
+        id: z.string().min(1),
+        slug: z.string(),
+        latest_version: z.nullable(versionNumber),
+      })
+    ),
   })
 );
-const outcomeVersion = /* @__PURE__ */ lazySchema("goalContextOutcomeVersion", () =>
-  z.object({ number: versionNumber, markdown: z.string() })
+const outcomeDocument = /* @__PURE__ */ lazySchema("goalContextOutcomeDocument", () =>
+  z.object({ markdown: z.string() })
 );
 
 const epochStart = "0001-01-01T00:00:00Z";
@@ -176,10 +181,25 @@ async function json<T>(input: GoalContextInput, path: string, schema: z.ZodType<
   return parsed.data;
 }
 
-async function approvedSpec(input: GoalContextInput, path: string) {
-  const { primary_artifact_id: id } = await json(input, path, issueSpec);
-  const base = `/api/v1/artifacts/${encodeURIComponent(id)}`;
-  const reviews = await json(input, `${base}/reviews`, reviewList);
+const artifactPath = (id: string) => `/api/v2/artifacts/${encodeURIComponent(id)}`;
+
+async function reviewsOf(input: GoalContextInput, id: string) {
+  const reviews: z.output<typeof reviewPage>["items"] = [];
+  for (;;) {
+    const path = `${artifactPath(id)}/reviews?limit=200&offset=${reviews.length}`;
+    const { items, total } = await json(input, path, reviewPage);
+    reviews.push(...items);
+    if (items.length === 0 || reviews.length >= total) return reviews;
+  }
+}
+
+async function approvedSpec(input: GoalContextInput) {
+  const { primary_artifact_id: id } = await json(
+    input,
+    `/api/v2/issues/${encodeURIComponent(input.root)}?exclude=artifacts`,
+    issueSpec
+  );
+  const reviews = await reviewsOf(input, id);
   const decided = new Set<number>();
   let version = 0;
   for (const review of reviews) {
@@ -194,16 +214,15 @@ async function approvedSpec(input: GoalContextInput, path: string) {
     if (review.state === "approved") version = Math.max(version, review.version);
   }
   if (version === 0) throw new Error(`Dispatch holds no standing approval of ${input.root}'s spec`);
-  return readDocument(input, base, version);
+  return readDocument(input, id, version);
 }
 
-async function readDocument(input: GoalContextInput, base: string, version: number) {
-  const [result, identity] = await Promise.all([
-    json(input, `${base}/versions/${version}?blocks=true`, versionDocument),
-    json(input, base, documentSlug),
-  ]);
-  if (result.number !== version) throw new Error(`Dispatch returned another version of ${base}`);
-  return { ...result, slug: identity.slug };
+async function readDocument(input: GoalContextInput, id: string, version: number) {
+  const path = `${artifactPath(id)}?version=${version}&include=text,blocks`;
+  const document = await json(input, path, versionDocument);
+  if (document.selected_version.number !== version)
+    throw new Error(`Dispatch returned another version of ${artifactPath(id)}`);
+  return document;
 }
 
 function section(markdown: string, title: string): string | undefined {
@@ -227,27 +246,17 @@ function section(markdown: string, title: string): string | undefined {
   return start === undefined ? undefined : markdown.slice(start).trim();
 }
 
-async function lastOutcome(input: GoalContextInput, route: string): Promise<string> {
-  let live: z.output<typeof liveDocument>;
-  try {
-    live = await json(input, `${route}/text`, liveDocument);
-  } catch (error) {
-    if (
-      error instanceof DispatchServiceError &&
-      error.fromDispatch &&
-      error.code === "ARTIFACT_NOT_FOUND"
-    ) {
-      return "No goal check yet.";
-    }
-    throw error;
-  }
-  if (live.version === null) return "No goal check yet.";
-  const saved = live.unsettled
-    ? await json(input, `${route}/versions/${live.version}`, outcomeVersion)
-    : live;
+async function lastOutcome(input: GoalContextInput): Promise<string> {
+  const slug = "goal-check-md";
+  const list = `/api/v2/issues/${encodeURIComponent(input.root)}/artifacts?slug=${slug}`;
+  const { items } = await json(input, `${list}&include_deleted=true`, documentList);
+  const check = items.find((item) => item.slug === slug);
+  if (!check?.latest_version) return "No goal check yet.";
+  const path = `${artifactPath(check.id)}?version=${check.latest_version}&include=text`;
+  const { markdown } = await json(input, path, outcomeDocument);
   return (
-    section(saved.markdown, "Outcome") ||
-    `goal-check.md version ${live.version} has no Outcome section.`
+    section(markdown, "Outcome") ||
+    `goal-check.md version ${check.latest_version} has no Outcome section.`
   );
 }
 
@@ -285,7 +294,6 @@ function age(instant: number, now: number): string {
 }
 
 async function collect(input: GoalContextInput, now: number): Promise<GoalBoard> {
-  const issuePath = `/api/v1/issues/${encodeURIComponent(input.root)}`;
   // Where the plans and tasks could not be read, the state holds the root's goal alone: no plan or
   // task enters the context, and no requirement counts as linked or unlinked.
   const unreadable = input.tasksUnreadable;
@@ -326,16 +334,12 @@ async function collect(input: GoalContextInput, now: number): Promise<GoalBoard>
     }
   }
   const [spec, outcome, planVersions] = await Promise.all([
-    approvedSpec(input, issuePath),
-    lastOutcome(input, `${issuePath}/artifacts/goal-check-md`),
+    approvedSpec(input),
+    lastOutcome(input),
     Promise.all(
       plans.map(async ({ key, document, version }) => ({
         key,
-        ...(await readDocument(
-          input,
-          `/api/v1/artifacts/${encodeURIComponent(document)}`,
-          version
-        )),
+        ...(await readDocument(input, document, version)),
       }))
     ),
   ]);
@@ -366,10 +370,14 @@ async function collect(input: GoalContextInput, now: number): Promise<GoalBoard>
     unlinked: unreadable !== undefined ? [] : requirements.filter((item) => !linked.has(item.key)),
   };
   return {
-    specVersion: spec.number,
+    specVersion: spec.selected_version.number,
     specSlug: spec.slug,
     summary: section(spec.markdown, "Summary"),
-    plans: planVersions.map(({ key, slug, number: version }) => ({ key, slug, version })),
+    plans: planVersions.map(({ key, slug, selected_version }) => ({
+      key,
+      slug,
+      version: selected_version.number,
+    })),
     outcome,
     lines,
     unreadable,
