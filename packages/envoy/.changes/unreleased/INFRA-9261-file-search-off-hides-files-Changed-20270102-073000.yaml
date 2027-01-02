@@ -3,8 +3,10 @@ body: |-
   A Dispatch server with `DISPATCH_FILE_SEARCH=off` leaves every uploaded file out of a search's hits
   and total at once, also a file that an earlier `uploads` or `all` put into the search table. Until
   now such a file stayed in the results until its text or its name changed. The rows of
-  those files still move the order of the other hits; the search guide has a statement that deletes
-  them. With `uploads` and `all` a search is as before.
+  those files still move the order of the other hits; the search guide has the steps that end that.
+  With `uploads` and `all` a search finds what it found before.
+  With `DISPATCH_SEARCH_KEYWORD_MEAN=live`, uploaded files no longer count in the mean length that
+  orders the keyword list, so long files do not lift the longer comments and documents in it.
 time: 2027-01-02T07:30:00Z
 custom:
     Issue: INFRA-9261

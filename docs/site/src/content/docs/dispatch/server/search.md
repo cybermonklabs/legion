@@ -65,16 +65,24 @@ At `off`, the default, no file gets a row there; at `uploads` a file gets one wh
 Dispatch reads and stores the text of files at every value, so a later `all` brings in each file that was left out.
 After a change to a lower value the rows already there stay; at `off`, the next change of a file's text or name removes its row.
 A server at `off` leaves every file out of a search's hits and out of its total, also a file whose row is still there.
-Such a row still counts in the average length of a row and in how common a word is, so it moves the order of the other hits.
-On a copy of production, filled with the rows of 202,324 files, 59% of the searches with no file among their first ten hits listed those ten differently than without the rows, and 7% had another first hit.
-Deleting the row ends that, but not at once ("Deleting the rows of uploaded files", below).
+Such a row, like the row of any file at `uploads` and `all`, still counts in how common a word is and in the mean length that the keyword index keeps, so it can move the order of the other hits and change which of them the keyword list takes in.
+The live mean of `DISPATCH_SEARCH_KEYWORD_MEAN=live` leaves files out.
+To end what the rows do at `off`, delete them ("Taking uploaded files out of search", below).
 The stored counts of words hold the files too, so at `off` a search does not use them for its total and reads the keyword index to the total's end: on a copy of production with 1.4 million rows, the keyword list of a search with a common word took 95 ms without the stored counts and 72 ms with them, at the median.
 No window of a file is embedded, so a search by meaning finds none, and a search at a past time covers no file.
 
-**Deleting the rows of uploaded files.**
+**Taking uploaded files out of search.**
 
-After a change to `off`, this statement deletes the rows that files still have in the search table.
-Run it with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`, once every Dispatch server runs with `off`: at another value a write to a file brings its row back.
+Three steps bring the search back to what it was without files:
+
+1. Set `DISPATCH_FILE_SEARCH=off` on every Dispatch server.
+   From then on no search shows a file.
+
+2. Delete the rows that files still have in the search table, with the statement below.
+
+3. Wait until the keyword index no longer counts the deleted rows.
+
+Run the statement with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`, once every server runs with `off`: at another value a write to a file brings its row back.
 
 ```sql
 set statement_timeout = 0;
@@ -97,12 +105,13 @@ end $$;
 ```
 
 It takes ten files at a time under the lock of the queue worker, so that a write waits for one batch at most, and it commits each batch: after a stop, run it again.
-On that copy the statement took 75 s for 10,000 files.
-A batch took 72 ms at the median and 207 ms at most.
+On a copy of production with the rows of 202,324 files, the statement took 75 s for 10,000 of them, and a batch took 72 ms at the median and 207 ms at most.
 A search finds a deleted row no more, but the keyword index goes on counting it, also after a vacuum of `search_items`.
 That ends when a worker joins the segment that holds the row ([the store's rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases), "Joins of the bm25 indexes' segments"), or when the index is built anew.
 For a large segment that can take long: on that copy, 155,702 of the deleted rows still counted after the vacuum.
-`select bm25_summarize_index('search_items_bm25')` gives their number as `dead`.
+Until then the order of the other hits can still differ from that without files.
+To see how far the third step is, run the query below that reads `index_mean` and `live_mean`, before the first file gets a row, after the deletion, and then once a day: the step is done when `index_mean` is back near its first value, or `ratio` is near 1.
+`index_mean` stays where it was through the deletion and the vacuum, and falls only with a join.
 The text of the files stays in `file_text`, and `DISPATCH_FILE_SEARCH=all` later writes the rows again.
 
 **Rebuilding the search table.**
@@ -244,10 +253,12 @@ So the index's mean grows away from that of the texts that exist, and long texts
 With `DISPATCH_SEARCH_KEYWORD_MEAN=live`, the one keyword list stands in the order of the exact scores by the live mean, which a worker counts from the rows about once a minute into the table `search_item_lengths` ([the count](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 The rows are chosen as without the setting, by the index's mean, and the last step of the read scores only those anew (`searchKeywordListLiveScore`).
 So the setting changes the order of the list, and never which rows are in it, the total, or how far a scan goes.
+The live mean leaves out the uploaded files, which the table counts as the kind `file`: they are often far longer than the other texts, and with them in the mean every longer comment or document would rise.
+The index's mean still counts them, and it chooses the rows, so a good hit can be missing from the list, where the live mean alone would only have placed it lower.
 The live mean also counts texts that the reader may not read, so it must not choose the rows of the list.
 The list of titles is ordered by how well the titles match, and among titles that match equally well by the scores of their texts.
 Where more than 100 titles match and some of them tie for its last places, the setting can therefore change which of those stay.
-As with the index's mean, the last step compares rows of different kinds, so it always takes the weights of the words from the index over every kind, and the live mean of all kinds, also where each kind's own index chose the rows.
+As with the index's mean, the last step compares rows of different kinds, so it always takes the weights of the words from the index over every kind, and the live mean of all kinds but files, also where each kind's own index chose the rows.
 Where the table has no count, or only one that is more than an hour old, the list stands in the order of the index's mean.
 The last step takes the counts of a short text from its stored vector by `ts_rank`, and those of a text of more than 4,096 bytes from its stored words (`searchRankedScore`).
 Where neither can tell them, it scores the text, which gives the same score and takes longer.
@@ -260,12 +271,13 @@ select round(index_mean) as index_mean, round(live_mean) as live_mean,
   from (select 0.9 * (40 / alone - 1 / padded) / (1.3 * (1 / padded - 1 / alone)) as index_mean
           from (select nullif(abs(bm25_text_bm25query_score('search', to_bm25query('search', 'search_items_bm25'))), 0) as alone,
                        nullif(abs(bm25_text_bm25query_score('search' || repeat(' zzqxzz', 39), to_bm25query('search', 'search_items_bm25'))), 0) as padded) scores) of_index,
-       (select sum(words) / sum(items) as live_mean, min(counted_at) as counted_at from search_item_lengths) of_texts;
+       (select sum(words) / sum(items) as live_mean, min(counted_at) as counted_at from search_item_lengths where kind <> 'file') of_texts;
 ```
 
 The index's own scores of the same word in a text of one word and in one of 40 give its mean, which pg_textsearch has no function for.
 The word must stand in the index: where `index_mean` is empty, put another common word in the place of `search`.
-For one kind, name its index, such as `search_items_bm25_document`, in both scores, and add `where kind = 'document'` to the last line's `select`.
+For one kind, name its index, such as `search_items_bm25_document`, in both scores, and put `where kind = 'document'` in the place of the last line's condition.
+The indexes know no kind `file`: the mean of the one for documents counts the files too.
 The table has counts only while a `worker` runs with `live`, so set that role alone to watch the ratio before any search uses it.
 
 - **Near 1:** the index counts little that is gone.

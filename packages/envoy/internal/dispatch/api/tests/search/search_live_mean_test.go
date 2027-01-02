@@ -257,3 +257,75 @@ func TestTheLiveMeanChangesTheOrderAndNeverTheRows(t *testing.T) {
 		requireSameList(t, fmt.Sprintf("the pages of %d rows, by name", way.places), lists[true], lists[false])
 	}
 }
+
+// TestManyLongFilesLeaveTheOrderOfOtherTexts searches a word that two comments hold: a short one once
+// and a long one three times. By the mean length of the texts beside them the short one is the better.
+// A hundred long files without the word then bring the mean of all rows to where the long one is the
+// better. The live mean leaves files out, so the two keep their order.
+func TestManyLongFilesLeaveTheOrderOfOtherTexts(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, serverOnLists(oneList))
+	apitest.CreateInteractionIssue(t, handler, "HOME", "Host thread", "")
+	draw := rand.New(rand.NewPCG(9261, 1))
+	comment := func(text string) keywordRow {
+		return keywordRow{kind: "comment", project: "HOME", text: text, at: keywordRowsEpoch}
+	}
+	rows := []keywordRow{comment(keywordText(1, 0, 11, draw) + " brief"), comment(keywordText(3, 0, 300, draw))}
+	for range 10 {
+		rows = append(rows, comment(keywordFiller(60, draw)))
+	}
+	seedKeywordRows(t, database, rows)
+	count := func() (every float64) {
+		t.Helper()
+		if counted, err := database.CountSearchItemLengths(t.Context(), 0); err != nil || !counted {
+			t.Fatalf("counted the lengths: %v, %v", counted, err)
+		}
+		if err := database.Pool.QueryRow(t.Context(), `select sum(words) / sum(items) from search_item_lengths`).Scan(&every); err != nil {
+			t.Fatal(err)
+		}
+		return every
+	}
+	texts := measuredTexts(t, database, `select s.kind, s.kind || ' ' || s.id, s.text from search_items s`, "aurora")
+	var short, long string
+	for name, text := range texts {
+		switch text.counts["aurora"] {
+		case 1:
+			short = name
+		case 3:
+			long = name
+		}
+	}
+	shortToLong := func(mean float64) float64 {
+		weight := map[string]float64{"aurora": 1}
+		return texts[short].score(weight, mean) / texts[long].score(weight, mean)
+	}
+	require := func(state string) {
+		t.Helper()
+		for name, wideRows := range map[string]int{"wide": 1, "narrow": 1 << 20} {
+			search := keywordListSearch{name: name, fields: searchkit.SearchParametersFieldsForTest{Text: "aurora", Project: "HOME", WideRows: wideRows,
+				Viewer: model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"HOME"}}}}
+			parameters := search.parameters(t, oneList)
+			*searchkit.SearchParametersLiveMeanForTest(&parameters) = true
+			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
+				requireSameList(t, state+", "+name, bm25BodyList(readKeywordList(t, ctx, tx, parameters)), []string{short, long})
+			})
+		}
+	}
+	if mean := count(); shortToLong(mean) < 1.1 {
+		t.Fatalf("the long comment is as good as the short one by the mean %.1f of the texts without files", mean)
+	}
+	require("without files")
+
+	apitest.SeedExec(t, database, "long files", `with made as (
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		select 'HOME', 'upload-' || n, 'upload-' || n || '.log', 'file', '{"kind":"user","id":"alice"}' from generate_series(1, 100) n returning id)
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		select id, 1, '\x', 'text/plain', 0, '', '[]' from made`)
+	apitest.SeedExec(t, database, "the files' text", `update file_text set state = 'text', text = $1`, keywordFiller(3000, draw))
+	apitest.DrainSearchItems(t, t.Context(), database)
+	spillSearchIndexes(t, database)
+	if mean := count(); shortToLong(mean) > 0.9 {
+		t.Fatalf("the short comment is as good as the long one by the mean %.1f of all rows, files among them", mean)
+	}
+	require("with a hundred long files")
+}
