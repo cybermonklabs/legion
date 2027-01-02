@@ -255,7 +255,7 @@ func TestNoArchitectHearsOfSixConversationsWhoseSavesFailTogether(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newUnsavedRig(t, taskCustodyTestStore(t))
-			_, waits, settled := rig.decideAt(rig.since.Add(one.heard))
+			notices, waits, settled := rig.decideAt(rig.since.Add(one.heard))
 			var agents []claim.Token
 			for _, issue := range []string{custodyTestIssue, other} {
 				for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
@@ -270,11 +270,19 @@ func TestNoArchitectHearsOfSixConversationsWhoseSavesFailTogether(t *testing.T) 
 					t.Errorf("a failure waits %s, want %s", wait, one.wait)
 				}
 			}
-			if marks := rig.marks(); marks != 0 {
-				t.Errorf("%d failures are told before the wait ends, want none", marks)
-			}
+			rig.heard(custodyTestIssue, 0)
+			rig.heard(other, 0)
+			rig.controllerHeard("before the wait ends", 0)
 			close(settled)
-			testwait.Eventually(t, "the six failures to be handled", func() bool { return rig.marks() == len(agents) })
+			testwait.Eventually(t, "the controller to hear of the six failures", func() bool {
+				return controllerNoticesOf(t, rig.st.Pool(), custodyTestIssue)+controllerNoticesOf(t, rig.st.Pool(), other) > 0
+			})
+			for _, token := range agents {
+				issue, _ := token.IssueKey()
+				if held, err := notices.keep(t.Context(), issue, token, unsavedRun, *rig.unsaved()); err != nil || held {
+					t.Errorf("the failure of %s is held = %t, %v; want it to belong to the notice that the controller has", token, held, err)
+				}
+			}
 			rig.heard(custodyTestIssue, 0)
 			rig.heard(other, 0)
 			rig.controllerHeard("after six failures together", 1)
@@ -328,6 +336,45 @@ func TestNoArchitectHearsOfAFailureThatTheControllerHasHeardOf(t *testing.T) {
 	}
 	rig.heard(issue(5), 0)
 	rig.controllerHeard("after the other five", 1)
+}
+
+func TestTheHourOfAnAgentRunsFromTheControllersNoticeAndNotFromALaterDecision(t *testing.T) {
+	t.Parallel()
+	for name, late := range map[string]int{"an agent that the notice names": 5, "a further agent of the same minutes": 6} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newUnsavedRig(t, taskCustodyTestStore(t))
+			notices := unsavedAtOnce(t, rig.st)
+			issue := func(n int) string { return fmt.Sprintf("LEGION-%d", 980+n) }
+			keep := func(n int, after time.Duration) (held bool) {
+				t.Helper()
+				held, err := notices.keep(t.Context(), issue(n), mustClaimToken(t, issue(n), claim.RoleTester), unsavedRun,
+					shimwire.LauncherUnsaved{Since: rig.since.Add(after), Error: "the store is away"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return held
+			}
+			for n := range 6 {
+				if err := notices.count(t.Context(), mustClaimToken(t, issue(n), claim.RoleTester), unsavedRun,
+					shimwire.LauncherUnsaved{Since: rig.since, Error: "the store is away"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			keep(0, 0)
+			rig.controllerHeard("after the first of the six", 1)
+			rig.ages("61 minutes")
+			if keep(late, 0) {
+				t.Error("a failure that the controller's notice covers waits, want it to end with that notice")
+			}
+			rig.heard(issue(late), 0)
+			if keep(late, 30*time.Minute) {
+				t.Error("the next failure waits more than an hour after the controller's notice, want it told")
+			}
+			rig.heard(issue(late), 1)
+			rig.controllerHeard("after the late decision", 1)
+		})
+	}
 }
 
 func TestNobodyHearsOfAConversationThatIsSavedInTime(t *testing.T) {
@@ -423,7 +470,9 @@ func TestAnUnsavedConversationNoticeDoesNotConsumeLaterGroups(t *testing.T) {
 			for _, minute := range []int{0, 1, 2, 3, 4, 5, 6, 8, 9} {
 				if minute == 8 {
 					rig.says(retried, unsavedPod, 8, failure(7))
-					testwait.Eventually(t, "the seventh minute's report to be recorded", func() bool { return rig.marks() == 8 })
+					if fails(7) {
+						t.Fatal("the failure at minute 7 was held, want it handled with the first group")
+					}
 				}
 				if fails(minute) {
 					t.Fatalf("the failure at minute %d was held, want it handled with the first group", minute)
@@ -688,4 +737,347 @@ func TestTheDaemonRaisesTheAlertOfTheControllersUnsavedConversation(t *testing.T
 	case <-time.After(10 * time.Second):
 		t.Fatal("no alert was raised for the controller's conversation")
 	}
+}
+
+type unsavedWait struct {
+	lasts time.Duration
+	pass  chan time.Time
+}
+
+func (r *unsavedRig) stopsInTheWait(failures int, report func()) {
+	r.t.Helper()
+	life, stop := context.WithCancel(r.t.Context())
+	defer stop()
+	notices := (&workflowRuntime{life: life, log: quietLogger()}).unsavedConversations(r.st)
+	waits := make(chan time.Duration, failures)
+	notices.after = func(wait time.Duration) <-chan time.Time {
+		waits <- wait
+		return nil
+	}
+	r.runs.tellsUnsaved(notices.tell, notices.recovered)
+	report()
+	for range failures {
+		testwait.Receive(r.t, "a failure to be counted", waits)
+	}
+}
+
+func (r *unsavedRig) starts(p plan) chan unsavedWait {
+	r.t.Helper()
+	waits := make(chan unsavedWait, 64)
+	w := &workflowRuntime{life: r.t.Context(), log: quietLogger(), pool: r.st.Pool(), bootStore: r.st, dispatchProject: "LEGION", projectID: "legion",
+		dispatch: &taskConfirmationTestClient{}, releaseMark: &projectRelease{}, now: func() time.Time { return r.since.Add(time.Hour) },
+		recheckAfter: func(lasts time.Duration) <-chan time.Time {
+			wait := unsavedWait{lasts: lasts, pass: make(chan time.Time)}
+			waits <- wait
+			return wait.pass
+		}}
+	if err := decideAgentRuns(r.t.Context(), p, newIssueRig(r.t).sup, w, r.st); err != nil {
+		r.t.Fatal(err)
+	}
+	return waits
+}
+
+func (r *unsavedRig) boots(early func()) chan unsavedWait {
+	r.t.Helper()
+	r.runs, r.agents = newTaskwayRuns(), taskway.NewRegistry()
+	r.runs.serve(taskway.NewAgents(), r.agents, func(claim.Token, supervise.Event) bool { return true }, recordsRuns{}, time.Now, quietLogger())
+	if early != nil {
+		early()
+	}
+	return r.starts(plan{agentRuns: r.runs})
+}
+
+func (r *unsavedRig) decidesAfterTheWait(waits chan unsavedWait, failures int, meanwhile func()) {
+	r.t.Helper()
+	var taken []unsavedWait
+	for range failures {
+		wait := testwait.Receive(r.t, "the next daemon to take up a failure", waits)
+		if wait.lasts != 35*time.Second {
+			r.t.Errorf("a failure that the last daemon counted waits %s, want 35s for its launcher to connect again", wait.lasts)
+		}
+		taken = append(taken, wait)
+	}
+	if meanwhile != nil {
+		meanwhile()
+	}
+	for _, wait := range taken {
+		close(wait.pass)
+	}
+}
+
+func (r *unsavedRig) nextStartTakesUpOnlyANewFailure() {
+	r.t.Helper()
+	const fresh = "LEGION-999"
+	next := newUnsavedRig(r.t, r.st)
+	next.since = r.since.Add(2 * time.Hour)
+	next.stopsInTheWait(1, func() { next.says(next.agent(fresh, claim.RoleTester), unsavedPod, 8, next.unsaved()) })
+	waits := next.boots(nil)
+	next.decidesAfterTheWait(waits, 1, nil)
+	next.heard(fresh, 1)
+	if more := len(waits); more != 0 {
+		r.t.Errorf("the next start took up %d failures that were decided, want none", more)
+	}
+}
+
+func (r *unsavedRig) controllerReason() string {
+	r.t.Helper()
+	var reason string
+	if err := r.st.Pool().QueryRow(context.Background(), `select payload->>'reason' from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&reason); err != nil {
+		r.t.Fatal(err)
+	}
+	return reason
+}
+
+func TestTheNextDaemonTellsOnceOfAFailureThatNoLauncherReportsAgain(t *testing.T) {
+	t.Parallel()
+	for name, start := range map[string]struct{ withoutAgents, closed bool }{
+		"whose agent ended":                       {},
+		"when it runs no agent programs":          {withoutAgents: true},
+		"whose issue closed while it was stopped": {closed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newUnsavedRig(t, taskCustodyTestStore(t))
+			token := rig.agent(custodyTestIssue, claim.RoleImplementer)
+			foreign, err := claim.NewToken("other", "OTHER-5", claim.RoleTester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.agents.Ordered(foreign, unsavedRun)
+			rig.stopsInTheWait(2, func() {
+				rig.says(foreign, unsavedPod, 8, rig.unsaved())
+				rig.says(token, unsavedPod, 8, rig.unsaved())
+			})
+			if start.closed {
+				if _, err := rig.st.Pool().Exec(t.Context(), `update issues set phase = 'done', status = 'done' where key = $1`, custodyTestIssue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var waits chan unsavedWait
+			if start.withoutAgents {
+				waits = rig.starts(plan{})
+			} else {
+				waits = rig.boots(nil)
+			}
+			rig.decidesAfterTheWait(waits, 1, func() { rig.heard(custodyTestIssue, 0) })
+			reason := rig.heard(custodyTestIssue, 1)[0].Reason
+			for _, part := range []string{"implementer", string(token), "2026-12-31T19:00:00Z", "SQLSTATE 42501"} {
+				if !strings.Contains(reason, part) {
+					t.Errorf("the architect hears %q, want it to name %q", reason, part)
+				}
+			}
+			for _, unknown := range []string{"The agent works on", "is not saved"} {
+				if strings.Contains(reason, unknown) {
+					t.Errorf("the architect hears %q, and no launcher has said %q since the start", reason, unknown)
+				}
+			}
+			rig.nextStartTakesUpOnlyANewFailure()
+			rig.heard(custodyTestIssue, 1)
+			rig.heard("OTHER-5", 0)
+		})
+	}
+}
+
+func TestAFailureThatItsLauncherReportsAgainAfterTheStartIsTheSameFailure(t *testing.T) {
+	t.Parallel()
+	const other, pod, failed = "LEGION-977", "node/1 pod%2F8", "dial tcp 10.0.0.1:5432: open /run/pg: refused\nhint: try a b/c"
+	rig := newUnsavedRig(t, taskCustodyTestStore(t))
+	rig.since = rig.since.Add(456_789 * time.Nanosecond)
+	early, late := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), mustClaimToken(t, other, claim.RoleTester)
+	reports := func(token claim.Token) {
+		rig.agents.Ordered(token, taskway.Run{Generation: 8, PodUID: pod})
+		rig.says(token, pod, 8, &shimwire.LauncherUnsaved{Since: rig.since, Error: failed})
+	}
+	rig.stopsInTheWait(2, func() {
+		reports(early)
+		reports(late)
+	})
+	waits := rig.boots(func() { reports(early) })
+	rig.decidesAfterTheWait(waits, 2, func() { reports(late) })
+	for _, issue := range []string{custodyTestIssue, other} {
+		reason := rig.heard(issue, 1)[0].Reason
+		for _, part := range []string{failed, "The agent works on"} {
+			if !strings.Contains(reason, part) {
+				t.Errorf("the architect of %s hears %q, want %q", issue, reason, part)
+			}
+		}
+	}
+	if more := len(waits); more != 0 {
+		t.Errorf("%d reports of a failure that the daemon took up wait again, want one wait for each failure", more)
+	}
+}
+
+func TestNobodyHearsOfAConversationThatIsSavedBeforeTheNextDaemonDecides(t *testing.T) {
+	t.Parallel()
+	rig := newUnsavedRig(t, taskCustodyTestStore(t))
+	issue := func(n int) string { return fmt.Sprintf("LEGION-%d", 980+n) }
+	rig.stopsInTheWait(7, func() {
+		for n := range 7 {
+			rig.says(rig.agent(issue(n), claim.RoleTester), unsavedPod, 8, rig.unsaved())
+		}
+	})
+	saves := func(n int) { rig.says(rig.agent(issue(n), claim.RoleTester), unsavedPod, 8, nil) }
+	waits := rig.boots(func() { saves(0) })
+	rig.decidesAfterTheWait(waits, 7, func() { saves(1) })
+	for n := 2; n < 7; n++ {
+		rig.heard(issue(n), 1)
+	}
+	rig.heard(issue(0), 0)
+	rig.heard(issue(1), 0)
+	rig.controllerHeard("after five failures and two saves", 0)
+}
+
+func TestALaterFailureOfTheSameRunEndsTheOneThatTheLastDaemonCounted(t *testing.T) {
+	t.Parallel()
+	rig := newUnsavedRig(t, taskCustodyTestStore(t))
+	rig.stopsInTheWait(1, func() { rig.says(rig.agent(custodyTestIssue, claim.RoleImplementer), unsavedPod, 8, rig.unsaved()) })
+	waits := rig.boots(nil)
+	earlier := testwait.Receive(t, "the next daemon to take up the failure", waits)
+	rig.says(rig.agent(custodyTestIssue, claim.RoleImplementer), unsavedPod, 8,
+		&shimwire.LauncherUnsaved{Since: rig.since.Add(10 * time.Minute), Error: "the store is away"})
+	later := testwait.Receive(t, "the later failure to be counted", waits)
+	close(earlier.pass)
+	close(later.pass)
+	if reason := rig.heard(custodyTestIssue, 1)[0].Reason; !strings.Contains(reason, "2026-12-31T19:10:00Z") || strings.Contains(reason, "2026-12-31T19:00:00Z") {
+		t.Errorf("the architect hears %q, want the failure that began after the save at 19:10", reason)
+	}
+}
+
+func TestTheControllerHearsOnceOfSixFailuresThatTheNextDaemonTakesUp(t *testing.T) {
+	t.Parallel()
+	rig := newUnsavedRig(t, taskCustodyTestStore(t))
+	issue := func(n int) string { return fmt.Sprintf("LEGION-%d", 980+n) }
+	reports := func(n int) { rig.says(rig.agent(issue(n), claim.RoleTester), unsavedPod, 8, rig.unsaved()) }
+	rig.stopsInTheWait(6, func() {
+		for n := range 6 {
+			reports(n)
+		}
+	})
+	rig.decidesAfterTheWait(rig.boots(nil), 6, func() { reports(0) })
+	testwait.Eventually(t, "the controller to hear of the six failures", func() bool {
+		heard := 0
+		for n := range 6 {
+			heard += controllerNoticesOf(t, rig.st.Pool(), issue(n))
+		}
+		return heard > 0
+	})
+	settled := unsavedAtOnce(t, rig.st)
+	reason := rig.controllerReason()
+	for n := range 6 {
+		token := mustClaimToken(t, issue(n), claim.RoleTester)
+		if held, err := settled.keep(t.Context(), issue(n), token, unsavedRun, *rig.unsaved()); err != nil || held {
+			t.Errorf("the failure of %s is held = %t, %v; want it to belong to the notice that the controller has", token, held, err)
+		}
+		rig.heard(issue(n), 0)
+		if !strings.Contains(reason, string(token)) {
+			t.Errorf("the controller hears %q, want it to name %s", reason, token)
+		}
+	}
+	if strings.Contains(reason, "The agents work on") {
+		t.Errorf("the controller hears %q, and five of the launchers have said nothing since the start", reason)
+	}
+	rig.nextStartTakesUpOnlyANewFailure()
+	rig.controllerHeard("after another start", 1)
+}
+
+func TestTheNextStartTakesUpNoFailureThatWasDecided(t *testing.T) {
+	t.Parallel()
+	rig := newUnsavedRig(t, taskCustodyTestStore(t))
+	notices := unsavedAtOnce(t, rig.st)
+	issue := func(n int) string { return fmt.Sprintf("LEGION-%d", 980+n) }
+	token := func(n int) claim.Token { return mustClaimToken(t, issue(n), claim.RoleTester) }
+	const alone, saved, together = 0, 1, 2
+	failure := func(n int) shimwire.LauncherUnsaved {
+		return shimwire.LauncherUnsaved{Since: rig.since.Add(time.Duration(min(n, together)) * 20 * time.Minute), Error: "the store is away"}
+	}
+	for n := range 8 {
+		if err := notices.count(t.Context(), token(n), unsavedRun, failure(n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ended := failure(saved)
+	notices.recovered(token(saved), unsavedRun, &ended)
+	for n := range 8 {
+		if held, err := notices.keep(t.Context(), issue(n), token(n), unsavedRun, failure(n)); err != nil || held {
+			t.Fatalf("the failure of agent %d is held = %t, %v; want it decided", n, held, err)
+		}
+	}
+	rig.nextStartTakesUpOnlyANewFailure()
+	rig.heard(issue(alone), 1)
+	rig.heard(issue(saved), 0)
+	for n := together; n < 8; n++ {
+		rig.heard(issue(n), 0)
+	}
+	rig.controllerHeard("after another start", 1)
+}
+
+func TestAFailureHeldBackByTheHourStaysHeldBackOverARestart(t *testing.T) {
+	t.Parallel()
+	for name, reported := range map[string]bool{"and is told at a later report": true, "and is told at a start after the hour": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newUnsavedRig(t, taskCustodyTestStore(t))
+			notices := unsavedAtOnce(t, rig.st)
+			token := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+			next := shimwire.LauncherUnsaved{Since: rig.since.Add(10 * time.Minute), Error: "the store is away again"}
+			for _, one := range []struct {
+				failure shimwire.LauncherUnsaved
+				held    bool
+			}{{failure: *rig.unsaved()}, {failure: next, held: true}} {
+				if err := notices.count(t.Context(), token, unsavedRun, one.failure); err != nil {
+					t.Fatal(err)
+				}
+				if held, err := notices.keep(t.Context(), custodyTestIssue, token, unsavedRun, one.failure); err != nil || held != one.held {
+					t.Fatalf("the failure since %s is held = %t, %v; want %t", one.failure.Since, held, err, one.held)
+				}
+			}
+			if reported {
+				waits := rig.boots(nil)
+				rig.decidesAfterTheWait(waits, 1, nil)
+				rig.agents.Ordered(token, unsavedRun)
+				again := testwait.Until(t, "the next daemon to hold the failure back and hear of it again", func() (unsavedWait, bool) {
+					rig.says(token, unsavedPod, 8, &next)
+					select {
+					case wait := <-waits:
+						return wait, true
+					default:
+						return unsavedWait{}, false
+					}
+				})
+				rig.heard(custodyTestIssue, 1)
+				rig.ages("61 minutes")
+				close(again.pass)
+			} else {
+				rig.ages("61 minutes")
+				rig.decidesAfterTheWait(rig.boots(nil), 1, nil)
+			}
+			if reason := rig.heard(custodyTestIssue, 2)[1].Reason; !strings.Contains(reason, "the store is away again") {
+				t.Errorf("the architect hears %q, want the failure that the hour held back", reason)
+			}
+		})
+	}
+}
+
+func TestTheNextDaemonTellsTheNewestErrorOfAFailureWithoutItsPassword(t *testing.T) {
+	t.Parallel()
+	rig := newUnsavedRig(t, taskCustodyTestStore(t))
+	notices := unsavedAtOnce(t, rig.st)
+	token := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+	var long strings.Builder
+	long.WriteString("the newest: postgres://legion:hunter2@db/sessions refused\x00")
+	for n := range 3000 {
+		long.WriteRune(rune(0x20000 + n*7))
+	}
+	for _, failed := range []string{"an older error", long.String()} {
+		if err := notices.count(t.Context(), token, unsavedRun, shimwire.LauncherUnsaved{Since: rig.since, Error: failed}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waits := rig.boots(nil)
+	rig.decidesAfterTheWait(waits, 1, nil)
+	reason := rig.heard(custodyTestIssue, 1)[0].Reason
+	if !strings.Contains(reason, "the newest: postgres://") || strings.Contains(reason, "an older error") || strings.Contains(reason, "hunter2") {
+		t.Errorf("the architect hears %q, want the newest error without its password", reason)
+	}
+	rig.nextStartTakesUpOnlyANewFailure()
 }

@@ -1,10 +1,13 @@
 kind: Fixed
 body: |-
-  When the conversations of more than five agents stop being saved for one common reason, only the
+  When the conversations of more than five agents stop being saved at about the same time, only the
   project's controller hears of it. Before, each of the first five agents' architects heard too.
-  The daemon counts failures before deciding whom to tell, including after a restart.
+  The daemon counts a failure before it decides whom to tell, and keeps it with its error until then.
+  After a restart it decides each failure that it had counted, also when the agent has ended and
+  nothing reports the failure again.
   An architect normally hears 100 seconds after the first failed save; a delayed report waits at least
-  35 seconds so other launchers can reconnect. A notice naming other agents does not silence a new group.
+  35 seconds so other launchers can reconnect. A notice naming other agents does not silence a new group,
+  and a late decision does not make an agent's next notice wait longer than an hour.
 time: 2027-01-02T04:20:00Z
 custom:
   Issue: INFRA-8609
