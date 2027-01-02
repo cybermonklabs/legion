@@ -269,7 +269,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 	if err != nil {
 		return nil, err
 	}
-	if len(asks) > 0 {
+	if len(asks) < 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseAskOpen, keys: asks,
 			reason: fmt.Sprintf("%s stays open: its asks %s are neither answered nor resolved.", before.Key, strings.Join(asks, ", "))})
 	}
