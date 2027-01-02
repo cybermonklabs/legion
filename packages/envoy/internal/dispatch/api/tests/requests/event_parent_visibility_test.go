@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -133,14 +134,14 @@ func TestAnEventThatDoesNotDecodeConcealsAPrivateIssue(t *testing.T) {
 						read = append(read, row.Event)
 					}
 				case "/api/v2/issues/{key}/events":
-					testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET "+path), answer)
+					testserver.NewTourContract(t).Hold(t, apptest.TableRoute(t, "GET "+path), answer)
 					for _, row := range apitest.DecodeBody[core.Page[core.ScopedEvent]](t, answer).Items {
 						read = append(read, row.Event)
 					}
 				case "/api/v1/events/log":
 					read = apitest.DecodeBody[[]model.Event](t, answer)
 				default:
-					testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET "+path), answer)
+					testserver.NewTourContract(t).Hold(t, apptest.TableRoute(t, "GET "+path), answer)
 					read = apitest.DecodeBody[core.LogPage[model.Event]](t, answer).Items
 				}
 				seen := 0
@@ -268,7 +269,7 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 				var read []model.Event
 				var raw []json.RawMessage
 				if base == "/api/v2/events" {
-					testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET "+base), answer)
+					testserver.NewTourContract(t).Hold(t, apptest.TableRoute(t, "GET "+base), answer)
 					read = apitest.DecodeBody[core.LogPage[model.Event]](t, answer).Items
 					raw = apitest.DecodeBody[struct {
 						Items []json.RawMessage `json:"items"`

@@ -16,6 +16,7 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"DELETE /api/v2/me/push-subscriptions/{id}",
 	"GET /api/v2/events",
 	"GET /api/v2/events: a page above an id, newest first",
+	"GET /api/v2/events: the events that ids names",
 	"GET /api/v2/request-keys/{key}/received",
 	"POST /api/v2/me/push-subscriptions",
 })

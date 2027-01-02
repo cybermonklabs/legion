@@ -46,7 +46,9 @@ const EventSelect = eventColumns + eventFrom
 
 // EventLogSelect is EventSelect with the access that chose each recorded plan, in
 // access.VisibilityArgument's form. The statement names that access record_visibility.
-const EventLogSelect = eventColumns + `, case when e.type = '` + model.PlanRecordedEventType + `' then (select arg from record_visibility) end` + eventFrom
+const EventLogSelect = eventColumns + eventLogAccess + eventFrom
+
+const eventLogAccess = `, case when e.type = '` + model.PlanRecordedEventType + `' then (select arg from record_visibility) end`
 
 // NoRecordVisibility begins a statement of EventLogSelect that holds no workflow record to its
 // reader's access.
@@ -115,10 +117,15 @@ func (options EventListOptions) excludeTypesCondition(ctx context.Context, argum
 }
 
 func keptTypesSQL(ctx context.Context, excluded []string, arguments []any) (string, []any) {
-	arguments = append(arguments, excluded)
+	named, arguments := typesSQL(ctx, excluded, arguments)
+	return "not (" + named + ")", arguments
+}
+
+func typesSQL(ctx context.Context, types []string, arguments []any) (string, []any) {
+	arguments = append(arguments, types)
 	place := len(arguments)
 	shown, arguments := ShownEventTypeSQL(ctx, arguments)
-	return fmt.Sprintf("not (%s = any($%d))", shown, place), arguments
+	return fmt.Sprintf("%s = any($%d)", shown, place), arguments
 }
 
 var childEventIssueKeyPattern = "^(" + keyshape.ProjectKeyShape + ")-" + keyshape.IssueNumberShape + "$"
@@ -275,7 +282,12 @@ const (
 	PlainEventRows eventRows = iota
 	scopedEventRows
 	eventLogRows
+	scopedEventLogRows
 )
+
+func (kind eventRows) scoped() bool { return kind == scopedEventRows || kind == scopedEventLogRows }
+
+func (kind eventRows) ofLog() bool { return kind == eventLogRows || kind == scopedEventLogRows }
 
 func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log *string, query string, arguments ...any) ([]model.Event, *model.Viewer, error) {
 	rows, err := q.Query(ctx, query, arguments...)
@@ -303,10 +315,10 @@ func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log 
 		&event.CreatedAt,
 		&payload,
 	}
-	switch kind {
-	case scopedEventRows:
+	if kind.scoped() {
 		destinations = append(destinations, &scope, &quotesAsk, &askScope)
-	case eventLogRows:
+	}
+	if kind.ofLog() {
 		destinations = append(destinations, &planAccess)
 	}
 	if log != nil {
@@ -326,7 +338,7 @@ func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log 
 			return nil, nil, err
 		}
 		event.Payload = json.RawMessage(payload)
-		if _, ofPost := eventSourceKinds[event.Type]; kind == scopedEventRows && ofPost {
+		if _, ofPost := eventSourceKinds[event.Type]; kind.scoped() && ofPost {
 			event.Scope = model.ScopeNamed(scope)
 		}
 		if quotesAsk {
@@ -421,11 +433,7 @@ func (s *Server) fillEventPage(ctx context.Context, reads eventReads, who model.
 	return nil
 }
 
-type ScopedEvent struct {
-	model.Event
-	model.NamedDocument
-	AskQuestionDocument model.TextScope `json:"ask_question_document,omitzero"`
-}
+type ScopedEvent = model.ScopedEvent
 
 func ScopedEvents(events []model.Event) []ScopedEvent {
 	reads := make([]ScopedEvent, len(events))
@@ -474,6 +482,10 @@ func eventScopeColumns(alias, param string) string {
 
 var eventScopedSelect = newReaderSQL(func(param string) string {
 	return eventColumns + `, ` + eventScopeColumns("e", param) + eventFrom
+})
+
+var eventScopedLogSelect = newReaderSQL(func(param string) string {
+	return eventColumns + `, ` + eventScopeColumns("e", param) + eventLogAccess + eventFrom
 })
 
 func EventQuotesAsk(alias string) string {
@@ -778,23 +790,33 @@ func parseEventIDs(raw string) ([]int64, error) {
 }
 
 func parseEventExcludeTypes(parts []string) ([]string, error) {
+	if len(parts) > maxEventTypes {
+		return nil, Errorf(apicode.InvalidQuery, "exclude_types must include at most %d values", maxEventTypes)
+	}
+	kinds, fault := eventTypesNamed(parts)
+	if fault != "" {
+		return nil, Errorf(apicode.InvalidQuery, "exclude_types %s", fault)
+	}
+	return kinds, nil
+}
+
+const maxEventTypes = 50
+
+func eventTypesNamed(parts []string) (kinds []string, fault string) {
 	if len(parts) == 0 || len(parts) == 1 && strings.TrimSpace(parts[0]) == "" {
-		return nil, nil
+		return nil, ""
 	}
-	if len(parts) > 50 {
-		return nil, Errorf(apicode.InvalidQuery, "exclude_types must include at most 50 values")
-	}
-	kinds := make([]string, len(parts))
+	kinds = make([]string, len(parts))
 	for index, part := range parts {
 		kind := strings.TrimSpace(part)
 		if kind == "" {
-			return nil, Errorf(apicode.InvalidQuery, "exclude_types must not hold an empty value")
+			return nil, "must not hold an empty value"
 		}
 		if _, known := slices.BinarySearch(contracts.DispatchEventTypes, kind); !known && kind != contracts.DispatchWithheldEvent {
-			return nil, Errorf(apicode.InvalidQuery, "exclude_types must be event types Dispatch writes: %q is not one", kind)
+			return nil, fmt.Sprintf("must be event types Dispatch writes: %q is not one", kind)
 		}
 		kinds[index] = kind
 	}
 	slices.Sort(kinds)
-	return slices.Compact(kinds), nil
+	return slices.Compact(kinds), ""
 }

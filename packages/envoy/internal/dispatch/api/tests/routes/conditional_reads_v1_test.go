@@ -172,7 +172,7 @@ func theV1ConditionalReadsAnswerAnETagAndA304(t *testing.T, routes []core.ApiRou
 			read := func(login string, gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 				return testserver.ListRead(t, rig.handler, row.target, apitest.ListReadOptions{Login: login, Gzip: gzip, Etag: ifNoneMatch})
 			}
-			if !requireConditionalReads(t, routes[index], func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
+			if !requireConditionalReads(t, routes[index], false, func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 				return read("alice", gzip, ifNoneMatch)
 			}) {
 				t.Fatalf("UNKNOWN: GET %s answered no JSON, so its reads prove nothing of the layer", row.target)

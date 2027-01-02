@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -100,7 +101,7 @@ func TestEventAnswersCutServerFieldsAfterTheStoredEventIsRead(t *testing.T) {
 		}
 		var raw []apitest.FeedEvent
 		if strings.HasPrefix(read.path, "/api/v2/") {
-			contract.Hold(t, testserver.TableRoute(t, read.route), response)
+			contract.Hold(t, apptest.TableRoute(t, read.route), response)
 			raw = apitest.DecodeBody[struct {
 				Items []apitest.FeedEvent `json:"items"`
 			}](t, response).Items

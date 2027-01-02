@@ -35,6 +35,7 @@ func TagAnswers(handler http.HandlerFunc) http.HandlerFunc {
 type taggingWriter struct {
 	http.ResponseWriter
 	decided bool
+	status  int
 	holding bool
 	held    *bytes.Buffer
 }
@@ -61,7 +62,7 @@ func (w *taggingWriter) releaseHeld() {
 }
 
 func (w *taggingWriter) decide(status int) bool {
-	w.decided = true
+	w.decided, w.status = true, status
 	header := w.Header()
 	if header.Get("ETag") != "" {
 		if status == http.StatusOK || status == http.StatusNotModified {
@@ -107,7 +108,7 @@ func (w *taggingWriter) Write(body []byte) (int, error) {
 	if w.holding {
 		return w.held.Write(body)
 	}
-	if core.AnswerNamesNoType(w.Header(), http.StatusOK) {
+	if core.AnswerNamesNoType(w.Header(), w.status) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 	return w.ResponseWriter.Write(body)

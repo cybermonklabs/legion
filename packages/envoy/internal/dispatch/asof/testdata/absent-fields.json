@@ -423,6 +423,13 @@
     "/token"
   ],
   "GET /api/v2/artifacts/{id}/versions": [],
+  "GET /api/v2/events": [
+    "/items/*/payload/answer/id",
+    "/items/*/payload/body",
+    "/items/*/payload/options/*/id",
+    "/items/*/payload/referenced_by_count",
+    "/items/*/payload/revision"
+  ],
   "GET /api/v2/issues": [
     "/items/*/claim_liveness",
     "/items/*/components/ids",

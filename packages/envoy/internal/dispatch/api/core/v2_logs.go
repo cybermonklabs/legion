@@ -72,10 +72,9 @@ func IntegerPositions(after, before *string, field string, last func() (int64, e
 		if position.raw == nil {
 			continue
 		}
-		value, err := strconv.ParseInt(*position.raw, 10, 64)
-		if err != nil || value < 0 {
-			return logPositions{}, Errorf(apicode.PositionInvalid,
-				"%s reads this log's %s, an integer of 0 or more; %q is none", position.name, field, *position.raw)
+		value, err := IntegerPosition(position.name, *position.raw, field)
+		if err != nil {
+			return logPositions{}, err
 		}
 		*position.into = &value
 	}
@@ -86,11 +85,36 @@ func IntegerPositions(after, before *string, field string, last func() (int64, e
 	if err != nil {
 		return logPositions{}, err
 	}
-	if *positions.After > highest {
-		return logPositions{}, Errorf(apicode.PositionInvalid,
-			"after is %d, above this log's last %s, %d: no %s above it has been written", *positions.After, field, highest, field)
+	return positions, AfterWithin(*positions.After, highest, field)
+}
+
+// AfterWithin refuses after where it is above highest, the last position of a log whose field is an integer.
+func AfterWithin(after, highest int64, field string) error {
+	if after <= highest {
+		return nil
 	}
-	return positions, nil
+	return Errorf(apicode.PositionInvalid,
+		"after is %d, above this log's last %s, %d: no %s above it has been written", after, field, highest, field)
+}
+
+// IntegerPosition reads raw, the value of the parameter name, as a position in a log whose field is an
+// integer.
+func IntegerPosition(name, raw, field string) (int64, error) {
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value < 0 {
+		return 0, Errorf(apicode.PositionInvalid, "%s reads this log's %s, an integer of 0 or more; %q is none", name, field, raw)
+	}
+	return value, nil
+}
+
+// SeqWithin refuses value, the seq that the parameter name gives, where it is above each seq that the store
+// can hold.
+func SeqWithin(name string, value int64) error {
+	if FitsIntegerColumn(value) {
+		return nil
+	}
+	return Errorf(apicode.PositionInvalid,
+		"%s reads this log's %s, an integer from 0 to %d; %d is none", name, SeqPosition.Field, MaxIntegerColumn, value)
 }
 
 func knownPosition(last int64) func() (int64, error) {
@@ -140,9 +164,11 @@ func OwnerEventsReadOf(r *http.Request, query OwnerEventsV2Query, last int64) (O
 		name  string
 		value *int64
 	}{{"after", positions.After}, {"before", positions.Before}} {
-		if position.value != nil && !FitsIntegerColumn(*position.value) {
-			return OwnerEventsRead{}, Errorf(apicode.PositionInvalid,
-				"%s reads this log's %s, an integer from 0 to %d; %d is none", position.name, SeqPosition.Field, MaxIntegerColumn, *position.value)
+		if position.value == nil {
+			continue
+		}
+		if err := SeqWithin(position.name, *position.value); err != nil {
+			return OwnerEventsRead{}, err
 		}
 	}
 	if len(query.IDs) > MaxEventIDs {

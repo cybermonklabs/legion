@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/v2/events` now also lists the events of one issue (`?issue=KEY`) or of one document of a
+  project (`?artifact=ID`), and answers each list as of a past time with `as_of`. Each page names the
+  address of the page that follows in `next`. `ids` keeps up to 50 named events of the whole log and
+  does not wait for a write that is still open.
+time: 2027-01-01T12:00:00Z
+custom:
+    Issue: INFRA-10462

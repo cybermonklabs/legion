@@ -23,6 +23,7 @@ var filteredSights = map[string]string{
 	"GET /api/v2/agents/{session_id}/stream/history":  "the handler asks who may read the agent's conversation, before it asks the agent and again after",
 	"GET /api/v2/ci-verification":                     filteredBefore,
 	"GET /api/v2/design-gate-changes":                 filteredBefore,
+	"GET /api/v2/events":                              "it gives the events of an issue or a document that they see, and its handler refuses them the whole log",
 	"GET /api/v2/issues":                              filteredBefore,
 	"GET /api/v2/reference-reads":                     filteredBefore,
 	"GET /api/v2/reference-row-count":                 filteredBefore,

@@ -156,6 +156,35 @@ func (s *Server) ResolveStepPrefixes(ctx context.Context, q core.Queryer, caller
 	return missing == nil && err == nil, err
 }
 
+// ItemID is the id that written, a filter of a list, names as the path of entry would name it: a part
+// of an id stands for the one item that the caller sees in q whose id begins so.
+func (s *Server) ItemID(ctx context.Context, q core.Queryer, entry routing.IDRoute, written string) (string, error) {
+	path := core.StepPath{"id": written}
+	set := func(name, value string) { path[name] = value }
+	canonicalizeUUIDPath(entry, path, set)
+	prefix, _ := shortIDs(entry, path)
+	if prefix == "" {
+		return path["id"], nil
+	}
+	actor, human, ok := core.AdmittedCallerIn(ctx)
+	if !ok {
+		return "", core.ErrNoAdmittedCaller
+	}
+	_, seen, err := core.SnapshotViewerOf(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	viewer := refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: seen, Documents: true}
+	if access.SeesEveryRow(seen) {
+		viewer.Projects = *model.ServerViewer
+	}
+	missing, err := s.resolveShortIDs(ctx, q, entry, nil, path, set, prefix, "", actor, viewer)
+	if err == nil && missing != nil {
+		err = missing
+	}
+	return path["id"], err
+}
+
 type prefixNotFound struct {
 	code    apicode.Code
 	message string

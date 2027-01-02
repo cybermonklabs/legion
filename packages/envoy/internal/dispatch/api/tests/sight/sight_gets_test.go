@@ -363,7 +363,8 @@ func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, ta
 	switch {
 	case response.Code == http.StatusForbidden && code == apicode.RestrictedMember.V1Name():
 		policy := core.ApiRoutePolicyForTest(route)
-		return reader.limited && (policy.Sight == routing.SightOpenOnly || policy.FullMembersOnly)
+		declared := slices.ContainsFunc(policy.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.RestrictedMember })
+		return reader.limited && (policy.Sight == routing.SightOpenOnly || policy.FullMembersOnly || declared)
 	case response.Code == http.StatusForbidden && code == apicode.ActorSessionMismatch.V1Name():
 		_, query, _ := strings.Cut(target, "?")
 		return reader.agent != nil && (core.CallerKindFactsOwnSessionOfForTest(core.CallerKindFactsOfForTest(route.Caller.Kind)) || strings.Contains(query, "session"))

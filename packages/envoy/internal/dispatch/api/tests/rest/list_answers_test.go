@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -328,6 +329,45 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 	}
 }
 
+// GET /api/v2/events keeps the page of an issue as the lists above keep theirs: a reader without the
+// page's tag gets the same bytes, and the server reads only what the tag is made of.
+func TestASecondReadOfTheEventsOfAnIssueReadsNoEvent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	counter := &testserver.RoundTrips{}
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Store:    &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)},
+		Identity: apitest.HeaderIdentity(database),
+		Settle:   time.Hour,
+	})
+	key, _, _ := apitest.ListTargets(t, handler, "WARMEV", 5)
+	for _, query := range []string{"", "&limit=2", "&sort=-id", "&after_seq=1"} {
+		for _, trees := range []bool{true, false} {
+			target := "/api/v2/events?issue=" + key + query
+			read := func() (answer *httptest.ResponseRecorder, ofEvents []string) {
+				counter.Take()
+				answer = testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: trees, Counted: true})
+				ofEvents = slices.DeleteFunc(counter.Take(), func(statement string) bool {
+					return !strings.Contains(statement, "from events") || strings.HasPrefix(statement, "select i.last_seq, i.created_at")
+				})
+				return answer, ofEvents
+			}
+			first, readFirst := read()
+			if etag := apitest.ListETagOf(t, first, "the first read of "+target); len(readFirst) == 0 {
+				t.Fatalf("the first read of %s (%s) read no event: this case can find nothing", target, etag)
+			}
+			second, readAgain := read()
+			if len(readAgain) != 0 {
+				t.Errorf("the second read of %s with trees=%t read the events again:\n%s", target, trees, strings.Join(apitest.RoundTripLines(readAgain), "\n"))
+			}
+			if second.Code != http.StatusOK || !bytes.Equal(second.Body.Bytes(), first.Body.Bytes()) || second.Header().Get("ETag") != first.Header().Get("ETag") {
+				t.Errorf("the second read of %s with trees=%t answers %d, tag %s, %d bytes; want the first's tag %s and %d bytes",
+					target, trees, second.Code, second.Header().Get("ETag"), second.Body.Len(), first.Header().Get("ETag"), first.Body.Len())
+			}
+		}
+	}
+}
+
 // A warm read that takes gzip is written the kept compressed bytes: one gzip stream, not two, and
 // what it decodes to is the JSON the same read is answered without the header. Serving the
 // compressed form is why these answers set their own Content-Encoding, which is what keeps the
@@ -407,6 +447,7 @@ func TestANewIssueUnderARecycledKeyIsNeverAnsweredTheOldIssuesLists(t *testing.T
 		{"activity feed", "/api/v1/issues/" + first.Key + "/events", "The first issue of this key", "The second issue of this key"},
 		{"/api/v2 comment list", "/api/v2/issues/" + first.Key + "/comments", "A comment on the first issue", "A comment on the second issue"},
 		{"/api/v2 activity feed", "/api/v2/issues/" + first.Key + "/events", "The first issue of this key", "The second issue of this key"},
+		{"list of events", "/api/v2/events?issue=" + first.Key, "The first issue of this key", "The second issue of this key"},
 	}
 	beforeETags := make([]string, len(lists))
 	for i, list := range lists {

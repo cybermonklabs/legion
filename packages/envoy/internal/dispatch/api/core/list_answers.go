@@ -28,6 +28,16 @@ func (s *Server) WriteKeptListAnswer(w http.ResponseWriter, key ListAnswerKey, b
 	writeListAnswerBytes(w, gzipped, body)
 }
 
+// KeepListAnswer is list as an answer's bytes, which it keeps under key.
+func (s *Server) KeepListAnswer(key ListAnswerKey, list any) ([]byte, error) {
+	body, _, err := encodeListAnswer(list, false)
+	if err != nil {
+		return nil, err
+	}
+	s.Hooks.AroundListKeep(key.Begun, func() { s.ListAnswers.Keep(key, body) })
+	return body, nil
+}
+
 // WritePastListAnswer answers r with list as it stood at cut. The answer is never kept.
 func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut asof.Cut, list any, trees bool) {
 	encoded, _, err := encodeListAnswer(list, false)
