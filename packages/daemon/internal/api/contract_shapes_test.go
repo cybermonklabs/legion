@@ -178,7 +178,6 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 			FirstBootAt:   time.Date(2026, 9, 18, 14, 3, 27, 0, time.UTC),
 			StartedAt:     time.Date(2026, 9, 22, 9, 15, 2, 0, time.UTC),
 		},
-		Contract:  &ContractView{Daemon: DaemonAPIVersion(), Caller: DaemonAPIVersion()},
 		Admission: Admission{Cap: 1, Active: []string{"SHAPES-1"}, Trees: []string{"SHAPES-1", "SHAPES-2"}, Slots: &slotsReading},
 		Issues: map[string]Issue{
 			"SHAPES-1": {
@@ -327,16 +326,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 			},
 			Claims: map[claim.Token]IssueClaimView{
 				claim.Token("legion-values-" + strconv.Itoa(i+1) + "-implementer"): {Role: claim.RoleImplementer, Claim: agent},
-			},
-			PullRequest: &PullRequestView{
-				Repo: "acme/widgets", Number: 2000 + i, Head: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", State: "open",
-				MergeState: string(mergeWords[i%len(mergeWords)]),
-			},
-			PullRequests: []SetPullRequestView{{PullRequestView: setPull, Task: "default"}},
-			MergeWait: &MergeWaitView{
-				WaitsOn: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", MergeState: string(mergeWords[i%len(mergeWords)]),
-				StateReadAt: &at, HeadUpdatedAt: &at, CheckRuns: 2,
-				ToldHead: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", ToldState: string(mergeWords[i%len(mergeWords)]),
 			},
 			GatedSteps: []GatedStepView{step},
 			WaitingLine: &WaitingLineView{
@@ -812,7 +801,7 @@ func carriedShapes(t *testing.T) map[shapeKey]answerShape {
 	for id, fixture := range fixtures {
 		shapes[id] = fixture.shape(t)
 	}
-	handlers := stateHandlers(t, states, podClaims(DaemonAPIVersion()))
+	handlers := stateHandlers(t, states, podClaims(DaemonAPIVersion))
 	served := map[shapeKey]answerShape{}
 	for _, contract := range SupportedContracts() {
 		restore, strip := statedContracts(t, contract)

@@ -130,7 +130,7 @@ func newOutsideWaitRig(t *testing.T, task string, declared bool, ownJob *bool) *
 	r.rig.conns.Register(first.Claim, fake.NewConn())
 	for _, ev := range []supervise.Event{
 		supervise.RequestRegister{Claim: first.Claim, Generation: first.ProcessGeneration, Session: session,
-			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/" + session + ".jsonl"},
 		supervise.RequestReady{Claim: first.Claim, Generation: first.ProcessGeneration, Session: session},
 	} {
 		if err := m.Handle(ctx, ev); err != nil {

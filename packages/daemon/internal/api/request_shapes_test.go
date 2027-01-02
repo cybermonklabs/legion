@@ -236,16 +236,16 @@ func TestEveryRecordedRequestFieldIsReadByName(t *testing.T) {
 func recordedRequestProblems(t *testing.T) []string {
 	t.Helper()
 	onFile := requestRecordsOfBuild(t)
-	problems := requestShapeProblems(onFile, walkedRequests(t), AcceptedByName(), RemovedRoutes(), DaemonAPIVersion())
+	problems := requestShapeProblems(onFile, walkedRequests(t), AcceptedByName(), RemovedRoutes(), DaemonAPIVersion)
 	routes := map[string]bool{}
 	for _, record := range onFile {
-		if record.Contract == DaemonAPIVersion() {
+		if record.Contract == DaemonAPIVersion {
 			routes[record.Route] = true
 		}
 	}
 	for _, route := range slices.Sorted(maps.Keys(pluginRequests())) {
 		if !routes[route] {
-			problems = append(problems, fmt.Sprintf("%s has no record at contract %d: an entry that adds the route writes it into its fixture, with `go test ./internal/api/ -update`", route, DaemonAPIVersion()))
+			problems = append(problems, fmt.Sprintf("%s has no record at contract %d: an entry that adds the route writes it into its fixture, with `go test ./internal/api/ -update`", route, DaemonAPIVersion))
 		}
 	}
 	return problems

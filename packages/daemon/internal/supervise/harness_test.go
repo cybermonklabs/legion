@@ -1098,10 +1098,8 @@ func newBareHarness(t *testing.T) *harness {
 			Handler: slog.NewTextHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}),
 			records: h.records,
 		}),
-		Limits:         testLimits(),
-		Timeouts:       testTimeouts(),
-		PluginContract: 24,
-		RefreshGate:    NewRefreshGate(0),
+		Limits:   testLimits(),
+		Timeouts: testTimeouts(),
 	}
 	return h
 }
@@ -1369,7 +1367,6 @@ func (h *harness) register() {
 		Session:        session,
 		SessionFile:    sessionFile,
 		CapabilityHash: []byte("capability"),
-		PluginContract: h.deps.PluginContract,
 	})
 }
 

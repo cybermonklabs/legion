@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/dispatchbody"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -373,7 +372,7 @@ func (fixture *retentionFixture) scenario(t *testing.T, kind string, artifact bo
 		missingIssue: dispatch.BearerTransport(fixture.scratch.token, nil),
 	}
 	run.client = &retentionDispatch{
-		Client: dispatch.New(fixture.scratch.base, api.DaemonAPIVersion(), run.transport),
+		Client: dispatch.New(fixture.scratch.base, run.transport),
 		issue:  run.issue, artifactCode: "CAP_EXCEEDED",
 	}
 	run.runner = &outbox{

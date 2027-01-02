@@ -221,7 +221,7 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		t.Fatalf("hello %s: %v", token, err)
 	}
 	reg := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: boot, SessionID: f.session, OmpSessionFile: "/sessions/tester.jsonl", AgentID: "agent-tester", PluginContract: DaemonAPIVersion(),
+		BootToken: boot, SessionID: f.session, OmpSessionFile: "/sessions/tester.jsonl", AgentID: "agent-tester", PluginContract: DaemonAPIVersion,
 	}, nil)
 	if reg.Code != http.StatusOK {
 		t.Fatalf("register %s = %d: %s", token, reg.Code, reg.Body)

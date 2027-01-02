@@ -57,8 +57,8 @@ func TestProjectReleaseOverlapsControllerRetry(t *testing.T) {
 	}{
 		{"stopped, below the claim words", at, false, string(supervise.StateQueued)},
 		{"in a turn, below the claim words", at, true, string(supervise.StateWorking)},
-		{"stopped", DaemonAPIVersion(), false, string(ClaimQueued)},
-		{"in a turn", DaemonAPIVersion(), true, string(ClaimRunning)},
+		{"stopped", DaemonAPIVersion, false, string(ClaimQueued)},
+		{"in a turn", DaemonAPIVersion, true, string(ClaimRunning)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, released := projectReleaseHarness(t)

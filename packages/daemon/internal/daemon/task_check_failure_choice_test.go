@@ -786,7 +786,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	generation := m.Claim().Generation
 	for _, event := range []supervise.Event{
 		supervise.RequestRegister{Claim: named, Generation: generation, Session: namedSession.session,
-			SessionFile: "/sessions/named-checker.jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/named-checker.jsonl"},
 		supervise.RequestReady{Claim: named, Generation: generation, Session: namedSession.session},
 	} {
 		if err := m.Handle(ctx, event); err != nil {

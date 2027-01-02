@@ -105,7 +105,7 @@ func (r *statusRecorder) PutTaskPlan(ctx context.Context, issue, id string, writ
 }
 
 func (r *statusRecorder) dispatchTaskPlans() *dispatch.HTTPClient {
-	return dispatch.New("http://dispatch.test", DaemonAPIVersion(), taskPlanRoutes{recorder: r})
+	return dispatch.New("http://dispatch.test", taskPlanRoutes{recorder: r})
 }
 
 type taskPlanRoutes struct{ recorder *statusRecorder }
@@ -570,7 +570,7 @@ func (d *authoredPlanDispatch) giveAuthoredPlan(artifact string, version int, bl
 func authoredPlanHarness(t *testing.T, configure ...func(*Options)) (*harness, *factRecorder, *authoredPlanDispatch) {
 	t.Helper()
 	d := &authoredPlanDispatch{snapshots: make(map[string]*dispatch.WorkflowPlan)}
-	d.TaskPlanClient = dispatch.New("http://dispatch.test", DaemonAPIVersion(), d)
+	d.TaskPlanClient = dispatch.New("http://dispatch.test", d)
 	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(options *Options) {
 		options.Dispatch = d
 		options.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
@@ -704,7 +704,7 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 			facts, statuses := planIssue(t, h, issue)
 			statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 9, Slug: "plan-md"}
 			d := &authoredPlanDispatch{statusRecorder: statuses, snapshots: make(map[string]*dispatch.WorkflowPlan)}
-			d.TaskPlanClient = dispatch.New("http://dispatch.test", DaemonAPIVersion(), d)
+			d.TaskPlanClient = dispatch.New("http://dispatch.test", d)
 			h.handler = NewServer("127.0.0.1", 8437, Options{
 				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 				OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(),
@@ -832,7 +832,7 @@ func TestRegisterPlanServesTaskRoleAgentAndModelFromTheirContract(t *testing.T) 
 		want     string
 	}{
 		{entryNumber(taskPlanRegistrationContract) - 1, `{"plan":{"version":1,"tasks":[{"id":"work","steps":[]}]}}`},
-		{DaemonAPIVersion(), `{"plan":{"version":1,"tasks":[{"id":"work","role":"implementer","agent":"deep","model":"opus","steps":[]}]}}`},
+		{DaemonAPIVersion, `{"plan":{"version":1,"tasks":[{"id":"work","role":"implementer","agent":"deep","model":"opus","steps":[]}]}}`},
 	} {
 		shaped, _ := shapeAnswer(AnswerPlanRegister, answer, tc.contract, tc.contract)
 		body, err := json.Marshal(shaped)
@@ -875,7 +875,7 @@ func servedVersion(t *testing.T, name string, status int, artifactID string) (di
 		}
 	}))
 	defer server.Close()
-	return dispatch.New(server.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)).PlanDocument(t.Context(), artifactID, 1)
+	return dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil)).PlanDocument(t.Context(), artifactID, 1)
 }
 
 func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
@@ -962,7 +962,7 @@ func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
 		_, _ = w.Write([]byte(`{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`))
 	}))
 	defer dispatchServer.Close()
-	read, err := dispatch.New(dispatchServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport)).PlanDocument(t.Context(), planDoc, 1)
+	read, err := dispatch.New(dispatchServer.URL, dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport)).PlanDocument(t.Context(), planDoc, 1)
 	if !errors.Is(err, dispatch.ErrStoredFile) {
 		t.Fatalf("the real client read the stored file as %+v, %v; want dispatch.ErrStoredFile", read, err)
 	}
@@ -1135,7 +1135,7 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 			})
 			var logged lockedLog
 			log := slog.New(slog.NewTextHandler(&logged, nil))
-			client := dispatch.New(httpServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport))
+			client := dispatch.New(httpServer.URL, dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport))
 			h, facts, _ := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
 				opts.Dispatch, opts.Log = importedHTTPPlan(client, issue, planDoc), log
 			})
@@ -1313,7 +1313,7 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 			})
 			var logged lockedLog
 			logger := slog.New(slog.NewTextHandler(&logged, nil))
-			client := dispatch.New(dispatchServer.URL, DaemonAPIVersion(),
+			client := dispatch.New(dispatchServer.URL,
 				dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport),
 				dispatch.WithRequestClock(func(method, path string) clock.Clock {
 					if deadline && method == http.MethodGet && strings.HasPrefix(path, versionPath+"?") {

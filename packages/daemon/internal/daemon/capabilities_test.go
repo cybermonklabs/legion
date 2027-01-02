@@ -67,9 +67,8 @@ func TestReportCapabilitiesLogsAtBootAndOnChangeAlone(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer
 	s := &supervision{
-		cfg:         config.Config{Runtime: config.Runtime{Name: "tmux"}},
-		log:         slog.New(slog.NewTextHandler(&logged, nil)),
-		refreshGate: supervise.NewRefreshGate(0),
+		cfg: config.Config{Runtime: config.Runtime{Name: "tmux"}},
+		log: slog.New(slog.NewTextHandler(&logged, nil)),
 	}
 	warnings := func() int { return strings.Count(logged.String(), "level=WARN") }
 
@@ -115,8 +114,7 @@ func TestReportCapabilitiesCarriesTheProbesCapacityWaits(t *testing.T) {
 	}
 	var logged bytes.Buffer
 	s := &supervision{cfg: cfg, log: slog.New(slog.NewTextHandler(&logged, nil)), probed: true,
-		imageReport: bootprobe.ImageReport{ModelFallback: "on", CapacityWaits: 2, CapacityReason: reason},
-		refreshGate: supervise.NewRefreshGate(0)}
+		imageReport: bootprobe.ImageReport{ModelFallback: "on", CapacityWaits: 2, CapacityReason: reason}}
 
 	if got, want := s.reportCapabilities(), []string{"pool-capacity"}; !slices.Equal(got, want) {
 		t.Fatalf("reportCapabilities = %v, want %v", got, want)
@@ -155,7 +153,7 @@ func TestTheCapabilityReportReadsTheCachesHealth(t *testing.T) {
 	var statuses []sandbox.CacheStatus
 	var logged bytes.Buffer
 	s := &supervision{cfg: cfg, log: slog.New(slog.NewTextHandler(&logged, nil)), probed: true,
-		imageReport: bootprobe.ImageReport{ModelFallback: "on"}, refreshGate: supervise.NewRefreshGate(0),
+		imageReport:   bootprobe.ImageReport{ModelFallback: "on"},
 		cacheStatuses: func() []sandbox.CacheStatus { return statuses }}
 	const opened = "capability repository-cache-room is open: "
 

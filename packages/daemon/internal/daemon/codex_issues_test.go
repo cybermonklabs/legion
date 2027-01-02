@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -132,12 +131,12 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 	opts := fakeRuntime(fake.NewRuntime(), &built{})
 	p := plan{project: "legion", stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket), clock: stillClock{},
 		prompts: composer, release: &projectRelease{}, repositories: newRepositories(cfg.Project, ghrepo.Renames{}),
-		newRuntime: opts.runtime, plugins: &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1"},
+		newRuntime: opts.runtime,
 		identityAs: func(_ context.Context, app appauth.AppRole, _ claim.Role, _ ghrepo.Repository) (runtime.GitIdentity, error) {
 			return runtime.GitIdentity{Name: string(app)}, nil
 		}}
 	custom := planRoleOn(selected, record.PlanRole{Role: "builder", Type: "implementation", Model: "omp-example", Prompt: "Build the task."})
-	s, err := openSupervision(ctx, cfg, logger, p, st, liveClaimsOf(t, st, "legion"), nil, roleApps(custom), custom, nil, 0, nil, nil)
+	s, err := openSupervision(ctx, cfg, logger, p, st, liveClaimsOf(t, st, "legion"), nil, roleApps(custom), custom, nil, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +203,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 			if spec.Env["GIT_AUTHOR_NAME"] != string(tc.app) {
 				t.Errorf("git identity = %q, want %q", spec.Env["GIT_AUTHOR_NAME"], tc.app)
 			}
-			if tc.issue == sibling && (spec.Plugins == nil || deps.NoPluginInstall(c)) {
+			if tc.issue == sibling {
 				t.Error("the sibling's stale Oh My Pi session lost its plugin install")
 			}
 		})
@@ -250,7 +249,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 		changed.CodexIssues = []string{legacy}
 		p.stream = "unix://" + filepath.Join(cfg.StateDir, "removed-key.sock")
 		p.release = &projectRelease{}
-		reopened, err := openSupervision(ctx, changed, logger, p, st, liveClaimsOf(t, st, "legion"), nil, roleApps(custom), custom, nil, 0, nil, nil)
+		reopened, err := openSupervision(ctx, changed, logger, p, st, liveClaimsOf(t, st, "legion"), nil, roleApps(custom), custom, nil, 0, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1118,7 +1117,7 @@ func (r *scopedCodexTaskRig) registerOwner(t *testing.T, c supervise.Claim, repo
 	}
 	status, body := r.daemon.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: c.Session, OmpSessionFile: c.SessionFile,
-		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "agent", PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the returning architect = %d %s", status, body)
@@ -1327,8 +1326,8 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 			Token: token, Project: project, Tree: key, Issue: key, Role: role,
 			Generation: 1, ServingGeneration: 1, State: supervise.StateIdle,
 			Session: "ses-" + key, SessionFile: "/sessions/" + key + ".jsonl",
-			CapabilityHash: hash[:], PluginContract: api.DaemonAPIVersion(),
-			Locator: loc, WorkingRepository: &repo,
+			CapabilityHash: hash[:],
+			Locator:        loc, WorkingRepository: &repo,
 		}
 		if waiting != nil && key == target {
 			c.State, c.Locator, c.WorkingRepository = supervise.StateQueued, nil, nil

@@ -271,7 +271,6 @@ func assertPauseWakeStartsOnceThroughRestart(t *testing.T, r *pauseRig, worker s
 	t.Cleanup(reopened.Close)
 	restored, after := newOutboxSupervisor(t, worker.Project, t.TempDir())
 	onTheClaimsStore(restored, reopened, false)
-	restored.deps.PluginContract = api.DaemonAPIVersion()
 	live, err := restored.LiveClaims(r.ctx)
 	if err != nil {
 		t.Fatalf("read live claims at restart: %v", err)
@@ -283,7 +282,7 @@ func assertPauseWakeStartsOnceThroughRestart(t *testing.T, r *pauseRig, worker s
 	if err != nil {
 		t.Fatalf("restore live claims: %v", err)
 	}
-	boot := &supervision{log: restored.log, supervisor: restored, runtime: after, refreshGate: restored.deps.RefreshGate}
+	boot := &supervision{log: restored.log, supervisor: restored, runtime: after}
 	if refused := boot.launchUnfinished(r.ctx, waitingLaunches(unfinished)); len(refused) != 0 {
 		t.Fatalf("the restart refused unfinished launches %v", refused)
 	}

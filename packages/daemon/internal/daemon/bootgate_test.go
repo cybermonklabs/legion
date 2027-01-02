@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -82,193 +81,6 @@ func link(t *testing.T, unpacked, installed string) {
 	mkdir(t, filepath.Dir(installed))
 	if err := os.Symlink(unpacked, installed); err != nil {
 		t.Fatalf("link the plugin into the profile: %v", err)
-	}
-}
-
-func TestPluginManifestPathIsWhereOhMyPiResolvesItsPluginsRoot(t *testing.T) {
-	t.Parallel()
-	passwdHome := ""
-	if u, err := user.Current(); err == nil {
-		passwdHome = u.HomeDir
-	}
-	for _, testCase := range []struct {
-		name    string
-		env     func(home, xdg string) map[string]string
-		layout  func(t *testing.T, home, xdg string)
-		want    func(home, xdg string) string
-		profile string
-	}{
-		{
-			name: "the default profile under HOME",
-			env:  func(home, xdg string) map[string]string { return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg} },
-			want: func(home, _ string) string { return manifestAt(filepath.Join(home, ".omp")) },
-		},
-		{
-			name:   "the default profile under an XDG data root that exists",
-			env:    func(home, xdg string) map[string]string { return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg} },
-			layout: func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp")) },
-			want:   func(_, xdg string) string { return manifestAt(filepath.Join(xdg, "omp")) },
-		},
-		{
-			name: "a named profile stays under HOME while its own XDG directory does not exist",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "OMP_PROFILE": "work"}
-			},
-			layout:  func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp")) },
-			want:    func(home, _ string) string { return manifestAt(filepath.Join(home, ".omp", "profiles", "work")) },
-			profile: "work",
-		},
-		{
-			name: "a named profile whose XDG directory exists",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "OMP_PROFILE": " work "}
-			},
-			layout:  func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp", "profiles", "work")) },
-			want:    func(_, xdg string) string { return manifestAt(filepath.Join(xdg, "omp", "profiles", "work")) },
-			profile: "work",
-		},
-		{
-			name: "PI_PROFILE when OMP_PROFILE is unset",
-			env: func(home, _ string) map[string]string {
-				return map[string]string{"HOME": home, "PI_PROFILE": "legacy"}
-			},
-			want:    func(home, _ string) string { return manifestAt(filepath.Join(home, ".omp", "profiles", "legacy")) },
-			profile: "legacy",
-		},
-		{
-			name: "an empty OMP_PROFILE is the default profile, whatever PI_PROFILE says",
-			env: func(home, _ string) map[string]string {
-				return map[string]string{"HOME": home, "OMP_PROFILE": "", "PI_PROFILE": "legacy"}
-			},
-			want: func(home, _ string) string { return manifestAt(filepath.Join(home, ".omp")) },
-		},
-		{
-			name: "OMP_PROFILE=default is the default profile",
-			env: func(home, _ string) map[string]string {
-				return map[string]string{"HOME": home, "OMP_PROFILE": "default"}
-			},
-			want: func(home, _ string) string { return manifestAt(filepath.Join(home, ".omp")) },
-		},
-		{
-			name: "no HOME is the account's home directory",
-			env:  func(string, string) map[string]string { return map[string]string{} },
-			want: func(string, string) string { return manifestAt(filepath.Join(passwdHome, ".omp")) },
-		},
-		{
-			name: "an absolute OMP_CONFIG_ROOT names the config root, over PI_CONFIG_DIR",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "OMP_CONFIG_ROOT": filepath.Join(home, "omp-root"), "PI_CONFIG_DIR": ".omp-alt"}
-			},
-			want: func(home, _ string) string { return manifestAt(filepath.Join(home, "omp-root")) },
-		},
-		{
-			name: "PI_CONFIG_DIR names the config root under HOME",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "PI_CONFIG_DIR": ".omp-alt"}
-			},
-			want: func(home, _ string) string { return manifestAt(filepath.Join(home, ".omp-alt")) },
-		},
-		{
-			name: "an XDG data root that exists wins over PI_CONFIG_DIR",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "PI_CONFIG_DIR": ".omp-alt"}
-			},
-			layout: func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp")) },
-			want:   func(_, xdg string) string { return manifestAt(filepath.Join(xdg, "omp")) },
-		},
-		{
-			name: "an honoured PI_CODING_AGENT_DIR leaves the plugins under the config root",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "PI_CODING_AGENT_DIR": filepath.Join(home, "elsewhere")}
-			},
-			want: func(home, _ string) string { return manifestAt(filepath.Join(home, ".omp")) },
-		},
-		{
-			name: "an honoured PI_CODING_AGENT_DIR turns the XDG data root off",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "PI_CODING_AGENT_DIR": filepath.Join(home, "elsewhere")}
-			},
-			layout: func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp")) },
-			want:   func(home, _ string) string { return manifestAt(filepath.Join(home, ".omp")) },
-		},
-		{
-			name: "PI_CODING_AGENT_DIR naming the config root's own agent directory keeps the XDG data root",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "PI_CODING_AGENT_DIR": filepath.Join(home, ".omp", "agent") + "/"}
-			},
-			layout: func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp")) },
-			want:   func(_, xdg string) string { return manifestAt(filepath.Join(xdg, "omp")) },
-		},
-		{
-			name: "a named profile ignores PI_CODING_AGENT_DIR",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "OMP_PROFILE": "work", "PI_CODING_AGENT_DIR": filepath.Join(home, "elsewhere")}
-			},
-			layout:  func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp", "profiles", "work")) },
-			want:    func(_, xdg string) string { return manifestAt(filepath.Join(xdg, "omp", "profiles", "work")) },
-			profile: "work",
-		},
-		{
-			name: "the agent directory PI_PROFILE hands down, under PI_CONFIG_DIR, keeps the XDG data root",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "OMP_PROFILE": "", "PI_PROFILE": "work", "PI_CONFIG_DIR": ".omp-alt",
-					"PI_CODING_AGENT_DIR": filepath.Join(home, ".omp-alt", "profiles", "work", "agent")}
-			},
-			layout: func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp")) },
-			want:   func(_, xdg string) string { return manifestAt(filepath.Join(xdg, "omp")) },
-		},
-		{
-			name: "PI_PROFILE's agent directory under another config root is honoured",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "OMP_PROFILE": "", "PI_PROFILE": "work", "PI_CONFIG_DIR": ".omp-alt",
-					"PI_CODING_AGENT_DIR": filepath.Join(home, ".omp", "profiles", "work", "agent")}
-			},
-			layout: func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp")) },
-			want:   func(home, _ string) string { return manifestAt(filepath.Join(home, ".omp-alt")) },
-		},
-		{
-			name: "a relative PI_CODING_AGENT_DIR elsewhere turns the XDG data root off",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "PI_CODING_AGENT_DIR": "agent"}
-			},
-			layout: func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp")) },
-			want:   func(home, _ string) string { return manifestAt(filepath.Join(home, ".omp")) },
-		},
-		{
-			name: "a relative PI_CODING_AGENT_DIR naming the config root's own agent directory keeps the XDG data root",
-			env: func(home, xdg string) map[string]string {
-				return map[string]string{"HOME": home, "XDG_DATA_HOME": xdg, "PI_CODING_AGENT_DIR": "../.omp/agent"}
-			},
-			layout: func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp")) },
-			want:   func(_, xdg string) string { return manifestAt(filepath.Join(xdg, "omp")) },
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			home, xdg := t.TempDir(), t.TempDir()
-			if testCase.layout != nil {
-				testCase.layout(t, home, xdg)
-			}
-			got, profile, err := pluginManifestPath(testCase.env(home, xdg), filepath.Join(home, "work"))
-			if err != nil {
-				t.Fatalf("pluginManifestPath: %v", err)
-			}
-			if want := testCase.want(home, xdg); got != want {
-				t.Errorf("manifest = %s, want %s", got, want)
-			}
-			if profile != testCase.profile {
-				t.Errorf("profile = %q, want %q", profile, testCase.profile)
-			}
-		})
-	}
-}
-
-func TestPluginManifestPathRefusesAProfileOhMyPiRefuses(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"Work", "..", "work.", "-work", "con", "nul.txt"} {
-		_, _, err := pluginManifestPath(map[string]string{"HOME": t.TempDir(), "OMP_PROFILE": name}, t.TempDir())
-		if err == nil || !strings.Contains(err.Error(), `Invalid OMP profile "`+name+`"`) {
-			t.Errorf("OMP_PROFILE=%q: err = %v, want the invalid-profile refusal naming it", name, err)
-		}
 	}
 }
 
@@ -406,12 +218,12 @@ func linkPlugins(t *testing.T, home, legion string) {
 	link(t, unpackedEnvoy, filepath.Dir(envoyManifestAt(profile)))
 }
 
-func gateUnder(t *testing.T, f fakeOmp, legion string) (pluginGate, *bytes.Buffer) {
+func gateUnder(t *testing.T, f fakeOmp, legion string) (ompGate, *bytes.Buffer) {
 	t.Helper()
 	home := t.TempDir()
 	linkPlugins(t, home, legion)
 	var logged bytes.Buffer
-	return pluginGate{
+	return ompGate{
 		env: map[string]string{
 			"HOME": home, "OMP_PROFILE": "gate", "PATH": os.Getenv("PATH"),
 			"XDG_DATA_HOME": filepath.Join(home, ".local", "share"),
@@ -421,7 +233,6 @@ func gateUnder(t *testing.T, f fakeOmp, legion string) (pluginGate, *bytes.Buffe
 		prefix:     []string{f.prefix},
 		timeout:    answerBudget,
 		retry:      bootprobe.Retry{Initial: 10 * time.Millisecond, Max: 40 * time.Millisecond},
-		contract:   3,
 		log:        slog.New(slog.NewTextHandler(&logged, nil)),
 	}, &logged
 }
@@ -430,7 +241,7 @@ func TestAProbeAttemptRunsUnderTheGatesTimeout(t *testing.T) {
 	t.Parallel()
 	const timeout = 7 * time.Second
 	before := time.Now()
-	attempt, cancel := pluginGate{timeout: timeout}.budget(context.Background())
+	attempt, cancel := ompGate{timeout: timeout}.budget(context.Background())
 	defer cancel()
 	after := time.Now()
 
@@ -591,7 +402,7 @@ func TestAProbeThatExitsWithinItsBudgetIsNotCutOffByAChildHoldingItsPipePastIt(t
 	t.Parallel()
 	pidFile := filepath.Join(t.TempDir(), "lingering.pid")
 	t.Cleanup(func() { killPIDFile(t, pidFile) })
-	gate := pluginGate{env: map[string]string{"PATH": os.Getenv("PATH")}, workDir: t.TempDir(), timeout: procgroup.WaitDelay - 100*time.Millisecond}
+	gate := ompGate{env: map[string]string{"PATH": os.Getenv("PATH")}, workDir: t.TempDir(), timeout: procgroup.WaitDelay - 100*time.Millisecond}
 
 	r, err := gate.run(context.Background(), `echo answered >&2; sleep 30 & echo $! >"$1"; exit 0`, pidFile)
 
@@ -627,7 +438,7 @@ func TestABudgetThatPassesWhileTheProbeRunsStopsItsWholeGroup(t *testing.T) {
 	})
 	within := testwait.Bounded(t, answerBudget, cutRunMargin)
 	until := time.Now().Add(within)
-	gate := pluginGate{env: map[string]string{"PATH": os.Getenv("PATH")}, workDir: t.TempDir(), timeout: answerBudget}
+	gate := ompGate{env: map[string]string{"PATH": os.Getenv("PATH")}, workDir: t.TempDir(), timeout: answerBudget}
 	type watched struct{ passed, leaderEnded bool }
 	saw := make(chan watched, 1)
 	gate.expire = func(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -1003,8 +814,8 @@ func TestTheLoadProbeStopsWithTheDaemon(t *testing.T) {
 
 func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
-	thisDaemons := `{"daemonApiVersion":` + strconv.Itoa(api.DaemonAPIVersion()) + `}`
-	previous := strconv.Itoa(api.DaemonAPIVersion() - 1)
+	thisDaemons := `{"daemonApiVersion":` + strconv.Itoa(api.DaemonAPIVersion) + `}`
+	previous := strconv.Itoa(api.DaemonAPIVersion - 1)
 	for _, testCase := range []struct {
 		name, legion, step, want string
 		before                   bool
@@ -1054,8 +865,8 @@ func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
 			elapsed := time.Since(started)
 
 			if testCase.before {
-				if !strings.Contains(logged.String(), "legion daemon stopped before its plugin gate passed") {
-					t.Errorf("run, stopped before its gate's first probe, did not log that it stopped before its plugin gate passed (run = %v):\n%s", err, logged.String())
+				if !strings.Contains(logged.String(), "legion daemon stopped before its boot gate passed") {
+					t.Errorf("run, stopped before its gate's first probe, did not log that it stopped before its boot gate passed (run = %v):\n%s", err, logged.String())
 				}
 				if n := f.attempts(t); n != 0 {
 					t.Errorf("Oh My Pi ran %d times for a gate whose context had ended before its first probe, want none", n)
@@ -1089,7 +900,7 @@ func TestTheTmuxGateAsksForWhatTheRolePromptsName(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("OMP_PROFILE", "gate")
 	writeManifest(t, manifestAt(filepath.Join(home, ".omp", "profiles", "gate")),
-		`{"daemonApiVersion":`+strconv.Itoa(api.DaemonAPIVersion())+`}`)
+		`{"daemonApiVersion":`+strconv.Itoa(api.DaemonAPIVersion)+`}`)
 	f := newFakeOmp(t, "no")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.runtime = nil
@@ -1134,7 +945,7 @@ esac
 	t.Setenv("PATH", stub+":"+os.Getenv("PATH"))
 	t.Setenv("GEMINI_API_KEY", "the-daemons-own")
 	writeManifest(t, manifestAt(filepath.Join(home, ".omp", "profiles", "gate")),
-		`{"daemonApiVersion":`+strconv.Itoa(api.DaemonAPIVersion())+`}`)
+		`{"daemonApiVersion":`+strconv.Itoa(api.DaemonAPIVersion)+`}`)
 	f := newFakeOmp(t, "no")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.runtime = nil
@@ -1387,8 +1198,8 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 			t.Fatal(err)
 		}
 		pane := paneUserOf(t, account, helper)
-		gate := pluginGate{
-			env: env, workDir: where, invocation: shellprefix.Word(omp), contract: 3,
+		gate := ompGate{
+			env: env, workDir: where, invocation: shellprefix.Word(omp),
 			timeout: time.Minute, log: quietLogger(), pane: pane,
 		}
 		image := capabilities.Image{Launch: shellprefix.Word(omp), Env: environPairs(env), WorkDir: where, PaneUser: pane}

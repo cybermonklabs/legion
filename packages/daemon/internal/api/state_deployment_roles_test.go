@@ -215,7 +215,7 @@ func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T)
 	contract := entryNumber(deploymentRolesContract) - 1
 	h := newHarnessDeps(t, true)
 	token, answer := checkerRegistered(t, h, contract)
-	wantRefusal(t, answer, http.StatusConflict, claim.StalePluginContract(contract, DaemonAPIVersion()).Message)
+	wantRefusal(t, answer, http.StatusConflict, claim.StalePluginContract(contract, DaemonAPIVersion).Message)
 	if stored := h.stored(token); stored.PluginContract != contract {
 		t.Errorf("the claim records the plugin contract %d, want %d: its machine records the registration "+
 			"before it refuses it", stored.PluginContract, contract)

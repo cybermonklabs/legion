@@ -51,10 +51,9 @@ func pullRequestsState() State {
 		Issues: map[string]Issue{
 			"PULLS-1": {Key: "PULLS-1", Generation: 1, Phase: phase.Reviewing, Status: "needs_review", Tree: "PULLS-1",
 				Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{},
-				PullRequest: &newest, PullRequests: set},
+				PullRequest: &newest},
 			"PULLS-2": {Key: "PULLS-2", Generation: 1, Phase: phase.Verifying, Status: "testing", Tree: "PULLS-2",
-				Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{},
-				CloseWait: &CloseWaitView{Since: &since, PullRequests: held}},
+				Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{}},
 		},
 	}
 }
@@ -64,7 +63,6 @@ func withPullRequests(state State) State {
 	keys := slices.Sorted(maps.Keys(issues))
 	if len(keys) > 0 {
 		issue := issues[keys[0]]
-		issue.PullRequests = pullRequestsState().Issues["PULLS-1"].PullRequests
 		issues[keys[0]] = issue
 	}
 	state.Issues = issues

@@ -46,7 +46,7 @@ func TestKeptVolumesStateContractBoundary(t *testing.T) {
 			body, lines := stateNarrowedStating(t, state, "192.0.2.1:41000", nil, tc.stated)
 			contract := tc.stated
 			if contract == 0 {
-				contract = DaemonAPIVersion()
+				contract = DaemonAPIVersion
 			}
 			below := contract < at
 			served, carried := keysOf(t, body)["keptVolumes"]

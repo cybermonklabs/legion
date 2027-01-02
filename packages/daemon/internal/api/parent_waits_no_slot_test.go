@@ -38,7 +38,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		phase  phase.Phase
 		held   record.HeldReason
 	}{
-		{name: "a caller stating the contract just below", remote: "192.0.2.1:41000", claims: podClaims(DaemonAPIVersion()), stated: entryNumber(gateBasisContract) - 1,
+		{name: "a caller stating the contract just below", remote: "192.0.2.1:41000", claims: podClaims(DaemonAPIVersion), stated: entryNumber(gateBasisContract) - 1,
 			phase: phase.Admitted, held: record.HeldChildrenFirst},
 		{name: "a caller stating the contract that added the phase", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor), stated: entryNumber(gateBasisContract),
 			phase: phase.AwaitingChildren, held: record.HeldAwaitingChildren},

@@ -76,7 +76,7 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 				}
 			}
 			body, taken := apifixture.WithoutContractMarks(t, withNoSchemaVersion(t, s.served(composed)), "daemon", "caller")
-			if own := api.DaemonAPIVersion(); !maps.Equal(taken, map[string]int{"daemon": own, "caller": own}) {
+			if own := api.DaemonAPIVersion; !maps.Equal(taken, map[string]int{"daemon": own, "caller": own}) {
 				t.Fatalf("the state route marked the body %v, want the daemon and the caller mark both at %d, the marks of a caller at this daemon's own contract", taken, own)
 			}
 			path := apifixture.Path(tc.file)
@@ -166,7 +166,7 @@ func (s *seeding) served(c composition) []byte {
 func armedStateFixtureMachines(t *testing.T, cfg config.Config, clock *heldClock, claims []supervise.Claim) *supervisor {
 	t.Helper()
 	deps := supervise.Deps{
-		Clock: clock, Runtime: fake.NewRuntime(), PluginContract: api.DaemonAPIVersion(),
+		Clock: clock, Runtime: fake.NewRuntime(),
 		Limits: supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit, PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit},
 		Timeouts: supervise.Timeouts{Boot: cfg.WorkerBootTimeout, RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
 			RPC: cfg.WorkerRPCTimeout, Probe: cfg.ProbeInterval, Stop: cfg.WorkerStopTimeout, LaunchBackoff: time.Millisecond},

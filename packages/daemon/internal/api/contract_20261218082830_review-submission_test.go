@@ -30,14 +30,13 @@ func init() {
 		states: func(*testing.T) []State {
 			return []State{{Issues: map[string]Issue{"LEGION-208": {Key: "LEGION-208", Generation: 1,
 				Phase: phase.Reviewing, Status: "needs_review", Tree: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main",
-				Workers: map[claim.Role]PhaseView{}, SubmittedReviews: []SubmittedReviewView{submittedReviewContractView()}}}}}
+				Workers: map[claim.Role]PhaseView{}}}}}
 		},
 		carry: func(state State) State {
 			issues := maps.Clone(state.Issues)
 			keys := slices.Sorted(maps.Keys(issues))
 			if len(keys) != 0 {
 				issue := issues[keys[0]]
-				issue.SubmittedReviews = []SubmittedReviewView{submittedReviewContractView()}
 				issues[keys[0]] = issue
 			}
 			state.Issues = issues

@@ -45,7 +45,7 @@ func issuesOf(t *testing.T, state []byte) map[string]json.RawMessage {
 
 func TestTheRecordEqualsTheIssuesRecordInTheWholeProjectBody(t *testing.T) {
 	t.Parallel()
-	handler := stateServer(t, populatedState(t), podClaims(DaemonAPIVersion()))
+	handler := stateServer(t, populatedState(t), podClaims(DaemonAPIVersion))
 	issues := issuesOf(t, stateAsked(t, handler, statePodAddr+":41000"))
 
 	for key, inState := range issues {
@@ -63,7 +63,7 @@ func TestTheRecordIsShapedAsTheIssueInsideTheStateIs(t *testing.T) {
 	t.Parallel()
 	for _, contract := range SupportedContracts() {
 		t.Run(strconv.Itoa(contract), func(t *testing.T) {
-			handler := stateServer(t, populatedState(t), podClaims(DaemonAPIVersion()))
+			handler := stateServer(t, populatedState(t), podClaims(DaemonAPIVersion))
 			issues := issuesOf(t, stateStating(t, handler, "192.0.2.1:41000", contract))
 
 			for key, inState := range issues {
@@ -81,7 +81,7 @@ func TestTheRecordIsShapedAsTheIssueInsideTheStateIs(t *testing.T) {
 func TestTheRecordRouteRefusesAnIssueItHoldsNoRecordFor(t *testing.T) {
 	t.Parallel()
 	const unknown = "LEGION-999"
-	handler := stateServer(t, populatedState(t), podClaims(DaemonAPIVersion()))
+	handler := stateServer(t, populatedState(t), podClaims(DaemonAPIVersion))
 	if _, recorded := issuesOf(t, stateAsked(t, handler, statePodAddr+":41000"))[unknown]; recorded {
 		t.Fatalf("the fixture records %s; this proves nothing", unknown)
 	}
@@ -164,10 +164,10 @@ func TestTheGoalRecordWorksWithAndWithoutDispatchTaskState(t *testing.T) {
 			t.Cleanup(board.Close)
 			options := stateOptions(kept, nil)
 			options.StateTransactions, options.DispatchProject = pool, "LEGION"
-			options.Dispatch = dispatch.New(board.URL, DaemonAPIVersion(), board.Client().Transport)
+			options.Dispatch = dispatch.New(board.URL, board.Client().Transport)
 			handler := NewServer("127.0.0.1", 8437, options).Handler
-			plain := recordOf(t, handler, remote, recordGoldenIssue, DaemonAPIVersion())
-			got := asked(t, handler, remote, "/legion/v1/issues/"+recordGoldenIssue+"/record?view=goal", DaemonAPIVersion())
+			plain := recordOf(t, handler, remote, recordGoldenIssue, DaemonAPIVersion)
+			got := asked(t, handler, remote, "/legion/v1/issues/"+recordGoldenIssue+"/record?view=goal", DaemonAPIVersion)
 			if tc.partial {
 				if got.Code != http.StatusBadGateway {
 					t.Fatalf("partial task projection served %d %s, want 502", got.Code, got.Body)

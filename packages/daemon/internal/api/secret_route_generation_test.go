@@ -36,14 +36,7 @@ func TestASecretRouteDoesNotActForAGenerationThatBeganAfterItsAuthentication(t *
 			}
 			checked := false
 			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Log: quiet,
-				PluginRelaunchable: true,
-				NoPluginInstall: func(supervise.Claim) bool {
-					if !checked {
-						checked = true
-						advance()
-					}
-					return true
-				}})
+				PluginRelaunchable: true})
 			return func() *httptest.ResponseRecorder {
 				return h.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
 					ClaimToken: token, SessionID: session, Secret: old.Secret, Generation: old.Generation + 1, Reason: "phase complete",
@@ -55,7 +48,7 @@ func TestASecretRouteDoesNotActForAGenerationThatBeganAfterItsAuthentication(t *
 			t.Parallel()
 			h := newHarnessUnrelaunchable(t)
 			token, boot := h.launch("LEGION-209", claim.RoleImplementer)
-			old := h.registerContract(boot, session, DaemonAPIVersion()-1, false)
+			old := h.registerContract(boot, session, DaemonAPIVersion-1, false)
 			machine, ok := h.supervisor.Machine(token)
 			if !ok {
 				t.Fatal("no machine for the implementer")

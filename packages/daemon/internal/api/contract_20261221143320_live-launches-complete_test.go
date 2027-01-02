@@ -36,7 +36,7 @@ func TestAnOlderContractSeesNoLiveLaunchesComplete(t *testing.T) {
 		{name: "a caller in no pod stating nothing", carried: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body, narrowings := stateNarrowedStating(t, state, operator, podClaims(DaemonAPIVersion()), tc.stated)
+			body, narrowings := stateNarrowedStating(t, state, operator, podClaims(DaemonAPIVersion), tc.stated)
 			credential, served := dispatchCredentialServed(t, body)
 			if !served {
 				t.Fatalf("the state %s carries no dispatchCredential, want it with or without liveLaunchesComplete", body)

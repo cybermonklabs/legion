@@ -172,9 +172,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 		if line.Caller != remote {
 			t.Errorf("the line names the caller %q, want %q", line.Caller, remote)
 		}
-		if line.PluginContract != below || line.DaemonContract != DaemonAPIVersion() {
+		if line.PluginContract != below || line.DaemonContract != DaemonAPIVersion {
 			t.Errorf("the line names the contracts %d and %d, want the caller's %d and the daemon's %d",
-				line.PluginContract, line.DaemonContract, below, DaemonAPIVersion())
+				line.PluginContract, line.DaemonContract, below, DaemonAPIVersion)
 		}
 	})
 
@@ -186,7 +186,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 		if !carried {
 			t.Fatalf("the body served to a caller at %d carries no `contract` mark: %s", ServingFloor, body)
 		}
-		want := map[string]any{"daemon": float64(DaemonAPIVersion()), "caller": float64(ServingFloor)}
+		want := map[string]any{"daemon": float64(DaemonAPIVersion), "caller": float64(ServingFloor)}
 		if len(mark) != len(want) || mark["daemon"] != want["daemon"] || mark["caller"] != want["caller"] {
 			t.Errorf("the mark is %v, want %v: the contract the daemon declares and the one the caller states", mark, want)
 		}
@@ -206,10 +206,10 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 		if !carried {
 			t.Fatalf("the operator's own answer carries no `contract` mark: %s", body)
 		}
-		if mark["daemon"] != float64(DaemonAPIVersion()) {
-			t.Errorf("the operator's answer was built at %v, want the contract the daemon declares, %d", mark["daemon"], DaemonAPIVersion())
+		if mark["daemon"] != float64(DaemonAPIVersion) {
+			t.Errorf("the operator's answer was built at %v, want the contract the daemon declares, %d", mark["daemon"], DaemonAPIVersion)
 		}
-		if mark["caller"] != float64(DaemonAPIVersion()) || len(mark) != 2 {
+		if mark["caller"] != float64(DaemonAPIVersion) || len(mark) != 2 {
 			t.Errorf("the operator's answer carries the mark %v, want the daemon's number as both the daemon's and the caller's: nothing narrows that reader", mark)
 		}
 		if len(narrowings) != 0 {

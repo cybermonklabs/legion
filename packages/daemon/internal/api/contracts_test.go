@@ -89,8 +89,8 @@ func wantNumbered(t *testing.T, want ...NumberedEntry) {
 		}
 	}
 	version := LastNumberedContract + len(want)
-	if got := DaemonAPIVersion(); got != version {
-		t.Errorf("DaemonAPIVersion() = %d, want L (%d) plus %d entries, %d", got, LastNumberedContract, len(want), version)
+	if got := DaemonAPIVersion; got != version {
+		t.Errorf("DaemonAPIVersion = %d, want L (%d) plus %d entries, %d", got, LastNumberedContract, len(want), version)
 	}
 	supported := slices.Clone(frozenContracts)
 	for number := LastNumberedContract + 1; number <= version; number++ {
@@ -112,7 +112,7 @@ func TestAnEntrysNumberIsLPlusItsRank(t *testing.T) {
 			NumberedEntry{ID: earlierTestContract, Number: LastNumberedContract + 1, Slug: "earlier"},
 			NumberedEntry{ID: laterTestContract, Number: LastNumberedContract + 2, Slug: "later"})
 	}
-	if got, want := entryNumber(strayTestContract), DaemonAPIVersion()+1; got != want {
+	if got, want := entryNumber(strayTestContract), DaemonAPIVersion+1; got != want {
 		t.Errorf("entryNumber of an id the registry holds no entry for = %d, want %d, above this build's own contract", got, want)
 	}
 }

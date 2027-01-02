@@ -229,7 +229,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		t.Errorf("native_nats_urls = %q, want %q: the first entry's authority marked, the second unchanged", settings.NativeNatsURLs, want)
 	}
 	want := PluginsSettings{PiLegion: "10.4.0", PiEnvoy: "https://" + redact.URLWithCredentials + "/pi-envoy-10.4.0.tgz"}
-	if plugins := settings.Runtime.Kubernetes.Plugins; plugins == nil || *plugins != want {
+	if *plugins != want {
 		t.Errorf("runtime.kubernetes.plugins = %+v, want %+v", plugins, want)
 	}
 }

@@ -46,7 +46,7 @@ func TestRegistrationResolvesItsTokenOnceBeforeCheckingTheTranscript(t *testing.
 			h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: NewBootTokens(read),
 				Project: testProject, Controller: h.store, ControllerLaunched: true, AgentRun: agentRun}).Handler
 			answer := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-				BootToken: boot, SessionID: "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f", AgentID: "agent-1", PluginContract: DaemonAPIVersion(),
+				BootToken: boot, SessionID: "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f", AgentID: "agent-1", PluginContract: DaemonAPIVersion,
 			}, nil)
 			want := http.StatusOK
 			switch name {
@@ -75,7 +75,7 @@ func TestARegistrationOfAnUnheldGenerationNamesTheRunInsteadOfATranscript(t *tes
 		Project: testProject, Controller: h.store, ControllerLaunched: true,
 		AgentRun: func(claim.Token, uint64) bool { return false }}).Handler
 	answer := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: boot, SessionID: "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f", AgentID: "agent-1", PluginContract: DaemonAPIVersion(),
+		BootToken: boot, SessionID: "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f", AgentID: "agent-1", PluginContract: DaemonAPIVersion,
 	}, nil)
 	if answer.Code < 400 || strings.Contains(answer.Body.String(), "ompSessionFile") ||
 		!strings.Contains(answer.Body.String(), "generation") || !strings.Contains(answer.Body.String(), "hold") {

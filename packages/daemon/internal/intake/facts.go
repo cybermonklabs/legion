@@ -1359,15 +1359,6 @@ type KeptNotice struct {
 
 func (KeptNotice) namedIssue() (string, bool) { return "", false }
 
-type OlderPluginTask struct {
-	Issue string
-	Role  claim.Role
-	Claim claim.Token
-	Run   uint64
-}
-
-func (f OlderPluginTask) namedIssue() (string, bool) { return f.Issue, true }
-
 type Handler interface {
 	Apply(context.Context, pgx.Tx, Fact) (Result, error)
 }

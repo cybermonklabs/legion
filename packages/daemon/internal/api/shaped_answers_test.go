@@ -493,9 +493,9 @@ func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
 	eachValueStrip(t, func(t *testing.T, _ valueStrip, tc valueStripCase) {
 		logs := &bytes.Buffer{}
 		handler := shapedServer(t, tc.state(t), nil, logs)
-		whole := stateStating(t, handler, "192.0.2.1:41000", DaemonAPIVersion())
+		whole := stateStating(t, handler, "192.0.2.1:41000", DaemonAPIVersion)
 		if !tc.carries(t, whole) {
-			t.Fatalf("the body served at %d carries no value this strip takes; this proves nothing: %s", DaemonAPIVersion(), whole)
+			t.Fatalf("the body served at %d carries no value this strip takes; this proves nothing: %s", DaemonAPIVersion, whole)
 		}
 
 		at := stateStating(t, handler, "192.0.2.1:41000", tc.high)
@@ -554,15 +554,15 @@ func wantUndeclaredValueHeldBack[T any](t *testing.T, take func(T, int) (T, bool
 		t.Fatalf("the case's body %s carries no %s; this proves nothing", whole, word)
 	}
 
-	below, took := take(body, DaemonAPIVersion()-1)
+	below, took := take(body, DaemonAPIVersion-1)
 	if served := marshalled(below); !took || bytes.Contains(served, word) {
 		t.Errorf("at %d the strip reports %v and serves %s, want it to report true and serve no %s: a value no row declares arrives at %d, above that caller",
-			DaemonAPIVersion()-1, took, served, word, DaemonAPIVersion())
+			DaemonAPIVersion-1, took, served, word, DaemonAPIVersion)
 	}
-	at, took := take(body, DaemonAPIVersion())
+	at, took := take(body, DaemonAPIVersion)
 	if served := marshalled(at); took || !bytes.Equal(served, whole) {
 		t.Errorf("at %d the strip reports %v and serves %s, want it to report false and serve the body as it was, %s: a caller at this daemon's own contract admits the value",
-			DaemonAPIVersion(), took, served, whole)
+			DaemonAPIVersion, took, served, whole)
 	}
 }
 
@@ -597,7 +597,7 @@ func bodyWithoutContract(t *testing.T, body []byte) string {
 func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
-	full := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs)
+	full := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion), logs)
 	whole := stateStating(t, full, statePodAddr+":41000", 0)
 	logs.Reset()
 
@@ -605,7 +605,7 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 		const caller = "192.0.2.1:41000"
 		below := ServingFloor - 1
 		logs := &bytes.Buffer{}
-		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs)
+		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion), logs)
 
 		body := stateStating(t, handler, caller, below)
 
@@ -632,15 +632,15 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 
 	t.Run("above this daemon's own", func(t *testing.T) {
 		logs := &bytes.Buffer{}
-		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs)
+		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion), logs)
 
-		body := stateStating(t, handler, "192.0.2.1:41000", DaemonAPIVersion()+1)
+		body := stateStating(t, handler, "192.0.2.1:41000", DaemonAPIVersion+1)
 
 		if string(body) != string(whole) {
 			t.Errorf("a caller above this contract was served %s, want the body this contract writes %s", body, whole)
 		}
 		logged := logs.String()
-		if !strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, DaemonAPIVersion()+1)) ||
+		if !strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, DaemonAPIVersion+1)) ||
 			!strings.Contains(logged, `"caller":"192.0.2.1:41000"`) {
 			t.Errorf("logs %s do not name the contract and the caller's address", logged)
 		}
@@ -651,7 +651,7 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 
 	t.Run("a contract no change ever shipped under", func(t *testing.T) {
 		logs := &bytes.Buffer{}
-		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs)
+		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion), logs)
 		supported := SupportedContracts()
 		for _, tc := range []struct{ stated, nearest int }{{stated: supported[0] + 1, nearest: supported[0]}, {stated: supported[1] + 1, nearest: supported[1]}} {
 			t.Run(strconv.Itoa(tc.stated), func(t *testing.T) {
@@ -712,7 +712,6 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				}
 			case AnswerIssueRecord:
 				recorded := state.Issues[recordGoldenIssue]
-				recorded.PullRequest = pullRequestFieldsState().Issues["LEGION-208"].PullRequest
 				body, _ := shapeAnswer(AnswerIssueRecord, recorded, ServingFloor, ServingFloor)
 				shaped, isIssue := body.(Issue)
 				if !isIssue {
@@ -818,8 +817,8 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
-	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
-	recorded := DaemonAPIVersion() - 1
+	current := h.registerContract(boot, session, DaemonAPIVersion, true)
+	recorded := DaemonAPIVersion - 1
 	h.makeStale(t, token, session, current.Secret, recorded)
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
@@ -827,7 +826,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 		h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 			ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
 		}, stated),
-		http.StatusConflict, claim.StalePluginContract(recorded, DaemonAPIVersion()).Message)
+		http.StatusConflict, claim.StalePluginContract(recorded, DaemonAPIVersion).Message)
 	refused(t, h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
 		SessionID: session, Secret: current.Secret, Tree: "LEGION-208", Issue: "LEGION-208",
 	}, stated), http.StatusConflict, "STALE_PLUGIN_CONTRACT")
@@ -843,7 +842,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 
 func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 	t.Parallel()
-	recorded := DaemonAPIVersion() - 1
+	recorded := DaemonAPIVersion - 1
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
 	for _, tc := range []struct {
@@ -881,7 +880,7 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 			relaunchable := tc.name != "a daemon that can relaunch nothing"
 			token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 			session := "ses_implementer"
-			current := h.registerContract(boot, session, DaemonAPIVersion(), relaunchable)
+			current := h.registerContract(boot, session, DaemonAPIVersion, relaunchable)
 			h.makeStale(t, token, session, current.Secret, recorded)
 			if tc.seed != nil {
 				tc.seed(t, h, token)

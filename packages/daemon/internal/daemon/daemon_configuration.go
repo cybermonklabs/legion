@@ -97,7 +97,6 @@ type overrides struct {
 	quotaListen             func(network, address string) (net.Listener, error)
 	fleetAlerts             func(*fleetalert.Writer)
 	beforeServingLatched    func(ctx context.Context)
-	pluginRelaunchable      *bool
 	checkLaunch             func(context.Context, supervise.Claim) error
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
@@ -228,9 +227,6 @@ type plan struct {
 	stopBegan               func()
 	secretsEnroller         supervise.Enroller
 	secretsRegistrar        supervise.Registrar
-	pluginRelaunchable      bool
-	plugins                 *runtime.PluginInstall
-	pluginsSource           string
 	secretsLogin            *cipher.Client
 	beforeServingLatched    func(ctx context.Context)
 	checkLaunch             func(context.Context, supervise.Claim) error
@@ -316,11 +312,6 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		stop = stopBudget
 	}
 	secretsEnroller, secretsRegistrar, secretsLogin := newSecretsLogin(cfg, log)
-	plugins, pluginsSource := ResolvedPlugins(cfg)
-	pluginRelaunchable := cfg.Runtime.Name == "tmux" || plugins != nil
-	if o.pluginRelaunchable != nil {
-		pluginRelaunchable = *o.pluginRelaunchable
-	}
 	p := &plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
 		launchReads: appauth.NewLaunchReads(clock.Now, log),
@@ -331,10 +322,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		releaseTiming:   o.releaseTiming,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
 		beforeServingLatched: o.beforeServingLatched,
-		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-		release:    &projectRelease{},
-		taskEnds:   &taskEnds{},
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, dropConsumedEvent: o.dropConsumedEvent,
+		checkLaunch:          o.checkLaunch,
+		release:              &projectRelease{},
+		taskEnds:             &taskEnds{},
+		holdOutbox:           o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, dropConsumedEvent: o.dropConsumedEvent,
 		beforeStartRecord:       o.beforeStartRecord,
 		beforeStartCut:          o.beforeStartCut,
 		beforeProcessStart:      o.beforeProcessStart,

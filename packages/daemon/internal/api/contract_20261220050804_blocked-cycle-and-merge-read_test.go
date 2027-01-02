@@ -85,7 +85,7 @@ func TestACycleAndAMergeReadWordAreServedBelowTheirContractAsTheyWere(t *testing
 		stated  int
 		current bool
 	}{
-		{name: "a caller stating the contract just below", remote: operator, pod: DaemonAPIVersion(), stated: below},
+		{name: "a caller stating the contract just below", remote: operator, pod: DaemonAPIVersion, stated: below},
 		{name: "a caller stating the contract", remote: operator, pod: ServingFloor,
 			stated: entryNumber(blockedCycleAndMergeReadContract), current: true},
 		{name: "a caller in no pod stating nothing", remote: operator, pod: ServingFloor, current: true},

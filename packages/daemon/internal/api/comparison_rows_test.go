@@ -23,8 +23,8 @@ func TestACallerAboveTheDaemonsOwnContractIsLogged(t *testing.T) {
 		stated int
 		warned bool
 	}{
-		{name: "a caller above this daemon's own", stated: DaemonAPIVersion() + 1, warned: true},
-		{name: "a caller at this daemon's own", stated: DaemonAPIVersion()},
+		{name: "a caller above this daemon's own", stated: DaemonAPIVersion + 1, warned: true},
+		{name: "a caller at this daemon's own", stated: DaemonAPIVersion},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -35,8 +35,8 @@ func TestACallerAboveTheDaemonsOwnContractIsLogged(t *testing.T) {
 
 			at := s.contractsFor(request)
 
-			if at.restore != DaemonAPIVersion() || at.strip != DaemonAPIVersion() {
-				t.Errorf("a caller at %d is served %d and %d, want this daemon's own %d on both sides", tc.stated, at.restore, at.strip, DaemonAPIVersion())
+			if at.restore != DaemonAPIVersion || at.strip != DaemonAPIVersion {
+				t.Errorf("a caller at %d is served %d and %d, want this daemon's own %d on both sides", tc.stated, at.restore, at.strip, DaemonAPIVersion)
 			}
 			var lines []map[string]any
 			for line := range strings.Lines(logs.String()) {
@@ -57,7 +57,7 @@ func TestACallerAboveTheDaemonsOwnContractIsLogged(t *testing.T) {
 			}
 			want := map[string]any{
 				"level": "WARN", "msg": "api: serving a caller above this daemon's own contract",
-				"pluginContract": float64(tc.stated), "daemonApiVersion": float64(DaemonAPIVersion()), "caller": caller,
+				"pluginContract": float64(tc.stated), "daemonApiVersion": float64(DaemonAPIVersion), "caller": caller,
 			}
 			for key, value := range want {
 				if lines[0][key] != value {

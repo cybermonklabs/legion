@@ -27,7 +27,6 @@ func init() {
 			keys := slices.Sorted(maps.Keys(issues))
 			if len(keys) > 0 {
 				issue := issues[keys[0]]
-				issue.BranchRefused = branchRefusedState().Issues["LEGION-208"].BranchRefused
 				issues[keys[0]] = issue
 			}
 			state.Issues = issues
@@ -42,9 +41,7 @@ func branchRefusedState() State {
 		Daemon: DaemonInfo{Project: "legion", SchemaVersion: 1, Boots: 1, FirstBootAt: at, StartedAt: at},
 		Issues: map[string]Issue{
 			"LEGION-208": {Key: "LEGION-208", Generation: 2, Phase: phase.Admitted, Status: "in_progress", Tree: "LEGION-208",
-				Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{},
-				BranchRefused: &BranchRefusedView{Row: 121, Write: "move", Kind: "no-node-id",
-					Reason: "move the branch of LEGION-208 to main for its next change: read the node id of acme/widgets: GitHub named none", At: at}},
+				Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{}},
 			"LEGION-209": {Key: "LEGION-209", Generation: 1, Phase: phase.Implementing, Status: "in_progress", Tree: "LEGION-209",
 				Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{}},
 		},

@@ -248,7 +248,7 @@ func TestAControllerStateReadTakesNoControllerLock(t *testing.T) {
 	minted := make(chan int, 1)
 	go func() {
 		request := httptest.NewRequest(http.MethodPost, "/legion/v1/controller/secret",
-			strings.NewReader(`{"pluginContract":`+strconv.Itoa(DaemonAPIVersion())+`}`))
+			strings.NewReader(`{"pluginContract":`+strconv.Itoa(DaemonAPIVersion)+`}`))
 		request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 		request.Header.Set("Content-Type", "application/json")
 		recorder := httptest.NewRecorder()

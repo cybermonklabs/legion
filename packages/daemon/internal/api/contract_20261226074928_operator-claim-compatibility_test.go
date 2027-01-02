@@ -19,9 +19,9 @@ func TestOperatorCompatibilityProjectionKeepsTheStoredSnapshotAndCurrentSchema(t
 	for _, stored := range slices.Sorted(maps.Keys(wordOfStoredState)) {
 		word, inTurn := wordOfStoredState[stored], stored == supervise.StateWorking
 		t.Run(string(stored), func(t *testing.T) {
-			for _, target := range []int{entryNumber(claimWordsContract) - 1, DaemonAPIVersion()} {
+			for _, target := range []int{entryNumber(claimWordsContract) - 1, DaemonAPIVersion} {
 				c := supervise.Claim{Token: architectToken, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect,
-					State: stored, PluginContract: target, Session: "ses_kept", SessionFile: "/sessions/ses_kept.jsonl",
+					State: stored, Session: "ses_kept", SessionFile: "/sessions/ses_kept.jsonl",
 					Budgets: supervise.Budgets{Deaths: 2}, Pending: &supervise.Delivery{ID: "delivery-kept", Task: "Keep the task."}}
 				view := operatorView(c, supervise.StepRecord{})
 				view.PhaseNotRestarted = "Keep the phase's wait."
@@ -37,8 +37,7 @@ func TestOperatorCompatibilityProjectionKeepsTheStoredSnapshotAndCurrentSchema(t
 					refusalServer().writeOperatorClaim(recorder, request, http.StatusOK, view)
 					served := recorder.Body.Bytes()
 					got := wantOperatorClaimWire(t, served, reader, stored, word, inTurn)
-					if got.PhaseNotRestarted != "Keep the phase's wait." || got.PluginContract != target ||
-						got.Session != "ses_kept" || got.Pending == nil || got.Pending.Task != "Keep the task." {
+					if got.PhaseNotRestarted != "Keep the phase's wait." || got.Session != "ses_kept" || got.Pending == nil || got.Pending.Task != "Keep the task." {
 						t.Errorf("%s at target contract %d lost the claim's other members: %+v", reader.name, target, got)
 					}
 					var before, after map[string]json.RawMessage
@@ -80,7 +79,7 @@ func TestOperatorCompatibilityLeavesUnstatedStateAndAgentActionsCurrent(t *testi
 			t.Fatalf("state with contract %q = %d; body %s", header, recorder.Code, recorder.Body)
 		}
 		for role, view := range claimViewsOf(t, recorder.Body.Bytes(), true) {
-			wantClaimView(t, "the unstated state's "+role, view, supervise.StateWorking, DaemonAPIVersion())
+			wantClaimView(t, "the unstated state's "+role, view, supervise.StateWorking, DaemonAPIVersion)
 		}
 	}
 	s := refusalServer()

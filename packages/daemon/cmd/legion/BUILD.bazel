@@ -202,7 +202,6 @@ go_test(
         "//packages/daemon:docker/jj",  # keep
         "//packages/daemon/cmd/legiond",  # keep
         "//packages/daemon/cmd/legiond:legiond_plugin_fixture",  # keep
-        "//packages/daemon/internal/api:legion_invalid_contract_fixture",  # keep
         "//packages/daemon/internal/api:legion_release_fixture",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],  # keep
@@ -215,7 +214,6 @@ go_test(
         "LEGION_TEST_FIXTURE_GIT_CLOSER": "$(rlocationpath :git_closer_fixture)",
         "LEGION_TEST_FIXTURE_GIT_DESCRIPTOR": "$(rlocationpath :git_descriptor_fixture)",
         "LEGION_TEST_FIXTURE_GIT_HOST": "$(rlocationpath :git_host_fixture)",
-        "LEGION_TEST_FIXTURE_INVALID_CONTRACT": "$(rlocationpath //packages/daemon/internal/api:legion_invalid_contract_fixture)",
         "LEGION_TEST_FIXTURE_RELEASE": "$(rlocationpath //packages/daemon/internal/api:legion_release_fixture)",
     },  # keep
     services = ["postgres"],

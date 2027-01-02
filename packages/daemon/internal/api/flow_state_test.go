@@ -28,7 +28,7 @@ func TestFlowFieldsAreServedToEachContract(t *testing.T) {
 		t.Fatal("daemon API contract entry flow-runs: got none, want the contract that first serves admission.flow")
 	}
 	handler := stateServer(t, state, nil)
-	for contract := DaemonAPIFloor(); contract <= DaemonAPIVersion(); contract++ {
+	for contract := DaemonAPIFloor; contract <= DaemonAPIVersion; contract++ {
 		body := stateStating(t, handler, statePodAddr+":4100", contract)
 		var answer struct {
 			Admission map[string]json.RawMessage `json:"admission"`

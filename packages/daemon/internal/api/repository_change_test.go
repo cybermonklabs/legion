@@ -8,7 +8,7 @@ var repositoryCorrectionKeys = []string{"repoBefore", "repoCorrectedAt", "repoCh
 
 func TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied(t *testing.T) {
 	t.Parallel()
-	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
+	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion))
 	issues := issueViews(t, body)
 
 	corrected, shown := issues["LEGION-210"]
@@ -65,9 +65,9 @@ func TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied(t *testing
 func TestACallerBelowTheRepositoryCorrectionEntryIsServedNoneOfItsKeys(t *testing.T) {
 	t.Parallel()
 	added := entryNumber(repositoryCorrectionContract)
-	if added > DaemonAPIVersion() {
+	if added > DaemonAPIVersion {
 		t.Fatalf("the repository correction's entry is numbered %d, above DaemonAPIVersion %d: no caller could be served the four keys",
-			added, DaemonAPIVersion())
+			added, DaemonAPIVersion)
 	}
 	handler := stateServer(t, populatedState(t), podClaims(ServingFloor))
 	behind := map[string][]byte{

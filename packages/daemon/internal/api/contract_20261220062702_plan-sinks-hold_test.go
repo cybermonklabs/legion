@@ -19,7 +19,7 @@ func TestACallerBelowThePlanSinksEntryIsServedThatHoldWithNoReason(t *testing.T)
 	issues[planSinksIssue] = heldFor(planSinksIssue, phase.Implementing, record.HoldPlanSinks)
 	issues[escalatedIssue] = heldFor(escalatedIssue, phase.Implementing, record.HoldEscalated)
 	state.Issues = issues
-	handler := stateServer(t, state, podClaims(DaemonAPIVersion()))
+	handler := stateServer(t, state, podClaims(DaemonAPIVersion))
 	newer := map[string][2]string{planSinksIssue: {"plan-sinks", "implementing"}, escalatedIssue: {"escalated", "implementing"}}
 	older := map[string][2]string{planSinksIssue: {"", "implementing"}, escalatedIssue: {"escalated", "implementing"}}
 	for _, tc := range []struct {

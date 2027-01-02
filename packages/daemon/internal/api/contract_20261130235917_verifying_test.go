@@ -21,7 +21,6 @@ func init() {
 			keys := slices.Sorted(maps.Keys(issues))
 			if len(keys) > 0 {
 				issue := issues[keys[0]]
-				issue.CloseWait = closeWaitState().Issues["LEGION-208"].CloseWait
 				issues[keys[0]] = issue
 			}
 			state.Issues = issues
@@ -46,19 +45,6 @@ func verifyingState() State {
 				Repo: "acme/widgets", DefaultBranch: "main", HeldFrom: string(phase.Verifying), Architect: &architect,
 				Workers: map[claim.Role]PhaseView{claim.RoleMerger: {Claim: held("ses_merger_VERIFY-1")}},
 				Why:     &WhyView{State: WhyWaiting, Reason: "It waits in verifying, and its close waits for check c-after."},
-				CloseWait: &CloseWaitView{
-					Since:        &merged,
-					Beneath:      []CloseWaitIssueView{{Key: "VERIFY-2", Status: "in_progress", Since: merged}},
-					OpenChildren: []CloseWaitIssueView{{Key: "VERIFY-3", Status: "backlog", Since: merged}},
-					Checks:       []CloseWaitCheckView{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "fail", Since: at}},
-					Production: &CloseWaitProductionView{State: "open", Generation: 2, Merge: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
-						Outcome: "not_run", NextLookAt: &look, Since: merged},
-					Defects: []CloseWaitDefectView{{ID: "3", Kind: "defect", Role: "merger", Text: "the retry never stops",
-						Head: "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90", Check: "c-after", Since: at}},
-					NextChanges: 1,
-					Unapproved:  &CloseWaitUnapprovedView{Checks: []string{"c-old"}, Since: at},
-					Unread:      &CloseWaitUnreadView{Cause: "no read of the checks since the merge", Since: merged},
-				},
 			},
 		},
 	}
@@ -69,14 +55,8 @@ func closeWaitState() State {
 	reported := merged.Add(10 * time.Minute)
 	return State{
 		Issues: map[string]Issue{
-			"LEGION-208": {Key: "LEGION-208", Phase: phase.Verifying, Status: "testing", Workers: map[claim.Role]PhaseView{},
-				CloseWait: &CloseWaitView{Since: &merged, NextChanges: 0,
-					Defects: []CloseWaitDefectView{{ID: "3", Kind: "defect", Role: "merger", Text: "the retry never stops",
-						Head: "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90", Since: reported}},
-					Unread: &CloseWaitUnreadView{Cause: "no read of the checks since the merge", Since: merged}}},
-			"LEGION-209": {Key: "LEGION-209", Phase: phase.Merging, Status: "retro", Workers: map[claim.Role]PhaseView{},
-				CloseWait: &CloseWaitView{Defects: []CloseWaitDefectView{{ID: "4", Kind: "defect", Role: "implementer",
-					Text: "the log names no issue", Head: "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90", Since: reported}}}},
+			"LEGION-208": {Key: "LEGION-208", Phase: phase.Verifying, Status: "testing", Workers: map[claim.Role]PhaseView{}},
+			"LEGION-209": {Key: "LEGION-209", Phase: phase.Merging, Status: "retro", Workers: map[claim.Role]PhaseView{}},
 			"LEGION-210": {Key: "LEGION-210", Phase: phase.Implementing, Status: "in_progress", Workers: map[claim.Role]PhaseView{}},
 		},
 	}
@@ -94,7 +74,7 @@ func TestAnOlderContractSeesMergingAndNoCloseWait(t *testing.T) {
 		phase  phase.Phase
 		wait   bool
 	}{
-		{name: "a caller stating the contract just below", remote: operator, claims: podClaims(DaemonAPIVersion()),
+		{name: "a caller stating the contract just below", remote: operator, claims: podClaims(DaemonAPIVersion),
 			stated: entryNumber(verifyingContract) - 1, phase: phase.Merging},
 		{name: "a caller stating the contract", remote: operator, claims: podClaims(ServingFloor),
 			stated: entryNumber(verifyingContract), phase: phase.Verifying, wait: true},
@@ -132,7 +112,7 @@ func TestAnOlderContractSeesMergingAndNoCloseWait(t *testing.T) {
 		})
 	}
 
-	if got := state.Issues["LEGION-208"]; got.Phase != phase.Verifying || got.CloseWait == nil {
+	if got := state.Issues["LEGION-208"]; got.Phase != phase.Verifying {
 		t.Errorf("the source issue = %s with closeWait %v, want verifying with its wait left as it was", got.Phase, got.CloseWait)
 	}
 }

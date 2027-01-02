@@ -828,7 +828,7 @@ func TestANextTaskWhoseAgentEndsWhileDispatchConfirmsStartsAgain(t *testing.T) {
 			session := cmp.Or(c.Session, "ses-again")
 			for _, ev := range []supervise.Event{
 				supervise.RequestRegister{Claim: r.worker, Generation: c.Generation, Session: session,
-					SessionFile: cmp.Or(c.SessionFile, "/sessions/again.jsonl"), PluginContract: api.DaemonAPIVersion()},
+					SessionFile: cmp.Or(c.SessionFile, "/sessions/again.jsonl")},
 				supervise.RequestReady{Claim: r.worker, Generation: c.Generation, Session: session},
 			} {
 				if err := r.machine.Handle(t.Context(), ev); err != nil {

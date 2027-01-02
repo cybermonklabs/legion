@@ -6,19 +6,19 @@ import (
 )
 
 func claimsToRefreshState() State {
-	state := State{ClaimsToRefresh: 7, WakesWaiting: []WakeWaiting{}}
+	state := State{WakesWaiting: []WakeWaiting{}}
 	return state
 }
 
 func TestTheCountOfClaimsLeftToRefreshIsServedAsANumber(t *testing.T) {
 	t.Parallel()
-	body := stateFrom(t, claimsToRefreshState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
+	body := stateFrom(t, claimsToRefreshState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion))
 	count, carried := claimsToRefreshServed(t, body)
 	if !carried || count != 7 {
 		t.Fatalf("the state %s is served %s = %d (carried %v), want the lane's 7", body, ClaimsToRefreshField, count, carried)
 	}
 
-	drained := stateFrom(t, State{}, "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
+	drained := stateFrom(t, State{}, "10.1.24.9:4100", podClaims(DaemonAPIVersion))
 	count, carried = claimsToRefreshServed(t, drained)
 	if !carried || count != 0 {
 		t.Fatalf("the drained state %s is served %s = %d (carried %v), want the key naming 0", drained, ClaimsToRefreshField, count, carried)

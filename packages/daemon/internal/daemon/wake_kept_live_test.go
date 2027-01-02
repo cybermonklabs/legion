@@ -162,40 +162,19 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	operatorStopped := launch(206, "operator stopped/retried launch", ordinary, false)
 	operatorWaiting := launch(207, "operator retry of still-waiting launch", own, false)
 	marked := launch(220, "Second launch marked after a turn", inherited, false)
-	var refreshes []*pacingWake
-	for i := 301; i <= 303; i++ {
-		refreshes = append(refreshes, r.pacedWake(i, fmt.Sprintf("Second plugin refresh %d", i), levels[i-301],
-			false, supervise.WakePluginRefresh, r.stale))
-	}
-	markedRefresh := r.pacedWake(304, "plugin refresh moved to First after the charged launch", own,
-		false, supervise.WakePluginRefresh, r.stale)
-
-	heldRefresh := r.stale(305, r.key(305))
-	heldRefresh.State = supervise.StateWorking
-	heldBootToken := "the-turn-of-" + string(heldRefresh.Token)
-	heldRefresh.BootTokenHash = supervise.HashBootToken(heldBootToken)
-	r.root(305, ordinary, heldRefresh)
 
 	live := map[int]supervise.Claim{}
 	for i, n := range []int{401, 402, 403, 404, 405, 406, 501, 502} {
 		issue := r.key(n)
-		c := r.owing(n, r.idle(n, issue, api.DaemonAPIVersion()))
+		c := r.owing(n, r.idle(n, issue))
 		r.root(n, levels[i%len(levels)], c)
 		live[n] = c
 	}
 	catchChild := r.catchUpFamily(601, 602, ordinary)
 	r.boot()
-	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
-	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)
 	bootEstimates := r.checkpoint("the full line before controller actions")
 	controller := &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()
-	fresh := refreshes[0]
-	for _, w := range refreshes[1:] {
-		if bootEstimates[w.key].Before(bootEstimates[fresh.key]) {
-			fresh = w
-		}
-	}
 	state := r.d.state()
 	if got := state.Issues[older[2].issue]; priorityText(got.Priority) != "none" ||
 		priorityText(got.ResolvedPriority) != "P0" || got.PriorityFrom != inherited.from {
@@ -225,21 +204,15 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	h3 := r.deathWake("First join after charged relaunch H3", live[405], false)
 
 	laterCatch := r.laterCatchUp(catchChild, r.key(601))
-	laterRefresh := r.laterPluginRefresh(heldRefresh, refreshTurn)
-	var afterStopped, afterFresh, afterOperator []*pacingWake
-	for _, w := range append(append(slices.Clone(second), operatorStopped), refreshes...) {
+	var afterStopped, afterOperator []*pacingWake
+	for _, w := range append(slices.Clone(second), operatorStopped) {
 		if bootEstimates[w.key].After(bootEstimates[stopped.key]) {
 			afterStopped = append(afterStopped, w)
-		}
-		if bootEstimates[w.key].After(bootEstimates[fresh.key]) {
-			afterFresh = append(afterFresh, w)
 		}
 		if bootEstimates[w.key].After(bootEstimates[operatorStopped.key]) {
 			afterOperator = append(afterOperator, w)
 		}
 	}
-	afterStopped = slices.DeleteFunc(afterStopped, func(w *pacingWake) bool { return w == fresh })
-	afterOperator = slices.DeleteFunc(afterOperator, func(w *pacingWake) bool { return w == fresh })
 	r.controllerAction(controller, "/legion/v1/agents/stop", stopped)
 	r.awaitClaimState(stopped.key.claim, supervise.StateQueued)
 	stopped.waiting = false
@@ -249,21 +222,9 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	stopped.waiting, stopped.kept = true, true
 
 	r.clock.advanceTo(r.origin.Add(4 * testWakeInterval / 6))
-	r.controllerAction(controller, "/legion/v1/claims/fresh-session", fresh)
-	fresh.waiting = false
-	freshRestart := r.expect("controller fresh-session replacement launch",
-		pacingKey{claim: fresh.key.claim, kind: supervise.WakeLaunch}, fresh.issue, pacingSecond, 0)
-	freshRestart.joinedAt, freshRestart.joinTurn, freshRestart.kept = fresh.joinedAt, fresh.joinTurn, true
-	r.checkpoint("stop/retry and fresh-session returned at their old places")
-	if bootEstimates[fresh.key].After(bootEstimates[stopped.key]) {
-		afterStopped = append(afterStopped, freshRestart)
-	}
-	if bootEstimates[fresh.key].After(bootEstimates[operatorStopped.key]) {
-		afterOperator = append(afterOperator, freshRestart)
-	}
-	afterStopped = append(afterStopped, laterSecond, laterCatch, laterRefresh)
-	afterFresh = append(afterFresh, laterSecond, laterCatch, laterRefresh)
-	afterOperator = append(afterOperator, laterSecond, laterCatch, laterRefresh)
+	r.checkpoint("stop/retry returned at its old place")
+	afterStopped = append(afterStopped, laterSecond, laterCatch)
+	afterOperator = append(afterOperator, laterSecond, laterCatch)
 
 	r.operatorAction(operatorStopped, "stop")
 	r.awaitClaimState(operatorStopped.key.claim, supervise.StateQueued)
@@ -281,10 +242,9 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	for r.clock.Now().Before(oldTurn) {
 		r.turnOut()
 		if r.turn == 1 {
-			if !marked.waiting || !markedRefresh.waiting || !r.clock.Now().After(r.origin) {
-				t.Fatal("both message marks require a waiting Second wake after a turn and clock move")
+			if !marked.waiting || !r.clock.Now().After(r.origin) {
+				t.Fatal("the message mark requires a waiting Second wake after a turn and clock move")
 			}
-			r.message(markedRefresh)
 			r.message(marked)
 		}
 		if target.out != nil {
@@ -324,33 +284,26 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	laterFirst := r.deathWake("First join after the charged relaunch returned", live[406], false)
 	lastSecond := r.deathWake("Second join after both controller replacements returned", live[502], true)
 	afterStopped = append(afterStopped, lastSecond)
-	afterFresh = append(afterFresh, lastSecond)
 	afterOperator = append(afterOperator, lastSecond)
 	r.checkpoint("all later wakes joined, exact estimates refreshed")
 	for len(r.waitingKeys()) > 0 {
 		r.turnOut()
 	}
 	for _, w := range older {
-		r.before(w, target, charged, h1, h2, h3, markedRefresh, marked, laterFirst)
+		r.before(w, target, charged, h1, h2, h3, marked, laterFirst)
 		for _, other := range older {
 			if bootEstimates[other.key].After(bootEstimates[w.key]) {
 				r.before(w, other)
 			}
 		}
 	}
-	r.before(charged, h2, h3, markedRefresh, marked, laterFirst)
+	r.before(charged, h2, h3, marked, laterFirst)
 	r.before(stopped, afterStopped...)
 	r.before(operatorStopped, afterOperator...)
-	r.before(freshRestart, afterFresh...)
-	for i, later := range [][]*pacingWake{afterStopped, afterFresh, afterOperator} {
-		for _, kind := range []supervise.WakeKind{supervise.WakePluginRefresh, supervise.WakeCatchUp} {
-			if !slices.ContainsFunc(later, func(w *pacingWake) bool { return w.key.kind == kind && w.out != nil }) {
-				t.Fatalf("restored Second launch %d has no later let-out of kind %s", i, kind)
-			}
+	for i, later := range [][]*pacingWake{afterStopped, afterOperator} {
+		if !slices.ContainsFunc(later, func(w *pacingWake) bool { return w.key.kind == supervise.WakeCatchUp && w.out != nil }) {
+			t.Fatalf("restored Second launch %d has no later let-out of a catch-up", i)
 		}
-	}
-	if markedRefresh.out == nil || markedRefresh.out.queue != pacingFirst {
-		t.Fatal("restored First launches have no later First plugin refresh")
 	}
 	for _, w := range []*pacingWake{target, charged, marked} {
 		r.pacingBound(w)

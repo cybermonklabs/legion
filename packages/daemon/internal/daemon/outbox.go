@@ -3925,7 +3925,7 @@ func stateEventOf(row record.OutboxRow, payload record.OutboxPayload) (json.RawM
 	var project, run string
 	switch value := payload.(type) {
 	case record.StateChange:
-		changes, err := api.StateChangesAt(value.Changes, api.DaemonAPIVersion())
+		changes, err := api.StateChanges(value.Changes)
 		if err != nil {
 			return nil, "", "", fmt.Errorf("outbox row %d: %w", row.ID, err)
 		}

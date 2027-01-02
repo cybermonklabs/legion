@@ -336,9 +336,6 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 			Timeouts: supervise.Timeouts{
 				Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
 			},
-			PluginContract:     DaemonAPIVersion(),
-			PluginRelaunchable: relaunchable,
-			RefreshGate:        supervise.NewRefreshGate(0),
 			TreeClosable: func(ctx context.Context, c supervise.Claim) (bool, error) {
 				var issue *record.Issue
 				if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -374,7 +371,6 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
 		Log:  slog.New(slog.NewTextHandler(serverLog, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st,
-		PluginRelaunchable: relaunchable,
 
 		PodUpdateRounds: func() PodUpdateRounds { return *rounds },
 	})
@@ -442,7 +438,7 @@ func (h *harness) operator(method, target string, body any) *httptest.ResponseRe
 	h.t.Helper()
 	return h.request(method, target, body, http.Header{
 		"Authorization":      {"Bearer " + testOperatorToken},
-		pluginContractHeader: {strconv.Itoa(DaemonAPIVersion())},
+		pluginContractHeader: {strconv.Itoa(DaemonAPIVersion)},
 	})
 }
 
@@ -532,7 +528,7 @@ func (h *harness) register(bootToken, session string) *httptest.ResponseRecorder
 	h.t.Helper()
 	return h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: "agent-" + session, PluginContract: DaemonAPIVersion(),
+		AgentID: "agent-" + session, PluginContract: DaemonAPIVersion,
 	}, nil)
 }
 
@@ -564,7 +560,7 @@ func (h *harness) registerContract(bootToken, session string, contract int, rela
 		AgentID: "agent-" + session, PluginContract: contract,
 	}, nil)
 	want := http.StatusOK
-	if contract != DaemonAPIVersion() && relaunchable {
+	if contract != DaemonAPIVersion && relaunchable {
 		want = http.StatusConflict
 	}
 	if recorder.Code != want {
@@ -587,7 +583,6 @@ func (h *harness) makeStale(t *testing.T, token claim.Token, session, secret str
 	c := machine.Claim()
 	c.Session = session
 	c.CapabilityHash = secretHash(secret)
-	c.PluginContract = contract
 	if _, err := h.store.PutClaim(context.Background(), c); err != nil {
 		t.Fatalf("seed a stale claim for %s: %v", token, err)
 	}

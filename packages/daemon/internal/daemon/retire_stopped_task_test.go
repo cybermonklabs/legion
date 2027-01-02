@@ -234,7 +234,7 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 			parent := startedAgainIssue(cfg, root, root, phase.Implementing)
 			worker := supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
 				State: supervise.StateIdle, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
-				PluginContract: api.DaemonAPIVersion(), Locator: workingPane(implementer)}
+				Locator: workingPane(implementer)}
 			seedWorkflowTree(t, cfg.PostgresDSN, project, parent, worker)
 			if tc.waiting {
 				waitOnAnOpenChild(t, pool, parent, child)

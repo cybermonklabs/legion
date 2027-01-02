@@ -29,8 +29,7 @@ func inFlightHeadsState() State {
 		Admission: Admission{Cap: 2},
 		Issues: map[string]Issue{
 			"HEADS-1": {Key: "HEADS-1", Generation: 1, Phase: phase.Verifying, Status: "testing", Tree: "HEADS-1",
-				Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{},
-				CloseWait: &CloseWaitView{Since: &since, InFlight: inFlightHeadsHeld()}},
+				Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{}},
 		},
 	}
 }
@@ -55,7 +54,6 @@ func withInFlightHeads(state State) State {
 		}
 		wait := *issue.CloseWait
 		wait.InFlight = inFlightHeadsHeld()
-		issue.CloseWait = &wait
 		issues[key] = issue
 		break
 	}

@@ -25,7 +25,6 @@ var _ api.Supervisor = (*supervisor)(nil)
 type supervisor struct {
 	ctx             context.Context
 	deps            supervise.Deps
-	reviewHolds     *reviewRolePods
 	store           *store.Store
 	project         string
 	dispatchProject string
@@ -661,9 +660,6 @@ func (b *inbox) close() {
 	for _, item := range b.items {
 		if item.drained != nil {
 			close(item.drained)
-		}
-		if stale, ok := item.ev.(supervise.StalePlugin); ok {
-			stale.Credit.Release()
 		}
 	}
 	b.items = nil

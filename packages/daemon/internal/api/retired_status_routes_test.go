@@ -173,7 +173,7 @@ func TestRetiredTaskStopLeavesFallbackAttemptRunning(t *testing.T) {
 	const issue, task = "LEGION-208", "build"
 	board := &taskStopDispatch{issue: issue, task: task}
 	h, _, facts := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories}, func(options *Options) {
-		options.Dispatch = dispatch.New("http://dispatch.test", DaemonAPIVersion(), board)
+		options.Dispatch = dispatch.New("http://dispatch.test", board)
 		options.DispatchProject = testDispatchProject
 	})
 	seedIssueAt(t, h, issue, phase.Admitted)
@@ -264,7 +264,7 @@ func TestRetiredTaskStopLeavesNativeAttemptRunning(t *testing.T) {
 		Plan:  &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{definition}},
 		Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: []dispatch.WorkflowAttempt{attempt},
 	}}
-	client := dispatch.New("http://dispatch.test", DaemonAPIVersion(), board)
+	client := dispatch.New("http://dispatch.test", board)
 	opts := rig.h.pauseOptions(rig.h.svc)
 	facts := &factRecorder{}
 	opts.Dispatch = client

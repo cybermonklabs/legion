@@ -297,7 +297,7 @@ func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
 			state.state.Issues["LEGION-208"] = issue
 			opts.State = state
 			handler := NewServer("127.0.0.1", 0, opts).Handler
-			body := recordNaming(t, handler, "192.0.2.1:1", "LEGION-208", query, DaemonAPIVersion())
+			body := recordNaming(t, handler, "192.0.2.1:1", "LEGION-208", query, DaemonAPIVersion)
 			wantCompletionPhase(t, body, row.want)
 			retroReport := ""
 			if row.accepted {
@@ -364,7 +364,7 @@ func TestTheRetroDescriptorIsServedRetroRunAloneAndNeedsNoPhase(t *testing.T) {
 				retro:  row.retro,
 			}
 			handler := NewServer("127.0.0.1", 0, completionRecordOptions(phase.Merging, c, records)).Handler
-			body := recordNaming(t, handler, "192.0.2.1:1", "LEGION-208", token, DaemonAPIVersion())
+			body := recordNaming(t, handler, "192.0.2.1:1", "LEGION-208", token, DaemonAPIVersion)
 			wantCompletionPhase(t, body, row.wantPhase)
 			wantCompletionRetroReport(t, body, row.wantReports)
 			if string(body["phase"]) != `"merging"` {
@@ -395,7 +395,7 @@ func TestTheClaimedRecordRefusesAnIncompleteSnapshot(t *testing.T) {
 			}
 			opts.State = src
 			handler := NewServer("127.0.0.1", 0, opts).Handler
-			response := asked(t, handler, "192.0.2.1:1", "/legion/v1/issues/LEGION-208/record?claim="+string(c.Token), DaemonAPIVersion())
+			response := asked(t, handler, "192.0.2.1:1", "/legion/v1/issues/LEGION-208/record?claim="+string(c.Token), DaemonAPIVersion)
 			if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "completionPhase") || strings.Contains(response.Body.String(), "completionRetroReport") {
 				t.Fatalf("partial snapshot = %d %s, want 500 without metadata", response.Code, response.Body)
 			}
@@ -411,7 +411,7 @@ func TestTheClaimedRecordCannotCreateAnIssueMissingFromTheState(t *testing.T) {
 	c := supervise.Claim{Token: "legion-legion-legion-209-tester", Project: "legion", Issue: "LEGION-209", Role: claim.RoleTester}
 	records := &completionRecords{issues: map[string]record.Issue{"LEGION-209": {Key: "LEGION-209", Phase: phase.Testing}}}
 	handler := NewServer("127.0.0.1", 0, completionRecordOptions(phase.Testing, c, records)).Handler
-	response := asked(t, handler, "192.0.2.1:1", "/legion/v1/issues/LEGION-209/record?claim="+string(c.Token), DaemonAPIVersion())
+	response := asked(t, handler, "192.0.2.1:1", "/legion/v1/issues/LEGION-209/record?claim="+string(c.Token), DaemonAPIVersion)
 	var failure Failure
 	if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
 		t.Fatal(err)
@@ -435,13 +435,13 @@ func TestTheClaimedRecordNamesThePhaseOfTheRunItsStoredClaimRan(t *testing.T) {
 	}
 	handler := completionMetadataHandler(h, "LEGION-208")
 
-	late := recordNaming(t, handler, "192.0.2.1:1", "LEGION-208", reviewer.token, DaemonAPIVersion())
+	late := recordNaming(t, handler, "192.0.2.1:1", "LEGION-208", reviewer.token, DaemonAPIVersion)
 	wantCompletionPhase(t, late, "reviewing")
 	wantCompletionRetroReport(t, late, "false")
 	if string(late["phase"]) != `"implementing"` {
 		t.Fatalf("record phase = %s, want implementing: no metadata changes the issue's standing", late["phase"])
 	}
-	current := recordNaming(t, handler, "192.0.2.1:1", "LEGION-208", implementer.token, DaemonAPIVersion())
+	current := recordNaming(t, handler, "192.0.2.1:1", "LEGION-208", implementer.token, DaemonAPIVersion)
 	wantCompletionPhase(t, current, "implementing")
 	wantCompletionRetroReport(t, current, "false")
 }
@@ -473,13 +473,13 @@ func TestTheClaimedRecordNamesNoPhaseFromAnOpenRunOfAnEarlierGeneration(t *testi
 	}
 	handler := completionMetadataHandler(h, key)
 
-	stale := recordNaming(t, handler, "192.0.2.1:1", key, tester.token, DaemonAPIVersion())
+	stale := recordNaming(t, handler, "192.0.2.1:1", key, tester.token, DaemonAPIVersion)
 	wantCompletionPhase(t, stale, "")
 	wantCompletionRetroReport(t, stale, "false")
 	if string(stale["phase"]) != `"implementing"` {
 		t.Fatalf("record phase = %s, want implementing: no metadata changes the issue's standing", stale["phase"])
 	}
-	current := recordNaming(t, handler, "192.0.2.1:1", key, implementer.token, DaemonAPIVersion())
+	current := recordNaming(t, handler, "192.0.2.1:1", key, implementer.token, DaemonAPIVersion)
 	wantCompletionPhase(t, current, "implementing")
 	wantCompletionRetroReport(t, current, "false")
 }

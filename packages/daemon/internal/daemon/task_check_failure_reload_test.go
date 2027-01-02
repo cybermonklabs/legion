@@ -2566,7 +2566,7 @@ func launchCIFailureBriefAs(t *testing.T, r *busRig, snapshot dispatch.WorkflowS
 	rig.conns.Register(next.Claim, conn)
 	for _, event := range []supervise.Event{
 		supervise.RequestRegister{Claim: next.Claim, Generation: c.Generation, Session: session,
-			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/" + session + ".jsonl"},
 		supervise.RequestReady{Claim: next.Claim, Generation: c.Generation, Session: session},
 	} {
 		if err := m.Handle(ctx, event); err != nil {

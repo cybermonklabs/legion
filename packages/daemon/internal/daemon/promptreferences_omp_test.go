@@ -83,11 +83,11 @@ func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
 			log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 			var err error
 			if testCase.onPod {
-				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: 3, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot, RoleReferences: promptrefs.New(), Log: log, probeTempDir: dir})
+				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Env: env, WorkDir: dir, RoleReferences: promptrefs.New(), Log: log, probeTempDir: dir})
 			} else {
 				installPlugins(t, omp, environ, envoyRoot, root)
-				err = pluginGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
-					contract: 3, log: log}.verify(context.Background())
+				err = ompGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
+					log: log}.verify(context.Background())
 			}
 
 			switch {
@@ -165,8 +165,8 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 				}
 			}
 
-			gate := pluginGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
-				contract: api.DaemonAPIVersion(), skipAgentModels: true, log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
+			gate := ompGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
+				skipAgentModels: true, log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
 			err := gate.verify(context.Background())
 			switch {
 			case testCase.refusal == "" && err != nil:

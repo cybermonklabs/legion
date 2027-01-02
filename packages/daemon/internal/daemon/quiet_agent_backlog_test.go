@@ -30,8 +30,7 @@ func TestTheIdlePassLeavesAQuietAgentAndItsSiblingRunningUntilTheBacklogMove(t *
 	}
 	stored := supervise.Claim{Token: sibling, Project: "legion", Tree: rig.issue.Tree, Issue: rig.issue.Key,
 		Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
-		PluginContract: api.DaemonAPIVersion()}
+		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}
 	if _, err := rig.st.PutClaim(ctx, stored); err != nil {
 		t.Fatalf("seed the sibling implementer: %v", err)
 	}

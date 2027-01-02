@@ -21,7 +21,6 @@ func init() {
 			if len(keys) > 0 {
 				issue := issues[keys[0]]
 				issue.Check, issue.ProductionChecks = fixture.Check, fixture.ProductionChecks
-				issue.CloseWait = fixture.CloseWait
 				issues[keys[0]] = issue
 			}
 			state.Issues = issues
@@ -50,7 +49,7 @@ func productionChecksState() State {
 		Daemon: DaemonInfo{Project: "legion", SchemaVersion: 1, Boots: 1, FirstBootAt: first, StartedAt: first},
 		Issues: map[string]Issue{
 			"LEGION-208": {Key: "LEGION-208", Generation: 2, Phase: phase.Verifying, Status: "testing", Tree: "LEGION-208",
-				Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{}, Check: &checks[1], ProductionChecks: checks, CloseWait: wait},
+				Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{}, Check: &checks[1], ProductionChecks: checks},
 		},
 	}
 }

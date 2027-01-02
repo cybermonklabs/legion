@@ -122,7 +122,7 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 		if err := os.MkdirAll(p, 0700); err != nil {
 			t.Fatal(err)
 		}
-		manifest := fmt.Sprintf(`{"name":"@sjawhar/%s","version":"1.0.0","legion":{"daemonApiVersion":%d}}`, plugin, api.DaemonAPIVersion())
+		manifest := fmt.Sprintf(`{"name":"@sjawhar/%s","version":"1.0.0","legion":{"daemonApiVersion":%d}}`, plugin, api.DaemonAPIVersion)
 		if err := os.WriteFile(filepath.Join(p, "package.json"), []byte(manifest), 0600); err != nil {
 			t.Fatal(err)
 		}

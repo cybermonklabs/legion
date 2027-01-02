@@ -24,7 +24,7 @@ func roundReportServed(t *testing.T, body []byte) (carried map[string]int, views
 
 func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 	t.Parallel()
-	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
+	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion))
 	wantCarried, wantViews := roundReportServed(t, full)
 	if _, carried := lowestServed(t, full); !carried {
 		t.Fatalf("the fixture's state %s reports no lowest plugin contract; this test proves nothing", full)
@@ -40,7 +40,7 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 		remote string
 		claims []supervise.Claim
 	}{
-		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion())},
+		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion)},
 		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0)},
 		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor)},
 	} {

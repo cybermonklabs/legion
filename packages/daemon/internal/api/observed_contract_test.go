@@ -88,7 +88,7 @@ func observedPart(state State) State {
 }
 
 func observedClaimPart(view ClaimView) ClaimView {
-	return ClaimView{State: view.State, InTurn: view.InTurn, stored: view.stored}
+	return ClaimView{State: view.State, InTurn: view.InTurn}
 }
 
 func TestTheObservedViewIsTheWholeStatesMembersAtEveryContract(t *testing.T) {
@@ -96,7 +96,7 @@ func TestTheObservedViewIsTheWholeStatesMembersAtEveryContract(t *testing.T) {
 	var seqHeld, seqServed, p0Held int
 	seqAdded := entryNumber(stateSeqContract)
 	p0Added := entryNumber(p0BoundContract)
-	claims := podClaims(DaemonAPIVersion())
+	claims := podClaims(DaemonAPIVersion)
 	for i, state := range stateFixtures(t) {
 		for _, contract := range observedContracts() {
 			options := stateOptions(state, claims)

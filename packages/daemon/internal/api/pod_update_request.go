@@ -69,7 +69,7 @@ func podUpdateRefusal(refusal PodUpdateRefusal) (int, string) {
 
 func (s *server) issuePodUpdate(w http.ResponseWriter, r *http.Request) {
 	var req PodUpdateRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r,
 		field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
 		return
 	}
@@ -120,5 +120,5 @@ func (s *server) issuePodUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("api: "+callerName(supervise.AskedByController)+" asked for the replacement of an issue's pod",
 		"issue", req.Issue, "round", answer.Round, "opened", answer.Opened, "reasons", answer.Reasons, "status", http.StatusOK)
-	s.writeAnswer(w, r, AnswerPodUpdate, http.StatusOK, answer)
+	writeAnswer(w, http.StatusOK, answer)
 }

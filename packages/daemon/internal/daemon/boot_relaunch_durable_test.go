@@ -39,7 +39,7 @@ func TestTheDaemonRelaunchesAnArchitectAfterRestartDuringItsExitWait(t *testing.
 		Tree: issue, Title: issue, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: issue,
 	}, supervise.Claim{
 		Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleArchitect,
-		State: supervise.StateReady, Generation: 1, PluginContract: api.DaemonAPIVersion(),
+		State: supervise.StateReady, Generation: 1,
 		Locator: pluginTestLocator(token),
 	})
 	first, firstRuntime := newOutboxSupervisor(t, project, cfg.StateDir)
@@ -126,7 +126,7 @@ func testBootRecoversLaunch(t *testing.T, releaseStopped, crashAfterRequeue bool
 		Tree: issue, Title: issue, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: issue,
 	}, supervise.Claim{
 		Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RolePlanner,
-		State: supervise.StateLaunching, Generation: 1, PluginContract: api.DaemonAPIVersion(),
+		State: supervise.StateLaunching, Generation: 1,
 		BootTokenHash: supervise.HashBootToken("the previous daemon's launch"), ServingGeneration: 1,
 		ProjectReleaseStopped: releaseStopped,
 		Pending:               &supervise.Delivery{ID: deliveryID, Task: "plan the change", Phase: phase.Planning, Generation: 1, QueuedAt: time.Now().UTC()},
@@ -136,7 +136,6 @@ func testBootRecoversLaunch(t *testing.T, releaseStopped, crashAfterRequeue bool
 		t.Helper()
 		sup, rt := newOutboxSupervisor(t, project, t.TempDir())
 		onTheClaimsStore(sup, st, false)
-		sup.deps.PluginContract = api.DaemonAPIVersion()
 		claims, err := sup.LiveClaims(ctx)
 		if err != nil {
 			t.Fatalf("read the boot's live claims: %v", err)
@@ -148,7 +147,7 @@ func testBootRecoversLaunch(t *testing.T, releaseStopped, crashAfterRequeue bool
 		if err != nil {
 			t.Fatalf("restore the boot's live claims: %v", err)
 		}
-		return &supervision{log: sup.log, supervisor: sup, runtime: rt, refreshGate: sup.deps.RefreshGate}, rt, unfinished
+		return &supervision{log: sup.log, supervisor: sup, runtime: rt}, rt, unfinished
 	}
 
 	first, firstRuntime, unfinished := restore(firstStore)
@@ -285,7 +284,6 @@ func TestTheOutboxEndSessionCancelsACommittedBootRequeue(t *testing.T) {
 				t.Helper()
 				sup, rt := newOutboxSupervisor(t, project, t.TempDir())
 				onTheClaimsStore(sup, st, false)
-				sup.deps.PluginContract = api.DaemonAPIVersion()
 				claims, err := sup.LiveClaims(ctx)
 				if err != nil || len(claims) != 1 || claims[0].Token != token {
 					t.Fatalf("read the boot's live claims: got %v, error %v, want claim %s alone", claims, err, token)
@@ -294,7 +292,7 @@ func TestTheOutboxEndSessionCancelsACommittedBootRequeue(t *testing.T) {
 				if err != nil {
 					t.Fatalf("restore the boot's live claims: %v", err)
 				}
-				return &supervision{log: sup.log, supervisor: sup, runtime: rt, refreshGate: sup.deps.RefreshGate}, rt, unfinished
+				return &supervision{log: sup.log, supervisor: sup, runtime: rt}, rt, unfinished
 			}
 
 			firstStore := openStore()
@@ -302,7 +300,7 @@ func TestTheOutboxEndSessionCancelsACommittedBootRequeue(t *testing.T) {
 			writePrompt(t, cfg, token)
 			seedWorkflowTreeIn(t, firstStore, project, issue, supervise.Claim{
 				Token: token, Project: project, Tree: key, Issue: key, Role: claim.RolePlanner,
-				State: supervise.StateLaunching, Generation: 1, ServingGeneration: 1, PluginContract: api.DaemonAPIVersion(),
+				State: supervise.StateLaunching, Generation: 1, ServingGeneration: 1,
 				BootTokenHash: supervise.HashBootToken("the previous daemon's launch"),
 				Pending:       &supervise.Delivery{ID: "boot-requeue-work", Task: "plan the change", Phase: phase.Planning, Generation: 1, QueuedAt: time.Now().UTC()},
 			})

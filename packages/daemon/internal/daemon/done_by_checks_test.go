@@ -96,19 +96,6 @@ type firstLook struct {
 	completionBody string
 }
 
-func thirdWaitsForTheFifth(r *doneByChecksRig, third, fifth string) {
-	r.t.Helper()
-	r.awaitIssue(third, "the fifth issue beneath it", func(issue api.Issue) error {
-		if err := inVerifying(issue); err != nil {
-			return err
-		}
-		if !slices.ContainsFunc(issue.CloseWait.Beneath, func(beneath api.CloseWaitIssueView) bool { return beneath.Key == fifth }) {
-			return fmt.Errorf("its closeWait %+v names no %s beneath it", issue.CloseWait, fifth)
-		}
-		return nil
-	})
-}
-
 func (r *doneByChecksRig) mergeStatusShown() {
 	t := r.t
 	t.Helper()
@@ -236,20 +223,6 @@ func inPhase(want phase.Phase) func(api.Issue) error {
 		}
 		return nil
 	}
-}
-
-func inVerifying(issue api.Issue) error {
-	if issue.Phase != phase.Verifying || issue.Status != "in_progress" || issue.CloseWait == nil {
-		return fmt.Errorf("it stands in %s with status %s and closeWait %+v, want verifying with status in_progress", issue.Phase, issue.Status, issue.CloseWait)
-	}
-	return nil
-}
-
-func productionOf(issue api.Issue) *api.CloseWaitProductionView {
-	if issue.CloseWait == nil {
-		return nil
-	}
-	return issue.CloseWait.Production
 }
 
 func (r *doneByChecksRig) awaitCloseMessage(issue string) {

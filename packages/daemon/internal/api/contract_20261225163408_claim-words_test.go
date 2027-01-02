@@ -125,7 +125,7 @@ func TestEveryClaimSurfaceServesTheClaimWordsFromTheEntryAndTheStoredStateBelowI
 		t.Fatalf("read the claim states %q from the supervise package, want the %d this test names a word for", states, len(wordOfStoredState))
 	}
 	entry := entryNumber(claimWordsContract)
-	contracts := []int{entry - 1, entry, DaemonAPIVersion()}
+	contracts := []int{entry - 1, entry, DaemonAPIVersion}
 	for _, stored := range states {
 		if _, named := wordOfStoredState[stored]; !named {
 			t.Fatalf("a claim can be %s, which this test names no word for", stored)
@@ -167,7 +167,7 @@ func TestEveryClaimSurfaceServesTheClaimWordsFromTheEntryAndTheStoredStateBelowI
 			if err := json.Unmarshal(jsonBytes(t, operatorView(claimWordsClaim(claim.RoleImplementer, stored), supervise.StepRecord{})), &operator); err != nil {
 				t.Fatal(err)
 			}
-			wantClaimView(t, "the operator's claim view", operator, stored, DaemonAPIVersion())
+			wantClaimView(t, "the operator's claim view", operator, stored, DaemonAPIVersion)
 		})
 	}
 }
@@ -223,7 +223,7 @@ func TestTheStateLaneServesAClaimsWordAndInTurnFromTheEntryAndTheStoredStateBelo
 			atEntry: []stateevent.FieldChange{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, contract := range []int{entry - 1, entry, DaemonAPIVersion()} {
+			for _, contract := range []int{entry - 1, entry, DaemonAPIVersion} {
 				served, err := StateChangesAt(tc.row, contract)
 				if err != nil {
 					t.Fatalf("at %d: %v", contract, err)

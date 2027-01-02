@@ -36,9 +36,9 @@ func TestCloseWaitsNarrowsToMergingAndAtWorkBelowItsContract(t *testing.T) {
 		phase  phase.Phase
 		reason record.HeldReason
 	}{
-		{name: "a caller stating the contract just below", remote: operator, claims: podClaims(DaemonAPIVersion()), stated: entryNumber(defectCallsContract) - 1,
+		{name: "a caller stating the contract just below", remote: operator, claims: podClaims(DaemonAPIVersion), stated: entryNumber(defectCallsContract) - 1,
 			phase: phase.Verifying, reason: record.HeldAtWork},
-		{name: "a caller stating the contract just below verifying's", remote: operator, claims: podClaims(DaemonAPIVersion()),
+		{name: "a caller stating the contract just below verifying's", remote: operator, claims: podClaims(DaemonAPIVersion),
 			stated: entryNumber(verifyingContract) - 1, phase: phase.Merging, reason: record.HeldAtWork},
 		{name: "a caller stating the contract", remote: operator, claims: podClaims(ServingFloor), stated: entryNumber(defectCallsContract),
 			phase: phase.Verifying, reason: record.HeldCloseWaits},

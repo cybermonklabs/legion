@@ -70,7 +70,6 @@ bun_test(
         "fixtures/envoy-native/*.json",
         "fixtures/historical-tree/*.json",
         "fixtures/launcher/*.json",
-        "testdata/entry-fixture-examples/**",
         "schemas/daemon-state/*.schema.json",
     ]) + [
         "fixtures/dispatch-events/check-state-changed.json",
@@ -223,7 +222,7 @@ genrule(
 
 filegroup(
     name = "daemon_api_fixtures",
-    srcs = glob(["fixtures/daemon-api/**"]),
+    srcs = glob(["fixtures/daemon-api/**"]) + ["//packages/daemon/internal/api:version.go"],
     visibility = ["//visibility:public"],
 )
 
@@ -939,15 +938,6 @@ filegroup(
 
 # keep
 filegroup(
-    name = "files_fixtures_daemon_api_all",
-    srcs = glob(["fixtures/daemon-api/**"]),
-    visibility = [
-        "//packages/daemon/internal/api:__pkg__",
-    ],
-)
-
-# keep
-filegroup(
     name = "files_fixtures_daemon_api_any",
     srcs = glob(["fixtures/daemon-api/*"]),
     visibility = [
@@ -1069,15 +1059,6 @@ filegroup(
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
-    ],
-)
-
-# keep
-filegroup(
-    name = "files_testdata_entry_fixture_examples_any",
-    srcs = glob(["testdata/entry-fixture-examples/*"]),
-    visibility = [
-        "//packages/daemon/internal/api:__pkg__",
     ],
 )
 

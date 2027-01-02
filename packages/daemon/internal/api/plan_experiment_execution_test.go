@@ -118,7 +118,7 @@ func TestStateSeparatesSelectedOwnerPlanFromDefaultDraw(t *testing.T) {
 			}
 		}
 	}
-	check(api.DaemonAPIVersion(), true)
+	check(api.DaemonAPIVersion, true)
 	for _, entry := range api.NumberedEntries() {
 		if entry.Slug == "experiment-owner-plan-selection" {
 			check(entry.Number-1, false)

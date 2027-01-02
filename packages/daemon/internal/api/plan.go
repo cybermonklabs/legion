@@ -66,7 +66,7 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 	for i, reason := range refusal.Reasons {
 		reasons[i] = PlanReason{Task: reason.Task, Reason: reason.Reason}
 	}
-	s.writeAnswer(w, r, AnswerRefusal, refusal.Status, PlanRefusal{
+	writeAnswer(w, refusal.Status, PlanRefusal{
 		Failure: Failure{Code: refusal.Code, Error: redact.URLCredentials(refusal.Message)},
 		Reasons: reasons,
 	})

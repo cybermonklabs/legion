@@ -249,7 +249,7 @@ func staleClaimInATurn(t *testing.T, numbered bool) staleTurn {
 	}
 	h.oweNextTask()
 	before := h.store.load(h.token)
-	if before.State != StateWorking || before.Locator == nil || before.Session == "" || before.PluginContract != podUpdateContract-1 {
+	if before.State != StateWorking || before.Locator == nil || before.Session == "" {
 		t.Fatalf("the stored claim before the turn's end = %+v, want a working claim with a process and a session on contract %d", before, podUpdateContract-1)
 	}
 	return staleTurn{h: h, store: store, refused: refused, before: before, numbered: numbered}
@@ -359,12 +359,6 @@ func wantRefusedCalls(t *testing.T, refused []fake.Call, stale Claim, relaunchBe
 	}
 }
 
-func TestAStopAsAStaleClaimsTurnEndsStartsNoProcessAndTheNextBootRelaunchesItOnce(t *testing.T) {
-	t.Parallel()
-	t.Run("a shim that numbers its turn ends", func(t *testing.T) { staleTurnStops(t, true) })
-	t.Run("a shim from before numbered turn ends: the boot asks whether the turn still runs", func(t *testing.T) { staleTurnStops(t, false) })
-}
-
 func staleTurnStops(t *testing.T, numbered bool) {
 	for _, tc := range []struct {
 		name string
@@ -470,7 +464,7 @@ func staleTurnStops(t *testing.T, numbered bool) {
 		if h.ctx.Err() != nil {
 			t.Fatal("the daemon's root context ended in the control")
 		}
-		if stored := h.store.load(h.token); stored.Generation != before.Generation+1 || stored.PluginRelaunchFor != podUpdateContract {
+		if stored := h.store.load(h.token); stored.Generation != before.Generation+1 {
 			t.Errorf("stored claim after the live refresh = generation %d, PluginRelaunchFor %d; want generation %d relaunched for contract %d",
 				stored.Generation, stored.PluginRelaunchFor, before.Generation+1, podUpdateContract)
 		}

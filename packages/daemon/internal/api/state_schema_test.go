@@ -19,18 +19,18 @@ import (
 
 func TestStateSchemaHooksDescribeActualMarshalVariants(t *testing.T) {
 	for _, value := range []any{
-		State{}, State{intakeGiveUpsHidden: true},
+		State{}, State{},
 		ObservedState{}, IntakeGiveUpsView{}, Issue{},
 		Admission{},
-		RepositoriesView{}, RepositoriesView{narrowed: true},
-		TaskCountsView{}, TaskCountsView{roundsShown: true},
-		PhaseView{}, PhaseView{roundsShown: true},
+		RepositoriesView{}, RepositoriesView{},
+		TaskCountsView{}, TaskCountsView{},
+		PhaseView{}, PhaseView{},
 		PullRequestView{}, SetPullRequestView{},
+		Issue{},
 		Issue{CloseWait: &CloseWaitView{InFlight: []CloseWaitHeadView{{}}}},
-		Issue{CloseWait: &CloseWaitView{InFlight: []CloseWaitHeadView{{}}}, pullRequestsForCaller: true},
-		WaitingLineView{}, WaitingLineView{LegacyRootRank: "rank", showRootRank: true},
+		WaitingLineView{}, WaitingLineView{LegacyRootRank: "rank"},
 		CheckView{},
-		Settings{}, Settings{reviewRoundCapShown: true}, Settings{blockerMergeEndsWaitShown: true},
+		Settings{}, Settings{}, Settings{},
 		PriorityView(record.NoPriority), PriorityView(record.P0), PriorityView(record.P3),
 		record.AdmissionBlock{}, record.AdmissionRank{}, record.BlockedIssue{},
 		StartWaitView{Role: claim.RoleImplementer, Token: "claim"}, StartWaitView{Role: claim.RoleImplementer, asRole: true},
@@ -90,7 +90,7 @@ func TestStateSchemaHooksAcceptClaimWordsAndStoredCompatibility(t *testing.T) {
 	}
 	for _, stored := range supervise.States() {
 		t.Run(string(stored), func(t *testing.T) {
-			for _, contract := range []int{entry - 1, entry, DaemonAPIVersion()} {
+			for _, contract := range []int{entry - 1, entry, DaemonAPIVersion} {
 				state := claimWordsState(stored)
 				for _, value := range []any{stateFor(state, contract, contract, nil), observedFor(state, contract, contract)} {
 					body, err := json.Marshal(value)

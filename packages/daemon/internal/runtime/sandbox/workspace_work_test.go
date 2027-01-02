@@ -85,8 +85,8 @@ func TestAReadThroughTheReviewerCountsItsLocalWorkspaceEdits(t *testing.T) {
 	}
 	g.store.mu.Lock()
 	g.store.claims = []supervise.Claim{
-		{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &tester, PluginContract: testContracts.Daemon},
-		{Token: otherToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleReviewer, Locator: &reviewer, PluginContract: testContracts.Daemon},
+		{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &tester},
+		{Token: otherToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleReviewer, Locator: &reviewer},
 	}
 	g.store.mu.Unlock()
 	reviewerShim, shared := fake.NewConn(), fake.NewConn()
@@ -598,8 +598,8 @@ func TestAReadThroughARoleSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	g.store.mu.Lock()
 	g.store.claims = []supervise.Claim{
-		{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &tester, PluginContract: testContracts.Daemon},
-		{Token: otherToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleReviewer, Locator: &reviewer, PluginContract: testContracts.Daemon},
+		{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &tester},
+		{Token: otherToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleReviewer, Locator: &reviewer},
 	}
 	g.store.mu.Unlock()
 	shim := fake.NewConn()
@@ -651,7 +651,7 @@ func TestAStaleReviewerCannotHideIssueWorkspaceWork(t *testing.T) {
 		g.store.mu.Lock()
 		g.store.claims = []supervise.Claim{{
 			Token: otherToken, Project: testProject, Tree: testTree, Issue: testTree,
-			Role: claim.RoleReviewer, Locator: &reviewer, PluginContract: contract,
+			Role: claim.RoleReviewer, Locator: &reviewer,
 		}}
 		g.store.mu.Unlock()
 		shim := fake.NewConn()

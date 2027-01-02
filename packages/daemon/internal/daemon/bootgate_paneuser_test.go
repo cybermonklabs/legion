@@ -70,7 +70,7 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 		return os.Getenv(name)
 	}
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
-	linkPlugins(t, account.Home, `{"daemonApiVersion":`+strconv.Itoa(api.DaemonAPIVersion())+`}`)
+	linkPlugins(t, account.Home, `{"daemonApiVersion":`+strconv.Itoa(api.DaemonAPIVersion)+`}`)
 	helper := &theHelpersWork{t: t}
 	cfg, panes := standInPaneUser(testConfig(t), account, helper)
 	o := bootEnviron(cfg, overrides{getenv: getenv})
@@ -144,8 +144,8 @@ func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			gate := pluginGate{
-				env: map[string]string{"PATH": "/usr/bin:/bin"}, workDir: t.TempDir(), invocation: "omp", contract: 1,
+			gate := ompGate{
+				env: map[string]string{"PATH": "/usr/bin:/bin"}, workDir: t.TempDir(), invocation: "omp",
 				timeout: paneusertest.RowBound / 2, retry: bootprobe.Daemon, log: quietLogger(), pane: pane,
 			}
 			bound := gate.launchProbeBound()
@@ -188,7 +188,7 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	bound := pluginGate{timeout: cfg.SlowCommandTimeout}.launchProbeBound()
+	bound := ompGate{timeout: cfg.SlowCommandTimeout}.launchProbeBound()
 
 	giveUp := time.Now().Add(testwait.Remaining(t) / 2)
 	gated := make(chan error, 1)

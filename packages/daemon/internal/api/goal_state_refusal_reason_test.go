@@ -210,7 +210,7 @@ func TestTheGoalStateRefusalNamesItsCauseBesideTheErrorTheGoalReaderMatches(t *t
 			log := &lockedLog{}
 			options := goalViewOptions(goalViewImportedState(), board, transactions, log)
 
-			got := goalStateAt(t, options, goalViewRoot, DaemonAPIVersion())
+			got := goalStateAt(t, options, goalViewRoot, DaemonAPIVersion)
 			if got.Code != http.StatusBadGateway {
 				t.Fatalf("the goal state served %d %q, want 502", got.Code, got.Body)
 			}

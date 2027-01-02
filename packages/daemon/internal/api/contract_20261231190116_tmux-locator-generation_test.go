@@ -69,7 +69,7 @@ func TestAnOlderContractReceivesNoTmuxLocatorGeneration(t *testing.T) {
 	state.Issues[tmuxLocatorGenerationIssue] = issue
 	entry := entryNumber(tmuxLocatorGenerationContract)
 	const operator = "192.0.2.1:41000"
-	for _, contract := range []int{entry - 1, entry, DaemonAPIVersion()} {
+	for _, contract := range []int{entry - 1, entry, DaemonAPIVersion} {
 		handler := stateServer(t, state, podClaims(0))
 		var served struct {
 			Issues map[string]servedIssue `json:"issues"`

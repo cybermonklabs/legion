@@ -126,7 +126,7 @@ func TestAnOlderContractReceivesNoRegistrationViewKeys(t *testing.T) {
 	t.Parallel()
 	state := registrationViewState()
 	entry := entryNumber(claimRegistrationViewContract)
-	for _, contract := range []int{entry - 1, entry, DaemonAPIVersion()} {
+	for _, contract := range []int{entry - 1, entry, DaemonAPIVersion} {
 		handler := stateServer(t, state, podClaims(0))
 		for route, body := range map[string][]byte{
 			"state":  stateStating(t, handler, "192.0.2.1:41000", contract),

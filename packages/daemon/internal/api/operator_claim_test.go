@@ -120,8 +120,8 @@ func operatorReaders() []operatorReader {
 		{name: "negative", contract: "-1"},
 		{name: "below", contract: strconv.Itoa(entry - 1)},
 		{name: "at", contract: strconv.Itoa(entry), modern: true},
-		{name: "current", contract: strconv.Itoa(DaemonAPIVersion()), modern: true},
-		{name: "above the daemon's own", contract: strconv.Itoa(DaemonAPIVersion() + 1), modern: true},
+		{name: "current", contract: strconv.Itoa(DaemonAPIVersion), modern: true},
+		{name: "above the daemon's own", contract: strconv.Itoa(DaemonAPIVersion + 1), modern: true},
 	}
 }
 
@@ -316,7 +316,7 @@ func podClaimsHarness(t *testing.T, claims []supervise.Claim) *harness {
 
 func TestAPodsRecordedContractNeverDecidesTheFormOfAnOperatorClaim(t *testing.T) {
 	t.Parallel()
-	h := podClaimsHarness(t, []supervise.Claim{claimInPod(architectToken, statePodUID, DaemonAPIVersion())})
+	h := podClaimsHarness(t, []supervise.Claim{claimInPod(architectToken, statePodUID, DaemonAPIVersion)})
 	headerless := operatorReader{name: "headerless in a current pod"}
 	const route = "/legion/v1/operator/claims"
 	spawn := headerless.ask(h, http.MethodPost, route, spawnBody())

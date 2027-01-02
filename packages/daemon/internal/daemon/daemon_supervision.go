@@ -45,12 +45,10 @@ type supervision struct {
 	claims                  []supervise.Claim
 	releaseStopped          *releaseStoppedClaims
 	alerts                  *fleetalert.Writer
-	refreshGate             supervise.RefreshAdmitter
 	planRole                planRoleReader
 	agentRuns               *taskway.Registry
 	recorder                agenthistory.Recorder
 	restoreRegistry         func(context.Context)
-	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
 	pauses                  *projectPause
 	imageReport             bootprobe.ImageReport
 	probed                  bool
@@ -75,24 +73,22 @@ type supervision struct {
 	podUpdateRestated       map[string]string
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
-	olderPluginTasks        func(ctx context.Context, claims []supervise.Claim, floor int)
 
-	cancel         context.CancelFunc
-	confirmMu      sync.Mutex
-	confirmClosed  bool
-	draining       context.Context
-	endDrain       context.CancelFunc
-	decided        *api.RouteDecisions
-	stopping       context.Context
-	beginStop      context.CancelFunc
-	stopBy         time.Time
-	drainBy        time.Time
-	haltOnce       sync.Once
-	wg             sync.WaitGroup
-	stopOnce       sync.Once
-	sessionStops   *sessionStopsInFlight
-	endConfirming  context.CancelFunc
-	reviewRolePods *reviewRolePods
+	cancel        context.CancelFunc
+	confirmMu     sync.Mutex
+	confirmClosed bool
+	draining      context.Context
+	endDrain      context.CancelFunc
+	decided       *api.RouteDecisions
+	stopping      context.Context
+	beginStop     context.CancelFunc
+	stopBy        time.Time
+	drainBy       time.Time
+	haltOnce      sync.Once
+	wg            sync.WaitGroup
+	stopOnce      sync.Once
+	sessionStops  *sessionStopsInFlight
+	endConfirming context.CancelFunc
 }
 
 func shimAddress(bound, advertiseHost string) (string, error) {
@@ -131,7 +127,7 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 var _ = []taskway.Launcher{(*sandbox.Runtime)(nil), (*tmux.Runtime)(nil)}
 
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, claims []supervise.Claim, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
-	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
+	pacer *wakepace.Pacer, interval time.Duration, pauses *projectPause) (*supervision, error) {
 	releaseStopped, err := readReleaseStoppedClaims(boot, st, p.project, claims, log)
 	if err != nil {
 		return nil, err
@@ -198,7 +194,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("the %s runtime starts no launcher", cfg.Runtime.Name)
 	}
-	conns, specs := stagedSupervision(taskway.Conns(agentRuns, launcher), launches, sup, log)
+	conns, specs := taskway.Conns(agentRuns, launcher), launches
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
 	gated.podTries = p.podTriesStopped
 	sup.deps = supervise.Deps{
@@ -279,11 +275,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			Rate:     cfg.WorkerWakesPerMinute,
 			Burst:    cfg.WorkerWakeBurst,
 		},
-		RefreshGate:         refreshGate,
 		PodStarts:           podStarts(cfg, p.podStartClock, p.podLoadSettle),
-		PluginContract:      api.DaemonAPIVersion(),
-		PluginRelaunchable:  p.pluginRelaunchable,
-		NoPluginInstall:     noPluginInstall(cfg),
 		ProjectReleaseHolds: p.release.held,
 		PodRoundYields:      p.taskEnds.waitsForOthers,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
@@ -319,7 +311,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.stream, supervisionOf.tokens, _, supervisionOf.pauses = listener, tokens, st, pauses
 	supervisionOf.agentRuns = agentRuns
 	supervisionOf.alerts = alerts
-	supervisionOf.refreshGate = refreshGate
 	supervisionOf.releaseStopped = releaseStopped
 	if releaseStopped != nil {
 		releaseStopped.deliveryNow = p.releaseTiming.deliveryNow
@@ -342,7 +333,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		}
 	}
 	sup.deps.PromptAnswersReached = supervisionOf.promptAnswersReached
-	supervisionOf.holdReviewDeliveries(sup)
 	p.release.unmarked = sup.sendHeldTasks
 	return supervisionOf, nil
 }
@@ -352,14 +342,6 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
-		reviewRolePods: newReviewRolePods(rt, p.clock.Now, log),
-	}
-}
-
-func (s *supervision) holdReviewDeliveries(sup *supervisor) {
-	sup.deps.DeliveryWaits, sup.reviewHolds = s.reviewRolePods.waits, s.reviewRolePods
-	sup.deps.DeliveryHoldEnds = func(c supervise.Claim, source string) {
-		s.reviewRolePods.release(c.Issue, c.Token, source)
 	}
 }
 
@@ -507,10 +489,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		defer s.wg.Done()
 		s.reconcileOrphans(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
-	s.endPluginRounds(s.claims)
-	s.raisePluginFloors(s.claims, bootTimeoutOf(s.supervisor.ctx))
 	deaths := recordedDeaths(s.claims)
-	s.refreshStalePlugins(s.supervisor.ctx, slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), "boot")
 	if len(deaths) > 0 {
 		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again, or retires a claim whose issue now waits on its open children and that works none of its running steps",
 			"claims", len(deaths))

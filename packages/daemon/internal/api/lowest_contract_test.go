@@ -24,7 +24,7 @@ func lowestServed(t *testing.T, body []byte) (lowest int, carried bool) {
 }
 
 func claimWithoutLocator(token claim.Token, state supervise.ClaimState, contract int) supervise.Claim {
-	return supervise.Claim{Token: token, State: state, PluginContract: contract}
+	return supervise.Claim{Token: token, State: state}
 }
 
 func TestTheStateReportsTheLowestContractOfTheClaimsThatHoldAProcess(t *testing.T) {
@@ -35,10 +35,10 @@ func TestTheStateReportsTheLowestContractOfTheClaimsThatHoldAProcess(t *testing.
 	)
 	claims := []supervise.Claim{
 		claimInPod("legion-legion-legion-208-planner", statePodUID, 52),
-		claimInPod("legion-legion-legion-208-implementer", statePodUID, DaemonAPIVersion()),
+		claimInPod("legion-legion-legion-208-implementer", statePodUID, DaemonAPIVersion),
 		claimInPod("legion-legion-legion-210-planner", otherPod, lowest),
 		claimInPod("legion-legion-legion-210-tester", otherPod, 0),
-		{Token: "legion-legion-legion-211-architect", State: supervise.StateReady, PluginContract: 46, Locator: &runtime.Locator{
+		{Token: "legion-legion-legion-211-architect", State: supervise.StateReady, Locator: &runtime.Locator{
 			Runtime: runtime.RuntimeTmux, Claim: "legion-legion-legion-211-architect", Incarnation: "31881:9442101",
 			Tmux: &runtime.TmuxLocator{Window: "@4", Pane: "%12"},
 		}},

@@ -272,7 +272,7 @@ func (r *lacksRoleRig) implementer() claim.Token { return r.token(r.issue, claim
 func lacksRoleChecker(state supervise.ClaimState) func(*lacksRoleRig) supervise.Claim {
 	return func(r *lacksRoleRig) supervise.Claim {
 		return supervise.Claim{Token: r.checker(), Project: r.project, Tree: r.issue, Issue: r.issue, Role: checkerRole, Generation: 1,
-			ServingGeneration: 1, State: state, PluginContract: api.DaemonAPIVersion()}
+			ServingGeneration: 1, State: state}
 	}
 }
 

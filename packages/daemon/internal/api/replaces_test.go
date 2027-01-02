@@ -14,7 +14,7 @@ import (
 func (h *harness) registration(bootToken, session string, contract int) []byte {
 	h.t.Helper()
 	var header http.Header
-	sent := DaemonAPIVersion()
+	sent := DaemonAPIVersion
 	if contract != 0 {
 		header = http.Header{pluginContractHeader: {strconv.Itoa(contract)}}
 		sent = contract

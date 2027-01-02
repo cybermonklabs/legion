@@ -104,9 +104,8 @@ func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 			t.Fatalf("keep launch %v as the live planner: %v", key, err)
 		}
 		machine, err := supervise.NewMachine(ctx, supervise.Deps{Clock: &heldClock{}, Runtime: fake.NewRuntime(), Log: walk.sup.log,
-			Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-			Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-			PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0)}, c)
+			Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+			Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond}}, c)
 		if err != nil {
 			t.Fatalf("load the planner's live launch %v: %v", key, err)
 		}

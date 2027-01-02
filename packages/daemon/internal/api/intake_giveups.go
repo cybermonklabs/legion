@@ -81,34 +81,34 @@ const (
 func (s *server) operatorIntakeReplay(w http.ResponseWriter, r *http.Request) {
 	var req OperatorIntakeReplayRequest
 	if s.readBody(w, r, &req, nil) {
-		s.replayGiveUps(w, r, answerUnparsed, req.IntakeSelection, operatorCaller)
+		s.replayGiveUps(w, r, req.IntakeSelection, operatorCaller)
 	}
 }
 
 func (s *server) operatorIntakeDiscard(w http.ResponseWriter, r *http.Request) {
 	var req OperatorIntakeDiscardRequest
 	if s.readBody(w, r, &req, nil) {
-		s.discardGiveUps(w, r, answerUnparsed, req.IntakeSelection, operatorCaller, req.Reason)
+		s.discardGiveUps(w, r, req.IntakeSelection, operatorCaller, req.Reason)
 	}
 }
 
 func (s *server) intakeReplay(w http.ResponseWriter, r *http.Request) {
 	var req IntakeReplayRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if caller, ok := s.giveUpController(w, r, req.GrantID); ok {
-		s.replayGiveUps(w, r, AnswerIntakeReplay, req.IntakeSelection, caller)
+		s.replayGiveUps(w, r, req.IntakeSelection, caller)
 	}
 }
 
 func (s *server) intakeDiscard(w http.ResponseWriter, r *http.Request) {
 	var req IntakeDiscardRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if caller, ok := s.giveUpController(w, r, req.GrantID); ok {
-		s.discardGiveUps(w, r, AnswerIntakeDiscard, req.IntakeSelection, caller, req.Reason)
+		s.discardGiveUps(w, r, req.IntakeSelection, caller, req.Reason)
 	}
 }
 
@@ -123,7 +123,7 @@ func (s *server) giveUpController(w http.ResponseWriter, r *http.Request, grantI
 	return controllerSessionCaller(by.Session), true
 }
 
-func (s *server) replayGiveUps(w http.ResponseWriter, r *http.Request, answer AnswerID, selection IntakeSelection, caller string) {
+func (s *server) replayGiveUps(w http.ResponseWriter, r *http.Request, selection IntakeSelection, caller string) {
 	if s.refusedGiveUps(w, r, "intake replay") {
 		return
 	}
@@ -143,10 +143,10 @@ func (s *server) replayGiveUps(w http.ResponseWriter, r *http.Request, answer An
 	}
 	s.log.Info("api: replayed intake give-ups", "caller", caller, "giveUp", selection.GiveUp, "consumer", selection.Consumer,
 		"throughSeq", selection.ThroughSeq, "replayed", len(response.Replayed), "failed", failed, "remaining", response.Remaining)
-	s.writeAnswer(w, r, answer, http.StatusOK, response)
+	writeAnswer(w, http.StatusOK, response)
 }
 
-func (s *server) discardGiveUps(w http.ResponseWriter, r *http.Request, answer AnswerID, selection IntakeSelection, caller, reason string) {
+func (s *server) discardGiveUps(w http.ResponseWriter, r *http.Request, selection IntakeSelection, caller, reason string) {
 	if s.refusedGiveUps(w, r, "intake discard") {
 		return
 	}
@@ -160,7 +160,7 @@ func (s *server) discardGiveUps(w http.ResponseWriter, r *http.Request, answer A
 	}
 	s.log.Info("api: discarded intake give-ups", "caller", caller, "giveUp", selection.GiveUp, "consumer", selection.Consumer,
 		"throughSeq", selection.ThroughSeq, "discarded", ids)
-	s.writeAnswer(w, r, answer, http.StatusOK, IntakeDiscardResponse{Discarded: ids})
+	writeAnswer(w, http.StatusOK, IntakeDiscardResponse{Discarded: ids})
 }
 
 func (s *server) refusedGiveUps(w http.ResponseWriter, r *http.Request, request string) bool {

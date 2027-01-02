@@ -181,7 +181,6 @@ type Options struct {
 	SessionStore                             ompsessions.Store
 	Agent                                    []string
 	Setup                                    []string
-	Plugins                                  *runtime.PluginInstall
 	TestPostgres                             bool
 	TestPostgresDisk                         *resource.Quantity
 	MemoryGuard                              *shimwire.LauncherMemoryGuard

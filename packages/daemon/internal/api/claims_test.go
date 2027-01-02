@@ -66,7 +66,7 @@ func TestAnAgentRunRegistersItsConversationWithoutATranscript(t *testing.T) {
 	}).Handler
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: boot, SessionID: "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f", AgentID: "agent-1",
-		PluginContract: DaemonAPIVersion(),
+		PluginContract: DaemonAPIVersion,
 	}, nil)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("register = %d, body %s; want the conversation saved without a transcript", recorder.Code, recorder.Body)

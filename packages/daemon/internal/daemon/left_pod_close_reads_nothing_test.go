@@ -119,7 +119,7 @@ func TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoReadBesideAQueuedStop(t *te
 	if _, err := rig.st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, standing, claim.RolePlanner), Project: "legion",
 		Tree: rig.issue.Tree, Issue: standing, Role: claim.RolePlanner, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateQueued, Session: "ses-standing",
-		SessionFile: "/tmp/standing.jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
+		SessionFile: "/tmp/standing.jsonl"}); err != nil {
 		t.Fatalf("seed the standing child's planner: %v", err)
 	}
 	if _, err := rig.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)

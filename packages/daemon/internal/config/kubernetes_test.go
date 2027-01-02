@@ -2356,53 +2356,6 @@ func TestANonASCIIHostOfAURLWithACredentialIsNamedByItsKey(t *testing.T) {
 	}
 }
 
-func TestPluginsBlockSettlesBothKeys(t *testing.T) {
-	path := writeConfigFile(t, kubernetesFile+"    plugins:\n      pi_legion: 9.7.0\n      pi_envoy: 9.6.1\n")
-	cfg, err := LoadForValidation(path, noEnv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := cfg.Runtime.Kubernetes.Plugins
-	want := &PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("plugins = %+v, want %+v", got, want)
-	}
-}
-
-func TestPluginsBlockIsAbsentByDefault(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile), noEnv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Runtime.Kubernetes.Plugins != nil {
-		t.Fatalf("plugins = %+v without the block", cfg.Runtime.Kubernetes.Plugins)
-	}
-}
-
-func TestPluginsBlockAcceptsAPathAndAURL(t *testing.T) {
-	path := writeConfigFile(t, kubernetesFile+"    plugins:\n      pi_legion: /srv/plugins/pi-legion-9.7.0.tgz\n      pi_envoy: https://cache.internal.example/pi-envoy-9.6.1.tgz\n")
-	cfg, err := LoadForValidation(path, noEnv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := cfg.Runtime.Kubernetes.Plugins
-	want := &PluginsConfig{PiLegion: "/srv/plugins/pi-legion-9.7.0.tgz", PiEnvoy: "https://cache.internal.example/pi-envoy-9.6.1.tgz"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("plugins = %+v, want %+v", got, want)
-	}
-}
-
-func TestPluginsBlockCanonicalizesAnUppercaseScheme(t *testing.T) {
-	path := writeConfigFile(t, kubernetesFile+"    plugins:\n      pi_legion: HTTPS://cache/pi-legion.tgz\n      pi_envoy: 9.6.1\n")
-	cfg, err := LoadForValidation(path, noEnv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := cfg.Runtime.Kubernetes.Plugins.PiLegion; got != "https://cache/pi-legion.tgz" {
-		t.Fatalf("pi_legion = %q, want the canonical lower-case scheme", got)
-	}
-}
-
 func TestPluginsBlockRefusals(t *testing.T) {
 	for name, tc := range map[string]struct{ block, want string }{
 		"missing pi_envoy":  {"    plugins:\n      pi_legion: 9.7.0\n", "runtime.kubernetes.plugins.pi_envoy is required"},
@@ -2445,48 +2398,6 @@ func TestAPluginSourcesAtRefusalSaysWhatToChange(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), madeUp) {
 			t.Errorf("the refusal %v quotes the source", err)
 		}
-	}
-}
-
-func TestAPluginSourceRefusalQuotesNoCredential(t *testing.T) {
-	const madeUp = "madeUpPluginCredential0123"
-	for name, source := range map[string]string{
-		"userinfo with another scheme":       "s3://legion:" + madeUp + "@bucket/pi-legion.tgz",
-		"a signed query with no host":        "https:///pi-legion.tgz?signature=" + madeUp,
-		"a scheme-relative source with user": "//legion:" + madeUp + "@cache/pi-legion.tgz",
-		"a token holding a / as the user":    "https://" + madeUp + "/rest@cache.example/pi-legion.tgz",
-		"a token ending in / as the user":    "https://" + madeUp + "/mid/@cache.example/pi-legion.tgz",
-		"a password of digits and a /":       "https://" + madeUp + ":12/@cache.example/pi-legion.tgz",
-		"an @ in the query":                  "https://cache.example/pi-legion.tgz?by=" + madeUp + "@x",
-		"an @ in the fragment":               "https://cache.example/pi-legion.tgz#" + madeUp + "@x",
-		"a bare token in the version slot":   madeUp,
-		"a dist-tag":                         "latest",
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    plugins:\n      pi_legion: \""+source+"\"\n      pi_envoy: 9.6.1\n"), noEnv)
-			if err == nil || !strings.Contains(err.Error(), "runtime.kubernetes.plugins.pi_legion") {
-				t.Fatalf("err %v, want a refusal naming runtime.kubernetes.plugins.pi_legion", err)
-			}
-			if strings.Contains(err.Error(), source) || strings.Contains(err.Error(), madeUp) || strings.Contains(err.Error(), "got") {
-				t.Fatalf("the refusal quotes the source: %v", err)
-			}
-		})
-	}
-	for name, scoped := range map[string]string{
-		"an npm registry":       "https://registry.example/@sjawhar/pi-legion/-/pi-legion-9.6.1.tgz",
-		"Artifactory":           "https://artifactory.example/api/npm/npm-remote/@sjawhar/pi-legion/-/@sjawhar/pi-legion-9.6.1.tgz",
-		"GitHub Packages":       "https://npm.pkg.github.com/download/@sjawhar/pi-legion/9.6.1/0123456789abcdef",
-		"the scope's / encoded": "https://registry.example/@sjawhar%2fpi-legion/-/pi-legion-9.6.1.tgz",
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    plugins:\n      pi_legion: \""+scoped+"\"\n      pi_envoy: 9.6.1\n"), noEnv)
-			if err != nil {
-				t.Fatalf("a scoped package's registry tarball URL was refused: %v", err)
-			}
-			if got := cfg.Runtime.Kubernetes.Plugins.PiLegion; got != scoped {
-				t.Fatalf("PiLegion = %q, want %q", got, scoped)
-			}
-		})
 	}
 }
 

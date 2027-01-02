@@ -160,20 +160,17 @@ func imageEnv(home string) map[string]string {
 	return map[string]string{"HOME": home, "OMP_PROFILE": "legion", "PATH": os.Getenv("PATH"), "LEGION_OMP_PATH": "/opt/omp/bin/omp"}
 }
 
-func imageGateUnder(t *testing.T, f imageOmp, legion string, attempts int) (pluginGate, *bytes.Buffer) {
+func imageGateUnder(t *testing.T, f imageOmp, legion string, attempts int) (ompGate, *bytes.Buffer) {
 	t.Helper()
 	var logged bytes.Buffer
 	home := imageHome(t, legion)
-	return pluginGate{
-		env:             imageEnv(home),
-		pluginRoot:      legionRootOf(home),
-		envoyPluginRoot: envoyRootOf(home),
-		workDir:         t.TempDir(),
-		invocation:      f.invocation,
-		timeout:         answerBudget,
-		retry:           bootprobe.Retry{Initial: 10 * time.Millisecond, Max: 40 * time.Millisecond, Attempts: attempts},
-		contract:        3,
-		log:             slog.New(slog.NewTextHandler(&logged, nil)),
+	return ompGate{
+		env:        imageEnv(home),
+		workDir:    t.TempDir(),
+		invocation: f.invocation,
+		timeout:    answerBudget,
+		retry:      bootprobe.Retry{Initial: 10 * time.Millisecond, Max: 40 * time.Millisecond, Attempts: attempts},
+		log:        slog.New(slog.NewTextHandler(&logged, nil)),
 	}, &logged
 }
 
@@ -182,13 +179,13 @@ const (
 	hangBudget   = 500 * time.Millisecond
 )
 
-func hangsUnder(gate *pluginGate, plan []string, attempts int) {
+func hangsUnder(gate *ompGate, plan []string, attempts int) {
 	if slices.Contains(plan, "hang") {
 		gate.timeout, gate.retry.Attempts = hangBudget, attempts
 	}
 }
 
-func hangsUnderFacts(t *testing.T, gate *pluginGate, plan []string, attempts int, hanging func(n int) string) {
+func hangsUnderFacts(t *testing.T, gate *ompGate, plan []string, attempts int, hanging func(n int) string) {
 	t.Helper()
 	if !slices.Contains(plan, "hang") {
 		return
@@ -229,7 +226,7 @@ func TestProbeImageLoadsThePluginTheWayAPodDoes(t *testing.T) {
 	root, envoyRoot := legionRootOf(home), envoyRootOf(home)
 
 	err := ProbeImage(context.Background(), ImageProbe{
-		Omp: f.invocation, Contract: 3, Env: imageEnv(home), WorkDir: t.TempDir(), PluginRoot: root, EnvoyPluginRoot: envoyRoot,
+		Omp: f.invocation, Env: imageEnv(home), WorkDir: t.TempDir(), PluginRoot: root,
 		RoleReferences: promptrefs.New(), Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	})
 
@@ -248,10 +245,10 @@ func TestProbeImageLoadsThePluginTheWayAPodDoes(t *testing.T) {
 		probe ImageProbe
 		want  string
 	}{
-		{"no plugin root", ImageProbe{EnvoyPluginRoot: envoyRoot}, "ImageProbe.PluginRoot is required"},
-		{"no Envoy plugin root", ImageProbe{PluginRoot: root}, "ImageProbe.EnvoyPluginRoot is required"},
-		{"a Claude root without a pin", ImageProbe{PluginRoot: root, EnvoyPluginRoot: envoyRoot, ClaudeRoot: t.TempDir()}, "ImageProbe.ClaudeRoot and ImageProbe.ClaudeCodePin go together"},
-		{"a Claude Code pin without a root", ImageProbe{PluginRoot: root, EnvoyPluginRoot: envoyRoot, ClaudeCodePin: t.TempDir()}, "ImageProbe.ClaudeRoot and ImageProbe.ClaudeCodePin go together"},
+		{"no plugin root", ImageProbe{}, "ImageProbe.PluginRoot is required"},
+		{"no Envoy plugin root", ImageProbe{}, "ImageProbe.EnvoyPluginRoot is required"},
+		{"a Claude root without a pin", ImageProbe{EnvoyPluginRoot: envoyRoot}, "ImageProbe.ClaudeRoot and ImageProbe.ClaudeCodePin go together"},
+		{"a Claude Code pin without a root", ImageProbe{ClaudeCodePin: t.TempDir()}, "ImageProbe.ClaudeRoot and ImageProbe.ClaudeCodePin go together"},
 	} {
 		f = newImageOmp(t, []string{"available"}, []string{"yes"}, []string{"refuses"})
 		probe := testCase.probe
@@ -273,7 +270,7 @@ func TestTheImageProbeRequiresTheRolePromptsReferences(t *testing.T) {
 	home := imageHome(t, contractCurrent)
 
 	err := ProbeImage(context.Background(), ImageProbe{
-		Omp: f.invocation, Contract: 3, Env: imageEnv(home), WorkDir: t.TempDir(), PluginRoot: legionRootOf(home), EnvoyPluginRoot: envoyRootOf(home),
+		Omp: f.invocation, Env: imageEnv(home), WorkDir: t.TempDir(), PluginRoot: legionRootOf(home),
 		Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	})
 
@@ -292,8 +289,8 @@ func TestTheImageProbeResolvesARelativePluginRoot(t *testing.T) {
 	t.Chdir(home)
 
 	err := ProbeImage(context.Background(), ImageProbe{
-		Omp: f.invocation, Contract: 3, Env: imageEnv(home), WorkDir: home,
-		PluginRoot: filepath.Join("opt-legion", "pi-legion"), EnvoyPluginRoot: filepath.Join("opt-legion", "pi-envoy"),
+		Omp: f.invocation, Env: imageEnv(home), WorkDir: home,
+		PluginRoot:     filepath.Join("opt-legion", "pi-legion"),
 		RoleReferences: promptrefs.New(), Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	})
 
@@ -369,7 +366,7 @@ func TestProbeImageRunsTheThreeProbesUnderTheImagesEnvironment(t *testing.T) {
 	env := imageEnv(home)
 
 	err := ProbeImage(context.Background(), ImageProbe{
-		Omp: f.invocation, Contract: 3, Env: env, WorkDir: t.TempDir(), PluginRoot: legionRootOf(home), EnvoyPluginRoot: envoyRootOf(home),
+		Omp: f.invocation, Env: env, WorkDir: t.TempDir(), PluginRoot: legionRootOf(home),
 		RoleReferences: promptrefs.New(), Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	})
 
@@ -406,7 +403,6 @@ func TestTheImageProbeHoldsThePluginToTheContractItIsGiven(t *testing.T) {
 	t.Parallel()
 	f := newImageOmp(t, []string{"available"}, []string{"yes"}, []string{"refuses"})
 	gate, _ := imageGateUnder(t, f, contractPrevious, 0)
-	gate.contract = 2
 	if err := gate.verifyImage(context.Background()); err != nil {
 		t.Fatalf("a plugin declaring contract 2 against contract 2: %v", err)
 	}
@@ -630,9 +626,9 @@ func TestTheImageProbesBootRunMakesOnlyThePluginLoadProbe(t *testing.T) {
 			var logged bytes.Buffer
 
 			err := ProbeImage(context.Background(), ImageProbe{
-				Omp: f.invocation, Contract: 3, Env: imageEnv(home), WorkDir: t.TempDir(),
-				PluginRoot: legionRootOf(home), EnvoyPluginRoot: envoyRootOf(home),
-				ClaudeRoot: claudeRoot, ClaudeCodePin: capabilitiestest.ClaudeCodePin(t),
+				Omp: f.invocation, Env: imageEnv(home), WorkDir: t.TempDir(),
+				PluginRoot:     legionRootOf(home),
+				ClaudeCodePin:  capabilitiestest.ClaudeCodePin(t),
 				RoleReferences: names, BootRun: testCase.bootRun, Log: slog.New(slog.NewTextHandler(&logged, nil)),
 			})
 

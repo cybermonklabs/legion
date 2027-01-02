@@ -52,7 +52,7 @@ func TestTheStateRouteServesACallerItsPluginContractsSlotsReading(t *testing.T) 
 		served bool
 	}{
 		{name: "a caller that states the contract before this one", remote: statePodAddr + ":41000",
-			claims: podClaims(DaemonAPIVersion()), stated: entryNumber(slotsReadingContract) - 1},
+			claims: podClaims(DaemonAPIVersion), stated: entryNumber(slotsReadingContract) - 1},
 		{name: "a caller that states this contract", remote: statePodAddr + ":41000", claims: podClaims(ServingFloor),
 			stated: entryNumber(slotsReadingContract), served: true},
 		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor), served: true},

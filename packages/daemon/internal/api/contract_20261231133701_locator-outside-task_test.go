@@ -78,7 +78,7 @@ func TestAnOlderContractReceivesNoLocatorOutsideTask(t *testing.T) {
 	state := locatorOutsideTaskState()
 	entry := entryNumber(locatorOutsideTaskContract)
 	const operator = "192.0.2.1:41000"
-	for _, contract := range []int{entry - 1, entry, DaemonAPIVersion()} {
+	for _, contract := range []int{entry - 1, entry, DaemonAPIVersion} {
 		handler := stateServer(t, state, podClaims(0))
 		for route, body := range map[string][]byte{
 			"state":  stateStating(t, handler, operator, contract),

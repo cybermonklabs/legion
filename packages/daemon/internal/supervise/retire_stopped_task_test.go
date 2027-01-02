@@ -71,11 +71,6 @@ func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
 	}
 	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
 	var held, ended []string
-	h.deps.DeliveryWaits = func(_ Claim, _ bool, source string) error {
-		held = append(held, source)
-		return wait.Errorf("the pod lacks the recorded review commits")
-	}
-	h.deps.DeliveryHoldEnds = func(_ Claim, source string) { ended = append(ended, source) }
 	h.start(restored)
 	h.conns.Register(testToken, h.conn)
 	h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})

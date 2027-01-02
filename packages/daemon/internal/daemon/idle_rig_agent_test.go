@@ -978,7 +978,7 @@ func (p *idleRigRoleProcess) pluginContract() (int, error) {
 		}
 	}
 	if loaded != idleRigImagePiLegion {
-		return api.DaemonAPIVersion(), nil
+		return api.DaemonAPIVersion, nil
 	}
 	plan, err := p.plan()
 	if err != nil {
@@ -987,7 +987,7 @@ func (p *idleRigRoleProcess) pluginContract() (int, error) {
 	if plan.ImageContract != 0 {
 		return plan.ImageContract, nil
 	}
-	return api.DaemonAPIVersion(), nil
+	return api.DaemonAPIVersion, nil
 }
 
 func (p *idleRigRoleProcess) plan() (idleRigPlan, error) {

@@ -99,7 +99,7 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 			references, contract := promptrefs.New(), 3
 			if testCase.shipped {
 				root, envoyRoot = packedPlugin(t, "pi-legion"), packedPlugin(t, "pi-envoy")
-				references, contract = prompts.RoleReferences(), api.DaemonAPIVersion()
+				references, contract = prompts.RoleReferences(), api.DaemonAPIVersion
 				if testCase.missingSkill != "" {
 					skill := filepath.Join(root, testCase.missingSkill)
 					if _, err := os.Stat(filepath.Join(skill, "SKILL.md")); err != nil {
@@ -124,10 +124,10 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 					environ = append(environ, name+"="+value)
 				}
 				installPlugins(t, omp, environ, envoyRoot, root)
-				err = pluginGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
-					contract: contract, roleReferences: references, skipAgentModels: testCase.skip, log: log}.verify(context.Background())
+				err = ompGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
+					roleReferences: references, skipAgentModels: testCase.skip, log: log}.verify(context.Background())
 			} else {
-				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: contract, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot,
+				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Env: env, WorkDir: dir, PluginRoot: root,
 					SkipAgentModels: testCase.skip, RoleReferences: references, Log: log, probeTempDir: dir})
 			}
 
@@ -176,7 +176,7 @@ func TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName(t *testing.T) {
 	daemonReferences := references("Consult `task(agent=\"oracle\")`, then `task(agent=\"daemon-only\")`.\n")
 	env := map[string]string{"HOME": home, "TMPDIR": dir, "OMP_PROFILE": "legion", "PATH": "/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED": "true"}
 	probe := func(references promptrefs.Names) error {
-		return ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: 3, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot,
+		return ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Env: env, WorkDir: dir, PluginRoot: root,
 			RoleReferences: references, Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), probeTempDir: dir})
 	}
 	if err := probe(imageReferences); err != nil {

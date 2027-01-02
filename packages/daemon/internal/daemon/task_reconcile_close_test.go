@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -99,7 +98,7 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(server.URL, nil)
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: project,
 		log: quietLogger(), requestClose: client.RequestClose}
@@ -472,7 +471,7 @@ func TestARefusedSettledCloseTellsTheArchitectOncePerCause(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(server.URL, nil)
 	pool := isolatedOutboxPool(t)
 	st := openOutboxStore(t, pool)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: project,
@@ -631,7 +630,7 @@ func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testin
 				}
 			}))
 			t.Cleanup(server.Close)
-			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+			client := dispatch.New(server.URL, nil)
 			st := openOutboxStore(t, isolatedOutboxPool(t))
 			work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 				dispatchProject: project, log: quietLogger(), requestClose: client.RequestClose}
@@ -802,7 +801,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 				}
 			}))
 			t.Cleanup(server.Close)
-			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+			client := dispatch.New(server.URL, nil)
 			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, project, quietLogger())
 			work := &workflowRuntime{pool: pool, bootStore: st, records: records, dispatch: client, dispatchProject: project, projectID: rig.project, log: quietLogger()}

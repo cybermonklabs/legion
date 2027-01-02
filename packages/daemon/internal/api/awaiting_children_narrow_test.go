@@ -62,7 +62,7 @@ func TestAwaitingChildrenNarrowsToAdmittedAndChildrenFirstBelowItsContract(t *te
 		phase  phase.Phase
 		reason record.HeldReason
 	}{
-		{name: "a caller stating the contract just below", remote: operator, claims: podClaims(DaemonAPIVersion()), stated: entryNumber(gateBasisContract) - 1,
+		{name: "a caller stating the contract just below", remote: operator, claims: podClaims(DaemonAPIVersion), stated: entryNumber(gateBasisContract) - 1,
 			phase: phase.Admitted, reason: record.HeldChildrenFirst},
 		{name: "a caller stating the contract", remote: operator, claims: podClaims(ServingFloor), stated: entryNumber(gateBasisContract),
 			phase: phase.AwaitingChildren, reason: record.HeldAwaitingChildren},

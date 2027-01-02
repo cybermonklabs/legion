@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/commitid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -46,9 +45,6 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 		return runtime.Locator{}, fmt.Errorf("spawn %s: a ResumeSession is Resume's to set", spec.Claim)
 	case spec.ResumeByAgent:
 		return runtime.Locator{}, fmt.Errorf("spawn %s: ResumeByAgent is Resume's to set, with a ResumeSession", spec.Claim)
-	}
-	if !spec.InPlaceOfResume {
-		spec.Plugins = nil
 	}
 	return r.relaunch(ctx, nil, spec)
 }
@@ -298,7 +294,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	_, accountDrifted := accountDrift(pod, l.kind.serviceAccount(r))
-	installing := l.spec.Plugins != nil
 	var replacement sandboxReplacement
 	if !l.spec.KeepIssueVolume {
 		replacement = r.supersededDisk(s, l)
@@ -331,9 +326,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	replace := forced != "" ||
 		(!covered && (accountDrifted ||
-			(!installing && (drifted ||
-				len(r.leakCheckDrift(recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, string(pod.UID)))) > 0)) ||
-			(installing && podImageDrift(s, r.podShapes[l.shapeKey()]))))
+			drifted ||
+			len(r.leakCheckDrift(recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, string(pod.UID)))) > 0))
 	var took string
 	if covered {
 		took = forced
@@ -429,9 +423,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err := r.checkCodexPodIdentity(l, pod); err != nil {
 			return runtime.Locator{}, err
 		}
-		if err := r.reviewRoleAwaitsCommits(l, s, pod); err != nil {
-			return runtime.Locator{}, err
-		}
 	}
 	if !replace && covered {
 		if _, moved := r.movedSessionStore(pod); moved {
@@ -449,12 +440,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if err := l.ompResumeRefusal(); err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, err)
-	}
-	if installing && replace {
-		l.spec.Plugins = nil
-	}
-	if !replace && !installing && l.resumesOMP() && r.anotherContract(s, l.shapeKey()) {
-		l.spec.Plugins = r.plugins
 	}
 	if replace {
 		if taskPod {
@@ -1067,24 +1052,6 @@ func (r *Runtime) dispatchAwaitsPodRound(trades bool) bool {
 
 func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 	return r.listenerBroker && !trades
-}
-
-func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod) error {
-	if !l.spec.ReviewsRecordedCommits() {
-		return nil
-	}
-	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
-	reason, below := r.contracts.ReviewRolesGap(made, l.spec.Role)
-	if !below && commitid.FormatName(l.spec.ReviewHead) == commitid.SHA256 {
-		reason, below = r.contracts.SHA256ReviewHeadsGap(made)
-	}
-	if !below {
-		return nil
-	}
-	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
-		Reason: fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
-	})
 }
 
 func (r *Runtime) listenerCredential(l *launch, pod *corev1.Pod) error {

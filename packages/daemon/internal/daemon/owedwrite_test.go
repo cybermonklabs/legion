@@ -306,7 +306,7 @@ func newOwedWriteRig(t *testing.T, write time.Duration, roles ...owedRole) *owed
 		tokens[role.role] = token
 		claims = append(claims, supervise.Claim{
 			Token: token, Project: owedProject, Tree: owedIssue, Issue: owedIssue, Role: role.role,
-			Generation: 1, State: role.state, PluginContract: api.DaemonAPIVersion(),
+			Generation: 1, State: role.state,
 			Session: "ses_" + string(role.role), SessionFile: "/sessions/" + string(role.role) + ".jsonl",
 			Locator: podUpdateLocator(token, owedIssue, owedPod),
 		})
@@ -341,9 +341,7 @@ func (r *owedWriteRig) boot() {
 		Limits: supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second,
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond, ClaimWrite: r.write},
-		BoundWrite:     pg.BoundAfterAcquire,
-		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
+		BoundWrite: pg.BoundAfterAcquire,
 	}
 	if r.extend != nil {
 		r.extend(&sup.deps)

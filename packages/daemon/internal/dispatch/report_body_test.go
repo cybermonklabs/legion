@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 const reportRun = "5f0c3a52-6d3e-4a53-9a51-0f3c2f1f7a10"
@@ -35,7 +33,7 @@ func reportServer(t *testing.T, answer http.HandlerFunc) (*HTTPClient, *sentRepo
 		answer(w, r)
 	}))
 	t.Cleanup(server.Close)
-	return New(server.URL, dispatchtest.Contract, http.DefaultTransport), sent
+	return New(server.URL, http.DefaultTransport), sent
 }
 
 func TestARawReportGoesOutByteForByte(t *testing.T) {
@@ -54,7 +52,6 @@ func TestARawReportGoesOutByteForByte(t *testing.T) {
 	for name, want := range map[string]string{
 		IdempotencyKeyHeader: "key-1",
 		"Content-Type":       "application/json",
-		DaemonContractHeader: strconv.Itoa(dispatchtest.Contract),
 	} {
 		if got := sent.header.Values(name); len(got) != 1 || got[0] != want {
 			t.Errorf("the header %s is %q, want %q alone", name, got, want)
@@ -119,7 +116,7 @@ func (l *loginPerRequest) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestARawReportAsksForTheLoginAtEachSend(t *testing.T) {
 	t.Parallel()
 	client, sent := reportServer(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
-	client = New(client.baseURL, dispatchtest.Contract, &loginPerRequest{})
+	client = New(client.baseURL, &loginPerRequest{})
 	for _, want := range []string{"Bearer login-1", "Bearer login-2"} {
 		if _, err := client.SubmitRunReportBody(t.Context(), "ACME-7", reportRun, "key-1", []byte("{}")); err != nil {
 			t.Fatal(err)

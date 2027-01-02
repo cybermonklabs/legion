@@ -69,7 +69,7 @@ func TestAnExhaustedWorkerIsServedTheOlderValueThatStandsForItBelowTheEntry(t *t
 	opts.State = fakeSource{state: state, observed: state, claims: podClaims(0)}
 	handler := NewServer("127.0.0.1", 8437, opts).Handler
 	exhausted := claimWordsClaim(claim.RoleImplementer, supervise.StateExhausted)
-	for _, contract := range []int{words - 1, words, entry - 1, entry, DaemonAPIVersion()} {
+	for _, contract := range []int{words - 1, words, entry - 1, entry, DaemonAPIVersion} {
 		word, stored := exhaustedServedAt(contract)
 		t.Run(strconv.Itoa(contract), func(t *testing.T) {
 			whole := stateStating(t, handler, "192.0.2.1:41000", contract)

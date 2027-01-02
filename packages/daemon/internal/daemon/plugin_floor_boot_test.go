@@ -3,11 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,11 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const olderPluginEntry int64 = 2
@@ -81,7 +76,7 @@ func replacementUp(t *testing.T, r *pauseDaemonRig, token claim.Token) *shim {
 	held := r.claim(token)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: held.Session, OmpSessionFile: held.SessionFile,
-		AgentID: "older-plugin-replacement", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "older-plugin-replacement", PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register %s's replacement = %d; body %s", token, status, body)
@@ -110,115 +105,6 @@ func firstTaskPrompt(t *testing.T, r *pauseDaemonRig, sh *shim, token claim.Toke
 		return true
 	})
 	return sent, sh.prompt()
-}
-
-func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *testing.T) {
-	t.Parallel()
-	floor := api.TaskPluginFloor()
-	r := floorRig(t)
-	// The boot gives the task after the lane's boot pass, so the lane's next sweep moves the process.
-	r.o.orphanSweep = time.Second
-	issue := r.issue(1)
-	old := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
-	old.PluginContract = floor - 1
-	seedOwedPhase(t, r, issue, old)
-	r.boot()
-
-	r.eventually("the stale-plugin lane's relaunch of the older plugin's session", func() bool {
-		return len(r.rt.launchesOf(old.Token)) >= 1
-	})
-	if starts, c := olderPluginStarts(t, r, issue, old.Role), r.claim(old.Token); len(starts) == 0 && !supervise.HoldsTask(c.Pending) {
-		t.Fatalf("the relaunched %s holds no task and the outbox holds no start of it: nothing gave the older plugin's agent its phase's task", old.Token)
-	}
-	var held supervise.Delivery
-	r.eventually("the phase's task held for the relaunch with the floor", func() bool {
-		p := r.claim(old.Token).Pending
-		if p == nil {
-			return false
-		}
-		held = *p
-		return p.MinPluginContract == floor
-	})
-	if held.Prompted || !held.ConfirmedAt.IsZero() || held.Phase != phase.Implementing || held.Generation != 1 ||
-		!strings.Contains(held.Task, "Resume the existing phase work.") || !strings.Contains(held.Task, "Issue: "+issue+".") {
-		t.Fatalf("before the replacement came up %s held %+v; want its phase's resume task, put to no process", old.Token, held)
-	}
-	stored, found, err := r.st.ClaimOfProject(r.ctx, r.project, old.Token)
-	if err != nil || !found || stored.Pending == nil || stored.Pending.ID != held.ID || stored.Pending.MinPluginContract != floor {
-		t.Fatalf("the store holds %s's task as %+v (found %t, error %v); want %s at floor %d", old.Token, stored.Pending, found, err, held.ID, floor)
-	}
-
-	sh := replacementUp(t, r, old.Token)
-	sent, prompt := firstTaskPrompt(t, r, sh, old.Token)
-
-	if prompt.DeliveryID != held.ID || sent.ID != held.ID || !strings.Contains(sent.Task, "Resume the existing phase work.") ||
-		!strings.Contains(prompt.Message, sent.Task) {
-		t.Fatalf("the replacement's first prompt is %+v for the task %+v; want the phase's resume task %s", prompt, sent, held.ID)
-	}
-	if c := r.claim(old.Token); c.PluginContract != api.DaemonAPIVersion() || len(r.rt.launchesOf(old.Token)) != 1 {
-		t.Fatalf("%s ends at contract %d after %d launches; want contract %d after one relaunch",
-			old.Token, c.PluginContract, len(r.rt.launchesOf(old.Token)), api.DaemonAPIVersion())
-	}
-}
-
-func TestTheBootLeavesAnIdleWorkerAtTheTaskFloorAlone(t *testing.T) {
-	t.Parallel()
-	r := floorRig(t)
-	issue := r.issue(1)
-	current := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
-	if current.PluginContract < api.TaskPluginFloor() {
-		t.Fatalf("the rig's running claim registers contract %d, below the task floor %d", current.PluginContract, api.TaskPluginFloor())
-	}
-	seedOwedPhase(t, r, issue, current)
-	r.boot()
-
-	if starts := olderPluginStarts(t, r, issue, current.Role); len(starts) != 0 {
-		t.Fatalf("the boot queued %+v for %s, registered at the floor; want nothing", starts, current.Token)
-	}
-	handled := make(chan struct{})
-	r.supervisor().drained(current.Token, handled)
-	testwait.Receive(t, "every event posted to "+string(current.Token)+" before the mark handled", handled)
-	if c := r.claim(current.Token); c.Pending != nil || c.State != supervise.StateIdle || len(r.rt.launchesOf(current.Token)) != 0 {
-		t.Fatalf("%s at the floor is %s holding %+v after %d launches; want it idle, holding nothing, never relaunched",
-			current.Token, c.State, c.Pending, len(r.rt.launchesOf(current.Token)))
-	}
-}
-
-func TestTheBootRaisesTheFloorOfAnOlderPluginsHeldTaskAndItsRelaunchCarriesIt(t *testing.T) {
-	t.Parallel()
-	floor := api.TaskPluginFloor()
-	r := floorRig(t)
-	issue := r.issue(1)
-	old := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
-	old.PluginContract = floor - 1
-	task := supervise.Delivery{ID: "outbox:9701", Task: "Implement " + issue + ": the task the daemon before this one queued.",
-		Phase: phase.Implementing, Generation: 1, QueuedAt: r.clock.Now().UTC()}
-	old.Pending = &task
-	r.seed(r.root(issue, phase.Implementing), old)
-	r.boot()
-
-	stored, found, err := r.st.ClaimOfProject(r.ctx, r.project, old.Token)
-	if err != nil || !found || stored.Pending == nil || stored.Pending.ID != task.ID || stored.Pending.MinPluginContract != floor ||
-		stored.Pending.Prompted || !stored.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("once the daemon serves the store holds %s's task as %+v (found %t, error %v); want %s unprompted at floor %d",
-			old.Token, stored.Pending, found, err, task.ID, floor)
-	}
-	r.eventually("the stale-plugin lane's relaunch of the older plugin's session", func() bool {
-		return len(r.rt.launchesOf(old.Token)) >= 1
-	})
-	if starts := olderPluginStarts(t, r, issue, old.Role); len(starts) != 0 {
-		t.Fatalf("the boot queued %+v for %s, which holds its task; want nothing", starts, old.Token)
-	}
-
-	sh := replacementUp(t, r, old.Token)
-	sent, prompt := firstTaskPrompt(t, r, sh, old.Token)
-
-	if prompt.DeliveryID != task.ID || sent.ID != task.ID || sent.MinPluginContract != floor || !strings.Contains(prompt.Message, task.Task) {
-		t.Fatalf("the replacement's first prompt is %+v for the task %+v; want %s carrying %q at floor %d", prompt, sent, task.ID, task.Task, floor)
-	}
-	if len(r.rt.launchesOf(old.Token)) != 1 {
-		t.Fatalf("%s was launched %d times; want one relaunch", old.Token, len(r.rt.launchesOf(old.Token)))
-	}
 }
 
 func ownerStepNotices(t *testing.T, r *pauseDaemonRig, issue string) int {
@@ -252,145 +138,4 @@ func ownerStepReceipts(t *testing.T, r *pauseDaemonRig, issue string) map[int64]
 		t.Fatalf("read the receipts of %s's owner steps: %v", issue, err)
 	}
 	return receipts
-}
-
-func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
-	t.Parallel()
-	floor := api.TaskPluginFloor()
-	boot := func(t *testing.T, keep bool) (*pauseDaemonRig, string, supervise.Claim, supervise.Delivery) {
-		t.Helper()
-		r := floorRig(t)
-		r.o.orphanSweep = time.Second
-		issue := r.issue(1)
-		old := r.running(issue, claim.RoleArchitect, supervise.StateIdle)
-		old.PluginContract = floor - 1
-		if keep {
-			old.LaunchProfile = runtime.RebuiltRoleProfile
-		}
-		root := r.root(issue, phase.Accepting)
-		root.Status, root.DispatchStatus = "needs_review", "needs_review"
-		r.seed(root, old)
-		seedAcceptanceRun(t, r.pool, issue, "default", 1, old.Token, record.RunOpen, r.clock.Now().UTC().Add(-time.Hour))
-		if keep {
-			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				run, found, err := r.records.LatestRun(ctx, tx, issue, record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 5})
-				if err != nil || !found {
-					return errors.Join(err, errors.New("no run 1 of the acceptance"))
-				}
-				return r.records.KeepStartTotals(ctx, tx, run.Ref, record.StartTotals{Generation: 1, FromZero: 1})
-			}); err != nil {
-				t.Fatalf("record that run 1 began under launch 1: %v", err)
-			}
-		}
-		r.boot()
-		r.eventually("the stale-plugin lane's relaunch of the older plugin's architect", func() bool {
-			return len(r.rt.launchesOf(old.Token)) >= 1
-		})
-		var held supervise.Delivery
-		r.eventually("the owner step held for the relaunch with the floor", func() bool {
-			p := r.claim(old.Token).Pending
-			if p == nil {
-				return false
-			}
-			held = *p
-			return p.MinPluginContract == floor
-		})
-		want := supervise.OwnerStepRun{Task: "default", Kind: "step", Place: 5, Starts: 1}
-		if held.Prompted || held.Phase != phase.Accepting || !strings.Contains(held.Task, "Issue: "+issue+".") || held.OwnerStep == nil {
-			t.Fatalf("before the replacement came up %s held %+v; want an owner step of the acceptance, put to no process", old.Token, held)
-		}
-		if *held.OwnerStep != want {
-			t.Fatalf("before the replacement came up %s held the owner step of run %+v; want run %+v", old.Token, *held.OwnerStep, want)
-		}
-		if queued := ownerStepNotices(t, r, issue); queued != 0 {
-			t.Fatalf("before the relaunch's ready %d owner-step notices of %s were queued; want none: the floored start is the one telling", queued, issue)
-		}
-		return r, issue, old, held
-	}
-	up := func(t *testing.T, r *pauseDaemonRig, issue string, token claim.Token) *shim {
-		t.Helper()
-		r.eventually("the boot's owner-step start to have run", func() bool {
-			var starts int
-			if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload ? 'ownerStep'`,
-				issue, string(record.OutboxKindSupervise)).Scan(&starts); err != nil {
-				t.Fatalf("count the owner-step starts of %s: %v", issue, err)
-			}
-			return starts == 0
-		})
-		r.envoy.hold(token)
-		return replacementUp(t, r, token)
-	}
-	readyApplied := func(t *testing.T, r *pauseDaemonRig, token claim.Token) {
-		t.Helper()
-		id := terminalEventID(r.claim(token), supervise.StateReady)
-		r.eventually("the replacement's ready fact to commit", func() bool {
-			var applied bool
-			if err := r.pool.QueryRow(r.ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
-				terminalSource, id).Scan(&applied); err != nil {
-				t.Fatalf("read whether %s was applied: %v", id, err)
-			}
-			return applied
-		})
-	}
-	noticesTaken := func(r *pauseDaemonRig, issue string, token claim.Token) int {
-		n := 0
-		for _, published := range r.envoy.publishedTo(token) {
-			if published.Message == noticeSummary(record.OwnerStepNotice, issue) {
-				n++
-			}
-		}
-		return n
-	}
-	t.Run("the relaunch keeps run 1, and the held task is the one telling", func(t *testing.T) {
-		t.Parallel()
-		r, issue, old, held := boot(t, true)
-		sh := up(t, r, issue, old.Token)
-		sent, prompt := firstTaskPrompt(t, r, sh, old.Token)
-		if prompt.DeliveryID != held.ID || sent.ID != held.ID || !strings.Contains(prompt.Message, held.Task) {
-			t.Fatalf("the replacement's first prompt is %+v for the task %+v; want the held owner step %s", prompt, sent, held.ID)
-		}
-		readyApplied(t, r, old.Token)
-		if testwait.Holds(3*time.Second, 100*time.Millisecond, func() bool { return noticesTaken(r, issue, old.Token) != 0 }) {
-			t.Fatalf("after the replacement's ready the listener took %d owner-step notices of %s; want none: the held task is the one telling",
-				noticesTaken(r, issue, old.Token), issue)
-		}
-		sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-		sh.send(shimwire.AgentStart{DeliveryID: held.ID})
-		session := r.claim(old.Token).Session
-		r.eventually("the turn that took the held task to record that run 1's owner step reached the session", func() bool {
-			return ownerStepReceipts(t, r, issue)[1] == session
-		})
-		if taken := noticesTaken(r, issue, old.Token); taken != 0 {
-			t.Fatalf("after the turn the listener took %d owner-step notices of %s; want none", taken, issue)
-		}
-	})
-	t.Run("a relaunch onto another catalog splits the run, and run 2's notice is the one telling", func(t *testing.T) {
-		t.Parallel()
-		r, issue, old, held := boot(t, false)
-		sh := up(t, r, issue, old.Token)
-		sent, prompt := firstTaskPrompt(t, r, sh, old.Token)
-		if prompt.DeliveryID == held.ID || sent.ID == held.ID {
-			t.Fatalf("the replacement's first prompt is %+v, the held owner step of run 1, which the split ended; want it dropped", prompt)
-		}
-		sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-		readyApplied(t, r, old.Token)
-		heldPut := func() bool {
-			p := r.claim(old.Token).Pending
-			return p != nil && p.ID == held.ID && p.Prompted
-		}
-		session := r.claim(old.Token).Session
-		r.eventually("the listener to take run 2's owner-step notice for the replacement", func() bool {
-			return noticesTaken(r, issue, old.Token) >= 1 || heldPut()
-		})
-		r.eventually("the telling of run 2's owner step to record whom it reached", func() bool {
-			return heldPut() || ownerStepReceipts(t, r, issue)[2] != ""
-		})
-		once := func() bool {
-			return !heldPut() && noticesTaken(r, issue, old.Token) == 1 && ownerStepReceipts(t, r, issue)[2] == session
-		}
-		if !once() || !testwait.Holds(3*time.Second, 100*time.Millisecond, once) {
-			t.Fatalf("after the replacement's ready the listener took %d owner-step notices of %s, the step reached %v, and the held task of run 1 was put: %t; want run 2's notice alone",
-				noticesTaken(r, issue, old.Token), issue, ownerStepReceipts(t, r, issue), heldPut())
-		}
-	})
 }

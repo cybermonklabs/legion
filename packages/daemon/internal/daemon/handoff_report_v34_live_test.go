@@ -54,7 +54,7 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 	r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
 	before := r.twoTree.pane(implementer)
 	if r.twoTree.currentServer.Commit != legacyReportCommit || r.twoTree.bootCount != 1 || before.PluginCommit != legacyReportCommit ||
-		before.Claim.PluginContract != released.Contract || before.ShimDigest != released.Digests["legion"] ||
+		before.ShimDigest != released.Digests["legion"] ||
 		slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == tester }) || len(r.dispatch.handoffs(r.key)) != 0 {
 		t.Fatal("need the released daemon, its released implementer pane, and no tester or handoff before releasing the turn")
 	}
@@ -90,7 +90,7 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 	r.rollbackDelivered(claim.RoleTester, phase.Testing)
 	after, next := r.twoTree.pane(implementer), r.twoTree.pane(tester)
 	if !sameRollbackPane(before, after) || next.Session == before.Session || next.PluginCommit != legacyReportCommit ||
-		next.Claim.PluginContract != released.Contract || next.ShimDigest != released.Digests["legion"] || r.twoTree.bootCount != 1 {
+		next.ShimDigest != released.Digests["legion"] || r.twoTree.bootCount != 1 {
 		t.Fatal("the original released implementer did not finish in place, or its next tester did not use the released pairing")
 	}
 

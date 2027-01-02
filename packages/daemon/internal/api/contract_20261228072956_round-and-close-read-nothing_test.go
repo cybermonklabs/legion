@@ -26,7 +26,7 @@ func TestPodReleaseConfirmationAndRecordRoutesAreNotServed(t *testing.T) {
 				t.Errorf("removal recorded at contract %d, want %d", got, want)
 			}
 			method, path, _ := strings.Cut(route, " ")
-			for _, contract := range []int{entryNumber(workspaceReleaseConfirmationContract), DaemonAPIVersion()} {
+			for _, contract := range []int{entryNumber(workspaceReleaseConfirmationContract), DaemonAPIVersion} {
 				t.Run(strconv.Itoa(contract), func(t *testing.T) {
 					req := httptest.NewRequest(method, path, nil)
 					req.Header.Set("Authorization", "Bearer "+testOperatorToken)

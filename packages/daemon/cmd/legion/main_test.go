@@ -576,36 +576,6 @@ func TestVersionNamesTheLinkedRevision(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets the package variables piEnvoyVersion and piLegionVersion.
-func TestVersionNamesTheLinkedPluginsOnlyWhenBothAreLinked(t *testing.T) {
-	linkedLegion, linkedEnvoy := piLegionVersion, piEnvoyVersion
-	t.Cleanup(func() { piLegionVersion, piEnvoyVersion = linkedLegion, linkedEnvoy })
-
-	for _, tc := range []struct {
-		name            string
-		legion, envoy   string
-		wantPluginsLine bool
-	}{
-		{"neither linked", "", "", false},
-		{"pi-legion alone", "9.7.0", "", false},
-		{"pi-envoy alone", "", "9.6.1", false},
-		{"both linked", "9.7.0", "9.6.1", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			piLegionVersion, piEnvoyVersion = tc.legion, tc.envoy
-			var out, errb bytes.Buffer
-			if code := run(context.Background(), []string{"legion", "version"}, &out, &errb); code != 0 {
-				t.Fatalf("exit %d: %s", code, errb.String())
-			}
-			lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
-			hasPlugins := len(lines) == 2 && lines[1] == "plugins @sjawhar/pi-legion "+tc.legion+" @sjawhar/pi-envoy "+tc.envoy
-			if hasPlugins != tc.wantPluginsLine || (!tc.wantPluginsLine && len(lines) != 1) {
-				t.Fatalf("stdout = %q, want a plugins line: %t", out.String(), tc.wantPluginsLine)
-			}
-		})
-	}
-}
-
 func TestStateAddressDialsLoopbackForAWildcardBind(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1384,57 +1354,6 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 			wantCode, wantOut, wantErr := tc.want(dir)
 			if code != wantCode || out.String() != wantOut || !strings.HasPrefix(errb.String(), wantErr) || (wantErr == "") != (errb.Len() == 0) {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want %d, stdout %q and stderr starting %q", code, out.String(), errb.String(), wantCode, wantOut, wantErr)
-			}
-		})
-	}
-}
-
-//nolint:paralleltest // it sets environment variables of the whole process (legionState); it sets the package variables piEnvoyVersion and piLegionVersion.
-func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
-	legiontest.LegionState(t)
-	const claudeSentence = ". Claude Code runs implementer, tester, whose plugin is the worker image's: " +
-		"a plugin-contract change for such a role is answered by a new image, not by an install."
-	const claudeRoles = "worker_backends: {implementer: claude, tester: claude}\n"
-	const pluginCredential = "madeUpPluginUser0123:madeUpPluginPassword0123"
-	const pluginSignature = "madeUpSignature0123"
-	const privateURL = "https://" + pluginCredential + "@cache.example/pi-legion.tgz?X-Amz-Signature=" + pluginSignature
-	for _, tc := range []struct {
-		name, extra string
-		linked      bool
-		want        string
-	}{
-		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", false,
-			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", false,
-			"plugins: @sjawhar/pi-legion " + api.PluginSourceOf(privateURL) + " @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"the binary's linked pair, the file setting none", "", true,
-			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from the binary)\n"},
-		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", true,
-			"plugins: @sjawhar/pi-legion 9.7.1 @sjawhar/pi-envoy 9.6.2 (from legion.yaml)\n"},
-		{"the Claude Code roles' plugin is the image's", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n" + claudeRoles, false,
-			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)" + claudeSentence + "\n"},
-		{"the Claude Code roles are named beside the gap too", claudeRoles, false,
-			"plugins: none — set runtime.kubernetes.plugins or run a release build; " +
-				"a daemon that knows none relaunches no process on another plugin contract" + claudeSentence + "\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			config := legiontest.KubernetesCheckConfig(t, tc.extra)
-			var out, errb bytes.Buffer
-			binary := filepath.Join(filepath.Dir(buildLegion(t)), "legiond")
-			if tc.linked {
-				binary = fixtureExecutable(t, "LEGION_TEST_FIXTURE_DAEMON_PLUGINS")
-			}
-			code := runCommandBinary(t, context.Background(), binary, []string{"config", "check", "--config", config}, &out, &errb)
-
-			want := demoCheckConfigOK + defaultCacheLine + tc.want
-			if code != 0 || out.String() != want || errb.Len() != 0 {
-				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
-			}
-			pluginUser, pluginPassword, _ := strings.Cut(pluginCredential, ":")
-			for _, credential := range []string{pluginUser, pluginPassword, pluginSignature} {
-				if strings.Contains(out.String(), credential) {
-					t.Errorf("legion config check printed %q, which holds %q", out.String(), credential)
-				}
 			}
 		})
 	}

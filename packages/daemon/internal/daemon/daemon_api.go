@@ -150,8 +150,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ControllerLaunched:   keeper != nil,
 		ControllerLock:       controllerLock,
 		ControllerRegistered: s.recorder.Registered,
-		PluginRelaunchable:   p.pluginRelaunchable,
-		NoPluginInstall:      noPluginInstall(cfg),
 		Backend:              cfg.BackendFor,
 		AgentRun:             agentRun,
 		AgentOrders:          agentOrders,
