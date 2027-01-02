@@ -12,6 +12,10 @@ import (
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	recovery := core.RecoverableWrite[core.CommentRecovery]{
+		Write: (&Server{Server: s}).recordCheckInReport, Replay: conversationkit.Of(s).ReplayComment,
+	}.On(s)
+	recovery.Keyed.ReadsRow = (&Server{Server: s}).canReplayCheckInReport
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/check-in/reports", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.CheckInOtherSession}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
@@ -26,10 +30,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"whose check_in_report holds the check-in, the due time and the fields as its text reads back, and with " +
 			"advice.check_in_report, what the report could say better. 409 CHECK_IN_REMOVED for a removed check-in, or one moved to " +
 			"another thread, 409 ISSUE_CLOSED while its issue is closed. 404 CHECK_IN_NOT_FOUND for an id the issue does not have. " +
-			"404 ISSUE_NOT_FOUND for an issue that does not exist or that the credential cannot read.",
-		Recovery: core.RecoverableWrite[core.CommentRecovery]{
-			Write: (&Server{Server: s}).recordCheckInReport, Replay: conversationkit.Of(s).ReplayComment,
-		}.On(s),
+			"404 ISSUE_NOT_FOUND for an issue that does not exist or that the credential cannot read. An Idempotency-Key's " +
+			"kept answer is given again only while the check-in names the session and the credential reads the issue.",
+		Recovery: recovery,
 		Resource: "reports", Kind: routing.KindCollection, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: checkInReportInput{}},
 		Shape: core.RouteShape{

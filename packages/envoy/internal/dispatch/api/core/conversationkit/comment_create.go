@@ -49,7 +49,8 @@ func (s *Server) ReplayComment(w http.ResponseWriter, r *http.Request, point cor
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteRefreshed(w, r, http.StatusCreated, stored, core.ReplayedComment{Comment: hydrated[0], JoinedThread: point.JoinedThread, Under: point.Under})
+	s.WriteRefreshed(w, r, http.StatusCreated, stored, core.ReplayedComment{Comment: hydrated[0], CheckInReport: hydrated[0].CheckInReportRead(),
+		JoinedThread: point.JoinedThread, Under: point.Under})
 }
 
 //carry:part comment_thread_target.go
@@ -123,8 +124,8 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 // runs in the write's transaction after the lock of the comment's owner, and answers the comment's
 // mark or the write's refusal. Advice goes into the answer's advice as it is.
 type CommentReport struct {
-	Mark   func(context.Context, pgx.Tx) (*model.CommentCheckInReport, error) `json:"-" dispatch:"private"`
-	Advice []string                                                           `json:"-" dispatch:"private"`
+	Mark   func(context.Context, pgx.Tx) (*model.CheckInReportMark, error) `json:"-" dispatch:"private"`
+	Advice []string                                                        `json:"-" dispatch:"private"`
 }
 
 // ValidateAndWriteReport is ValidateAndWriteComment for a comment that report, where it is not
@@ -252,7 +253,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	tx, status, resolvedMentions := start.tx, start.status, start.Mentions
 	mentions := append([]model.Mention{}, resolvedMentions...)
 	defer tx.Rollback(r.Context())
-	var reported *model.CommentCheckInReport
+	var reported *model.CheckInReportMark
 	if report := validated.Report; report != nil {
 		if reported, err = report.Mark(r.Context(), tx); err != nil {
 			s.WriteHandlerError(w, r, err)

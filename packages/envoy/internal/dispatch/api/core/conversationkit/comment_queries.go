@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -291,10 +290,7 @@ func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 		comment.Suggestion = &value
 	}
 	if checkInID != nil && checkInDueAt != nil {
-		comment.CheckInReport = &model.CommentCheckInReport{CheckInID: *checkInID, DueAt: checkInDueAt.UTC()}
-		if fields, err := checkinreport.Parse(comment.Body); err == nil && comment.DeletedAt == nil {
-			comment.CheckInReport.Fields = &fields
-		}
+		comment.CheckInReport = &model.CheckInReportMark{CheckInID: *checkInID, DueAt: checkInDueAt.UTC()}
 	}
 	comment.Mentions = []model.Mention{}
 	comment.Deliveries = []model.CommentDelivery{}
