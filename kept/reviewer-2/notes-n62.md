@@ -21,3 +21,9 @@
 - Rare, and the same on the base for a root with a parent: the controller's park, a close by hand, a `todo`, all read late. The root resumes its old run (`Pc close T`, 12 of 14 rows).
 - `python3 -I diffrows.py <new> <control>` lists the rows that differ. Rows: `rv2_seventh.go.txt` (test Y), `rv2_eighth.go.txt` (test Z).
 - Verdict to the architect, 2 January: approve. The text of the pull request must lose its sentence on `icebox` until that way out is measured.
+
+## The approve taken back (2 January, after the audits)
+
+- `rv2_ninth.go.txt` (test W): a root that the controller parked at `verifying` on a release that recorded no stop, then a person's `todo`. 96 rows hold a person's `todo`.
+- `r-f9-base.txt` (`d98b87ef1923`): none stays parked. `r-f9-5156.txt` (`5156c804590c`): 29 stay parked, all where only listings show the `todo` (with a parent, also after a restart). `r-f9-try.txt` (the same with `record.VerificationParked(recorded)` added to the root's line of `listingReadmits`): none.
+- Verdict: changes, for that term and its row. On the next commit: run W, X, Y and Z again.
