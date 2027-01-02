@@ -1375,7 +1375,7 @@ type Entry = {
   timestamp?: string;
   isSidechain?: boolean;
   message?: { content?: string | Part[] };
-  attachment?: { type?: string; prompt?: string | Part[]; content?: string[] };
+  attachment?: { prompt?: string | Part[]; type?: string; content?: string[] };
 };
 function entryOf(line: string): Entry | undefined {
   try {
@@ -1400,9 +1400,9 @@ function conversationIn(files: [string, string][]): Line[] {
     if (!entry?.uuid || known.has(entry.uuid) || entry.isSidechain) continue;
     known.add(entry.uuid);
     const at = entry.timestamp ? Date.parse(entry.timestamp) / 1000 : null;
-    const { message, attachment } = entry;
-    const note = attachment?.type === "plugin_note" ? attachment.content?.join("\n") : undefined;
-    const content = message?.content ?? attachment?.prompt ?? (note || []);
+    const note = entry.attachment?.type === "plugin_note" ? entry.attachment.content : undefined;
+    const content =
+      entry.message?.content ?? entry.attachment?.prompt ?? (note ?? []).map((text) => ({ text }));
     for (const part of typeof content === "string" ? [{ text: content }] : (content as Part[])) {
       if (part.type === "tool_use") {
         const id = part.id ?? "";
@@ -2844,17 +2844,17 @@ async function selfTest() {
         JSON.stringify({
           type: "attachment",
           uuid: "6",
-          attachment: { type: "plugin_note", content: [], heldContent: ["a note"] },
+          attachment: { type: "plugin_note", content: ["in a turn"] },
         }),
         JSON.stringify({
           type: "attachment",
           uuid: "7",
-          attachment: { type: "plugin_note", content: ["a note", "of two lines"] },
+          attachment: { type: "plugin_note", content: [], heldContent: ["not read yet"] },
         }),
         JSON.stringify({
           type: "attachment",
           uuid: "8",
-          attachment: { type: "hook_additional_context", content: ["no message"] },
+          attachment: { type: "file", content: { path: "a" } },
         }),
         '{"type":"us',
       ].join("\n"),
@@ -3020,7 +3020,7 @@ async function selfTest() {
     { at: 9.5, id: "t", kind: "call", name: "Bash", text: '{"command":"ls"}' },
     { at: 9.5, id: "t", kind: "result", name: "Bash", text: "a" },
     { at: null, id: "5", kind: "message", name: "", text: "more" },
-    { at: null, id: "7", kind: "message", name: "", text: "a note\nof two lines" },
+    { at: null, id: "6", kind: "message", name: "", text: "in a turn" },
   ]);
   same(
     "the agents of a role",
