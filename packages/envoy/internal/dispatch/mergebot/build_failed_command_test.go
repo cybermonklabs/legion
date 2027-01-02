@@ -167,6 +167,16 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 			assertFailedPartUpload(t, uploads, req, tc.usable, !tc.noHook, paths, records)
 		})
 	}
+}
+
+// A part whose worker fails, or whose action fails, gives the bot its failed target through the
+// pinned writer. A worker that fails to prepare runs the same staging again, three times at most.
+// The action's own failure makes its member leave, and an out-of-memory kill, an ambiguous worker
+// failure or a worker failure of no known kind splits the group.
+func TestBuildFailedPartWorkerFailuresUsePinnedWriter(t *testing.T) {
+	t.Parallel()
+	fixture := prepareFailedPartCommand(t)
+	checkout, bin, commit, archive, digest := fixture.Checkout, fixture.Bin, fixture.Commit, fixture.Archive, fixture.Digest
 
 	for _, tc := range []struct {
 		name, class, detail, phase string
