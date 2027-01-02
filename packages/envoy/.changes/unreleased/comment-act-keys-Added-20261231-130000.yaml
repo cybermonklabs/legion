@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch stores who may read what became of a comment: that an agent took it, the key that it was sent
+  under, and that a person put its thread away. Each takes the project and the readers of the comment.
+  The events of an agent that took a post of its conversation, or gave it back, are for who reads the post.
+  No request may read or write `comment_block_texts_owed`, `comment_parties_cursor` and `moved_posts_copy`,
+  the server's record of the copy of the messages.
+time: 2026-12-31T13:00:00Z
+custom:
+  Issue: INFRA-10022

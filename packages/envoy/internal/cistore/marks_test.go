@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-type aheadClock struct {
-	clock.Clock
-	by time.Duration
-}
-
-func (c aheadClock) Now() time.Time { return c.Clock.Now().Add(c.by) }
-
 // If this test fails because it is brittle, delete it.
 func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) {
 	t.Parallel()
@@ -34,7 +27,7 @@ func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) 
 	defer client.Close()
 	store := openListener(t, client.Conn)
 	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")),
-		cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, aheadClock{Clock: clock.Real(), by: 2 * time.Hour})))
+		cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.Ahead(clock.Real(), 2*time.Hour))))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}

@@ -288,6 +288,10 @@ func (c *Client) AwaitKept(ctx context.Context) error {
 	if c == nil || c.kept == nil {
 		return nil
 	}
+	if c.kept.unstored.TryAcquire(maxCached) {
+		c.kept.unstored.Release(maxCached)
+		return nil
+	}
 	if err := c.kept.unstored.Acquire(ctx, maxCached); err != nil {
 		return err
 	}

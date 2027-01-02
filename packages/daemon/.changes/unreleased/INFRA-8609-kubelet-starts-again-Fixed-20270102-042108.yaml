@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A pod that works is no longer ended when its node was silent and the kubelet then started again. Such a
+  kubelet marks the launcher as not ready until it has asked it once, for a few seconds, and the daemon took
+  that mark for a launcher that stopped answering: it ended the pod, and the agent began again in a new
+  one. The daemon now ends the pod only when the mark has lasted for one whole probe, 20 seconds. A
+  launcher that stopped answering still costs its pod within 30 seconds after the mark.
+time: 2027-01-02T04:21:08Z
+custom:
+  Issue: INFRA-8609

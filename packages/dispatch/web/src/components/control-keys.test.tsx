@@ -6,11 +6,11 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { layOutBar } from "../__tests__/chips-line";
 import { installResizeObserver } from "../__tests__/scroll-box";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { appKeymap, type KeymapScope, useKeymapScope } from "../features/shell/keymap";
+import { appKeymap, type KeymapScope, useKeymapScope } from "../hooks/keymap";
 import { type ControlRowScope, openRowControl } from "./control-keys";
 import { CONTROL, controlIn } from "./control-names";
 import type { DisplayMenuSection } from "./DisplayMenu";
+import { KeymapProvider } from "./KeymapProvider";
 import { ControlRow } from "./list/ControlRow";
 
 const FILTER_KEY = "{Shift>}F{/Shift}";

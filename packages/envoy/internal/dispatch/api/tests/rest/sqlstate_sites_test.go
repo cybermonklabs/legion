@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
@@ -121,13 +121,13 @@ func TestClosureBoundHitReadsTheBound(t *testing.T) {
 	}{
 		{"query canceled on a live request", live, sqlstateSiteError(pgerrcode.QueryCanceled), true},
 		{"query canceled once the request ended", ended, sqlstateSiteError(pgerrcode.QueryCanceled), false},
-		{"closure budget spent", live, fmt.Errorf("closure: %w", issues.ErrClosureBudgetSpentForTest), true},
+		{"closure budget spent", live, fmt.Errorf("closure: %w", nodes.ErrClosureBudgetSpentForTest), true},
 		{"context deadline", live, context.DeadlineExceeded, true},
 		{"context canceled", ended, context.Canceled, false},
 		{"unique violation", live, sqlstateSiteError(pgerrcode.UniqueViolation), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := issues.ClosureBoundHitForTest(tt.ctx, tt.err); got != tt.want {
+			if got := nodes.ClosureBoundHitForTest(tt.ctx, tt.err); got != tt.want {
 				t.Errorf("closureBoundHit(%v, %v) = %v, want %v", tt.ctx.Err(), tt.err, got, tt.want)
 			}
 		})

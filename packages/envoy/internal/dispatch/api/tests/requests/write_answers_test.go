@@ -220,14 +220,16 @@ func TestAWriteWhoseAnswerCannotBeReadDoesNotLand(t *testing.T) {
 		route, rows, attempts, owner string
 	}
 	comments := post{route: "/api/v1/comments/", rows: "comments", attempts: "comment_deliveries", owner: "comment_id"}
-	messages := post{route: "/api/v1/messages/", rows: "messages", attempts: "message_deliveries", owner: "message_id"}
+	messages := post{route: "/api/v1/messages/", rows: "comments", attempts: "comment_deliveries", owner: "comment_id"}
 	remark := func(t *testing.T) string {
 		return f.mentioningComment(t, issue.Key, map[string]any{"body": "Reviewers, read the spec."})
 	}
 	message := func(t *testing.T) string {
-		return apitest.CreateIssueMessage(t, f.handler, issue.Key, map[string]any{
+		id := apitest.CreateIssueMessage(t, f.handler, issue.Key, map[string]any{
 			"body": "Reviewers, read the spec.", "target": "role:reviewer", "delivery": "btw",
 		}, "alice").ID
+		testserver.SettledCommentDeliveries(t, f.database, id)
+		return id
 	}
 	resolvedRemark := func(t *testing.T) string {
 		id := remark(t)

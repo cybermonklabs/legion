@@ -1,18 +1,25 @@
-import { type ReactNode, useState } from "react";
+import { Button } from "@legion/design/ui";
+import { type ReactNode, type Ref, useState } from "react";
 
 import { AGENT_LIST_REFILLING, canReadAgain, isAgentListRefilling } from "../api/client";
-import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
+import { pageFailedText } from "../theme/classes";
+import { dangerText, pageQuietText, textSecondaryOnSurface } from "../theme/shell-classes";
 import { useReadPress } from "./held-press";
+import { PagePalette, usePageWords } from "./tooltips";
 
 export interface QueryErrorProps {
   alert?: boolean;
+  callerMovesFocus?: boolean;
   children?: ReactNode;
   compact?: boolean;
   error?: unknown;
+  failure?: number | undefined;
   message: string;
-  onRetry?: () => unknown;
+  onRetry?: (() => unknown) | undefined;
+  refused?: string | undefined;
   retryLabel?: string;
   retryName?: string;
+  retryRef?: Ref<HTMLButtonElement> | undefined;
   retrying?: boolean;
   tone?: string;
 }
@@ -27,47 +34,64 @@ export function AgentListRefilling({ className }: { className?: string }): React
 
 export function QueryError({
   alert = true,
+  callerMovesFocus = false,
   children,
   compact = false,
   error,
+  failure,
   message,
   onRetry,
+  refused,
   retryLabel = "Retry",
   retryName,
+  retryRef,
   retrying = false,
-  tone = dangerText,
+  tone,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
   const helps = canReadAgain(error);
   const [helped, setHelped] = useState(helps);
   if (!retrying && helped !== helps) setHelped(helps);
   const offersRetry = onRetry !== undefined && helped;
-  const retryPress = useReadPress(retrying, () => onRetry?.());
+  const readPress = useReadPress(retrying, () => onRetry?.());
+  const words = usePageWords();
+  const onPage = words !== null;
+  const role = refilling || !alert ? undefined : "alert";
+  const quiet = onPage ? pageQuietText : textSecondaryOnSurface;
+  const ink = refilling ? quiet : (tone ?? (onPage ? pageFailedText : dangerText));
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : tone}`}
-      role={refilling || !alert ? undefined : "alert"}
+      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${onPage ? "" : ink}`}
+      role={onPage ? undefined : role}
     >
-      {}
       {refilling ? (
-        <AgentListRefilling />
+        <AgentListRefilling className={onPage ? ink : undefined} />
       ) : (
-        <p className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""}`}>{message}</p>
+        <p
+          className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""} ${onPage ? ink : ""}`}
+          key={failure}
+          role={onPage ? role : undefined}
+        >
+          {message}
+        </p>
       )}
       {!offersRetry && children == null ? null : (
-        <span className="flex shrink-0 items-center gap-3">
-          {!offersRetry ? null : (
-            // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
-            <button
-              aria-busy={retrying || undefined}
-              aria-label={retryName}
-              className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
-              {...retryPress}
-              type="button"
-            >
-              {retryLabel}
-            </button>
-          )}
+        <span className="flex shrink-0 items-center gap-3 any-pointer-coarse:min-h-11">
+          {offersRetry ? (
+            <PagePalette>
+              <Button
+                {...words?.pageChrome}
+                aria-label={retryName}
+                onClick={callerMovesFocus ? () => void onRetry() : readPress.onClick}
+                pending={retrying}
+                ref={retryRef}
+                refused={refused}
+                variant="link"
+              >
+                {retryLabel}
+              </Button>
+            </PagePalette>
+          ) : null}
           {children}
         </span>
       )}

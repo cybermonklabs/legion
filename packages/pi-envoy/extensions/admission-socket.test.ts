@@ -14,7 +14,12 @@ import {
   admissionAnswer as answer,
   admissionRequest as request,
 } from "../test/admission-socket-client";
-import { personMail, RECORDED_SESSION, sessionMail } from "../test/confirmed-host";
+import {
+  ConfirmedJournal,
+  personMail,
+  RECORDED_SESSION,
+  sessionMail,
+} from "../test/confirmed-host";
 import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -786,6 +791,25 @@ describe("on Envoy's native path", () => {
       expect(await settled("the word on the message", word)).toBe("handled");
       expect(host.typed).toHaveLength(1);
       expect((await request(socket, "status")).turn_running).toBe(false);
+    })
+  );
+
+  test(
+    "a wake that waits for the open stays out of the conversation that a /new began in that time",
+    withAdmissionSocket(async (socket) => {
+      const { host, envoy } = await startAdmitted("wake-left");
+      const wakes = () => host.shown("arrived with no turn to read");
+      expect(await envoy.library.give("m-1", sessionMail("card-left"))).toBe("handled");
+      const left = host.journal();
+      await host.switchTo(new ConfirmedJournal([], "ses_between"), "new");
+      const before = wakes().length;
+      await request(socket, "close");
+      await host.switchTo(left.reopened("all"), "resume");
+      await until("the wake to wait", async () => (await request(socket, "status")).turn_running);
+      await host.switchTo(new ConfirmedJournal([], "ses_after"), "new");
+      await request(socket, "open");
+      await settle();
+      expect(wakes()).toHaveLength(before);
     })
   );
 

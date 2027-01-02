@@ -558,7 +558,6 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
             expect(offsetNotices).toBe(1)
             const requestsBefore = ctx.requests.length
             const noticesBefore = await gapNoticeCount(transcript)
-            const attemptedBefore = obs.attemptedRegistrations()
             const aliveBefore = tui.child.exitCode === null
             expect(aliveBefore).toBe(true)
 
@@ -566,7 +565,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
               const preAlive = tui.child.exitCode === null
               const preRegs = obs.attemptedRegistrations()
               try {
-                await relay.tick()
+                expect(await relay.tick()).toBe("received")
                 snapshot(label)
                 console.log(
                   "RETENTION_RELAY",
@@ -598,10 +597,8 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
               }
             }
 
-            await until("heartbeat subscribe after idle ticks", () =>
-              obs.attemptedRegistrations() > attemptedBefore ? true : undefined,
-            )
-            snapshot("heartbeat")
+            await until("503 denial on confirmed_gap", () => (obs.denied() > 0 ? true : undefined))
+
             await waitForSavedPosition(hostFile, setup.session, 100)
 
             const aliveAfter = tui.child.exitCode === null
@@ -740,8 +737,6 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
               round2CardMarks.length,
               noticesAfter,
             )
-
-            await until("503 denial on confirmed_gap", () => (obs.denied() > 0 ? true : undefined))
 
             expect(obs.denied()).toBeGreaterThan(0)
             expect(obs.attemptedConfirmation()).toBe(true)

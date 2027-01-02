@@ -1,7 +1,7 @@
 import { Button, type ButtonProps, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { pageChrome } from "./page-structure";
+import { pageChrome } from "./page-marks";
 
 export type PageButtonProps = Omit<
   Extract<ButtonProps, { readonly children: string }>,
