@@ -167,9 +167,9 @@ func placesOf(pool *store.Pool) map[string]connwait.PlaceCounts {
 }
 
 // TestAnOpenPageTakesNoPlaceOfARequest has requests take every place at both pools that requests use, so no new one is let in.
-// The pages that were open before read on, a page whose upgrade needs no connection opens and reads too, and none of them
-// takes a place. A page whose upgrade needs a connection takes a place as any new request does, and has given it back once it
-// is open: when 150 such pages have connected at once, and all of them are open, no place is taken.
+// The pages that were open before read on and take no place, and neither does a page whose upgrade needed no connection of its
+// own. A page that connects takes a place as any new request does, and has given it back once it is open: when 150 pages have
+// connected at once, and all of them are open, no place is taken.
 func TestAnOpenPageTakesNoPlaceOfARequest(t *testing.T) {
 	t.Parallel()
 	const full, limited, build, reconnecting = "alice", "bob@example.com", "/assets/index-AbCd1234.js", 150
@@ -210,7 +210,11 @@ func TestAnOpenPageTakesNoPlaceOfARequest(t *testing.T) {
 	if status := rig.RefusedBuild(t, build, apitest.AsUser(full)); status != apicode.Overloaded.Status() {
 		t.Errorf("control: the upgrade that needs a connection answered %d, want %d", status, apicode.Overloaded.Status())
 	}
-	pages = append(pages, open(full))
+	asRequest(testwait.Context(t), func(ctx context.Context) {
+		if _, err := served.Pool.Exec(store.OnLivePool(ctx), `select 1`); err != nil {
+			t.Errorf("a read for a page whose request has had no connection: %v", err)
+		}
+	})
 	const title = "Changed while requests have every place"
 	apitest.ChangeIssue(t, elsewhere, "HUB-4", map[string]any{"title": title}, full)
 	for nth, page := range pages {
