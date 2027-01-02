@@ -1,0 +1,12 @@
+Fault: when its NATS link comes back, the daemon asks for no read of current Dispatch facts (no roster read and no issue relist), so a Backlog move whose notices were lost during the cut is never taken
+Expect: the launcher ended the first launch of [^ ]+ incarnation [^ ]+ 0 times in 15s after the reconnect
+diff --git a/packages/daemon/internal/intake/task_issue.go b/packages/daemon/internal/intake/task_issue.go
+index 73c404723949..1d1bbbe5b63b 100644
+--- a/packages/daemon/internal/intake/task_issue.go
++++ b/packages/daemon/internal/intake/task_issue.go
+@@ -1674,5 +1674,4 @@ func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
+ 				return
+ 			}
+-			c.spec.DispatchGap()
+ 		}
+ 	}

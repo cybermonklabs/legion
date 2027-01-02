@@ -86,6 +86,55 @@ func missedReplayDeliver(t *testing.T, m *missedStopWriterRig, notice missedStop
 	return ack.Sequence
 }
 
+func missedReplayDispatchConsumer(t *testing.T, m *missedStopWriterRig) (*jetstream.ConsumerInfo, error) {
+	consumer, err := m.js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", consumernames.DaemonConsumerName(m.cfg.Project, consumernames.DaemonDispatch))
+	if err != nil {
+		return nil, err
+	}
+	return consumer.Info(t.Context())
+}
+
+func missedReplaySettled(t *testing.T, m *missedStopWriterRig) string {
+	t.Helper()
+	state := "unread"
+	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
+		info, err := missedReplayDispatchConsumer(t, m)
+		if err != nil {
+			state = err.Error()
+			return false
+		}
+		state = fmt.Sprintf("delivered through %d, acknowledged through %d, %d unacknowledged, %d undelivered",
+			info.Delivered.Stream, info.AckFloor.Stream, info.NumAckPending, info.NumPending)
+		return info.NumAckPending == 0 && info.NumPending == 0
+	}) {
+		t.Fatalf("the daemon's Dispatch consumer of %s still had notices in hand after 10s: %s", m.key, state)
+	}
+	return state
+}
+
+func missedReplayDrop(t *testing.T, m *missedStopWriterRig) []string {
+	t.Helper()
+	info, err := m.bus.stream.Info(t.Context())
+	if err != nil {
+		t.Fatalf("read the notification stream before the reconnect: %v", err)
+	}
+	m.bus.mu.Lock()
+	from := m.bus.from
+	m.bus.mu.Unlock()
+	var dropped []string
+	for seq := from + 1; seq <= info.State.LastSeq; seq++ {
+		msg, err := m.bus.stream.GetMsg(t.Context(), seq)
+		if err != nil || !strings.HasPrefix(msg.Subject, "notifications.dispatch.") || !slices.Contains(strings.Split(msg.Subject, "."), m.cfg.Project) {
+			continue
+		}
+		if err := m.bus.stream.DeleteMsg(t.Context(), seq); err != nil {
+			t.Fatalf("drop the notification %d of %s before the reconnect: %v", seq, m.key, err)
+		}
+		dropped = append(dropped, fmt.Sprintf("%d %s", seq, msg.Subject))
+	}
+	return dropped
+}
+
 func missedReplayConsumed(t *testing.T, m *missedStopWriterRig, seq uint64) (bool, string) {
 	t.Helper()
 	durable := consumernames.DaemonConsumerName(m.cfg.Project, consumernames.DaemonDispatch)
@@ -164,8 +213,9 @@ func missedReplayStartsBetween(lines []missedStopTraceLine, from, to time.Time) 
 }
 
 // TestACutOffDaemonEndsTheRunABacklogMoveStoppedAndRestartsItOnceAfterItsWriterExits cuts the daemon's links to
-// Dispatch and NATS while a person moves the issue of a running task to backlog and back to todo, and holds both notices.
-// A local agent and a writer it started (one timestamped line per second) keep going. After the reconnect the daemon
+// Dispatch and NATS while a person moves the issue of a running task to backlog and back to todo. Every notice of the
+// project sent during the cut is deleted from the stream, so only what the daemon reads from Dispatch after the reconnect
+// shows the moves. A local agent and a writer it started (one timestamped line per second) keep going. The daemon
 // must end the agent's launch through the launcher once a Dispatch answer holds the Backlog move, with no write starting
 // after that answer; start task work again once, only after the agent and the writer exited; and keep that second run
 // when the Backlog notice, the first run's end_session row and an end_session row for a claim it never ran come again.
@@ -221,6 +271,7 @@ func TestACutOffDaemonEndsTheRunABacklogMoveStoppedAndRestartsItOnceAfterItsWrit
 		revealMu.Unlock()
 	})
 
+	settled := missedReplaySettled(t, m)
 	cutAt := m.disconnect()
 	m.move("backlog")
 	backlog := m.bus.hold("backlog")
@@ -234,7 +285,9 @@ func TestACutOffDaemonEndsTheRunABacklogMoveStoppedAndRestartsItOnceAfterItsWrit
 		t.Errorf("the daemon took the Backlog move while its notices were held and its link was cut: stopped by %q, cursor %d, want %d",
 			held.StoppedBy, held.LastDispatchSeq, cursor.LastDispatchSeq)
 	}
+	dropped := missedReplayDrop(t, m)
 	restored := m.reconnect()
+	t.Logf("before the cut the daemon's Dispatch consumer was %s; before the reconnect the stream lost %v", settled, dropped)
 	if gap := restored.Sub(lastBefore.at); gap < 0 || gap > 1100*time.Millisecond || !writer.alive() {
 		t.Errorf("the writer's last write start came %s before the reconnect (writer alive %t), want one within 1.1s of it",
 			gap, writer.alive())
