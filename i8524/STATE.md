@@ -49,3 +49,10 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 - Jobs at that commit: `job-main-suite.log` (the daemon's whole suite) and `job-main-rest.log` (record, store, store check, notify, intake, publish, Gazelle, changelog).
 - With PR A in place, #22472 (b6191e1f6) and PR B (17951a4f7) merge onto it with no conflict.
 - I am now subscribed to #22220, #22472, #22269 and #22571. I was not before.
+
+## First suite on the trial merge, and the second one (2 January 07:45Z)
+- At 2c88bd6f5: the other tests 69 of 69 (`builds/legion-rt-68fl7`); the daemon's suite 150 of 160 (`builds/legion-rt-kzgcr`). Both tests of the daemon's rights are green with #22220. Eleven tests are red in ten targets:
+  - Seven are `main`'s task-end and first-attempt tests. #22783 (0fc78673d, on `main` at 07:26Z) repairs them.
+  - Three ran out of their target's time: `TestTheModelsFailedArchitectsAndTheirRetriesComeToRest`, `TestASettlementLeavesTheApprovalOfAnotherRunOrTree`, `TestTheEndOfAWorkersWaitReachesAStoppedWorkerOnceItIsRetried`.
+  - Open: `TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost`, "received 2 notices, want 1". PR A does not touch its path by reading. Measured now, 120 runs each: with PR A `job-twice-with.log`, without `job-twice-without.log`.
+- New trial merge: `scratch/INFRA-8524-lanes-on-main-2` at `0a630e71627703a8b9f0679900cfecd06e03557f` = main a81f3478b + #22220 as 490b08152 + PR A, with the same changes as before. Take the settled files from it. The whole suite runs there now: `job-main-suite-2.log`.
