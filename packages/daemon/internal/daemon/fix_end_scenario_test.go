@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -338,9 +340,67 @@ func (f *fixEnd) takeMerger(task, head string, pull int) attestationTask {
 		at := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == id })
 		return at >= 0 && (view.Tasks[at].Ready || view.Tasks[at].LaunchReady || view.Tasks[at].Attempt != "")
 	}) {
-		f.t.Fatalf("the merger of %s did not become ready: %s", task, describeFixEnd(f.view()))
+		view := f.view()
+		f.t.Fatalf("the merger of %s did not become ready: %s; %s", task, describeSource(view, task), describeFixEnd(view))
 	}
 	return f.take(id, claim.RoleMerger, head, pull)
+}
+
+// describeSource names what Dispatch holds of the current attempt of task: its report's pull request, its definition's
+// binding and merge, the placement of each launch, and each input with the pull request its report names.
+func describeSource(view dispatch.WorkflowSnapshot, task string) string {
+	slot := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == task })
+	if slot < 0 {
+		return "no slot " + task
+	}
+	reported := func(id string) string {
+		at := slices.IndexFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == id })
+		if at < 0 || view.Attempts[at].Report == nil || view.Attempts[at].Report.Facts.PullRequest == nil {
+			return "none"
+		}
+		return fmt.Sprintf("%+v", *view.Attempts[at].Report.Facts.PullRequest)
+	}
+	at := slices.IndexFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == view.Tasks[slot].Attempt })
+	if at < 0 {
+		return "no attempt of " + task
+	}
+	a := view.Attempts[at]
+	var b strings.Builder
+	fmt.Fprintf(&b, "source %s %.8s reported pull %s bound %+v definition %s#%d merges %v", task, a.ID, reported(a.ID), a.BoundPull,
+		a.Definition.Repository, a.Definition.PullRequest, a.Definition.Merges)
+	for _, launch := range a.Launches {
+		if launch.Placement != nil {
+			fmt.Fprintf(&b, " launch %d role %s placed %+v", launch.Number, launch.RoleType, *launch.Placement)
+		}
+	}
+	for _, input := range a.Inputs {
+		fmt.Fprintf(&b, " input %.8s attests %t pull %s", input.Attempt, input.Attests, reported(input.Attempt))
+	}
+	return b.String()
+}
+
+// endLaunch ends the turn and the process of task's launch, as its worker stopping does.
+func (f *fixEnd) endLaunch(task attestationTask) {
+	f.t.Helper()
+	task.worker.waitState(supervise.StateWorking)
+	task.worker.endTurn()
+	f.r.rt.Emit(runtime.Observation{Locator: *task.saved.ProcessLocator, Kind: runtime.Gone, At: time.Now().UTC().Truncate(time.Microsecond)})
+	task.worker.closeConn()
+}
+
+// awaitDelivered waits until Dispatch records, from the merged pull request, the delivery of task's current attempt.
+// A merger's report of the merge stands only once that delivery is recorded.
+func (f *fixEnd) awaitDelivered(task string) dispatch.WorkflowSnapshot {
+	f.t.Helper()
+	var view dispatch.WorkflowSnapshot
+	if !testwait.Holds(fixEndWait, testwait.Poll, func() bool {
+		view = f.view()
+		current := typedPlanSlot(f.t, view, task).Attempt
+		return current != "" && attestationAttempt(f.t, view, current).Delivered
+	}) {
+		f.t.Fatalf("Dispatch did not record the delivery of %s from its merged pull request: %s; %s", task, describeSource(view, task), describeFixEnd(view))
+	}
+	return view
 }
 
 // launches counts the launches Dispatch records across the attempts of task.
@@ -1023,12 +1083,8 @@ func fixEndContainingTester(t *testing.T) {
 		t.Fatalf("the protected merge of #%d at %s answered %d %q at %q, want the merge", pull, headFix, status, message, merge)
 	}
 	f.recordMerge(pull, headFix, merge)
+	view = f.awaitDelivered("contain")
 	f.report(merger, mergedFacts("Merged the tested change.", headFix, pull, merge))
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record the delivery of the containing task", func() bool {
-		view = f.view()
-		current := typedPlanSlot(t, view, "contain").Attempt
-		return current != "" && attestationAttempt(t, view, current).Delivered
-	})
 	if back := f.returns(view, pOriginal.Run); len(back) != 1 {
 		t.Fatalf("P returned %d times across the whole case, want once: %+v", len(back), back)
 	}
@@ -1080,13 +1136,8 @@ func fixEndMergerRefusal(t *testing.T) {
 		t.Fatalf("the protected merge of M's #%d at %s answered %d %q", pullM, headM, status, message)
 	}
 	f.recordMerge(pullM, headM, mMerge)
+	view := f.awaitDelivered("m")
 	f.report(mMerger, mergedFacts("Merged M.", headM, pullM, mMerge))
-	var view dispatch.WorkflowSnapshot
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record M's delivery", func() bool {
-		view = f.view()
-		current := typedPlanSlot(t, view, "m").Attempt
-		return current != "" && attestationAttempt(t, view, current).Delivered
-	})
 	if delivered := typedPlanSlot(t, view, "m").Attempt; delivered != mReport.Run {
 		t.Fatalf("M was delivered by attempt %s, not by its one reported attempt %s", delivered, mReport.Run)
 	}
@@ -1134,6 +1185,8 @@ func fixEndMergerRefusal(t *testing.T) {
 	cause := "The protected merge refused E's candidate because its required build failed: " + refused
 	refusal := f.report(merger, report.Facts{Summary: cause, Commit: headQ, Verdict: "fail",
 		FailedTasks: []string{typedPlanSlot(t, f.view(), "e").Key}})
+	// Dispatch returns the work a merger holds once the merger's worker stops.
+	f.endLaunch(merger)
 	view = f.awaitReturn("e", pass.Run, "the merger's refusal to return the tester's work")
 	back := f.returns(view, pass.Run)
 	if len(back) != 1 || !slices.Contains(back[0].Findings, refusal.ID) || back[0].FixCheck != "" || len(view.CIFailures) != 0 {
@@ -1175,12 +1228,8 @@ func fixEndMergerRefusal(t *testing.T) {
 		t.Fatalf("the protected merge of #%d at %s answered %d %q at %q, want the merge", pullQ, headFix, status, message, merge)
 	}
 	f.recordMerge(pullQ, headFix, merge)
+	view = f.awaitDelivered("e")
 	f.report(final, mergedFacts("Merged the tested Q.", headFix, pullQ, merge))
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record E's delivery", func() bool {
-		view = f.view()
-		current := typedPlanSlot(t, view, "e").Attempt
-		return current != "" && attestationAttempt(t, view, current).Delivered
-	})
 	if back := f.returns(view, qReport.Run); len(back) != 1 || len(view.CIFailures) != 0 {
 		t.Fatalf("Q returned %d times across the case, want once; failures %+v", len(back), view.CIFailures)
 	}
@@ -1275,12 +1324,8 @@ func fixEndCheckerDelivery(t *testing.T) {
 		t.Fatalf("the protected merge of #%d at %s answered %d %q at %q, want a merge holding N's repair and O's input", pull, corrected, status, message, merge)
 	}
 	f.recordMerge(pull, corrected, merge)
+	view = f.awaitDelivered("f")
 	f.report(merger, mergedFacts("Merged the corrected join.", corrected, pull, merge))
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record F's delivery", func() bool {
-		view = f.view()
-		current := typedPlanSlot(t, view, "f").Attempt
-		return current != "" && attestationAttempt(t, view, current).Delivered
-	})
 
 	// One required result after the merge is still pending. The architect asks to close the issue: Dispatch refuses
 	// the close, the issue stays open, and no new change starts.
