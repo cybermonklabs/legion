@@ -15,10 +15,16 @@ import { outsideSchema, shapeRefusal } from "./shape.js";
 
 const CELLS: ReadonlySet<string> = new Set(["table_cell", "table_header"]);
 
-function stepTo(run: Run, next: ProseMirrorNode, field: string, deleted: Step["deleted"]): Step {
+interface Removal {
+  readonly removes: number;
+  readonly next: ProseMirrorNode;
+}
+
+function requireShape(run: Run, { removes, next }: Removal, field: string): void {
   const refusal = shapeRefusal(run.doc, next);
-  if (refusal !== undefined) throw invalidOp(field, refusal.message);
-  return run.step(next, deleted);
+  if (refusal === undefined) return;
+  requireWholeBlockAt(run, removes);
+  throw invalidOp(field, refusal.message);
 }
 
 interface Kept {
@@ -88,15 +94,12 @@ function deleteBlock(run: Run, change: AgentChange, field: string, id: string): 
   }
   const root = removalRoot(run, pos);
   run.guard = { ...run.guard, removes: run.pathTo(root) };
-  return stepTo(run, removed(run, root), field, { block: id, held });
+  const next = removed(run, root);
+  requireShape(run, { removes: root, next }, field);
+  return run.step(next, { block: id, held });
 }
 
-interface TextblockRemoval {
-  readonly removes: number;
-  readonly next: ProseMirrorNode;
-}
-
-function textblockRemoval(run: Run, { block, start }: FoundQuote): TextblockRemoval | undefined {
+function textblockRemoval(run: Run, { block, start }: FoundQuote): Removal | undefined {
   const pos = start - 1;
   const $pos = run.doc.resolve(pos);
   const { parent } = $pos;
@@ -124,14 +127,14 @@ function deleteText(run: Run, change: AgentChange, found: FoundQuote): Step {
     const removal = textblockRemoval(run, found);
     if (removal !== undefined) {
       run.guard = { ...run.guard, removes: run.pathTo(removal.removes) };
-      return stepTo(run, removal.next, "find", { held: [] });
+      requireShape(run, removal, "find");
+      return run.step(removal.next, { held: [] });
     }
   }
   const before = block.content.cut(0, from - start);
   const shortened = block.copy(before.append(block.content.cut(to - start)));
   const next = withInstead(run, start - 1, [shortened]);
-  const refusal = shapeRefusal(run.doc, next);
-  if (refusal !== undefined) throw invalidOp("find", refusal.message);
+  requireShape(run, { removes: start - 1, next }, "find");
   const index = run.doc.resolve(from).index(0);
   const problem = codePipeProblem([run.doc.child(index)], [next.child(index)], {
     opening: "deleting find",

@@ -155,6 +155,7 @@ class Asking {
       !this.#whole.has(at) &&
       !block.isTextblock &&
       last > 1 &&
+      !this.#words.some((words) => block.child(last).textContent.includes(words)) &&
       !named.some(({ index }) => index === `${last}`);
     if (!inParts) {
       return { is: "block", unit: { at, node: block.toJSON(), markdown: this.#texts[at] } };
