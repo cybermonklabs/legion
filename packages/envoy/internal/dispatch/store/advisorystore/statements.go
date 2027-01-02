@@ -154,9 +154,9 @@ const (
 		select pg_advisory_xact_lock(hashtext('github_send_allowances'), locks.h)
 		from (select distinct hashtext(k) as h from unnest($1::text[]) as k order by h) as locks`
 	mergeWindowPostBudgetSQL     = `select pg_advisory_xact_lock($1,hashtext($2))`
-	gitHubGraphQLSlotKey         = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
-	gitHubGraphQLSlotSQL         = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
-	gitHubGraphQLSlotUnlock      = `select pg_advisory_unlock(` + gitHubGraphQLSlotKey + `)`
+	GitHubGraphQLSlotKey         = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
+	gitHubGraphQLSlotSQL         = `select pg_advisory_lock(` + GitHubGraphQLSlotKey + `)`
+	gitHubGraphQLSlotUnlock      = `select pg_advisory_unlock(` + GitHubGraphQLSlotKey + `)`
 	goingAgentSQL                = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
 	goingRunsSQL                 = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingRunsTry                 = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`

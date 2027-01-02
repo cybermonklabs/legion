@@ -1,6 +1,6 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 
-import { kinds } from "./write-kind";
+import { kindNamed } from "./write-kind";
 import type { Write } from "./write-rows";
 
 const NO_WRITES: readonly Write[] = Object.freeze([]);
@@ -45,7 +45,7 @@ function picksOf(write: Write): GroupPick[] {
   if (write.subject !== undefined) picks.push({ subject: write.subject });
   if (write.target !== undefined) picks.push({ target: write.target });
   if (write.status === "late") picks.push({ late: true });
-  const kind = kinds.get(write.kind);
+  const kind = kindNamed(write.kind);
   const destination = kind?.destination?.(write.detail);
   if (destination !== undefined) picks.push({ destination });
   const name = kind?.named?.(write.detail);

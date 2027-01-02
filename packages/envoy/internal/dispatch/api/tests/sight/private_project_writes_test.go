@@ -922,13 +922,7 @@ func TestAParentSetWhileAClearOfItWaitsIsNotRemoved(t *testing.T) {
 	go func() {
 		answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"parent": nil}, apitest.UnlistedPerson)
 	}()
-	testwait.UntilBeforeAnswer(t, "the clear's own transaction to wait for its issue's owner lock", "the clear", answered, func() (int, bool) {
-		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, issuekit.IssuePatchApplicationName)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting == 1
-	})
+	storetest.WaitForLockWaiters(t, holder, 1)
 	if _, err := holder.Exec(t.Context(), `update issues set parent_key = $2 where key = $1`, key, above); err != nil {
 		t.Fatal(err)
 	}
