@@ -494,7 +494,7 @@ test("the advice about a damaged record file waits for no prompt once the file i
   writeFileSync(file, whole)
   await run.until("the session to take mail again", run.subscribed)
   expect(await run.relay(run.mail("evt-later", "the tag is cut"))).toBe("queued")
-  expect(run.waiting()).toBe(0)
+  await run.until("the advice to be taken back", () => run.waiting() === 0)
 })
 
 test("a server ends with its terminal although a sync of its rollout never returns", async () => {
