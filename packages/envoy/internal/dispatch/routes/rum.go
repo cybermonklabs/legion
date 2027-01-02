@@ -46,7 +46,7 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 func refuseRUM(w http.ResponseWriter, req *http.Request, err error) {
 	refused, ok := errors.AsType[*apicode.Refused](err)
 	if !ok {
-		refused = apicode.Refuse(apicode.RUMIntakeUnavailable, "could not reach RUM intake")
+		refused = apicode.Refuse(apicode.InternalError, "internal server error")
 	}
 	form := routing.FormOfPath(req)
 	if refused.StatusOverride != 0 {

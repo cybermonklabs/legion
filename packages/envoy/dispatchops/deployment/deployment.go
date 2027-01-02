@@ -87,10 +87,15 @@ var ForwardRUM = routing.Declare(Operations, routing.Operation[ForwardRUMInput, 
 			{Condition: apicode.RUMTargetInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.BodyTooLarge, Code: apicode.RequestTooLarge},
 			{Condition: apicode.RUMBatchUnreadable, Code: apicode.RequestBodyUnreadable},
+			{Condition: apicode.RUMBatchFoundNoRoom, Code: apicode.RequestBodiesBusy},
 			{Condition: apicode.RUMBatchRefused, Code: apicode.RUMIntakeRefused},
 			{Condition: apicode.RUMIntakeUnreached, Code: apicode.RUMIntakeUnavailable},
 		},
 	},
+	Answers: routing.AnswerForm{PassedOn: map[string]string{
+		"2XX": "The intake took the batch. The answer has the intake's own status and no body.",
+		"3XX": "The intake answered with a redirect. The answer has the intake's own status, no Location and no body. Dispatch does not follow it.",
+	}},
 })
 
 type ProcessesInput struct {

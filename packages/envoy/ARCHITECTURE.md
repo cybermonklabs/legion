@@ -1696,7 +1696,6 @@ The six share one module, which pins their dependency versions, and one image; t
   A call that a person or an agent needs for their work has a public route, and a program that makes the same call uses that route.
   A call that only these programs make gets an address here, also where a public route still answers it.
   The server does not start with a row whose internal address names no program, or has other path values than the row.
-  That a mount names a program is held by `TestTheInternalCallsStandInTheirOwnDocumentAlone` alone.
 
 - A Legion worker reads its task with `GET /api/internal/agents/{session_id}/task`, which needs no issue and no launch: the proven session is the whole question, and only that session may ask it.
   A session can have several open launches, and the order in which it gets them is fixed: first the one whose text it has read and not reported, the earliest read first, then the one whose text was saved first.

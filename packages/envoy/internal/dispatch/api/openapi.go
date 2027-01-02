@@ -953,6 +953,16 @@ func CallerCodes() []apicode.Code {
 	}
 }
 
+func tokenCodes() []apicode.Code {
+	return []apicode.Code{
+		apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
+		apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
+		apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable, apicode.ProofStoreUnavailable,
+		apicode.ApproveOnlyToken, apicode.ResultsOnlyToken, apicode.ReadOnlyToken, apicode.DelegationOnlyToken, apicode.DeploysOnlyToken,
+		apicode.SignInRequired,
+	}
+}
+
 func RefusalCodes(p routing.Policy, facts RouteFacts) map[string]any {
 	return codeStatuses(operationCodes(p, facts))
 }
@@ -1091,6 +1101,10 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 		if p.RefusesCut && !p.CallerIntrospection {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
+	}
+	if core.CallerKindFactsOf(p.Caller.Kind).SignInAlone {
+		ofAToken := tokenCodes()
+		codes = slices.DeleteFunc(codes, func(code apicode.Code) bool { return slices.Contains(ofAToken, code) })
 	}
 	return codes
 }

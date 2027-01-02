@@ -321,6 +321,9 @@ func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
 			member.AdditionalProperties = statedInPlace(values, t.Elem())
 		case (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) && member.Items != nil:
 			member.Items = statedInPlace(member.Items, t.Elem())
+			if t.Kind() == reflect.Array {
+				member.Nullable, member.MinItems, member.MaxItems = false, nil, nil
+			}
 		}
 		return member
 	}

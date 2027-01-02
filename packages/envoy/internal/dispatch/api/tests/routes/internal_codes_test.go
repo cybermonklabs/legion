@@ -5,6 +5,7 @@ package routes_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchops/deployment"
@@ -38,6 +39,15 @@ func TestACodeOfTheInternalCallsAloneIsNotInThePublicDocument(t *testing.T) {
 	}
 	for _, refusal := range deployment.ForwardRUM.Policy.Refusals {
 		answered[refusal.Code.Name()] = true
+	}
+	ofASignIn := internal.Paths[deployment.ForwardRUM.Ref().Path]["post"].RefusalCodes
+	if _, guarded := ofASignIn[apicode.NoIdentity.Name()]; !guarded {
+		t.Errorf("a call of a browser's sign-in alone states the codes %v, want that of a request with none", ofASignIn)
+	}
+	for code := range ofASignIn {
+		if strings.Contains(code, "TOKEN") {
+			t.Errorf("a call that leaves each token unread states %s", code)
+		}
 	}
 	for _, code := range apicode.All() {
 		_, ofAnInternalCall := internal.Components.RefusalCodes[code.Name()]

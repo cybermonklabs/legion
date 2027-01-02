@@ -239,13 +239,13 @@ func searchRecordsKept(viewerParam string) string {
 	and ` + searchRecordSeenSQL("r", viewerParam)
 }
 
-func searchRecordsPage(viewerParam, place, bound, direction string) string {
+func searchRecordsPage(viewerParam, place, bound, order string) string {
 	kept := searchRecordsKept(viewerParam)
 	return `
-	select counted.total, page.*
+	select counted.total, r.*
 	from (select count(*) from search_records r where ` + kept + `) as counted (total)
 	left join lateral (
-		select r.id::text as id, r.searched_at, r.source, r.caller_kind, r.caller_id, r.client, r.words, r.filters,
+		select r.id::text collate "C" as id, r.searched_at, r.source, r.caller_kind, r.caller_id, r.client, r.words, r.filters,
 		       r.keywords_only, r.page_limit, r.page_offset, r.total, r.broadened, r.shape, r.result_kinds,
 		       r.result_ids, r.fallback_reason, r.embedder, r.text_version, r.steps, r.total_us, r.embed_us,
 		       r.status, r.http_status, r.pipeline_version, r.words_cut, r.degraded, r.degraded_cause,
@@ -253,18 +253,18 @@ func searchRecordsPage(viewerParam, place, bound, direction string) string {
 		from search_records r
 		where ` + kept + `
 		  and ` + place + `
-		order by r.searched_at ` + direction + `, r.id ` + direction + `
+		order by ` + order + `
 		` + bound + `
-	) page on true
-	order by page.searched_at ` + direction + `, page.id collate "C" ` + direction
+	) r on true
+	order by ` + order
 }
 
 const searchRecordsBetween = `($11::timestamptz is null or (r.searched_at, r.id) > ($11, $12::uuid))
 		  and ($13::timestamptz is null or (r.searched_at, r.id) < ($13, $14::uuid))`
 
 var (
-	searchRecordsOldestFirst = searchRecordsPage("$10", searchRecordsBetween, "limit $15 offset $16", "asc")
-	searchRecordsNewestFirst = searchRecordsPage("$10", searchRecordsBetween, "limit $15 offset $16", "desc")
+	searchRecordsOldestFirst = searchRecordsPage("$10", searchRecordsBetween, "limit $15 offset $16", "r.searched_at asc, r.id asc")
+	searchRecordsNewestFirst = searchRecordsPage("$10", searchRecordsBetween, "limit $15 offset $16", "r.searched_at desc, r.id desc")
 )
 
 func (s *Server) pageOfSearchRecords(ctx context.Context, query searchRecordsQuery, after, before *searchedPosition, viewer model.Viewer) ([]searches.SearchRecordRead, int, error) {

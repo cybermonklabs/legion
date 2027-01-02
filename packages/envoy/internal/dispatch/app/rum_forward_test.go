@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -297,6 +298,34 @@ func rejectsWithoutContactingIntake(t *testing.T, forward string) {
 				t.Errorf("refused requests reached the intake %d times", n)
 			}
 		})
+	}
+}
+
+// An address that reads a sign-in alone runs as the cookie's person, whatever token stands beside it, so a token
+// takes none of these from the origin rule (enforceCookieOrigin).
+func TestAWriteOfASignInAloneFromAnotherOriginIsRefusedBesideAToken(t *testing.T) {
+	t.Parallel()
+	handler := rumRouter(t, func(options *routes.AppContextOptions) { options.ServerURL = testRUMDispatchOrigin })
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(testRUMPerson, 0, rumSigningKey, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	for _, route := range apptest.Table(false) {
+		if route.Method == http.MethodGet || !core.CallerKindFactsOf(route.Caller.Kind).SignInAlone {
+			continue
+		}
+		asked++
+		request := httptest.NewRequest(route.Method, testRUMDispatchOrigin+route.Pattern, nil)
+		request.AddCookie(cookie)
+		request.Header.Set("Authorization", "Bearer any-token")
+		request.Header.Set("Origin", "https://elsewhere.example")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		requireRUMRefusal(t, route.Method+" "+route.Pattern, response, http.StatusForbidden, apicode.OriginRefused.Name())
+	}
+	if asked == 0 {
+		t.Error("no write of the table reads a sign-in alone, so the test asked nothing")
 	}
 }
 

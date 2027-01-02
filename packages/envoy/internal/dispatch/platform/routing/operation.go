@@ -3,6 +3,7 @@ package routing
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -61,7 +62,9 @@ type BodyForm struct {
 	WritesContent bool
 }
 
-// AnswerForm is what the output's type does not state of the answers (AnswerSet).
+// AnswerForm is what the output's type does not state of the answers (AnswerSet). PassedOn describes each
+// range of statuses, such as 2XX, that the answer passes on from another server: the document states the
+// ranges in place of the status of the operation's success.
 type AnswerForm struct {
 	Headers            map[string]string
 	Nullable           bool
@@ -71,6 +74,7 @@ type AnswerForm struct {
 	Opaque             string
 	OpaqueContentTypes []string
 	NoETag, TaggedAtV1 string
+	PassedOn           map[string]string
 }
 
 // Generated marks op as an operation whose handler code is generated; only it sets the mark.
@@ -155,6 +159,9 @@ func (op Operation[I, O]) Facts() OperationFacts {
 	var err error
 	if facts.Body, err = shape.requestBody(op.Body); err == nil {
 		facts.Answers, err = op.answers()
+	}
+	if err == nil && op.Huma.RequestBody != nil && facts.Body.Kind == BodyNone && !op.Policy.Undecoded {
+		err = errors.New("its Huma states a RequestBody, and nothing reads one: give the input a Body, or state Undecoded where the module reads the request")
 	}
 	if err != nil {
 		op.refuse(err)

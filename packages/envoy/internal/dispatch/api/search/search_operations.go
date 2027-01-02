@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/google/uuid"
 
@@ -48,9 +49,12 @@ func (h searchHandlers) records(ctx context.Context, in *searches.RecordsInput) 
 	if in.KeywordsOnly.Set {
 		filters.keywordsOnly = &in.KeywordsOnly.Value
 	}
-	behind, place := page.Behind(12)
-	read, total, err := s.readSearchRecords(ctx, viewer, searchRecordsPage("$10", behind, "limit $11", "asc"),
-		append(append(filters.arguments(), access.VisibilityArgument(viewer), page.Fetch()), place...)...)
+	arguments := append(filters.arguments(), access.VisibilityArgument(viewer))
+	viewerParam := lastParameter(arguments)
+	arguments = append(arguments, page.Fetch())
+	behind, place := page.Behind(len(arguments) + 1)
+	read, total, err := s.readSearchRecords(ctx, viewer,
+		searchRecordsPage(viewerParam, behind, "limit "+lastParameter(arguments), page.Order.Terms()), append(arguments, place...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -60,6 +64,8 @@ func (h searchHandlers) records(ctx context.Context, in *searches.RecordsInput) 
 	}
 	return &searches.RecordsAnswer{Body: dispatchwire.List[searches.SearchRecordRead]{Items: records, Total: total, Next: next}}, nil
 }
+
+func lastParameter(arguments []any) string { return "$" + strconv.Itoa(len(arguments)) }
 
 func searchRecordPlace(record searches.SearchRecordRead) keyset.Place {
 	return keyset.Place{keyset.IntegerValue(record.SearchedAt.UnixMicro()), keyset.UUIDValue(uuid.MustParse(record.ID))}

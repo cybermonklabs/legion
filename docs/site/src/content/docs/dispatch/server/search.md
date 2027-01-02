@@ -889,7 +889,7 @@ A keyword search holds the page too, and the count where it sent one; a keyword 
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
 Keep result text out of the record and bound its query text so a record stays within its storage budget.
 When paging search records to a window's end, keep that end at least the search's duration plus `SearchRecordStoreTimeout` before the read, because records are inserted after answers.
-Keep `searchRecordsWindowMax` small, because each page tests every record of its window.
+Keep `RecordsWindowMax` small, because each page tests every record of its window.
 Retry an opened-hit report that arrived before its search record under a new key so a stored `404` is not replayed.
 `PATCH /api/internal/search-records/{id}` stores one hit once: a later report of the same rank, kind and item, also under a new key, is answered with the hit as it was first stored.
 Keep the lock that it takes on the search's record, because no index holds the rule: `POST /api/v2/search-records/{id}/opened-hits` stores a repeated hit again.

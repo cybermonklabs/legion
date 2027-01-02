@@ -60,11 +60,12 @@ func TestTheSetSealsOnItsFirstRead(t *testing.T) {
 
 func TestAnOperationStatesNoFieldThatIsOverwritten(t *testing.T) {
 	for field, state := range map[string]func(*huma.Operation){
-		"MaxBodyBytes":         func(op *huma.Operation) { op.MaxBodyBytes = 1 },
-		"Responses":            func(op *huma.Operation) { op.Responses = map[string]*huma.Response{"200": {}} },
-		"OperationID":          func(op *huma.Operation) { op.OperationID = "read" },
-		"Hidden":               func(op *huma.Operation) { op.Hidden = true },
-		"RequestBody.Required": func(op *huma.Operation) { op.RequestBody = &huma.RequestBody{Required: true} },
+		"MaxBodyBytes":                         func(op *huma.Operation) { op.MaxBodyBytes = 1 },
+		"Responses":                            func(op *huma.Operation) { op.Responses = map[string]*huma.Response{"200": {}} },
+		"OperationID":                          func(op *huma.Operation) { op.OperationID = "read" },
+		"Hidden":                               func(op *huma.Operation) { op.Hidden = true },
+		"RequestBody.Required":                 func(op *huma.Operation) { op.RequestBody = &huma.RequestBody{Required: true} },
+		"a RequestBody, and nothing reads one": func(op *huma.Operation) { op.RequestBody = &huma.RequestBody{} },
 	} {
 		op := scratchOperation(http.MethodGet, "/scratch", Policy{})
 		state(&op.Huma)

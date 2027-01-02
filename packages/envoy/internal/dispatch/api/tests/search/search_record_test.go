@@ -763,7 +763,7 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 // A User-Agent is text the caller wrote, and HTTP lets it hold bytes that are not UTF-8, such as
 // Latin-1's é (0xE9). A search sent with one still stores its one record, a route search and an
 // answerer search alike, and the record's client is valid UTF-8 that keeps the valid start of what
-// was sent, so a client the real-caller rule names by its start (realCallerClientPrefixes) still
+// was sent, so a client the real-caller rule names by its start (searches.RealCallerClientPrefixes) still
 // reads as one.
 func TestASearchRecordIsStoredForAUserAgentThatIsNotUTF8(t *testing.T) {
 	t.Parallel()

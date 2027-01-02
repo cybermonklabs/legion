@@ -575,25 +575,25 @@ func TestTheHumaPartStatesAnAnswersHeaders(t *testing.T) {
 }
 
 // TestTheDocumentStatesTheBodyOfARequestThatItsModuleReads: no field of the input gives the body of such a
-// request, so the document has what the operation states of it, a media type with no schema too. An operation
-// that reads no body may state none, since the document would promise what the server passes over.
+// request, so the document has what the operation states of it, a media type with no schema too. Its answer is
+// another server's, so the document has the ranges of statuses that the operation passes on.
 func TestTheDocumentStatesTheBodyOfARequestThatItsModuleReads(t *testing.T) {
 	batch := &huma.RequestBody{Description: "The batch, as it was written.", Content: map[string]*huma.MediaType{"*/*": {}}}
 	for _, test := range []struct {
-		what          string
-		undecoded     bool
-		body          *huma.RequestBody
-		want, refused string
+		what      string
+		undecoded bool
+		body      *huma.RequestBody
+		want      string
 	}{
-		{"a body that the module reads", true, batch, `{"content":{"*/*":{}},"description":"The batch, as it was written.","required":true}`, ""},
-		{"no body, in a request that the module reads", true, nil, "", ""},
-		{"no body, in a request that the decoder reads", false, nil, "", ""},
-		{"a body that nothing reads", false, batch, "", "its Huma states a RequestBody, and nothing reads one"},
+		{"a body that the module reads", true, batch, `{"content":{"*/*":{}},"description":"The batch, as it was written.","required":true}`},
+		{"no body, in a request that the module reads", true, nil, ""},
+		{"no body, in a request that the decoder reads", false, nil, ""},
 	} {
 		set := routing.NewSet("batches", routing.Policy{})
 		routing.Declare(set, routing.Operation[struct{ routing.Chain }, noteOutput]{
-			Huma:   huma.Operation{Method: http.MethodPost, Path: "/batches", Description: "Hand on a batch.", RequestBody: test.body},
-			Policy: routing.Policy{Undecoded: test.undecoded},
+			Huma:    huma.Operation{Method: http.MethodPost, Path: "/batches", Description: "Hand on a batch.", RequestBody: test.body},
+			Policy:  routing.Policy{Undecoded: test.undecoded},
+			Answers: routing.AnswerForm{PassedOn: map[string]string{"2XX": "The other server took the batch."}},
 		})
 		inputs := testInputs(2)
 		inputs.Operations = nil
@@ -601,21 +601,22 @@ func TestTheDocumentStatesTheBodyOfARequestThatItsModuleReads(t *testing.T) {
 			inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}})
 		}
 		part, err := Build(2, inputs)
-		if test.refused != "" {
-			if err == nil || !strings.Contains(err.Error(), test.refused) {
-				t.Errorf("%s: Build answers %v, want the refusal %q", test.what, err, test.refused)
-			}
-			continue
-		}
 		if err != nil {
 			t.Errorf("%s: %v", test.what, err)
 			continue
 		}
 		var stated struct {
-			Body json.RawMessage `json:"requestBody"`
+			Body    json.RawMessage `json:"requestBody"`
+			Answers map[string]struct {
+				Description string `json:"description"`
+			} `json:"responses"`
 		}
 		if err := json.Unmarshal(part.Paths["/api/v2/batches"]["post"], &stated); err != nil {
 			t.Fatalf("%s: %v", test.what, err)
+		}
+		if statuses := slices.Sorted(maps.Keys(stated.Answers)); !slices.Equal(statuses, []string{"2XX", routing.DefaultAnswer}) ||
+			stated.Answers["2XX"].Description != "The other server took the batch." {
+			t.Errorf("%s: the document states the answers %v, want those of the other server", test.what, stated.Answers)
 		}
 		if test.want != "" {
 			requireJSON(t, test.what, stated.Body, test.want)

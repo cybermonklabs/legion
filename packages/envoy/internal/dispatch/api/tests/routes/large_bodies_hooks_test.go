@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -170,17 +172,24 @@ const refusesAnyBody = "PUT /api/v2/going-runs/{id}/reversal"
 
 const heldGroups = 8
 
-// A route that takes no body reads one only for the key of its request, so it waits only under a key.
+// A route that takes no body reads one only for the key of its request, so it waits only under a key, but
+// for the RUM forward: its module reads the body, which no row of the tour states.
 func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 	t.Parallel()
 	reads := map[string]bool{}
 	for _, route := range apptest.ReadOnlyTable() {
 		reads[route.Method+" "+route.Pattern] = route.BodyLimit.Bytes >= 2*core.LargeBodyBytes &&
-			(route.Body.Kind != requestkit.BodyNoneForTest || usecases.KeyedMethodForTest(route))
+			(route.Body.Kind != requestkit.BodyNoneForTest || usecases.KeyedMethodForTest(route) || route.Undecoded)
 	}
 	var waiting []string
 	steps := map[string][]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
+	forward := testserver.TourStep{
+		Method: http.MethodPost, Pattern: "/rum/forward", Internal: true, Status: http.StatusAccepted,
+		Setup: func(*testing.T, *testserver.RouteTour) testserver.TourRequest {
+			return testserver.TourRequest{Query: url.Values{"ddforward": {platform.RUMIntakePath}}, Body: "a batch", As: testserver.TourPerson("alice")}
+		},
+	}
+	for _, step := range append(testserver.TourSteps(), forward) {
 		if !reads[step.Route()] || step.Route() == refusesAnyBody {
 			continue
 		}
@@ -202,7 +211,7 @@ func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 					if usecases.KeyedMethodForTest(route) {
 						keys = append(keys, uuid.NewString())
 					}
-					if route.Body.Kind == requestkit.BodyNoneForTest {
+					if route.Body.Kind == requestkit.BodyNoneForTest && !route.Undecoded {
 						keys = keys[1:]
 					}
 					want := step.Status
