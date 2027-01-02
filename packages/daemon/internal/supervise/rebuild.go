@@ -11,10 +11,6 @@ import (
 
 const RereadLine = "supervise: the claim was read again from the store after a refused write"
 
-const AwaitsResultLine = "supervise: the task's confirmation rests on no result of its prompt; it waits for that result, and the task goes out again if none comes"
-
-const ResentInDoubtLine = "supervise: no result came for a task whose confirmation was in doubt; it is taken back and goes out again"
-
 const rereadFailedLine = "supervise: the claim could not be read again from the store after a refused write"
 
 var rereadFailed = storeFailureLines{

@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"slices"
 	"time"

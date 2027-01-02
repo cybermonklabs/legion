@@ -1069,9 +1069,7 @@ func (s legacyTaskWorkflow) processes(issue string, input dispatch.TaskWorkflowI
 		if i < 0 {
 			continue
 		}
-		var deliveryID string
 		if delivery := s.DeliveryForRun(run); delivery != nil {
-			deliveryID = delivery.ID
 		}
 		for _, launch := range attempt.Launches {
 			for _, worker := range s.Claims {
@@ -1081,7 +1079,7 @@ func (s legacyTaskWorkflow) processes(issue string, input dispatch.TaskWorkflowI
 				processes = append(processes, store.ImportedTaskProcess{
 					TaskLaunch:      claim.TaskLaunch{Issue: issue, Task: importedTaskKey(input.Plan.Tasks[i].WorkflowTask), Attempt: attempt.ID, Launch: launch.Number},
 					TaskLaunchProof: claim.TaskLaunchProof{TeamRun: attempt.TeamRun, BindingID: launch.BindingID},
-					Claim:           worker.Token, Session: worker.Session, Generation: worker.Generation, DeliveryID: deliveryID,
+					Claim:           worker.Token, Session: worker.Session, Generation: worker.Generation,
 				})
 			}
 		}

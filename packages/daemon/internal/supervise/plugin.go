@@ -2,8 +2,6 @@ package supervise
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"

@@ -141,7 +141,6 @@ func (e *Engine) OwnersStepTask(ctx context.Context, tx pgx.Tx, key string, toke
 
 type ownerOwing struct {
 	issue record.Issue
-	claim record.RoleClaim
 	step  owedStep
 }
 
@@ -166,5 +165,5 @@ func (e *Engine) ownersOwedStep(ctx context.Context, tx pgx.Tx, key string, toke
 	if err != nil || !ok {
 		return nil, err
 	}
-	return &ownerOwing{issue: *issue, claim: *c, step: owed}, nil
+	return &ownerOwing{issue: *issue, step: owed}, nil
 }

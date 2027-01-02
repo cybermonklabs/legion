@@ -92,7 +92,7 @@ func idleImplementer(t *testing.T, h *harness) claim.Token {
 	m, _ := h.supervisor.Machine(token)
 	for _, event := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: token, Generation: m.Claim().Generation},
-		supervise.StreamTurnEnd{Claim: token, Generation: m.Claim().Generation},
+		supervise.StreamTurnEnd{Claim: token},
 	} {
 		if err := m.Handle(h.ctx, event); err != nil {
 			t.Fatalf("a turn of %s: %v", token, err)

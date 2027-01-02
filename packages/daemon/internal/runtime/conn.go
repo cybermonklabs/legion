@@ -2,13 +2,10 @@ package runtime
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type Send struct {
@@ -16,27 +13,7 @@ type Send struct {
 	ID       string
 }
 
-const SendSeparator = "."
-
-func NewSend(delivery string) Send {
-	return Send{Delivery: delivery, ID: delivery + SendSeparator + rand.Text()}
-}
-
-func SendDelivery(id string) string {
-	at := strings.LastIndex(id, SendSeparator)
-	if at < 0 {
-		return ""
-	}
-	return id[:at]
-}
-
-var ErrPromptWritten = errors.New("runtime: prompt written before connection closed")
-
 var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
-
-var ErrWorkerEventUnavailable = errors.New("runtime: the prompt could not be recorded on the worker lane")
-
-var ErrPromptUnanswered = errors.New("the prompt was written and no answer came within its wait")
 
 func RefusalReason(err error) string {
 	var refusal interface{ RefusalReason() string }
@@ -68,7 +45,6 @@ type Conn interface {
 	Compact(ctx context.Context, customInstructions string, bound time.Duration) error
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
 	AgentSecretsToken(ctx context.Context) (string, error)
-	Sequence() uint64
 }
 
 type Conns interface {

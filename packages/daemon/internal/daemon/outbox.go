@@ -59,16 +59,15 @@ import (
 )
 
 const (
-	outboxDeliveryPrefix = "outbox:"
-	outboxLease          = 30 * time.Second
-	outboxSettleTimeout  = 5 * time.Second
-	releaseHoldSpacing   = 30 * time.Second
-	heldWarnAfter        = 2 * time.Minute
-	messageReadSkew      = 5 * time.Second
-	waitWarnAttempts     = 7
-	branchRowTimeout     = 30 * time.Second
-	firstPublishAcquire  = 30 * time.Second
-	firstPublishWrite    = 5 * time.Second
+	outboxLease         = 30 * time.Second
+	outboxSettleTimeout = 5 * time.Second
+	releaseHoldSpacing  = 30 * time.Second
+	heldWarnAfter       = 2 * time.Minute
+	messageReadSkew     = 5 * time.Second
+	waitWarnAttempts    = 7
+	branchRowTimeout    = 30 * time.Second
+	firstPublishAcquire = 30 * time.Second
+	firstPublishWrite   = 5 * time.Second
 )
 
 type outbox struct {
@@ -4036,17 +4035,6 @@ func (r *outbox) waitForMarkedMergerStart(ctx context.Context, row record.Outbox
 		}
 	}
 	return nil
-}
-
-func wakeReason(kind, detail string) string {
-	switch {
-	case kind == "":
-		return ""
-	case detail == "":
-		return "wake " + kind
-	default:
-		return "wake " + kind + ": " + detail
-	}
 }
 
 func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload record.SuperviseRequest) error {

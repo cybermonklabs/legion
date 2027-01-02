@@ -22,14 +22,12 @@ import (
 	worksession "github.com/sjawhar/legion/daemon/internal/core/workflow/session"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
-	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 type ClaimState string
@@ -180,13 +178,6 @@ type EntryHandshake struct {
 	Generation  uint64
 	QueuedAt    time.Time
 	ConfirmedAt time.Time
-}
-
-func (h EntryHandshake) queued(entry int64, generation uint64, at time.Time) EntryHandshake {
-	if h.Entry == entry && h.Generation == generation {
-		return h
-	}
-	return EntryHandshake{Entry: entry, Generation: generation, QueuedAt: at}
 }
 
 type StepRecord struct {
@@ -369,8 +360,6 @@ type Timeouts struct {
 	ClaimWrite            time.Duration
 }
 
-const PendingTaskHold = "the claim's pending task"
-
 type Deps struct {
 	Runtime                 runtime.Runtime
 	Conns                   runtime.Conns
@@ -515,15 +504,11 @@ func (e *RefusedError) Error() string {
 
 func (e *RefusedError) Unwrap() error { return e.Err }
 
-var ErrDeliveryPending = wait.New("a delivery is already pending")
-
 var ErrForeignUpdateRound = errors.New("the answer names an update round this claim is not in")
 
 var ErrLeftPodRound = errors.New("the answer comes from a process in another pod than the update round's own")
 
 var ErrRetryNotTheController = errors.New("the operator's retry does not relaunch the daemon's controller")
-
-var ErrNoSuchDelivery = errors.New("the claim holds no such delivery")
 
 var ErrOtherDelivery = errors.New("the claim's row holds another delivery")
 
@@ -629,13 +614,6 @@ type Machine struct {
 	section               string
 	launchWritten         chan struct{}
 }
-
-const (
-	doubtEventRefusedWrite = "refused claim write"
-	doubtEventRestart      = "daemon restart"
-	doubtEventQuestion     = "restart question"
-	doubtEventUnanswered   = "unanswered prompt"
-)
 
 type armed struct {
 	seq    uint64
@@ -3991,8 +3969,6 @@ func (m *Machine) putStep(ctx context.Context, step StepRecord) error {
 	}
 	return nil
 }
-
-const openCallsHeld = 64
 
 func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	if !HoldsCapability(c.State) && len(c.CapabilityHash) != 0 {

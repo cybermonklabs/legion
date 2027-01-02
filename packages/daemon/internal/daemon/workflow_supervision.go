@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -255,8 +254,6 @@ func architectDyingNotice(c supervise.Claim, limits supervise.Limits) record.Not
 		},
 	}
 }
-
-const stallBackstopNotice = "worker-stalled"
 
 func (w *workflowRuntime) releaseReadied(ctx context.Context) {
 	for {

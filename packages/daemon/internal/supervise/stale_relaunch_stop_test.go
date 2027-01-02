@@ -296,7 +296,7 @@ func (s staleTurn) nextBoot(t *testing.T) {
 			if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true}); err != nil {
 				t.Fatalf("the reconnected shim's hello = %v, want nil", err)
 			}
-			h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: h.generation()})
+			h.must(StreamTurnEnd{Claim: h.token, Number: 1})
 		}
 	}
 	if p := h.claim().Pending; p != nil && !p.ConfirmedAt.IsZero() {

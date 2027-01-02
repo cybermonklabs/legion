@@ -8,15 +8,11 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -43,8 +39,7 @@ type StreamTurnStart struct {
 
 // StreamTurnEnd is the end of the claim's turn. Generation is the launch that ended it, 0 from a stream that does not say it.
 type StreamTurnEnd struct {
-	Claim      claim.Token
-	Generation uint64
+	Claim claim.Token
 }
 
 type TimerKind string
@@ -521,7 +516,6 @@ func TakesCompaction(state ClaimState) bool {
 
 const (
 	noProcess     = "no process of this claim is running"
-	noSend        = "no prompt is sent in this state"
 	failedClaim   = "the claim failed; what happens to it next is not the supervisor's decision"
 	notRegistered = "the agent has not registered"
 )
@@ -847,11 +841,6 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 	return m.probe(ctx, nothing, TimerProbe, m.deps.Timeouts.Probe)
 }
 
-var laneUnavailable = storeFailureLines{
-	failed:  "supervise: the daemon's store could not record the prompt on the worker lane; the prompt was never sent and the delivery waits",
-	stopped: "supervise: the daemon's stop cut short the record of the prompt on the worker lane; the prompt was never sent and the delivery waits",
-}
-
 func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 	m.lostCompaction = nil
 	m.claim.State = StateWorking
@@ -935,10 +924,6 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 	}
 	return nil
 }
-
-const restoredDoubtTurnLog = "supervise: the agent is in a prompt at the bound of a task whose confirmation is in doubt; the claim is recorded working for that prompt's turn, and the bound counts again from its end"
-
-const waitedOutTurnLog = "supervise: the shim answered the send from its record of the task's prompt, whose wait for its turn ran out; the agent holds that prompt, and the claim is recorded working for its turn"
 
 func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 	return m.probe(ctx, func(context.Context) error {

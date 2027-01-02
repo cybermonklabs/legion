@@ -473,7 +473,7 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 	generation := old.launch.ProcessGeneration
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: old.launch.Claim, DeliveryID: pending.ID},
-		supervise.StreamTurnEnd{Claim: old.launch.Claim, Number: 1, Generation: generation},
+		supervise.StreamTurnEnd{Claim: old.launch.Claim, Number: 1},
 		supervise.StreamPromptResult{Claim: old.launch.Claim, DeliveryID: pending.ID, SendID: send, AgentInvoked: true,
 			Status: "completed", Generation: generation},
 	} {

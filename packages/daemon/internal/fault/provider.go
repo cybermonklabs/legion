@@ -1,10 +1,7 @@
 package fault
 
 import (
-	"errors"
-	"fmt"
 	"net/http"
-	"strconv"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
@@ -18,32 +15,6 @@ const (
 	CostCap     = "cost_cap"
 	NoRoute     = "no_route"
 )
-
-func ProviderTurn(status int, code string, err error) *Error {
-	in := providerInput{status: status, code: code}
-	if status != 0 && code != CostCap && code != NoRoute {
-		in.statusText = strconv.Itoa(status)
-	}
-	f := classifyRules(ProviderBoundary, Turn, err, providerRows[:], in)
-	cause := "a provider error"
-	switch f.Code {
-	case CyberPolicy:
-		cause = "OpenAI's cyber_policy refusal of this session's content"
-	case CostCap:
-		cause = "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"
-	case NoRoute:
-		cause = "no model this session may use can serve its turn (no_route)"
-	}
-	if in.statusText != "" {
-		cause += " (HTTP " + in.statusText + ")"
-	}
-	if err == nil {
-		f.Err = errors.New(cause)
-	} else {
-		f.Err = fmt.Errorf("%s: %w", cause, err)
-	}
-	return f
-}
 
 type providerInput struct {
 	status     int

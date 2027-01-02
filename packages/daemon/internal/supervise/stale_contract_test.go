@@ -105,7 +105,7 @@ func TestAStalePluginBelowTheUpdateContractMovesOnlyForWorkItOwes(t *testing.T) 
 		h.wantState(StateWorking)
 		h.wantCalls("Resume", 0)
 
-		h.mustQuiet(StreamTurnEnd{Claim: h.token, Generation: h.generation(), Number: 1})
+		h.mustQuiet(StreamTurnEnd{Claim: h.token, Number: 1})
 
 		h.wantState(StateLaunching)
 		h.wantCalls("Resume", 1)

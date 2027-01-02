@@ -211,7 +211,7 @@ func TestARepeatedWakeStartsOneProcessAndOneTurn(t *testing.T) {
 			for _, event := range []supervise.Event{
 				supervise.StreamTurnStart{Claim: worker, DeliveryID: send.Delivery},
 				supervise.RequestTurnOutcome{Claim: worker, Generation: generation, Sequence: turn},
-				supervise.StreamTurnEnd{Claim: worker, Generation: generation},
+				supervise.StreamTurnEnd{Claim: worker},
 				supervise.StreamPromptResult{Claim: worker, Generation: generation, DeliveryID: send.Delivery, AgentInvoked: true, Status: "completed"},
 			} {
 				if !r.sup.post(worker, event) {

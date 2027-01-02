@@ -276,7 +276,7 @@ func TestTheFirstTurnEndOfAFreshShimEndsItsTurnAfterARelaunchTheTurnsOwnEndCause
 	ran := h.generation()
 	h.oweNextTask()
 
-	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
+	h.must(StreamTurnEnd{Claim: h.token, Number: 1})
 
 	fresh := h.generation()
 	if fresh == ran {
@@ -289,7 +289,7 @@ func TestTheFirstTurnEndOfAFreshShimEndsItsTurnAfterARelaunchTheTurnsOwnEndCause
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token, Number: 1, Generation: fresh})
+	h.mustQuiet(StreamTurnEnd{Claim: h.token, Number: 1})
 
 	h.wantState(StateIdle)
 }
@@ -304,7 +304,7 @@ func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierR
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	ran := h.generation()
 	h.oweNextTask()
-	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
+	h.must(StreamTurnEnd{Claim: h.token, Number: 1})
 	fresh := h.generation()
 	h.connect()
 	h.must(RequestRegister{Claim: h.token, Generation: fresh, Session: session, SessionFile: sessionFile,
@@ -317,11 +317,11 @@ func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierR
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
 
-	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
+	h.must(StreamTurnEnd{Claim: h.token, Number: 1})
 
 	h.wantState(StateWorking)
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token, Number: 1, Generation: fresh})
+	h.mustQuiet(StreamTurnEnd{Claim: h.token, Number: 1})
 
 	h.wantState(StateIdle)
 }
@@ -335,7 +335,7 @@ func TestAnUnseenTurnEndOfARunTheClaimHasLeftEndsNoTurnOfTheRunItRunsNow(t *test
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	ran := h.generation()
 	h.oweNextTask()
-	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
+	h.must(StreamTurnEnd{Claim: h.token, Number: 1})
 	fresh := h.generation()
 	h.connect()
 	h.must(RequestRegister{Claim: h.token, Generation: fresh, Session: session, SessionFile: sessionFile,
@@ -344,7 +344,7 @@ func TestAnUnseenTurnEndOfARunTheClaimHasLeftEndsNoTurnOfTheRunItRunsNow(t *test
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
 
-	h.must(StreamTurnEnd{Claim: h.token, Number: 2, Generation: ran})
+	h.must(StreamTurnEnd{Claim: h.token, Number: 2})
 
 	h.wantState(StateWorking)
 	if took := h.m.turnEndTaken; took.number != 1 || took.generation != ran {

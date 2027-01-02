@@ -945,7 +945,6 @@ type ImportedTaskProcess struct {
 	Claim      string
 	Session    string
 	Generation uint64
-	DeliveryID string
 }
 
 func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess, opened ...LegacyTaskRun) error {

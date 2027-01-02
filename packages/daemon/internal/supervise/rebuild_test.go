@@ -1529,7 +1529,7 @@ func TestATurnEndWhileTheReadOfTheClaimIsOwedIsNotDropped(t *testing.T) {
 		t.Fatal("the refused write left no read owed, so no event of this test is held by one")
 	}
 
-	err := h.handle(StreamTurnEnd{Claim: h.token, Number: 1, Generation: h.generation()})
+	err := h.handle(StreamTurnEnd{Claim: h.token, Number: 1})
 
 	if err == nil {
 		t.Fatalf("the turn end was answered with no error while the read was owed, so the shim reads it as recorded and holds it no more: dropped %+v", h.m.rereadDropped)

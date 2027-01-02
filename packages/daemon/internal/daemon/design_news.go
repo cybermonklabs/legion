@@ -456,10 +456,9 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 }
 
 type startNews struct {
-	task       string
-	news       []byte
-	says       bool
-	roundNamed bool
+	task string
+	news []byte
+	says bool
 }
 
 func (r *outbox) newsOfStart(ctx context.Context, tx pgx.Tx, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
@@ -473,7 +472,7 @@ func (r *outbox) newsOfStart(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return startNews{}, err
 	}
 	if carried.Empty() {
-		return startNews{task: payload.Task, roundNamed: roundNamed}, nil
+		return startNews{task: payload.Task}, nil
 	}
 	if payload.News && workflow.NamesTheRound(payload.Role) && !roundNamed {
 		if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, &payload); err != nil {
@@ -482,7 +481,7 @@ func (r *outbox) newsOfStart(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		roundNamed = true
 	}
 	sent, err := renderNews(ctx, tx, r.records, r.gatedSteps, token, carried, nil, roundNamed, r.now)
-	return startNews{task: sent.task, news: sent.news, says: sent.says, roundNamed: roundNamed}, err
+	return startNews{task: sent.task, news: sent.news, says: sent.says}, err
 }
 
 func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, issue record.Issue, role claim.Role,

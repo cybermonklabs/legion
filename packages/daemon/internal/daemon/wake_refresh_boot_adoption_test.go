@@ -80,7 +80,7 @@ func TestTheBootAdoptsOlderPluginSessionsThatOweNoWorkAndKeepsThemPastTheOpenTur
 		kept("after the boot and a whole sweep", c, state)
 	}
 
-	r.handle(turning.Token, supervise.StreamTurnEnd{Claim: turning.Token, Generation: turning.Generation})
+	r.handle(turning.Token, supervise.StreamTurnEnd{Claim: turning.Token})
 	r.awaitFullSweep()
 	for _, c := range adopted {
 		state := c.State

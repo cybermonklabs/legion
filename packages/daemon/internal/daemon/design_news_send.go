@@ -14,24 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func heldNews(c supervise.Claim, news []byte) (record.DeliveryNews, error) {
-	var carried record.DeliveryNews
-	if err := json.Unmarshal(news, &carried); err != nil {
-		return record.DeliveryNews{}, fmt.Errorf("decode the news the task held for %s carries: %w", c.Token, err)
-	}
-	return carried, nil
-}
-
 type renderedNews struct {
-	task    string
-	news    []byte
-	says    bool
-	dropped []string
+	task string
+	news []byte
+	says bool
 }
 
 func renderNews(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, reader claim.Token,
@@ -46,7 +35,7 @@ func renderNews(ctx context.Context, tx pgx.Tx, records record.Store, steps []re
 			body, round = cut, sentences
 		}
 	}
-	rendered := renderedNews{task: paragraphs(body, sent.text) + round, says: sent.says, dropped: sent.dropped}
+	rendered := renderedNews{task: paragraphs(body, sent.text) + round, says: sent.says}
 	switch {
 	case sent.kept.Empty():
 	case encoded != nil && !sent.rewritten && len(sent.kept.Items) == len(carried.Items) &&

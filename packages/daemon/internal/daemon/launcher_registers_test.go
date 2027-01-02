@@ -616,7 +616,7 @@ func TestATurnThatEndedIsNotStartedByAStateThatTellsItAgain(t *testing.T) {
 	r := newOpenedRig(t, claim.RoleImplementer)
 	r.tells(openedPod, 1, "", "")
 	r.want(r.tells(openedPod, 1, conversation, "turn-1"), supervise.StateWorking, conversation)
-	if err := r.machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: r.token, Generation: 1}); err != nil {
+	if err := r.machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: r.token}); err != nil {
 		t.Fatal(err)
 	}
 	r.want(r.tells(openedPod, 1, conversation, "turn-1"), supervise.StateIdle, conversation)

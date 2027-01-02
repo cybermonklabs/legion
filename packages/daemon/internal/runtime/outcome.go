@@ -1,7 +1,5 @@
 package runtime
 
-import "errors"
-
 type Outcome string
 
 const (
@@ -27,12 +25,4 @@ func Outcomes() []Outcome {
 		OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeNoTurnRun, OutcomeProviderError,
 		OutcomeProcessDied, OutcomePodFailed, OutcomeLaunchFailed, OutcomeNeverRegistered, OutcomeStalePlugin,
 		OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}
-}
-
-func RefusalOutcome(err error) Outcome {
-	var minted interface{ RefusalOutcome() Outcome }
-	if errors.As(err, &minted) {
-		return minted.RefusalOutcome()
-	}
-	return OutcomeUnrecognised
 }

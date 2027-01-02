@@ -344,7 +344,7 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 			told, imported := proof.BindingID, store.ImportedTaskProcess{TaskLaunch: launch, TaskLaunchProof: proof,
 				Claim: string(worker), Session: session, Generation: generation}
 			if tc.queued {
-				told, imported.DeliveryID = bootStoreQueuedDelivery, bootStoreQueuedDelivery
+				told, _ = bootStoreQueuedDelivery, bootStoreQueuedDelivery
 				if _, err := p.st.PutClaimAndDelivery(p.ctx, left, supervise.Delivery{ID: bootStoreQueuedDelivery,
 					Task: "Build it as the earlier release asked.", Role: left.Role, Phase: phase.Implementing, Generation: 1, Entry: 7,
 					PlanTask: "build", QueuedAt: time.Now().UTC().Add(-time.Minute)}); err != nil {

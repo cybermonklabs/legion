@@ -1627,17 +1627,6 @@ func instant(t time.Time) *time.Time {
 	return &t
 }
 
-func orFalse(value *bool) bool {
-	return value != nil && *value
-}
-
-func orZeroInt(value *int64) int64 {
-	if value == nil {
-		return 0
-	}
-	return *value
-}
-
 func orZero(t *time.Time) time.Time {
 	if t == nil {
 		return time.Time{}

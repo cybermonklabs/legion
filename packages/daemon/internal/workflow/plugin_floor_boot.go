@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (e *Engine) olderPluginTask(ctx context.Context, tx pgx.Tx, fact intake.OlderPluginTask) (intake.Result, error) {

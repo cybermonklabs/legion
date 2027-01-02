@@ -34,8 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
-	"github.com/sjawhar/legion/daemon/internal/workerevent"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type overrides struct {

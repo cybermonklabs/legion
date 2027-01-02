@@ -541,11 +541,6 @@ type LauncherStopResult struct {
 	Error      string `json:"error,omitempty"`
 }
 
-const (
-	PromptStatusCompleted = "completed"
-	PromptStatusAborted   = "aborted"
-)
-
 type WorkspaceWork struct {
 	ID          string   `json:"id"`
 	Issue       string   `json:"issue"`

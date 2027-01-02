@@ -3,7 +3,6 @@ package supervise
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -92,8 +91,6 @@ func backgroundKind(kind string) string {
 	}
 	return ""
 }
-
-const relaunchTaskPrefix = "relaunch:"
 
 // ServedRole is the built-in role whose program and way to get a task the agent of this claim has. It is
 // empty for a role of a plan or a repository that has not started yet.

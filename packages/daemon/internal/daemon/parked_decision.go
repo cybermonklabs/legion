@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -19,17 +18,6 @@ import (
 )
 
 const parkedDecisionSource = "parked-decision"
-
-func keptJSON(kept *record.KeptDecisions) ([]byte, error) {
-	if kept == nil {
-		return nil, nil
-	}
-	encoded, err := json.Marshal(kept)
-	if err != nil {
-		return nil, fmt.Errorf("encode the decisions a start's task names: %w", err)
-	}
-	return encoded, nil
-}
 
 func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice record.Notice, key string, row int64) error {
 	decision, ok := record.SpecDecision(notice.Kind)

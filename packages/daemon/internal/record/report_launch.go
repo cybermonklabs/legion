@@ -55,24 +55,6 @@ func AcknowledgeReportLaunch(ctx context.Context, tx pgx.Tx, launch ReportLaunch
 	return ready, err
 }
 
-func ChooseReportLaunch(ctx context.Context, tx pgx.Tx, launch ReportLaunch) (ReportLaunch, bool, error) {
-	row := tx.QueryRow(ctx, `
-		insert into workflow_report_launches (issue,run,launch,claim,role,session,binding_id,given)
-		values ($1,$2,$3,$4,$5,$6,$7,false)
-		on conflict (run,launch) do update set given=coalesce(workflow_report_launches.given,workflow_report_launches.prepared),
-			task_context=case when coalesce(workflow_report_launches.given,workflow_report_launches.prepared)
-				then coalesce(workflow_report_launches.task_context,$8::jsonb) end
-		where not workflow_report_launches.retired and workflow_report_launches.session=excluded.session
-		returning `+reportLaunchColumns+`, given`, launch.Issue, launch.Run, launch.Launch, launch.Claim, launch.Role, launch.Session, launch.BindingID, launch.TaskContext)
-	var got ReportLaunch
-	var given bool
-	err := row.Scan(&got.Issue, &got.Run, &got.Launch, &got.Claim, &got.Role, &got.Session, &got.BindingID, &got.TaskContext, &got.Retired, &given)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ReportLaunch{}, false, nil
-	}
-	return got, given, err
-}
-
 func GivenReportLaunch(ctx context.Context, tx pgx.Tx, run string) (ReportLaunch, bool, error) {
 	row := tx.QueryRow(ctx, `select `+reportLaunchColumns+` from workflow_report_launches
 		where run=$1 and given and not retired order by launch desc limit 1`, run)
