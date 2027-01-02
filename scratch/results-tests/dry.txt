@@ -1,0 +1,159 @@
+ci_reads_at_boot_e2e_test.go:684: ? apitest.??(key)
+ci_staged_cutover_e2e_test.go:73: ? apitest.??(key)
+github_callers_test.go:358: GET apitest.ChecksPath(issue.Key)
+ordinary_ci_repo_settlement_test.go:88: GET apitest.ChecksPath(key)
+results_ci_from_events_e2e_test.go:94: ? apitest.??(issue)
+results_ci_missing_e2e_test.go:69: ? apitest.??(issue)
+results_rules_attempts_e2e_test.go:278: GET apitest.ChecksPath(issue)
+results_rules_attempts_event_e2e_test.go:240: GET apitest.ChecksPath(issue)
+results_rules_cost_e2e_test.go:556: ? apitest.??(issue)
+results_rules_cost_event_e2e_test.go:471: ? apitest.??(issue)
+results_rules_dispatch_e2e_test.go:223: GET apitest.ChecksPath(issue)
+results_rules_e2e_test.go:1147: GET apitest.ChecksPath(issue)
+results_rules_e2e_test.go:1729: ? apitest.??(issue)
+results_rules_event_e2e_test.go:597: ? apitest.??(issue)
+SUBJECT cmd/dispatch/twobuild_versions_test.go
+unreadable_rows_e2e_test.go:1532: ? apitest.??(issue)
+unreadable_rows_tester_seed_e2e_test.go:474: ? apitest.??(key)
+SUBJECT cmd/dispatch/version_read_back_test.go
+SUBJECT internal/dispatch/api/apitest/as_of_equality.go
+api/apitest/deploys.go:62: GET ChecksPath(issue)
+api/apitest/references_access_world.go:754: POST ResultsPath(s.world.keys[issue])
+api/apitest/results.go:82: GET ChecksPath(issue)
+api/apitest/results_after_merge_rig.go:473: GET ChecksPath(issue)
+api/apitest/results_branch_newest.go:22: POST ResultsPath(issue)
+api/apitest/results_each_head.go:47: ? ??(issue)
+api/apitest/results_retract.go:23: POST ResultsPath(issue)
+SUBJECT internal/dispatch/api/apitest/testserver/as_of_equality.go
+SUBJECT internal/dispatch/api/apitest/testserver/module_checks.go
+api/apitest/testserver/private_project_sweep.go:30: POST apitest.ResultsPath(issue)
+SUBJECT internal/dispatch/api/apitest/testserver/read_class_drive.go
+api/apitest/testserver/results.go:43: POST apitest.ResultsPath(issue)
+api/apitest/testserver/results.go:48: POST apitest.ResultsPath(issue)
+api/apitest/testserver/results_ci_record_reads.go:19: ? apitest.??(issue)
+SUBJECT internal/dispatch/api/apitest/testserver/routes_v2_tour_issues.go
+api/tests/access/limited_member_public_projects_test.go:165: ? apitest.??(work)
+api/tests/artifacts/version_schema_admission_test.go:172: ? apitest.??(d.checks.Key)
+api/tests/checks/check_states_parts_test.go:259: GET apitest.ChecksPath(rig.Issue)
+api/tests/checks/direct_schema_decisions_results_test.go:101: POST apitest.ResultsPath(issue.Key)
+api/tests/checks/direct_schema_decisions_results_test.go:117: GET apitest.ChecksPath(issue.Key)
+api/tests/checks/gate_results_record_test.go:298: ? apitest.??(r.issue)
+api/tests/checks/gate_results_record_test.go:299: ? apitest.??(r.issue)+"?at="
+api/tests/checks/gate_results_record_test.go:301: ? apitest.??(r.issue)+"?at="
+api/tests/checks/gate_results_record_test.go:700: ? apitest.??(r.issue)
+api/tests/checks/gate_results_record_test.go:701: ? apitest.??(r.issue)+"?at="
+api/tests/checks/gate_results_record_test.go:703: ? apitest.??(r.issue)+"?at="
+api/tests/checks/result_role_test.go:43: ? apitest.??(issue)
+api/tests/checks/result_role_test.go:84: ? apitest.??(issue)
+api/tests/checks/result_role_test.go:176: ? apitest.??(issue)
+api/tests/checks/result_role_test.go:239: ? apitest.??(issue)
+api/tests/checks/result_role_test.go:327: ? apitest.??(issue)
+api/tests/checks/result_role_test.go:512: ? apitest.??(issue)
+api/tests/checks/result_role_test.go:527: POST apitest.ResultsPath(issue)
+api/tests/checks/result_role_test.go:536: POST apitest.ResultsPath(issue)
+api/tests/checks/result_role_test.go:540: POST apitest.ResultsPath(issue)
+api/tests/checks/results_branch_newest_test.go:76: GET apitest.ChecksPath(r.issue)
+api/tests/checks/results_branch_newest_test.go:246: ? apitest.??(rig.issue)
+api/tests/checks/results_branch_newest_test.go:322: POST apitest.ResultsPath(issue.Key)
+api/tests/checks/results_branch_newest_test.go:370: POST apitest.ResultsPath(rig.issue)
+api/tests/checks/results_branch_newest_test.go:403: POST apitest.ResultsPath(rig.issue)
+api/tests/checks/results_branch_newest_test.go:424: POST apitest.ResultsPath(rig.issue)
+api/tests/checks/results_branch_newest_test.go:524: GET apitest.ChecksPath(rig.issue)
+api/tests/checks/results_branch_newest_test.go:772: GET apitest.ChecksPath(issue)
+api/tests/checks/results_carry_test.go:19: ? apitest.??(apitest.CarryIssue)
+api/tests/checks/results_ci_at_commit_test.go:89: ? apitest.??(issue.Key)
+api/tests/checks/results_ci_bridge_test.go:245: POST apitest.ResultsPath(issue.Key)
+api/tests/checks/results_ci_each_head_test.go:182: GET apitest.ChecksPath(issue)
+api/tests/checks/results_ci_each_head_test.go:303: GET apitest.ChecksPath(issue.Key)
+api/tests/checks/results_ci_each_repository_test.go:98: ? apitest.??(r.issue)
+api/tests/checks/results_ci_listener_test.go:837: ? apitest.??(issue.Key)
+api/tests/checks/results_ci_record_test.go:312: GET apitest.ChecksPath(key)
+api/tests/checks/results_ci_unread_test.go:53: ? apitest.??(issue.Key)
+api/tests/checks/results_ci_unread_test.go:96: ? apitest.??(issue.Key)
+api/tests/checks/results_currency_test.go:32: ? apitest.??(issue)
+api/tests/checks/results_cut_short_test.go:128: GET apitest.ChecksPath(issue)
+api/tests/checks/results_cut_short_test.go:148: GET apitest.ChecksPath(issue)
+api/tests/checks/results_cut_short_test.go:207: GET apitest.ChecksPath(issue)
+api/tests/checks/results_cut_short_test.go:228: GET apitest.ChecksPath(issue)
+api/tests/checks/results_cut_short_test.go:263: GET apitest.ChecksPath(issue)
+api/tests/checks/results_cut_short_test.go:377: GET apitest.ChecksPath(issue)
+api/tests/checks/results_daemon_fixtures_test.go:252: GET apitest.ChecksPath(issue)
+api/tests/checks/results_delivery_currency_test.go:669: ? apitest.??(r.issue)
+api/tests/checks/results_delivery_currency_test.go:724: ? apitest.??(r.issue)+"?exclude=results"
+api/tests/checks/results_dependency_keys_test.go:651: GET apitest.ChecksPath(f.issue)
+api/tests/checks/results_failed_discovery_test.go:1718: ? apitest.??(r.issue)
+api/tests/checks/results_held_commits_test.go:82: GET apitest.ChecksPath(r.issue.Key)
+api/tests/checks/results_latency_test.go:35: GET apitest.ChecksPath(issue)
+api/tests/checks/results_latency_test.go:210: GET apitest.ChecksPath(issue.Key)
+api/tests/checks/results_latency_test.go:260: GET apitest.ChecksPath(issue)
+api/tests/checks/results_log_fields_test.go:146: GET apitest.ChecksPath(issue.Key)
+api/tests/checks/results_many_heads_test.go:104: GET apitest.ChecksPath(issue)+"?at="
+api/tests/checks/results_merged_heads_test.go:38: GET apitest.ChecksPath(issue)
+api/tests/checks/results_merged_order_test.go:150: GET apitest.ChecksPath(r.issue)
+api/tests/checks/results_observed_tree_test.go:30: ? apitest.??(issue.Key)
+api/tests/checks/results_other_repository_test.go:148: GET apitest.ChecksPath(issue)
+api/tests/checks/results_other_repository_test.go:297: GET apitest.ChecksPath(issue)
+api/tests/checks/results_owner_lock_test.go:185: GET apitest.ChecksPath(rig.issue)
+api/tests/checks/results_owner_repo_test.go:122: ? apitest.??(parent)
+api/tests/checks/results_pass_and_fail_test.go:76: ? apitest.??(r.Issue)
+api/tests/checks/results_pass_test.go:30: GET apitest.ChecksPath(issue)
+api/tests/checks/results_pin_test.go:296: ? apitest.??(child)
+api/tests/checks/results_pin_test.go:321: ? apitest.??(child)
+api/tests/checks/results_pin_test.go:719: POST apitest.ResultsPath(issue)
+api/tests/checks/results_read_only_test.go:797: GET apitest.ChecksPath(issue)
+api/tests/checks/results_read_only_test.go:1432: GET apitest.ChecksPath(issueKey)
+api/tests/checks/results_serves_test.go:24: GET apitest.ChecksPath(issue.Key)
+api/tests/checks/results_test.go:321: ? apitest.??(issue)
+api/tests/checks/results_test.go:386: ? apitest.??(issue.Key)+"?results=standing"
+api/tests/checks/results_test.go:387: ? apitest.??(issue.Key)+"?check=k1"
+api/tests/checks/results_test.go:435: ? apitest.??(issue.Key)+"?"
+api/tests/checks/results_test.go:453: ? apitest.??(issue.Key)
+api/tests/checks/results_test.go:2447: GET apitest.ChecksPath(issue.Key)+"?at="
+api/tests/checks/results_test.go:2457: GET apitest.ChecksPath(issue)+"?at="
+api/tests/checks/results_test.go:2849: GET apitest.ChecksPath(issue.Key)
+api/tests/checks/results_test.go:3569: ? apitest.??(issueKey)
+api/tests/checks/results_test.go:4007: GET apitest.ChecksPath(issue)
+api/tests/checks/results_visibility_test.go:28: POST apitest.ResultsPath(issue)
+api/tests/checks/results_words_moved_test.go:226: GET apitest.ChecksPath(rig.Issue)
+api/tests/closes/issue_close_fold_receipt_test.go:163: POST apitest.ResultsPath(child)
+api/tests/documents/typed_block_trees_test.go:201: ? apitest.??(issue.Key)
+SUBJECT internal/dispatch/api/tests/issues/module_checks_test.go
+api/tests/plain/results_ci_parity_events_test.go:171: ? apitest.??(key)
+SUBJECT internal/dispatch/api/tests/plain/v1_same_answers_test.go
+api/tests/requests/as_of_documents_test.go:313: ? apitest.??(c.issue)
+api/tests/rest/record_turn_answers_test.go:349: POST apitest.ResultsPath(child)
+api/tests/rest/visual_shot_reads_test.go:198: ? apitest.??(c.issue)
+api/tests/routes/as_of_results_test.go:114: ? apitest.??(issue)
+api/tests/routes/as_of_results_test.go:164: ? apitest.??(issue)
+api/tests/routes/as_of_results_test.go:457: POST apitest.ResultsPath(issue)
+api/tests/routes/as_of_results_test.go:474: ? apitest.??(issue)
+api/tests/routes/as_of_results_test.go:525: ? apitest.??(issue)+"?results=standing"
+api/tests/routes/kept_names_sight_test.go:140: ? apitest.??(child)
+api/tests/routes/kept_names_sight_test.go:190: ? apitest.??(child)
+api/tests/routes/kept_names_sight_test.go:214: ? apitest.??(child)
+SUBJECT internal/dispatch/api/tests/routes/module_checks_test.go
+SUBJECT internal/dispatch/api/tests/routes/route_callers_sent_test.go
+SUBJECT internal/dispatch/api/tests/routes/route_callers_test.go
+SUBJECT internal/dispatch/api/tests/routes/route_switch_callers_test.go
+SUBJECT internal/dispatch/api/tests/routes/route_switch_lookup_test.go
+SUBJECT internal/dispatch/api/tests/routes/route_switch_refusals_test.go
+SUBJECT internal/dispatch/api/tests/routes/route_switch_test.go
+SUBJECT internal/dispatch/api/tests/routes/route_switch_times_test.go
+api/tests/routes/routes_table_auth_cells_test.go:356: POST apitest.ResultsPath(issue)
+SUBJECT internal/dispatch/api/tests/routes/routes_v2_tour_first_commit_test.go
+SUBJECT internal/dispatch/api/tests/routes/routes_v2_tour_issues_test.go
+SUBJECT internal/dispatch/api/tests/routes/v1_member_bytes_test.go
+api/tests/sight/hidden_results_test.go:122: ? apitest.??(results.parent)
+api/tests/sight/hidden_results_test.go:401: ? apitest.??(results.parent)
+api/tests/sight/private_project_writes_test.go:365: POST apitest.ResultsPath(own)
+api/tests/sight/private_project_writes_test.go:425: POST apitest.ResultsPath(own)
+api/tests/sight/private_project_writes_test.go:435: ? apitest.??(own)
+api/tests/sight/private_project_writes_test.go:528: POST apitest.ResultsPath(own)
+api/tests/sight/sight_plant_conversations_test.go:226: POST apitest.ResultsPath(child.Key)
+api/tests/sight/sight_writes_documents_test.go:50: POST apitest.ResultsPath(below)
+api/tests/workflow/workflow_joined_merger_test.go:718: GET apitest.ChecksPath(f.Issue.Key)
+api/tests/workflow/workflow_task_tester_report_test.go:160: POST apitest.ResultsPath(f.Issue.Key)
+api/tests/workflow/workflow_task_tester_report_test.go:275: POST apitest.ResultsPath(f.Issue.Key)
+SUBJECT internal/dispatch/apptest/callerfixture/route_callers_writes.go
+upkeep/counts_test.go:406: POST apitest.ResultsPath(issue.Key)
+changed 137
