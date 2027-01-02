@@ -1808,9 +1808,17 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       const hidden = processes.find((each) => each.hidden);
       if (hidden)
         throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
-      return programsIn(processes).map((each) => ({
+      const programs = programsIn(processes).map((each) => ({
         ...each,
         conversation: sessionOf(work, each.agent),
+      }));
+      if (programs.every((each) => each.conversation !== null)) return programs;
+      const claims = await claimsOf("--issue", issue).catch((): Claim[] => []);
+      return programs.map((each) => ({
+        ...each,
+        conversation:
+          each.conversation ??
+          (claims.find((claim) => slotOf(claim, issue) === each.agent)?.session || null),
       }));
     }
     case "conversation": {

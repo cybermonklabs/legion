@@ -845,7 +845,9 @@ talk='
       group_by([.to, .key // .at])[] | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
         {took: ($taken != null), waits: ($taken == null and any(.[]; .status == null))} |
       {to: (.to | receiver($agents)), kind: (.payload.kind? // null), text: (.payload.reason? // .text), took, waits}];
-  def told($published; $agents; $from): [sent($published; $agents; $from)[] | select(.took)];'
+  def told($published; $agents; $from): [sent($published; $agents; $from)[] | select(.took)];
+  # The agents of an issue write to each other, and the daemon tells them of their tasks, also while a call hangs.
+  def warns: .kind != null and (.kind | IN("task-waiting", "task-finished", "catch-up") | not);'
 
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
 hung_reading() {
@@ -854,7 +856,7 @@ hung_reading() {
     --slurpfile work "$4/work.json" --slurpfile agents "$4/agents.json" --slurpfile before "$4/before.json" "$talk"'
     ($talk[0] | call($run)) as $call | ($talk[0] | place($run)) as $at |
     ([$talk[0] | to_entries[] | select(.value | cancels) | .key] | first) as $cancel |
-    told($published[0]; $agents[0]; $call.began) as $told |
+    [told($published[0]; $agents[0]; $call.began)[] | select(warns)] as $told |
     {limits: ($setting[0] | {tool: .tool_call_limit_seconds, wait: .wait_call_limit_seconds, model: .model_call_limit_seconds}),
       call: $call, down: $down, up: $up, met: $met, before: $before[0],
       goes_on: ($cancel != null and any($talk[0][$cancel + 1:][]; acts)),
@@ -1003,7 +1005,10 @@ self_test_readings() {
   jq -cn '{key: "K", to: "notifications.role.legion-x-x-1-architect", text: "message-refused on X-1",
       payload: {kind: "message-refused", reason: "cancelled, because a call of its tool Read"}} as $notice |
     [{at: 900, to: "A", key: "P", status: 200, text: "the plan"}, $notice + {at: 1203, status: null}, $notice + {at: 1204, status: 503}, $notice + {at: 1205, status: 200},
-    $notice + {at: 1206, status: 200}, {at: 1206, to: "C", key: "W", status: 200, text: "a task waits"}]' >"$work/published.json"
+    $notice + {at: 1206, status: 200}, {at: 1206, to: "C", key: "W", status: 200, text: "a task waits"},
+    {at: 1207, to: "notifications.role.legion-x-x-1-planner", key: "M", status: 202, text: "the plan is good", payload: null},
+    {at: 1208, to: "notifications.role.legion-x-x-1-architect", key: "F", status: 200, text: "task-finished on X-1",
+      payload: {kind: "task-finished", reason: "Task planner of X-1 is done."}}]' >"$work/published.json"
   jq -cn --arg new "$new" '[{at: 1, kind: "message", text: "start"}, {at: 990, kind: "call", id: "1", name: "Bash", text: "mkfifo agent-restart-call"},
     {at: 991, kind: "result", id: "1", name: "Bash", text: ""}, {at: 1000, kind: "call", id: "2", name: "Read", text: "agent-restart-call"},
     {at: 1124, kind: "result", id: "2", name: "Read", text: "The user doesn\u0027t want to proceed with this tool use."},
@@ -1021,6 +1026,9 @@ self_test_readings() {
   jq -c '. + [.[] | select(.key == "K" and .status == 200) | .key = "L"]' "$work/sent.json" >"$work/published.json"
   hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
   says "the architect was told 2 times" "$(judge_hung daemon-down "$work/run.json")"
+  jq -c '. + [.[] | select(.key == "K" and .status == 200) | .key = "L" | .to = "notifications.role.legion-x-controller"]' "$work/sent.json" >"$work/published.json"
+  hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
+  says "somebody other than the architect was told: controller: cancelled" "$(judge_hung daemon-down "$work/run.json")"
   met=1
   jq -cn '[{at: 1000, kind: "result", id: "1", name: "Bash", text: "agent-restart-ready-42\n"}, {at: 1100, kind: "answer", text: "API Error: 529"}, {at: 1181, kind: "call", id: "2", name: "Bash", text: "x"}]' >"$work/conversation.json"
   printf '[]' >"$work/published.json"
