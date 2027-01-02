@@ -40,6 +40,10 @@ _STEP_MODELS_CHAIN = [
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
 ]
 
+_TESTER_VERDICT_PANE = [
+    "TestTheInstalledTesterToolResendsALostReportAndRelaysTheVerdictNotice",
+]
+
 _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
@@ -152,6 +156,7 @@ _ATTESTATION = {
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
+    "daemon_tester_verdict_story_test": "TestTheRecordedCheckDecidesEachTesterReportAndRefusedOrRetiredReportsChangeNothing",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 
@@ -827,6 +832,60 @@ def daemon_test_parts(daemon_test_env):
         tools = [
             "bun",
             "claude",
+            "jj",
+            "jq",
+            "omp",
+            "tmux",
+        ],
+    )
+
+    tester_verdict_caps = go_case_cap(
+        "daemon_tester_verdict_pane_test",
+        {},
+        ["//bazel/go:wrapper.sh"],
+        None,
+    )
+    with_tools_test(
+        name = "daemon_tester_verdict_pane_test",
+        size = "medium",
+        args = [
+            "$(rootpath :rig_binary)",
+            "-test.run",
+            anchored(_TESTER_VERDICT_PANE),
+            "-test.v",
+        ],
+        data = tester_verdict_caps.data + native.glob(["testdata/**"]) + [
+            ":daemon_plugin_releases",
+            ":rig_binary",
+            "//:go_work",
+            "//packages/daemon/cmd/legion",
+            "//packages/daemon/cmd/legiond",
+            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//packages/envoy/cmd/listener:listener_test_plain",
+            "//packages/envoy/cmd/merge-window",
+            "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
+        ],
+        deadline = 120,
+        env = {
+            "GO_TEST_RUN_FROM_BAZEL": "1",
+            "LEGION_TEST_BUILD_BAZEL": "1",
+            "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+            "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+            "LEGION_TEST_BUILD_LEGIOND": "$(rlocationpath //packages/daemon/cmd/legiond)",
+            "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+            "LEGION_TEST_BUILD_MERGE_WINDOW": "$(rlocationpath //packages/envoy/cmd/merge-window)",
+            "LEGION_TEST_CHAIN_PLUGINS": "$(rlocationpath :daemon_plugin_releases)",
+        } | tester_verdict_caps.env,
+        services = [
+            "nats_jetstream",
+            "postgres",
+        ],
+        tags = ["go-case-cap", "x86_64"] + part_of("daemon_test"),
+        test = "//bazel/go:wrapper.sh",
+        tools = [
+            "bun",
+            "git",
             "jj",
             "jq",
             "omp",

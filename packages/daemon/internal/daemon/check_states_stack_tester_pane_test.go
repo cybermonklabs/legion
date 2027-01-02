@@ -18,8 +18,10 @@ import (
 const statesTesterPaneStack = "tester-pane"
 
 type statesPaneTarget struct {
-	issue *statesIssue
-	pull  statesPull
+	issue       *statesIssue
+	pull        statesPull
+	dispatchURL string
+	plan        func(*statesProof)
 }
 
 type statesTesterPane struct {
@@ -50,7 +52,7 @@ func startStatesTesterPane(r *statesProof) {
 	if _, err := exec.LookPath("bun"); err != nil {
 		t.Fatalf("bun is not on PATH; the tester pane runs the dispatch CLI under it")
 	}
-	if info, err := os.Stat(filepath.Join(root, "node_modules")); err != nil || !info.IsDir() {
+	if info, err := os.Stat(filepath.Join(root, "node_modules")); proofPluginsDir() == "" && (err != nil || !info.IsDir()) {
 		t.Fatalf("%s is missing; run `bun install` at the checkout's root first", filepath.Join(root, "node_modules"))
 	}
 	home, profile := filepath.Join(work, "home"), "check-states-tester"
@@ -81,12 +83,19 @@ func (r *statesProof) prepareStatesTesterPane(target statesPaneTarget) {
 		r.t.Fatal(err)
 	}
 	p.runtime.dispatchURL = r.cfg.DispatchURL
+	if target.dispatchURL != "" {
+		p.runtime.dispatchURL = target.dispatchURL
+	}
 	p.runtime.environment = append(p.runtime.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
 	p.runtime.standsIn = func(token claim.Token) bool { return token != p.token }
 	p.call = p.model.arm(handoffReportMarker, map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass", "report": string(headBody(target.issue.key, "test", target.pull.head))}, true)
 	p.call.again = true
 	r.t.Cleanup(p.call.release)
-	if !r.row(statesTesterPaneStack, r.planStatesTester) {
+	plan := r.planStatesTester
+	if target.plan != nil {
+		plan = func() { target.plan(r) }
+	}
+	if !r.row(statesTesterPaneStack, plan) {
 		r.t.FailNow()
 	}
 }
