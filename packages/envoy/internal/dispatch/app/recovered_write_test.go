@@ -415,6 +415,7 @@ func TestARepeatOfAnotherAgentOfThePerson(t *testing.T) {
 							judgesRemarks(policy, hooks)
 						}
 					})
+					served.exec(t, `insert into projects (key, name, default_assignee, visibility, owner) values ('BRONZE', 'Bronze', 'bob', 'private', 'bob')`)
 					writer := apitest.MintListingToken(t, served.server.Mux, "alice", "the writer", []string{"ACME"})
 					another := apitest.MintListingToken(t, served.server.Mux, "alice", "another agent", []string{"ACME"})
 					sendAs := func(token string) *httptest.ResponseRecorder {
@@ -437,8 +438,13 @@ func TestARepeatOfAnotherAgentOfThePerson(t *testing.T) {
 						t.Errorf("the replay ran %d times for another agent, want none", replays)
 					}
 					want := keptRemark{ID: written.ID, Text: "first"}
-					repeatAnswered(t, "the repeat of the writer", sendAs(writer), http.StatusCreated, want, true)
-					repeatAnswered(t, "the repeat of the person", served.text(t.Context(), "first"), http.StatusCreated, want, true)
+					for who, repeat := range map[string]*httptest.ResponseRecorder{"the writer": sendAs(writer), "the person": served.text(t.Context(), "first")} {
+						var got keptRemark
+						if err := json.Unmarshal(repeat.Body.Bytes(), &got); err != nil || repeat.Code != http.StatusCreated || got != want ||
+							repeat.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+							t.Errorf("the repeat of %s: answered %d %s with %v, want the replay's %+v", who, repeat.Code, repeat.Body, repeat.Header(), want)
+						}
+					}
 					served.wroteOnce(t, "after the repeats")
 				})
 			}
