@@ -3899,10 +3899,13 @@ The send then publishes the copy with `Nats-Expected-Last-Subject-Sequence` set 
 and `Nats-Expected-Last-Subject-Sequence-Subject` set to the marker subject.
 When the holder changed after the lookup, the stream refuses the copy and stores nothing,
 and the send answers `409` with `reason: "holder_moved"`.
-The stream judges the marker sequence before the message id,
-so a repeat of a review send the stream already stored answers `409` with `reason: "holder_moved"` too
-when the holder moved after its lookup, and stores no second copy.
-`ResolveReviewSendPath` answers `accepted: true` for that original.
+A repeat of a review send the stream already stored, whose holder moved after its lookup,
+stores no second copy.
+A stream of one server answers it as `409` with `reason: "holder_moved"`,
+since it judges the marker sequence before the message id,
+and a cluster answers it as a duplicate.
+So neither answer tells whether an earlier attempt stored the copy:
+`ResolveReviewSendPath` answers `accepted: true` for an original the stream holds.
 For a late forward the route reads the role's claim
 from the role bucket stream's leader before it answers (`withdrawLateForward`), for the role the
 forward's topic names. When the claim still names the forward's holder, the holder reads the
