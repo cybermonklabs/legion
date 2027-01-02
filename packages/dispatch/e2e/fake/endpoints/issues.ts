@@ -37,6 +37,7 @@ import {
   stateOf,
 } from "../issue-state";
 import { type AskThread, type Issue, issuesOf, type World } from "../world";
+import { type FiledRow, folderEndpoints } from "./folders";
 import { issueTabReads } from "./issue-tabs";
 import { issueThreadReads } from "./issue-threads";
 import { issueAskRow, repliesOf } from "./threads";
@@ -81,12 +82,71 @@ function specOf(world: World, issue: Issue) {
   } satisfies ArtifactWithTrees;
 }
 
-function listedSpec(spec: ReturnType<typeof specOf>, latest: boolean) {
-  if (spec === undefined) return [];
-  if (latest) return [spec];
-  const { version_count: _count, ...withAllVersions } = spec;
-  return [withAllVersions];
+function filedOf(world: World, issue: Issue): ArtifactWithTrees[] {
+  const createdBy = signedIn(world);
+  return (issue.filed ?? []).map((filed) => ({
+    created_at: filed.updatedAt,
+    created_by: createdBy,
+    id: filed.id,
+    issue_key: issue.key,
+    kind: filed.kind,
+    name: filed.name,
+    primary: false,
+    project: issue.project,
+    ref_key: `${issue.key}/${filed.slug}`,
+    session_id: null,
+    slug: filed.slug,
+    version_count: 1,
+    versions: [
+      {
+        authors: [createdBy],
+        created_at: filed.updatedAt,
+        named: false,
+        number: 1,
+        size: filed.size,
+        summary: null,
+      },
+    ],
+  }));
 }
+
+function listedSpec(world: World, issue: Issue, latest: boolean) {
+  const spec = specOf(world, issue);
+  const listed = [...(spec === undefined ? [] : [spec]), ...filedOf(world, issue)];
+  if (latest) return listed;
+  return listed.map(({ version_count: _count, ...withAllVersions }) => withAllVersions);
+}
+
+function issueDocuments(world: World, issue: Issue): readonly FiledRow[] {
+  return listedSpec(world, issue, true);
+}
+
+const ONE_PIXEL_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgaGj4DwAEhAJ/p1Yv7QAAAABJRU5ErkJggg==",
+  "base64"
+);
+
+const filedImage: Endpoint = {
+  answer: (world, ask) => {
+    const { id, number } = named(filedImage, ask);
+    const held = issuesOf(world)
+      .flatMap((issue) => issue.filed ?? [])
+      .find((filed) => filed.id === id && filed.kind === "image");
+    if (held === undefined || number !== "1") {
+      throw new UnmodelledRequest("the fake holds version 1 of its filed images alone");
+    }
+    return {
+      body: new Uint8Array(ONE_PIXEL_PNG),
+      headers: {
+        "cache-control": "private, max-age=31536000, immutable",
+        "content-type": "image/png",
+      },
+      status: 200,
+    };
+  },
+  method: "GET",
+  path: "/api/v2/artifacts/{id}/versions/{number}",
+};
 
 function tasksOf(text: string | undefined): { done: number; total: number } | null {
   if (text === undefined || !/\[[ xX\t]\]/u.test(text)) return null;
@@ -224,7 +284,7 @@ const issueRead: Endpoint = {
     const issue = heldIssue(world, named(issueRead, ask).key);
     const state = stateOf(world, issue);
     const spec = specOf(world, issue);
-    const artifacts = listedSpec(spec, latest);
+    const artifacts = listedSpec(world, issue, latest);
     const comments = world.threads
       .filter((thread) => thread.issue.key === issue.key)
       .reduce((count, thread) => count + repliesOf(world, thread).length, 0);
@@ -285,7 +345,8 @@ const issueArtifacts: Endpoint = {
     }
     const issue = heldIssue(world, named(issueArtifacts, ask).key);
     const artifacts: Result<"/api/v1/issues/{key}/artifacts", "get"> = listedSpec(
-      specOf(world, issue),
+      world,
+      issue,
       versions.length === 1
     );
     return answers(artifacts);
@@ -570,6 +631,8 @@ export const issueEndpoints: readonly Endpoint[] = [
   issueCheckIn,
   issueArtifacts,
   issueReferenceCounts,
+  ...folderEndpoints(issueDocuments),
+  filedImage,
   issueStatusWrite,
   myState,
   myIssueMark,

@@ -9,7 +9,7 @@ import type {
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the dropped file below is a drop, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
@@ -479,6 +479,7 @@ test("New document's form and a staged file stand under the bar, and the bar off
     await screen.findByText("No artifacts yet.");
     expectSameElements(within(bar()).getAllByRole("button"), [
       within(bar()).getByRole("button", { name: "New document" }),
+      within(bar()).getByRole("button", { name: "New folder" }),
       within(bar()).getByRole("button", { name: "Upload" }),
     ]);
 
@@ -640,6 +641,8 @@ test("New document by the keyboard: Enter puts the focus in Title, and Cancel gi
     await user.tab();
     await user.keyboard("{Enter}");
     expect(screen.getByRole("button", { name: "New document" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "New folder" })).toHaveFocus();
     await user.tab();
     expect(screen.getByRole("button", { name: "Upload" })).toHaveFocus();
   } finally {
@@ -1043,7 +1046,9 @@ test("References lists the issue's links and Referenced by the nodes that link t
     expect(getIssueReferences).toHaveBeenCalledTimes(1);
     expect(getIssueReferences).toHaveBeenCalledWith("CORE-1", { counts: "only" });
     expect(
-      fetches.mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
+      fetches.mock.calls
+        .map(([input]) => (input instanceof Request ? input.url : String(input)))
+        .filter((url) => !url.startsWith("/api/v2/folders?"))
     ).toEqual([]);
   } finally {
     view.unmount();
@@ -1398,6 +1403,17 @@ test("From an answer without links, References names the agent that owns a conve
   }
 });
 
+async function rowAction(
+  user: Pick<UserEvent, "click">,
+  row: HTMLElement,
+  name: string
+): Promise<HTMLElement> {
+  await user.click(within(row).getByRole("button", { name: "More actions" }));
+  return within(screen.getByRole("menu", { name: "More actions" })).getByRole("menuitem", {
+    name,
+  });
+}
+
 test("Delete on a document's row asks first, says the removal is permanent, and the row goes", async () => {
   const user = userEvent.setup();
   const notes: Artifact = {
@@ -1417,7 +1433,7 @@ test("Delete on a document's row asks first, says the removal is permanent, and 
 
   try {
     const row = await screen.findByTestId("artifact-design-notes");
-    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    await user.click(await rowAction(user, row, "Delete"));
     const asked = screen.getByRole("dialog", { name: "Delete Design notes?" });
     expect(asked).toHaveTextContent(
       "Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back."
@@ -1427,7 +1443,7 @@ test("Delete on a document's row asks first, says the removal is permanent, and 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(deleteArtifact).not.toHaveBeenCalled();
 
-    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    await user.click(await rowAction(user, row, "Delete"));
     const dialog = screen.getByRole("dialog", { name: "Delete Design notes?" });
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));
 
@@ -1457,7 +1473,7 @@ test("a refused delete shows the server's sentence in its dialog and on the row,
 
   try {
     const row = await screen.findByTestId("artifact-design-notes");
-    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    await user.click(await rowAction(user, row, "Delete"));
     const dialog = screen.getByRole("dialog", { name: "Delete Design notes?" });
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));
 
@@ -1488,13 +1504,12 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
     return removal.promise;
   });
   const row = await screen.findByTestId("artifact-design-notes");
-  const remove = within(row).getByRole("button", { name: "Delete" });
   const reads = listArtifacts.mock.calls.length;
   jest.useFakeTimers();
   try {
     const user = userOnFakeClock();
     onlineManager.setOnline(false);
-    await user.click(remove);
+    await user.click(await rowAction(user, row, "Delete"));
     const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" });
     await user.click(confirm);
     await tick(0);
@@ -1503,7 +1518,6 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
     await tick(1_000);
     expect(queryClient.getQueryState(["artifacts", "CORE-1"])?.fetchStatus).toBe("paused");
     expect(confirm.textContent).toBe("Deleting…");
-    expect(remove.textContent).toBe("Deleting…");
     expect(confirm).toHaveAttribute("aria-disabled", "true");
     expect(confirm).not.toBeDisabled();
     await user.click(confirm);
@@ -1515,8 +1529,8 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
 
     await tick(2_000);
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(remove.textContent).toBe("Delete");
-    expect(remove).not.toHaveAttribute("aria-disabled");
+    expect(await rowAction(user, row, "Delete")).not.toHaveAttribute("aria-disabled");
+    await user.keyboard("{Escape}");
     expect(listArtifacts.mock.calls.length).toBe(reads);
     expect(within(row).getByRole("alert").textContent).toBe(
       "Could not load artifacts. Dispatch could not be reached."
@@ -1546,12 +1560,16 @@ test("a file's row offers no delete, and a closed issue's document refuses one",
 
   try {
     const picture = await screen.findByTestId("artifact-diagram-png");
-    expect(within(picture).queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+    await user.click(within(picture).getByRole("button", { name: "More actions" }));
+    const pictureMenu = screen.getByRole("menu", { name: "More actions" });
+    expect(within(pictureMenu).getAllByRole("menuitem")).toHaveLength(3);
+    expect(within(pictureMenu).getByRole("menuitem", { name: "Download version 2" })).toBeVisible();
+    expect(within(pictureMenu).queryByRole("menuitem", { name: "Delete" })).toBeNull();
+    await user.keyboard("{Escape}");
     const row = screen.getByTestId("artifact-design-notes");
-    const remove = within(row).getByRole("button", { name: "Delete" });
+    const remove = await rowAction(user, row, "Delete");
     expect(remove).toHaveAttribute("aria-disabled", "true");
-    expect(remove).toHaveAttribute(
-      "title",
+    expect(remove).toHaveAccessibleDescription(
       "This issue is closed. Reopen it to delete this document."
     );
     await user.click(remove);

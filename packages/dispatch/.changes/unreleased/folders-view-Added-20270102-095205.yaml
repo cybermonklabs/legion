@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  The Artifacts tab draws the issue's folders before its documents, each folded until the
+  reader unfolds it. New folder, Rename, Move and Delete change them; Move takes several checked
+  documents and folders at once, a drag of a row's grip moves it on a mouse, and a filter draws
+  the matches as one flat list with each row's folder path.
+time: 2027-01-02T09:52:05Z
+custom:
+  Issue: INFRA-6979

@@ -10,13 +10,16 @@ import {
 } from "react";
 
 import { armHeldClick } from "../../components/held-press";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { dangerText, pressClearance } from "../../theme/shell-classes";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 
 interface TitleFieldsProps {
   readonly busyLabel: string;
+  readonly cancelOnEscape?: boolean;
   readonly checking?: boolean;
+  readonly fieldLabel?: string;
   readonly formLabel: string;
   readonly onCancel: () => void;
   readonly pending: boolean;
@@ -42,7 +45,9 @@ type TitleControl =
 
 function TitleFields({
   busyLabel,
+  cancelOnEscape = false,
   checking = false,
+  fieldLabel = "Title",
   formLabel,
   onCancel,
   onSubmit,
@@ -76,15 +81,21 @@ function TitleFields({
       }
       ref={formRef}
     >
-      <div className="min-w-48 flex-1">
-        <Field label="Title" labelHidden>
+      <div className="min-w-0 flex-1 basis-48">
+        <Field label={fieldLabel} labelHidden>
           <Input
             onChange={(event) => {
               const typed = event.target.value;
               if (onTitleSubmit !== undefined) setDraft(typed);
               onTitleChange?.(typed);
             }}
-            placeholder="Title"
+            onKeyDown={(event) => {
+              if (!cancelOnEscape || event.key !== "Escape" || inputMethodKey(event)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              onCancel();
+            }}
+            placeholder={fieldLabel}
             ref={titleBox}
             required
             value={title ?? draft}

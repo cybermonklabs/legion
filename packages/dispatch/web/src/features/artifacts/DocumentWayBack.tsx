@@ -1,7 +1,7 @@
 import type { Artifact } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 import {
   type ArtifactOwner,
   api,
@@ -11,6 +11,7 @@ import {
 } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
+import type { MoreRowProps } from "../../components/BarAction";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -149,17 +150,26 @@ export function correctionIsOffered(artifact: Artifact): boolean {
   return artifact.kind === "doc" && !(artifact.primary && artifact.issue_key !== null);
 }
 
-export function RemoveDocument({
-  artifact,
-  onRemoved,
-  refusal = null,
-}: {
+interface DocumentRemoval {
+  readonly action: MoreRowProps;
+  readonly notice: ReactNode;
+  readonly problem: string | undefined;
+}
+
+interface RemovalOf {
   readonly artifact: Artifact;
   readonly onRemoved?: (removed: Artifact) => void;
   readonly refusal?: string | null;
-}): ReactNode {
+}
+
+export function useRemoveDocument({
+  artifact,
+  onRemoved,
+  refusal = null,
+}: RemovalOf): DocumentRemoval {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
+  const reasonId = useId();
   const [confirming, setConfirming] = useState(false);
   const [unsettledOf, holdThrough] = useListReadBound(["artifacts", artifact.issue_key]);
   const remove = useKeyedWrite({
@@ -189,34 +199,58 @@ export function RemoveDocument({
       : `${ARTIFACTS_NOT_LOADED} ${unsettled}.`;
   const busy = remove.isPending ? "Deleting…" : undefined;
 
+  return {
+    action: {
+      label: busy ?? "Delete",
+      onPress: () => setConfirming(true),
+      opens: "dialog",
+      pending: remove.isPending,
+      refusal: refusal === null ? undefined : { id: reasonId, words: refusal },
+    },
+    notice: (
+      <>
+        {refusal === null ? null : (
+          <span className="sr-only" id={reasonId}>
+            {refusal}
+          </span>
+        )}
+        {confirming ? (
+          <ConfirmDialog
+            busyLabel={busy}
+            confirmLabel="Delete"
+            onCancel={() => setConfirming(false)}
+            onConfirm={() =>
+              submitGuard.guard(() => (remove.isError ? remove.retry() : remove.mutate(artifact)))
+            }
+            problem={problem}
+            title={`Delete ${artifact.name}?`}
+          >
+            {REMOVAL_IS_PERMANENT}
+          </ConfirmDialog>
+        ) : null}
+      </>
+    ),
+    problem: confirming ? undefined : problem,
+  };
+}
+
+export function RemoveDocument(props: RemovalOf): ReactNode {
+  const { action, notice, problem } = useRemoveDocument(props);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <Button
-        onClick={heldPress(remove.isPending, () => setConfirming(true)).onClick}
-        pending={remove.isPending}
-        refused={refusal ?? undefined}
+        onClick={heldPress(action.pending === true, action.onPress).onClick}
+        pending={action.pending}
+        refused={action.refusal}
       >
-        {busy ?? "Delete"}
+        {action.label}
       </Button>
-      {problem === undefined || confirming ? null : (
+      {problem === undefined ? null : (
         <p className={`text-sm ${dangerText}`} role="alert">
           {problem}
         </p>
       )}
-      {confirming ? (
-        <ConfirmDialog
-          busyLabel={busy}
-          confirmLabel="Delete"
-          onCancel={() => setConfirming(false)}
-          onConfirm={() =>
-            submitGuard.guard(() => (remove.isError ? remove.retry() : remove.mutate(artifact)))
-          }
-          problem={problem}
-          title={`Delete ${artifact.name}?`}
-        >
-          {REMOVAL_IS_PERMANENT}
-        </ConfirmDialog>
-      ) : null}
+      {notice}
     </div>
   );
 }

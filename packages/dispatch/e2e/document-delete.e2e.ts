@@ -14,6 +14,7 @@ import {
   listIssueArtifacts,
 } from "./api";
 import { documentEditor } from "./editor";
+import { openRowMenu } from "./filters";
 import { answerOf, REMOVED_TEXT } from "./kept-edits";
 import { resetDatabase } from "./reset";
 import { navigateInApp } from "./sends";
@@ -176,16 +177,16 @@ test("the primary document, plan.md and a project's document offer no Delete, wh
   const deleteButton = page.getByRole("button", { exact: true, name: "Delete" });
 
   await page.goto(`/issues/${issue.key}/artifacts`);
-  const notesRow = page.getByTestId(`artifact-${notes.artifact.slug}`);
-  await expect(notesRow.getByRole("button", { exact: true, name: "Delete" })).toHaveCount(1);
-  await expect(
-    page.getByTestId(`artifact-${spec.slug}`).getByRole("button", { exact: true, name: "Delete" })
-  ).toHaveCount(0);
-  await expect(
-    page
-      .getByTestId(`artifact-${plan.artifact.slug}`)
-      .getByRole("button", { exact: true, name: "Delete" })
-  ).toHaveCount(0);
+  for (const [slug, deletes] of [
+    [notes.artifact.slug, 1],
+    [spec.slug, 0],
+    [plan.artifact.slug, 0],
+  ] as const) {
+    const menu = await openRowMenu(page.getByTestId(`artifact-${slug}`));
+    await expect(menu.getByRole("menuitem", { exact: true, name: "Delete" })).toHaveCount(deletes);
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+  }
 
   await navigateInApp(page, `/issues/${issue.key}/artifacts/${notes.artifact.slug}`);
   await expect(documentEditor(page)).toContainText(TEXT);

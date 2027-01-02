@@ -52,6 +52,7 @@ import {
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useCardReadHold } from "../writes/read-hold";
 import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
+import { carriesDocuments } from "./folder-tree";
 import { STOPPED_UPLOAD_WORDS, SUMMARY_HELD_TEXT, UPLOAD_FAILED_TEXT } from "./upload-words";
 
 export const CLOSED_ISSUE_UPLOAD_REFUSAL = "This issue is closed. Reopen it to upload.";
@@ -628,10 +629,12 @@ export function useArtifactUpload(
       isDragging,
       onDragLeave: () => setIsDragging(false),
       onDragOver: (event) => {
+        if (carriesDocuments(event)) return;
         event.preventDefault();
         setIsDragging(true);
       },
       onDrop: (event) => {
+        if (carriesDocuments(event)) return;
         event.preventDefault();
         setIsDragging(false);
         receive(event.dataTransfer.files[0]);

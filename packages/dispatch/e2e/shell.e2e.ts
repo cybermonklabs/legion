@@ -6,6 +6,7 @@ import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
 import { ROUTES } from "../web/src/route-data";
 import { baseUrl, createIssue, createProject, sessionCookieName, uploadAgentPicture } from "./api";
 import { holdFirstRequest } from "./editor";
+import { rowMenuItem } from "./filters";
 import { typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { openView } from "./issue-views";
 import { reviewedRoutes } from "./review-routes";
@@ -163,8 +164,9 @@ test("a chunk that fails after a Download link was followed reloads the page", a
     await page.goto(`/issues/${issue.key}/spec`);
     const held = await transportCode.held;
     await page.getByRole("tab", { name: /^Artifacts/ }).click();
+    const specRow = page.getByTestId("artifact-spec");
     const download = page.waitForEvent("download");
-    await page.getByRole("link", { name: "Download version 1" }).click();
+    await (await rowMenuItem(specRow, "Download version 1")).click();
     await download;
     if (testInfo.project.name === "firefox-download-navigation") {
       await expect

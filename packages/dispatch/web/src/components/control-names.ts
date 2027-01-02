@@ -44,7 +44,8 @@ export function namedControlIn(
 
 export function barActionOrMoreIn(root: ParentNode | null, label: string): HTMLElement | null {
   if (root === null) return null;
-  return namedControlIn(root, CONTROL.barAction, label) ?? controlIn(root, CONTROL.moreMenu);
+  const bar = controlIn(root, CONTROL.controlRow) ?? root;
+  return namedControlIn(bar, CONTROL.barAction, label) ?? controlIn(bar, CONTROL.moreMenu);
 }
 
 export const NARROW_BELOW = 640;
