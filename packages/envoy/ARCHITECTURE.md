@@ -3411,7 +3411,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where edits keep overtaking a pass that was stopped, its last batch also takes up to a tenth of a full one, since the edits add that much again before each later try: the limit holds for its first try, and is lifted for the next one.
   The close of an open document that has begun goes on past the limit without that, because the ygo library ends a close although its context has ended.
   A step of many owners works on its first rows whose owners it got (`store.OwnersOfFirst`), and leaves the rest owed.
-  A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
+
+- A pass that runs one step of `store.Pool.InBackground` after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
   A step that goes on with the item of the step before it, such as the next batch of a document's index, has those 5 s anew, so the writes that waited for one batch go before the next one.
   A step that held its locks for 0.5 s or longer gives its pass as much of those 5 s back, so those writes also go before the next step of another item.
   The attach of a project's partition of the meaning vectors lets them go first for 1 s and waits for its turn for at most 5 s, since the same pass takes away the partition of a project that became private.
