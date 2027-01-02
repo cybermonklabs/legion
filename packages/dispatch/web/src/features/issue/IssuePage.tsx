@@ -24,6 +24,7 @@ import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
+import { issuePriority } from "../../components/list/issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
@@ -49,6 +50,7 @@ import { PlanTab } from "../plan/PlanTab";
 import { ServingSteps } from "../plan/ServingSteps";
 import { blockFragment } from "../refs/block-reference";
 import { IssueFootReferences } from "../refs/IssueReferencedBy";
+import { PlanDrawingPage, PlannedChanges } from "../refs/Planned";
 import {
   buildIssuePath,
   type IssueRoute,
@@ -77,7 +79,6 @@ import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issueDocuments } from "./issue-documents";
-import { issuePriority } from "./issue-priority";
 import { type ItemTabLanding, useItemTabLanding } from "./item-tab-landing";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
@@ -123,7 +124,9 @@ export function IssuePage(): ReactNode {
   }
   return (
     <FollowingReaderActsProvider>
-      <IssueDetail key={route.key} route={route} />
+      <PlanDrawingPage>
+        <IssueDetail key={route.key} route={route} />
+      </PlanDrawingPage>
     </FollowingReaderActsProvider>
   );
 }
@@ -716,6 +719,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         priorityWrite={priorityWrite}
         state={issueState}
       />
+      <PlannedChanges item={issueKey} newIssues={false} />
       <IssueTabs
         activeTab={activeTab}
         artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}

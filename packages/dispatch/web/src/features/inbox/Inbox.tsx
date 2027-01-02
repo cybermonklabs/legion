@@ -14,6 +14,7 @@ import {
 import { flushSync } from "react-dom";
 import { useCredentialRequests } from "../../api/credential-pending";
 import { askThreadQuery, inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
+import { waitingPlansQuery } from "../../api/waiting-plans";
 import { useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
@@ -36,6 +37,7 @@ import { focusListStop, SelectionBar, type SelectionOverflow } from "../../compo
 import { DIALOG_SCOPE, type KeyBinding, type KeymapScope, takesText } from "../../hooks/keymap";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { isHuman } from "../../hooks/useIsHuman";
 import {
   capSearchQuery,
   useAddressNavigate,
@@ -57,6 +59,7 @@ import { issueFieldWrite } from "../issue/issue-field-writes";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
+import { InboxPlansSection } from "../refs/InboxPlansSection";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { IndependentReadTogether } from "../refs/reference-reads-together";
 import { INBOX_ANSWERED_BY, type InboxAnsweredBy, type InboxShow } from "../refs/routes";
@@ -448,6 +451,15 @@ function InboxBody({
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.
   const credentials = useCredentialRequests();
+  // The command bar's plans that wait for the reader: the section above the list draws them, and
+  // the Blocked on you control and the empty state count them as they count credential requests.
+  // Done and an agent's narrowing draw none of the three, so they do not read the plans.
+  const human = isHuman(whoAmI.data);
+  const waitingPlans = useQuery({
+    ...waitingPlansQuery(),
+    enabled: human && !done && filter.agent === undefined,
+  });
+  const plansWaiting = human ? waitingPlans.data : [];
   // The person reading is the default when neither the address nor saved view names an assignee.
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
@@ -1715,6 +1727,7 @@ function InboxBody({
     credentials,
     list: adoptedInbox ?? [],
     ownAsks: ownAsks ?? [],
+    plans: plansWaiting ?? [],
     viewer,
     waitingOn,
   });
@@ -2062,6 +2075,7 @@ function InboxBody({
         <div hidden={list.phonePage && bulkBarShown}>{listControls(list)}</div>
       )}
       {markAllFailure}
+      {agent !== undefined || done ? null : <InboxPlansSection />}
       <CredentialRequestsSection
         credentials={credentials}
         elementTiming={credentialElementTiming(list)}
@@ -2102,6 +2116,7 @@ function InboxBody({
       failed: threads.rowsRead.failed,
       fields: INBOX_FILTER_FIELDS.some((field) => (filters[field] ?? []).length > 0),
       more: threads.rowsRead.more,
+      plans: plansWaiting,
       selection,
       show,
       viewer,

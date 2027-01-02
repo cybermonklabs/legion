@@ -14,7 +14,6 @@ import { importWhenOnline } from "../shell/DeploymentResilience";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
-import { AnswerCardPreference } from "./AnswerCardPreference";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
@@ -114,7 +113,6 @@ export function SettingsPage(): ReactNode {
             Preview
           </h2>
           <IssuePagePreference />
-          <AnswerCardPreference />
         </section>
         <LegionDaemonsSection />
         <Suspense fallback={null}>

@@ -37,7 +37,7 @@ func TestTheShortAnswerOfNoAnswerToAnEmptySeedIsAccepted(t *testing.T) {
 
 func TestTheShortAnswerOfNoAnswerIsAskedForWhatTheItemsShow(t *testing.T) {
 	t.Parallel()
-	const shows = "The auth route's spec says who reviews the route."
+	const shows = "The auth route's spec says who reviews the route. The full answer reads the asks, comments and documents of the route."
 	runCheckRow(t, checkRow{
 		words:   "who owns the broadcast order",
 		replies: []string{"Dispatch holds no answer to that question.", shows},
@@ -211,7 +211,7 @@ func TestTheShortAnswerToAQuestionOfLinksIsAskedForWhatTheItemsShow(t *testing.T
 	t.Parallel()
 	const (
 		blocked = "how many blocked issues are in DEMO?"
-		shows   = "The auth route's spec says what DEMO's next change waits on."
+		shows   = "The auth route's spec says what DEMO's next change waits on. The full answer reads the links of the DEMO issues."
 	)
 	for _, row := range []checkRow{
 		{name: "what the links decide", words: blocked, replies: []string{"DEMO has no blocked issues.", shows},

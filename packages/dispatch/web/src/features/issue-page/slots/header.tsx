@@ -3,9 +3,10 @@ import { memo, type ReactNode } from "react";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { userStateQuery } from "../../../api/queries";
-import { issuePriority } from "../../issue/issue-priority";
+import { issuePriority } from "../../../components/list/issue-priority";
 import { stateForIssue } from "../../issue/pins";
 import { useIssuePriority } from "../../issue/useIssuePriority";
+import { PlannedChanges } from "../../refs/Planned";
 import { useOpenDetailsAt } from "../details-rows";
 import { IssueHeader } from "../IssueHeader";
 import { NoTooltips } from "../NoTooltips";
@@ -38,6 +39,7 @@ const HeaderContents = memo(function HeaderContents({
         state={issueState}
         writes={writes}
       />
+      <PlannedChanges item={issue.key} />
     </NoTooltips>
   );
 });

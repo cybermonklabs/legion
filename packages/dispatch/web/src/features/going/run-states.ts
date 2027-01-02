@@ -1,12 +1,14 @@
 import {
-  GOING_ERROR_AGENT_UNAVAILABLE,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
 } from "@legion/contracts/going";
 
+import { ApiError, apiErrorMessage } from "../../api/client";
 import { clockWords } from "../../lib/clock-words";
 import { ANSWER_WITHDRAWN_WORDS, MODEL_UNREACHABLE_WORDS, NO_MODEL_WORDS } from "./answer-status";
+
+export type RunLevel = "deep" | "fast" | "standard";
 
 export type RunState =
   | "idle"
@@ -31,11 +33,37 @@ export function reasonCode(reason: string): string {
   return /^[A-Z][A-Z0-9_]*$/u.test(code) ? code : "";
 }
 
-const LEVEL_WORDS: Readonly<Record<string, string>> = {
+export const LEVEL_WORDS: Readonly<Record<RunLevel, string>> = {
   deep: "Deep",
   fast: "Fast",
   standard: "Standard",
 };
+
+export function levelWords(level: string): string | undefined {
+  return Object.hasOwn(LEVEL_WORDS, level) ? LEVEL_WORDS[level as RunLevel] : undefined;
+}
+
+export const RUN_STATE_WORDS = {
+  approval: "Needs you",
+  done: "Done",
+  failed: "Failed",
+  stopped: "Stopped",
+  working: "Working",
+} as const;
+
+export const PLAN_MOVED_WORDS = "The plan changed before your approval, and nothing was approved";
+
+const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
+
+export function errorWords(error: unknown, whenSilent: string): string {
+  if (error instanceof ApiError && error.code === NEEDS_SIGN_IN) {
+    return "Changes need your own sign-in in this browser.";
+  }
+  const message = apiErrorMessage(error, "").trim();
+  if (message === "") return whenSilent;
+  const sentence = `${message.charAt(0).toUpperCase()}${message.slice(1)}`;
+  return /[.!?]$/u.test(sentence) ? sentence : `${sentence}.`;
+}
 
 const BOUND_WORDS: Readonly<Record<string, string>> = {
   CALL_BUDGET: "step limit",
@@ -43,18 +71,55 @@ const BOUND_WORDS: Readonly<Record<string, string>> = {
   TIME_BUDGET: "time limit",
 };
 
+const STOP_WORDS: Readonly<Record<string, string>> = {
+  AGENT_LOST: "Stopped: the server working on it stopped, and no other server took it up",
+  MODEL_CALL_TIME: "Stopped: the model did not answer in time",
+};
+
 export function cutsReply(reason: string): boolean {
   return reasonCode(reason) === "OUTPUT_TOKEN_BUDGET";
 }
 
-const BUSY_FOR = /, and the model was busy for (\S+) of it;/u;
-
-const GRANT_WORDS: Readonly<Record<string, string>> = {
-  MEMBERSHIP_ENDED: "you may no longer use Dispatch",
-  SESSION_ENDED: "you signed out",
-  SIGN_IN_EXPIRED: "your sign-in expired",
-  TOKEN_REVOKED: "the agent token it acted with was revoked",
+const GRANT_WORDS: Readonly<
+  Record<string, { readonly words: string; readonly continues: boolean }>
+> = {
+  MEMBERSHIP_ENDED: { continues: false, words: "you may no longer use Dispatch" },
+  SCOPE_MISSING: {
+    continues: true,
+    words:
+      "the agent token it acted with does not hold a scope this needs: give it the scope, or Continue with your sign-in",
+  },
+  SOURCE_LOST: { continues: false, words: "you may no longer see something it read" },
+  TOKEN_EXPIRED: { continues: true, words: "the agent token it acted with has expired" },
+  TOKEN_REVOKED: { continues: true, words: "the agent token it acted with was revoked" },
 };
+
+const SCOPE_MISSING = /^SCOPE_MISSING: .* the scope ([a-z0-9-]+);/u;
+
+function grantWords(
+  code: string,
+  reason: string
+): { readonly words: string; readonly continues: boolean } | undefined {
+  const scope = SCOPE_MISSING.exec(reason)?.[1];
+  if (code === "SCOPE_MISSING" && scope !== undefined) {
+    return {
+      continues: true,
+      words: `the agent token it acted with does not hold the scope ${scope}: give it that scope, or Continue with your sign-in`,
+    };
+  }
+  return GRANT_WORDS[code];
+}
+
+const SIGN_IN_ENDED: Readonly<Record<string, true>> = {
+  SESSION_ENDED: true,
+  SIGN_IN_EXPIRED: true,
+};
+
+const SIGN_IN_ENDED_WORDS = "Stopped because your sign-in ended";
+
+export function signInEnded(reason: string): boolean {
+  return SIGN_IN_ENDED[reasonCode(reason)] === true;
+}
 
 const CONTENT_FILTER = "MODEL_CONTENT_FILTER";
 
@@ -129,9 +194,6 @@ export function failureWords(reason: string): EndWords {
   if (code === "NO_MODEL" || code === GOING_ERROR_NO_MODEL_CONFIGURED) {
     return { action: undefined, continueInDeep: false, noModel: true, text: NO_MODEL_WORDS };
   }
-  if (code === GOING_ERROR_AGENT_UNAVAILABLE) {
-    return { action: undefined, continueInDeep: false, noModel: false, text: reason };
-  }
   const failure = FAILURE_WORDS[code];
   return {
     action: failure?.action ?? "retry",
@@ -166,15 +228,15 @@ export function endWords(
           text: `${providerRefusedWords(reason)}. Continue, or ask in other words.`,
         };
       }
-      const named = LEVEL_WORDS[level] ?? "its level";
+      const named = levelWords(level) ?? "its level";
       const bound = BOUND_WORDS[code];
-      const busy = code === "TIME_BUDGET" ? BUSY_FOR.exec(reason)?.[1] : undefined;
-      const at =
-        bound === undefined ? `Stopped at a limit of ${named}` : `Stopped at ${named}'s ${bound}`;
-      const stopped = busy === undefined ? at : `${at} · the model was busy for ${busy} of it`;
+      const stop = STOP_WORDS[code];
+      const stopped =
+        stop ??
+        (bound === undefined ? `Stopped at a limit of ${named}` : `Stopped at ${named}'s ${bound}`);
       return {
         action: "continue",
-        continueInDeep: level !== "deep",
+        continueInDeep: stop === undefined && level !== "deep",
         noModel: false,
         text: didSoFar === "" ? stopped : `${stopped} · ${didSoFar} so far`,
       };
@@ -188,13 +250,21 @@ export function endWords(
           text: `${providerRefusedWords(reason)}. Ask in other words.`,
         };
       }
-      const grant = GRANT_WORDS[code];
-      if (grant !== undefined) {
+      if (SIGN_IN_ENDED[code] === true) {
         return {
-          action: undefined,
+          action: "continue",
           continueInDeep: false,
           noModel: false,
-          text: `Stopped because ${grant} · kept what it did`,
+          text: didSoFar === "" ? SIGN_IN_ENDED_WORDS : `${SIGN_IN_ENDED_WORDS}. ${didSoFar}.`,
+        };
+      }
+      const grant = grantWords(code, reason);
+      if (grant !== undefined) {
+        return {
+          action: grant.continues ? "continue" : undefined,
+          continueInDeep: false,
+          noModel: false,
+          text: `Stopped because ${grant.words} · kept what it did`,
         };
       }
       return {

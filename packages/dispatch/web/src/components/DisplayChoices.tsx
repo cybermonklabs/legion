@@ -25,7 +25,9 @@ function Choice({
   };
   return (
     <Radio
-      detail={detail === undefined ? undefined : <CountSignal {...detail} />}
+      detail={
+        detail === undefined || typeof detail === "string" ? detail : <CountSignal {...detail} />
+      }
       label={label}
       onClick={chosen ? pressChosen : undefined}
       onKeyDown={
