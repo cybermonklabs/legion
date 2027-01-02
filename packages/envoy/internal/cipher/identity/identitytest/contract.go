@@ -37,9 +37,6 @@ const contractSession = "contract-session"
 
 func Contract(t *testing.T, f Fixture) {
 	t.Helper()
-	if len(f.Trades) == 0 {
-		t.Fatal("identitytest: the fixture lists no trade; a provider registers a subject type, and the contract holds what it decides")
-	}
 	ctx := context.Background()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "contract-key")
@@ -48,6 +45,9 @@ func Contract(t *testing.T, f Fixture) {
 		t.Fatalf("identitytest: read the issuer's keys: %v", err)
 	}
 	p := f.New(t, issuer.URL(), keys, f.Audience)
+	if registers := len(p.TokenTypes()) > 0; registers != (len(f.Trades) > 0) {
+		t.Fatalf("identitytest: the provider registers a token type = %v and the fixture lists a trade = %v; the contract holds what a provider decides on each type it registers", registers, len(f.Trades) > 0)
+	}
 	token := func(claims map[string]any) string {
 		merged := maps.Clone(claims)
 		maps.Copy(merged, f.Claims)
@@ -109,6 +109,14 @@ func Contract(t *testing.T, f Fixture) {
 
 func contractTypesAndTrades(t *testing.T, p identity.Provider, f Fixture, issuer string) {
 	t.Helper()
+	if len(f.Trades) == 0 {
+		t.Run("a provider of no token type trades nothing", func(t *testing.T) {
+			if claims, err := p.Decide(identity.Trade{Session: contractSession}); err == nil || len(p.Listings()) != 0 {
+				t.Errorf("Decide = %+v, %v and Listings = %v, want a refusal and none", claims, err, p.Listings())
+			}
+		})
+		return
+	}
 	t.Run("each subject type names the configured issuer and audience", func(t *testing.T) {
 		var subjects int
 		for _, tt := range p.TokenTypes() {

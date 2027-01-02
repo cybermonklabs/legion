@@ -136,20 +136,24 @@ func sizeInsert(r *ownerStepsRig, artifact string, task sizeTask) (int, []byte) 
 
 func sizeEdits(r *ownerStepsRig, artifact string, op map[string]any) (int, []byte) {
 	r.t.Helper()
-	return r.dispatchRequest(http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
-		"ops": []map[string]any{op},
+	var live sizeText
+	if err := r.personRead("/api/v2/artifacts/"+artifact+"?include=text", &live); err != nil {
+		r.t.Fatalf("read the token of %s for an edit: %v", artifact, err)
+	}
+	return r.dispatchRequest(http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
+		"ops": []map[string]any{op}, "precondition": map[string]string{"document": live.Token},
 	}, "X-Dispatch-User", "step-records")
 }
 
 func sizeCreate(r *ownerStepsRig, issue, name, markdown string) (int, []byte) {
 	r.t.Helper()
-	return r.dispatchRequest(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+	return r.dispatchRequest(http.MethodPost, "/api/v2/issues/"+issue+"/artifacts",
 		map[string]string{"name": name, "content": markdown}, "X-Dispatch-User", "step-records")
 }
 
 func sizeReplace(r *ownerStepsRig, issue, name, token, markdown string) (int, []byte) {
 	r.t.Helper()
-	return r.dispatchRequest(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
+	return r.dispatchRequest(http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{
 		"name": name, "content": markdown, "precondition": map[string]string{"document": token},
 	}, "X-Dispatch-User", "step-records")
 }
@@ -200,8 +204,6 @@ type sizeStored struct {
 
 type sizeDocumentObservation struct {
 	Live       sizeText
-	Current    sizeText
-	Listed     []sizeBlock
 	Stored     sizeStored
 	StoredRows string
 	Typed      dispatch.DocumentVersion
@@ -214,10 +216,8 @@ func readSizeDocument(r *ownerStepsRig, conn *pgx.Conn, artifact string, version
 		path string
 		into any
 	}{
-		{"/api/v1/artifacts/" + artifact + "/text?blocks=true", &got.Live},
-		{"/api/v2/artifacts/" + artifact + "?include=text,blocks", &got.Current},
-		{"/api/v1/artifacts/" + artifact + "/blocks", &got.Listed},
-		{fmt.Sprintf("/api/v1/artifacts/%s/versions/%d?blocks=true", artifact, version), &got.Stored},
+		{"/api/v2/artifacts/" + artifact + "?include=text,blocks", &got.Live},
+		{fmt.Sprintf("/api/v2/artifacts/%s/versions/%d?include=blocks", artifact, version), &got.Stored},
 	} {
 		if err := r.personRead(read.path, read.into); err != nil {
 			r.t.Fatal(err)
@@ -229,7 +229,7 @@ func readSizeDocument(r *ownerStepsRig, conn *pgx.Conn, artifact string, version
 		r.t.Fatal(err)
 	}
 	got.Typed = readSizePlan(r, fmt.Sprintf("version %d of %s", version, artifact), artifact, version)
-	if got.Stored.Number != version || got.Typed.Version != version || got.Live.Token == "" || got.Live.Unsettled || got.Current.Unsettled {
+	if got.Stored.Number != version || got.Typed.Version != version || got.Live.Token == "" || got.Live.Unsettled {
 		r.t.Fatalf("an unsettled or incomplete read of %s at version %d: %+v", artifact, version, got)
 	}
 	return got
@@ -247,13 +247,12 @@ func readSizePlan(r *ownerStepsRig, what, artifact string, version int) dispatch
 func requireWrittenSizes(r *ownerStepsRig, conn *pgx.Conn, what, artifact string, version int, tasks ...sizeTask) sizeDocumentObservation {
 	r.t.Helper()
 	got := readSizeDocument(r, conn, artifact, version)
-	if got.Live.Version != version || got.Current.Version != version || got.Current.Token != got.Live.Token {
+	if got.Live.Version != version {
 		r.t.Fatalf("%s: the live text of %s is not its version %d: %+v", what, artifact, version, got)
 	}
 	want := sizeMarkdown(tasks...)
 	for _, text := range []struct{ read, markdown string }{
 		{"the live text", got.Live.Markdown},
-		{"/api/v2's document read", got.Current.Markdown},
 		{fmt.Sprintf("version %d", version), got.Stored.Markdown},
 	} {
 		if text.markdown != want {
@@ -261,11 +260,9 @@ func requireWrittenSizes(r *ownerStepsRig, conn *pgx.Conn, what, artifact string
 		}
 	}
 	requireTaskSizes(r.t, what+": the live text", got.Live.Blocks, tasks...)
-	requireTaskSizes(r.t, what+": /api/v2's document read", got.Current.Blocks, tasks...)
-	requireTaskSizes(r.t, what+": GET /api/v1/artifacts/{id}/blocks", got.Listed, tasks...)
 	requireTaskSizes(r.t, fmt.Sprintf("%s: version %d", what, version), got.Stored.Blocks, tasks...)
 	requireTypedSizes(r.t, what, got.Typed, tasks...)
-	r.note("%s: %s version %d holds %s in its text and gives each size as a JSON number in the live text, /api/v2's read, the blocks read, the version read and the daemon's plan read; token %s; stored versions %s",
+	r.note("%s: %s version %d holds %s in its text and gives each size as a JSON number in the live text, the version read and the daemon's plan read; token %s; stored versions %s",
 		what, artifact, version, sizeOpenings(tasks), got.Live.Token, got.StoredRows)
 	return got
 }
@@ -278,52 +275,28 @@ func requireSizeDocument(r *ownerStepsRig, conn *pgx.Conn, artifact string, vers
 func requireStoredSizes(r *ownerStepsRig, document sizeStoredDocument) {
 	r.t.Helper()
 	what := fmt.Sprintf("the read of %s, which version 16 stored with size=%q", document.name, document.tasks[0].size)
-	var live, current sizeText
-	var listed []sizeBlock
-	for _, read := range []struct {
-		path string
-		into any
-	}{
-		{"/api/v1/artifacts/" + document.id + "/text?blocks=true", &live},
-		{"/api/v2/artifacts/" + document.id + "?include=text,blocks", &current},
-		{"/api/v1/artifacts/" + document.id + "/blocks", &listed},
-	} {
-		if err := r.personRead(read.path, read.into); err != nil {
-			r.t.Fatalf("%s: %v", what, err)
-		}
+	var live sizeText
+	if err := r.personRead("/api/v2/artifacts/"+document.id+"?include=text,blocks", &live); err != nil {
+		r.t.Fatalf("%s: %v", what, err)
 	}
 	requireTaskSizes(r.t, what+": its text read", live.Blocks, document.tasks...)
-	requireTaskSizes(r.t, what+": /api/v2's document read", current.Blocks, document.tasks...)
-	requireTaskSizes(r.t, what+": GET /api/v1/artifacts/{id}/blocks", listed, document.tasks...)
 	for version := 1; version <= document.versions; version++ {
 		requireVersionSizes(r, what, document.id, version, document.tasks...)
 	}
-	r.note("%s: the text read, the blocks read, /api/v2's document read, each of its %d version reads and the daemon's plan read of each give %s",
+	r.note("%s: the text read, each of its %d version reads and the daemon's plan read of each give %s",
 		what, document.versions, sizeCounts(document.tasks))
 }
 
 func requireVersionSizes(r *ownerStepsRig, what, artifact string, version int, tasks ...sizeTask) sizeStored {
 	r.t.Helper()
 	var stored sizeStored
-	var current struct {
-		Blocks []sizeBlock `json:"blocks"`
-	}
-	for _, read := range []struct {
-		path string
-		into any
-	}{
-		{fmt.Sprintf("/api/v1/artifacts/%s/versions/%d?blocks=true", artifact, version), &stored},
-		{fmt.Sprintf("/api/v2/artifacts/%s/versions/%d?include=blocks", artifact, version), &current},
-	} {
-		if err := r.personRead(read.path, read.into); err != nil {
-			r.t.Fatalf("%s: %v", what, err)
-		}
+	if err := r.personRead(fmt.Sprintf("/api/v2/artifacts/%s/versions/%d?include=blocks", artifact, version), &stored); err != nil {
+		r.t.Fatalf("%s: %v", what, err)
 	}
 	if stored.Number != version {
 		r.t.Fatalf("%s: the read of version %d answers version %d", what, version, stored.Number)
 	}
 	requireTaskSizes(r.t, fmt.Sprintf("%s: version %d", what, version), stored.Blocks, tasks...)
-	requireTaskSizes(r.t, fmt.Sprintf("%s: /api/v2's read of version %d", what, version), current.Blocks, tasks...)
 	requireTypedSizes(r.t, fmt.Sprintf("%s: version %d", what, version), readSizePlan(r, what, artifact, version), tasks...)
 	return stored
 }

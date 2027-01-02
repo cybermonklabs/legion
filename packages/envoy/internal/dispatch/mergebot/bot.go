@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -116,7 +117,10 @@ const GitHubCaller = "merge_bot"
 // request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
 // clean-base-merge-only proof. A failed read is not ready. OwnCI reads the fact on the pull
 // request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such
-// fact. Now is the bot's time, time.Now when nil.
+// fact. Now is the bot's time, time.Now when nil. StagingLeases holds each repository's staging
+// lease for the whole of each of its staging steps (StagingLeasePrefix); where it is nil, the bot
+// steps stagings under the staging claim alone and logs that once, and a start refuses it where a
+// repository is in land mode (CheckStagingLeases).
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
@@ -135,6 +139,7 @@ type Bot struct {
 	Teller        Teller
 	Writes        LandWrites
 	WindowLease   func(context.Context, func(context.Context) error) (bool, error)
+	StagingLeases duty.Leases
 	TimeoutClock  clock.Timeouts
 	Intervals     Intervals
 	// BuildTester tests the stagings that the build-service tester started. NewStagingTester names
@@ -156,6 +161,7 @@ type Bot struct {
 	buildPassFailed sync.Map
 
 	once           sync.Once
+	unleased       sync.Once
 	wake           chan struct{}
 	mu             sync.Mutex
 	pending        map[string][]evaluated
@@ -169,18 +175,24 @@ type Bot struct {
 	outcomes map[string]*outcomeState
 	swept    map[string]bool
 	sweep    map[string]map[string]headSweep
+
+	ownMergesMu sync.Mutex
+	ownMerges   map[string]ownMerge
 }
 
-// StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
+// StagingBuilder builds a staging chain and pushes or deletes its refs through the worker. A
+// request that pushes nothing merges a staged member's head on its base alone, where the bot checks
+// a conflict result of GitHub's that would make the member leave.
 type StagingBuilder interface {
 	Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error)
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
-// StagingTokens hands the bot the access each of its git writes reaches GitHub with: a staging
-// push, a ref delete, and the forward-merge fetch. workflows asks for the access that may also
-// write .github/workflows/, which GitHub requires of a push that creates or updates a ref whose
-// commits change a workflow file.
+// StagingTokens hands the bot the access each of its git writes and reads reaches GitHub with: a
+// staging push, a ref delete, the forward-merge fetch, and the bot's own merge of a staged member's
+// head on its base, which pushes nothing. workflows asks for the access that may also write
+// .github/workflows/, which GitHub requires of a push that creates or updates a ref whose commits
+// change a workflow file.
 type StagingTokens interface {
 	StagingAccess(ctx context.Context, repo string, workflows bool) (StagingAccess, error)
 }
@@ -390,23 +402,9 @@ func (b *Bot) Step(ctx context.Context) {
 			b.recordOutcomes(ctx, repo, now)
 		}
 		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {
-			claimed, err := b.claimStagingStep(ctx, repo)
-			if err != nil {
-				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
-			} else if claimed {
-				b.stageStep(ctx, repo)
-			}
+			b.leasedStageStep(ctx, repo)
 		}
 	}
-}
-
-func (b *Bot) claimStagingStep(ctx context.Context, repo string) (bool, error) {
-	intervals := b.intervals()
-	interval := intervals.Staging
-	if failed, _ := b.buildPassFailed.Load(repo); failed == true {
-		interval += 2 * intervals.Step
-	}
-	return b.Stagings.ClaimStagingStep(ctx, repo, interval)
 }
 
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated, known groupWaits) (unreadResults bool, err error) {

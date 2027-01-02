@@ -106,6 +106,12 @@ export function ListboxNote({
   );
 }
 
+export function ListboxStatus({ children }: { readonly children: string | undefined }) {
+  return (
+    <div role="status">{children === undefined ? null : <ListboxNote>{children}</ListboxNote>}</div>
+  );
+}
+
 export type ListboxMark = "check" | "box" | "plus";
 
 export type ListboxOptionProps = Omit<

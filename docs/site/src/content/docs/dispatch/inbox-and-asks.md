@@ -173,17 +173,18 @@ rows it holds, counted inside what the other fields have already narrowed — so
 reads 3 has three rows behind it unless the search text hides them, and one that reads 0 has none:
 picked alone in its field, it leaves the list empty.
 
-Type offers five choices: Question, Decision, Approval, Threads and Check-ins. An ask's thread
-keeps its ask type after the answer. **Check-ins** holds the comment threads that carry a
-check-in; **Threads** holds the other comment threads, messages on issues and direct
-conversations with agents.
+Type offers five choices: Question, Decision, Approval, Threads and Check-ins.
+An ask's thread keeps its ask type after the answer.
+**Check-ins** holds the comment threads that carry a check-in.
+**Threads** holds the other comment threads, an issue message's thread among them, and direct conversations with agents.
+An address saved with the old types `comment`, `message`, `agent` or `reply` opens **Threads**.
 
 **Labels** lists the labels of the issues in the list, and keeps the rows whose issue carries
 every label you pick, compared without regard to case, as the project List and Board do
 ([Labels](/legion/dispatch/issues-and-projects/#labels)). A row with no issue, such as a
 conversation with an agent, carries no label. Beside each label, the count is the rows that
 carry it and every label already picked. The address holds each pick as its own `label=`.
-[Done](#done) has no Labels field yet, and a `label=` in its address hides nothing there.
+[Done](#done) has the field too, with no counts.
 
 When the Inbox page's bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
 Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all six field filters and any agent narrowing at once.
@@ -330,12 +331,14 @@ shift-click selects no text on the page.
 
 Some rows in the Inbox are threads rather than open questions:
 
-- A thread you wrote in — an ask, a comment thread or a message thread on an issue — that
-  somebody else has written in too, whether you have read it or not. An ask's thread keeps its
-  type: **Question**, **Decision** or **Approval**. A comment or message thread is under **Threads**.
-- A direct message you sent an agent session is also under **Threads** when the session has
-  answered, including a message it took as a turn of its live conversation.
-  A message starting with `/` or `!` that the session took as a turn is not an Agent row:
+- A thread you wrote in — an ask or a comment thread, an issue message's thread among them — that
+  somebody else has written in too, whether you have read it or not.
+  An ask's thread keeps its type: **Question**, **Decision** or **Approval**.
+  A comment thread is under **Threads**.
+
+- A direct post you sent an agent session is also under **Threads** when the session has
+  answered, including a post it took as a turn of its live conversation.
+  A post starting with `/` or `!` that the session took as a turn is not an Agent row:
   its command output is in the live conversation.
 
 A thread row shows what the thread is about, who it belongs to, and when it was last written in,
@@ -436,6 +439,9 @@ In Done, **Filter** has one more field, **Answered by**: **An agent, through you
 Either choice leaves out the dismissed threads and the asks you only replied on.
 It is in the address as `?answered_by=agent` or `?answered_by=you`.
 **Assignee** reads an answered ask as yours, so the default **you** keeps every one; with only other people picked, it keeps the answered asks that wait on one of them now.
+**Labels** keeps the answered asks and the dismissed threads whose issue carries every label you pick, also those on pages Done has not read yet, because Done reads its pages again under the labels.
+It lists the labels of the rows Done has read, with no count beside them, because Done has not read every page.
+Dispatch servers that send no labels with Done's rows get no `label=`: Done then has no **Labels** field, and a `label=` in its address hides nothing.
 
 Done reads its rows a page at a time; **Show more** at the end of the list reads the next page.
 When a filter or the search leaves nothing in what Done has loaded while a page is still to read, Done reads `Nothing matches in what is loaded`, with **Show more** under it.

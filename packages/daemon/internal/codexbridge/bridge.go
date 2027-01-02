@@ -278,6 +278,7 @@ func (b *bridge) startTurn(prompt shimwire.Prompt) error {
 			return b.reply(prompt.ID, shimwire.TypePrompt, "the task working copy is not an accessible directory")
 		}
 	}
+	// arch: sends id=agent-provider-codex in="Agents (their plugins and worker shim)" to="Model providers" via="Local JSON-RPC to Codex, then HTTP or HTTPS Responses API" crosses="Agent prompts, tool context, and streamed model output" direction="two-way" when="worker_backends names codex, or codex_issues"
 	id, err := b.nextRequest("turn/start", map[string]any{
 		"threadId": b.threadID, "cwd": cwd,
 		"input": []map[string]any{{"type": "text", "text": prompt.Message, "text_elements": []any{}}},

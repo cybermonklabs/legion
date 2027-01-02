@@ -1,6 +1,5 @@
-import type { MyRepliesResponse } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-import { isDismissedPage, pageIds } from "./dismissed-seed";
+import { isDismissedPage, pageIds, readDismissedPage } from "./dismissed-seed";
 import { frameAndTask } from "./focus";
 import { inboxList } from "./inbox-pane";
 
@@ -15,7 +14,7 @@ export async function openDismissed(page: Page): Promise<Opening> {
   await page.goto("about:blank");
   const answered = page.waitForResponse((response) => isDismissedPage(response));
   await page.goto("/?show=dismissed");
-  const answer = (await (await answered).json()) as MyRepliesResponse;
+  const answer = await readDismissedPage(await answered);
   await inboxList(page).locator("[data-inbox-row]").first().waitFor();
   return {
     cursor: answer.next_cursor ?? undefined,

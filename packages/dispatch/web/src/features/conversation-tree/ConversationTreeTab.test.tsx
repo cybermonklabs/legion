@@ -13,11 +13,11 @@ import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymap, useKeymapScope } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -40,6 +40,7 @@ import {
   READ_MARK_ANSWERS,
   READER,
   sampleAsks,
+  sampleNodes,
   samplePage,
   treeNode,
 } from "./tree-fixtures";
@@ -1320,7 +1321,7 @@ test("a reader who may not settle sees the proposals and their state, and no act
     const menu = await screen.findByRole("menu");
     expect(
       [...menu.querySelectorAll("[data-tree-menu-act]")].map((each) => each.textContent)
-    ).toEqual([`${TREE_WORDS.menu.fold}←`, `${TREE_WORDS.menu.zoom}.`]);
+    ).toEqual([`${TREE_WORDS.menu.fold}←`, `${TREE_WORDS.menu.zoom}.`, TREE_WORDS.menu.copy]);
   });
 });
 
@@ -1764,14 +1765,18 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
   const given = server();
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom"]));
+    await waitFor(() =>
+      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom", "copy"])
+    );
     expect(document.activeElement?.getAttribute("data-tree-menu-act")).toBe("write");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(row(R1)));
 
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom"]));
+    await waitFor(() =>
+      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom", "copy"])
+    );
     await user.click(screen.getByRole("menuitem", { name: /^Fold/ }));
     await waitFor(() => expect(drawnRows()).not.toContain(C1));
     expect(screen.queryByRole("menu")).toBeNull();
@@ -1795,6 +1800,45 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
     await user.click(await screen.findByRole("menuitem", { name: /^Write under it/ }));
     await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
     expect(document.querySelector("[data-tree-line]")?.getAttribute("data-tree-parent")).toBe(R1);
+  });
+});
+
+test("Copy reference in a row's menu copies the row's reference, gives the row the focus and says Copied; a copy the browser refuses says Copy failed on the row", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    for (const [id, reference] of [
+      [R1, R1_ADDRESS],
+      [POST, `dispatch://${KEY}/comment/${IDS.post}`],
+    ] as const) {
+      await user.click(button(row(id), TREE_WORDS.menu.label));
+      await user.click(await screen.findByRole("menuitem", { name: TREE_WORDS.menu.copy }));
+      await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(reference));
+      await waitFor(() => expect(document.activeElement).toBe(row(id)));
+      await waitFor(() =>
+        expect(document.querySelector("[data-tree-copied]")?.textContent).toBe(
+          TREE_WORDS.notes.copied
+        )
+      );
+    }
+
+    const writeText = spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("no"));
+    const execCommand = spyOn(document, "execCommand").mockReturnValue(false);
+    try {
+      await user.click(button(row(R1), TREE_WORDS.menu.label));
+      await user.click(await screen.findByRole("menuitem", { name: TREE_WORDS.menu.copy }));
+      await waitFor(() =>
+        expect(row(R1).querySelector("[data-tree-copy-note]")?.textContent).toBe(
+          TREE_WORDS.notes.copyFailed
+        )
+      );
+      expect(row(R1).querySelector("[data-tree-refusal]")).toBeNull();
+      expect(document.querySelector("[data-tree-copied]")?.textContent).toBe(
+        TREE_WORDS.notes.copyFailed
+      );
+    } finally {
+      writeText.mockRestore();
+      execCommand.mockRestore();
+    }
   });
 });
 
@@ -2177,7 +2221,7 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
         "Reject the proposal; on any other row, write a new row under it",
         "Fold the row, or unfold it",
         "Unfold every row you folded",
-        "Next link in the row's words",
+        "Next link in the row",
         "Back to the row from a link or control in it; from the row, out of the tree",
       ]) {
         expect(within(list).getByText(label)).toBeTruthy();
@@ -2966,4 +3010,98 @@ test("a row above that grows outside the tree's commits moves no row in the wind
   });
   expect(before).toBe(0);
   expect(after).toBe(before);
+});
+
+const decidedUnder = (row: HTMLElement): readonly string[] =>
+  [...row.querySelectorAll("[data-tree-decided]")].map(
+    (each) => each.getAttribute("data-tree-decided") ?? ""
+  );
+
+function informedBy(
+  nodes: ConversationNode[],
+  named: Record<string, string[]>
+): ConversationNode[] {
+  return nodes.map((node) =>
+    named[node.id] === undefined
+      ? node
+      : ({ ...node, informed_by: named[node.id] } as ConversationNode)
+  );
+}
+
+test("under a statement one quiet line names each decision it does not stand under, from the first paint, and a press on it opens that row", async () => {
+  const given = server(
+    conversationPage(
+      informedBy(sampleNodes(), {
+        [IDS.r1]: [`dispatch://${KEY}/ask/${IDS.q1}`, `dispatch://${KEY}/comment/${IDS.post}`],
+        [IDS.r3]: [`dispatch://${KEY}/ask/${IDS.q1}`],
+      })
+    )
+  );
+  await withTree(given, async ({ row, user }) => {
+    expect(decidedUnder(row(R1)), "the answer R1 stands under gets no line").toEqual([POST]);
+    expect(decidedUnder(row(R3)), "the post R3 stands under gets no line").toEqual([ANSWER_ROW]);
+    expect(row(R2).querySelector("[data-tree-decided-by]")).toBeNull();
+    expect(row(R1).querySelector(`[data-tree-decided="${POST}"]`)?.textContent).toBe(
+      "The map on the left helps me find what waits for me."
+    );
+    const line = row(R3).querySelector<HTMLElement>(`[data-tree-decided="${ANSWER_ROW}"]`);
+    if (line === null) throw new Error("R3 draws no line for the answer that informed it");
+    expect(line.textContent).toBe(
+      "Where should a requirement stand in the tree: under the answer that caused it, or in a list of its own?"
+    );
+    await user.click(line);
+    await waitFor(() => expect(row(ANSWER_ROW).getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(row(ANSWER_ROW));
+    expect(given.sent).toEqual([]);
+  });
+});
+
+test("f reaches a link in the description of an option of an answered question, whose options are only read", async () => {
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q1
+      ? {
+          ...ask,
+          options: [
+            { description: "As [the rule](https://example.com/rule) says.", label: "In the tree" },
+          ],
+        }
+      : ask
+  );
+  await withTree(given, async ({ row, user }) => {
+    const question = row(`ask/${IDS.q1}`);
+    const link = await linkIn(question, `a[href="https://example.com/rule"]`);
+    expect(
+      within(question)
+        .queryAllByRole("radio")
+        .filter((radio) => radio.tagName === "INPUT")
+    ).toEqual([]);
+    await pick(user, question);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(link);
+  });
+});
+
+test("f moves the focus through the links of the focused row, its decision lines among them, and Enter on a line opens that row", async () => {
+  const page = citingTheFirstRule();
+  const given = server({
+    ...page,
+    nodes: informedBy([...page.nodes], { [IDS.r3]: [`dispatch://${KEY}/ask/${IDS.q1}`] }),
+  });
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    const cited = await linkIn(row(R3), CITED);
+    const line = await linkIn(row(R3), `[data-tree-decided="${ANSWER_ROW}"]`);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(cited);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(line);
+    await user.keyboard("f");
+    expect(document.activeElement, "after the last link f comes back to the first").toBe(cited);
+    await user.keyboard("f");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(row(ANSWER_ROW).getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(row(ANSWER_ROW));
+    expect(given.sent).toEqual([]);
+  });
 });

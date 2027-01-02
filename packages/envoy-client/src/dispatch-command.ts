@@ -168,6 +168,7 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
       "       set also takes [--issue-member KEY ... | --clear-issues]",
       "                     [--wait-for-milestone ID ... --wait-for-issue KEY ... --wait-for-ask ID ... | --clear-waits]",
       "                     [--expected-at TIME | --clear-expected]",
+      "                     [--status STATUS [--status-note NOTE] | --clear-status]",
       "       dispatch milestone done --issue KEY --id ID",
       "       dispatch milestone reopen --issue KEY --id ID",
       "       dispatch milestone due --issue KEY --id ID --due-date DAY",
@@ -175,7 +176,7 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
     ],
     refusal: "Choose list, set, done, reopen, due or remove.",
     introduction:
-      "While Legion holds the plan, its architect can change milestones, and anyone who can set the issue's due date can set a milestone deadline.",
+      "While Legion holds the plan, only its architect can change milestones, and anyone who can set the issue's due date can set a milestone deadline.",
   },
 };
 

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Claude Code and Codex: a session that stops or is left while its messages wait for its records
+  no longer sends Dispatch a smaller number or 0, on the relay or on Envoy's native path. The live
+  agent view keeps the last number until the session's next start reports what waits then, so a
+  restart during the outage no longer looks as if it helped.
+time: 2027-01-02T04:38:25Z
+custom:
+  Issue: LINUX-2501

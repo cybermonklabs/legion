@@ -96,7 +96,7 @@ func ConsumerRepairs() []string {
 }
 
 func Presence() []string {
-	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*", kvSubjects+native.PresenceBucket+"."+native.ListenersKey)
+	return append(KVRead(native.PresenceBucket), jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket, kvSubjects+native.PresenceBucket+".*.*", kvSubjects+native.PresenceBucket+"."+native.ListenersKey)
 }
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
@@ -111,7 +111,7 @@ func Presence() []string {
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, then the repair claims' calls (ConsumerRepairs), then those of the sessions' presence
 // records and of the one record that says that the listeners run (Presence), of which Host holds none
-// and Dispatch the two reads alone: the role service judges a role's holder by its record, so a user a
+// and Dispatch the three reads alone: the role service judges a role's holder by its record, so a user a
 // host's sessions share may write none, and a listener under either set registers no session. The direct
 // Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
@@ -267,9 +267,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // background, and so is the known-session bucket's, which raises no bucket it finds. A full
 // listener must create the spent-proof and consumer repair buckets before an edge can use them.
 // An edge has neither the delivery lease nor the shared last-seen store; run one edge pod per
-// machine id. It holds the presence records' calls (Presence), for the sessions registered at the
-// edge. The selection writes cover a session's record alone, neither the record of the edge's own
-// durable nor the sentinel: the sweep on a shared listener alone may end the bucket's replay mode.
+// machine id. It holds the presence records' calls (Presence) but their direct get, for the sessions
+// registered at the edge. The selection writes cover a session's record alone, neither the record of
+// the edge's own durable nor the sentinel: the sweep on a shared listener alone may end the bucket's
+// replay mode.
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
@@ -382,6 +383,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	removed = append(removed, migrationNames)
+	removed = append(removed, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -594,10 +596,11 @@ func DispatchOutboxInbox(machineID string) string {
 // envoy-dispatch's outbox publishes every event there as this user.
 //
 // The auth service issues this grant, and a hub renders it, with the protected families' denies
-// (FamilyDeny), which refuse both barriers. A deployment's pin rule compares this function's output
-// (cmd/dispatch-grant) across releases, so a deny that Dispatch's grant gains goes there and not
-// here. For the same reason this grant allows the CI lane, which Dispatch never publishes. No
-// session connects as this user, so no session publishes on that lane through it.
+// (FamilyDeny), which refuse both barriers. A deployment compares Dispatch's entry, which holds
+// this function's output (cmd/dispatch-grant), across releases, so a deny that Dispatch's grant
+// gains goes there and not here. For the same reason this grant allows the CI lane, which Dispatch
+// never publishes. No session connects as this user, so no session publishes on that lane through
+// it.
 //
 // Dispatch publishes CI repair and replay messages on GitHub's lane. NATS applies a deny before
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
@@ -840,6 +843,8 @@ func Daemon() Permissions {
 			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".>",
 			jsAck + bus.Stream + ".>",
 			githubRateLane,
+			daemonStateLane,
+			daemonWorkerLane,
 		},
 		Subscribe: []string{
 			listenerwire.GitHubRepositoryCacheSubject,

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Webhook intake pages when the listener cannot put a delivery in the failed queue. The listener
+  keeps the delivery in its work queue and retries. Every 503 from the Slack receiver includes
+  `Retry-After: 1`, including while queues are opening, after a store error or timeout, and
+  when waiting for body memory uses the request budget.
+  On shutdown the receiver gives pending Pub/Sub diagnostics up to 100 ms to finish writing.
+  `intake Pub/Sub publish unconfirmed` diagnostics omit the provider's free-form `error` field.
+  Use the delivery ID, lane and gRPC status to correlate them.
+  When Pub/Sub definitively refuses a publish, the `intake refused` log keeps the gRPC status
+  code and omits the provider's message.
+time: 2027-01-02T02:38:36Z
+custom:
+  Issue: INFRA-7056

@@ -95,6 +95,18 @@ var commentMembers = map[string]Member{
 	"project":      pathNamed,
 	"ref":          pathNamed,
 	"images":       noPictures,
+	"session":      {Unsent: "only the session's own row posts in its conversation"},
+}
+
+var directPostMembers = map[string]Member{
+	"reply_to_ask": {Unsent: "a direct post is a reply to no ask"},
+	"turn":         {Unsent: "a turn is an ask's, and a direct post is a reply to none"},
+	"project":      {Unsent: "a direct post belongs to no project"},
+	"ref":          {Unsent: "a direct post belongs to no issue and no document"},
+	"under":        {Unsent: "a direct post has no place in an issue's tree"},
+	"after":        {Unsent: "a direct post has no place in an issue's tree"},
+	"responds_to":  {Unsent: "a direct post has no place in an issue's tree"},
+	"images":       noPictures,
 }
 
 var suggestMembers = map[string]Member{
@@ -170,7 +182,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
 			Members: map[string]Member{
 				"artifact": {To: "anchor.artifact", Joins: true},
-				"project":  pathNamed, "ref": pathNamed, "images": noPictures,
+				"project":  pathNamed, "images": noPictures,
 				"refusal": {To: "comparison"},
 			},
 		},
@@ -179,7 +191,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
 			Members: map[string]Member{
-				"project": pathNamed, "ref": pathNamed, "images": noPictures,
+				"project": pathNamed, "images": noPictures,
 				"refusal": {To: "comparison"},
 			},
 		},
@@ -187,6 +199,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_edit_ask": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/asks/{id}",
 		Path: map[string]string{"id": "ask"}, Relations: []string{"mentions"},
+		Members: map[string]Member{"images": noPictures},
 	}},
 	"dispatch_resolve_ask": {
 		{
@@ -216,6 +229,12 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
 			Members:   commentMembers,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/comments",
+			Path:      map[string]string{"session_id": "session"},
+			Relations: []string{"answers", "replies_to"},
+			Members:   directPostMembers,
 		},
 	},
 	"dispatch_edit_comment": {{

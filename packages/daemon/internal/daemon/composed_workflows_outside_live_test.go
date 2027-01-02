@@ -134,6 +134,7 @@ type composedOutside struct {
 	launchFailure    *composedLaunchFailure
 	homePods         func(*composedWorkerRuntime, *store.Store) runtime.Runtime
 	origin           string
+	notices          *noticeListener
 }
 
 func newComposedOutside(t *testing.T, name string) *composedOutside {
@@ -271,7 +272,8 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 			githubtest.Unexpected(t, w, req)
 		}
 	}})
-	listener := httptest.NewServer(newNoticeListener())
+	notices := newNoticeListener()
+	listener := httptest.NewServer(notices)
 	t.Cleanup(listener.Close)
 	proxy := newRecordingProxy()
 	front := httptest.NewServer(proxy.at("composed"))
@@ -307,7 +309,7 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 		clients: map[*personHandoverRig]*http.Client{}, streams: map[*personHandoverRig]*built{}, broker: broker, origin: front.URL,
 		sourceAccess:     sourceAccess,
 		workerRuntimes:   map[*personHandoverRig]*composedWorkerRuntime{},
-		pullObservations: pullObservations, architectClients: map[string]*http.Client{},
+		pullObservations: pullObservations, architectClients: map[string]*http.Client{}, notices: notices,
 	}
 	for r, account := range map[*personHandoverRig]string{
 		home:  ciphertest.DelegationDaemonAccount,

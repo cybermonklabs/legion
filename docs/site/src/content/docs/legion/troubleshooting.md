@@ -62,6 +62,7 @@ legion config check --config legion.yaml
 | `omp_invocation is not used when runtime is kubernetes: …` | Remove it: every pod runs the worker image's Oh My Pi. |
 | `worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: …` | Claude Code runs the phase workers, and the architect only where `acp_roles` names it; else leave the architect on `omp`. |
 | `worker_backends runs a role on claude, and boot is missing …` | Under tmux, give the daemon's environment what the message names: `LEGION_CLAUDE_PATH` and `LEGION_BUN_PATH` (or `claude` and `bun` on `PATH`), and `LEGION_CLAUDE_PLUGIN_DIR`, the absolute path of a built `packages/claude-envoy`. A Kubernetes daemon needs none of them: the worker image carries the plugin and Claude Code's pin, and each Claude role's pod installs the pinned Claude Code at launch, so `worker_backends` is accepted there with nothing else set. A launch whose install fails or does not verify fails, printing a `legion claude-code: …` line, so such a pod must reach the npm registry. |
+| `acp_roles names a role on Oh My Pi, and boot is missing activate-role (…)` | Under tmux, copy `/opt/legion/bin/activate-role` and the directory `/opt/legion/role-files` from the worker image of the daemon's release to the same paths, and set `LEGION_ACTIVATE_ROLE_PATH` to the program or put it on `PATH`. |
 | `role_config_files.<role> entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | Under Kubernetes a role's overlay must be a file the operator's mounts carry: mount the ConfigMap holding it, or add the item. If the overlay path contains characters outside `a-z`, `0-9`, `.`, `_`, `-` and `/` or a token-shaped run, the message uses `entry <n>` and omits the mount path and the suggested item path. For a projected item path that fails the same check, it uses `item <n>`. A token-shaped run is 8 or more hex digits, or 10 or more letters or digits that contain a digit or span at least 16 bytes, ignoring case. The message names a volume whose name has neither a key's shape nor a role's by its place (`runtime.kubernetes.pod.volumes[<n>]`). |
 | `role_config_files.<role> names <file>, which the <role>'s Oh My Pi could not read: …` | Under tmux the file must exist on the host and be readable by the user every pane runs as: the daemon's own, or the `runtime.tmux.pane_user` where the file names one, which the boot asks through that user's own helper. |
 | `role_config_files.<role> …` (another refusal) | The message names the entry: a role that is not Legion's, an empty list, a relative path, a path named twice or already every role's, the controller without `controller: daemon`, or a role on `claude`. |
@@ -1753,9 +1754,49 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   container.
   An issue admitted under `codex_issues` keeps its volume whether or not `keep_volume` is enabled.
   No launch deletes that volume. A changed storage class or size stops the launch.
-- **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
-  working: a pod from an older generation of a claim tried to connect after a newer one replaced it.
-  Nothing to do.
+- **`worker-stream: rejected hello (stale worker generation)`** means an older generation tried to connect after the daemon launched a newer one.
+  The daemon sends that shim a stop frame before closing the connection.
+  The line names `claim`, the hello's `generation`, and `boundGeneration` where another connection is bound.
+  A shim from an older worker image may ignore a stop frame before its hello is acknowledged; it keeps redialling until its pod runs the newer image.
+
+- **`worker-stream: rejected hello (already bound to a live stream)`** means a second process of the bound generation tried to connect.
+  It stays refused; the existing connection is kept.
+  The line names `claim`, `generation` and `boundGeneration`.
+
+- **`worker-stream: rejected hello (already bound to a live stream of an older generation, which has been told to stop)`** means the daemon launched the current process while an older generation's connection stayed open.
+  The older connection gets one stop frame.
+  The current process binds on its next hello after that connection closes.
+
+- **`worker-stream: told an older generation's connection to stop`** records a successful stop-frame write, with `claim`, the newer `generation` and `boundGeneration`.
+  It does not mean the older process has exited.
+
+- **`worker-stream: ended an older generation's connection that sent nothing after its stop frame`** means the older connection sent no line in the two minutes after its stop frame.
+  The daemon asked for its state throughout that window, then closed it so the newer process could bind.
+  A connection that sends any line in that window is kept.
+
+- **`worker-stream: could not tell an older generation's connection to stop`** means the stop-frame write failed.
+  The failed write closes that older connection; the newer process binds on its next hello.
+
+- **`supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing`** means the current process is waiting for the older connection to close.
+  The held deadline spends no launch failure and starts no further generation.
+
+- **`supervise: the older generation's connection that held this launch's worker stream has closed; its registration deadline runs from that close, charging nothing`** means the lock-out ended shortly before the launch's deadline.
+  The launch gets a whole registration window from the older connection's close; if it still has not registered by then, its deadline charges it as usual.
+
+- **`worker-stream: could not set keepalive on an accepted connection`** or **`worker-stream: could not set TCP_USER_TIMEOUT on an accepted connection`** means the kernel refused a TCP setting.
+  Inspect the line's `error`: keepalive is 15 seconds idle, 15 seconds between probes and nine probes; Linux's user timeout is two minutes.
+  Together they bound a connection whose far end acknowledges nothing, even with a stop frame waiting unacknowledged.
+  Unix sockets use neither setting.
+
+- **`[worker-shim] told to stop before its hello was acked, with no wrapped process; exiting`** means the daemon recognised a replaced launch's boot token and told its shim to stop.
+  The shim exits 143 without starting Oh My Pi.
+  If its wrapped process already runs, the shim sends it SIGTERM and kills it after the 12-second grace if it has not exited.
+
+- **`LEGION FLEET ALERT` with `case=newer_process_refused`** means the newer process has waited five minutes and the older connection remains bound after showing activity in the two-minute window following its stop frame.
+  The line names `claim`, the newer `generation` and `boundGeneration`, once until that connection closes.
+  A person must inspect and end the older process on its node; the newer process binds once the older connection closes.
+  The controller receives no notice of this case.
+
 - **`worker-stream: could not resolve a hello's boot token; the shim redials`** means the daemon's
   Postgres did not answer while a pod's shim said hello. The hello is not refused: the shim
   redials, and the hello is accepted once the store answers. If the line keeps coming, look at the

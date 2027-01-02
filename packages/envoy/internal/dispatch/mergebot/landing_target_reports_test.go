@@ -617,11 +617,11 @@ type postRuleBuildJournal struct {
 	digest string
 }
 
-func (j *postRuleBuildJournal) AppendBuildEvent(ctx context.Context, event mergebot.BuildEvent) error {
-	if event.Kind == mergebot.BuildResult && event.TargetReportsDigest != "" {
+func (j *postRuleBuildJournal) RecordBuildResult(ctx context.Context, event mergebot.BuildEvent) (bool, error) {
+	if event.TargetReportsDigest != "" {
 		event.TargetReportsDigest = j.digest
 	}
-	return j.BuildJournal.AppendBuildEvent(ctx, event)
+	return j.BuildJournal.RecordBuildResult(ctx, event)
 }
 
 func plantPostRuleReports(t *testing.T, r *stagingRig, alter func(*mergebot.BuildTargetReportBatch)) {

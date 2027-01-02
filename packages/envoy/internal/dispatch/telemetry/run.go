@@ -213,6 +213,7 @@ func StoreSnapshot(ctx context.Context, client *eventstoreaccess.Client, project
 		rows.Write(row)
 		rows.WriteByte('\n')
 	}
+	// arch: sends id=dispatch-ch-visibility in="Dispatch server" to="ClickHouse" via="ClickHouse SQL over HTTP or HTTPS" crosses="Project keys, visibility and repository associations" direction="two-way" when="DISPATCH_CLICKHOUSE_URL"
 	if err := client.Exec(ctx, "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories) FORMAT JSONEachRow\n"+rows.String()); err != nil {
 		return fmt.Errorf("store each project's visibility: %w", err)
 	}
