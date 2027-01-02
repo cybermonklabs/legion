@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "routing",
     srcs = [
+        "alias_testhooks.go",
         "answer_testhooks.go",
         "answer_writer.go",
         "bind_handler_testhooks.go",
@@ -23,6 +24,8 @@ go_library(
         "mount_testhooks.go",
         "operation.go",
         "operation_diff.go",
+        "operation_testhooks.go",
+        "optional_testhooks.go",
         "parameters.go",
         "path_form.go",
         "patterns.go",

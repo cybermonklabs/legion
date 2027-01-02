@@ -72,12 +72,6 @@ type AnswerForm struct {
 	NoETag, TaggedAtV1 string
 }
 
-// Generated marks op as an operation whose handler code is generated; only it sets the mark.
-func Generated[I, O any](op Operation[I, O]) Operation[I, O] {
-	op.generated = true
-	return op
-}
-
 // OperationRef names one operation: a module declares at most one operation for a method and an
 // unversioned path.
 type OperationRef struct {
@@ -189,14 +183,6 @@ func (op Operation[I, O]) input() inputShape {
 
 func (op Operation[I, O]) refuse(err error) {
 	panic(fmt.Sprintf("module %s: %s %s: %v", op.module, op.Huma.Method, op.Huma.Path, err))
-}
-
-// Input is op's input as the server's decoder read it into request, for a handler that takes the
-// request itself.
-func (op Operation[I, O]) Input(request *Request) *I {
-	input := new(I)
-	_ = op.input().fill(reflect.ValueOf(input).Elem(), request)
-	return input
 }
 
 // At is the operation as it is served at version, with its registration as Huma's operation and its

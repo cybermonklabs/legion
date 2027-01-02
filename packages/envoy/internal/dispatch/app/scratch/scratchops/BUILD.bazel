@@ -9,7 +9,7 @@ go_library(
         "past.go",
         "requests.go",
         "scratchops.go",
-        "strip_testhooks.go",
+        "strip.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops",
     visibility = ["//packages/envoy:__subpackages__"],
