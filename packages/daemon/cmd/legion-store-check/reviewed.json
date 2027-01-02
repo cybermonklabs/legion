@@ -542,7 +542,12 @@
     },
     {
       "name": "task_launch_design_versions",
-      "sha256": "ddbb8a77ad59d75827f7ff1112390968b66ca3a82c07e22920638320a9ab5a0c",
+      "sha256": "d8157b81ee5041375b2e3f44cec9ee41e658a43d9636a025db34205459d6e5da",
+      "effect": "adds"
+    },
+    {
+      "name": "task_design_receipts",
+      "sha256": "4bd29833229eb0b0852b2ffd34c9b6386b42afc2fd7f0561d611927c343b6ad9",
       "effect": "adds"
     }
   ],
