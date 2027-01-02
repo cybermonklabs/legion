@@ -364,6 +364,7 @@ async function start() {
       AGENT_STAGING_DAEMON: daemonName,
       AGENT_STAGING_DISPATCH_HOST: dispatchName,
       AGENT_STAGING_DATABASE: keep(join(tokens, "legion-database"), services.databases.legion),
+      AGENT_STAGING_SESSIONS: keep(join(tokens, "sessions-database"), services.databases.sessions),
       AGENT_ROLES_ENVOY_URL: services.listener,
       AGENT_ROLES_ENVOY_TOKEN_FILE: join(tokens, "listener"),
       STAGING_RUN_TARGET: "scratch",
