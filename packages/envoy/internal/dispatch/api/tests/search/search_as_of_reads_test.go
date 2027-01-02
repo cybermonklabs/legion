@@ -844,11 +844,26 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 		if ways := waysByWords(sent); !slices.Equal(ways, search.ways) {
 			t.Errorf("a search of project %q for %s finds its documents by %q, want %q", search.project, search.words, ways, search.ways)
 		}
+		tree := apitest.NewSearchPlanTree(t, searchPlanAtTheCut(t, w.database, sent, nil, "analyze"))
+		under := func(at int, step string) bool {
+			return tree.Above(at, func(above int) bool { return tree.Nodes[above].SubplanName == step })
+		}
+		var texts, tests float64
+		for at, node := range tree.Nodes {
+			if node.SubplanName == "CTE text_standing" {
+				texts = node.Rows
+			}
+			if strings.HasPrefix(node.Alias, "visible_node") && under(at, "CTE text_visible") {
+				tests += node.Loops
+			}
+		}
+		if tests == 0 || tests > texts {
+			t.Errorf("a search of project %q for %s tests %.0f times whether its reader may see one of its %.0f texts, want once for each text at most", search.project, search.words, tests, texts)
+		}
 		var opened float64
 		var opens []string
-		tree := apitest.NewSearchPlanTree(t, searchPlanAtTheCut(t, w.database, sent, nil, "analyze"))
 		for at, node := range tree.Nodes {
-			if node.Relation == "artifacts" && tree.Above(at, func(above int) bool { return tree.Nodes[above].SubplanName == "CTE hits" }) {
+			if node.Relation == "artifacts" && under(at, "CTE hits") {
 				opened += node.Loops
 				opens = append(opens, fmt.Sprintf("%s, %.0f times", node, node.Loops))
 			}
