@@ -282,6 +282,12 @@ The six share one module, which pins their dependency versions, and one image; t
   The caller's names keep that as `led`, and a name that leads here leaves the record only after it, since nothing can prove it once the replaced session's list has ended.
   Only a name for which 1,000 newer ones leave no room goes without it.
   A page doesn't wait for that write.
+  Where the log's leader answers that it does not hold a handover of this log, the minute for which own mail waits counts from the `since` in the copy of that handover, so the page goes out.
+  Once such a page is built, the service settles the replaced session.
+  That writes the handover back where fan-out's place has reached its number and fan-out's row for the session does not name it, so fan-out has gone past it without reading it.
+  Where fan-out has read it, or has not come that far, this writes nothing.
+  It has a second at most and decides nothing about the page.
+  An operator's report names the same time and writes nothing.
   The word that a project is gone tells of the rights of the session whose mailbox holds it, so every other reader gets a gap in its place, and it never counts as a copy that the rights hide.
   The rights are judged after all reads, and a page goes out only on the connection on which it was judged, and only while the service knows when that connection ends.
   The word `member` of a session's rights says whether its person sees every public project, and without that word the session counts as one of a person who sees only some.
