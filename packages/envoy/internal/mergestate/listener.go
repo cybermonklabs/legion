@@ -108,8 +108,9 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 	return webhookTrigger{}, false
 }
 
-// receiptWorkLimit bounds the optional receipt work of one delivery (receiptTime): its reads and
-// its write of the delivery's receipt, and the read of whether the bucket keeps receipts.
+// receiptWorkLimit bounds how long one delivery waits for its optional receipt work (receiptTime):
+// its reads and its write of the delivery's receipt, and the read of whether the bucket keeps
+// receipts. A call it stops waiting for runs on (within).
 const receiptWorkLimit = 2 * time.Second
 
 // receiptReserve is the part of a delivery's remaining time that its optional receipt work leaves
@@ -129,7 +130,9 @@ func receiptTime(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 // within runs work, a bucket call that takes no context, and answers ctx's error where ctx ends
-// first; work then ends in its own time, by the bus's request timeout.
+// first. It does not cancel work, which runs on until the bucket answers it: a read from the
+// stream's leader gives up after the bus's request timeout, but the wait to open the bucket and
+// for its lock has no limit of its own (Bound.bucket). It starts no work once ctx has ended.
 func within[T any](ctx context.Context, work func() (T, error)) (T, error) {
 	var none T
 	if ctx.Done() == nil {

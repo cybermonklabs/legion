@@ -99,10 +99,19 @@ body: |-
   listener last took the delivery. A repeat with a receipt writes no record and renews the
   receipt; one without skips each record that holds the GUID and applies the rest. A record drops
   a GUID at its next delivery once the receipt exists, so its size does not grow with its
-  deliveries. A delivery's receipt reads and write, and the read of whether the bucket keeps
-  receipts, take at most 2 seconds together, and end 5 seconds before the webhook's own deadline:
-  past that the delivery is applied as if it had no receipt, as the build before receipts applied
-  it, so a slow bucket does not fail a delivery that build answered. A base push is noted first,
+  deliveries. The listener waits at most 2 seconds together for a delivery's receipt reads and
+  write, and for the read of whether the bucket keeps receipts, and no later than 5 seconds before
+  the webhook's own deadline: past that the delivery is applied as if it had no receipt, as the
+  build before receipts applied it, so a slow bucket does not fail a delivery that build answered.
+  Named limit: the listener stops waiting for a receipt call, but it does not cancel the call. The
+  call runs on until the bus answers it or gives it up. A read from the stream's leader gives up
+  after the bus's request timeout, 10 seconds. Before that, a call can also wait to open the
+  merge-state bucket on a new connection and for the bucket's lock, and these waits have no limit
+  of their own, so how long the call runs is UNKNOWN. A receipt call starts only while the wait
+  has time left, so each delivery leaves at most one receipt call running, or one read and one
+  write of the push notes where a repeat of a base push takes its note out. These calls go to NATS
+  only: they send no GitHub request and use no App credential, so their hourly worst case is no
+  GitHub request. A base push is noted first,
   with all the time the build before receipts gave its note, and its receipt work runs only after
   the note is stored. So a repeat of a base push whose receipt exists stores its note and then
   takes it out again, and puts back the earlier note of the same branch that it replaced. Named
