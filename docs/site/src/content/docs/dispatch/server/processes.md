@@ -588,14 +588,20 @@ The repair build must itself publish an event that it writes after the earlier b
 `TestForwardRepairBesideAFailedBuildThatKeepsServing` serves three builds over one database beside one broker: the earlier build, a failed build whose processes keep serving, and the repair build.
 The failed build must write a project after the repair build migrated.
 A migration that then renames `projects.name` must fail that build's next project write, and the failed build must log the missing column as the cause.
-To run these tests against released builds, give `dispatch_twobuild_previous_test` the commits of published `legion-envoy-v*` releases:
+Each of these three tests runs in a target of its own, with no shards, so a run fails when its test runs no case:
+`dispatch_twobuild_forward_repair_transition_test`, `dispatch_twobuild_forward_repair_beside_failed_test` and `dispatch_twobuild_forward_repair_listener_grant_test`.
+`dispatch_twobuild_previous_test` skips them.
+To run them against released builds, give the targets the commits of published `legion-envoy-v*` releases:
 `--repo_env=TWO_BUILDS_PREVIOUS=<commit>` for the earlier build, `--repo_env=TWO_BUILDS_BROKER=<commit>` for the broker and `--repo_env=TWO_BUILDS_FAILED=<commit>` for the failed build.
 The last two pull the release's image, `ghcr.io/cybermonklabs/legion/envoy:<commit>`, for linux/amd64 (`dispatch_release_image`), and without them the tests take this tree's broker and server.
+A `TWO_BUILDS_BROKER` or `TWO_BUILDS_FAILED` that is set but empty fails the build, so a run that means to name a release never tests this tree's build instead.
 For example:
 
 ```sh
-bazel test --config=ci --repo_env=TWO_BUILDS_BROKER=<commit> --test_sharding_strategy=disabled \
-  '--test_arg=-test.run=^TestForwardRepair' //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+bazel test --config=ci --repo_env=TWO_BUILDS_BROKER=<commit> \
+  //packages/envoy/cmd/dispatch:dispatch_twobuild_forward_repair_transition_test \
+  //packages/envoy/cmd/dispatch:dispatch_twobuild_forward_repair_beside_failed_test \
+  //packages/envoy/cmd/dispatch:dispatch_twobuild_forward_repair_listener_grant_test
 ```
 
 ## Native GitHub cost receipts
