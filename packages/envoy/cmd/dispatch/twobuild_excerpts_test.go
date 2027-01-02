@@ -61,7 +61,7 @@ func newExcerptSide(t *testing.T, name string, binary twoBuildExecutable, webDis
 
 func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	t.Helper()
-	database := storetest.OpenBuilt(t, soloMigrationTemplate(t, binary))
+	database := openBuiltByProcesses(t, soloMigrationTemplate(t, binary))
 	ctx := context.Background()
 	var hasLegacyMark bool
 	if err := database.Pool.QueryRow(ctx, `select to_regclass('owner_lock_legacy_mark') is not null`).Scan(&hasLegacyMark); err != nil {
@@ -890,14 +890,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	_, currentCommit := twoBuildCurrentSource(t)
 	sameSource := prevBuild.commit == currentCommit
 
+	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
+	curr := newExcerptSide(t, "current build", currBinary, "")
 	dispatchSlots.reserve(t, 2)
-	var prev, curr *excerptSide
-	together(t,
-		func() {
-			prev = newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
-		},
-		func() { curr = newExcerptSide(t, "current build", currBinary, "") },
-	)
 	onBoth := func(act func(side *excerptSide)) {
 		t.Helper()
 		together(t, func() { act(prev) }, func() { act(curr) })
