@@ -422,7 +422,21 @@
     "/blocks/*/token",
     "/token"
   ],
+  "GET /api/v2/artifacts/{id}/events": [
+    "/items/*/payload/answer/id",
+    "/items/*/payload/body",
+    "/items/*/payload/options/*/id",
+    "/items/*/payload/referenced_by_count",
+    "/items/*/payload/revision"
+  ],
   "GET /api/v2/artifacts/{id}/versions": [],
+  "GET /api/v2/events": [
+    "/items/*/payload/answer/id",
+    "/items/*/payload/body",
+    "/items/*/payload/options/*/id",
+    "/items/*/payload/referenced_by_count",
+    "/items/*/payload/revision"
+  ],
   "GET /api/v2/issues": [
     "/items/*/claim_liveness",
     "/items/*/components/ids",
@@ -467,6 +481,13 @@
     "/items/*/blocks/*/table/rows/*/cells/*/id",
     "/items/*/blocks/*/table/rows/*/id",
     "/items/*/blocks/*/token"
+  ],
+  "GET /api/v2/issues/{key}/events": [
+    "/items/*/payload/answer/id",
+    "/items/*/payload/body",
+    "/items/*/payload/options/*/id",
+    "/items/*/payload/referenced_by_count",
+    "/items/*/payload/revision"
   ],
   "GET /api/v2/issues/{key}/runs": [
     "/holders",
@@ -546,5 +567,11 @@
     "/items/*/route_holder",
     "/items/*/route_status",
     "/items/*/route_status_reason"
+  ],
+  "GET /api/v2/search-results": [
+    "/items/*/href",
+    "/items/*/snippet",
+    "/items/*/snippet_tree",
+    "/items/*/snippet_tree_task_comments"
   ]
 }
