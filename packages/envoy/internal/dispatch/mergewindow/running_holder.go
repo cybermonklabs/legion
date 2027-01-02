@@ -71,9 +71,11 @@ type RunningCheck struct {
 // RunningHolder is whether pr would be ready at base by GitHub's facts, as GitHubAdmission judges
 // them with producer and policy, but for required checks that are queued or run, and those checks.
 // A required check runs where the newest run the admission reads has not completed, or its commit
-// status is pending or expected. With no run yet from an App the rules pin it to, or no context of
-// an unpinned check, it runs where another required check's run in the same rollup, from that App
-// or from any App where unpinned, has not completed: its Evidence. A check that ended without
+// status is pending or expected; a status named for a check that Dispatch's or Legion's own
+// processes post counts for nothing, as in the admission (gitHubEvidence). With no run yet from an
+// App the rules pin it to, or no context of an unpinned check, it runs where another required
+// check's run in the same rollup, from that App or from any App where unpinned, has not completed:
+// its Evidence, and the admission then reads a passing run of it. A check that ended without
 // passing, a check with no run and no such evidence, any other fact that keeps pr from ready, a
 // queued pull request and an unread queue place hold nothing. ok is also true where every check
 // passed.
@@ -97,7 +99,7 @@ func RunningHolder(pr PullRequest, base string, producer AdmissionProducer, poli
 			}
 			own := producer.ownApp(name)
 			sets := []*GitHubReadinessChecks{head}
-			if slices.ContainsFunc(merge.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name }) {
+			if holdsGitHubEvidence(merge.Contexts, name) {
 				sets = []*GitHubReadinessChecks{merge}
 				if policy == RequireHeadCIOK && name == contracts.CIOKJob {
 					sets = append(sets, head)
@@ -123,19 +125,21 @@ func settleRunningCheck(set *GitHubReadinessChecks, name string, pins []int64, o
 	if len(pins) == 0 {
 		found := false
 		for k, c := range set.Contexts {
-			if c.Name != name || own > 0 && c.Run > 0 && c.App == own ||
-				slices.ContainsFunc(set.Contexts, func(other GitHubCheckEvidence) bool { return supersedesGitHubCheck(other, c) }) {
-				found = found || c.Name == name
+			if c.Name != name || !gitHubEvidence(c) {
 				continue
 			}
 			found = true
+			if own > 0 && c.Run > 0 && c.App == own ||
+				slices.ContainsFunc(set.Contexts, func(other GitHubCheckEvidence) bool { return supersedesGitHubCheck(other, c) }) {
+				continue
+			}
 			if gitHubCheckRuns(c) {
 				set.Contexts[k], runs = passedGitHubCheck(c), true
 			}
 		}
 		if !found && own == 0 {
 			if check.Evidence = runningGitHubEvidence(set.Contexts, 0); check.Evidence != "" {
-				set.Contexts, runs = append(set.Contexts, GitHubCheckEvidence{Name: name, State: "SUCCESS"}), true
+				set.Contexts, runs = append(set.Contexts, GitHubCheckEvidence{Name: name, Run: 1, State: "COMPLETED", Conclusion: "SUCCESS"}), true
 			}
 		}
 		return check, runs

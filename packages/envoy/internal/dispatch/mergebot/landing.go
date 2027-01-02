@@ -277,8 +277,10 @@ func stagingCheckList(s mergewindow.Snapshot) []string {
 // passedAtStaging answers the first check of list that did not pass at a staging commit with runs
 // and statuses, and whether a check of list ended with success there. A check passed when it ended
 // success, neutral or skipped: where the rules take it from Apps (stagingApps), the newest run of
-// each of those Apps; else each run and status of its name, of which there is one at least. A run
-// still going, a pending status, and a failure or a cancel do not pass.
+// each of those Apps; else each run and status of its name, of which there is one at least. A status
+// named for a check that Dispatch's or Legion's own processes post (checknames.DispatchWritten)
+// counts for nothing: only that check's run does (spec R32, R11e). A run still going, a pending
+// status, and a failure or a cancel do not pass.
 func passedAtStaging(s mergewindow.Snapshot, list []string, runs []mergewindow.CheckRun, statuses []mergewindow.CommitStatus) (string, bool) {
 	succeeded := false
 	for _, name := range list {
@@ -301,7 +303,7 @@ func passedAtStaging(s mergewindow.Snapshot, list []string, runs []mergewindow.C
 				}
 			}
 			for _, status := range statuses {
-				if status.Context == name {
+				if status.Context == name && !checknames.DispatchWritten(name) {
 					ended = append(ended, cievidence.Conclusion(status.State))
 				}
 			}

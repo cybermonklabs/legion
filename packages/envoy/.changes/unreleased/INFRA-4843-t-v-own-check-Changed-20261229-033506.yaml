@@ -17,9 +17,12 @@ body: |-
   before, one completed `merge-window` run let it pass. The issue page's checks chip judges no run
   of those names, and reads `none` for a head with no other run. The merge window counts a commit
   status of one of those names in none of its check lists; only the check's run counts, also in a
-  view of a head's checks that an older build stored. The queue cap applies under either name of
-  the window's check, `merge-window` or `Legion merge order`. The new setting
-  `DISPATCH_VERIFICATION_REPOS` (gcp input `verificationRepos`) names the repositories, as
+  view of a head's checks that an older build stored. Its GitHub admission, its running holder and
+  the merge bot's proof at a staging commit count no such status either, at the head or the test
+  merge; before, a `legion-verdict` status could pass a required `legion-verdict` check the rules
+  pin to no App, hold a running slot, or move the check's reading to the test merge. The queue cap
+  applies under either name of the window's check, `merge-window` or `Legion merge order`. The new
+  setting `DISPATCH_VERIFICATION_REPOS` (gcp input `verificationRepos`) names the repositories, as
   `owner/name=PROJECT` entries in `DISPATCH_MERGE_WINDOW_REPOS`, where Dispatch is to write
   `Dispatch verification`. Dispatch reads and checks it at startup, and no part of Dispatch writes
   that check.

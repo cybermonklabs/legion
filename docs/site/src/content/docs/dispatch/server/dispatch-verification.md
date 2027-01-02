@@ -14,7 +14,6 @@ An empty entry, an entry with no project, an invalid repository name or project 
 While `DISPATCH_MERGE_WINDOW_REPOS` is itself refused, Dispatch still checks each entry's form and withholds only the rule that its repository is in the window.
 
 The Dispatch component renders this setting from its `verificationRepos` input.
-An entry does not change the merge window's approval settings.
 
 ## Checks that prove no check
 
@@ -27,6 +26,7 @@ No CI run proves a check that an earlier build stored with such a `ci_check`.
 A repository's `.dispatch/ci-checks.yaml` may not name one either, as a mapped name, an `apps` name or a `workflows` name.
 A stored version of the map that names one fails each read of that repository's map, and of no other repository's: the checks it would prove read as unread, naming the failure, and an agent's result write that needs the map fails.
 The merge window counts a commit status of one of those names in none of its check lists: only the check's run counts.
+Its GitHub admission of a pull request, its reading of a required check that still runs, and the merge bot's proof at a staging commit read such a status as no result either: a required check of one of those names passes, runs, or takes its result from the test merge only by its run.
 A gap in the commit statuses of one of those names hides none of that check's runs, since the window reads no status of it.
 That holds only in a view that the store accepts (`ci_window_evidence_current`): the store refuses a head's whole view while, for example, a receipt of the head has no stored copy.
 In a view that an older build stored, which may hold such a name decided by its status, the window decides each of those names from its runs alone when it reads the view; a name that a gap left unread stays unread.
