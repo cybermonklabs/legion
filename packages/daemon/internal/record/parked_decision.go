@@ -241,7 +241,7 @@ func KeptForgotten(ctx context.Context, tx pgx.Tx, store Store, issue, key strin
 	if err != nil || !gone {
 		return forgotten, false, err
 	}
-	decided, err := approvalDecidedSince(ctx, tx, store, *root, named.Step.OrSpec(), catchUp.Generation)
+	decided, err := ApprovalDecidedSince(ctx, tx, store, *root, named.Step.OrSpec(), catchUp.Generation)
 	if err != nil {
 		return KeptDecisions{}, false, err
 	}
@@ -264,7 +264,9 @@ func MarkApprovalDecided(ctx context.Context, tx pgx.Tx, store Store, root Issue
 	return err
 }
 
-func approvalDecidedSince(ctx context.Context, tx pgx.Tx, store Store, root Issue, step DesignStep, run uint64) (bool, error) {
+// ApprovalDecidedSince answers whether an admission of root to a run after run decided on the approval of
+// step. What run owed of that step is spent then.
+func ApprovalDecidedSince(ctx context.Context, tx pgx.Tx, store Store, root Issue, step DesignStep, run uint64) (bool, error) {
 	for later := run + 1; later <= root.TreeRun(); later++ {
 		if decided, err := store.Processed(ctx, tx, keptApprovalDecidedSource, approvalDecision(root.Key, step, later)); err != nil || decided {
 			return decided, err

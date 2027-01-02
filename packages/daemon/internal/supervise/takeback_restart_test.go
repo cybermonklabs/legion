@@ -3,6 +3,7 @@ package supervise
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +126,74 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	wantNoTakeBackRetirement(h)
 	if deaths := h.claim().Budgets.Deaths; deaths != stored.Budgets.Deaths {
 		t.Fatalf("deaths after restart and Alive = %d, want the stored count %d", deaths, stored.Budgets.Deaths)
+	}
+}
+
+func TestATakeBackTheStoreRefusedIsWrittenBeforeItsTaskIsRetired(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refuses int
+	}{
+		{"the store answers again before the retirement", 0},
+		{"the store goes on refusing the take-back", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, before := workingClaimBeforeTakeBack(t)
+			failProviderTakeBack(h)
+			wantTakeBackPending(h, before.Pending.Task)
+			task := *before.Pending
+			writes := h.store.deliveryLog()
+			stopped := func() (bool, error) { return h.m.RetireStoppedTask(h.ctx, task.Phase, task.Generation, task.Entry) }
+
+			for range tc.refuses {
+				if retired, err := stopped(); retired || !errors.Is(err, errBoom) {
+					t.Fatalf("the retirement while the store refuses the take-back answered %t, %v; want no retirement and %v", retired, err, errBoom)
+				}
+				wantTakeBackPending(h, task.Task)
+				if log := h.store.deliveryLog(); !slices.Equal(log, writes) {
+					t.Fatalf("delivery log = %v, want nothing written after %v while the store refuses the take-back", log, writes)
+				}
+			}
+
+			h.store.fail("PutDelivery", nil)
+			if retired, err := stopped(); !retired || err != nil {
+				t.Fatalf("the retirement once the store answers = %t, %v; want the task retired", retired, err)
+			}
+			log, want := h.store.deliveryLog()[len(writes):], []string{"put " + task.ID, "retire " + task.ID}
+			if len(log) < len(want) || !slices.Equal(log[:len(want)], want) {
+				t.Fatalf("once the store answered it was written %v, want the take-back and then the retirement %v first", log, want)
+			}
+			if held := h.claim().Pending; held != nil && held.ID == task.ID {
+				t.Fatalf("the claim still holds %s after its task was retired", held.ID)
+			}
+		})
+	}
+}
+
+func TestANewerTaskReplacesTheOneWhoseTakeBackTheStoreRefusedOnceItAnswers(t *testing.T) {
+	t.Parallel()
+	h := carriedTaskEnded(t, runtime.BackendCodex)
+	h.store.fail("PutDelivery", errBoom)
+	if _, err := h.m.HandleTurnOutcome(h.ctx, RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
+		Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}); !errors.Is(err, errBoom) {
+		t.Fatalf("the refused turn's outcome returned %v, want its take-back's write to fail with %v", err, errBoom)
+	}
+	wantTakeBackPending(h, askedDelivery.Task)
+	newer := RequestDeliver{Claim: h.token, ID: "outbox:8", Row: 8, Task: "the newer task", Phase: askedDelivery.Phase,
+		Generation: askedDelivery.Generation, Entry: askedDelivery.Entry + 1}
+	for range 2 {
+		if err := h.handle(newer); !errors.Is(err, errBoom) {
+			t.Fatalf("the newer task while the store refuses the take-back returned %v, want %v", err, errBoom)
+		}
+		wantTakeBackPending(h, askedDelivery.Task)
+	}
+
+	h.store.fail("PutDelivery", nil)
+	h.must(newer)
+	if held := h.pending(); held.ID != newer.ID {
+		t.Fatalf("the claim holds %s once the store answered, want the newer task %s", held.ID, newer.ID)
 	}
 }
 

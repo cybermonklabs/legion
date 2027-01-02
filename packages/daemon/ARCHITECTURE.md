@@ -1362,6 +1362,37 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A late report of the listener about it queues no copy either.
   An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
+- A root can owe its architect the approval of each design step at once, and `kept_approvals` keeps a row for each.
+  A message names one approval: the first in the order of `record.DesignSteps` that the step's gate lets the daemon tell now.
+  So the transaction that queues a start which names one, or that settles a catch-up which named one, also queues the catch-up for the next (`CatchUpOnTheNextApproval` in `internal/workflow/parked_decision.go`): nothing else has to come for the architect to hear it.
+  Each message holds, tells and gives back the approval of its own step, document and versions alone.
+  A start tells an approval only while its task holds the row, because its confirmation deletes what the task holds: an admission during the turn can have ended the approval, or kept the same one for the next run.
+
+- An earlier release keeps one approval of a root, in `readmitted_approvals`, and a rollback to it runs no migration back.
+  So the trigger `kept_approvals_old_table` keeps one approval there: the spec's, or the criteria's where the spec's is not owed.
+  It takes a lock for the root first (`pg.KeyKeptApprovals`), since of two writers at one time the second would otherwise not see the first one's row, and would put the criteria's over the spec's.
+  The trigger leaves out what a foreign key writes, because an earlier release also deletes rows of `outbox` and `issues`, and a row from before the rollback must not replace an approval that it kept since.
+  At its start the daemon takes over what an earlier release wrote (`record.TakeOverKeptApprovals`): a row of the old table replaces the one of its root and step, and an approval that only the new table has stands.
+  An earlier release forgets the approval that a task names once the store takes the task back, so the first start after it ran also gives an unconfirmed task its approval back.
+  That one replaces another approval of its step: an earlier release leaves the new table as it is, so a row there can be older.
+  Every other row stays and is told again, because an earlier release has room for one approval of a root, and marks a step whose approval it forgets like one that it decided on.
+  A mark of each boot says whether an earlier release ran last: without it, every start would owe again what the daemon has told since.
+  Each start also queues a catch-up for a root that is owed an approval which no message names and which its gate lets the daemon tell now, because nothing else has to come for it.
+
+- A task can hold an approval that it does not name.
+  A newer approval can replace the one that a waiting task names, and an earlier release moves what a replaced task held to the task after it, because it compares the versions alone.
+  So the confirmation of an architect's task first gives back each approval that the task does not name, and queues a catch-up for it, in one transaction.
+  The turn that reads a start's task tells what the task names, so where the daemon takes the task back, for example after a provider error, all of it is owed again and the task holds it.
+  The claim store owes the decisions again (`putBackARetakenConfirmation` in `internal/store/kept_decisions.go`).
+  `keptTaskStore` in `internal/daemon/kept_task_store.go` wraps that store and owes the approval again, because the rules for an approval need the design gates, which neither the claim store nor the supervisor reads.
+  An approval comes back only by the rules of a catch-up that nobody read: its gate or a later admission can have spent it during the turn.
+  A task launch that takes over an architect's queued start replaces its text with a brief that tells nothing kept, and leaves the task without a run.
+  So the first write of a launched task without a run gives back what the start held, the decisions included, and queues the catch-up for it.
+  The import of a task workflow can write a launch on a queued start too, and that start keeps its text, its run and what it holds.
+  A task that is retired before a turn did it leaves what it held with no message, so the transaction that retires it also queues the catch-up for what can be told now: the operator's own task can take its place, and no other event follows that one.
+  What the retirement gives back is what the stored task says, so the supervisor retires a task that it took back only once the store has taken it back too.
+  While that write fails the task stays, and whoever asked for the retirement asks again.
+
 - An answer that does not come, cannot be read, says `unavailable` or is an error that refuses nothing never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
   Where the role service gave it, one alert opens once a message has waited 15 minutes for an answer that decides something.

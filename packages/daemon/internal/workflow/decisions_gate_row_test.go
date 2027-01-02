@@ -5,8 +5,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -26,10 +24,6 @@ func TestADecisionsGateRowIsIgnored(t *testing.T) {
 	if _, err := pool.Exec(t.Context(), `update issues set ready_pending_version = 2, ready_pending_step = 'decisions'
 		where key = $1`, gatedRoot); err != nil {
 		t.Fatalf("seed the pending step of %s: %v", gatedRoot, err)
-	}
-	if _, err := pool.Exec(t.Context(), `insert into readmitted_approvals (issue, step, approved_version, latest_version)
-		values ($1, 'decisions', 1, 2)`, gatedRoot); err != nil {
-		t.Fatalf("seed the approval kept of the decisions step of %s: %v", gatedRoot, err)
 	}
 	bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
 
@@ -76,14 +70,6 @@ func TestADecisionsGateRowIsIgnored(t *testing.T) {
 			payload, wanted)
 	}
 
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		task, kept, err := engine.ParkedDecisionTask(t.Context(), tx, recordedRoot(t, pool))
-		if err == nil && (task != "" || kept != nil) {
-			t.Errorf("the start task = %q naming %#v, want nothing: the kept approval is of the decisions step", task, kept)
-		}
-		return err
-	})
-
 	var decisionsRows int
 	if err := pool.QueryRow(t.Context(), `select count(*) from design_gates where issue = $1 and step = 'decisions'
 		and artifact_id = 'artifact-decisions' and latest_version = 2 and approved_version is null`, gatedRoot).Scan(&decisionsRows); err != nil {
@@ -100,12 +86,5 @@ func TestADecisionsGateRowIsIgnored(t *testing.T) {
 	}
 	if pendingStep != "decisions" || pendingVersion != 2 {
 		t.Fatalf("the pending step of %s = %q at version %d, want 'decisions' at 2 as seeded", gatedRoot, pendingStep, pendingVersion)
-	}
-	var keptStep string
-	if err := pool.QueryRow(t.Context(), `select step from readmitted_approvals where issue = $1`, gatedRoot).Scan(&keptStep); err != nil {
-		t.Fatalf("read the approval kept for %s: %v", gatedRoot, err)
-	}
-	if keptStep != "decisions" {
-		t.Fatalf("the approval kept for %s is of step %q, want 'decisions' as seeded", gatedRoot, keptStep)
 	}
 }

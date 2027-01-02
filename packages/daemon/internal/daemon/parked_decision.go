@@ -203,11 +203,22 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 				forgotten.KeptApproval = approval
 			}
 		}
-		if err := record.MarkKeptForgotten(ctx, tx, r.records, root, key, payload.CatchUp.Generation, forgotten); err != nil || !withheld {
+		if err := record.MarkKeptForgotten(ctx, tx, r.records, root, key, payload.CatchUp.Generation, forgotten); err != nil {
 			return err
 		}
-		_, err = r.records.ReleaseKeptClaims(ctx, tx, row.ID)
-		return err
+		if withheld {
+			if _, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID); err != nil {
+				return err
+			}
+		}
+		if approval.Approved == 0 || tree != root {
+			return nil
+		}
+		engine, err := r.workflowEngine()
+		if err != nil {
+			return err
+		}
+		return engine.CatchUpOnTheNextApproval(ctx, tx, tree, approval.Step, r.now().UTC())
 	})
 }
 
