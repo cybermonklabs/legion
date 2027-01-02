@@ -2,6 +2,7 @@ package issuecmd
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchclient"
@@ -24,4 +25,17 @@ func duplicateCandidates(*dispatchclient.Error) []issues.DuplicateCandidate {
 	return nil
 }
 
-func duplicateDetail(string, []issues.DuplicateCandidate, func(string) string) string { return "" }
+func duplicateDetail(title string, candidates []issues.DuplicateCandidate, link func(string) string) string {
+	lines := []string{`Not created: "` + title + `" is a near copy of an open issue.`}
+	for _, candidate := range candidates {
+		href := candidate.Href
+		if strings.HasPrefix(href, "/") {
+			href = link(href)
+		}
+		lines = append(lines, candidate.Key+" ["+candidate.Status+"] "+candidate.Title+" → "+href)
+	}
+	lines = append(lines,
+		"Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://using-dispatch.",
+		"If none is, run dispatch issue create again with --force, and write in the new issue's spec why it is not each issue named here.")
+	return strings.Join(lines, "\n")
+}

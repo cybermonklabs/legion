@@ -65,6 +65,7 @@ func addIssueUpdate(r dispatchcli.Registrar, parent *cobra.Command) {
 	cmd.MarkFlagsMutuallyExclusive("due-date", "clear-due-date")
 	r.Add(parent, cmd, dispatchcli.Command{
 		Tool: "dispatch_issue_update", Run: runIssueUpdate, DryRunReads: true,
+		Guards: map[string]dispatchcli.Guard{"set-state": closedIssueGuard},
 		Declaration: clikit.Declaration{
 			Kind: clikit.Resource, Source: "dispatch", Right: clikit.NoRight,
 			Description: "Update at least one field of an issue, its status, or its blocked-by links. " +
