@@ -141,6 +141,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"one, first weak and then strong", `set local lock_timeout = '3s'; lock table comments in share row exclusive mode; alter table comments add column b text`, "waits for comments while it holds comments"},
 		{"one, not waited for", `lock table comments in access exclusive mode nowait; alter table comments add column b text`, "is refused at once while another connection holds comments in row exclusive mode"},
 		{"one, given back", `savepoint attempt; lock table comments in access exclusive mode; rollback to savepoint attempt`, "gives back its lock of comments before it ends"},
+		{"one, its stronger lock given back", `set local lock_timeout = '3s'; lock table comments in share row exclusive mode; savepoint attempt; lock table comments in access exclusive mode; rollback to savepoint attempt`, "gives back its lock of comments before it ends"},
 		{"several, each waited for", `set local lock_timeout = '3s'; alter table quiet add column b text; alter table quiet_too add column b text`, "waits for quiet_too while it holds quiet"},
 		{"several at once", `lock table quiet, quiet_too in access exclusive mode nowait; alter table quiet add column b text; alter table quiet_too add column b text`, ""},
 		{"several at once, one for a column that stands", `lock table quiet, quiet_too in access exclusive mode nowait; alter table quiet add column b text; alter table quiet_too add column if not exists a text`, "stops the reads of quiet_too and leaves it as it was"},
@@ -153,6 +154,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"several at once in a weak mode, a stronger one later", `set local lock_timeout = '3s'; lock table quiet, quiet_too in share mode nowait; lock table quiet in exclusive mode`, "waits for quiet while it holds quiet, quiet_too"},
 		{"a busy table's reads beside others", `lock table comments, quiet in access exclusive mode nowait; alter table quiet add column b text`, "stops the reads of the busy table comments"},
 		{"a busy table's saves beside others", `lock table comments, quiet in share row exclusive mode nowait`, ""},
+		{"a busy table that another takes the name of, beside others", `lock table comments, quiet in access exclusive mode nowait; drop table comments; create view comments as select a from quiet; alter table quiet add column b text`, "stops the reads of the busy table comments beside other relations"},
 		{"several at once, each of which it drops", `lock table merge_bot_one, merge_bot_two in access exclusive mode nowait; drop table merge_bot_one, merge_bot_two`, ""},
 		{"several at once, a table that it drops and the one to which that points", `lock table older, old in access exclusive mode nowait; drop table old`, ""},
 		{"a busy table, 500 ms, beside a table that it drops", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, ""},
@@ -167,10 +169,12 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"a busy table beside a table that it drops, a command between the locks", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; create table fresh (a text); lock table marks in access exclusive mode nowait; drop table marks`, "runs a command between its lock of projects and those of the tables that it drops"},
 		{"a busy table beside a table that it drops and one that stays", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks, quiet in access exclusive mode nowait; drop table marks; alter table quiet add column b text`, "stops the reads of the busy table projects beside other relations"},
 		{"a busy table beside a table that it renames", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; alter table marks rename to marks_before`, "stops the reads of the busy table projects beside other relations"},
+		{"a busy table that goes too, beside the tables that it drops", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks, marks_too in access exclusive mode nowait; drop table marks, marks_too, projects`, "does not lock marks, marks_too with its first lock"},
 		{"a busy table beside two tables that it drops, one of which does not point there", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks, quiet_too in access exclusive mode nowait; drop table marks; drop table quiet_too`, "drops quiet_too beside the busy table projects, to which it does not point"},
 		{"a table that is not busy, waited for, beside a table that it drops", `set local lock_timeout = '500ms'; lock table quiet in access exclusive mode; lock table quiet_too in access exclusive mode nowait; alter table quiet add column b text; drop table quiet_too`, "does not lock quiet_too with its first lock"},
 		{"a partitioned table at once", `lock table meaning_vectors in access exclusive mode nowait; alter table meaning_vectors add column b text`, ""},
 		{"a partitioned table, waited for", `set local lock_timeout = '3s'; alter table meaning_vectors add column b text`, "waits for meaning_vectors_default while it holds meaning_vectors"},
+		{"a partitioned table without its partitions, waited for", `set local lock_timeout = '3s'; lock table only meaning_vectors in share row exclusive mode`, "is not refused at once"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got := strings.Join(probe.failures(t, test.sql, standing), "\n")

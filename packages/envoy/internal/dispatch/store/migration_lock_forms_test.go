@@ -79,23 +79,25 @@ func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string
 
 func droppedRelations(t *testing.T, ctx context.Context, q Queryer, standing map[string]standingRelation) map[string]bool {
 	t.Helper()
-	rows, err := q.Query(ctx, `select oid from pg_class where relkind in ('r', 'p', 'v')`)
+	names := slices.Collect(maps.Keys(standing))
+	oids := make([]uint32, len(names))
+	for i, name := range names {
+		oids[i] = standing[name].oid
+	}
+	rows, err := q.Query(ctx, `
+		select name from unnest($1::oid[], $2::text[]) standing (id, name)
+		where not exists (select from pg_class c where c.oid = id)
+		  and not exists (select from pg_class c where c.relname = name and c.relkind in ('r', 'p', 'v'))`, oids, names)
 	if err != nil {
 		t.Fatal(err)
 	}
-	remaining, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	gone, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		t.Fatal(err)
-	}
-	stands := map[uint32]bool{}
-	for _, oid := range remaining {
-		stands[oid] = true
 	}
 	dropped := map[string]bool{}
-	for name, relation := range standing {
-		if !stands[relation.oid] {
-			dropped[name] = true
-		}
+	for _, name := range gone {
+		dropped[name] = true
 	}
 	return dropped
 }
