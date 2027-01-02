@@ -204,7 +204,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `service_ended` | An operator has ended this pod or its account's tokens. Run the command in another pod or with a newer token. |
 | `no_right` | Give the login the grant `natsgrant.SessionMove` at the hub. |
 | `no_hub` | The hub did not answer or refused the login, so the record was not read. Check `--servers` and the token, and run the command again. |
-| `record_unread` | The hub did not answer the read of the record. Run the command again. If it stays, look at the hub. |
+| `record_unread` | The hub did not answer a read of the record or a write to it. Run the command again. If it stays, look at the hub. |
 | `write_unanswered` | The hub did not answer the write of the record, and the write can still go through. Run the command again. |
 | `no_records` | Make the bucket of the records with the deployment's provisioner. |
 | `record_not_returned` | The store is damaged. Recover it before you move a session. |
@@ -300,7 +300,7 @@ its mail on legacy does not come along. Tell its agent that messages may be miss
 ```
 
 With the first, the session came back to the old path before, and nobody can tell whether its agent heard what stayed behind.
-With the second, the session got the native path without a move while the old one could still have unread mail for it.
+With the second, the session got the native path without a move, or gets it when it comes back since the old one has ended, while the old one could still have unread mail for it.
 The same line comes with the label `tell` while the command runs, before it writes anything.
 So keep the output of a run that ended early: once the record is good, the same command says `in order` and no longer names the line.
 Send the agent a direct message that messages may be missing, with the time of its way back if you know it.
