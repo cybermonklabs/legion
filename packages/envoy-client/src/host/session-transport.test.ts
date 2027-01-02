@@ -1121,15 +1121,22 @@ describe("a saved card that another session handled", () => {
       desk.path = "legacy";
       await desk.start();
     } else await desk.moveTo("legacy");
+    const { native, owed } = await world.view();
+    const waits = owed.map(({ identity }) => desk.transport.untilEnded(identity));
+    expect(waits).toEqual([expect.any(Promise)]);
     if (movesBack) await desk.moveTo("native");
     expect(world.read).toEqual([]);
     await world.becomeFree();
     expect(world.read).toEqual([`${HANDLED_ELSEWHERE}\n(card) words m-14`]);
-    expect((await world.view()).owed).toEqual([]);
+    await Promise.all(waits);
+    const after = await world.view();
+    expect(after.owed).toEqual([]);
+    expect(native.oldestOpenStoredAt).toEqual(expect.any(Number));
+    expect(after.native.oldestOpenStoredAt).toBe(native.oldestOpenStoredAt);
     await desk.transport.close();
   });
 
-  test("shows although the store gives no answer as the relay starts, and the relay runs meanwhile", async () => {
+  test("shows although the store gives no answer as the relay starts and the record of another card is damaged", async () => {
     const world = new World(follows());
     world.hasQueue = true;
     world.isBusy = true;
@@ -1142,6 +1149,10 @@ describe("a saved card that another session handled", () => {
     await world.settle();
     await first.transport.close();
     await world.becomeFree();
+    const [owed] = (await world.view()).owed;
+    if (owed === undefined) throw new Error("no card is saved");
+    const identity = { ...owed.identity, eventId: "damaged", publicationDigest: undefined };
+    world.seed({ kind: "owed", payload: { ...owed, identity } });
 
     let isAway = true;
     const desk: Desk = new Desk(world, {
@@ -1156,6 +1167,8 @@ describe("a saved card that another session handled", () => {
     isAway = false;
     await world.pass(5_000);
     expect(world.read).toEqual([`${HANDLED_ELSEWHERE}\n(card) words 14`]);
+    await world.pass(60_000);
+    expect(world.logged.filter((line) => line.includes("has no digest"))).toHaveLength(1);
     await desk.transport.close();
   });
 });
