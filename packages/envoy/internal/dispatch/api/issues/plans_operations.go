@@ -17,6 +17,9 @@ func PlanOperations(server func() *core.Server) []routing.Binding {
 		routing.Bind(plans.Write, func(ctx context.Context, in *plans.WriteInput) (*plans.WriteAnswer, error) {
 			return (&Server{Server: server()}).putPlan(ctx, in)
 		}, routing.Hooks{
+			Project: func(ctx context.Context, path routing.PathValues) (string, bool, error) {
+				return core.IssueProject(ctx, server().Database(), path.PathValue("key"))
+			},
 			KeyedFor: func(_ context.Context, request *routing.Request) (routing.KeyedRule, bool) {
 				return routing.KeyedRule{Unkeyed: true, KeyedInInvocation: true}, request.Body.(plans.PlanRecordInput).PreviousVersion != nil
 			},
