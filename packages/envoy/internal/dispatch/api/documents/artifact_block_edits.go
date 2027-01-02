@@ -79,7 +79,7 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, edit := range input.Edits {
-		if itemblocks.CheckDecisionBlocks("edits", docs.BlockEditText(edit.Markdown)) != nil {
+		if holdsAskBlock(edit.Markdown) {
 			core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf(
 				"the edit of block %q holds an ask block: a block edit writes no ask block into a document, because an ask block there opens an ask to people; ask with POST /api/v2/issues/{key}/asks instead", edit.Block))
 			return
@@ -306,15 +306,22 @@ func blockEditsUndo(tree *pmdoc.Node, rewrite docs.BlockRewrite) ([]blockEditInp
 			}
 		case run.previousBlock != "" && last >= 0 && edits[last].Block == run.previousBlock:
 			edits[last].Markdown += "\n\n" + run.Before
-		case run.previousBlock != "":
+		case run.previousBlock != "" && !holdsAskBlock(run.Previous):
 			edits = append(edits, blockEditInput{Block: run.previousBlock, Markdown: run.Previous + "\n\n" + run.Before})
-		case run.nextBlock != "" && last < 0:
+		case run.nextBlock != "" && !holdsAskBlock(run.Next):
 			edits = append(edits, blockEditInput{Block: run.nextBlock, Markdown: run.Before + "\n\n" + run.Next})
+		case run.previousBlock != "" || run.nextBlock != "":
+			return nil, &docs.ErrInvalidOp{Field: "edits", Reason: "the edit takes out blocks beside which stands only an ask block: its Undo would " +
+				"have to write them back into the ask block, and a block edit writes no ask block; write other words into them instead"}
 		default:
 			return nil, errors.New("the block edit left no block to put its text back beside")
 		}
 	}
 	return edits, nil
+}
+
+func holdsAskBlock(markdown string) bool {
+	return itemblocks.CheckDecisionBlocks("edits", docs.BlockEditText(markdown)) != nil
 }
 
 func writtenBlockRuns(tree *pmdoc.Node, rewrite docs.BlockRewrite) ([]writtenBlockRun, error) {
