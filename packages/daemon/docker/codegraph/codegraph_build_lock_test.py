@@ -2051,7 +2051,8 @@ class TheImagesCodegraphWithCodegraphBase(unittest.TestCase):
     """The image's codegraph with codegraph-base itself beside it (base/ in this directory, run on Node, with its fake
     engine and no base in any bucket) and the fake CLI: which full builds run, as codegraph-base reads the checkout's
     origins and its lists (the baked copy, the copy held in the pod store, and the buckets' v1/sources.json on a file://
-    backend). In a listed checkout intercept reports base-missing and nothing builds; in any other the CLI builds."""
+    backend). In a listed checkout intercept reports base-missing, or present where it has an index, and nothing
+    builds; in any other the CLI builds."""
 
     def scene(self, baked):
         """A scene with codegraph-base and its intercept, and baked as its baked list: (scene, environment)."""
