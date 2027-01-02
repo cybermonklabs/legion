@@ -224,18 +224,28 @@ const endHeadLifetime = `
 			and (h.state <> 'merged' or $3::text = 'merged')
 		returning greatest(h.closed_at, h.opened_at) as cutoff
 	)
-	delete from pull_request_former_heads f using bounds
-	where lower(f.repo) = any(check_states_repo_spellings($1)) and f.number = $2
+	update pull_request_item_heads i set left_at = null, left_event_at = null
+	from bounds
+	where i.repo = any(check_states_repo_spellings($1)) and i.number = $2 and i.left_at is not null
 		and $3::text <> 'merged'
-		and bounds.cutoff is not null and (f.event_at is null or f.event_at <= bounds.cutoff)`
+		and bounds.cutoff is not null and (i.left_event_at is null or i.left_event_at <= bounds.cutoff)`
 
 const recordFormerHead = `
-	insert into pull_request_former_heads (repo, number, head_sha, event_at)
-	select h.repo, h.number, $3, $4::timestamptz from pull_request_heads h
-	where h.repo = $1 and h.number = $2 and h.state = 'open'
-		and (greatest(h.closed_at, h.opened_at) is null or $4::timestamptz > greatest(h.closed_at, h.opened_at))
-	on conflict (repo, number, head_sha) do update
-		set event_at = greatest(pull_request_former_heads.event_at, excluded.event_at)`
+	with head as (
+		select regexp_replace(lower(h.repo), '\.git$', '') as repo, h.number,
+			regexp_replace(lower(coalesce(h.read_via, '')), '\.git$', '') as read_via
+		from pull_request_heads h
+		where h.repo = $1 and h.number = $2 and h.state = 'open'
+			and (greatest(h.closed_at, h.opened_at) is null or $4::timestamptz > greatest(h.closed_at, h.opened_at))
+	), known as (
+		update pull_request_item_heads i
+		set left_event_at = greatest(i.left_event_at, $4::timestamptz), left_at = coalesce(i.left_at, now())
+		from head where i.repo = head.repo and i.number = head.number and i.head_sha = lower($3)
+		returning 1
+	)
+	insert into pull_request_item_heads (repo, number, head_sha, read_via, left_at, left_event_at)
+	select head.repo, head.number, lower($3), head.read_via, now(), $4::timestamptz
+	from head where not exists (select from known)`
 
 func (head PullRequestHead) completes() bool {
 	return head.AttributionComplete && head.keep == nil

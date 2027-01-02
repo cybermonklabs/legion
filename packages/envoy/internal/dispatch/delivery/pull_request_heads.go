@@ -264,7 +264,7 @@ const storeWindowClaim = `
 // writeHeadLifetime do.
 //
 // The write also keeps the pull request's current open lifetime and the heads that lifetime's
-// pushes replaced (pull_request_former_heads), in the same transaction (writeHeadLifetime):
+// pushes replaced (pull_request_item_heads.left_at), in the same transaction (writeHeadLifetime):
 // closed_at and opened_at bound the lifetime, and a push belongs to it only when its event time
 // is strictly after the later of the two. GitHub's updated_at counts whole seconds, so a push of
 // the very second a pull request closed or reopened cannot be told from one before it without a

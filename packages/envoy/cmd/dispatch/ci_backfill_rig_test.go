@@ -528,7 +528,7 @@ func (r *backfillRig) mergedPR(number int, sha string, mergedAt time.Time) {
 
 func (r *backfillRig) formerHead(number int, sha string) {
 	r.t.Helper()
-	r.exec(`insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`, backfillRepo, number, sha)
+	r.exec(`select pull_request_commit_left($1, $2, $3, null, now())`, backfillRepo, number, sha)
 }
 
 func (r *backfillRig) storeRun(sha string, id, suite int64, name string, unresolved bool) {

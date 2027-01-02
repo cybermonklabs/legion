@@ -305,7 +305,7 @@ func TestAFormerHeadOfAnIncompletePullRequestIsReadThrough(t *testing.T) {
 		update pull_request_heads set attribution_complete = false, checked_at = null, event_at = '2026-11-01T00:00:00Z'
 		where repo = 'acme/widgets' and number = 97`)
 	execHeld(t, rig.database, "store the pull request's former head",
-		`insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 97, $1)`, apitest.HeadCommit)
+		`select pull_request_commit_left('acme/widgets', 97, $1, null, now())`, apitest.HeadCommit)
 	rig.standIn.Fake.Answers(func(repo, _ string) string {
 		repoID, pullID := apitest.TestPullIDs(repo, 97)
 		return fmt.Sprintf(`[{"id":%d,"number":97,"title":"Tidy the build","body":"","html_url":"https://github.com/%s/pull/97",
@@ -335,7 +335,7 @@ func TestAFormerHeadSharedWithAnIncompletePullRequestIsReadThrough(t *testing.T)
 		update pull_request_heads set attribution_complete = false, checked_at = null, event_at = '2026-11-01T00:00:00Z'
 		where repo = 'acme/widgets' and number = 97`)
 	execHeld(t, rig.database, "store the former head both pull requests shared",
-		`insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 96, $1), ('acme/widgets', 97, $1)`, apitest.HeadCommit)
+		`select pull_request_commit_left('acme/widgets', number, $1, null, now()) from unnest(array[96, 97]) number`, apitest.HeadCommit)
 	rig.standIn.Fake.Answers(func(repo, _ string) string {
 		pull := func(number int, title, head string) string {
 			repoID, pullID := apitest.TestPullIDs(repo, number)
@@ -428,7 +428,7 @@ func TestAStoredFormerHeadDoesNotHideAMissedSecondPullRequest(t *testing.T) {
 	rig := newHeldRig(t, "HIDE", true)
 	apitest.WriteHead(t, rig.database, "acme/widgets", 97, apitest.NewHeadCommit, "open", "")
 	execHeld(t, rig.database, "store the known pull request's former head", `
-		insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 97, $1)
+		select pull_request_commit_left('acme/widgets', 97, $1, null, now())
 	`, apitest.HeadCommit)
 	var complete, unseen bool
 	if err := rig.database.Pool.QueryRow(t.Context(), `

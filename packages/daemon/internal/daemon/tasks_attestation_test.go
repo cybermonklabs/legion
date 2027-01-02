@@ -1731,8 +1731,7 @@ func moveAttestationPull(r *tasksRig, db *pgx.Conn, number int, before, after st
 	if pull.Head.SHA != after || pull.UpdatedAt.IsZero() {
 		t.Fatalf("the moved pull does not identify its provider head %s: %+v", after, pull)
 	}
-	_, err := db.Exec(t.Context(), `insert into pull_request_former_heads (repo, number, head_sha, event_at)
-		values ($1, $2, $3, $4) on conflict (repo, number, head_sha) do nothing`, liveRepo, number, before, pull.UpdatedAt)
+	_, err := db.Exec(t.Context(), `select pull_request_commit_left($1, $2, $3, $4, now())`, liveRepo, number, before, pull.UpdatedAt)
 	if err != nil {
 		t.Fatalf("retain the provider's former joined head: %v", err)
 	}
