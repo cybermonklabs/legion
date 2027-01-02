@@ -72,9 +72,18 @@ func (rig *crashRig) awaitNotLive(sessionID string) {
 
 func (rig *crashRig) reap(want store.RoleClaimSweep) {
 	rig.t.Helper()
-	isAlive := func(sessionID string) bool {
+	rig.reapWhere(func(sessionID string) bool {
 		return roleHolderMayBeLive(rig.harness.config.logger, rig.harness.config.clk(), rig.harness.sessions, sessionID)
-	}
+	}, want)
+}
+
+func (rig *crashRig) reapWithEachHolderGone(want store.RoleClaimSweep) {
+	rig.t.Helper()
+	rig.reapWhere(func(string) bool { return false }, want)
+}
+
+func (rig *crashRig) reapWhere(isAlive func(string) bool, want store.RoleClaimSweep) {
+	rig.t.Helper()
 	sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, isAlive, rig.harness.sessions.TTL(), session.LiveWindow)
 	if err != nil || sweep != want {
 		rig.t.Fatalf("the reaper's pass answered %+v (%v), want %+v", sweep, err, want)
@@ -392,10 +401,7 @@ func TestAReaperPassListsTheSessionsMailOnceAndOnlyWhereItFreesARole(t *testing.
 	wire := watchTakeoverWire(t, rig.url)
 	lists := func(alive bool, want store.RoleClaimSweep) int {
 		t.Helper()
-		sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, func(string) bool { return alive }, rig.harness.sessions.TTL(), session.LiveWindow)
-		if err != nil || sweep != want {
-			t.Fatalf("the pass answered %+v (%v), want %+v", sweep, err, want)
-		}
+		rig.reapWhere(func(string) bool { return alive }, want)
 		return wire.count(rig.harness.client).mailLists
 	}
 	if listed := lists(true, store.RoleClaimSweep{}); listed != 0 {
@@ -454,10 +460,7 @@ func TestAReaperPassThatCannotLearnWhatIsUnreadRecordsEachRole(t *testing.T) {
 			}
 			setTakeoverFaults(t, rig.cfg(), faults)
 			wire := watchTakeoverWire(t, rig.url)
-			sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, func(string) bool { return false }, rig.harness.sessions.TTL(), session.LiveWindow)
-			if want := (store.RoleClaimSweep{Reaped: len(roles)}); err != nil || sweep != want {
-				t.Errorf("the pass answered %+v (%v), want %+v", sweep, err, want)
-			}
+			rig.reapWithEachHolderGone(store.RoleClaimSweep{Reaped: len(roles)})
 			if listed := wire.count(rig.harness.client).mailLists; asked != 1 || listed != row.lists || len(looked) != row.looks {
 				t.Errorf("the pass asked for the grant %d times, listed the mail's lanes %d times and looked at %q, want once, %d and %d holders",
 					asked, listed, looked, row.lists, row.looks)
@@ -688,10 +691,7 @@ func TestARoleWhoseNameIsTooLongForARecordIsFreedWithoutOne(t *testing.T) {
 		}},
 		{"the reaper", func() {
 			ageRoleClaim(t, rig.deps, role, 2*session.LiveWindow)
-			sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, func(string) bool { return false }, rig.harness.sessions.TTL(), session.LiveWindow)
-			if want := (store.RoleClaimSweep{Reaped: 1}); err != nil || sweep != want {
-				t.Errorf("the pass answered %+v (%v), want %+v", sweep, err, want)
-			}
+			rig.reapWithEachHolderGone(store.RoleClaimSweep{Reaped: 1})
 		}},
 	} {
 		rig.harness.freedProcessClaims(t, holder, role)
