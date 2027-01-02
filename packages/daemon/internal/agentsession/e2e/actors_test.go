@@ -113,6 +113,28 @@ func TestActorsAcceptance(t *testing.T) {
 			return errors.Is(syscall.Kill(-running.PGID, 0), syscall.ESRCH)
 		})
 
+		const envoyRelay = "a service with no acts_for grant must not act for the operator"
+		envoy := r.dialAs("envoy")
+		var forOperator acp.Meta
+		if err := forOperator.Set(legionacp.KeyActingFor, "person:e2e-operator@example.com"); err != nil {
+			t.Fatal(err)
+		}
+		envoyClose := closeFor
+		envoyClose.Meta = forOperator
+		_, err = envoy.conn.CallExtension(envoy.ctx, legionacp.MethodClose, envoyClose)
+		assertForbidden(t, id, envoyRelay, legionacp.MethodClose, err)
+		_, err = envoy.conn.LoadSession(envoy.ctx, acp.LoadSessionRequest{
+			SessionId: acp.SessionId(id), Cwd: r.workDir, McpServers: []acp.McpServer{}, Meta: forOperator,
+		})
+		assertForbidden(t, id, envoyRelay, "session/load", err)
+		envoyHistory := history
+		envoyHistory.Meta = forOperator
+		_, err = envoy.conn.CallExtension(envoy.ctx, legionacp.MethodHistory, envoyHistory)
+		assertForbidden(t, id, envoyRelay, legionacp.MethodHistory, err)
+		if n := len(ofKind(r.events(sid), event.KindCloseRequested)); n != 0 {
+			t.Fatalf("the refused relays committed %d close_requested events, want none", n)
+		}
+
 		if err := closeFor.Meta.Set(legionacp.KeyActingFor, "person:e2e-operator@example.com"); err != nil {
 			t.Fatal(err)
 		}

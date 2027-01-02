@@ -269,13 +269,14 @@ roles:
 		{"peer", "person:e2e-peer@example.com"},
 		{"operator", "person:" + operator},
 		{"service", "service:e2e-dispatch"},
+		{"envoy", "service:envoy"},
 	} {
 		token := "e2e-gateway-" + caller.name + "-token"
 		r.callerTokens[caller.name] = token
 		file := r.file("gateway-token-"+caller.name, token+"\n")
 		r.gatewayArgs = append(r.gatewayArgs, "--caller", caller.actor+"="+file)
 	}
-	r.gatewayArgs = append(r.gatewayArgs, "--operator", operator)
+	r.gatewayArgs = append(r.gatewayArgs, "--caller-acts-for", "service:e2e-dispatch=person:*", "--operator", operator)
 	r.executorTokenFile = r.file("executor-token", "e2e-executor-token\n")
 	end, _ := r.ctx.Deadline()
 	r.budget = time.Until(end)

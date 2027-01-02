@@ -162,11 +162,20 @@ func stockDefaultAgent(t *testing.T) {
 	}
 	refused := stockCall(t, r, unplaced, "e2e-stock-workspace-tool")
 	_, res, ok := resultOf(t, r.events(unplaced), refused)
-	if !ok || !res.Refused || !strings.Contains(resultText(res), "No workspace is attached") {
-		t.Fatalf("the session with no workspace answered %s with %+v, want a refusal naming the missing workspace", refused, res)
+	if !ok || !res.Refused || !res.Result.IsError || res.Status != event.StatusError {
+		t.Fatalf("the session with no workspace answered %s with %+v, want a refused error result", refused, res)
 	}
 	if started := ofKind(r.events(unplaced), event.KindToolStarted); len(started) != 0 {
 		t.Fatalf("the session with no workspace started %d tools, want none", len(started))
+	}
+	if text := resultText(res); !strings.Contains(strings.ToLower(text), "workspace") {
+		t.Errorf("the refusal reads %q, want it to name the missing workspace", text)
+	}
+	if head := stockOpenHead(t, r, unplaced); head.WorkspaceAtOpen {
+		t.Fatalf("the open checkpoint of the session with no workspace has %+v, want workspace_at_open false", head)
+	}
+	if head := stockOpenHead(t, r, placed); !head.WorkspaceAtOpen {
+		t.Fatalf("the open checkpoint of the session with a workspace has %+v, want workspace_at_open true", head)
 	}
 }
 
@@ -334,6 +343,17 @@ func stockCall(t *testing.T, r *rig, sid uuid.UUID, arguments string) string {
 		return strings.Contains(string(decode[event.ToolPlanned](t, ev).Args), arguments)
 	})
 	return decode[event.ToolPlanned](t, ev).CallID
+}
+
+func stockOpenHead(t *testing.T, r *rig, sid uuid.UUID) event.WindowHead {
+	t.Helper()
+	for _, ev := range ofKind(r.events(sid), event.KindCheckpoint) {
+		if cp := decode[event.Checkpoint](t, ev); cp.Method == event.MethodOpen && cp.WindowHead != nil {
+			return *cp.WindowHead
+		}
+	}
+	t.Fatalf("session %s has no open checkpoint with a window head", sid)
+	return event.WindowHead{}
 }
 
 func stockSteer(t *testing.T, s *stdioClient, sid uuid.UUID, text, delivery, idle string) legionacp.SteeringResult {

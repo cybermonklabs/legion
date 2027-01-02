@@ -24,6 +24,7 @@ import (
 type conn struct {
 	g         *Gateway
 	id        uuid.UUID
+	endpoint  access.Endpoint
 	callers   []tokenCaller
 	side      *acp.AgentSideConnection
 	ready     chan struct{}
@@ -36,6 +37,7 @@ type conn struct {
 	ended       map[uuid.UUID]bool
 	mine        []string
 	actor       event.Actor
+	grant       access.Grant
 	legion      bool
 	arrivals    int64
 	uncommitted map[string]map[int64]*pendingPrompt
@@ -61,10 +63,10 @@ var (
 	_ acp.ExtensionMethodHandler = (*conn)(nil)
 )
 
-func newConn(ctx context.Context, g *Gateway, callers []tokenCaller, actor event.Actor) *conn {
+func newConn(ctx context.Context, g *Gateway, endpoint access.Endpoint, callers []tokenCaller, actor event.Actor) *conn {
 	ctx, cancel := context.WithCancelCause(ctx)
 	return &conn{
-		g: g, id: uuid.New(), callers: callers, actor: actor, ready: make(chan struct{}), ctx: ctx, cancel: cancel,
+		g: g, id: uuid.New(), endpoint: endpoint, callers: callers, actor: actor, ready: make(chan struct{}), ctx: ctx, cancel: cancel,
 		streams: map[uuid.UUID]*stream{}, ended: map[uuid.UUID]bool{}, uncommitted: map[string]map[int64]*pendingPrompt{}, promptIDs: map[string]promptRef{},
 		requests: map[string]struct{}{}, answers: map[string]*answer{}, pending: map[string][]func(){},
 	}
@@ -188,7 +190,7 @@ func arrivalOf(meta acp.Meta) int64 {
 
 func (c *conn) actorOf(meta acp.Meta) (event.Actor, error) {
 	c.mu.Lock()
-	actor := c.actor
+	actor, grant := c.actor, c.grant
 	c.mu.Unlock()
 	if actor.Kind == "" {
 		return event.Actor{}, authRequired("authenticate with " + legionacp.AuthMethodToken + " first")
@@ -207,6 +209,9 @@ func (c *conn) actorOf(meta acp.Meta) (event.Actor, error) {
 	}
 	if actor.Kind != event.ActorService {
 		return actor, sessionlog.ErrForbidden
+	}
+	if !grant.Covers(c.endpoint, target) {
+		return actor, relayRefusal(actor, c.endpoint, grant, target)
 	}
 	target.Via = actor.ID
 	return target, nil
@@ -319,7 +324,7 @@ func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (
 	if !directActor(actor) {
 		return acp.AuthenticateResponse{}, authRequired("the token does not match an eligible caller")
 	}
-	c.actor = actor
+	c.actor, c.grant = actor, c.callers[selected].grant
 	return acp.AuthenticateResponse{}, nil
 }
 

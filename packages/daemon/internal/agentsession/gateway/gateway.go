@@ -200,13 +200,14 @@ func (g *Gateway) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) e
 	if !directActor(g.opts.StdioActor) {
 		return fmt.Errorf("gateway: invalid stdio actor %q; name a person or service with harness.stdio_actor or --stdio-actor", g.opts.StdioActor)
 	}
-	return g.serve(ctx, in, out, nil, g.opts.StdioActor)
+	return g.serve(ctx, in, out, access.EndpointStdio, nil, g.opts.StdioActor)
 }
 
 // Serve accepts ACP connections on ln, each carrying the same newline-delimited JSON-RPC as
 // stdio, until ctx ends or the log's commit notices stop (ErrNoticesStopped); then it closes ln
 // and every connection it accepted. A connection's client authenticates with its own caller token
-// (legionacp.AuthMethodToken).
+// (legionacp.AuthMethodToken). A service caller sets legionacp.KeyActingFor only for the people or
+// sessions its access.Grant names for this listener; ServeStdio takes no such grant.
 // A client following very many sessions should use several connections. If
 // one socket exceeds its pending live update budget, the gateway logs the
 // reason and closes that socket. A reconnect can read the durable log from
@@ -224,12 +225,15 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.C
 		if len(caller.Token) == 0 {
 			return fmt.Errorf("gateway: caller %s has an empty token", caller.Actor)
 		}
+		if err := caller.Grant.Check(caller.Actor); err != nil {
+			return fmt.Errorf("gateway: caller %w", err)
+		}
 		sum := sha256.Sum256(caller.Token)
 		if other, ok := seen[sum]; ok {
 			return fmt.Errorf("gateway: callers %s and %s share a token", other, caller.Actor)
 		}
 		seen[sum] = caller.Actor
-		identities = append(identities, tokenCaller{actor: caller.Actor, digest: sum})
+		identities = append(identities, tokenCaller{actor: caller.Actor, digest: sum, grant: caller.Grant})
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -260,7 +264,7 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.C
 			stop := context.AfterFunc(ctx, func() { _ = nc.Close() })
 			defer stop()
 			defer nc.Close()
-			_ = g.serve(ctx, nc, nc, identities, event.Actor{})
+			_ = g.serve(ctx, nc, nc, access.EndpointListener, identities, event.Actor{})
 		}()
 	}
 }
@@ -272,14 +276,15 @@ func directActor(actor event.Actor) bool {
 type tokenCaller struct {
 	actor  event.Actor
 	digest [sha256.Size]byte
+	grant  access.Grant
 }
 
-func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, callers []tokenCaller, actor event.Actor) error {
+func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, endpoint access.Endpoint, callers []tokenCaller, actor event.Actor) error {
 	if g.opts.ConnectionActivity != nil {
 		g.opts.ConnectionActivity(1)
 		defer g.opts.ConnectionActivity(-1)
 	}
-	c := newConn(ctx, g, callers, actor)
+	c := newConn(ctx, g, endpoint, callers, actor)
 	defer c.close()
 	side := acp.NewAgentSideConnection(c, responseWatch{w: out, c: c}, newDeliveryReader(in, c.id, c.arrive, c.strayResponse, c.ready))
 	side.SetLogger(g.opts.Logger)

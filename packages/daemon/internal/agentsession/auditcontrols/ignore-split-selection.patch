@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/cmd/legion-harness/harness.go b/packages/daemon/cmd/legion-harness/harness.go
 --- a/packages/daemon/cmd/legion-harness/harness.go
 +++ b/packages/daemon/cmd/legion-harness/harness.go
-@@ -158,24 +158,8 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
+@@ -177,24 +177,8 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
  }
  
  func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -31,7 +31,7 @@ diff --git a/packages/daemon/cmd/legion-harness/harness.go b/packages/daemon/cmd
 diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/daemon/cmd/legion-harness/harness_driver.go
 --- a/packages/daemon/cmd/legion-harness/harness_driver.go
 +++ b/packages/daemon/cmd/legion-harness/harness_driver.go
-@@ -573,11 +573,7 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
+@@ -567,11 +567,7 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
  	df.register(cmd)
  	df.registerConfig(cmd, nil)
  	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
@@ -44,7 +44,7 @@ diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/dae
  		return 0
  	})
  	return cmd
-@@ -638,11 +634,7 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
+@@ -632,11 +628,7 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
  	ef.register(cmd)
  	registerHarnessConfig(cmd, nil, nil)
  	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {

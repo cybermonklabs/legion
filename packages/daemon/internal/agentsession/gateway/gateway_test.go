@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -1046,7 +1047,7 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 }
 
 func TestBurstOfLiveDeltasDoesNotFillThePeerNotificationQueue(t *testing.T) {
-	s := newStream(newConn(t.Context(), nil, nil, event.Actor{}), uuid.Nil, 1)
+	s := newStream(newConn(t.Context(), nil, access.EndpointListener, nil, event.Actor{}), uuid.Nil, 1)
 	const pieces = 1025
 	for i := range pieces {
 		s.offerLive(live{turn: 1, step: 2, text: fmt.Sprintf("%04d π ", i)})
@@ -1075,7 +1076,7 @@ func TestBurstOfLiveDeltasDoesNotFillThePeerNotificationQueue(t *testing.T) {
 }
 
 func TestLiveDeltaBatchStopsAtACommittedBoundary(t *testing.T) {
-	s := newStream(newConn(t.Context(), nil, nil, event.Actor{}), uuid.Nil, 1)
+	s := newStream(newConn(t.Context(), nil, access.EndpointListener, nil, event.Actor{}), uuid.Nil, 1)
 	s.offerLive(live{turn: 1, step: 2, text: "before"})
 	s.kickNow()
 	s.offerLive(live{turn: 1, step: 2, text: "after"})
@@ -1110,8 +1111,8 @@ func TestFirstLivePieceDoesNotWaitForBatch(t *testing.T) {
 }
 
 func TestSlowPeerLiveBudgetIncludesAllItsSessions(t *testing.T) {
-	slow := newConn(t.Context(), nil, nil, event.Actor{})
-	other := newConn(t.Context(), nil, nil, event.Actor{})
+	slow := newConn(t.Context(), nil, access.EndpointListener, nil, event.Actor{})
+	other := newConn(t.Context(), nil, access.EndpointListener, nil, event.Actor{})
 	text := strings.Repeat("a", 900<<10)
 	for range 18 {
 		s := newStream(slow, uuid.New(), 1)

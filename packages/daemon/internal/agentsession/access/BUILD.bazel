@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "access",
-    srcs = ["access.go"],
+    srcs = [
+        "access.go",
+        "grant.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/access",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -14,7 +17,10 @@ go_library(
 go_test(
     name = "access_test",
     size = "small",  # keep
-    srcs = ["access_test.go"],
+    srcs = [
+        "access_test.go",
+        "grant_test.go",
+    ],
     embed = [":access"],
     deps = [
         "//packages/daemon/internal/agentsession/event",

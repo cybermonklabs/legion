@@ -63,8 +63,9 @@ type harnessConfig struct {
 }
 
 type harnessCaller struct {
-	Actor     string `yaml:"actor"`
-	TokenFile string `yaml:"token_file"`
+	Actor     string   `yaml:"actor"`
+	TokenFile string   `yaml:"token_file"`
+	ActsFor   []string `yaml:"acts_for"`
 }
 
 func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gateway *harnessFlags) {

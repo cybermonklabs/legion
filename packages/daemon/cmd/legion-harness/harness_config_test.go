@@ -364,6 +364,8 @@ func TestHarnessConfigActors(t *testing.T) {
 	callers := "  gateway:\n    listen: 127.0.0.1:0\n    callers:\n      - actor: person:a@example.com\n        token_file: " + token + "\n"
 	invalidCaller := callers + "      - actor: invalid\n        token_file: " + token + "\n"
 	const invalidOperator = stdio + "  operators: [a@example.com, Invalid@example.com]\n"
+	service := "  gateway:\n    listen: 127.0.0.1:0\n    callers:\n      - actor: service:api\n        token_file: " + token + "\n"
+	actsFor := func(base, patterns string) string { return base + "        acts_for: [" + patterns + "]\n" }
 	cases := []struct {
 		name   string
 		config string
@@ -379,6 +381,17 @@ func TestHarnessConfigActors(t *testing.T) {
 		{"every operator in YAML is used", invalidOperator, []string{"--stdio"}, `--operator "Invalid@example.com"`},
 		{"operator flag replaces YAML list", invalidOperator, []string{"--stdio", "--operator", "op@example.com"}, missing},
 		{"removed gateway token key", callers + "    token_file: " + token + "\n", []string{"--caller", "service:api=" + token}, "field token_file not found"},
+		{"acts_for from YAML", actsFor(service, `"person:*", "session:*"`), nil, missing},
+		{"acts_for on a person refused", actsFor(callers, `"person:*"`), nil, "only a service may hold acts_for"},
+		{"acts_for naming services refused", actsFor(service, `"service:*"`), nil, `acts_for "service:*"`},
+		{"acts_for naming the migration marker refused", actsFor(service, `"service:unrecorded"`), nil, `acts_for "service:unrecorded"`},
+		{"acts_for naming an invalid person refused", actsFor(service, `"person:Bob@example.com"`), nil, `acts_for "person:Bob@example.com"`},
+		{"caller flag replaces YAML acts_for", actsFor(service, `"service:*"`), []string{"--caller", "service:api=" + token}, missing},
+		{"acts_for flag", "", []string{"--listen", "127.0.0.1:0", "--caller", "service:api=" + token, "--caller-acts-for", "service:api=person:*", "--caller-acts-for", "service:api=session:*"}, missing},
+		{"acts_for flag on a person refused", "", []string{"--listen", "127.0.0.1:0", "--caller", "person:a@example.com=" + token, "--caller-acts-for", "person:a@example.com=person:*"}, "only a service may hold acts_for"},
+		{"acts_for flag naming no caller refused", "", []string{"--listen", "127.0.0.1:0", "--caller", "service:api=" + token, "--caller-acts-for", "service:envoy=person:*"}, `--caller-acts-for "service:envoy" names no --caller`},
+		{"acts_for flag without caller flags refused", service, []string{"--caller-acts-for", "service:api=person:*"}, "give acts_for in harness.gateway.callers"},
+		{"acts_for flag on stdio refused", stdio, []string{"--stdio", "--caller-acts-for", "service:api=person:*"}, "--caller-acts-for is for --listen"},
 	}
 	for _, command := range []string{"run", "gateway"} {
 		for _, tc := range cases {

@@ -28,7 +28,10 @@ const (
 	bobActor      = "person:bob@example.com"
 	carolActor    = "person:carol@example.com"
 	dispatchActor = "service:dispatch"
+	envoyActor    = "service:envoy"
 )
+
+var dispatchGrant = access.Grant{Endpoint: access.EndpointListener, Actors: []string{"person:*", "session:*"}}
 
 func (r *rig) serveActors() net.Addr {
 	r.t.Helper()
@@ -36,7 +39,8 @@ func (r *rig) serveActors() net.Addr {
 		{Actor: event.Person("alice@example.com"), Token: []byte("alice-token")},
 		{Actor: event.Person("bob@example.com"), Token: []byte("bob-token")},
 		{Actor: event.Person("carol@example.com"), Token: []byte("carol-token")},
-		{Actor: event.Service("dispatch"), Token: []byte("dispatch-token")},
+		{Actor: event.Service("dispatch"), Token: []byte("dispatch-token"), Grant: dispatchGrant},
+		{Actor: event.Service("envoy"), Token: []byte("envoy-token")},
 	})
 }
 
@@ -409,7 +413,7 @@ func TestReservedNamesRefusedAtEachEntry(t *testing.T) {
 	})
 	t.Run("presented_identity", func(t *testing.T) {
 		const token = "marker-token"
-		c := newConn(t.Context(), &Gateway{}, []tokenCaller{{actor: marker, digest: sha256.Sum256([]byte(token))}}, event.Actor{})
+		c := newConn(t.Context(), &Gateway{}, access.EndpointListener, []tokenCaller{{actor: marker, digest: sha256.Sum256([]byte(token))}}, event.Actor{})
 		t.Cleanup(c.close)
 		params := acp.AuthenticateRequest{MethodId: legionacp.AuthMethodToken, Meta: requestMeta(t, map[string]any{legionacp.KeyToken: token})}
 		_, err := c.Authenticate(t.Context(), params)

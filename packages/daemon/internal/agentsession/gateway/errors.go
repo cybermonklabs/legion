@@ -40,6 +40,10 @@ func actorRefusal(sid, code, detail string) error {
 }
 
 func actorError(sid string, actor event.Actor, err error) error {
+	var relay relayRefused
+	if errors.As(err, &relay) {
+		return actorRefusal(sid, legionacp.ErrForbidden, relay.detail)
+	}
 	if errors.Is(err, sessionlog.ErrForbidden) {
 		return actorRefusal(sid, legionacp.ErrForbidden, fmt.Sprintf("%s may not set %s", actor, legionacp.KeyActingFor))
 	}

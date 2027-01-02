@@ -49,15 +49,16 @@ func newHarnessRoot(stdout, stderr io.Writer) *cobra.Command {
 }
 
 type harnessFlags struct {
-	dsnFile     string
-	stdio       bool
-	stdioActor  string
-	listen      string
-	callerFlags []string
-	callers     []harnessCaller
-	operators   []string
-	agent       string
-	executorID  string
+	dsnFile      string
+	stdio        bool
+	stdioActor   string
+	listen       string
+	callerFlags  []string
+	callerGrants []string
+	callers      []harnessCaller
+	operators    []string
+	agent        string
+	executorID   string
 }
 
 func (f *harnessFlags) register(cmd *cobra.Command) {
@@ -66,6 +67,7 @@ func (f *harnessFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.stdioActor, "stdio-actor", "", "the person or service using --stdio (person:<lowercase-email> or service:<name>)")
 	cmd.Flags().StringVar(&f.listen, "listen", "", "serve ACP connections on this loopback address (127.0.0.1:<port> or [::1]:<port>); needs --caller")
 	cmd.Flags().StringArrayVar(&f.callerFlags, "caller", nil, "ACTOR=FILE for a person or service using --listen; repeat for each caller, with a distinct token in each file")
+	cmd.Flags().StringArrayVar(&f.callerGrants, "caller-acts-for", nil, "ACTOR=PATTERN letting a --caller service act for person:*, session:*, person:<email> or session:<uuid>; repeat for each pattern; a service acts for no one without it")
 	cmd.Flags().StringArrayVar(&f.operators, "operator", nil, "a lowercase email address allowed to act on any session; repeat for each operator")
 	cmd.Flags().StringVar(&f.agent, "agent", "", "the agent definition of a session whose session/new names none")
 	cmd.Flags().StringVar(&f.executorID, "executor-id", "", "the executor whose directory a session/new's cwd is, when it names no workspace")
@@ -86,6 +88,8 @@ func (f harnessFlags) check() (gatewayEndpoint, error) {
 		return gatewayEndpoint{}, errors.New("serve on exactly one of --stdio and --listen")
 	case f.stdio && hasCallers:
 		return gatewayEndpoint{}, errors.New("--caller is for --listen, not --stdio")
+	case f.stdio && len(f.callerGrants) != 0:
+		return gatewayEndpoint{}, errors.New("--caller-acts-for is for --listen, not --stdio: the stdio endpoint takes no acts_for")
 	case f.stdio && f.stdioActor == "":
 		return gatewayEndpoint{}, errors.New("name the actor at this terminal with harness.stdio_actor or --stdio-actor")
 	case !f.stdio && !hasCallers:
@@ -120,6 +124,10 @@ func parseHarnessActor(flag, text string) (event.Actor, error) {
 }
 
 func (f harnessFlags) readCallers() ([]access.Caller, error) {
+	grants, err := f.flagGrants()
+	if err != nil {
+		return nil, err
+	}
 	n := len(f.callers)
 	if len(f.callerFlags) != 0 {
 		n = len(f.callerFlags)
@@ -128,10 +136,11 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
 	seen := make(map[string]event.Actor, n)
 	for i := range callers {
 		var actorText, path string
+		var patterns []string
 		if len(f.callerFlags) != 0 {
 			actorText, path, _ = strings.Cut(f.callerFlags[i], "=")
 		} else {
-			actorText, path = f.callers[i].Actor, f.callers[i].TokenFile
+			actorText, path, patterns = f.callers[i].Actor, f.callers[i].TokenFile, f.callers[i].ActsFor
 		}
 		if actorText == "" || path == "" {
 			return nil, errors.New("--caller needs ACTOR=FILE")
@@ -139,6 +148,13 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
 		actor, err := parseHarnessActor("--caller", actorText)
 		if err != nil {
 			return nil, err
+		}
+		if len(f.callerFlags) != 0 {
+			patterns = grants[actor]
+		}
+		grant, err := listenerGrant(actor, patterns)
+		if err != nil {
+			return nil, fmt.Errorf("--caller %q: %w", actorText, err)
 		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -152,7 +168,10 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
 			return nil, fmt.Errorf("--caller %q and %q have the same token", other, actor)
 		}
 		seen[string(token)] = actor
-		callers[i] = access.Caller{Actor: actor, Token: token}
+		callers[i] = access.Caller{Actor: actor, Token: token, Grant: grant}
+	}
+	if err := f.unmatchedGrant(callers); err != nil {
+		return nil, err
 	}
 	return callers, nil
 }
