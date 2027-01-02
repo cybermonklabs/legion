@@ -37,6 +37,20 @@
       ]
     },
     {
+      "address": "dispatch://criterion/3c2b1a0f-9e8d-4c7b-a6f5-e4d3c2b1a0f9",
+      "kind": "criterion",
+      "text": "A reload keeps the order.",
+      "text_cut": false,
+      "under": "dispatch://ACME-1/comment/8b7a6f5e-4d3c-4b2a-9f0e-1d2c3b4a5f6e",
+      "state_before": null,
+      "state_after": "settled",
+      "act": "accepted",
+      "author": {
+        "kind": "user",
+        "id": "alice"
+      }
+    },
+    {
       "address": "dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c",
       "kind": "ask",
       "text": "Should writes keep their order?",

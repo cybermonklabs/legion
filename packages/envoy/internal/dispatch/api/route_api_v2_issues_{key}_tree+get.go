@@ -41,11 +41,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Its roots are the constraints and the asks and comments written under the issue (under), " +
 			"and each ask, root comment or root message with no under that a requirement or check stands under; " +
 			"below each node stand its replies, the asks and comments written under it, and its requirement and check nodes. " +
+			"include=criteria, which goes with view=conversation alone, also lists the issue's criteria (dispatch://criterion/<uuid>), " +
+			"each under the ask or comment it was written under, with its author, made_at, text, state and revision, " +
+			"and the requirements under it below it; a criterion counts as a requirement does where a root with no under is listed. " +
+			"Without include=criteria no criterion is listed, and each node under one is listed in the criterion's place, " +
+			"under the criterion's own parent, so an issue with no criterion reads the same with it and without it. " +
+			"Where the issue holds a criterion, a cursor of a page read with include=criteria is refused without it, and the other way round. " +
 			"The roots, and the children of each node, stand in one order: by rank where the writer gave a place, " +
 			"else by when each was made, so a new node comes last and no node moves. " +
 			"A thread nothing places in the tree, such as an agent's status post or a person's thread with no requirement, is not in it. " +
 			"An ask or comment written under a node carries under, that node's dispatch:// address. " +
-			"A requirement or check that is gone carries state rejected, rejected_by and rejected_at, and keeps what stands under it; " +
+			"A requirement, check or criterion that is gone carries state rejected, rejected_by and rejected_at, and keeps what stands under it; " +
 			"one its own writer withdrew (the same session or token, or the same person acting directly, not through a session, a token or the command bar) " +
 			"carries state withdrawn, withdrawn_by and withdrawn_at while something listed stands under it, " +
 			"and is not listed with nothing under it. " +
@@ -53,7 +59,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A comment or message that was deleted carries state deleted, no text, deleted_by and deleted_at while something listed stands under it, " +
 			"and is not listed with nothing under it. " +
 			"Each comment on a document's text carries on: the document's address, its slug and the words it quotes. " +
-			"An answered ask carries its answer, a requirement or check its revision, and a check what it serves. " +
+			"An answered ask carries its answer, a requirement, check or criterion its revision, and a check what it serves. " +
 			"A comment that is not deleted, and an open ask but an approval request, carries words_revision, the revision of its words: " +
 			"send it in the PATCH that edits them, and the edit is refused where they changed since. " +
 			"A comment that is not deleted carries failed_deliveries where the newest delivery attempt to one of its mentions failed: " +
@@ -63,7 +69,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that has one. Its state is settled where a person agreed to it or the branch holds no requirement that is not gone, " +
 			"and proposed while a requirement of the branch waits for a person's agreement. " +
 			"may_write and may_settle say whether the caller may write and settle the issue's nodes. " +
-			"Once a requirement or check of the issue is made or moved, the cursor of an earlier page is refused: read the first page again. " +
+			"Once a requirement, check or criterion of the issue is made or moved, the cursor of an earlier page is refused: read the first page again. " +
 			"It cannot go with branch, kind or comments_before. " +
 			"An invisible node answers as missing.",
 		Handler:  (&server{Server: s}).getIssueTreeV2,

@@ -10,10 +10,10 @@ import (
 )
 
 // AfterNode is the node a write's after names in issue's conversation tree, other than the
-// parent the write names: a requirement, a check, a constraint, or an ask or a comment of issue,
-// deleted or not, that every reader of the issue sees (seenByEveryReaderSQL). ok is false for any
-// other address. Whether the node stands right under the parent, or stands at all, is
-// graphstore.PlaceRank's to answer.
+// parent the write names: a requirement, a check, a criterion, a constraint, or an ask or a comment
+// of issue, deleted or not, that every reader of the issue sees (graphstore.SeenByEveryReaderSQL).
+// ok is false for any other address. Whether the node stands right under the parent, or stands at
+// all, is graphstore.PlaceRank's to answer.
 func AfterNode(ctx context.Context, q store.Queryer, issue, after string) (kind, id string, ok bool, err error) {
 	named, ok := treeNodeOf(issue, after)
 	if !ok {
@@ -25,19 +25,9 @@ func AfterNode(ctx context.Context, q store.Queryer, issue, after string) (kind,
 	return named.kind, named.id, true, nil
 }
 
-// seenByEveryReaderSQL is whether every reader of its issue sees the node of the kind and the id that
-// the two expressions name: its graph row is of the project's visibility, with no parties, and its
-// state is none that states names. A comment with no graph row is seen, as refs.VisibleKind reads
-// one: the copy of the moved posts writes comments before their nodes, and every comment that only
-// some readers see is written with its node.
-func seenByEveryReaderSQL(kind, id, states string) string {
-	return `coalesce((select n.visibility = '` + graphstore.VisibilityProject + `' and coalesce(cardinality(n.parties), 0) = 0
-		and n.state not in (` + states + `) from graph_nodes n where n.kind = ` + kind + ` and n.id = ` + id + `), ` + kind + ` = '` + graphstore.KindComment + `')`
-}
-
 func seenByEveryReader(ctx context.Context, q store.Queryer, node nodeKey) (bool, error) {
 	var shown bool
-	if err := q.QueryRow(ctx, `select `+seenByEveryReaderSQL(`$1::text`, `$2::text`, `''`), node.kind, node.id).Scan(&shown); err != nil {
+	if err := q.QueryRow(ctx, `select `+graphstore.SeenByEveryReaderSQL(`$1::text`, `$2::text`, `''`), node.kind, node.id).Scan(&shown); err != nil {
 		return false, fmt.Errorf("read who sees the %s %s: %w", node.kind, node.id, err)
 	}
 	return shown, nil

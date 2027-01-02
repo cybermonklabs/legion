@@ -43,7 +43,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 		}
 		after = c.Node
 	}
-	page, err := source.Conversation(ctx, after, issuetree.ConversationLimit, requestkit.ConversationProjection(ctx))
+	page, err := source.Conversation(ctx, after, issuetree.ConversationLimit, query.Criteria, requestkit.ConversationProjection(ctx))
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
@@ -52,6 +52,10 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	}
 	if after != nil && query.Cursor.Placement != page.Placement {
 		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "a requirement or check of this issue was made or moved since the cursor's page: read the first page again")
+	}
+	listsCriteria := query.Criteria && page.Criteria
+	if after != nil && query.Cursor.Criteria != listsCriteria {
+		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "the cursor's page was read with another include: read the first page again")
 	}
 	mayWrite, maySettle, err := s.mayWriteConversation(r, tx, key)
 	if err != nil {
@@ -93,7 +97,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	}
 	continuation := func(node displaymodel.IssueTreeNode) *string {
 		return (apiissues.TreeCursor{Issue: key, View: requestkit.ConversationView, Reader: query.Reader, Placement: page.Placement,
-			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).Encode(nil)
+			Criteria: listsCriteria, Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).Encode(nil)
 	}
 	frame, err := json.Marshal(answer)
 	if err != nil {

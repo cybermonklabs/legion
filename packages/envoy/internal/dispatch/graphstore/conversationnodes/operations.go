@@ -1,7 +1,7 @@
-// Package conversationnodes writes the requirement and check nodes of an issue's conversation
-// tree, and moves its asks and root comments in it: the ops of POST
+// Package conversationnodes writes the requirement, check and criterion nodes of an issue's
+// conversation tree, and moves its asks and root comments in it: the ops of POST
 // /api/v2/issues/{key}/node-operations, applied in one transaction under the issue's owner lock.
-// The store's writer holds each write to the rules of the requirement and check kinds
+// The store's writer holds each write to the rules of the requirement, check and criterion kinds
 // (graphstore.ConversationStateRefusal and the source check) and judges the end of the whole batch
 // once (graphstore.WriteEach); this package turns ops into writes and answers each refusal with its
 // code (StoreRefusal).
@@ -61,6 +61,10 @@ const (
 // A move also takes, as its node, an ask or a root comment of the issue that every reader of the
 // issue sees (dispatch://ISSUE/ask/<uuid>, dispatch://ISSUE/comment/<uuid>), and gives it a new
 // place in the tree (movePost): no other op takes one.
+// A create of a criterion (graphstore.KindCriterion) takes kind, text, under and after: under is an
+// ask or a comment of the issue that every reader sees, and the text is the writer's own words. It
+// is written, settled, moved, deleted and restored as a requirement is, and a requirement's under may
+// name it.
 // A create of a supersession (graphstore.KindSupersession) takes kind, under and of alone. under is the
 // head of the branch it supersedes, an ask or a comment of the issue that every reader sees,
 // and of, answer, makes the head the current answer of the ask under names. It is written proposed for
@@ -68,7 +72,7 @@ const (
 // op N of the same write created. A supersession takes no text, set or move.
 type NodeOperation struct {
 	Op         string            `json:"op" required:"true" enum:"create,text,set,move,settle,unsettle,delete,restore"`
-	Kind       string            `json:"kind,omitempty" enum:"requirement,check,supersession"`
+	Kind       string            `json:"kind,omitempty" enum:"requirement,check,criterion,supersession"`
 	Of         string            `json:"of,omitempty" enum:"answer" description:"In a create of a supersession, answer supersedes the current answer of the ask under names, and not the ask."`
 	Node       string            `json:"node,omitempty" description:"In a settle, op:N names the supersession that op N of the same write made, N counting from 1."`
 	Text       string            `json:"text,omitempty"`
@@ -81,8 +85,8 @@ type NodeOperation struct {
 }
 
 // Written is one node a write leaves, as the store holds it once the whole write is applied: a
-// requirement, a check or a supersession of the issue Issue, or an ask or a comment a move placed,
-// whose State is its graph node's, live.
+// requirement, a check, a criterion or a supersession of the issue Issue, or an ask or a comment a
+// move placed, whose State is its graph node's, live.
 type Written struct {
 	Kind, ID, Issue, State, Revision string
 }
@@ -212,7 +216,7 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 		}
 		return nodeKey{}, refuse(apicode.NodeOperationInput,
 			"node %q is no address of a requirement or a check, dispatch://requirement/<uuid> or dispatch://check/<uuid>, "+
-				"nor of a supersession, dispatch://supersession/<uuid>, "+
+				"nor of a criterion, dispatch://criterion/<uuid>, nor of a supersession, dispatch://supersession/<uuid>, "+
 				"nor, for a move, of an ask or a comment of %[2]s, dispatch://%[2]s/ask/<uuid> or dispatch://%[2]s/comment/<uuid>",
 			op.Node, b.issue)
 	}
@@ -339,15 +343,18 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	switch op.Kind {
 	case graphstore.KindSupersession:
 		return b.supersede(ctx, op)
-	case graphstore.KindRequirement, graphstore.KindCheck:
+	case graphstore.KindRequirement, graphstore.KindCheck, graphstore.KindCriterion:
 	default:
-		return nodeKey{}, refuse(apicode.NodeOperationInput, "create takes kind requirement, check or supersession")
+		return nodeKey{}, refuse(apicode.NodeOperationInput, "create takes kind requirement, check, criterion or supersession")
 	}
 	if op.Of != "" {
 		return nodeKey{}, refuse(apicode.NodeOperationInput, "only a supersession takes of")
 	}
 	if op.Node != "" || op.Revision != "" {
 		return nodeKey{}, refuse(apicode.NodeOperationInput, "create takes no node and no revision")
+	}
+	if op.Kind == graphstore.KindCriterion && (op.Fields != nil || op.Serves != nil || op.InformedBy != nil) {
+		return nodeKey{}, refuse(apicode.NodeOperationInput, "a create of a criterion takes kind, text, under and after alone: no fields, serves or informed_by")
 	}
 	words, err := nodeText(op.Text)
 	if err != nil {
@@ -374,6 +381,15 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	parent, err := b.parseSource(key, under)
 	if err != nil {
 		return key, err
+	}
+	if op.Kind == graphstore.KindCriterion && !graphstore.IsConversationKind(parent.kind) {
+		shown, err := treeParentShown(ctx, b.tx, b.issue, parent)
+		if err != nil {
+			return key, err
+		}
+		if !shown {
+			return key, needsSource(key, under)
+		}
 	}
 	fields, err := checkFields(op.Kind, op.Fields, nil, true)
 	if err != nil {
@@ -510,6 +526,15 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		if stays {
 			if there, err := b.standsThere(ctx, key, parent, op.Under, op.After); err != nil || there {
 				return err
+			}
+			if key.kind == graphstore.KindCriterion {
+				shown, err := treeParentShown(ctx, b.tx, b.issue, parent)
+				if err != nil {
+					return err
+				}
+				if !shown {
+					return needsSource(key, op.Under)
+				}
 			}
 		}
 		position, err := b.place(ctx, key, parent, op.Under, op.After)

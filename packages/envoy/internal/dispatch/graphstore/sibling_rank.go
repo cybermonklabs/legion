@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const treePlacedKinds = `'` + KindAsk + `', '` + KindComment + `', '` + KindRequirement + `', '` + KindCheck + `', '` + KindConstraint + `'`
+const treePlacedKinds = `'` + KindAsk + `', '` + KindComment + `', '` + KindRequirement + `', '` + KindCheck + `', '` + KindCriterion + `', '` + KindConstraint + `'`
 
 // TreeUnderKindsSQL lists, as SQL literals, the kinds IsTreeUnderKind names.
 const TreeUnderKindsSQL = `'` + KindIssue + `', '` + KindMessage + `', ` + treePlacedKinds
@@ -24,7 +24,7 @@ const TreeUnderKindsSQL = `'` + KindIssue + `', '` + KindMessage + `', ` + treeP
 // document.
 func IsTreeUnderKind(kind string) bool {
 	switch kind {
-	case KindIssue, KindAsk, KindComment, KindMessage, KindRequirement, KindCheck, KindConstraint:
+	case KindIssue, KindAsk, KindComment, KindMessage, KindRequirement, KindCheck, KindCriterion, KindConstraint:
 		return true
 	}
 	return false
