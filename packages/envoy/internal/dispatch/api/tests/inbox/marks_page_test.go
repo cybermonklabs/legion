@@ -65,23 +65,21 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 		`insert into session_owners (session_id, login) select session_id, 'alice' from session_projects`,
 		`insert into session_projects_filled default values on conflict do nothing`,
 		`insert into user_issue_state (login, issue_key, project_key) select login, `+project+` || '-' || (n + 1000), `+project+marks,
-		`insert into user_agent_read (login, session_id, read_through) select login, 'agent ' || n, now()`+marks,
-		`insert into user_agent_state (login, session_id, cleared_before) select login, 'agent ' || n, now()`+marks,
-		`insert into user_agent_pin (login, session_id, pinned_at) select login, 'agent ' || n, now()`+marks,
+		`insert into user_agents (login, session_id, read_through, cleared_before, pinned_at) select login, 'agent ' || n, now(), now(), now()`+marks,
 		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) select login, md5('message ' || n)::uuid, now()`+marks,
 		`insert into user_document_reads (login, artifact_id, version, project_key) select login, md5('document ' || n)::uuid, 1, `+project+marks,
 		`insert into user_threads (login, thread_id, kind, project_key, read_through, snoozed_until, subject_project) select login, md5('ask ' || n)::uuid, 'ask', `+project+`, now(), now(), `+project+marks)
-	tablesOf := map[string][]string{
-		"issue": {"user_issue_state"}, "agent": {"user_agent_read", "user_agent_state", "user_agent_pin"}, "document": {"user_document_reads"},
-		"thread": {"user_threads"}, "message": {"user_agent_comment_thread_dismissed"}, "ask": {"user_threads"},
+	tableOf := map[string]string{
+		"issue": "user_issue_state", "agent": "user_agents", "document": "user_document_reads",
+		"thread": "user_threads", "message": "user_agent_comment_thread_dismissed", "ask": "user_threads",
 	}
-	for _, table := range append(slices.Concat(slices.Collect(maps.Values(tablesOf))...), "artifacts", "asks", "comments", "session_projects", "session_owners") {
+	for _, table := range append(slices.Collect(maps.Values(tableOf)), "artifacts", "asks", "comments", "session_projects", "session_owners") {
 		apitest.VacuumUntilAllVisible(t, rig.database, table)
 	}
 	person := func(method, path string, body any) *httptest.ResponseRecorder { return rig.send(t, method, path, body) }
 	require := func(when string, send func(method, path string, body any) *httptest.ResponseRecorder, seen, seenAgents int) {
 		t.Helper()
-		for kind, tables := range tablesOf {
+		for kind, table := range tableOf {
 			seen := seen
 			if kind == "agent" {
 				seen = seenAgents
@@ -91,7 +89,7 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 				t.Errorf("%s, a page of %d %s marks holds %d and a total of %d, want %d and %d", when, limit, kind, len(page), total, limit, seen)
 			}
 			for _, statement := range sent.StatementsSince(before) {
-				if !slices.ContainsFunc(tables, func(table string) bool { return strings.Contains(statement.SQL, table) }) {
+				if !strings.Contains(statement.SQL, table) {
 					continue
 				}
 				reads++
@@ -100,19 +98,17 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 					continue
 				}
 				plan, raw := apitest.AnalyzeSent(t, rig.database, statement)
-				for _, table := range tables {
-					if rows := plan.RowsRead(table); rows > limit {
-						t.Errorf("%s, a page of %d %s marks from %d on reads %.0f rows of %s: %s", when, limit, kind, offset, rows, table, raw)
-					}
+				if rows := plan.RowsRead(table); rows > limit {
+					t.Errorf("%s, a page of %d %s marks from %d on reads %.0f rows of %s: %s", when, limit, kind, offset, rows, table, raw)
 				}
 				for _, node := range plan.EveryNode() {
-					if entries := node.Loops * (node.Rows + node.RemovedByFilter); slices.Contains(tables, node.RelationName) && entries > held {
+					if entries := node.Loops * (node.Rows + node.RemovedByFilter); node.RelationName == table && entries > held {
 						t.Errorf("%s, a page of %d %s marks passes over %.0f entries in %s, where the person holds %d: %s", when, limit, kind, entries, node.Name(), held, raw)
 					}
 				}
 			}
 			if reads != 1 {
-				t.Errorf("%s, a page of %s marks sends %d statements that name %s, want 1", when, kind, reads, strings.Join(tables, ", "))
+				t.Errorf("%s, a page of %s marks sends %d statements that name %s, want 1", when, kind, reads, table)
 			}
 		}
 	}
@@ -138,9 +134,9 @@ func TestNoReadOfAgentMarksGoesThroughAListForEachAgent(t *testing.T) {
 	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Tracer: recorder})
 	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
 	apitest.CreateTestProject(t, rig.handler, countsPublicProject, countsPrivateProject)
-	storetest.SeedWithoutTriggers(t, rig.database, `insert into user_agent_read (login, session_id, read_through)
+	storetest.SeedWithoutTriggers(t, rig.database, `insert into user_agents (login, session_id, read_through)
 		select '`+seenReader+`', 'agent ' || n, now() from generate_series(1, 10000) n`)
-	apitest.VacuumUntilAllVisible(t, rig.database, "user_agent_read")
+	apitest.VacuumUntilAllVisible(t, rig.database, "user_agents")
 	planned := map[string]bool{}
 	require := func(who string, send func(method, path string, body any) *httptest.ResponseRecorder) {
 		t.Helper()
@@ -232,7 +228,7 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 	storetest.PastTheTriggers(t, database, "seed the marks",
 		`insert into user_issue_state (login, issue_key, pinned, last_read_seq, pinned_items, seq) values
 			('alice', 'MARK-2', false, 0, '[]', 0), ('alice', 'MARK-1', true, 3, '["event:7"]', 5), ('Alice', 'MARK-3', true, 0, '[]', 0), ('bob', 'MARK-4', true, 0, '[]', 0)`,
-		`insert into user_agent_pin (login, session_id, pinned_at) values ('alice', 'ses-b', '2026-01-02T03:04:05Z'), ('alice', 'ses-a', '2026-01-02T03:04:06Z')`,
+		`insert into user_agents (login, session_id, pinned_at) values ('alice', 'ses-b', '2026-01-02T03:04:05Z'), ('alice', 'ses-a', '2026-01-02T03:04:06Z')`,
 		`insert into user_document_reads (login, artifact_id, version, read_at)
 			select login, id::uuid, version, '2026-01-03T00:00:00Z' from (values
 			('alice', '`+later+`', 9), ('alice', '`+document+`', 2), ('alice', '`+deleted+`', 1), ('bob', '`+document+`', 4)) marks (login, id, version)`,

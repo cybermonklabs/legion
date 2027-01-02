@@ -292,7 +292,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 		}
 	}
 	apitest.SeedExec(t, f.Rig.Database, "pin HIDDEN's session for a person who does not read it",
-		`insert into user_agent_pin (login, session_id, pinned_at) values ($1, $2, now())`, apitest.SightOutsider, f.HiddenSession)
+		`insert into user_agents (login, session_id, pinned_at) values ($1, $2, now())`, apitest.SightOutsider, f.HiddenSession)
 	for _, reader := range append(slices.Clip(readers), sightAgents(t, f, apitest.SightOutsider)...) {
 		child, unread := written[reader.login].child, 0
 		var above any

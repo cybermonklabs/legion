@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "marks",
     srcs = [
+        "agents.go",
         "bridge_testhooks.go",
         "documents.go",
         "issues.go",
@@ -26,6 +27,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "agents_test.go",
         "mutes_test.go",
         "snoozes_test.go",
     ],

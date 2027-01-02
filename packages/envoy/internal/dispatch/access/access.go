@@ -454,8 +454,8 @@ func rosterSessions(ids, viewerParam string) string {
 // the viewer sees, for a statement that judges the conversations with thousands of agents by SessionClauseAmongAsked and
 // ConversationClauseAmongAsked. It asks the rule of RosterSessionsSQL once, where SessionClause calls a function for each agent,
 // and the calls take longer than the rest of such a statement. Only an open viewer's ids are asked: SessionContentClause is
-// stricter than that rule for any other. The statement runs as the owner of the tables, since the rule calls
-// dispatch_session_recorded, which the role of a request's reads (dispatch_reader) may not run.
+// stricter than that rule for any other. The statement runs as the owner of the tables, since the rule reads session_projects
+// and session_reached_projects, which the role of a request (dispatch_app) may not read.
 func AskedSessions(sessions, viewerParam string) string {
 	return `asked_session as materialized (
 		select distinct asked.id from (` + sessions + `) asked(id) where asked.id is not null and ` + ViewerFlag(viewerParam, "open") + `

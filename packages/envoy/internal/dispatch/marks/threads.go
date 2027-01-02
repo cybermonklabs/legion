@@ -1,5 +1,5 @@
 // Package marks holds what each person read, dismissed, put aside and pinned. It is the only writer of the tables
-// user_threads, user_issue_state and user_document_reads.
+// user_agents, user_threads, user_issue_state and user_document_reads.
 package marks
 
 import (
