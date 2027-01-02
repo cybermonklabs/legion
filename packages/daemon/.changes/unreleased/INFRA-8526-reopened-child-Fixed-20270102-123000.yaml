@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A child that was closed when its parent was parked, and that a person set to `todo` afterwards, no longer stops when the daemon reads that park late. Before, the daemon marked the child as stopped by the parent, and no later `todo` of the child cleared the mark.
+time: 2027-01-02T12:30:00Z
+custom:
+  Issue: INFRA-8526
