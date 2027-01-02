@@ -753,4 +753,13 @@ begin;
 select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
 select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
 rollback;
+
+-- 4f38ba93 internal/dispatch/delivery/stored_heads.go:419, the pull request head lock that the
+-- GitHub readiness write of a pull request takes shared (window_github_readiness_sweep.go:872)
+begin;
+select pg_advisory_xact_lock_shared(hashtextextended('pull-request-link-read:' || lower(:'repo') || '#' || number::text, 0))
+from (values (7::bigint)) pr(number) \g /dev/null
+\echo '# captured at 4f38ba93 (internal/dispatch/delivery/stored_heads.go:419)'
+select 'pull-request-link-read', 'shared', 'transaction', 'repo=' || :'repo' || ';number=7', * from fixture_advisory_locks;
+rollback;
 \endif

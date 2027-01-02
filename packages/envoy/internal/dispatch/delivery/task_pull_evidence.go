@@ -180,11 +180,12 @@ var ErrIssueNotLocked = errors.New("the write would tell an issue that its trans
 // It preserves the head's checked read and captured read inputs. The caller publishes the returned events after its commit.
 // locked are the issues whose locks the transaction took: an event for another one ends the write with ErrIssueNotLocked.
 func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, locked []string) ([]model.Event, error) {
-	left, found, _, err := headIssueBefore(ctx, tx, repo, number)
+	prior, err := readHeadBefore(ctx, tx, repo, number)
 	if err != nil {
 		return nil, err
 	}
-	if !found || left != nil && *left != issue {
+	left := prior.issue
+	if !prior.stored || left != nil && *left != issue {
 		return nil, fmt.Errorf("the head of %s#%d cannot be attributed to %s", repo, number, issue)
 	}
 	head := PullRequestHead{Repo: repo, Number: number, IssueKey: &issue,

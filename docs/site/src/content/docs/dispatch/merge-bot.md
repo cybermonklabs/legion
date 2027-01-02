@@ -367,15 +367,22 @@ the repair in the same transaction, so a read that its sweep cuts short does not
 lose that wake, and the repair's own read sets the time of its next run. The
 repair reads only pull requests whose head Dispatch holds as open. Where a read
 that leaves the repair another read to make (an `UNKNOWN` is one) comes before that
-head, the head write that records the pull request as open wakes the repair, and
-so does the move of an open head that Dispatch held under a fork's name to its
-parent repository. A read's write holds the pull request's head lock shared, beside
-a task launch, and a head write holds it alone, so either the head write sees what
-the read owes or the repair sees the open head. Facts that an event or the sweep
-made unread before the head was open wake nobody when it opens: the repair reads
-them when it next runs for another reason, or the next sweep does. An
-observation on another head or target branch cannot authorize work. A complete
-read can be of any age. Events keep each pull request’s facts current.
+head, or an event, the sweep's completion stamp or a ruleset change made the pull
+request's facts unread before that head, or the default branch moved past the read of a
+member of a staging that passed before that head, the head write that records the pull
+request as open wakes the repair, and so does the move of an open head that Dispatch
+held under a fork's name to its parent repository. For a read that asks to try again
+and for facts made unread, the head write wakes the repair also before the window's
+first read of the repository. A read's write holds the pull request's head lock shared,
+beside a task launch, and a head write holds it alone, so either the head write sees
+what the read owes or the repair sees the open head. An event, the sweep's completion
+stamp, a ruleset change and a staging's move to a landing verdict do not take that lock:
+where one of them makes the repair owe a read while the head write runs, neither the
+head write nor the repair that the change wakes may see both, and the pull request waits
+for the repair's next run or the sweep's next read of the repository, due five minutes
+after its last read began, or later where that read takes longer. An observation on
+another head or target branch cannot authorize work. A complete read can be of any age.
+Events keep each pull request’s facts current.
 The readiness sweep reads each repository of the merge window on its own, at
 the same time as the others: at a process's start, and then once five minutes
 have passed since the repository's last read began. While the first read of
@@ -388,13 +395,14 @@ cut short: its repository stays due as from the read before it, and its error
 is not an error of the sweep, though the read's census log line records it. So
 a slow first read delays neither the read nor the next read of another
 repository, and a slow second read does not hold the sweep. At start, while a
-repository fails its read and
-holds no completed read, the read at start tries again after waits that double
-up to five minutes, and it tries again sooner when a repository whose last read
-renewed its coverage is due again.
-One Dispatch process at a time holds the sweep's lease, and a process that the
-lease refuses tries again at the start of the next five-minute period. Each
-process keeps its own due times, so a process's sweep reads at once each
+repository fails its read and holds no completed read, the read at start tries
+again once its attempt ends, after waits that double from one second up to five
+minutes, and it tries again sooner when a repository whose last read renewed its
+coverage is due again.
+One Dispatch process at a time holds the sweep's lease. After the read at start, a process
+that the lease refuses tries again at the start of the next five-minute period; at start,
+while a repository holds no completed read, it tries again after the same doubling waits.
+Each process keeps its own due times, so a process's sweep reads at once each
 repository that the process has not read itself. Repositories of one owner
 share one GitHub App installation, which has one bulk GraphQL request in flight
 at a time for the sweeps of all Dispatch processes, so their reads take turns
@@ -403,10 +411,12 @@ comes to about 18 seconds in each minute; two repositories of one owner that
 read at the same time aim at about 36 seconds of each minute of that
 installation's bulk GraphQL time, and a long request can take more in one minute.
 A request waits at most 20 seconds for its turn, and a request that did not go to GitHub is not tried
-again: that read of the repository ends with the error `wait for installation <id>'s GraphQL slot`,
-and the repository is read again five minutes after that read began. Where three or more repositories
-of one owner read at the same time, or other bulk reads of that installation hold their turns long,
-a request can reach that limit.
+again: that read of the repository ends with the error `wait for installation <id>'s GraphQL slot`.
+The sweep's next read of the repository is then due five minutes after that read began. At start,
+where the repository holds no completed read, the read at start tries again as after any other failed
+read: the first retry comes one second after the attempt at start ends. Where three or more
+repositories of one owner read at the same time, or other bulk reads of that installation hold their
+turns long, a request can reach that limit.
 A read of one repository may run for 6m30s and 0.5 s more for each open pull
 request Dispatch holds of it. The count of those pull requests has its own
 limit of 10 seconds; where Dispatch cannot count them in that time, the read

@@ -369,11 +369,12 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.AttributionComplete, head.CheckedAt = false, nil
 		}
 	}
-	left, stored, wasOpen, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	prior, err := readHeadBefore(ctx, tx, head.Repo, head.Number)
 	if err != nil {
 		return headWritten{}, err
 	}
-	if !stored {
+	left := prior.issue
+	if !prior.stored {
 		before, err := attributionBefore(ctx, tx, head.Repo, head.Number)
 		if err != nil {
 			return headWritten{}, err
@@ -389,9 +390,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				head.CheckedAt, credited, left, before.source, uncredited, head.EventAt != nil); err != nil {
 				return headWritten{}, err
 			}
-			if left, _, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
+			again, err := readHeadBefore(ctx, tx, head.Repo, head.Number)
+			if err != nil {
 				return headWritten{}, err
 			}
+			left = again.issue
 		}
 	}
 	overtaken := false
@@ -437,7 +440,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		written := headWritten{repo: head.Repo, applied: applied, overtaken: overtaken}
 		return written, writeHeadLifetime(ctx, tx, head)
 	}
-	idsBefore, err := commitReadIdentityBefore(ctx, tx, head, stored)
+	idsBefore, err := commitReadIdentityBefore(ctx, tx, head, prior.stored)
 	if err != nil {
 		return headWritten{}, err
 	}
@@ -445,7 +448,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return headWritten{}, err
 	}
-	if applied && stored && !head.AttributionComplete && left != nil && issue == nil {
+	if applied && prior.stored && !head.AttributionComplete && left != nil && issue == nil {
 		records, head.IssueKey, head.AttributionSource = broker != nil, nil, string(sourceNone)
 		head.AttributionReason = "GitHub's id shows another pull request than the one credited to " + *left
 	}
@@ -472,7 +475,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove, nil); err != nil {
 			return headWritten{}, err
 		}
-		if !wasOpen && head.State == "open" {
+		if !prior.open && head.State == "open" {
 			if _, err := tx.Exec(ctx, wakeReadinessRepairOfOpenedHead, head.Repo, head.Number); err != nil {
 				return headWritten{}, err
 			}

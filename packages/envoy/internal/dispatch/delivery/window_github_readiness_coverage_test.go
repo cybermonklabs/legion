@@ -814,7 +814,7 @@ func TestGitHubReadinessSweepEndCutsShortAStampPastItsBound(t *testing.T) {
 	repeat := start.Add(windowReadinessSweepInterval)
 	bound := repeat.Add(r.readinessSweepTimeout(ctx, fast))
 	slowDue := bound.Add(-20 * time.Second)
-	r.setReadinessDue(slow, slowDue)
+	r.updateReadinessSchedule(slow, func(s *windowReadinessSchedule) { s.due = slowDue })
 	logs := &lockedBuffer{}
 	r.logger = slog.New(slog.NewJSONHandler(logs, nil))
 	slowHeld, fastHeld := make(chan struct{}, 1), make(chan struct{}, 1)

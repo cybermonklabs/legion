@@ -432,6 +432,88 @@ func TestAHeadWriteThatOpensAPullRequestTheSweepLeftOwedWakesTheRepair(t *testin
 	}
 }
 
+// TestAHeadWriteThatOpensAPullRequestWhoseFactsAreUnreadWakesTheRepair: the sweep reads #7 of
+// acme/widgets while Dispatch holds no open head of it, and the read owes nothing. Then an event
+// makes its facts unread, or a policy fence of acme/widgets is recorded after the read and more
+// than the settle margin ago, or a staging that passed holds #7 as a member while the default
+// branch moves past the commit the read saw. The repair owes #7 a read, but it reads only open pull
+// requests, so it reads nothing and asks for no later run. The head write that then records #7 as
+// open wakes the repair, which reads #7. Where the window has not yet stored the repository, as at a
+// start, and the head names the repository in another case than the facts, the head write still
+// wakes the repair, which then waits for the window's first read.
+//
+// Fails where the head write wakes the repair only for a read that owes a retry, not for each read
+// that the repair owes, or only where the window holds the repository: #7 stays unread until the
+// repair runs for another reason or the next sweep.
+func TestAHeadWriteThatOpensAPullRequestWhoseFactsAreUnreadWakesTheRepair(t *testing.T) {
+	t.Parallel()
+	const event = `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`
+	for _, tc := range []struct {
+		name, unread, headRepo string
+		noRepository           bool
+	}{
+		{name: "an event", unread: event, headRepo: "acme/widgets"},
+		{name: "a policy fence", unread: `with facts as (update pull_request_window_facts
+				set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() - interval '1 minute'))
+				where repo = 'acme/widgets' and number = 7 returning repo)
+			insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
+			select repo, 4242, clock_timestamp() - interval '30 seconds', '{}' from facts`, headRepo: "acme/widgets"},
+		{name: "an event before the window's first read", unread: event, headRepo: "Acme/Widgets", noRepository: true},
+		{name: "a landing behind the base", unread: `with moved as (update merge_window_repositories set base_sha = 'base-2'
+				where repo = 'acme/widgets' returning repo)
+			insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+			select repo, gen_random_uuid(), gen_random_uuid(), 'base-2', '[{"number":7,"head":"head-7"}]', '[]', 'passed' from moved`, headRepo: "acme/widgets"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if tag, err := r.pool.Exec(ctx, `delete from pull_request_heads where repo = 'acme/widgets' and number = 7`); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("setup: leave #7 with no open head: %v, %d rows", err, tag.RowsAffected())
+			}
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if tag, err := r.pool.Exec(ctx, tc.unread); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("setup: make the facts of #7 unread by %s: %v, %d rows", tc.name, err, tag.RowsAffected())
+			}
+			if tc.noRepository {
+				if tag, err := r.pool.Exec(ctx, `delete from merge_window_repositories where repo = 'acme/widgets'`); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("setup: remove the window's row of acme/widgets: %v, %d rows", err, tag.RowsAffected())
+				}
+			}
+			if readinessRetryOwed(t, r, "acme/widgets", 7) {
+				t.Fatal("setup: the sweep's read of #7 owes a retry, so the wake of a retry would cover it")
+			}
+			reads := readinessReadsOfSeven(fake)
+			if next, err := r.refreshGitHubReadiness(ctx); err != nil || !next.IsZero() || readinessReadsOfSeven(fake) != reads {
+				t.Fatalf("control: with no open head of #7 the repair read it %d times or asks to run again at %v: %v",
+					readinessReadsOfSeven(fake)-reads, next, err)
+			}
+			conn := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
+			seedWindowHead(t, ctx, r.pool, tc.headRepo, 7, "main")
+			if got := notificationsBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel); len(got) == 0 {
+				t.Fatalf("the head write that opens #7, whose facts %s made unread, woke the repair 0 times", tc.name)
+			}
+			next, err := r.refreshGitHubReadiness(ctx)
+			switch {
+			case tc.noRepository:
+				if err != nil || next.IsZero() || readinessReadsOfSeven(fake) != reads {
+					t.Fatalf("control: before the window's first read, the repair that the wake runs read #7 %d times and asks to run again at %v, want no read and a later run: %v",
+						readinessReadsOfSeven(fake)-reads, next, err)
+				}
+			case err != nil || readinessReadsOfSeven(fake) == reads:
+				t.Fatalf("control: once #7 is open the repair that its wake runs does not read it: %v", err)
+			}
+		})
+	}
+}
+
 // TestAReadinessWriteWaitsForAHeadWriteThatOpensItsPullRequest: a head write that records #7 of
 // acme/widgets as open has found that no read owes the repair a read of #7, and has not committed.
 // The sweep then reads #7 as UNKNOWN. The sweep's write of that read waits for the head write's

@@ -685,6 +685,44 @@ func TestAFailedReadinessReadAtStartIsTriedAgainWithDoublingWaits(t *testing.T) 
 	run.clock.AwaitArmedAt(t, "the sweep one interval after the read that completed", at.Add(windowReadinessSweepInterval))
 }
 
+// TestAReadinessReadAtStartWhoseSlotWaitEndsTriesAgainAfterOneSecond: at start, acme/widgets holds
+// no coverage, and each request of its read waits for its installation's GraphQL slot until that
+// wait ends, so no request goes to GitHub. The read at start tries again after one second and then
+// after waits that double, as after any failed read, and not five minutes after the read began, as
+// the sweep does after such a read. When the slot is free, the next try completes the read.
+//
+// Fails where a read at start that ends at the slot's wait limit waits for the sweep's interval.
+func TestAReadinessReadAtStartWhoseSlotWaitEndsTriesAgainAfterOneSecond(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clearReadinessCoverage(t, r)
+	fake.mu.Lock()
+	fake.slotErr = context.DeadlineExceeded
+	fake.mu.Unlock()
+	run := startWindowRun(t, r, nil)
+	run.next(t, "the loop's wait after its failed boot pass, whose one-second limits are due with the first retry")
+	at := windowTestStart
+	for _, wait := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+		at = at.Add(wait)
+		run.clock.AwaitArmedAt(t, fmt.Sprintf("the retry %s after a read whose slot wait ended", wait), at)
+		if got := readinessCoverage(t, r); got != nil {
+			t.Fatalf("a read whose slot wait ended recorded coverage %v", got)
+		}
+		if wait == 4*time.Second {
+			fake.mu.Lock()
+			fake.slotErr = nil
+			fake.mu.Unlock()
+		}
+		run.clock.Set(at)
+	}
+	awaitReadinessCoverage(t, r)
+	run.clock.AwaitArmedAt(t, "the sweep one interval after the read that completed", at.Add(windowReadinessSweepInterval))
+}
+
 // TestAReadinessReadAtStartTriesAgainWhenACoveredRepositoryIsDue: at start GitHub fails each list
 // of acme/widgets, which holds no coverage, and answers acme/other, which then holds coverage. The
 // waits between the tries double. At the ninth try GitHub holds the read of acme/widgets for six
@@ -1201,7 +1239,7 @@ func TestTheReadinessScheduleAfterAReadAtStartLeftToASiblingWaitsOneInterval(t *
 	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
 		go func() {
 			r.readGitHubReadinessAtStart(ctx, leases)
-			first := r.nextReadinessRead()
+			first := r.nextReadinessRead(false)
 			ended <- struct{}{}
 			select {
 			case <-released:
@@ -1222,47 +1260,10 @@ func TestTheReadinessScheduleAfterAReadAtStartLeftToASiblingWaitsOneInterval(t *
 	}
 }
 
-// TestTheReadinessScheduleStartsAtTheDueTimeOfTheReadAtStart: the read at start of acme/widgets
-// begins at the start of the test's clock, and the schedule takes over two minutes later, as where
-// that read took two minutes. The schedule's first sweep is five minutes after the read at start
-// began, not five minutes after the schedule took over.
-//
-// Fails where the schedule holds its next sweep a whole interval from the moment it takes over,
-// which puts its first sweep as late as the read at start took.
-func TestTheReadinessScheduleStartsAtTheDueTimeOfTheReadAtStart(t *testing.T) {
-	t.Parallel()
-	r, fake := newReadinessTestReconcile(t)
-	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-	if err := r.Pass(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	ended, handoff := make(chan struct{}, 1), make(chan struct{})
-	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
-		go func() {
-			r.readGitHubReadinessAtStart(ctx, leases)
-			ended <- struct{}{}
-			select {
-			case <-handoff:
-			case <-ctx.Done():
-				return
-			}
-			r.runGitHubReadinessSweep(ctx, leases, r.nextReadinessRead())
-		}()
-	})
-	testwait.Receive(t, "the end of the read at start", ended)
-	if readinessCoverage(t, r) == nil {
-		t.Fatal("control: the read at start recorded no coverage")
-	}
-	clock.Set(windowTestStart.Add(2 * time.Minute))
-	close(handoff)
-	clock.AwaitArmedAt(t, "the first sweep five minutes after the read at start began", windowTestStart.Add(windowReadinessSweepInterval))
-}
-
 // TestRunStartsTheReadinessScheduleAtTheDueTimeOfTheReadAtStart: Run's read at start of
 // acme/widgets begins at the start of the test's clock, and GitHub answers its list two minutes
 // later. Run then hands over to the schedule, whose first sweep reads five minutes after the read
-// at start began. TestTheReadinessScheduleStartsAtTheDueTimeOfTheReadAtStart holds the same rule
-// for the schedule alone; this test holds Run's own handoff line.
+// at start began.
 //
 // Fails where Run starts the schedule a whole interval after the handoff, which puts the first
 // sweep as late as the read at start took.

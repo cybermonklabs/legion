@@ -22,15 +22,26 @@ import (
 
 const windowReadinessRepairLease = "merge-window-github-readiness-repair"
 
+const windowReadinessLandingStagings = `from merge_bot_stagings st cross join lateral jsonb_array_elements(st.members) member
+	where st.ended_at is null and st.verdict in ('passed', 'lands')`
+
 const windowReadinessLandingMembers = `select (member->>'number')::int as number, member->>'head' as head
-	from merge_bot_stagings st cross join lateral jsonb_array_elements(st.members) member
-	where st.repo = $1 and st.ended_at is null and st.verdict in ('passed', 'lands')`
+	` + windowReadinessLandingStagings + ` and st.repo = $1`
+
+const windowReadinessLandingBehind = `h.base_ref = w.default_branch and (
+			f.github_readiness->>'base' is distinct from w.base_sha
+			or f.github_readiness->>'base_behind_read' = 'true'
+			or f.github_readiness->>'conflict' = 'UNKNOWN')`
 
 type windowReadinessRepair struct {
 	number  int
 	landing bool
 	trunk   string
 }
+
+const windowReadinessUnread = `f.github_readiness_invalidated_at >= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
+		or (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo)
+			>= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')`
 
 // windowReadinessDue selects the facts rows of repository $1 the readiness repair owes a read at $2:
 // the open pull requests whose facts an invalidation or a ruleset wake made unread, those whose read
@@ -42,22 +53,24 @@ const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers +
 	join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 	left join merge_window_repositories w on w.repo = f.repo
 	left join landing l on l.number = f.number and l.head = h.head_sha
-	where f.repo = $1 and (
-		f.github_readiness_invalidated_at >= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
-		or (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo)
-			>= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
+	where f.repo = $1 and (` + windowReadinessUnread + `
 		or f.github_readiness_fence->>'retry' = 'true'
 			and coalesce((f.github_readiness_fence->>'retry_at')::timestamptz, '-infinity') <= $2
-		or l.number is not null and h.base_ref = w.default_branch and (
-			f.github_readiness->>'base' is distinct from w.base_sha
-			or f.github_readiness->>'base_behind_read' = 'true'
-			or f.github_readiness->>'conflict' = 'UNKNOWN'))`
+		or l.number is not null and ` + windowReadinessLandingBehind + `)`
 
-const wakeReadinessRepairOfOpenedHead = `select pg_notify('` + MergeWindowRefreshChannel + `', '') where exists (
-	select from merge_window_repositories w
-	join pull_request_window_facts f on f.repo = w.repo and f.number = $2
+const wakeReadinessRepairOfOpenedHead = `with facts as (
+	select f.* from pull_request_window_facts f
+	where f.number = $2 and f.repo = any(array(
+		select w.repo from merge_window_repositories w where lower(w.repo) = lower($1)
+		union select $1::text union select lower($1::text))))
+select pg_notify('` + MergeWindowRefreshChannel + `', '') where exists (
+	select from facts f
 	join pull_request_heads h on h.repo = $1 and h.number = $2 and h.state = 'open'
-	where lower(w.repo) = lower($1) and f.github_readiness_fence->>'retry' = 'true')`
+	left join merge_window_repositories w on w.repo = f.repo
+	where f.github_readiness_fence->>'retry' = 'true' or ` + windowReadinessUnread + `
+		or exists (select ` + windowReadinessLandingStagings + ` and st.repo = f.repo
+			and (member->>'number')::int = f.number and member->>'head' = h.head_sha)
+		and ` + windowReadinessLandingBehind + `)`
 
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
 	ordinary, readiness := make(chan struct{}, 1), make(chan struct{}, 1)

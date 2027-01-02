@@ -259,6 +259,8 @@ const (
 	pullRequestLinkReadKey   = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 	pullRequestLinkReadSQL   = `select pg_advisory_xact_lock(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
 
+	pullRequestLinkReadShared = `select pg_advisory_xact_lock_shared(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
+
 	pullRequestLinkReadPairsSQL = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
@@ -622,11 +624,12 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
 	}
 	PullRequestLinkRead = Row{
-		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them.",
-		ChanceMeeting: chance64,
-		KeyCapturedAt: "7481eb71",
-		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
+		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards:            "The head of one pull request against each reader or writer that must not meet a move of it. Exclusive: the head write (delivery.upsertPullRequestHeadInTx) and the move of a fork's open head to its parent repository (delivery.Reconcile.moveParentRowInTx); the park of owed link reads (delivery.WindowReconcile.parkSomeLinkReads); the walk of stored merged pull requests (delivery.Attributor.attributeUpTo) and the store of one completed pull request (delivery.Attributor.storeCompletedPullRequest); the mark of a linked head as unread (delivery.leaveLinkedHeadUnread); the refresh of a bound pull request's repository (delivery.Reconcile.refreshBoundPullRepository); the binding of a plan's tasks to their pull requests (issues.taskPullReads.lock, through delivery.LockPullRequestHeadWrites); the CI reconcile's write of a head's records (cireconcile.Reconciler.writeUnderHeadLock, through delivery.LockPullRequestHead); and the merge bot's retirement of a staging half (mergebotstore.Store.RetireStagingHalf, through store.LockPullRequestHeads). Each reads under it the rows of the pull request that it acts on (the park chooses its pull requests before it takes the lock and reads them again under it), so a head write commits before that read or after it writes. Shared: the GitHub readiness write of a pull request (delivery.WindowReconcile.storeReadinessSubject), so a head write and that write wait for each other. Shared try, without a wait: the reads of a task's pull request head (issues.readLockedTaskPullHead, issues.readLockedTaskPullHeadForPull, issues.requireFormerTaskPullName) by a task launch, a task's review comparison and the report of a task's result, each of which gives up where a head write holds the lock, so such a read stands beside a readiness write.",
+		ChanceMeeting:     chance64,
+		KeyCapturedAt:     "7481eb71",
+		Statements:        []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}, {Shared, Transaction, pullRequestLinkReadShared}},
+		StatementCaptures: []StatementCapture{{Shared, Transaction, "4f38ba93"}},
 	}
 	PullRequestHeadIdentity = Row{
 		Name: "pull-request-head-identity", Key: single(extendedHash(pullRequestHeadIdentityPrefix)), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

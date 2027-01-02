@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -42,6 +43,7 @@ go_test(
     srcs = [
         "batch_timers_hooks_test.go",
         "batch_timers_test.go",
+        "head_lock_callers_test.go",
         "keys_test.go",
         "lockwait_test.go",
         "order_note_test.go",
@@ -62,6 +64,7 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "README.md",  # keep
+        ":envoy_go_files",  # keep
     ],
     embed = [":advisorystore"],
     services = ["postgres_dispatch"],
@@ -89,4 +92,15 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_crypto//chacha20poly1305",
     ],
+)
+
+# keep
+tree_files(
+    name = "envoy_go_files",
+    srcs = [
+        "//dispatch/internal:go_tree",
+        "//packages/envoy:go_tree",
+    ],
+    exclude_name_suffixes = ["_test.go"],
+    name_suffixes = [".go"],
 )
