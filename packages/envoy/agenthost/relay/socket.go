@@ -79,6 +79,8 @@ func (s *socket) sendWithin(ctx context.Context, frame request) error {
 	if err != nil {
 		return err
 	}
+	ctx, stop := s.bound(ctx)
+	defer stop()
 	pending := &pendingRequest{sid: frame.SID, subject: frame.Subject}
 	s.pending.Store(pending)
 	defer s.pending.Store(nil)
@@ -117,10 +119,21 @@ func (s *socket) ping(ctx context.Context) error {
 	if cause := context.Cause(s.ctx); cause != nil {
 		return cause
 	}
+	ctx, stop := s.bound(ctx)
+	defer stop()
 	if err := s.conn.Ping(ctx); err != nil {
 		return s.socketError(ctx, err)
 	}
 	return nil
+}
+
+func (s *socket) bound(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	unwatch := context.AfterFunc(s.ctx, cancel)
+	return ctx, func() {
+		unwatch()
+		cancel()
+	}
 }
 
 func (s *socket) socketError(ctx context.Context, err error) error {
