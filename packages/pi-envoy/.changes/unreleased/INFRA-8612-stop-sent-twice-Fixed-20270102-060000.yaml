@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Where a person sent one message twice on the native path, once as a side question, a Stop no longer
+  says that the message was taken back while the side question still runs. The person reads the end of
+  the sending that was taken back, and the side question keeps its answer.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-8612

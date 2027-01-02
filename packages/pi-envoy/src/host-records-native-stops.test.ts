@@ -376,6 +376,68 @@ describe("a person's message at a Stop on the native path", () => {
     })
   );
 
+  const MODES = ["steer", "aside", "btw"] as const;
+  test.each(MODES.flatMap((first) => MODES.map((second) => [first, second] as const)))(
+    "one sent as %s and again as %s is named by a Stop only where neither sending still runs",
+    async (...modes) =>
+      await inRow(async () => {
+        const asking = Promise.withResolvers<void>();
+        let asked = 0;
+        const { host, envoy } = await start(`stop-${modes.join("-")}`, undefined, {
+          runEphemeralTurn: async () => {
+            asked += 1;
+            await asking.promise;
+            return { replyText: "the side answer" };
+          },
+        });
+        await host.startTurn();
+        const begun = (): number => asked + host.typed.length + host.queuedCards();
+        const words: Promise<unknown>[] = [];
+        for (const [at, mode] of modes.entries()) {
+          const mail = personMail({ attempt: at + 1, mode });
+          host.dispatch.stores(mail);
+          const before = begun();
+          words.push(envoy.library.give(`m-${at + 1}`, mail));
+          await until(
+            `Oh My Pi to have the ${mode}`,
+            rowProbe(() => begun() > before)
+          );
+          await settle();
+        }
+
+        const isAsked = modes.some((mode) => mode === "btw");
+        const ends = (answer: string | undefined) =>
+          modes.flatMap((mode, at) => {
+            if (mode === "btw") return answer === undefined ? [] : [[at + 1, answer]];
+            return isAsked || at === 0 ? [[at + 1, STOP_WITHDREW]] : [];
+          });
+        const replies = () =>
+          host.dispatch.replies
+            .map(({ body }) => [body.attempt, body.error ?? body["body"]])
+            .sort(([one], [other]) => Number(one) - Number(other));
+        const withdrawn = await host.pressStop();
+        await host.abortTurn();
+        await until(
+          "the Stop's answer",
+          rowProbe(
+            () => host.stopAnswers().length > 0 && replies().length >= ends(undefined).length
+          )
+        );
+        await settle();
+        expect(withdrawn()).toEqual(isAsked ? [] : [RECORDED_MESSAGE]);
+        expect(replies()).toEqual(ends(undefined));
+
+        asking.resolve();
+        expect(await Promise.all(words)).toEqual(["handled", "handled"]);
+        const answered = ends("the side answer");
+        await until(
+          "the answers",
+          rowProbe(() => replies().length >= answered.length)
+        );
+        expect({ reached: reached(host), told: replies() }).toEqual({ reached: 0, told: answered });
+      })()
+  );
+
   test.each(["the relay", "the native path"] as const)(
     "one whose Retry the agent has had on %s is not named by a Stop, and its person is told",
     async (path) =>

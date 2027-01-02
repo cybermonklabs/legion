@@ -2664,6 +2664,57 @@ test.each(
   },
 )
 
+const MODES = ["steer", "aside", "btw"] as const
+
+test.each(MODES.flatMap((first) => MODES.map((second) => [first, second] as const)))(
+  "a Stop names a message sent as %s and again as %s only where neither sending still runs",
+  async (...modes) => {
+    const { machine, process, envoy } = await startNative()
+    const asking = Promise.withResolvers<void>()
+    machine.answersWaitFor = asking.promise
+    const ahead = process.holdLine(wordsOf("card-ahead"))
+    void envoy.library.give("m-0", agentMail("card-ahead"))
+    await ahead.reached
+    process.harness("has not written it")
+    const begun = (): number => machine.asked.length + process.writtenFor.length
+    const words: Promise<unknown>[] = []
+    for (const [at, mode] of modes.entries()) {
+      const mail = personMail({ attempt: at + 1, mode })
+      machine.dispatch.stores(mail)
+      const before = begun()
+      words.push(envoy.library.give(`m-${at + 1}`, mail))
+      await until(`Claude Code to have the ${mode}`, () => begun() > before)
+      await settled()
+    }
+
+    const isAsked = modes.some((mode) => mode === "btw")
+    const ends = (answer: string | undefined) =>
+      modes.flatMap((mode, at) => {
+        if (mode === "btw") return answer === undefined ? [] : [[at + 1, answer]]
+        return isAsked || at === 0 ? [[at + 1, STOP_WITHDREW]] : []
+      })
+    const told = () =>
+      machine.dispatch.replies
+        .map(({ body }) => [body.attempt, body.error ?? body["body"]])
+        .sort(([one], [other]) => Number(one) - Number(other))
+    expect(await process.stop()).toEqual(isAsked ? [] : [MESSAGE])
+    await until("the person to hear", () => told().length >= ends(undefined).length)
+    await settled()
+    expect(told()).toEqual(ends(undefined))
+
+    process.harness("writes its row")
+    ahead.letIn()
+    asking.resolve()
+    expect(await Promise.all(words)).toEqual(["handled", "handled"])
+    const answered = ends(sideAnswer(WORDS))
+    await until("the answers", () => told().length >= answered.length)
+    process.startTurn()
+    await settled()
+    await process.endTurn()
+    expect({ shown: await machine.shown(), told: told() }).toEqual({ shown: 0, told: answered })
+  },
+)
+
 test.each([
   { sent: "once", attempts: [1], word: "taken" },
   { sent: "twice", attempts: [1, 2], word: "not-known" },
