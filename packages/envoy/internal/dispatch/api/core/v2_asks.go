@@ -16,15 +16,22 @@ var (
 )
 
 func (s *Server) RequireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
-	err := pgx.ErrNoRows
-	if !access.HidesIssue(r.Context(), key) {
-		err = s.RefuseMissingIssueOnPool(r.Context(), key)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, IssueNotFoundOf(err, key))
+	if err := s.RefuseUnseenIssueV2(r.Context(), key); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return false
 	}
 	return true
+}
+
+func (s *Server) RefuseUnseenIssueV2(ctx context.Context, key string) error {
+	err := pgx.ErrNoRows
+	if !access.HidesIssue(ctx, key) {
+		err = s.RefuseMissingIssueOnPool(ctx, key)
+	}
+	if err != nil {
+		return IssueNotFoundOf(err, key)
+	}
+	return nil
 }
 
 func IssueHeld(ctx context.Context, q Queryer, key string) (bool, error) {

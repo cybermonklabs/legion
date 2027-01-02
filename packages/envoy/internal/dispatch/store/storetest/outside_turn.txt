@@ -10,8 +10,8 @@ internal/dispatch/api/delivery.(*GateReader).returnTaskHead
 internal/dispatch/api/delivery.(*GateReader).settleMergedJoinedInputs
 internal/dispatch/api/issues.(*Server).commitRunReport
 internal/dispatch/api/issues.(*Server).putIssuePlanUnderSchema
-internal/dispatch/api/legion.(*Server).mutateTeamTask
 internal/dispatch/api/legion.(*Server).writeTaskWorkflowWait
+internal/dispatch/api/legion.(*Server).writeTeamTask
 internal/dispatch/api/legion.(*Server).writeWorkflowWait
 internal/dispatch/delivery.(*Attributor).loadWindowSnapshot
 internal/dispatch/delivery.(*Reconcile).storeObservedItemClaims
