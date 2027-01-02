@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -90,10 +91,28 @@ func newVerdictRig(t *testing.T) *verdictRig {
 	t.Helper()
 	requireDatabaseInCI(t)
 	var options []mergewindowtest.Option
-	if strings.HasPrefix(t.Name(), "TestMergeWindowVerdictForEveryPullRequest/") {
-		options = append(options, mergewindowtest.WithConflictWorkerOptions(conflicts.PrefetchFixtureBlobs))
+	measure := strings.HasPrefix(t.Name(), "TestMergeWindowVerdictForEveryPullRequest/")
+	if measure {
+		options = append(options, mergewindowtest.WithConflictWorkerOptions(conflicts.PrefetchFixtureBlobs), mergewindowtest.MeasureFixtureWorker(false))
 	}
-	return newVerdictRigOn(t, storetest.Open(t), options...)
+	began := time.Now()
+	r := newVerdictRigOn(t, storetest.Open(t), options...)
+	if measure {
+		t.Cleanup(func() {
+			ended := time.Now()
+			commands, found := r.h.FixtureWorkerStats()
+			metrics, err := json.Marshal(struct {
+				Found    bool                                 `json:"found"`
+				Commands map[string]conflicts.GitCommandStats `json:"commands"`
+			}{found, commands})
+			if err != nil {
+				t.Errorf("encode fixture worker metrics: %v", err)
+				return
+			}
+			t.Logf("fixture alternate worker: case=%q start=%d end=%d metrics=%s", t.Name(), began.UnixNano(), ended.UnixNano(), metrics)
+		})
+	}
+	return r
 }
 
 func newVerdictRigOn(t *testing.T, database *store.Store, options ...mergewindowtest.Option) *verdictRig {
