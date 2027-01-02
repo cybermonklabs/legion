@@ -62,8 +62,8 @@ func TestTheOpenIssuesPageAnswersItsPageToAReaderOfTheProject(t *testing.T) {
 			t.Errorf("%s answers no %s: %s", path, member, response.Body.String())
 		}
 	}
-	if _, held := members["timeline"]; held {
-		t.Errorf("%s answers the Timeline's part with state=open: %s", path, response.Body.String())
+	if _, held := members["hours"]; held {
+		t.Errorf("%s answers the chart's part with state=open: %s", path, response.Body.String())
 	}
 	page := apitest.DecodeBody[activity.Page[activity.IssueRow]](t, response)
 	if page.Items == nil || page.Limit != 5 || page.Offset != 1 || !page.Window.From.Equal(from) || !page.Window.To.Equal(to) {
@@ -76,7 +76,7 @@ func TestTheOpenIssuesPageAnswersItsPageToAReaderOfTheProject(t *testing.T) {
 			path, page.Open, page.Total, to)
 	}
 	for _, row := range page.Items {
-		if !strings.HasPrefix(row.Key, "SEEN-") || row.Open == nil || row.Open.Words == "" || row.Timeline != nil {
+		if !strings.HasPrefix(row.Key, "SEEN-") || row.Open == nil || row.Open.Words == "" || row.Hours != nil {
 			t.Errorf("%s answers the row %+v, want an issue of SEEN with its open part alone", path, row)
 		}
 	}
@@ -111,7 +111,7 @@ func TestTheOpenIssuesPageRefusesWhatItCannotRead(t *testing.T) {
 			http.StatusNotFound, "NOT_FOUND", ""},
 		{"by=experiment on a project the caller does not read, which is refused before any read",
 			activityQuery("VAULT", from, to, "by", "experiment"), "bob", http.StatusNotFound, "NOT_FOUND", ""},
-		{"view=timeline, which no reader answers yet", activityQuery("SEEN", from, to, "state", "", "view", "timeline"), "bob",
+		{"view=timeline, which no reader answers", activityQuery("SEEN", from, to, "state", "", "view", "timeline"), "bob",
 			http.StatusNotFound, "NOT_FOUND", ""},
 		{"state=stuck, which no reader answers", activityQuery("SEEN", from, to, "state", "stuck"), "bob",
 			http.StatusNotFound, "NOT_FOUND", ""},
