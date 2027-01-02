@@ -60,7 +60,6 @@ authorization {
 const (
 	besideDispatchMachine  = "dispatch"
 	grantedListenerMachine = "granted-hub"
-	unrelayedMachine       = "elsewhere"
 )
 
 func violations(log string) []string {
