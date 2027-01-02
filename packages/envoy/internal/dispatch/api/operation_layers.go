@@ -50,7 +50,7 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 	if selects := route.Hooks.KeyedFor; selects != nil {
 		route.KeyedFor = func(r *http.Request) (core.KeyedRoute, bool) {
 			rule, selected := selects(r.Context(), s.requestValue(r))
-			return core.KeyedRoute{Unkeyed: rule.Unkeyed, NeverKeyed: !rule.KeyedInInvocation}, selected && rule.Unkeyed
+			return core.KeyedRoute{Unkeyed: rule.Unkeyed, NeverKeyed: !rule.KeyedInInvocation}, selected
 		}
 	}
 	return route
