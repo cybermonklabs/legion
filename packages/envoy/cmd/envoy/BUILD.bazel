@@ -387,6 +387,7 @@ go_test_part(
         anchored(_STRACE),
     ],
     tags = [
+        "requires-userns",
         "x86_64",
     ],
     tools = ["envoy_strace"],
