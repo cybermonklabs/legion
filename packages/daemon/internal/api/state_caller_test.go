@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -91,20 +90,4 @@ func claimViews(t *testing.T, body []byte) []map[string]any {
 		}
 	}
 	return views
-}
-
-func sameJSON(t *testing.T, got []byte, want any) bool {
-	t.Helper()
-	encoded, err := json.Marshal(want)
-	if err != nil {
-		t.Fatalf("encode %+v: %v", want, err)
-	}
-	var gotValue, wantValue any
-	if err := json.Unmarshal(got, &gotValue); err != nil {
-		t.Fatalf("decode %s: %v", got, err)
-	}
-	if err := json.Unmarshal(encoded, &wantValue); err != nil {
-		t.Fatalf("decode %s: %v", encoded, err)
-	}
-	return reflect.DeepEqual(gotValue, wantValue)
 }

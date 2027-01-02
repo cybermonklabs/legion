@@ -72,30 +72,6 @@ func TestRenderedSchemasAcceptEveryProducerGolden(t *testing.T) {
 		"state-last-pause.json", "state-controller-claim.json", "state-tasks.json"} {
 		validate(t, schemas["state.schema.json"], name, readFixture(t, name))
 	}
-	narrowed := readFixture(t, "state-narrowed-repositories.json")
-	var state map[string]json.RawMessage
-	if err := json.Unmarshal(narrowed, &state); err != nil {
-		t.Fatal(err)
-	}
-	var contract map[string]json.RawMessage
-	if err := json.Unmarshal(state["contract"], &contract); err != nil {
-		t.Fatal(err)
-	}
-	if contract == nil || contract["caller"] == nil || contract["daemon"] != nil {
-		t.Fatal("the narrowed repository golden must retain caller and scrub only the daemon contract mark")
-	}
-	mark, err := json.Marshal(api.DaemonAPIVersion)
-	if err != nil {
-		t.Fatal(err)
-	}
-	contract["daemon"] = mark
-	if state["contract"], err = json.Marshal(contract); err != nil {
-		t.Fatal(err)
-	}
-	if narrowed, err = json.Marshal(state); err != nil {
-		t.Fatal(err)
-	}
-	validate(t, schemas["state.schema.json"], "state-narrowed-repositories.json with its scrubbed daemon mark restored", narrowed)
 	validate(t, schemas["observed-state.schema.json"], "observed-state.json", readFixture(t, "observed-state.json"))
 	for _, step := range stateEventSteps(t) {
 		validate(t, schemas["state.schema.json"], step.Name+"/state", step.State)
@@ -125,23 +101,6 @@ func TestRenderedSchemasPreserveNullableRankUnread(t *testing.T) {
 				t.Fatalf("unread accepted %v, want null or a complete RankUnread object", invalid)
 			}
 		}
-	}
-}
-
-func TestRenderedSchemasRequireBothContractMarks(t *testing.T) {
-	schema := compiledArtifacts(t)["state.schema.json"]
-	var state map[string]any
-	if err := json.Unmarshal(readFixture(t, "state.json"), &state); err != nil {
-		t.Fatal(err)
-	}
-	contract := map[string]any{"daemon": api.DaemonAPIVersion, "caller": api.DaemonAPIVersion}
-	state["contract"] = contract
-	if err := schema.Validate(state); err != nil {
-		t.Fatalf("complete contract marks: %v", err)
-	}
-	delete(contract, "daemon")
-	if err := schema.Validate(state); err == nil || !strings.Contains(err.Error(), "daemon") {
-		t.Fatalf("contract without daemon: %v, want a missing-daemon refusal", err)
 	}
 }
 

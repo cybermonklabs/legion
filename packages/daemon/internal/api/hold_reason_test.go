@@ -48,14 +48,6 @@ func heldWordIssues(t *testing.T) State {
 	return state
 }
 
-func heldWordAndWaitIssues(t *testing.T) State {
-	t.Helper()
-	state := heldWordIssues(t)
-	state.Admission.Held = append(slices.Clone(state.Admission.Held),
-		HeldIssue{Issue: waitingParent, Reason: record.HeldAwaitingChildren, HeldBy: []string{openChildOfParent}})
-	return state
-}
-
 func holdsServed(t *testing.T, body []byte) map[string][2]string {
 	t.Helper()
 	var served struct {

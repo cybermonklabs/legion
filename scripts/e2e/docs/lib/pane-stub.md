@@ -17,9 +17,13 @@ The stub of a hostile pane (`pane_rig_hostile`) plants entries of its own where 
 
   SIGSTOP to each helper of the boot's credential fix-up (`configure-credential`), and SIGKILL to each helper of the boot probe of the pane user (`self-test` and `can-read`), reading `/proc` again with no pause, since such a helper answers within milliseconds of its start
 
-- `long-version`, `right-contract`, `put-back` and `clones`
+- `long-answer`
 
-  each once: a version of a MiB and a contract no daemon speaks in its own pi-legion manifest, the contract put back, the manifest put back as it was, and forty clones of its own below `repos/github.com`, which git reads as repositories, so the next boot's credential fix-up has work that keeps its helper running for a second or more
+  the gate's probe answers that a skill is missing whose name is a MiB of text, so the gate refuses the launch with that text, until the next word
+
+- `clones`
+
+  once, forty clones of its own below `repos/github.com`, which git reads as repositories, so the next boot's credential fix-up has work that keeps its helper running for a second or more
 
 - `end`
 

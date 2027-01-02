@@ -121,8 +121,7 @@ func TestEachRescheduleOfAProductionCheckIsRefusedAndChangesNothing(t *testing.T
 	}
 }
 
-// Each route still answers a caller without its authority with 403, before it reads any check. The
-// open check an earlier release opened keeps the tester's work, so a grant is minted for it.
+// Each route still answers a caller without its authority with 403, before it reads any check.
 func TestARescheduleWithoutItsAuthorityIsForbidden(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-209"
@@ -141,11 +140,10 @@ func TestARescheduleWithoutItsAuthorityIsForbidden(t *testing.T) {
 			OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Looks: 21,
 		})
 	})
-	tester := newLiveClaim(t, h, key, claim.RoleTester)
 	looks := 21
 	body := OperatorCheckRescheduleRequest{Issue: key, OpenedAt: opened, Looks: &looks, WakeAt: now.Add(time.Hour)}
-	if res := h.request(http.MethodPost, checkRescheduleRoute, CheckRescheduleRequest{GrantID: tester.grant(t), OperatorCheckRescheduleRequest: body}, nil); res.Code != http.StatusForbidden {
-		t.Fatalf("a worker's reschedule = %d %s, want 403", res.Code, res.Body)
+	if res := h.request(http.MethodPost, checkRescheduleRoute, CheckRescheduleRequest{GrantID: "never-minted", OperatorCheckRescheduleRequest: body}, nil); res.Code != http.StatusForbidden {
+		t.Fatalf("a reschedule with an unknown grant = %d %s, want 403", res.Code, res.Body)
 	}
 	if res := h.request(http.MethodPost, OperatorCheckRescheduleRoute, body, nil); res.Code != http.StatusForbidden {
 		t.Fatalf("a reschedule with no operator token = %d %s, want 403", res.Code, res.Body)

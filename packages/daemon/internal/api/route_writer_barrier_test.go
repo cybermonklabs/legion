@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -15,15 +13,10 @@ var routeWriterRows = []struct {
 	name    string
 	prepare func(t *testing.T) (*store.Pool, func(context.Context) error)
 }{
-	{name: "API route: POST of a handoff completion that reports a production check's look", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
-		h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-		seedIssueAt(t, h, "LEGION-208", phase.Done)
-		seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
-		tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
-		request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "driven in production", Verdict: "pass",
-			CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}
+	{name: "API route: POST of the operator's project pause", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
+		h := newPauseHarness(t)
 		return h.store.Pool(), func(context.Context) error {
-			h.requestUnsettled(http.MethodPost, "/legion/v1/handoff/complete", request, nil)
+			h.requestUnsettled(http.MethodPost, operatorPauseRoute, OperatorPauseRequest{Reason: "an outage"}, bearer)
 			return nil
 		}
 	}},

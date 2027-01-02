@@ -161,35 +161,6 @@
       },
       "type": "object"
     },
-    "ApiBranchRefusedView": {
-      "required": [
-        "row",
-        "write",
-        "kind",
-        "reason",
-        "at"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "at": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "kind": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "row": {
-          "type": "integer"
-        },
-        "write": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "ApiBudgetsView": {
       "required": [
         "launchFailures",
@@ -478,8 +449,7 @@
     "ApiClaimView": {
       "required": [
         "session",
-        "state",
-        "pluginContract"
+        "state"
       ],
       "additionalProperties": false,
       "properties": {
@@ -539,9 +509,6 @@
         "pendingTask": {
           "$ref": "#/definitions/ApiPendingTaskView"
         },
-        "pluginContract": {
-          "type": "integer"
-        },
         "providerErrorRun": {
           "type": "integer"
         },
@@ -579,297 +546,6 @@
         }
       },
       "type": "object"
-    },
-    "ApiCloseWaitCheckView": {
-      "required": [
-        "id",
-        "when",
-        "answer",
-        "since"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "answer": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "since": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "when": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "ApiCloseWaitDefectView": {
-      "required": [
-        "id",
-        "kind",
-        "text",
-        "since"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "check": {
-          "type": "string"
-        },
-        "head": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
-        "kind": {
-          "type": "string"
-        },
-        "role": {
-          "type": "string"
-        },
-        "since": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "text": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "ApiCloseWaitHeadView": {
-      "required": [
-        "head",
-        "since"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "head": {
-          "type": "string"
-        },
-        "since": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "task": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "ApiCloseWaitInFlight": {
-      "required": [
-        "inFlight"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "inFlight": {
-          "items": {
-            "$ref": "#/definitions/ApiCloseWaitHeadView"
-          },
-          "minItems": 1,
-          "type": "array"
-        }
-      },
-      "type": "object"
-    },
-    "ApiCloseWaitIssueView": {
-      "required": [
-        "key",
-        "status",
-        "since"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "key": {
-          "type": "string"
-        },
-        "since": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "status": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "ApiCloseWaitProductionView": {
-      "required": [
-        "state",
-        "generation",
-        "since"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "generation": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "merge": {
-          "type": "string"
-        },
-        "nextLookAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "openedAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "outcome": {
-          "type": "string"
-        },
-        "since": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "state": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "ApiCloseWaitPullRequestView": {
-      "required": [
-        "repo",
-        "number",
-        "hold",
-        "since"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "hold": {
-          "type": "string"
-        },
-        "number": {
-          "type": "integer"
-        },
-        "repo": {
-          "type": "string"
-        },
-        "since": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "type": "object"
-    },
-    "ApiCloseWaitUnapprovedView": {
-      "required": [
-        "since"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "checks": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "since": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "type": "object"
-    },
-    "ApiCloseWaitUnreadView": {
-      "required": [
-        "cause",
-        "since"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "cause": {
-          "type": "string"
-        },
-        "since": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "type": "object"
-    },
-    "ApiCloseWaitView": {
-      "type": "object",
-      "anyOf": [
-        {
-          "required": [
-            "nextChanges"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "beneath": {
-              "items": {
-                "$ref": "#/definitions/ApiCloseWaitIssueView"
-              },
-              "type": "array"
-            },
-            "checks": {
-              "items": {
-                "$ref": "#/definitions/ApiCloseWaitCheckView"
-              },
-              "type": "array"
-            },
-            "defects": {
-              "items": {
-                "$ref": "#/definitions/ApiCloseWaitDefectView"
-              },
-              "type": "array"
-            },
-            "inFlight": {
-              "items": {
-                "$ref": "#/definitions/ApiCloseWaitHeadView"
-              },
-              "type": "array"
-            },
-            "nextChanges": {
-              "type": "integer"
-            },
-            "openChildren": {
-              "items": {
-                "$ref": "#/definitions/ApiCloseWaitIssueView"
-              },
-              "type": "array"
-            },
-            "production": {
-              "$ref": "#/definitions/ApiCloseWaitProductionView"
-            },
-            "productionChecks": {
-              "items": {
-                "$ref": "#/definitions/ApiCloseWaitProductionView"
-              },
-              "type": "array"
-            },
-            "pullRequests": {
-              "items": {
-                "$ref": "#/definitions/ApiCloseWaitPullRequestView"
-              },
-              "type": "array"
-            },
-            "since": {
-              "type": "string",
-              "format": "date-time"
-            },
-            "unapproved": {
-              "$ref": "#/definitions/ApiCloseWaitUnapprovedView"
-            },
-            "unread": {
-              "$ref": "#/definitions/ApiCloseWaitUnreadView"
-            }
-          },
-          "type": "object"
-        },
-        {
-          "$ref": "#/definitions/ApiCloseWaitInFlight"
-        }
-      ]
     },
     "ApiConsumerLagView": {
       "required": [
@@ -913,22 +589,6 @@
         },
         "waiting": {
           "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    },
-    "ApiContractView": {
-      "required": [
-        "daemon",
-        "caller"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "caller": {
-          "type": "integer"
-        },
-        "daemon": {
           "type": "integer"
         }
       },
@@ -1491,9 +1151,6 @@
           },
           "type": "array"
         },
-        "branchRefused": {
-          "$ref": "#/definitions/ApiBranchRefusedView"
-        },
         "check": {
           "$ref": "#/definitions/ApiCheckView"
         },
@@ -1505,9 +1162,6 @@
             "$ref": "#/definitions/ApiIssueClaimView"
           },
           "type": "object"
-        },
-        "closeWait": {
-          "$ref": "#/definitions/ApiCloseWaitView"
         },
         "completionPhase": {
           "type": "string"
@@ -1568,9 +1222,6 @@
         "memoryGroup": {
           "type": "string"
         },
-        "mergeWait": {
-          "$ref": "#/definitions/ApiMergeWaitView"
-        },
         "noPlanSelected": {
           "type": "boolean"
         },
@@ -1598,15 +1249,6 @@
         "productionChecks": {
           "items": {
             "$ref": "#/definitions/ApiCheckView"
-          },
-          "type": "array"
-        },
-        "pullRequest": {
-          "$ref": "#/definitions/ApiPullRequestView"
-        },
-        "pullRequests": {
-          "items": {
-            "$ref": "#/definitions/ApiSetPullRequestView"
           },
           "type": "array"
         },
@@ -1652,12 +1294,6 @@
         },
         "stepRole": {
           "type": "string"
-        },
-        "submittedReviews": {
-          "items": {
-            "$ref": "#/definitions/ApiSubmittedReviewView"
-          },
-          "type": "array"
         },
         "tasks": {
           "items": {
@@ -1755,9 +1391,6 @@
         "agent_secrets": {
           "$ref": "#/definitions/ApiAgentSecretsSettings"
         },
-        "capture_session_evidence": {
-          "type": "boolean"
-        },
         "image": {
           "type": "string"
         },
@@ -1769,9 +1402,6 @@
         },
         "namespace": {
           "type": "string"
-        },
-        "plugins": {
-          "$ref": "#/definitions/ApiPluginsSettings"
         },
         "repository_cache": {
           "$ref": "#/definitions/ApiRepositoryCacheSettings"
@@ -1899,39 +1529,6 @@
           "type": "string"
         },
         "mode": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "ApiMergeWaitView": {
-      "required": [
-        "waitsOn",
-        "checkRuns"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "checkRuns": {
-          "type": "integer"
-        },
-        "headUpdatedAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "mergeState": {
-          "type": "string"
-        },
-        "stateReadAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "toldHead": {
-          "type": "string"
-        },
-        "toldState": {
-          "type": "string"
-        },
-        "waitsOn": {
           "type": "string"
         }
       },
@@ -2255,9 +1852,6 @@
         },
         "pass": {
           "type": "integer"
-        },
-        "rounds": {
-          "const": 0
         }
       },
       "type": "object"
@@ -2277,22 +1871,6 @@
         },
         "version": {
           "type": "integer"
-        }
-      },
-      "type": "object"
-    },
-    "ApiPluginsSettings": {
-      "required": [
-        "pi_legion",
-        "pi_envoy"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "pi_envoy": {
-          "type": "string"
-        },
-        "pi_legion": {
-          "type": "string"
         }
       },
       "type": "object"
@@ -2466,55 +2044,6 @@
       },
       "type": "object"
     },
-    "ApiPullRequestView": {
-      "required": [
-        "repo",
-        "number",
-        "head",
-        "state"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "head": {
-          "type": "string"
-        },
-        "mergeState": {
-          "type": "string"
-        },
-        "number": {
-          "type": "integer"
-        },
-        "repo": {
-          "type": "string"
-        },
-        "reviewDecision": {
-          "type": "string"
-        },
-        "state": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "ApiRefusedRepositoryAt152": {
-      "required": [
-        "repo",
-        "reason"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "apps": {
-          "$ref": "#/definitions/ApiAppInstallationsView"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "repo": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "ApiReleasedAsk": {
       "required": [
         "token",
@@ -2614,11 +2143,9 @@
       },
       "type": "object"
     },
-    "ApiRepositoriesAt152": {
+    "ApiRepositoriesView": {
       "required": [
-        "owners",
-        "mapped",
-        "refused",
+        "live",
         "withoutWebhookApp",
         "caches"
       ],
@@ -2630,21 +2157,9 @@
           },
           "type": "array"
         },
-        "mapped": {
+        "live": {
           "items": {
-            "$ref": "#/definitions/ApiServedRepositoryAt152"
-          },
-          "type": "array"
-        },
-        "owners": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "refused": {
-          "items": {
-            "$ref": "#/definitions/ApiRefusedRepositoryAt152"
+            "$ref": "#/definitions/ApiLiveRepositoryView"
           },
           "type": "array"
         },
@@ -2656,43 +2171,6 @@
         }
       },
       "type": "object"
-    },
-    "ApiRepositoriesView": {
-      "type": "object",
-      "anyOf": [
-        {
-          "required": [
-            "live",
-            "withoutWebhookApp",
-            "caches"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "caches": {
-              "items": {
-                "$ref": "#/definitions/ApiCacheView"
-              },
-              "type": "array"
-            },
-            "live": {
-              "items": {
-                "$ref": "#/definitions/ApiLiveRepositoryView"
-              },
-              "type": "array"
-            },
-            "withoutWebhookApp": {
-              "items": {
-                "$ref": "#/definitions/ApiWebhookAppGapView"
-              },
-              "type": "array"
-            }
-          },
-          "type": "object"
-        },
-        {
-          "$ref": "#/definitions/ApiRepositoriesAt152"
-        }
-      ]
     },
     "ApiRepositoryCacheSettings": {
       "required": [
@@ -2840,65 +2318,6 @@
       },
       "type": "object"
     },
-    "ApiServedRepositoryAt152": {
-      "required": [
-        "repo",
-        "default"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "apps": {
-          "$ref": "#/definitions/ApiAppInstallationsView"
-        },
-        "cache": {
-          "$ref": "#/definitions/ApiCacheView"
-        },
-        "default": {
-          "type": "boolean"
-        },
-        "repo": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "ApiSetPullRequestView": {
-      "required": [
-        "repo",
-        "number",
-        "head",
-        "state",
-        "linked"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "head": {
-          "type": "string"
-        },
-        "linked": {
-          "type": "boolean"
-        },
-        "mergeState": {
-          "type": "string"
-        },
-        "number": {
-          "type": "integer"
-        },
-        "repo": {
-          "type": "string"
-        },
-        "reviewDecision": {
-          "type": "string"
-        },
-        "state": {
-          "type": "string"
-        },
-        "task": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "ApiSettings": {
       "required": [
         "project",
@@ -2955,9 +2374,6 @@
         },
         "bind": {
           "type": "string"
-        },
-        "blocker_merge_ends_wait": {
-          "const": true
         },
         "capabilities": {
           "$ref": "#/definitions/ApiCapabilitiesSettings"
@@ -3109,9 +2525,6 @@
             "null"
           ]
         },
-        "review_round_cap": {
-          "const": 3
-        },
         "role_config_files": {
           "additionalProperties": {
             "items": {
@@ -3230,7 +2643,6 @@
         "pendingStatusWrites",
         "heldOutboxRows",
         "wakesWaiting",
-        "claimsToRefresh",
         "capabilities",
         "repositories",
         "settings",
@@ -3250,17 +2662,11 @@
           },
           "type": "array"
         },
-        "claimsToRefresh": {
-          "type": "integer"
-        },
         "consumers": {
           "items": {
             "$ref": "#/definitions/ApiConsumerLagView"
           },
           "type": "array"
-        },
-        "contract": {
-          "$ref": "#/definitions/ApiContractView"
         },
         "controllerLocator": {
           "$ref": "#/definitions/ApiControllerLocator"
@@ -3291,9 +2697,6 @@
         },
         "lastPause": {
           "$ref": "#/definitions/ApiPauseView"
-        },
-        "lowestPluginContract": {
-          "type": "integer"
         },
         "paused": {
           "$ref": "#/definitions/ApiPausedView"
@@ -3356,51 +2759,6 @@
       },
       "type": "object"
     },
-    "ApiSubmittedReviewView": {
-      "required": [
-        "repo",
-        "number",
-        "reviewId",
-        "event",
-        "head",
-        "claim",
-        "session",
-        "entry",
-        "submittedAt"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "claim": {
-          "type": "string"
-        },
-        "entry": {
-          "type": "integer"
-        },
-        "event": {
-          "type": "string"
-        },
-        "head": {
-          "type": "string"
-        },
-        "number": {
-          "type": "integer"
-        },
-        "repo": {
-          "type": "string"
-        },
-        "reviewId": {
-          "type": "integer"
-        },
-        "session": {
-          "type": "string"
-        },
-        "submittedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "type": "object"
-    },
     "ApiTaskCountsView": {
       "required": [
         "pass"
@@ -3409,9 +2767,6 @@
       "properties": {
         "pass": {
           "type": "integer"
-        },
-        "rounds": {
-          "const": 0
         }
       },
       "type": "object"
@@ -3453,9 +2808,6 @@
           "type": "string",
           "format": "date-time"
         },
-        "mergeWait": {
-          "$ref": "#/definitions/ApiMergeWaitView"
-        },
         "needs": {
           "items": {
             "type": "string"
@@ -3476,9 +2828,6 @@
         },
         "position": {
           "type": "integer"
-        },
-        "pullRequest": {
-          "$ref": "#/definitions/ApiPullRequestView"
         },
         "role": {
           "type": "string"
@@ -3725,9 +3074,6 @@
           "type": "string"
         },
         "rootKey": {
-          "type": "string"
-        },
-        "rootRank": {
           "type": "string"
         },
         "since": {

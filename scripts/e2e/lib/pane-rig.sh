@@ -35,8 +35,6 @@ errands_home=''
 xdg_config_home=''
 pane_rig_clones=''
 pane_rig_credentials=''
-pane_rig_gate_manifest=''
-pane_rig_plugins=.omp/plugins/node_modules/@sjawhar
 pane_rig_environment=()
 daemon_dsn=''
 daemon_pgpassword=''
@@ -54,8 +52,8 @@ pane_rig_gate_pause=3
 pane_rig_flood_lines=150
 pane_rig_flood_bytes=65536
 pane_rig_flood_mark='pane-rig flood line'
-pane_rig_long_version_bytes=$((1 << 20))
-pane_rig_long_version_mark='pane-rig long version'
+pane_rig_long_answer_bytes=$((1 << 20))
+pane_rig_long_answer_mark='pane-rig long answer'
 
 nats_version=v2.15.4
 nats_envoy=$root/packages/envoy
@@ -184,7 +182,7 @@ pane_rig_prerequisites() {
     refuse "LEGION_TEST_BUILD_LEGION names the legion to run, and LEGION_TEST_BUILD_LEGIOND names no legiond for it to exec"
   fi
   if [ -n "${LEGION_TEST_BUILD_LEGION:-}" ] && [ -n "${LEGION_E2E_NATS_BIN:-}" ]; then go_built=''; fi
-  for tool in python3 jq tmux psql curl ${go_built:+go}; do
+  for tool in python3 tmux psql curl ${go_built:+go}; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
   [ -z "${TEST_SRCDIR:-}" ] || LEGION_E2E_PG_DSN=${LEGION_TEST_PG_DSN:-}
@@ -258,7 +256,6 @@ pane_rig_services() {
 }
 
 pane_rig_daemon() {
-  local gate_home
   pane_user=${1:-}
   begin daemon
   daemon_pgpassword=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
@@ -266,17 +263,8 @@ pane_rig_daemon() {
   (umask 077 && printf 'pane-rig-operator-%s\n' "$project" >"$work/operator-token")
   pane_rig_write_stub
   if [ -n "$pane_user" ]; then
-    gate_home=$(pane_rig_home_of "$pane_user") ||
-      fail "$pane_user is the pane user, and this box has no such account: $gate_home"
-  else
-    gate_home=$daemon_home
-    pane_rig_write_plugin_manifests "$gate_home"
-  fi
-  pane_rig_gate_manifest=$gate_home/$pane_rig_plugins/pi-legion/package.json
-  if [ -n "$pane_user" ]; then
-    [ -r "$pane_rig_gate_manifest" ] ||
-      fail "the pane user $pane_user's own profile holds no pi-legion manifest this run can read at $pane_rig_gate_manifest, and its caller installs one there"
-    note "the gate reads $pane_rig_gate_manifest, the pane user's own: $(stat -c '%U %a' "$pane_rig_gate_manifest")"
+    pane_rig_home_of "$pane_user" >/dev/null ||
+      fail "$pane_user is the pane user, and this box has no such account"
   fi
   keep_port daemon_keeper daemon_port
   daemon_url=http://127.0.0.1:$daemon_port
@@ -442,8 +430,8 @@ document = {
         "flood_lines": int(lines),
         "flood_bytes": int(size),
         "flood_mark": mark,
-        "long_version_bytes": int(version_bytes),
-        "long_version_mark": version_mark,
+        "long_answer_bytes": int(version_bytes),
+        "long_answer_mark": version_mark,
     },
     "reads": words[deaf + hostile:],
 }
@@ -451,40 +439,11 @@ with open(path, "w", encoding="utf-8") as writing:
     json.dump(document, writing)
     writing.write("\n")' "$instructions" "$pane_rig_hostile_control" "$pane_rig_clones" \
     "$pane_rig_credentials" "$pane_rig_gate_pause" "$pane_rig_flood_lines" "$pane_rig_flood_bytes" \
-    "$pane_rig_flood_mark" "$pane_rig_long_version_bytes" "$pane_rig_long_version_mark" \
+    "$pane_rig_flood_mark" "$pane_rig_long_answer_bytes" "$pane_rig_long_answer_mark" \
     "${#pane_rig_deaf[@]}" "${#pane_rig_hostiles[@]}" \
     ${pane_rig_deaf[@]+"${pane_rig_deaf[@]}"} ${pane_rig_hostiles[@]+"${pane_rig_hostiles[@]}"} \
     ${pane_rig_asked[@]+"${pane_rig_asked[@]}"}
   chmod 0644 "$instructions"
-}
-
-pane_rig_write_plugin_manifests() {
-  local home=$1 plugins contract
-  plugins=$home/$pane_rig_plugins
-  contract=$(bash "$root/scripts/daemon-contract.sh") ||
-    fail "scripts/daemon-contract.sh did not print the daemon API contract this checkout speaks"
-  mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy" ||
-    fail "the plugin manifests the gate reads could not be made under $home"
-  python3 -c 'import json, os, sys
-with open(sys.argv[1], encoding="utf-8") as opened:
-    package = json.load(opened)
-legion = dict(package.get("legion", {}))
-legion["daemonApiVersion"] = int(sys.argv[3])
-for skills in legion.get("skills") or []:
-    os.makedirs(os.path.join(os.path.dirname(sys.argv[2]), skills), exist_ok=True)
-with open(sys.argv[2], "w", encoding="utf-8") as writing:
-    json.dump({"name": package["name"], "version": package["version"], "legion": legion}, writing)
-' "$root/packages/pi-legion/package.json" "$plugins/pi-legion/package.json" "$contract" ||
-    fail "the gate's pi-legion manifest and its skills directories could not be written"
-  python3 -c 'import json, sys
-with open(sys.argv[1], encoding="utf-8") as opened:
-    package = json.load(opened)
-with open(sys.argv[2], "w", encoding="utf-8") as writing:
-    json.dump({"name": package["name"], "version": package["version"]}, writing)
-' "$root/packages/pi-envoy/package.json" "$plugins/pi-envoy/package.json" ||
-    fail "the gate's pi-envoy manifest could not be written"
-  chmod -R a+rX "$home/.omp"
-  note "the gate reads $plugins/pi-legion/package.json, which declares daemon API contract $contract"
 }
 
 pane_rig_write_config() {

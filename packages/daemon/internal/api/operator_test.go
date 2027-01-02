@@ -39,7 +39,6 @@ func TestOperatorRoutesRefuseAnythingButTheOperatorBearer(t *testing.T) {
 	routes := []struct{ method, target string }{
 		{http.MethodPost, "/legion/v1/operator/claims"},
 		{http.MethodGet, "/legion/v1/operator/claims"},
-		{http.MethodPost, "/legion/v1/operator/claims/" + string(architectToken) + "/deliver"},
 		{http.MethodPost, "/legion/v1/operator/claims/" + string(architectToken) + "/stop"},
 		{http.MethodPost, "/legion/v1/operator/claims/" + string(architectToken) + "/retry"},
 		{http.MethodPost, "/legion/v1/operator/claims/" + string(architectToken) + "/release-names"},
@@ -79,13 +78,11 @@ func TestOperatorRoutesAreClosedWithoutAnOperatorToken(t *testing.T) {
 	}
 }
 
-func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
+func TestSpawnCreatesTheClaimAndLaunchesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	body := spawnBody()
-	body.Task = "Say hello."
 
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 
 	if recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn = %d, want 201; body %s", recorder.Code, recorder.Body)
@@ -99,9 +96,6 @@ func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
 	if got.Locator == nil || got.Locator.Claim != architectToken {
 		t.Fatalf("spawn answered locator %+v, want the launch's", got.Locator)
 	}
-	if got.Pending == nil || got.Pending.Task != "Say hello." || got.Pending.DeliveredAt != nil {
-		t.Fatalf("spawn answered pending %+v, want the task queued and not yet sent", got.Pending)
-	}
 	spawns := h.runtime.CallsOf("Spawn")
 	if len(spawns) != 1 || spawns[0].Spec.Claim != architectToken || spawns[0].Spec.Project != testProject {
 		t.Fatalf("spawns = %+v, want one launch of %s in project %s", spawns, architectToken, testProject)
@@ -109,8 +103,8 @@ func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
 	if notRead := recorder.Header().Get(PromptNotReadHeader); notRead != promptNotRead {
 		t.Errorf("the spawn answered %s = %q, want %q: the claim launches on the composed prompt", PromptNotReadHeader, notRead, promptNotRead)
 	}
-	if stored := h.stored(architectToken); stored.State != supervise.StateLaunching || stored.Pending == nil {
-		t.Errorf("stored %+v, want the launched claim with its task", stored)
+	if stored := h.stored(architectToken); stored.State != supervise.StateLaunching {
+		t.Errorf("stored %+v, want the launched claim", stored)
 	}
 }
 
@@ -223,35 +217,6 @@ func TestSpawnOfALaunchedClaimIsRefused(t *testing.T) {
 	}
 }
 
-func TestDeliverQueuesATaskOnTheClaim(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver",
-		DeliverRequest{Task: "Review the plan."})
-
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("deliver = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	var got OperatorClaim
-	decodeInto(t, recorder, &got)
-	if got.Pending == nil || got.Pending.Task != "Review the plan." {
-		t.Fatalf("deliver answered pending %+v, want the task", got.Pending)
-	}
-	if stored, found, err := h.store.ReadClaim(h.ctx, architectToken); err != nil || !found || stored.Pending == nil || stored.Pending.Reason != "operator task" {
-		t.Fatalf("the stored task = %+v (found %t, %v), want it to name the operator as its reason", stored.Pending, found, err)
-	}
-
-	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver",
-		DeliverRequest{Task: "Another."}), http.StatusConflict,
-		"deliver refused: a delivery is already pending")
-	recorder = h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver", DeliverRequest{})
-	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "task is required") {
-		t.Fatalf("deliver of no task = %d %s, want 400 naming task", recorder.Code, recorder.Body)
-	}
-}
-
 func TestStopDrivesTheClaimsMachine(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -292,9 +257,8 @@ func TestStopDrivesTheClaimsMachine(t *testing.T) {
 		t.Errorf("after the root's stop the runtime released %+v, want the worker, then %s", releases, architectToken)
 	}
 
-	for _, action := range []string{"deliver", "stop", "retry", "close"} {
-		wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/legion-legion-legion-1-tester/"+action,
-			DeliverRequest{Task: "x"}), http.StatusNotFound, "no claim legion-legion-legion-1-tester")
+	for _, action := range []string{"stop", "retry", "close"} {
+		wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/legion-legion-legion-1-tester/"+action, nil), http.StatusNotFound, "no claim legion-legion-legion-1-tester")
 	}
 }
 
@@ -312,8 +276,8 @@ func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets
 	}
 	wantArchitectStillRetrying(t, h, architectToken, 3)
 	failed := failedArchitect(t, h, architectToken)
-	if failed.Budgets.LaunchFailures != 3 || failed.SessionFile != "/sessions/ses_architect.jsonl" {
-		t.Fatalf("stored %+v, want the failed architect counting its refused launches and its session file kept", failed)
+	if failed.Budgets.LaunchFailures != 3 || failed.Session != "ses_architect" {
+		t.Fatalf("stored %+v, want the failed architect counting its refused launches and its session kept", failed)
 	}
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/retry", nil)
@@ -358,7 +322,7 @@ func TestTheOperatorsFreshSessionRetryOfAFailedArchitectSpawnsAFreshSession(t *t
 		t.Fatal("the missing-session relaunches answered no error")
 	}
 	wantArchitectStillRetrying(t, h, architectToken, 3)
-	if failed := failedArchitect(t, h, architectToken); failed.SessionFile == "" {
+	if failed := failedArchitect(t, h, architectToken); failed.Session == "" {
 		t.Fatalf("failed claim = %+v, want failed with its session recorded", failed)
 	}
 
@@ -1217,26 +1181,15 @@ func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	conn := fake.NewConn()
-	h.conns.Register(architectToken, conn)
 	h.ready(architectToken, "ses_architect", 1)
-	m, supervised := h.supervisor.Machine(architectToken)
-	if !supervised {
-		t.Fatal("the spawned claim has no machine: this case is about what a supervised claim's answers show")
-	}
-	if err := m.Handle(h.ctx, supervise.StreamToolStep{Claim: architectToken, Tool: "bash",
-		CallID: "toolu_turn7_2", ArgsBytes: 128, ArgsHash: "9f2b7c0d1e3a4b5c", ConnSequence: conn.Sequence()}); err != nil {
-		t.Fatalf("the agent's tool step: %v", err)
+	booted := time.Date(2026, 9, 22, 11, 0, 0, 0, time.UTC)
+	if known, err := h.store.PutClaimStep(h.ctx, architectToken, supervise.StepRecord{At: booted.Add(time.Minute), TurnStartedAt: booted, Tool: "bash",
+		CallID: "toolu_turn7_2", ArgsBytes: 128, ArgsHash: "9f2b7c0d1e3a4b5c", StartedAt: booted.Add(time.Minute)}); err != nil || !known {
+		t.Fatalf("put the architect's step = %t, %v", known, err)
 	}
 	stored, err := h.store.ClaimStep(h.ctx, architectToken)
 	if err != nil {
 		t.Fatalf("read the stored step: %v", err)
-	}
-	if stored.CallID != "toolu_turn7_2" {
-		t.Fatalf("the stored record = %+v, want the call the agent is in", stored)
-	}
-	if held := m.Claim().Step; held.CallID != "" {
-		t.Fatalf("the machine's own copy of the record = %+v, want it as the machine was built: this case is about the answer the routes build from the store", held)
 	}
 
 	spawnWorker := spawnBody()
@@ -1279,8 +1232,6 @@ func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 		before func()
 		status int
 	}{
-		{route: "deliver", target: "/legion/v1/operator/claims/" + string(architectToken) + "/deliver",
-			body: DeliverRequest{Task: "carry on"}, token: architectToken, step: stored, status: http.StatusOK},
 		{route: "retry", target: "/legion/v1/operator/claims/" + string(architectToken) + "/retry",
 			token: architectToken, step: stored, before: failArchitect, status: http.StatusAccepted},
 		{route: "stop", target: "/legion/v1/operator/claims/" + string(workerToken) + "/stop",
@@ -1335,19 +1286,16 @@ func TestAnOperatorAnswerWhoseStepReadFailsCarriesNoRecordRatherThanTheMachinesC
 	refusal := errors.New("read the claim's step record: connection refused")
 	h.supervisor.refuseStep(refusal)
 
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver", DeliverRequest{Task: "carry on"})
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/stop", nil)
 
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("deliver = %d, want 200: the task is queued and a failed read of the record beside it must not fail the request; body %s",
+		t.Fatalf("stop = %d, want 200: the claim stopped and a failed read of the record beside it must not fail the request; body %s",
 			recorder.Code, recorder.Body)
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
 	if got.Step != nil {
 		t.Fatalf("the answered step = %+v, want none: the store refused the read and the machine's own copy is the boot-time one", got.Step)
-	}
-	if got.Pending == nil || got.Pending.Task != "carry on" {
-		t.Fatalf("the answered task = %+v, want the delivery the request made", got.Pending)
 	}
 	logged := logs.String()
 	if !strings.Contains(logged, `"level":"WARN"`) || !strings.Contains(logged, `"claim":"`+string(architectToken)+`"`) ||

@@ -78,7 +78,6 @@
             "pane": "%1"
           }
         },
-        "pluginContract": 0,
         "updateState": "none",
         "launchProfile": "legacy"
       },
@@ -99,7 +98,6 @@
                 "pane": "%1"
               }
             },
-            "pluginContract": 0,
             "updateState": "none",
             "launchProfile": "legacy"
           }
@@ -110,7 +108,6 @@
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
   "wakesWaiting": [],
-  "claimsToRefresh": 0,
   "capabilities": [
     {
       "name": "subagents",

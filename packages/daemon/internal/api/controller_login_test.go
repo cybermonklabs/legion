@@ -53,7 +53,7 @@ func TestAControllerLogsInWithTheBootTokenThatTheDaemonStartedItWith(t *testing.
 	t.Parallel()
 	h := newControllerHarness(t, true)
 	token, first := h.launchController()
-	h.registeredController(first, "ses_first")
+	h.ready(token, "ses_first", 1)
 	h.wantController(h.loggedInController(first))
 	agent, worker := h.launch("LEGION-208", claim.RoleImplementer)
 	h.ready(agent, "ses_worker", 1)
@@ -63,7 +63,7 @@ func TestAControllerLogsInWithTheBootTokenThatTheDaemonStartedItWith(t *testing.
 
 	refused(t, h.controllerLogin(first), http.StatusForbidden, "INVALID_CONTROLLER_CAPABILITY")
 	second := h.bootToken(token)
-	h.registeredController(second, "ses_first")
+	h.ready(token, "ses_first", 2)
 	h.wantController(h.loggedInController(second))
 	refused(t, h.controllerLogin(first), http.StatusForbidden, "INVALID_CONTROLLER_CAPABILITY")
 

@@ -1,11 +1,10 @@
 import { z } from "zod";
-import { DISPATCH_HANDOFF_BODY_MAX, isJsonObjectText, PROJECT_KEY_PATTERN } from "./dispatch-tools";
+import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
 import {
   PlanTaskArchiveSchema,
   PlanTaskCancellationSchema,
   PlanTaskTransferSchema,
 } from "./dispatch-verified-close";
-import { goBlankPattern } from "./go-blank";
 import { lazySchema } from "./lazy-schema";
 import { legionStepRole as stepRole } from "./legion-claim-recovery";
 import {
@@ -68,20 +67,6 @@ export const LEGION_WORKFLOW_PHASES = [
   "merging",
   "verifying",
   "integrating",
-  "done",
-  "held",
-] as const;
-
-export const LEGION_PHASE_BACKWARD_TARGETS = [
-  "admitted",
-  "planning",
-  "implementing",
-  "testing",
-  "reviewing",
-  "step",
-  "accepting",
-  "retro",
-  "merging",
   "done",
   "held",
 ] as const;
@@ -299,22 +284,10 @@ const legionPhaseView = /* @__PURE__ */ lazySchema("legionPhaseView", () =>
   })
 );
 
-/**
- * The task fields a root architect's goal context reads (LegionGoalStateResponse). legionTaskView
- * takes these same definitions, so the goal read and the state read take each field alike. They
- * stay plain, not lazy: a root architect's first turn reads them, and a start uses no lazy schema.
- */
-const legionGoalTaskFields = {
-  id: nonEmptyString.optional(),
-  state: nonEmptyString.optional(),
-  workerInTurn: z.boolean().optional(),
-  lastMovedAt: timestamp.optional(),
-};
-
 const legionTaskView = /* @__PURE__ */ lazySchema("legionTaskView", () =>
   z.object({
-    id: legionGoalTaskFields.id,
-    state: legionGoalTaskFields.state,
+    id: nonEmptyString.optional(),
+    state: nonEmptyString.optional(),
     needs: z.array(nonEmptyString).optional(),
     kind: nonEmptyString.optional(),
     phase: nonEmptyString.optional(),
@@ -324,8 +297,8 @@ const legionTaskView = /* @__PURE__ */ lazySchema("legionTaskView", () =>
     agent: nonEmptyString.optional(),
     claim: nonEmptyString.optional(),
     workerState: nonEmptyString.optional(),
-    workerInTurn: legionGoalTaskFields.workerInTurn,
-    lastMovedAt: legionGoalTaskFields.lastMovedAt,
+    workerInTurn: z.boolean().optional(),
+    lastMovedAt: timestamp.optional(),
     phaseEntry: z.number().int().nonnegative().optional(),
     givenEntry: z.number().int().nonnegative().optional(),
     phaseEntryRole: nonEmptyString.optional(),
@@ -557,25 +530,6 @@ const legionClaimLeft = /* @__PURE__ */ lazySchema("legionClaimLeft", () =>
   })
 );
 
-export const LEGION_REVIEW_EVENTS = ["approve", "request_changes", "comment"] as const;
-
-/**
- * The issue fields a root architect's goal context reads (LegionGoalStateResponse). legionIssue
- * takes these same definitions, and they stay plain for the reason legionGoalTaskFields does.
- */
-const legionGoalIssueFields = {
-  tree: issueKey.optional(),
-  goal: z.object({ openedAt: timestamp.optional(), nextCheckAt: timestamp.optional() }).optional(),
-  plan: z
-    .object({
-      document: nonEmptyString.optional(),
-      version: z.number().int().nonnegative().optional(),
-      source: nonEmptyString.optional(),
-    })
-    .optional(),
-  noPlanSelected: z.boolean().optional(),
-};
-
 const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
   z.object({
     key: optionalNonEmptyString,
@@ -602,7 +556,7 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
     completionRetroReport: optionalBoolean,
     stepRole: stepRole.optional(),
     status: optionalNonEmptyString,
-    tree: legionGoalIssueFields.tree,
+    tree: issueKey.optional(),
     rank: optionalNonEmptyString,
     rootRank: optionalNonEmptyString,
     treeRuns: optionalBoolean,
@@ -648,7 +602,7 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
     quietHours: z.number().nonnegative().optional(),
     assignments: z.array(legionAssignment).optional(),
     podHold: legionPodHold.optional(),
-    goal: legionGoalIssueFields.goal,
+    goal: z.object({ openedAt: timestamp.optional(), nextCheckAt: timestamp.optional() }).optional(),
     claimLeft: legionClaimLeft.optional(),
     startWaitsForPod: z
       .array(
@@ -656,8 +610,14 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
       )
       .optional(),
     tasks: z.array(legionTaskView).optional(),
-    plan: legionGoalIssueFields.plan,
-    noPlanSelected: legionGoalIssueFields.noPlanSelected,
+    plan: z
+      .object({
+        document: nonEmptyString.optional(),
+        version: z.number().int().nonnegative().optional(),
+        source: nonEmptyString.optional(),
+      })
+      .optional(),
+    noPlanSelected: z.boolean().optional(),
   })
 );
 
@@ -989,15 +949,6 @@ const legionReleasedClaim = /* @__PURE__ */ lazySchema("legionReleasedClaim", ()
   })
 );
 
-export const LegionProjectReleaseRequest = /* @__PURE__ */ lazySchema(
-  "LegionProjectReleaseRequest",
-  () =>
-    z.strictObject({
-      bound: nonEmptyString.optional(),
-      dryRun: z.boolean().optional(),
-    })
-);
-
 export const LegionProjectReleaseResponse = /* @__PURE__ */ lazySchema(
   "LegionProjectReleaseResponse",
   () =>
@@ -1144,32 +1095,6 @@ export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateRespon
 
 export type LegionState = z.output<typeof LegionStateResponse>;
 export type LegionIssue = LegionState["issues"][string];
-
-/**
- * The part of the state answer a root architect's goal context reads: each issue's tree, goal,
- * selected plan, whether Dispatch selects no plan for it (an issue imported into Dispatch's task
- * workflow, which then runs no task, not even the default one), and its tasks' ID, state, worker
- * turn and last move. It takes those fields from the definitions the state's issue and task schemas
- * take (legionGoalIssueFields and legionGoalTaskFields), so a change to the contract changes this
- * schema too. The goal read parses with this one small schema, not LegionStateResponse.
- *
- * It is plain, not a lazySchema: a root architect's first turn reads it, and that start uses no
- * lazy schema (the Legion entry's lazy-schema test). So it and the fields it takes are on the list
- * of the Legion entry's schemas-at-import test, and it builds on no lazy schema.
- */
-export const LegionGoalStateResponse = z.object({
-  issues: z.record(
-    z.string(),
-    z.object({
-      tree: legionGoalIssueFields.tree,
-      goal: legionGoalIssueFields.goal,
-      tasks: z.array(z.object(legionGoalTaskFields)).optional(),
-      plan: legionGoalIssueFields.plan,
-      noPlanSelected: legionGoalIssueFields.noPlanSelected,
-    })
-  ),
-});
-export type LegionGoalState = z.output<typeof LegionGoalStateResponse>;
 
 const legionObservedClaim = /* @__PURE__ */ lazySchema("legionObservedClaim", () =>
   z.object({
@@ -1454,199 +1379,6 @@ export const LegionRegisterResponse = z.object({
 
 export type LegionRegistration = z.output<typeof LegionRegisterResponse>;
 
-export const LegionCapabilityReport = /* @__PURE__ */ lazySchema("LegionCapabilityReport", () =>
-  z.strictObject({
-    measuredAt: timestamp,
-    elapsedMs: z.number().int().nonnegative(),
-    rows: z.array(z.strictObject({ name: nonEmptyString, ok: z.boolean(), detail: z.string() })),
-  })
-);
-
-export type LegionCapabilityReportBody = z.output<typeof LegionCapabilityReport>;
-export type LegionCapabilityRow = LegionCapabilityReportBody["rows"][number];
-
-export const LegionReadyRequest = /* @__PURE__ */ lazySchema("LegionReadyRequest", () =>
-  z.strictObject({
-    claimToken: nonEmptyString,
-    sessionId: nonEmptyString,
-    secret: nonEmptyString,
-    generation: z.number().int().positive(),
-    capabilities: LegionCapabilityReport.optional(),
-  })
-);
-
-export type LegionReadyRequestBody = z.output<typeof LegionReadyRequest>;
-
-const turnOutcomeFields = {
-  generation: positiveInt,
-  sequence: positiveInt,
-  outcome: z.enum(["clean", "refused"]),
-  message: optionalString,
-  httpStatus: z.number().int().min(100).max(599).optional(),
-  unprompted: optionalBoolean,
-  code: z.literal("cyber_policy").optional(),
-  carried: nonEmptyString.optional(),
-};
-
-export const LegionTurnOutcomeAgentRequest = z.strictObject({
-  claimToken: nonEmptyString,
-  sessionId: nonEmptyString,
-  secret: nonEmptyString,
-  ...turnOutcomeFields,
-});
-
-export const LegionTurnOutcomeBootRequest = /* @__PURE__ */ lazySchema(
-  "LegionTurnOutcomeBootRequest",
-  () =>
-    z.strictObject({
-      bootToken: nonEmptyString,
-      ...turnOutcomeFields,
-    })
-);
-
-export const LegionTurnOutcomeRequest = z.union([
-  LegionTurnOutcomeAgentRequest,
-  LegionTurnOutcomeBootRequest,
-]);
-
-export type LegionTurnOutcomeRequestBody = z.output<typeof LegionTurnOutcomeRequest>;
-
-export const LegionTurnOutcomeResponse = z.object({
-  refusedRun: nonnegativeInt,
-  failed: z.boolean(),
-});
-
-export type LegionTurnOutcome = z.output<typeof LegionTurnOutcomeResponse>;
-
-export const LegionReadyForUpdateRequest = /* @__PURE__ */ lazySchema(
-  "LegionReadyForUpdateRequest",
-  () =>
-    z.strictObject({
-      claimToken: nonEmptyString,
-      sessionId: nonEmptyString,
-      secret: nonEmptyString,
-      generation: z.number().int().positive(),
-      round: nonEmptyString,
-      head: z.string().optional(),
-    })
-);
-
-export type LegionReadyForUpdateRequestBody = z.output<typeof LegionReadyForUpdateRequest>;
-
-export const LegionSessionActivity = /* @__PURE__ */ lazySchema("LegionSessionActivity", () =>
-  z.strictObject({
-    at: timestamp,
-    backgroundWork: z.strictObject({ running: z.boolean(), kinds: z.array(nonEmptyString) }),
-    phase: z.strictObject({ nextReminderAt: timestamp.nullable() }),
-  })
-);
-
-export type LegionSessionActivityBody = z.output<typeof LegionSessionActivity>;
-
-export const LegionActivityRequest = /* @__PURE__ */ lazySchema("LegionActivityRequest", () =>
-  z.strictObject({
-    claimToken: nonEmptyString,
-    sessionId: nonEmptyString,
-    secret: nonEmptyString,
-    activity: LegionSessionActivity,
-  })
-);
-
-export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;
-
-export const LegionOwedRequest = z.strictObject({
-  claimToken: nonEmptyString,
-  sessionId: nonEmptyString,
-  secret: nonEmptyString,
-});
-
-export type LegionOwedRequestBody = z.output<typeof LegionOwedRequest>;
-
-export const LegionWaitRequest = /* @__PURE__ */ lazySchema("LegionWaitRequest", () =>
-  z.strictObject({
-    claimToken: nonEmptyString,
-    sessionId: nonEmptyString,
-    secret: nonEmptyString,
-    waitingOn: z.string(),
-    wakeAt: LegionInstant,
-  })
-);
-
-export const LegionWaitResponse = /* @__PURE__ */ lazySchema("LegionWaitResponse", () =>
-  z.object({ wait: legionWaitView })
-);
-
-export const LegionWaitNewsRequest = /* @__PURE__ */ lazySchema("LegionWaitNewsRequest", () =>
-  z.strictObject({
-    claimToken: nonEmptyString,
-    sessionId: nonEmptyString,
-    secret: nonEmptyString,
-    waitId: nonEmptyString,
-    deliveryKey: nonEmptyString.optional(),
-  })
-);
-
-export const LegionWaitNewsResponse = /* @__PURE__ */ lazySchema("LegionWaitNewsResponse", () =>
-  z.object({
-    ended: z.boolean(),
-    updateAsk: z.boolean().optional(),
-  })
-);
-
-export type LegionWaitNews = z.output<typeof LegionWaitNewsResponse>;
-
-export const LegionOwedResponse = z
-  .object({
-    owes: z.boolean(),
-    work: z.string(),
-    workId: optionalNonEmptyString,
-    architect: optionalNonEmptyString,
-    wait: legionWaitView.optional(),
-  })
-  .refine((body) => body.owes === (body.work !== ""), {
-    message: "work names the owed work exactly when owes is true",
-  })
-  .refine((body) => body.workId === undefined || body.owes, {
-    message: "workId names owed work, so an answer that owes nothing carries none",
-    path: ["workId"],
-  });
-
-export type LegionOwed = z.output<typeof LegionOwedResponse>;
-
-export const LegionClaimTaskRequest = /* @__PURE__ */ lazySchema("LegionClaimTaskRequest", () =>
-  z.union([
-    z.strictObject({
-      claimToken: nonEmptyString,
-      sessionId: nonEmptyString,
-      secret: nonEmptyString,
-      forget: nonEmptyString.optional(),
-      carried: nonEmptyString.optional(),
-    }),
-    z.strictObject({
-      bootToken: nonEmptyString,
-      generation: z.number().int().positive(),
-      deliveryId: nonEmptyString,
-      taskLaunch: z.strictObject({
-        issue: nonEmptyString,
-        task: nonEmptyString,
-        attempt: nonEmptyString,
-        launch: z.number().int().positive(),
-      }),
-    }),
-  ])
-);
-
-export type LegionClaimTaskRequestBody = z.output<typeof LegionClaimTaskRequest>;
-
-export const LegionClaimTaskResponse = /* @__PURE__ */ lazySchema("LegionClaimTaskResponse", () =>
-  z.object({
-    task: z.string(),
-    deliveryId: nonEmptyString.optional(),
-  })
-);
-
-export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
-
 const legionRepositorySkillFile = /* @__PURE__ */ lazySchema("legionRepositorySkillFile", () =>
   z.object({
     path: nonEmptyString,
@@ -1664,7 +1396,6 @@ export const LegionControllerRegisterResponse = /* @__PURE__ */ lazySchema(
       generation: z.number().int().positive(),
       secret: nonEmptyString,
       replaces: nonEmptyString.optional(),
-      repositorySkills: z.array(legionRepositorySkillFile).optional(),
     })
 );
 
@@ -1844,10 +1575,6 @@ export type LegionGrant = z.output<typeof LegionGrantResponse>;
 export const LegionEmptyResponse = /* @__PURE__ */ lazySchema("LegionEmptyResponse", () =>
   z.object({})
 );
-export const LegionHandoffCompleteResponse = /* @__PURE__ */ lazySchema(
-  "LegionHandoffCompleteResponse",
-  () => z.object({})
-);
 const legionAnsweredPause = /* @__PURE__ */ lazySchema("legionAnsweredPause", () =>
   z.object({
     id: z.number().int().positive().optional(),
@@ -1965,15 +1692,6 @@ export const LegionIntakeDiscardResponse = /* @__PURE__ */ lazySchema(
 
 export type LegionIntakeDiscard = z.output<typeof LegionIntakeDiscardResponse>;
 
-export const LegionGrantRequest = /* @__PURE__ */ lazySchema("LegionGrantRequest", () =>
-  z.strictObject({
-    sessionId: nonEmptyString,
-    secret: nonEmptyString,
-    tree: nonEmptyString,
-    issue: nonEmptyString,
-  })
-);
-
 export const LegionControllerGrantRequest = /* @__PURE__ */ lazySchema(
   "LegionControllerGrantRequest",
   () =>
@@ -1984,104 +1702,6 @@ export const LegionControllerGrantRequest = /* @__PURE__ */ lazySchema(
 );
 
 export { LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST, LEGION_PLAN_REASON_MAX };
-
-export function legionPlanRatingScale(rating: z.ZodNumber, refusal?: string): z.ZodNumber {
-  const error = refusal === undefined ? undefined : { error: refusal };
-  return rating.int(error).min(LEGION_PLAN_RATING_LEAST, error).max(LEGION_PLAN_RATING_MOST, error);
-}
-
-export function legionPlanReasonRules(
-  reason: z.ZodString,
-  refusals: { readonly blank: string; readonly long: string }
-): z.ZodString {
-  return reason
-    .refine((text) => !goBlankPattern.test(text), { error: refusals.blank, abort: true })
-    .refine((text) => [...text].length <= LEGION_PLAN_REASON_MAX, { error: refusals.long });
-}
-
-const legionPlanReason = /* @__PURE__ */ lazySchema("legionPlanReason", () =>
-  legionPlanReasonRules(z.string(), {
-    blank: "planReason says why",
-    long: `planReason holds at most ${LEGION_PLAN_REASON_MAX} characters`,
-  })
-);
-
-export function legionPlanRatingLoneField(
-  rating: number | undefined,
-  reason: string | undefined
-): "rating" | "reason" | undefined {
-  if (rating !== undefined && reason === undefined) return "rating";
-  if (reason !== undefined && rating === undefined) return "reason";
-  return undefined;
-}
-
-export function legionHandoffReportRules(
-  report: z.ZodString,
-  refusals: { readonly object: string; readonly long: string }
-): z.ZodString {
-  return report
-    .refine(isJsonObjectText, { error: refusals.object, abort: true })
-    .refine((text) => new TextEncoder().encode(text).byteLength <= DISPATCH_HANDOFF_BODY_MAX, {
-      error: refusals.long,
-    });
-}
-
-export const LegionHandoffCompleteRequest = /* @__PURE__ */ lazySchema(
-  "LegionHandoffCompleteRequest",
-  () =>
-    z
-      .strictObject({
-        grantId: nonEmptyString,
-        summary: nonEmptyString,
-        verdict: z.string(),
-        commit: nonEmptyString.optional(),
-        report: legionHandoffReportRules(z.string(), {
-          object: "report is one JSON object",
-          long: `report holds at most ${DISPATCH_HANDOFF_BODY_MAX} bytes`,
-        }).optional(),
-        checkOpenedAt: LegionInstant.optional(),
-        lookId: nonEmptyString.optional(),
-        wakeAt: LegionInstant.optional(),
-        planRating: legionPlanRatingScale(z.number()).optional(),
-        planReason: legionPlanReason.optional(),
-        returnTo: z.number().int().positive().optional(),
-        failedTasks: z
-          .array(nonEmptyString)
-          .min(1)
-          .refine((tasks) => new Set(tasks).size === tasks.length)
-          .optional(),
-      })
-      .refine(
-        (request) =>
-          legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
-        { message: "planRating and planReason appear together" }
-      )
-      .refine((request) => request.returnTo === undefined || request.verdict === "fail", {
-        message: "returnTo is carried only by a completion with the verdict fail",
-      })
-      .refine(
-        (request) =>
-          request.checkOpenedAt === undefined ||
-          (request.commit === undefined &&
-            request.report === undefined &&
-            request.failedTasks === undefined),
-        {
-          message: "a report naming checkOpenedAt carries no commit and no handoff report",
-        }
-      )
-      .refine((request) => request.lookId === undefined || request.checkOpenedAt !== undefined, {
-        message: "lookId is carried only by a report naming checkOpenedAt",
-      })
-);
-
-export const LegionReviewSubmitResponse = /* @__PURE__ */ lazySchema(
-  "LegionReviewSubmitResponse",
-  () =>
-    z.object({
-      reviewId: z.number().int().positive().optional(),
-      head: nonEmptyString.optional(),
-    })
-);
 
 export const LegionProjectPauseRequest = /* @__PURE__ */ lazySchema(
   "LegionProjectPauseRequest",
@@ -2202,75 +1822,6 @@ export const LegionOperatorProjectP0BoundClearRequest = /* @__PURE__ */ lazySche
     })
 );
 
-export const LegionGateRegisterRequest = /* @__PURE__ */ lazySchema(
-  "LegionGateRegisterRequest",
-  () =>
-    z.strictObject({
-      grantId: nonEmptyString,
-      issue: nonEmptyString,
-      artifactId: z.uuid(),
-      version: z.number().int().positive(),
-      step: legionDesignStep.optional(),
-      basisArtifactId: z.uuid().optional(),
-      basisVersion: z.number().int().positive().optional(),
-      reason: nonEmptyString.optional(),
-    })
-);
-
-export const LegionPhaseBackwardRequest = /* @__PURE__ */ lazySchema(
-  "LegionPhaseBackwardRequest",
-  () =>
-    z.strictObject({
-      grantId: nonEmptyString,
-      to: z.enum(LEGION_PHASE_BACKWARD_TARGETS),
-      reason: nonEmptyString,
-      issue: nonEmptyString.optional(),
-      returnTo: z.number().int().positive().optional(),
-      task: nonEmptyString.optional(),
-    })
-);
-
-export const LegionEscalateRequest = /* @__PURE__ */ lazySchema("LegionEscalateRequest", () =>
-  z.strictObject({
-    grantId: nonEmptyString,
-    requestId: z.uuid(),
-    reason: nonEmptyString,
-  })
-);
-
-export const LegionStallStoppedRequest = /* @__PURE__ */ lazySchema(
-  "LegionStallStoppedRequest",
-  () =>
-    z.strictObject({
-      grantId: nonEmptyString,
-      toolCallId: z.string().regex(/^[A-Za-z0-9_.:|-]{1,128}$/),
-      tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
-      stop: z.enum([
-        "evidence-unwritten",
-        "exit-count-unreadable",
-        "exit-count-unwritable",
-        "exit-cap",
-      ]),
-      exits: z.number().int().positive().optional(),
-    })
-);
-
-export const LegionSignOffRequest = /* @__PURE__ */ lazySchema("LegionSignOffRequest", () =>
-  z.strictObject({
-    grantId: nonEmptyString,
-    issue: nonEmptyString,
-    task: nonEmptyString.optional(),
-  })
-);
-
-export const LegionRootCloseRequest = /* @__PURE__ */ lazySchema("LegionRootCloseRequest", () =>
-  z.strictObject({
-    grantId: nonEmptyString,
-    issue: nonEmptyString,
-    reason: nonEmptyString,
-  })
-);
-
 export const LegionPlanRegisterRequest = /* @__PURE__ */ lazySchema(
   "LegionPlanRegisterRequest",
   () =>
@@ -2285,22 +1836,6 @@ export const LegionPlanRegisterRequest = /* @__PURE__ */ lazySchema(
     })
 );
 
-export const LegionTaskStopRequest = /* @__PURE__ */ lazySchema("LegionTaskStopRequest", () =>
-  z.strictObject({
-    grantId: nonEmptyString,
-    issue: nonEmptyString,
-    task: nonEmptyString,
-  })
-);
-
-export const LegionTaskTakeRequest = /* @__PURE__ */ lazySchema("LegionTaskTakeRequest", () =>
-  z.strictObject({
-    grantId: nonEmptyString,
-    issue: nonEmptyString,
-    task: nonEmptyString,
-  })
-);
-
 export const LegionTaskTakeResponse = /* @__PURE__ */ lazySchema("LegionTaskTakeResponse", () =>
   z.object({
     issue: nonEmptyString,
@@ -2308,230 +1843,3 @@ export const LegionTaskTakeResponse = /* @__PURE__ */ lazySchema("LegionTaskTake
     attempt: nonEmptyString,
   })
 );
-
-export const LegionDefectReportRequest = /* @__PURE__ */ lazySchema(
-  "LegionDefectReportRequest",
-  () =>
-    z.strictObject({
-      grantId: nonEmptyString,
-      issue: nonEmptyString,
-      defect: nonEmptyString,
-      head: nonEmptyString,
-      check: nonEmptyString.optional(),
-    })
-);
-
-export const LegionDefectReportResponse = /* @__PURE__ */ lazySchema(
-  "LegionDefectReportResponse",
-  () =>
-    z.object({
-      defect: nonEmptyString.optional(),
-      state: nonEmptyString.optional(),
-      nextChange: z.number().int().positive().optional(),
-    })
-);
-
-export const LegionDefectWithdrawRequest = /* @__PURE__ */ lazySchema(
-  "LegionDefectWithdrawRequest",
-  () =>
-    z.strictObject({
-      grantId: nonEmptyString,
-      issue: nonEmptyString,
-      defect: nonEmptyString,
-      reason: nonEmptyString,
-    })
-);
-
-export const LegionDefectWithdrawResponse = /* @__PURE__ */ lazySchema(
-  "LegionDefectWithdrawResponse",
-  () =>
-    z.object({
-      defect: nonEmptyString.optional(),
-      state: nonEmptyString.optional(),
-    })
-);
-const ISSUE_RECORD_READS = [
-  "phase",
-  "completionPhase",
-  "completionRetroReport",
-  "tree",
-  "goal",
-  "plan",
-  "plan.document",
-  "plan.version",
-  "noPlanSelected",
-  "waits[].id",
-  "tasks",
-  "tasks[].id",
-  "tasks[].lastMovedAt",
-  "tasks[].workerState",
-  "tasks[].claim",
-  "tasks[].state",
-  "tasks[].wait",
-  "tasks[].branch",
-  "tasks[].phase",
-  "tasks[].pullRequest",
-  "tasks[].pullRequest.state",
-  "tasks[].pullRequest.head",
-  "pullRequest",
-  "pullRequest.state",
-  "pullRequest.head",
-  "status",
-  "holdReason",
-  "architect",
-  "architect.state",
-  "architect.lastTurnStart",
-  "architect.lastTurnEnd",
-  "workers",
-  "workers{}.claim",
-  "workers{}.claim.state",
-  "workers{}.claim.lastTurnStart",
-  "workers{}.claim.lastTurnEnd",
-  "claims",
-  "claims{}.role",
-  "claims{}.claim",
-  "claims{}.claim.state",
-  "claims{}.claim.lastTurnStart",
-  "claims{}.claim.lastTurnEnd",
-  "designGate",
-  "designGate.currentVersion",
-  "designGate.approvedVersion",
-  "gatedSteps",
-  "gatedSteps[].step",
-  "gatedSteps[].status",
-  "gatedSteps[].basis",
-  "gatedSteps[].basis.issue",
-  "gatedSteps[].basis.version",
-  "slot",
-  "slot.index",
-  "slot.admittedAt",
-] as const;
-
-export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = {
-  LegionStateResponse: [
-    "issues",
-    ...ISSUE_RECORD_READS.map((field) => `issues{}.${field}`),
-    "admission",
-    "admission.blocked[].issue",
-    "admission.blocked[].blockedBy",
-    "admission.blocked[].cycle",
-    "admission.held[].issue",
-    "admission.held[].reason",
-    "admission.held[].heldBy",
-    "admission.p0Bound.bound",
-    "admission.p0Bound.live",
-    "admission.p0Bound.live.bound",
-    "admission.p0Bound.live.setBy",
-    "admission.p0Bound.live.setBy|0.kind",
-    "admission.p0Bound.live.setBy|1.kind",
-    "admission.p0Bound.live.setBy|0.session",
-    "admission.p0Bound.live.setAt",
-    "admission.p0Bound.live.reason",
-    "capabilities",
-    "capabilities[].name",
-    "capabilities[].status",
-    "capabilities[].detail",
-    "capabilities[].configLine",
-    "admission.slots.line",
-    "repositories",
-    "repositories.live",
-    "repositories.live[].repo",
-    "repositories.live[].servedAs",
-    "repositories.live[].apps",
-    "repositories.live[].apps.implement",
-    "repositories.live[].apps.review",
-    "repositories.live[].readError",
-    "wakesWaiting",
-    "wakesWaiting[].dueAt",
-    "paused",
-    "paused.id",
-    "paused.since",
-    "paused.by",
-    "paused.by|0.kind",
-    "paused.by|1.kind",
-    "paused.by|0.session",
-    "paused.reason",
-    "paused.waitsOn",
-    "paused.waitsOn[].issue",
-    "paused.waitsOn[].role",
-    "paused.waitsOn[].claim",
-    "paused.held",
-    "paused.held[].issue",
-    "lastPause",
-    "lastPause.id",
-    "lastPause.since",
-    "lastPause.by",
-    "lastPause.by|0.kind",
-    "lastPause.by|1.kind",
-    "lastPause.by|0.session",
-    "lastPause.reason",
-    "lastPause.endedAt",
-    "lastPause.endedBy",
-    "lastPause.endedBy|0.kind",
-    "lastPause.endedBy|1.kind",
-    "lastPause.endedBy|0.session",
-    "intakeGiveUps",
-    "intakeGiveUps.consumers",
-    "intakeGiveUps.consumers[].name",
-    "intakeGiveUps.consumers[].open",
-    "intakeGiveUps.consumers[].newestSeq",
-    "consumers[].name",
-    "projectRelease.result.claims[].role",
-  ],
-  LegionIssueRecordResponse: ISSUE_RECORD_READS,
-  LegionHealthResponse: ["project"],
-  LegionRegisterResponse: [
-    "claimToken",
-    "tree",
-    "issue",
-    "role",
-    "generation",
-    "secret",
-    "promptAgents",
-    "replaces",
-  ],
-  LegionControllerRegisterResponse: [
-    "claimToken",
-    "generation",
-    "secret",
-    "replaces",
-    "repositorySkills",
-    "repositorySkills[].path",
-    "repositorySkills[].content",
-    "repositorySkills[].executable",
-  ],
-  LegionGrantResponse: ["grantId"],
-  LegionControllerNoticeResponse: ["issue", "notice"],
-  LegionErrorResponse: ["error", "code", "reason"],
-  LegionProjectPauseResponse: [
-    "pause.by|0.kind",
-    "pause.by|1.kind",
-    "pause.by|0.session",
-    "pause.endedBy|0.kind",
-    "pause.endedBy|1.kind",
-    "pause.endedBy|0.session",
-  ],
-  LegionP0BoundResponse: [
-    "bound",
-    "live.bound",
-    "live.setBy",
-    "live.setBy|0.kind",
-    "live.setBy|1.kind",
-    "live.setBy|0.session",
-    "live.setAt",
-    "live.reason",
-  ],
-  LegionProjectResumeResponse: [
-    "pause.by|0.kind",
-    "pause.by|1.kind",
-    "pause.by|0.session",
-    "pause.endedBy|0.kind",
-    "pause.endedBy|1.kind",
-    "pause.endedBy|0.session",
-  ],
-  LegionTurnOutcomeResponse: ["refusedRun", "failed"],
-  LegionOwedResponse: ["owes", "work", "workId", "architect", "wait", "wait.id", "wait.wakeAt"],
-  LegionClaimTaskResponse: ["task", "deliveryId"],
-  LegionWaitResponse: ["wait", "wait.id", "wait.wakeAt"],
-  LegionWaitNewsResponse: ["ended", "updateAsk"],
-};

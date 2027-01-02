@@ -112,11 +112,6 @@ func (l *claimsReadLog) TreeLiveClaims(ctx context.Context, tree string) ([]supe
 	return l.Supervisor.TreeLiveClaims(ctx, tree)
 }
 
-func (l *claimsReadLog) GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
-	l.note("GrantClaim(%s, %s, %s)", issue, tree, session)
-	return l.Supervisor.GrantClaim(ctx, issue, tree, session)
-}
-
 func operatorOptions(h *harness) Options {
 	return Options{
 		Steps:      config.DesignGateRootIssues.Steps(),

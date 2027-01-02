@@ -141,26 +141,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			}
 		},
 
-		"deliver": func(t *testing.T) {
-			h, released := projectReleaseHarness(t)
-			token := readyImplementer(t, h)
-			conn := connected(h, token)
-			released.Store(true)
-			route := "/legion/v1/operator/claims/" + string(token) + "/deliver"
-			wantReleaseRefusal(t, h.operator(http.MethodPost, route, DeliverRequest{Task: "Continue implementing."}), "deliver")
-			if pending := h.stored(token).Pending; pending != nil {
-				t.Fatalf("the refused deliver left the task %+v on the claim", pending)
-			}
-			released.Store(false)
-			if recorder := h.operator(http.MethodPost, route, DeliverRequest{Task: "Continue implementing."}); recorder.Code != http.StatusOK {
-				t.Fatalf("deliver with the mark clear = %d, want 200; body %s", recorder.Code, recorder.Body)
-			}
-			settled(h, token)
-			if prompts := conn.Prompts(); len(prompts) != 1 {
-				t.Fatalf("the connection was sent %d prompts with the mark clear, want the task", len(prompts))
-			}
-		},
-
 		"retry": func(t *testing.T) {
 			h, released := projectReleaseHarness(t)
 			h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
@@ -228,7 +208,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		refusals["fresh session: "+door.name] = func(t *testing.T) {
 			h, released := projectReleaseHarness(t)
-			token := idleOnTheLadder(t, h)
+			token := idleImplementer(t, h)
 			before := h.stored(token)
 			released.Store(true)
 			request := "fresh-session"
@@ -272,7 +252,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 
 	refusedBy := map[string][]string{
 		"POST /legion/v1/operator/claims":                 {"spawn"},
-		"POST /legion/v1/operator/claims/{token}/deliver": {"deliver"},
 		"POST /legion/v1/operator/claims/{token}/retry":   {"retry", "fresh session: the operator's retry --fresh-session"},
 		"POST /legion/v1/claims/fresh-session":            {"fresh session: the controller's fresh_session"},
 		"POST /legion/v1/operator/claims/{token}/compact": {"compaction: the operator's claims compact"},
@@ -292,76 +271,40 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		removed   = "a removed route, which answers every request 410 ROUTE_REMOVED and changes nothing"
 	)
 	lets := map[string]string{
-		"GET /legion/v1/state":                                   reads,
-		"GET /legion/v1/issues/{key}/record":                     reads,
-		"GET /healthz":                                           reads,
-		"GET /readyz":                                            reads,
-		"POST /legion/v1/claims/register":                        rolesOwn,
-		"POST /legion/v1/claims/ready":                           rolesOwn,
-		"POST /legion/v1/claims/ready-for-update":                "a role's answer to an update round's ask, the project release's own among them (ProjectRelease.Answer), which the release waits for",
-		"POST /legion/v1/claims/exit":                            rolesOwn,
-		"POST /legion/v1/claims/turn-outcome":                    rolesOwn,
-		"POST /legion/v1/claims/activity":                        rolesOwn,
-		"POST /legion/v1/claims/owed":                            reads,
-		"POST /legion/v1/claims/task":                            "it reads the record and the claim's machine and starts or prompts no role: the plugin puts what it answers in front of its own agent, as a turn of that agent",
-		"POST /legion/v1/claims/release-records":                 removed,
-		"POST /legion/v1/claims/wait":                            rolesOwn,
-		"POST /legion/v1/claims/wait-news":                       rolesOwn,
-		"POST /legion/v1/repositories/visibility":                rolesOwn,
-		"POST /legion/v1/reviews/submit":                         "a reviewer posts and records a review. The route starts or prompts no role",
-		"POST /legion/v1/reviews/assign":                         "the architect records a review assignment. The route starts or prompts no role",
-		"POST /legion/v1/grants":                                 hands,
-		"POST /legion/v1/controller/secret":                      hands,
-		"POST /legion/v1/controller/github-credential":           hands,
-		"POST /legion/v1/controller/notice":                      reads,
-		"POST /legion/v1/escalations":                            rolesOwn,
-		"POST /legion/v1/stall/stopped":                          rolesOwn,
-		"POST /legion/v1/handoff/complete":                       rolesOwn,
-		"POST /legion/v1/issues/status":                          removed,
-		"POST /legion/v1/agents/stop":                            stops,
-		"POST " + cancelTurnPath:                                 "it ends a turn of an agent, and starts or prompts no role",
-		"POST " + issuePodDeletePath:                             "refused: TestADeleteOfAPodIsRefusedWithoutPodsAndDuringAProjectsRelease",
-		"POST " + issueRetryPath:                                 "it ends the stop of an issue's pod; each start that follows meets the release's hold",
-		"POST /legion/v1/agents/suspend":                         removed,
-		"POST /legion/v1/agents/resume":                          removed,
-		"POST /legion/v1/gates/register":                         removed,
-		"POST /legion/v1/plans/register":                         rolesOwn,
-		"POST /legion/v1/tasks/take":                             "the task scheduler checks the project's launch permission before the take and again before a task starts",
-		"POST /legion/v1/tasks/stop":                             removed,
-		"POST /legion/v1/waves/release":                          removed,
-		"POST /legion/v1/phase/backward":                         rolesOwn,
-		"POST /legion/v1/phase/retry":                            rolesOwn,
-		"POST /legion/v1/signoff":                                rolesOwn,
-		"POST /legion/v1/roots/close":                            rolesOwn,
-		"POST /legion/v1/defects/report":                         rolesOwn,
-		"POST /legion/v1/defects/withdraw":                       rolesOwn,
-		"POST /legion/v1/children/park":                          "the removed route, which refuses every request",
-		"POST /legion/v1/children/rerun":                         removed,
-		"POST /legion/v1/intake/replay":                          fact,
-		"POST /legion/v1/intake/discard":                         fact,
-		"POST /legion/v1/project/pause":                          pauses,
-		"POST /legion/v1/project/resume":                         pauses,
-		"POST /legion/v1/project/p0-bound":                       fact,
-		"POST /legion/v1/project/p0-bound/clear":                 fact,
-		"POST " + checkRescheduleRoute:                           fact,
-		"GET /legion/v1/operator/claims":                         reads,
-		"POST /legion/v1/operator/claims/{token}/suspend":        removed,
-		"POST /legion/v1/operator/claims/{token}/resume":         removed,
-		"POST /legion/v1/operator/claims/{token}/stop":           stops,
-		"POST /legion/v1/operator/claims/{token}/forget-session": removed,
-		"POST /legion/v1/operator/claims/{token}/release-names":  names,
-		"POST /legion/v1/operator/claims/{token}/close":          stops,
-		"POST /legion/v1/operator/intake/replay":                 fact,
-		"POST /legion/v1/operator/intake/discard":                fact,
-		"POST /legion/v1/operator/project/pause":                 pauses,
-		"POST /legion/v1/operator/project/resume":                pauses,
-		"POST " + ProjectReleaseRoute:                            ownRoutes,
-		"GET " + ProjectReleaseRoute:                             ownRoutes,
-		"POST /legion/v1/operator/project/p0-bound":              fact,
-		"POST /legion/v1/operator/project/p0-bound/clear":        fact,
-		"POST " + OperatorCheckRescheduleRoute:                   fact,
-		"POST " + OperatorActorDeleteRoute:                       "it deletes a rescued issue's actor, and starts or prompts no role",
-		"/":                                                      "the catch-all, which answers no route",
+		"GET /legion/v1/state":                                  reads,
+		"GET /legion/v1/issues/{key}/record":                    reads,
+		"GET /healthz":                                          reads,
+		"GET /readyz":                                           reads,
+		"POST /legion/v1/claims/register":                       rolesOwn,
+		"POST /legion/v1/grants":                                hands,
+		"POST /legion/v1/controller/secret":                     hands,
+		"POST /legion/v1/controller/github-credential":          hands,
+		"POST /legion/v1/agents/stop":                           stops,
+		"POST " + cancelTurnPath:                                "it ends a turn of an agent, and starts or prompts no role",
+		"POST " + issuePodDeletePath:                            "refused: TestADeleteOfAPodIsRefusedWithoutPodsAndDuringAProjectsRelease",
+		"POST " + issueRetryPath:                                "it ends the stop of an issue's pod; each start that follows meets the release's hold",
+		"POST /legion/v1/intake/replay":                         fact,
+		"POST /legion/v1/intake/discard":                        fact,
+		"POST /legion/v1/project/pause":                         pauses,
+		"POST /legion/v1/project/resume":                        pauses,
+		"POST /legion/v1/project/p0-bound":                      fact,
+		"POST /legion/v1/project/p0-bound/clear":                fact,
+		"POST " + checkRescheduleRoute:                          fact,
+		"GET /legion/v1/operator/claims":                        reads,
+		"POST /legion/v1/operator/claims/{token}/stop":          stops,
+		"POST /legion/v1/operator/claims/{token}/release-names": names,
+		"POST /legion/v1/operator/claims/{token}/close":         stops,
+		"POST /legion/v1/operator/intake/replay":                fact,
+		"POST /legion/v1/operator/intake/discard":               fact,
+		"POST /legion/v1/operator/project/pause":                pauses,
+		"POST /legion/v1/operator/project/resume":               pauses,
+		"POST " + ProjectReleaseRoute:                           ownRoutes,
+		"GET " + ProjectReleaseRoute:                            ownRoutes,
+		"POST /legion/v1/operator/project/p0-bound":             fact,
+		"POST /legion/v1/operator/project/p0-bound/clear":       fact,
+		"POST " + OperatorCheckRescheduleRoute:                  fact,
+		"POST " + OperatorActorDeleteRoute:                      "it deletes a rescued issue's actor, and starts or prompts no role",
+		"/":                                                     "the catch-all, which answers no route",
 	}
 
 	served := (&server{}).routes()

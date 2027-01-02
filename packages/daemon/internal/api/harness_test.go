@@ -45,8 +45,6 @@ const (
 	testOperatorToken   = "operator-bearer-for-tests"
 )
 
-var testPromptAgents = []string{"deep-worker", "oracle", "plan-gap-analyst"}
-
 func testStore(t *testing.T) *store.Store {
 	t.Helper()
 	return testpg.CloneStore(t, "legion_api_test")
@@ -54,10 +52,6 @@ func testStore(t *testing.T) *store.Store {
 
 func snapshotClaims(ctx context.Context, st *store.Store, project string) ([]supervise.Claim, error) {
 	return testpg.ClaimSnapshot(ctx, st, project)
-}
-
-func snapshotClaimsTx(ctx context.Context, st *store.Store, tx pgx.Tx, project string) ([]supervise.Claim, error) {
-	return testpg.ClaimSnapshotTx(ctx, st, tx, project)
 }
 
 type stillClock struct{}
@@ -315,10 +309,6 @@ func newHarness(t *testing.T) *harness {
 	return newHarnessDeps(t, true)
 }
 
-func newHarnessUnrelaunchable(t *testing.T) *harness {
-	return newHarnessDeps(t, false)
-}
-
 func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -532,23 +522,38 @@ func (h *harness) register(bootToken, session string) *httptest.ResponseRecorder
 
 func (h *harness) registered(bootToken, session string) claim.RegisterResponse {
 	h.t.Helper()
-	recorder := h.register(bootToken, session)
-	if recorder.Code != http.StatusOK {
-		h.t.Fatalf("register %s = %d, want 200; body %s", session, recorder.Code, recorder.Body)
+	registered, err := h.takesSession(bootToken, session)
+	if err != nil {
+		h.t.Fatalf("give %s its session: %v", session, err)
 	}
-	var response claim.RegisterResponse
-	decodeInto(h.t, recorder, &response)
-	return response
+	return registered
+}
+
+func (h *harness) takesSession(bootToken, session string) (claim.RegisterResponse, error) {
+	h.t.Helper()
+	for _, call := range h.runtime.Calls() {
+		if call.Spec.BootToken != bootToken || call.Spec.Claim == "" {
+			continue
+		}
+		m, ok := h.supervisor.Machine(call.Spec.Claim)
+		if !ok {
+			h.t.Fatalf("no machine for %s", call.Spec.Claim)
+		}
+		c := m.Claim()
+		err := m.Handle(h.ctx, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session, Launcher: true})
+		return claim.RegisterResponse{ClaimToken: c.Token, Tree: c.Tree, Issue: c.Issue, Role: c.Role, Generation: c.Generation}, err
+	}
+	h.t.Fatalf("no launch has the boot token of %s", session)
+	return claim.RegisterResponse{}, nil
 }
 
 func (h *harness) ready(token claim.Token, session string, generation uint64) {
 	h.t.Helper()
 	registered := h.registered(h.bootToken(token), session)
-	if recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: generation,
-	}, nil); recorder.Code != http.StatusNoContent {
-		h.t.Fatalf("ready %s at generation %d = %d; body %s", token, generation, recorder.Code, recorder.Body)
+	if registered.Generation != generation {
+		h.t.Fatalf("%s runs at generation %d, want %d", token, registered.Generation, generation)
 	}
+	h.readyAt(token, session, registered)
 }
 
 func decodeInto(t *testing.T, recorder *httptest.ResponseRecorder, into any) {

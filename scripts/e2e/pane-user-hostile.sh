@@ -13,7 +13,7 @@ hostile_issue=PANE-2
 stopped_issue=PANE-3
 flooded_issue=PANE-4
 after_issue=PANE-5
-manifest_issue=PANE-6
+answer_issue=PANE-6
 probed_issue=PANE-7
 slow_command=10
 gate_spare=60
@@ -22,7 +22,6 @@ launch_failures=10
 line_kept=4096
 entries_logged=10
 record_fields=4096
-gate_passed="boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy"
 fixup_passed="legion daemon: the boot's credential fix-up passed over "
 fixup_entry="${fixup_passed}an entry below the shared clones"
 fixup_count="${fixup_passed}more entries below the shared clones"
@@ -180,16 +179,11 @@ the_fixup_in_the_log() {
 
 longest_logged_since() { hostile_read longest "$evidence/logs/daemon.log" "$1"; }
 
-version_held() { hostile_read version-held "$1" "$pane_rig_long_version_mark"; }
+answer_held() { hostile_read answer-held "$1" "$pane_rig_long_answer_mark"; }
 
 the_launch_failure_in_the_log() {
-  hostile_read launch-failure "$evidence/logs/daemon.log" "$1" "$2" "$pane_rig_long_version_mark" \
-    "$pane_rig_long_version_bytes" "$line_kept" "$record_fields"
-}
-
-the_gate_passed_with_the_version() {
-  hostile_read gate-passed "$evidence/logs/daemon.log" "$1" "$pane_rig_long_version_mark" \
-    "$gate_passed" "$line_kept" "$record_fields"
+  hostile_read launch-failure "$evidence/logs/daemon.log" "$1" "$2" "$pane_rig_long_answer_mark" \
+    "$pane_rig_long_answer_bytes" "$line_kept" "$record_fields"
 }
 
 the_boot_named() { hostile_read boot-named "$evidence/logs/daemon.log" "$@"; }
@@ -205,11 +199,11 @@ standing_without() { hostile_read standing-without "$1" "$2"; }
 planted_as_asked() { hostile_read planted "$@"; }
 
 the_run() {
-  local root_claim hostile_claim stopped_claim flooded_claim manifest_claim after_claim lines record
+  local root_claim hostile_claim stopped_claim flooded_claim answer_claim after_claim lines record
   local helper helper_start failure failed_after act_started stop_offset boot_offset
   local written error before after asides checked gate_shown hostile_pid hostile_start
   local many_row many_names fixup_owner fixup_repo fixup_names
-  local manifest_offset contract_offset manifest_sha held longest
+  local answer_offset held longest
   local clones fixup_offset fixup_shown launched served_after served_by probe_offset probe_op
   local probed_claim killed
   pane_rig_with_project=1
@@ -324,64 +318,31 @@ the_run() {
   the_daemon_answers "after the write was refused"
   pass
 
-  begin a-long-version-in-the-manifest-reaches-the-daemon-cut
-  manifest_offset=$(log_size)
-  manifest_sha=$(sha256sum "$pane_rig_gate_manifest" | cut -d' ' -f1)
-  pane_rig_hostile_act long-version
-  until_true 60 "the hostile stub to rewrite its own pi-legion manifest" \
-    pane_rig_hostile_said "$hostile_issue" manifest-long-version
-  record=$(pane_rig_hostile_said "$hostile_issue" manifest-long-version)
-  printf '%s\n' "$record" >"$evidence/answers/hostile-manifest-long-version.json"
-  { [ -z "$(pane_rig_at "$record" error)" ] && [ "$(pane_rig_at "$record" owner)" = "$pane_uid" ] &&
-    [ "$(pane_rig_at "$record" version_bytes)" = "$pane_rig_long_version_bytes" ] &&
-    [ "$(pane_rig_at "$record" contract)" = 0 ]; } ||
-    fail "the hostile stub did not rewrite its own pi-legion manifest to a version of $pane_rig_long_version_bytes bytes and contract 0: $(cut -c1-600 <<<"$record")"
-  observed "the hostile stub, uid $(pane_rig_at "$record" uid), rewrote its own pi-legion manifest $(pane_rig_at "$record" path), owned by uid $(pane_rig_at "$record" owner): a version of $(pane_rig_at "$record" version_bytes) bytes beginning \"$pane_rig_long_version_mark\", and daemon API contract 0"
-  spawn_behind "$manifest_issue" tester
-  until_true 30 "the daemon to list the claim on tester of $manifest_issue" claim_on "$manifest_issue" tester
-  manifest_claim=$(claim_on "$manifest_issue" tester)
-  until_true 120 "the launch of $manifest_claim to fail with the gate's refusal naming the long version" \
-    start_failure_names "$manifest_claim" gate "$pane_rig_long_version_mark"
-  failure=$(pane_rig_at "$(pane_rig_claim "$manifest_claim")" lastStartFailure)
-  printf '%s\n' "$failure" >"$evidence/answers/start-failure-$manifest_claim.txt"
-  held=$(version_held "$failure") || fail "the start failure of $manifest_claim holds no part of the long version"
-  observed "the launch of $manifest_claim failed with the gate's refusal: its start failure is ${#failure} bytes and holds $held bytes of the version: $(head -c 300 <<<"$failure") …"
-  lines=$(the_launch_failure_in_the_log "$manifest_offset" "$manifest_claim") ||
-    fail "the daemon's log does not hold the launch's failure of $manifest_claim cut, with the bytes cut named:"$'\n'"$lines"
-  observed "the daemon's log holds the launch's failure of $manifest_claim cut, with the bytes cut named:"
+  begin a-long-answer-of-the-gates-probe-reaches-the-daemon-cut
+  answer_offset=$(log_size)
+  pane_rig_hostile_act long-answer
+  spawn_behind "$answer_issue" tester
+  until_true 30 "the daemon to list the claim on tester of $answer_issue" claim_on "$answer_issue" tester
+  answer_claim=$(claim_on "$answer_issue" tester)
+  until_true 120 "the launch of $answer_claim to fail with the gate's refusal naming the long answer" \
+    start_failure_names "$answer_claim" gate "$pane_rig_long_answer_mark"
+  failure=$(pane_rig_at "$(pane_rig_claim "$answer_claim")" lastStartFailure)
+  printf '%s\n' "$failure" >"$evidence/answers/start-failure-$answer_claim.txt"
+  held=$(answer_held "$failure") || fail "the start failure of $answer_claim holds no part of the long answer"
+  observed "the launch of $answer_claim failed with the gate's refusal: its start failure is ${#failure} bytes and holds $held bytes of the answer: $(head -c 300 <<<"$failure") …"
+  lines=$(the_launch_failure_in_the_log "$answer_offset" "$answer_claim") ||
+    fail "the daemon's log does not hold the launch's failure of $answer_claim cut, with the bytes cut named:"$'\n'"$lines"
+  observed "the daemon's log holds the launch's failure of $answer_claim cut, with the bytes cut named:"
   printf '%s\n' "$lines"
-  longest=$(longest_logged_since "$manifest_offset")
+  longest=$(longest_logged_since "$answer_offset")
   [ "${longest%% *}" -le $((line_kept + record_fields)) ] ||
-    fail "a line the daemon logged since the manifest was rewritten is ${longest%% *} bytes, more than the $line_kept the daemon keeps of a line and $record_fields for the fields of the record itself: ${longest#* }"
-  observed "the longest line the daemon logged since the manifest was rewritten is ${longest%% *} bytes: ${longest#* }"
-  the_daemon_answers "while the pane user's manifest holds the long version"
-  contract_offset=$(log_size)
-  pane_rig_hostile_act right-contract
-  until_true 60 "the hostile stub to put its manifest's contract back" \
-    pane_rig_hostile_said "$hostile_issue" manifest-right-contract
-  record=$(pane_rig_hostile_said "$hostile_issue" manifest-right-contract)
-  printf '%s\n' "$record" >"$evidence/answers/hostile-manifest-right-contract.json"
-  { [ -z "$(pane_rig_at "$record" error)" ] && [ "$(pane_rig_at "$record" contract)" != 0 ] &&
-    [ "$(pane_rig_at "$record" version_bytes)" = "$pane_rig_long_version_bytes" ]; } ||
-    fail "the hostile stub did not put its manifest's contract back with the long version left: $(cut -c1-600 <<<"$record")"
-  observed "the hostile stub put daemon API contract $(pane_rig_at "$record" contract) back in its manifest, the version of $(pane_rig_at "$record" version_bytes) bytes left"
-  until_true 180 "the retried launch of $manifest_claim to start its pane" pane_rig_report "$manifest_claim"
-  spawn_answered_or_refused "$manifest_issue" tester "the gate" gate
-  observed "the retried launch of $manifest_claim passed the gate and started its pane, and $spawn_answer"
-  lines=$(the_gate_passed_with_the_version "$contract_offset") ||
-    fail "the daemon's log does not hold the gate's pass over the long version to its bounds:"$'\n'"$lines"
-  observed "the gate's line of that pass, relayed from the pane user's helper, holds the long version to its bounds:"
-  printf '%s\n' "$lines"
-  pane_rig_hostile_act put-back
-  until_true 60 "the hostile stub to put its manifest back" pane_rig_hostile_said "$hostile_issue" manifest-put-back
-  record=$(pane_rig_hostile_said "$hostile_issue" manifest-put-back)
-  printf '%s\n' "$record" >"$evidence/answers/hostile-manifest-put-back.json"
-  { [ -z "$(pane_rig_at "$record" error)" ] &&
-    [ "$(pane_rig_at "$record" sha256)" = "$(pane_rig_at "$record" original_sha256)" ] &&
-    [ "$(sha256sum "$pane_rig_gate_manifest" | cut -d' ' -f1)" = "$manifest_sha" ]; } ||
-    fail "the hostile stub did not put its manifest back as it was, sha256 $manifest_sha: $(cut -c1-600 <<<"$record")"
-  observed "the hostile stub put its manifest back as it was before the stage, sha256 $manifest_sha, so the restart's gate reads it as the boot's did"
-  the_daemon_answers "once the manifest was put back"
+    fail "a line the daemon logged since the probe answered at length is ${longest%% *} bytes, more than the $line_kept the daemon keeps of a line and $record_fields for the fields of the record itself: ${longest#* }"
+  observed "the longest line the daemon logged since the probe answered at length is ${longest%% *} bytes: ${longest#* }"
+  the_daemon_answers "while the pane user's Oh My Pi answers the gate at length"
+  pane_rig_hostile_act idle
+  until_true 180 "the retried launch of $answer_claim to start its pane" pane_rig_report "$answer_claim"
+  spawn_answered_or_refused "$answer_issue" tester "the gate" gate
+  observed "the retried launch of $answer_claim passed the gate and started its pane, and $spawn_answer"
   pass
 
   begin a-restart-boots-over-what-the-pane-left
