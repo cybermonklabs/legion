@@ -14,7 +14,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree},
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree},
 		Method:     http.MethodPost, Pattern: "/issues/{key}/results", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Record one result of one check, a bearer naming its session in actor. " +

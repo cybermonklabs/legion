@@ -22,5 +22,4 @@ opt/legion/pi-envoy/dist/envoy.js
 opt/legion/pi-envoy/package.json
 opt/legion/pi-legion/dist/legion.js
 opt/legion/pi-legion/package.json
-opt/legion/preload/not-dumpable.ts
 opt/omp/bin/omp
