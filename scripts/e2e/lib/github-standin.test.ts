@@ -168,7 +168,7 @@ beforeAll(async () => {
   proxyUrl = `http://127.0.0.1:${address.port}`;
   implement = await installationToken(1001);
   review = await installationToken(1002);
-}, 45_000);
+});
 
 afterAll(async () => {
   standin?.kill("SIGTERM");
@@ -176,7 +176,7 @@ afterAll(async () => {
   proxy?.close();
   listener?.stop(true);
   rmSync(dir, { recursive: true, force: true });
-}, 45_000);
+});
 
 const logged = () =>
   readFileSync(join(dir, "log.jsonl"), "utf8")
@@ -207,7 +207,7 @@ test("clone and push a branch with git, as the implement App", async () => {
     after: head,
     actor: { login: "legion-implement[bot]" },
   });
-}, 45_000);
+});
 
 test("gh pr create, view, list, checks and diff", async () => {
   const url = await gh(
@@ -241,7 +241,7 @@ test("gh pr create, view, list, checks and diff", async () => {
   ]);
   expect(await gh(implement, "pr", "diff", "1")).toContain("+world");
   expect(await gh(implement, "run", "list")).toContain("ci");
-}, 45_000);
+});
 
 test("a comment, a review with a line comment and its thread", async () => {
   await gh(implement, "pr", "comment", "1", "--body", "Ready for review.");
@@ -295,7 +295,7 @@ test("a comment, a review with a line comment and its thread", async () => {
   const own = await run(["gh", "pr", "review", "1", "-R", repository, "--approve"], implement);
   expect(own.status).not.toBe(0);
   expect(own.err).toContain("your own pull request");
-}, 45_000);
+});
 
 test("a check result is set by the control route, and gh pr merge puts the head on main", async () => {
   const set = (conclusion: string) =>
@@ -328,7 +328,7 @@ test("a check result is set by the control route, and gh pr merge puts the head 
     ["gh", "api", "-X", "DELETE", `repos/${repository}/git/refs/heads/${branch}`],
     implement
   );
-}, 45_000);
+});
 
 test("the listener gets the events, signed", async () => {
   const wanted = [
@@ -354,7 +354,7 @@ test("the listener gets the events, signed", async () => {
       ({ body }) => (body.repository as { full_name: string }).full_name === repository
     )
   ).toBe(true);
-}, 45_000);
+});
 
 test("an unknown route answers 501 and is written to the log", async () => {
   const asked = await fetch(`${http}/repos/${repository}/hooks`);
@@ -375,4 +375,4 @@ test("an unknown route answers 501 and is written to the log", async () => {
   expect(String(missing[2]?.missing)).toContain("contributionsCollection");
   const whole = readFileSync(join(dir, "log.jsonl"), "utf8");
   for (const token of [implement, review]) expect(whole).not.toContain(token);
-}, 45_000);
+});
