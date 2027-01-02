@@ -27,7 +27,7 @@ type Recovered struct {
 
 // Replays says which repeats of a write that kept a point its Recovery answers, and what becomes of the
 // first answer where the server still keeps it. A Recovery answers no repeat of a write that kept no point:
-// such a repeat gets the kept answer as it was kept.
+// such a repeat gets the kept answer as it was kept, and under ReplaysEach it is refused.
 type Replays int
 
 const (
@@ -40,6 +40,15 @@ const (
 	// the recipients of the comment or the message that the answer is.
 	ReplaysMerged
 )
+
+// NotAsReplay is the error of a replay whose caller may not send the write at all, as the actor that it names
+// for example. The server refuses with Err, as it refuses a first request of that caller, and does not mark the
+// refusal as a replay.
+type NotAsReplay struct{ Err error }
+
+func (refusal NotAsReplay) Error() string { return refusal.Err.Error() }
+
+func (refusal NotAsReplay) Unwrap() error { return refusal.Err }
 
 // Recover is the Recovery of an operation that answers an O and whose write keeps a P. replay reads what the
 // write made and answers it as the write did: the server sends the Body of the O at its Status, or at the

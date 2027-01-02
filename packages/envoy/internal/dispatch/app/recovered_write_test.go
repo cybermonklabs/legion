@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -31,6 +32,7 @@ type keptRemark struct {
 	ID     string `json:"id"`
 	Text   string `json:"text"`
 	Advice string `json:"advice,omitempty"`
+	Aside  string `json:"aside,omitempty"`
 }
 
 type newKeptRemark struct {
@@ -68,6 +70,7 @@ type keptRemarks struct {
 	handled, replayed atomic.Int32
 	committed         func()
 	pointless         bool
+	refuses           error
 }
 
 const (
@@ -114,7 +117,7 @@ func (served *keptRemarks) add(ctx context.Context, text string) (*keepRemarkOut
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	remark := keptRemark{Text: text, Advice: "say why"}
+	remark := keptRemark{Text: text, Advice: "say why", Aside: "for its writer"}
 	if err := tx.QueryRow(ctx, `insert into scratch_remarks (text) values ($1) returning id::text`, remark.Text).Scan(&remark.ID); err != nil {
 		return nil, err
 	}
@@ -132,6 +135,9 @@ func (served *keptRemarks) add(ctx context.Context, text string) (*keepRemarkOut
 
 func (served *keptRemarks) read(ctx context.Context, request *routing.Request, point core.DefinitionRecovery) (*keepRemarkOutput, error) {
 	served.replayed.Add(1)
+	if served.refuses != nil {
+		return nil, served.refuses
+	}
 	if project := request.PathValue("key"); project != "ACME" {
 		return nil, apicode.Refuse(apicode.ProjectNotFound, "no project has the key %s", project)
 	}
@@ -208,19 +214,20 @@ func refusedAs(t *testing.T, why string, response *httptest.ResponseRecorder, co
 
 // TestARepeatOfACommittedWriteIsAnsweredFromItsPoint edits a remark after it was written, so that an
 // answer shows whether it was kept or read anew, and repeats the write while its first answer is kept and
-// after that answer was lost.
+// after that answer was lost. The replay leaves the remark's aside out, so only an answer that goes back as
+// it was kept has it.
 func TestARepeatOfACommittedWriteIsAnsweredFromItsPoint(t *testing.T) {
 	t.Parallel()
 	for _, reader := range []string{byTheDecoder, byHuma} {
 		for _, form := range []struct {
-			name         string
-			replays      routing.Replays
-			text, advice string
-			runs         int32
+			name                string
+			replays             routing.Replays
+			text, advice, aside string
+			runs                int32
 		}{
-			{"a replay of a lost answer", routing.ReplaysLost, "first", "say why", 1},
-			{"a replay of each repeat", routing.ReplaysEach, "edited", "", 2},
-			{"a replay with what the kept answer adds", routing.ReplaysMerged, "edited", "say why", 2},
+			{"a replay of a lost answer", routing.ReplaysLost, "first", "say why", "for its writer", 1},
+			{"a replay of each repeat", routing.ReplaysEach, "edited", "", "", 2},
+			{"a replay with what the kept answer adds", routing.ReplaysMerged, "edited", "say why", "", 2},
 		} {
 			t.Run(reader+", "+form.name, func(t *testing.T) {
 				t.Parallel()
@@ -232,7 +239,7 @@ func TestARepeatOfACommittedWriteIsAnsweredFromItsPoint(t *testing.T) {
 				}
 				served.exec(t, `update scratch_remarks set text = 'edited'`)
 				repeatAnswered(t, "the repeat of a kept answer", served.text(t.Context(), "first"), http.StatusCreated,
-					keptRemark{ID: written.ID, Text: form.text, Advice: form.advice}, true)
+					keptRemark{ID: written.ID, Text: form.text, Advice: form.advice, Aside: form.aside}, true)
 				apitest.LoseAnswer(t, served.database, remarkKey)
 				repeatAnswered(t, "the repeat of a lost answer", served.text(t.Context(), "first"), http.StatusCreated,
 					keptRemark{ID: written.ID, Text: "edited"}, false)
@@ -247,6 +254,33 @@ func TestARepeatOfACommittedWriteIsAnsweredFromItsPoint(t *testing.T) {
 					t.Errorf("the handler ran %d times, want once", runs)
 				}
 			})
+		}
+	}
+}
+
+// TestARefusedReplayIsMarkedAsOneUnlessItsCallerMayNotWrite: the refusal's code is the error's own either way.
+func TestARefusedReplayIsMarkedAsOneUnlessItsCallerMayNotWrite(t *testing.T) {
+	t.Parallel()
+	gone := apicode.Refuse(apicode.NotFound, "the remark is gone")
+	for _, reader := range []string{byTheDecoder, byHuma} {
+		for mark, refusal := range map[string]error{"?1": gone, "": routing.NotAsReplay{Err: gone}} {
+			for _, lost := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, marked %q, its answer lost: %t", reader, mark, lost), func(t *testing.T) {
+					t.Parallel()
+					served := newKeptRemarks(t, reader, routing.ReplaysEach)
+					served.refuses = refusal
+					served.text(t.Context(), "first")
+					if lost {
+						apitest.LoseAnswer(t, served.database, remarkKey)
+					}
+					repeat := served.text(t.Context(), "first")
+					refusedAs(t, "the repeat", repeat, apicode.NotFound)
+					if got := repeat.Header().Get(contracts.IdempotencyReplayedHeader); got != mark {
+						t.Errorf("the refusal is marked %q as a replay, want %q", got, mark)
+					}
+					served.wroteOnce(t, "after the repeat")
+				})
+			}
 		}
 	}
 }
@@ -290,6 +324,9 @@ func TestARepeatUnderReplaysEachIsAlwaysAnsweredByTheRecovery(t *testing.T) {
 			repeat := served.text(t.Context(), "first")
 			if form.refused {
 				refusedAs(t, "the repeat", repeat, apicode.KeyCommitted)
+				if strings.Contains(repeat.Body.String(), "for its writer") {
+					t.Errorf("the refusal of the repeat holds the remark: %s", repeat.Body)
+				}
 			} else if repeat.Code != http.StatusCreated || !strings.Contains(repeat.Body.String(), `"text":"first"`) {
 				t.Errorf("the repeat answered %d %s, want the kept answer", repeat.Code, repeat.Body)
 			}

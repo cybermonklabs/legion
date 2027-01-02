@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
@@ -50,6 +52,9 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			var answer routing.Recovered
 			if !humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
 				answer, err = recovery.Answer(ctx, request, point)
+				if _, first := errors.AsType[routing.NotAsReplay](err); first {
+					w.Header().Del(contracts.IdempotencyReplayedHeader)
+				}
 				return err
 			}, s.answersBrokerLookup) {
 				return
