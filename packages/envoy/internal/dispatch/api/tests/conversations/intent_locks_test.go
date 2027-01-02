@@ -74,7 +74,7 @@ func TestEachWriteOfAnIntentWaitsForItsAttemptAndLeavesWhatItsHolderEnded(t *tes
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Url, Clock: clocktest.Held(),
+		Envoy: listener.Envoy, Clock: clocktest.Held(),
 	})
 	for index := range conversations.IntentWritesForTest(served.Server, model.DeliveryIntent{}) {
 		for _, attempt := range []struct {
@@ -123,7 +123,7 @@ func TestAStopRunsBesideEachWriteOfAnIntentWithNoDeadlock(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Url, Clock: clocktest.Held(),
+		Envoy: listener.Envoy, Clock: clocktest.Held(),
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A Stop beside the relay", "Spec")
 	for index := range conversations.IntentWritesForTest(served.Server, model.DeliveryIntent{}) {
@@ -175,7 +175,7 @@ func TestAStopLocksItsAttemptsInTheOrderOfTheirPosts(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Url, Clock: clocktest.Held(),
+		Envoy: listener.Envoy, Clock: clocktest.Held(),
 	})
 	posts := make([]string, 3)
 	for index := range posts {
