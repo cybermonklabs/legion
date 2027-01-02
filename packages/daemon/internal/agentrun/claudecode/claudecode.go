@@ -77,6 +77,8 @@ type Claude struct {
 	over     []turn
 	spent    float64
 	children map[acp.SessionId]bool
+	listed   []listed
+	paused   map[string]paused
 	mode     string
 	model    string
 	jobs     []agentrun.Job
@@ -108,7 +110,7 @@ func Prepare(settings Settings) (*Claude, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), paused: make(map[string]paused), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
 }
 
 // UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
@@ -185,7 +187,8 @@ func (c *Claude) Command() agentrun.Command {
 // Open opens the conversation, and lets Claude Code use each tool without a question.
 func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
 	c.mu.Lock()
-	c.tasks, c.taskEnded = 0, false
+	c.tasks, c.taskEnded, c.listed = 0, false, nil
+	clear(c.paused)
 	c.mu.Unlock()
 	meta, err := acp.NewMeta(c.meta())
 	if err != nil {
@@ -259,6 +262,8 @@ func (c *Claude) meta() map[string]any {
 	}
 }
 
+func (c *Claude) Forks(offered *acp.SessionForkCapabilities) bool { return offered != nil }
+
 // Fork gives a copy without any tool, on the same model route. Claude Code runs the hooks of its settings also in
 // such a copy, so they are off too.
 func (c *Claude) Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error) {
@@ -311,6 +316,9 @@ func (c *Claude) Asks() bool { return true }
 
 // Keeps is false: Claude Code forgets what a stop left unread.
 func (c *Claude) Keeps() bool { return false }
+
+// Joins is false: Claude Code keeps each block of a request, and sends a message again under the ID of its row.
+func (c *Claude) Joins() bool { return false }
 
 // PlanSetting names the permission mode, which has the plan mode as one of its values.
 func (c *Claude) PlanSetting() acp.SessionConfigId { return modeOption }

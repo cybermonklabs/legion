@@ -39,8 +39,10 @@ type shownMessage struct {
 	Author          *shownAuthor   `json:"author,omitempty"`
 	State           *sendState     `json:"state,omitempty"`
 	Model           string         `json:"model,omitempty"`
+	TakeBackCursor  string         `json:"takeBackCursor,omitempty"`
 	Pictures        []shownPicture `json:"images,omitempty"`
 	PicturesOmitted int            `json:"imagesOmitted,omitempty"`
+	Jobs            []shownJob     `json:"backgroundJobs,omitempty"`
 }
 
 type shownAuthor struct {
@@ -123,7 +125,9 @@ type subagentRow struct {
 	Activity         string `json:"activity,omitempty"`
 	StartedAt        int64  `json:"startedAt,omitempty"`
 	EndedAt          int64  `json:"endedAt,omitempty"`
+	ToolCount        *int64 `json:"toolCount,omitempty"`
 	TranscriptCursor string `json:"transcriptCursor,omitempty"`
+	ToolCallID       string `json:"toolCallId,omitempty"`
 }
 
 type contextFrame struct {
@@ -135,6 +139,7 @@ type contextFrame struct {
 type settingsFrame struct {
 	head
 	Reported bool      `json:"reported"`
+	Settable bool      `json:"settable"`
 	Model    string    `json:"model,omitempty"`
 	Models   []string  `json:"models"`
 	Thinking *thinking `json:"thinking"`
@@ -240,7 +245,7 @@ func (f *fold) rowFrame(r *row) json.RawMessage {
 func (f *fold) shownRow(r *row, limit int) messageFrame {
 	message := shownMessage{
 		ID: r.id, Role: "assistant", At: r.at, HistoryTie: fmt.Sprintf("%042dA", r.first), Parts: make([]any, 0, len(r.parts)),
-		Streaming: r.streaming, EventKind: r.event, DeliveryID: r.deliveryID, Author: r.author, State: r.state, Model: r.model,
+		Streaming: r.streaming, EventKind: r.event, DeliveryID: r.deliveryID, Author: r.author, State: r.state, Model: r.model, TakeBackCursor: r.takeBack, Jobs: r.jobs,
 	}
 	if r.user {
 		message.Role = "user"
@@ -271,7 +276,7 @@ func (f *fold) shownRow(r *row, limit int) messageFrame {
 
 func (f *fold) pictures(pictures []picture) (shown []shownPicture, omitted int) {
 	for _, p := range pictures {
-		cursor := place{log: f.log.name, line: p.line, picture: p.index, session: f.session}.cursor()
+		cursor := place{log: f.log.nameFor(f.session), line: p.line, picture: p.index, session: f.session}.cursor()
 		if len(shown) == contracts.AgentStreamImages || cursor == "" || p.mimeType == "" || len(p.mimeType) > contracts.AgentStreamImageTypeChars {
 			omitted++
 			continue

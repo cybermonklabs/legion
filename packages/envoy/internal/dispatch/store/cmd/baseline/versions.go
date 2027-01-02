@@ -20,6 +20,18 @@ type versionRows struct {
 	versions []string
 }
 
+func (v versionRows) recorded() (map[int]bool, error) {
+	recorded := map[int]bool{}
+	for _, text := range v.versions {
+		version, err := strconv.Atoi(text)
+		if err != nil {
+			return nil, fmt.Errorf("C0 records the version %q, which is no number", text)
+		}
+		recorded[version] = true
+	}
+	return recorded, nil
+}
+
 func (v versionRows) cell(version, column string) (*string, bool) {
 	i := slices.Index(v.columns, column)
 	row, ok := v.rows[version]

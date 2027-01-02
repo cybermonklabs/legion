@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	acp "github.com/coder/acp-go-sdk"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legionacp"
 )
@@ -45,6 +47,7 @@ type fold struct {
 	whole   bool
 
 	last      int64
+	stale     bool
 	came      int64
 	at        int64
 	rows      []*row
@@ -72,12 +75,21 @@ type fold struct {
 	state map[string]stateFrame
 	kids  []*subagent
 	names map[string]string
+	jobs  map[string]job
 }
 
 type logID struct {
-	name  string
-	root  string
-	start int64
+	name      string
+	root      string
+	start     int64
+	takenBack int64
+}
+
+func (l logID) nameFor(session string) string {
+	if l.takenBack == 0 || session != "" && session != l.root {
+		return l.name
+	}
+	return fmt.Sprintf("%s~%d", l.name, l.takenBack)
 }
 
 func (log logID) loaded(came int64) bool { return came < log.start }
@@ -95,11 +107,13 @@ type row struct {
 	user       bool
 	event      string
 	said       string
-	message    string
+	sent       sending
 	deliveryID string
 	author     *shownAuthor
 	state      *sendState
 	model      string
+	takeBack   string
+	jobs       []shownJob
 }
 
 type part struct {
@@ -160,6 +174,9 @@ type subagent struct {
 	agent     string
 	state     string
 	activity  string
+	call      string
+	tools     *int64
+	reported  bool
 	startedAt int64
 	endedAt   int64
 	own       bool
@@ -206,11 +223,21 @@ func (f *fold) add(l line) {
 		f.event(l, "", "notice", cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
 	case "_message_state":
 		f.messageState(l)
+	case legionacp.UpdateShellStarted, legionacp.UpdateShellEnded:
+		f.shell(l)
 	case legionacp.UpdateTurnStarted:
 		f.closeReply(l)
 		f.turn(l.number, u.Turn)
 	case legionacp.UpdateTurnComplete, legionacp.UpdateSessionEnded:
 		f.endTurn(l, u.stops())
+	case legionacp.UpdateSessionRewound:
+		f.endTurn(l, true)
+		f.stale = f.stale || l.number > f.log.takenBack
+	case legionacp.UpdateCursor:
+		if r := f.sent[u.Meta.DeliveryID]; r != nil && r.author != nil && r.author.Kind == "user" && u.Capabilities != nil && u.Capabilities.Rewind != nil && len(u.Cursor) <= contracts.AgentStreamHistoryCursorBytes {
+			r.takeBack = u.Cursor
+			r.touch(l)
+		}
 	case "plan", "plan_update":
 		if entries, ok := u.plan(); ok {
 			f.planChange(l, entries)
@@ -308,20 +335,29 @@ func (f *fold) closeReply(l line) {
 
 func (f *fold) userMessage(l line, saved bool) {
 	u := l.update
-	if u.Meta.DeliveryID+u.Meta.ActingFor == "" && strings.HasPrefix(wordsOf(readBlocks(u.Content)), claudeInterrupted) {
+	unnamed := u.Meta.DeliveryID+u.Meta.ActingFor == ""
+	if unnamed && strings.HasPrefix(wordsOf(readBlocks(u.Content)), claudeInterrupted) {
 		return
 	}
 	r := f.writing
-	if r == nil || u.MessageID == "" || r.message != u.MessageID {
+	if r == nil || u.MessageID == "" || r.sent != u.sending() {
 		if saved {
 			f.endPart(l.number - 1)
+		}
+		if unnamed {
+			text := wordsOf(readBlocks(u.Content))
+			if jobs := endedJobs(text); jobs != nil {
+				r = f.jobsEnded(l, text, jobs)
+				r.sent, f.writing = u.sending(), r
+				return
+			}
 		}
 		id := u.Meta.DeliveryID
 		if u.Meta.ActingFor != "" {
 			id = cmp.Or(id, u.MessageID)
 		}
 		r = f.sentRow(l, id)
-		r.message = u.MessageID
+		r.sent = u.sending()
 		f.writing = r
 	}
 	r.touch(l)
@@ -376,6 +412,24 @@ func (f *fold) messageState(l line) {
 		r.state = &sendState{l.at, name, capText(cmp.Or(reason, u.Reason), contracts.AgentStreamStopReasonChars)}
 	}
 	r.touch(l)
+}
+
+func (f *fold) dropSent(id string) {
+	sent := f.sent[id]
+	delete(f.sent, id)
+	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return r == sent })
+}
+
+func (f *fold) shell(l line) {
+	u := l.update
+	f.dropSent(u.MessageID)
+	text := "!" + u.Command
+	if u.Kind == legionacp.UpdateShellEnded {
+		text = u.Report(text)
+	}
+	r := f.sentRow(l, u.MessageID)
+	r.id = "u:" + u.MessageID
+	r.add(textPart, "", text)
 }
 
 func (f *fold) event(l line, key, kind, heading, body string) *row {
@@ -492,6 +546,10 @@ func (f *fold) learnModel(model string) {
 
 func (f *fold) toolCall(l line, begins bool) {
 	u := l.update
+	if u.Meta.TaskEnded != "" {
+		f.event(l, "", "notice", taskEndHeading, u.Meta.TaskEnded)
+		return
+	}
 	c := f.calls[u.ToolCallID]
 	if c == nil {
 		loaded := f.log.loaded(l.came)
@@ -515,6 +573,7 @@ func (f *fold) toolCall(l line, begins bool) {
 		c.row.touch(l)
 	}
 	output := c.take(l, ends || c.ended != 0)
+	f.jobSaid(l, c, output)
 	f.taskProgress(l, output)
 	if ends {
 		c.failed = c.failed || u.Status == "failed" || u.Status == "" && u.Meta.Exit.Code != nil && *u.Meta.Exit.Code != 0
@@ -578,6 +637,10 @@ func (c *call) take(l line, ended bool) toolOutput {
 	u := l.update
 	if u.Meta.Output != nil {
 		c.streamed.add(u.Meta.Output.Data, contracts.AgentStreamToolChars)
+	}
+	if u.Meta.Whole != nil {
+		c.streamed, c.output, c.cut = capped{}, "", false
+		c.streamed.add(u.Meta.Whole.Data, contracts.AgentStreamToolChars)
 	}
 	output, words := readToolOutput(u, ended)
 	if words != "" {
@@ -670,14 +733,14 @@ func (f *fold) planChange(l line, entries []planEntry) {
 }
 
 func (f *fold) settings(l line) {
-	frame := settingsFrame{head: f.head("settings", l.number), Reported: true, Models: []string{}}
+	frame := settingsFrame{head: f.head("settings", l.number), Reported: true, Settable: true, Models: []string{}}
 	for _, option := range l.update.ConfigOptions {
 		current, _ := option.CurrentValue.(string)
 		switch option.Category {
-		case "model":
+		case acp.SessionConfigOptionCategoryModel:
 			frame.Model, frame.Models = current, values(option.Options)
 			f.learnModel(current)
-		case "thought_level":
+		case acp.SessionConfigOptionCategoryThoughtLevel:
 			frame.Thinking = &thinking{Level: current, Levels: values(option.Options)}
 		}
 	}
@@ -733,6 +796,7 @@ func (f *fold) subagentUpdate(l line) {
 	kid := f.addKid(u.SessionID, l.came)
 	kid.own = true
 	kid.name(u.Title, u.Description)
+	kid.call, kid.tools = cmp.Or(u.Meta.Omp.ToolCallID, kid.call), cmp.Or(u.Meta.Omp.ToolCount, kid.tools)
 	var state struct {
 		State      string `json:"state"`
 		StopReason string `json:"stopReason"`
@@ -759,14 +823,24 @@ func (s *subagent) set(state string, at int64) {
 	s.state = cmp.Or(state, "failed")
 	s.endedAt = 0
 	if s.ended() {
-		s.endedAt = at
+		s.endedAt, s.activity = at, ""
+	}
+}
+
+func (s *subagent) progress(call string, task taskProgress) {
+	if s.title == "" {
+		s.title = capText(strings.Join(strings.Fields(task.Assignment), " "), contracts.AgentStreamWorkTextChars)
+	}
+	s.call, s.tools, s.reported = call, cmp.Or(task.ToolCount, s.tools), true
+	if !s.ended() {
+		s.activity = task.activity()
 	}
 }
 
 func (s *subagent) ended() bool { return s.state != "pending" && s.state != "running" }
 
 func (f *fold) childLine(l line) {
-	if kid := f.kid(l.session); kid != nil && l.update.Kind == "tool_call" {
+	if kid := f.kid(l.session); kid != nil && !kid.reported && l.update.Kind == "tool_call" {
 		kid.activity = capText(l.update.Title, contracts.AgentStreamWorkTextChars)
 		f.subagents(l.number)
 	}
@@ -774,16 +848,21 @@ func (f *fold) childLine(l line) {
 
 func (f *fold) taskProgress(l line, output toolOutput) {
 	changed := false
-	for _, task := range slices.Concat(output.Details.Progress, output.Details.Jobs) {
+	for i, task := range slices.Concat(output.Details.Progress, output.Details.Jobs) {
 		kid := f.kid(task.ID)
-		if task.ID == "" || kid == nil && task.Agent == "" || kid != nil && kid.own {
+		if task.ID == "" || kid == nil && task.Agent == "" {
 			continue
 		}
 		kid = f.addKid(task.ID, l.came)
-		kid.name(task.Description, task.Agent)
-		state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
-		if state = cmp.Or(state, "incomplete"); state != kid.state {
-			kid.set(state, l.came)
+		if !kid.own {
+			kid.name(task.Description, task.Agent)
+			state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
+			if state = cmp.Or(state, "incomplete"); state != kid.state {
+				kid.set(state, l.came)
+			}
+		}
+		if i < len(output.Details.Progress) {
+			kid.progress(l.update.ToolCallID, task)
 		}
 		changed = true
 	}
@@ -802,11 +881,11 @@ func (f *fold) subagents(number int64) {
 		return true
 	})
 	kept = kept[max(0, more):]
-	frame := subagentsFrame{head: f.head("subagents", number), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
+	frame := subagentsFrame{head: f.head("subagents", max(number, f.log.takenBack)), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
 	for _, kid := range kept {
 		shown := subagentRow{
 			ID: kid.id, Title: cmp.Or(kid.title, capText(kid.id, contracts.AgentStreamWorkTextChars)), State: kid.state,
-			Agent: kid.agent, Activity: kid.activity,
+			Agent: kid.agent, Activity: kid.activity, ToolCount: kid.tools, ToolCallID: kid.call,
 			StartedAt: kid.startedAt, EndedAt: kid.endedAt,
 		}
 		if kid.own {
@@ -854,6 +933,7 @@ func (f *fold) forget(rows int) {
 		}
 	}
 	f.done = slices.DeleteFunc(f.done, func(c *call) bool { return !shown(c.ended) })
+	maps.DeleteFunc(f.jobs, func(_ string, j job) bool { return j.ended != 0 && !shown(j.ended) })
 	text := 0
 	for _, c := range slices.SortedFunc(maps.Values(f.calls), func(a, b *call) int { return cmp.Compare(b.said, a.said) }) {
 		if c.ended == 0 || shown(c.ended) {

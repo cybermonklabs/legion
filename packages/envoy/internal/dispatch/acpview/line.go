@@ -2,13 +2,17 @@ package acpview
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"strings"
 	"unicode/utf8"
 
+	acp "github.com/coder/acp-go-sdk"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/legionacp"
 )
 
 type line struct {
@@ -39,6 +43,8 @@ type update struct {
 	ConfigOptions     []configOption  `json:"configOptions"`
 	AvailableCommands []command       `json:"availableCommands"`
 	SessionID         string          `json:"sessionId"`
+	Cursor            string          `json:"cursorId"`
+	Capabilities      *capabilities   `json:"capabilities"`
 	Description       string          `json:"description"`
 	State             json.RawMessage `json:"state"`
 	Prompt            []block         `json:"prompt"`
@@ -50,31 +56,61 @@ type update struct {
 	Recipient         string          `json:"recipientSessionId"`
 	Turn              string          `json:"turn"`
 	StopReason        string          `json:"stopReason"`
-	Meta              updateMeta      `json:"_meta"`
+	Command           string          `json:"command"`
+	legionacp.ShellResult
+	Meta updateMeta `json:"_meta"`
+}
+
+type sending struct{ message, delivery, writer string }
+
+func (u update) sending() sending {
+	return sending{u.MessageID, u.Meta.DeliveryID, u.Meta.ActingFor}
 }
 
 type updateMeta struct {
-	ActingFor  string `json:"dev.theorem.legion/actingFor"`
-	DeliveryID string `json:"dev.theorem.legion/deliveryId"`
-	Turn       string `json:"dev.theorem.legion/turn"`
-	Model      string `json:"_claude/model"`
+	ActingFor  string   `json:"dev.theorem.legion/actingFor"`
+	DeliveryID string   `json:"dev.theorem.legion/deliveryId"`
+	Turn       string   `json:"dev.theorem.legion/turn"`
+	From       int64    `json:"dev.theorem.legion/from"`
+	Gone       []string `json:"dev.theorem.legion/deliveryIds"`
+	Model      string   `json:"_claude/model"`
 	Claude     struct {
 		ToolName string `json:"toolName"`
 	} `json:"claudeCode"`
-	Output *struct {
+	TaskEnded string `json:"dev.theorem.legion/taskEnded"`
+	Output    *struct {
 		Data string `json:"data"`
 	} `json:"terminal_output_delta"`
+	Whole *struct {
+		Data string `json:"data"`
+	} `json:"terminal_output"`
 	Terminal struct {
 		Cwd string `json:"cwd"`
 	} `json:"terminal_info"`
 	Exit *struct {
 		Code *int `json:"exit_code"`
 	} `json:"terminal_exit"`
+	Omp struct {
+		ToolCallID string `json:"toolCallId"`
+		ToolCount  *int64 `json:"toolCount"`
+	} `json:"omp"`
+}
+
+type capabilities struct {
+	Rewind json.RawMessage `json:"rewind"`
 }
 
 type planEntry struct {
-	Content string `json:"content"`
-	Status  string `json:"status"`
+	Content string        `json:"content"`
+	Status  string        `json:"status"`
+	Phase   string        `json:"phase,omitempty"`
+	Meta    planEntryMeta `json:"_meta,omitzero"`
+}
+
+type planEntryMeta struct {
+	Omp struct {
+		Phase string `json:"phase"`
+	} `json:"omp"`
 }
 
 func (u update) plan() ([]planEntry, bool) {
@@ -82,7 +118,11 @@ func (u update) plan() ([]planEntry, bool) {
 	if u.Kind == "plan_update" {
 		entries = u.Plan.Entries
 	}
-	return append([]planEntry{}, entries...), u.Kind == "plan" || u.Plan.Type == "items"
+	plan := append([]planEntry{}, entries...)
+	for i := range plan {
+		plan[i].Phase, plan[i].Meta = plan[i].Meta.Omp.Phase, planEntryMeta{}
+	}
+	return plan, u.Kind == "plan" || u.Plan.Type == "items"
 }
 
 type planContent struct {
@@ -91,9 +131,10 @@ type planContent struct {
 }
 
 type configOption struct {
-	Category     string         `json:"category"`
-	CurrentValue any            `json:"currentValue"`
-	Options      []configChoice `json:"options"`
+	ID           string                          `json:"id"`
+	Category     acp.SessionConfigOptionCategory `json:"category"`
+	CurrentValue any                             `json:"currentValue"`
+	Options      []configChoice                  `json:"options"`
 }
 
 type configChoice struct {
@@ -191,15 +232,34 @@ type toolOutput struct {
 	Details struct {
 		Progress []taskProgress `json:"progress"`
 		Jobs     []taskProgress `json:"jobs"`
+		Async    struct {
+			JobID string `json:"jobId"`
+			Type  string `json:"type"`
+			State string `json:"state"`
+		} `json:"async"`
+		WallTimeMs float64 `json:"wallTimeMs"`
 	} `json:"details"`
 }
 
 type taskProgress struct {
-	ID          string `json:"id"`
-	Type        string `json:"type"`
-	Agent       string `json:"agent"`
-	Status      string `json:"status"`
-	Description string `json:"description"`
+	ID                string `json:"id"`
+	Type              string `json:"type"`
+	Agent             string `json:"agent"`
+	Status            string `json:"status"`
+	Description       string `json:"description"`
+	Assignment        string `json:"assignment"`
+	ToolCount         *int64 `json:"toolCount"`
+	CurrentTool       string `json:"currentTool"`
+	CurrentToolArgs   string `json:"currentToolArgs"`
+	CurrentToolIntent string `json:"currentToolIntent"`
+}
+
+func (p taskProgress) activity() string {
+	doing, _, _ := strings.Cut(strings.TrimSpace(cmp.Or(p.CurrentToolIntent, p.CurrentToolArgs)), "\n")
+	if p.CurrentTool == "" || doing == "" {
+		return p.CurrentTool
+	}
+	return capText(p.CurrentTool+": "+doing, contracts.AgentStreamWorkTextChars)
 }
 
 func readToolOutput(u update, ended bool) (output toolOutput, words string) {

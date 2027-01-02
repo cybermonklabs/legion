@@ -18,6 +18,7 @@ export interface DispatchMarks {
   readonly model?: string;
   readonly sendAgainBody?: string;
   readonly sendStatus?: string;
+  readonly takeBack?: string;
   readonly turn?: string;
   readonly withdrawnBody?: string;
 }
@@ -59,6 +60,7 @@ export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): Di
     model: typeof custom.model === "string" ? custom.model : undefined,
     sendAgainBody: typeof custom.sendAgainBody === "string" ? custom.sendAgainBody : undefined,
     sendStatus: typeof custom.sendStatus === "string" ? custom.sendStatus : undefined,
+    takeBack: typeof custom.takeBack === "string" ? custom.takeBack : undefined,
     turn: typeof custom.turn === "string" ? custom.turn : undefined,
     withdrawnBody: typeof custom.withdrawnBody === "string" ? custom.withdrawnBody : undefined,
   };

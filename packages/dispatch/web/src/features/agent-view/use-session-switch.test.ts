@@ -5,6 +5,7 @@ import {
   type MessageRead,
   NO_LIVE_SESSION,
 } from "@legion/contracts";
+import type { AgentStreamSettingsReported } from "@legion/contracts/agent-stream";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { useMemo } from "react";
 import { agentRow, movedMessage } from "../../__tests__/comment-fixture";
@@ -14,6 +15,7 @@ import {
   type SessionSwitch,
   type SwitchRequest,
   type SwitchStatus,
+  typedSwitch,
   useSessionSwitch,
 } from "./use-session-switch";
 
@@ -132,6 +134,19 @@ test("a switch is pending until the session's reply, which it then quotes as a p
     thread: [{ message: sent, replies: [reply("r1", "s1", "Model set to anthropic/model-b.")] }],
   });
   expect(hook.result.current.status).toEqual(answered("r1", "Model set to anthropic/model-b."));
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a change of an agent over ACP whose answer Dispatch lost points at the header alone", async () => {
+  const hook = renderSwitch();
+  await act(async () => {
+    await hook.result.current.run({ ...HIGH, settable: true }, async () => null);
+  });
+  expect(hook.result.current.status).toEqual(
+    words(
+      "Dispatch lost the answer to the change. The header shows the model and thinking level the session last reported."
+    )
+  );
   expect(hook.result.current.pending).toBe(false);
 });
 
@@ -302,7 +317,9 @@ test("a stop that withdraws an accepted delivery replaces its stored failure", a
     attempt({ ...failedFields, withdrawn_at: "2026-10-25T10:00:05Z" }),
   ]);
   hook.rerender({ thread: [{ message: withdrawn, replies: [] }] });
-  expect(hook.result.current.status).toEqual(words("A stop withdrew this message before it ran."));
+  expect(hook.result.current.status).toEqual(
+    words("This message was withdrawn. The agent does not have it.")
+  );
   expect(hook.result.current.pending).toBe(false);
 });
 
@@ -318,7 +335,9 @@ test("a send Dispatch answers with a withdrawn attempt says a stop withdrew it",
     }),
   ]);
   await pick(hook, MODEL_B, withdrawn);
-  expect(hook.result.current.status).toEqual(words("A stop withdrew this message before it ran."));
+  expect(hook.result.current.status).toEqual(
+    words("This message was withdrawn. The agent does not have it.")
+  );
   expect(hook.result.current.pending).toBe(false);
 });
 
@@ -410,4 +429,60 @@ test("a send Dispatch refuses drops the switch and hands the refusal back", asyn
   expect(refusal).toEqual(new Error("only a person can send this"));
   expect(hook.result.current.status).toBeUndefined();
   expect(hook.result.current.pending).toBe(false);
+});
+
+const OFFERED: AgentStreamSettingsReported = {
+  kind: "settings",
+  model: "opus",
+  models: ["default", "opus", "haiku"],
+  reported: true,
+  seq: 1,
+  settable: true,
+  thinking: { level: "default", levels: ["default", "low", "High"] },
+  v: 1,
+};
+
+const UNREPORTED = { kind: "settings", reported: false, seq: 1, v: 1 } as const;
+
+for (const [body, kind, value] of [
+  ["/model haiku", "model", "haiku"],
+  ["/effort low", "thinking", "low"],
+  ["  /effort\thigh\n", "thinking", "High"],
+] as const) {
+  test(`${JSON.stringify(body)} changes the setting to a value that the agent offers`, () => {
+    expect(typedSwitch(body, OFFERED)).toEqual({ kind, settable: true, value });
+  });
+}
+
+for (const body of [
+  "/model",
+  "/effort low now",
+  "Use /effort low.",
+  "/models haiku",
+  "//model x",
+]) {
+  test(`${JSON.stringify(body)} is words for the agent`, () => {
+    expect(typedSwitch(body, OFFERED)).toBeUndefined();
+  });
+}
+
+test("a switch for a session whose settings the page cannot set is words", () => {
+  const { settable, ...plugin } = OFFERED;
+  expect(settable).toBe(true);
+  for (const settings of [plugin, UNREPORTED, undefined]) {
+    expect(typedSwitch("/effort low", settings)).toBeUndefined();
+  }
+});
+
+test("a value that the agent does not offer names what it offers", () => {
+  expect(typedSwitch("/model gpt-9", OFFERED)).toEqual({
+    notOffered: "Nothing was sent. The agent has no model gpt-9. It offers default, opus, haiku.",
+  });
+  expect(typedSwitch("/effort low", { ...OFFERED, thinking: null })).toEqual({
+    notOffered: "Nothing was sent. The agent offers no thinking level to choose.",
+  });
+  const models = Array.from({ length: 23 }, (_, index) => `m${index}`);
+  expect(typedSwitch("/model gpt-9", { ...OFFERED, models })).toEqual({
+    notOffered: `Nothing was sent. The agent has no model gpt-9. It offers ${models.slice(0, 20).join(", ")} and 3 more.`,
+  });
 });

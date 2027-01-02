@@ -668,6 +668,18 @@ export function agentMessageRequest(
   };
 }
 
+export function agentRewindRequest(
+  sessionID: string,
+  input: Body<"/api/v2/agents/{session_id}/rewinds", "post">
+) {
+  return writeRequest(
+    "post",
+    "/api/v2/agents/{session_id}/rewinds",
+    { session_id: sessionID },
+    input
+  );
+}
+
 export function issueMessageRequest(
   key: string,
   input: Body<"/api/v1/issues/{key}/messages", "post">
@@ -680,6 +692,19 @@ export function isMessageRouteRequest(request: Pick<WriteRequest, "method" | "pa
     request.method === "POST" && /^\/api\/v1\/(agents|issues)\/[^/]+\/messages$/.test(request.path)
   );
 }
+
+export function agentSettingRequest(
+  sessionID: string,
+  input: Body<"/api/v2/agents/{session_id}/settings", "patch">
+) {
+  return writeRequest(
+    "patch",
+    "/api/v2/agents/{session_id}/settings",
+    { session_id: sessionID },
+    input
+  );
+}
+
 export function interruptRequest(
   sessionID: string,
   input: Body<"/api/v2/agents/{session_id}/interrupts", "post">
@@ -817,7 +842,7 @@ export function credentialDismissalRequest(recordId: string): WriteRequest<void>
 }
 
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
-  return writeRequest("delete", "/api/v1/asks/{id}/followers/{session_id}", {
+  return writeRequest("delete", "/api/v2/asks/{id}/followers/{session_id}", {
     id,
     session_id: sessionId,
   }) as WriteRequest<void>;
@@ -2360,7 +2385,7 @@ export class DispatchApiClient {
 
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
     return this.read(
-      "/api/v1/agents/{session_id}/stream/history",
+      "/api/v2/agents/{session_id}/stream/history",
       { session_id: sessionID },
       { before },
       { signal, ...(before === AGENT_STREAM_HISTORY_PROBE && { headers: probesHistory }) }

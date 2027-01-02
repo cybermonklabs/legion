@@ -221,6 +221,8 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		tracer = multitracer.New(statements, queryTracer)
 	}
 	agentStream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	agentStream.SetTakeBack(apitest.InterruptTestSession, nil, nil)
+	agentStream.SetAnswer(apitest.InterruptTestSession, nil)
 	principals := &apitest.OnePrincipalIdentity{LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal}
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
@@ -235,6 +237,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		TestHooks:                apitest.RouteTourTestHooks,
 		DuplicateBound:           apitest.NearCopyVerdictBound(t),
 		EnvoyURL:                 listenerURL,
+		EnvoyTimeout:             apitest.PastTheRun,
 		App:                      &auth.AppConfig{ClientID: apitest.TourOAuthClient, PEM: pemText},
 		GithubAPIBase:            githubURL,
 		GithubOAuth:              githuboauth.New(apitest.TourOAuthClient, "tour-oauth-secret", githubURL, githubURL),

@@ -216,6 +216,42 @@ user (system Unknown writer)
   text: Typed.`)
 }
 
+func TestANoteAndTheMessageThatItWentWithAreTwoRows(t *testing.T) {
+	t.Parallel()
+	sent := func(message int, words, writer, delivery string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"user_message_chunk","messageId":"own-%d","content":{"type":"text","text":%q},"_meta":{"dev.theorem.legion/actingFor":%q,"dev.theorem.legion/deliveryId":%q}}`,
+			message, words, writer, delivery)
+	}
+	const ana = "person:ana@example.com"
+	for name, tc := range map[string]struct{ writer, delivery, want string }{
+		"a note of Legion":     {"legion", "n", "user (message n0) (system Legion)"},
+		"a note of no writer":  {"", "", "user (system Unknown writer)"},
+		"a note of the writer": {ana, "n", "user (message n0) (user ana@example.com)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			both := func(i int) {
+				delivery := tc.delivery
+				if delivery != "" {
+					delivery += fmt.Sprint(i)
+				}
+				l.load(sent(i, "Your job ended.", tc.writer, delivery), sent(i, "Go on.", ana, fmt.Sprint("d", i, "@2")), sent(i, "Do it all.", ana, fmt.Sprint("d", i, "@2")))
+			}
+			both(0)
+			newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+` + tc.want + `
+  text: Your job ended.
+user (message d0) (user ana@example.com)
+  text: Go on.
+  text: Do it all.`)
+			for i := range 9 {
+				both(i + 1)
+			}
+			partsOfSizesGiveTheWhole(t, l, partSize{2, 400}, partSize{3, 900})
+		})
+	}
+}
+
 func TestATurnThatFailedSaysSo(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -400,7 +436,7 @@ func TestTheStateBesideTheConversation(t *testing.T) {
 	l.say(programSession,
 		`{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Shorten it","input":null},{"name":"two words","description":"no"}]}`,
 		`{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","category":"mode","type":"select","currentValue":"plan","options":[]},{"id":"model","category":"model","type":"select","currentValue":"gpt-x","options":[{"value":"gpt-x","name":"X"},{"group":"g","name":"More","options":[{"value":"gpt-y","name":"Y"}]}]},{"id":"effort","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}`,
-		`{"sessionUpdate":"plan","entries":[{"content":"Read","priority":"high","status":"completed"},{"content":"Write","priority":"high","status":"in_progress"}]}`,
+		`{"sessionUpdate":"plan","entries":[{"content":"Read","priority":"high","status":"completed"},{"content":"Write","priority":"high","status":"in_progress","_meta":{"omp":{"phase":"Work"}}}]}`,
 		`{"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"p","content":"# Plan"}}`,
 		`{"sessionUpdate":"usage_update","used":500,"size":1000}`,
 		said("m1", "Hi."),
@@ -408,8 +444,8 @@ func TestTheStateBesideTheConversation(t *testing.T) {
 	page := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames)
 	for kind, want := range map[string]string{
 		"commands": `{"commands":[{"description":"Shorten it","name":"compact","source":"prompt"}]}`,
-		"settings": `{"model":"gpt-x","models":["gpt-x","gpt-y"],"reported":true,"thinking":{"level":"low","levels":["low","high"]}}`,
-		"plan":     `{"entries":[{"content":"Read","status":"completed"},{"content":"Write","status":"in_progress"}]}`,
+		"settings": `{"model":"gpt-x","models":["gpt-x","gpt-y"],"reported":true,"settable":true,"thinking":{"level":"low","levels":["low","high"]}}`,
+		"plan":     `{"entries":[{"content":"Read","status":"completed"},{"content":"Write","phase":"Work","status":"in_progress"}]}`,
 		"context":  `{"contextWindow":1000,"tokens":500}`,
 	} {
 		if got, _ := json.Marshal(page.state[kind]); string(got) != want {
@@ -506,6 +542,87 @@ assistant
 	}
 }
 
+func TestASubagentOfOhMyPiIsTitledByItsTaskAndCountsItsTools(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	task := func(fields string) string {
+		return `{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress","rawOutput":{"content":[{"type":"text","text":"Spawned"}],"details":{"progress":[{"id":"Echo","agent":"task","assignment":"Run the command\n` + "`sleep 8`" + `.",` + fields + `}]}}}`
+	}
+	l.say(programSession, turnStarted("t1"),
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"task","title":"One subagent","status":"pending","rawInput":{}}`,
+		task(`"status":"running","toolCount":0`))
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	row := func() string {
+		kid := page.state["subagents"]["subagents"].([]any)[0].(map[string]any)
+		return fmt.Sprint(kid["title"], " | ", kid["state"], " | ", kid["toolCount"], " | ", kid["toolCallId"], " | ", kid["activity"])
+	}
+	shows := func(name, want string) {
+		t.Helper()
+		v.waitFor(name+": "+want, page, func() bool { return row() == want })
+	}
+	shows("the words of the task are the title", "Run the command `sleep 8`. | running | 0 | c1 | <nil>")
+	l.say(programSession, task(`"status":"running","toolCount":1,"currentTool":"bash","currentToolArgs":"sleep 8\necho done"`))
+	shows("the tool that runs", "Run the command `sleep 8`. | running | 1 | c1 | bash: sleep 8")
+	l.say(programSession, task(`"status":"running","toolCount":1,"description":"Sleep for 8 s"`))
+	shows("the label of the task, and no tool between two", "Sleep for 8 s | running | 1 | c1 | <nil>")
+	l.say(programSession,
+		task(`"status":"running","toolCount":2,"currentTool":"bash","currentToolIntent":"Waiting"`),
+		`{"sessionUpdate":"tool_call","toolCallId":"c2","name":"wait","title":"Wait","status":"pending","rawInput":{}}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"completed","rawOutput":{"content":[{"type":"text","text":"done"}],"details":{"jobs":[{"id":"Echo","type":"task","status":"completed"}]}}}`)
+	shows("another tool's word of the end", "Sleep for 8 s | completed | 2 | c1 | <nil>")
+}
+
+func TestASubagentWithItsOwnLinesKeepsTheToolsThatItsTaskCallCounts(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	task := func(fields string) string {
+		return `{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress","rawOutput":{"content":[{"type":"text","text":"Spawned"}],"details":{"progress":[{"id":"Echo","agent":"task","assignment":"Echo it",` + fields + `}]}}}`
+	}
+	l.say(programSession, turnStarted("t1"),
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"task","title":"One subagent","status":"pending","rawInput":{}}`,
+		task(`"status":"pending","toolCount":0`),
+		`{"sessionUpdate":"subagent_update","sessionId":"Echo","title":"Say a word","description":"task","state":{"state":"running"}}`)
+	l.say("Echo",
+		`{"sessionUpdate":"session_message","messageId":"s1","senderSessionId":"root","recipientSessionId":"Echo","content":[{"type":"text","text":"Echo it"}]}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"k1","name":"bash","title":"echo it","status":"pending","rawInput":{"command":"echo it"}}`)
+	l.say(programSession, task(`"status":"pending","toolCount":1,"currentTool":"bash","currentToolArgs":"echo it"`))
+	source := newSource(t, l, agentstream.NewMemory())
+	v := watch(t, source)
+	main := newScreen(t).apply(v.replay().Frames)
+	kids := func() []any { return main.state["subagents"]["subagents"].([]any) }
+	row := func() string {
+		kid := kids()[0].(map[string]any)
+		return fmt.Sprint(len(kids()), " | ", kid["title"], " | ", kid["state"], " | ", kid["toolCount"], " | ", kid["toolCallId"], " | ", kid["activity"])
+	}
+	if got, want := row(), "1 | Say a word | running | 1 | c1 | bash: echo it"; got != want {
+		t.Errorf("subagents = %s, want %s", got, want)
+	}
+	cursor, _ := kids()[0].(map[string]any)["transcriptCursor"].(string)
+	frames, _ := page(t, source, cursor)
+	newScreen(t).apply(frames).want(`
+user (event)
+  text: Message from the main agent:
+  text: Echo it
+assistant
+  bash { "command": "echo it" } "echo it"`)
+	l.say(programSession,
+		`{"sessionUpdate":"subagent_update","sessionId":"Echo","state":{"state":"idle","stopReason":"end_turn"}}`,
+		task(`"status":"running","toolCount":2,"currentTool":"bash"`))
+	want := "1 | Say a word | completed | 2 | c1 | <nil>"
+	v.waitFor(want, main, func() bool { return row() == want })
+
+	l.say(programSession, `{"sessionUpdate":"subagent_update","sessionId":"Echo.Deep","title":"Say it again","description":"task","state":{"state":"running"},"_meta":{"omp":{"toolCallId":"k2","toolCount":3}}}`)
+	l.say("Echo.Deep", `{"sessionUpdate":"tool_call","toolCallId":"d1","name":"read","title":"notes.md","status":"pending","rawInput":{"path":"notes.md"}}`)
+	v.waitFor("the subagent of the subagent", main, func() bool {
+		if len(kids()) != 2 {
+			return false
+		}
+		kid := kids()[1].(map[string]any)
+		return fmt.Sprint(kid["title"], " | ", kid["toolCount"], " | ", kid["toolCallId"], " | ", kid["activity"]) == "Say it again | 3 | k2 | notes.md"
+	})
+}
+
 func TestSubagentsOfOhMyPiComeFromTheToolsResult(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -526,6 +643,168 @@ func TestSubagentsOfOhMyPiComeFromTheToolsResult(t *testing.T) {
 	v.waitFor("the wait's result ends the subagent", page, func() bool { return kid()["state"] == "completed" })
 	if all := page.state["subagents"]["subagents"].([]any); len(all) != 1 {
 		t.Errorf("a background command is listed as a subagent: %v", all)
+	}
+}
+
+func TestTheEndOfBackgroundWorkIsAnEventAndEndsItsSubagent(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	// Oh My Pi's own line names no writer.
+	told := func(id, words string) string { return text("user_message_chunk", id, words) }
+	l.say(programSession,
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"task","title":"Subagents","status":"pending","rawInput":{}}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","rawOutput":{"content":[{"type":"text","text":"Spawned"}],"details":{"progress":[{"id":"Echo","agent":"task","status":"running"},{"id":"Lint","agent":"task","status":"pending"},{"id":"Read","agent":"task","status":"running"}]}}}`,
+	)
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	states := func() string {
+		var shown []string
+		for _, kid := range page.state["subagents"]["subagents"].([]any) {
+			row := kid.(map[string]any)
+			shown = append(shown, fmt.Sprint(row["id"], " ", row["state"], " ", row["endedAt"] != nil))
+		}
+		return strings.Join(shown, ", ")
+	}
+	l.say(programSession,
+		`{"sessionUpdate":"tool_call","toolCallId":"c2","name":"bash","title":"Sleep","status":"pending","rawInput":{}}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"completed","rawOutput":{"content":[{"type":"text","text":"[backgrounded as sleep-1]"}],"details":{"async":{"state":"running","jobId":"sleep-1","type":"bash"}}}}`,
+		told("n1", "Background job Echo finished after 33.5s: Echo\nBackground job sleep-1 failed (exit code 2) after 1m2s: sleep 62; false"),
+		person("d1", "Background job Read finished after 1.0s: Read"),
+		told("n2", "Background job Read finished after 1.0s: Read\nSo says the note."),
+		told("n3", "Background job Lint-2 was cancelled: Lint"),
+		// The rest of a note stays on its event; a person's message under the same ID is a message of its own.
+		told("n4", "Background job Nap finished after 2.0s: nap"),
+		told("n4", "More."),
+		person("n4", "Go on."),
+		told("n5", "Background job build-1 finished after 3d2h: make"),
+		said("m1", "Done."),
+	)
+	v.waitFor("the reply after the lines", page, func() bool { return strings.Contains(page.text(), "Done.") })
+	if got, want := states(), "Echo completed true, Lint incomplete true, Read running false"; got != want {
+		t.Errorf("subagents = %s, want %s", got, want)
+	}
+	for _, want := range []string{
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job Echo finished after 33.5s: Echo⏎Background job sleep-1 failed (exit code 2) after 1m2s: sleep 62; false
+  job task Echo completed 33500ms
+  job bash sleep-1 failed 62000ms`,
+		`user (message d1) (user ana@example.com)
+  text: Background job Read finished after 1.0s: Read`,
+		`user (system Unknown writer)
+  text: Background job Read finished after 1.0s: Read⏎So says the note.`,
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job Lint-2 was cancelled: Lint
+  job task Lint-2 cancelled 0ms`,
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job build-1 finished after 3d2h: make
+  job ? build-1 completed 266400000ms`,
+	} {
+		if !strings.Contains(page.text(), want) {
+			t.Errorf("the page does not show\n%s\nbut\n%s", want, page.text())
+		}
+	}
+	if strings.Contains(page.text(), "Unknown writer)\n  text: More.") || !strings.Contains(page.text(), "More.") {
+		t.Errorf("the rest of a job's note is not on its event:\n%s", page.text())
+	}
+	if want := "user (message n4) (user ana@example.com)\n  text: Go on."; !strings.Contains(page.text(), want) || strings.Count(page.text(), "Go on.") != 1 {
+		t.Errorf("the person's message is not a row of its own:\n%s", page.text())
+	}
+	for id := range page.rows {
+		if strings.HasPrefix(id, "e:") && !strings.HasPrefix(id, "e:omp:") {
+			t.Errorf("the event %s is not one that the page reads the jobs of", id)
+		}
+	}
+}
+
+func TestWhatABackgroundJobReturnedStandsInTheRowOfItsEnd(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	runs := func(call, job string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","rawOutput":{"content":[{"type":"text","text":"[backgrounded as %s]"}],"details":{"async":{"state":"running","jobId":%q,"type":"bash"}}}}`, call, job, job)
+	}
+	returned := func(call, status, output, details string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":%q,"rawOutput":{"content":[{"type":"text","text":%q}],"details":{%s}},"content":[{"type":"content","content":{"type":"text","text":"$ the command"}},{"type":"content","content":{"type":"text","text":%q}}]}`,
+			call, status, output, details, output)
+	}
+	l.say(programSession,
+		turnStarted("t1"), person("d1", "Start them."),
+		asked("sum"), runs("sum", "sum-1"), asked("lint"), runs("lint", "lint-1"), asked("serve"), runs("serve", "serve-1"),
+		said("m1", "They run."), turnEnded("t1", "end_turn"),
+		returned("sum", "completed", "1646\n\n[took 25.03s]", `"wallTimeMs":25033.6,"async":{"state":"completed","jobId":"sum-1","type":"bash"}`),
+		turnStarted("t2"),
+		text("user_message_chunk", "n1", "Background job sum-1 finished after 25.0s: Sum"),
+		said("m2", "It is 1646."),
+	)
+	partsGiveTheWhole(t, l, 300)
+	l.say(programSession,
+		returned("lint", "failed", "no such file", `"exitCode":2,"async":{"state":"failed","jobId":"lint-1","type":"bash"}`),
+		turnEnded("t2", "end_turn"), turnStarted("t3"),
+		text("user_message_chunk", "n2", "Background job lint-1 failed (exit code 2) after 3.0s: Lint\nBackground job serve-1 was cancelled: Serve"),
+		asked("look"),
+		returned("look", "completed", "Spawned Alpha and Beta.", `"async":{"state":"running","jobId":"Alpha","type":"task"}`),
+		said("m3", "Lint failed."), turnEnded("t3", "end_turn"),
+		returned("look", "completed", "Background task Beta failed.", `"wallTimeMs":40000,"async":{"state":"completed","jobId":"Alpha","type":"task"}`),
+		turnStarted("t4"),
+		text("user_message_chunk", "n3", "Background job Alpha finished after 30.0s: Alpha\nBackground job Beta failed after 40.0s: Beta"),
+		said("m4", "Alpha has it."), turnEnded("t4", "end_turn"),
+	)
+	page := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames)
+	for _, want := range []string{
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job sum-1 finished after 25.0s: Sum⏎1646⏎⏎[took 25.03s]
+  job bash sum-1 completed 25034ms`,
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job lint-1 failed (exit code 2) after 3.0s: Lint⏎no such file⏎Background job serve-1 was cancelled: Serve
+  job bash lint-1 failed 3000ms
+  job bash serve-1 cancelled 0ms`,
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job Alpha finished after 30.0s: Alpha⏎Background job Beta failed after 40.0s: Beta
+  job task Alpha completed 30000ms`,
+	} {
+		if !strings.Contains(page.text(), want) {
+			t.Errorf("the page does not show\n%s\nbut\n%s", want, page.text())
+		}
+	}
+}
+
+func TestTheEndOfAClaudeCodeTaskIsANoticeAndItsCallShowsTheOutput(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	updated := func(call, meta string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"_meta":{%s}}`, call, meta)
+	}
+	l.say(programSession,
+		turnStarted("t1"), person("d1", "Start it."), asked("toolu_1"),
+		`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed","rawOutput":"Command running in background with ID: b1","_meta":{"terminal_output_delta":{"data":"Command running in background with ID: b1","terminal_id":"toolu_1"}}}`,
+		said("m1", "It runs."), turnEnded("t1", "end_turn"),
+		updated("toolu_1", `"dev.theorem.legion/taskEnded":"Background command \"Add\" completed (exit code 0)"`),
+		updated("toolu_1", `"terminal_output":{"data":"1523\n","terminal_id":"toolu_1"}`),
+		updated("toolu_1", `"terminal_exit":{"exit_code":null,"signal":null,"terminal_id":"toolu_1"}`),
+		turnStarted("t2"), said("m2", "It is 1523."), turnEnded("t2", "end_turn"),
+	)
+	partsGiveTheWhole(t, l, 300)
+	page := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames)
+	for _, want := range []string{
+		`user (event notice)
+  text: Claude Code task notification:
+  text: Background command "Add" completed (exit code 0)
+assistant
+  text: It is 1523.
+`,
+		"result toolu_1 ok: 1523⏎\n",
+	} {
+		if !strings.Contains(page.text(), want) {
+			t.Errorf("the page does not show\n%s\nbut\n%s", want, page.text())
+		}
+	}
+	if strings.Contains(page.text(), "is not shown") {
+		t.Errorf("the page says that the start of the output is not shown:\n%s", page.text())
 	}
 }
 
@@ -824,6 +1103,55 @@ user (message d2) (user ana@example.com)
   text: Second.`
 	v.waitFor("the messages went in", page, func() bool { return strings.TrimSpace(page.text()) == strings.TrimSpace(want) })
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(want)
+}
+
+func TestACommandOfAPerson(t *testing.T) {
+	t.Parallel()
+	started := `{"sessionUpdate":"_shell_started","messageId":"d2","command":"git status","_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`
+	ended := `{"sessionUpdate":"_shell_ended","messageId":"d2","command":"git status","output":"clean\n","exitCode":1,"ended":"exit","_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`
+	report := "!git status⏎⏎```⏎clean⏎```⏎⏎The command ended with exit status 1."
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), said("m1", "One "), started)
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	page.want(`
+assistant
+  text: One 
+user (message d2) (user ana@example.com)
+  text: !git status`)
+	l.say(programSession, said("m1", "two."), said("m2", "And more."), ended, turnEnded("t1", "end_turn"))
+	want := `
+assistant
+  text: One two.
+assistant
+  text: And more.
+user (message d2) (user ana@example.com)
+  text: ` + report
+	v.waitFor("the command and the turn ended", page, func() bool {
+		return strings.Contains(page.text(), "exit status 1") && !strings.Contains(page.text(), "(streaming)")
+	})
+	page.want(want)
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(want)
+
+	restarted := startLauncher(t)
+	restarted.say(programSession, `{"sessionUpdate":"_shell_ended","messageId":"d2","command":"git status","ended":"unknown"}`)
+	newScreen(t).apply(watch(t, newSource(t, restarted, agentstream.NewMemory())).replay().Frames).want(`
+user (message d2) (system Unknown writer)
+  text: !git status⏎⏎The command printed nothing.⏎⏎The command was stopped.`)
+}
+
+func TestACommandThatEndsInALaterTurnHasItsOutputOnEveryPage(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	command := func(kind, id, more string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"_shell_%s","messageId":%q,"command":"make %s"%s,"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`, kind, id, id, more)
+	}
+	for i := range 6 {
+		turn, id := fmt.Sprint("t", i), fmt.Sprint("d", i)
+		l.say(programSession, turnStarted(turn), person("p"+turn, "Go on."), command("started", id, ""), said("m"+turn, "On it."), turnEnded(turn, "end_turn"),
+			turnStarted(turn+"b"), said("n"+turn, "Still on it."), command("ended", id, `,"output":"built","exitCode":0,"ended":"exit"`), said("o"+turn, "Done."), turnEnded(turn+"b", "end_turn"))
+	}
+	partsGiveTheWhole(t, l, 300)
 }
 
 func TestCorrectedWordsBelongToTheirMessage(t *testing.T) {
