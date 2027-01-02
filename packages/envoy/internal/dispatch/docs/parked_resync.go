@@ -4,17 +4,22 @@ import (
 	"math"
 	"sync"
 	"sync/atomic"
+	"weak"
 
 	"github.com/reearth/ygo/crdt"
 )
 
 type resyncReach map[crdt.ClientID]uint64
 
-func frameReach(update []byte) resyncReach {
-	ids, err := crdt.ContentIDsFromUpdateV1(update)
-	if err != nil {
-		return nil
+func (reach resyncReach) with(client crdt.ClientID, end uint64) resyncReach {
+	if reach == nil {
+		reach = make(resyncReach)
 	}
+	reach[client] = max(reach[client], end)
+	return reach
+}
+
+func frameReach(ids crdt.ContentIDs) resyncReach {
 	var reach resyncReach
 	for _, set := range [2]*crdt.IDSet{ids.Inserts, ids.Deletes} {
 		for _, client := range set.Clients() {
@@ -26,10 +31,7 @@ func frameReach(update []byte) resyncReach {
 				if span.Clock <= math.MaxUint64-span.Len {
 					end = span.Clock + span.Len
 				}
-				if reach == nil {
-					reach = make(resyncReach)
-				}
-				reach[client] = max(reach[client], end)
+				reach = reach.with(client, end)
 			}
 		}
 	}
@@ -51,17 +53,23 @@ func (reach resyncReach) refusedPart(client crdt.ClientID, from uint64) bool {
 }
 
 type parkedResyncs struct {
-	mu     sync.Mutex
-	active atomic.Bool
-	resync func(origin any) bool
-	frames map[any]*resyncFrame
-	owed   map[any]*owedResync
+	mu      sync.Mutex
+	active  atomic.Bool
+	live    weak.Pointer[crdt.Doc]
+	resync  func(origin any) bool
+	frames  map[any]*resyncFrame
+	owed    map[any]*owedResync
+	blocked map[any]*blockedFrame
+	retried map[any]retriedFrame
 }
 
 type resyncFrame struct {
 	admission                          *schemaAdmission
 	reach                              resyncReach
 	decided, past, sawLanding, refused bool
+	message                            *waitingMessage
+	shrank, freed, overBudget          bool
+	deletions                          waitingDeletions
 }
 
 type owedResync struct {
@@ -69,21 +77,26 @@ type owedResync struct {
 	reach     resyncReach
 }
 
-func (instance *roomInstance) beginFrame(origin any, admission *schemaAdmission, update []byte) {
+func (instance *roomInstance) beginFrame(live *crdt.Doc, origin any, admission *schemaAdmission, update []byte) {
 	if instance == nil || admission == nil {
 		return
 	}
-	reach := frameReach(update)
+	ids, err := crdt.ContentIDsFromUpdateV1(update)
+	if err != nil {
+		return
+	}
+	reach := frameReach(ids)
 	if len(reach) == 0 {
 		return
 	}
+	deletions := waitingDeletionsOf(live, ids)
 	r := &instance.resyncs
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.frames == nil {
 		r.frames = make(map[any]*resyncFrame)
 	}
-	r.frames[origin] = &resyncFrame{admission: admission, reach: reach}
+	r.frames[origin] = &resyncFrame{admission: admission, reach: reach, deletions: deletions}
 	r.active.Store(true)
 }
 
@@ -121,10 +134,17 @@ func (instance *roomInstance) noteCommit(txn *crdt.Transaction, view *crdt.Apply
 			landed = append(landed, origin)
 		}
 	}
+	asks := false
+	for _, blocked := range r.blocked {
+		asks = asks || blocked.deletions.ranges > 0
+	}
 	r.updateActiveLocked()
 	r.mu.Unlock()
 	for _, origin := range landed {
 		go r.resyncPeer(origin)
+	}
+	if live := r.live.Value(); asks && live != nil {
+		go instance.askForDeletions(live)
 	}
 }
 
@@ -202,6 +222,12 @@ func (instance *roomInstance) refusedSuffix(client crdt.ClientID, from uint64) {
 			refused = append(refused, origin)
 		}
 	}
+	for origin, blocked := range r.blocked {
+		if blocked.reach.refusedPart(client, from) {
+			delete(r.blocked, origin)
+			refused = append(refused, origin)
+		}
+	}
 	for _, frame := range r.frames {
 		if frame.reach.refusedPart(client, from) {
 			frame.refused = true
@@ -231,11 +257,21 @@ func (instance *roomInstance) forgetSocket(admission *schemaAdmission) {
 			delete(r.frames, origin)
 		}
 	}
+	for origin, blocked := range r.blocked {
+		if blocked.admission == admission {
+			delete(r.blocked, origin)
+		}
+	}
+	for origin, retried := range r.retried {
+		if retried.admission == admission {
+			delete(r.retried, origin)
+		}
+	}
 	r.updateActiveLocked()
 }
 
 func (r *parkedResyncs) updateActiveLocked() {
-	r.active.Store(len(r.frames)+len(r.owed) > 0)
+	r.active.Store(len(r.frames)+len(r.owed)+len(r.blocked)+len(r.retried) > 0)
 }
 
 func (r *parkedResyncs) resyncPeer(origin any) {

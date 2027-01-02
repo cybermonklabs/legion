@@ -1,5 +1,5 @@
 import type { PendingState } from "@legion/proof-editor/transport";
-import { type ReactNode, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -19,13 +19,8 @@ import {
 } from "../../theme/shell-classes";
 import { KeptEditsLink } from "../kept-edits/KeptEdits";
 import { keptEditsPath } from "../kept-edits/kept-rows";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
-import {
-  awaitsAcknowledgement,
-  type ConnectionState,
-  connectionLabel,
-  pendingNotice,
-} from "./connection";
+import { useAcknowledgementLate } from "./acknowledgement-late";
+import { type ConnectionState, connectionLabel, pendingNotice } from "./connection";
 
 const DOT_CLASS_BY_STATE: Record<ConnectionState, string> = {
   connected: connectionDotConnected,
@@ -52,30 +47,7 @@ export function ConnectionDot({
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  const waitingForAcknowledgement = awaitsAcknowledgement(connection, pending);
-  const oldestAt = waitingForAcknowledgement ? pending?.oldestAt : undefined;
-  const [lateForOldestAt, setLateForOldestAt] = useState<number | undefined>(undefined);
-  const [waitLate, setWaitLate] = useState(false);
-  useEffect(() => {
-    if (!waitingForAcknowledgement) {
-      setWaitLate(false);
-      return;
-    }
-    if (oldestAt === undefined) {
-      const deadline = setTimeout(() => setWaitLate(true), SEND_DEADLINE_MS);
-      return () => clearTimeout(deadline);
-    }
-    const remaining = oldestAt + SEND_DEADLINE_MS - Date.now();
-    if (remaining <= 0) {
-      return;
-    }
-    const deadline = setTimeout(() => setLateForOldestAt(oldestAt), remaining);
-    return () => clearTimeout(deadline);
-  }, [waitingForAcknowledgement, oldestAt]);
-  const acknowledgementLate =
-    oldestAt === undefined
-      ? waitLate
-      : lateForOldestAt === oldestAt || oldestAt + SEND_DEADLINE_MS <= Date.now();
+  const acknowledgementLate = useAcknowledgementLate(connection, pending);
   const notice = pendingNotice(connection, pending, acknowledgementLate);
   const label = connectionLabel(connection, notice);
   const readOnlyNotice = notice !== undefined && pending?.readOnly === true;

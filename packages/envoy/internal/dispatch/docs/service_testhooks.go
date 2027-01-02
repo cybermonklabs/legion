@@ -168,6 +168,7 @@ type serviceSeams struct {
 	bootstrapping               func(room string, state []byte)
 	inServiceTransaction        func(txn *crdt.Transaction)
 	pageCheckJudged             func(crdt.InsertedItem)
+	beforeGuardedRefusal        func(room string, items []crdt.ID)
 	afterGuardedRefusal         func(room string, won []crdt.ID, err error)
 	beforePeerApply             func(room string)
 	beforeBehindCopy            func(room string)
@@ -455,6 +456,12 @@ func (h *serviceSeams) runBootstrapping(room string, state []byte) {
 func (h *serviceSeams) runPageCheckJudged(item crdt.InsertedItem) {
 	if h != nil {
 		runHook(h.pageCheckJudged, item)
+	}
+}
+
+func (h *serviceSeams) runBeforeGuardedRefusal(room string, items []crdt.ID) {
+	if h.beforeGuardedRefusal != nil {
+		h.beforeGuardedRefusal(room, items)
 	}
 }
 

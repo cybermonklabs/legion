@@ -168,7 +168,7 @@ func TestAFoldLeavesADocumentWithAWaitingPartAsItIs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := p.AppendGuardedUpdate(ctx, room, waiting); err != nil {
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, waiting, nil); err != nil {
 				t.Fatalf("store the part that waits: %v", err)
 			}
 			contentOfState := func(state []byte) documentContent {
@@ -285,7 +285,7 @@ func TestALandingAfterALoadKeepsToThePartsThatAPageWrites(t *testing.T) {
 	letters := text.Len()
 	waiting := docspeer.Transact(page, func(tx *crdt.Transaction) { text.Insert(tx, letters, " and more", nil) })
 	appendUpdates(t, persist, room, history.base)
-	if _, _, err := persist.AppendGuardedUpdate(ctx, room, waiting); err != nil {
+	if _, _, err := persist.AppendGuardedUpdate(ctx, room, waiting, nil); err != nil {
 		t.Fatalf("store an edit that waits: %v", err)
 	}
 	appendUpdates(t, persist, room, stored)
@@ -320,7 +320,7 @@ func TestADocumentWithATextInItsMarksOpensAndTakesEdits(t *testing.T) {
 	}
 	stored, missing, waiting := write("one"), write(" two"), write(" three")
 	appendUpdates(t, persist, room, history.base, stored)
-	if _, _, err := persist.AppendGuardedUpdate(ctx, room, waiting); err != nil {
+	if _, _, err := persist.AppendGuardedUpdate(ctx, room, waiting, nil); err != nil {
 		t.Fatalf("store an edit that waits: %v", err)
 	}
 
