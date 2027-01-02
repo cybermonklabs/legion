@@ -10,8 +10,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/going-conversations", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI,
-		Read:  core.ReadNoHistory,
+		Sight: core.SightOwnForAPI, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: "The caller's own command-bar conversations, the one whose last turn was saved most recently first. " +
 			"Each is kept for 7 days after its last saved turn (kept_until), and Undo of its changes is offered as long. " +
 			"An item has the first run's words as its title, the page and item it was asked on (context), the state of " +
