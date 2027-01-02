@@ -6,12 +6,13 @@
 # Bazel said of each target, and what that rests on). The programs incremental-engine, gotests, targets and leaveout are on PATH. MODULE is the
 # directory of the Go module. BAZEL starts Bazel, and BAZEL_FLAGS are the flags with which it tests. Whatever goes wrong here, the list stays as it is.
 #
-# Bazel is asked only about the targets whose kept answer does not hold any more. With RUN=1 this is the run of those tests, as on main: what has no
-# record that holds runs here first and leaves one, so Bazel tests only what failed here, what the plug-in cannot run, and what it builds or starts in
-# a way in which it never passed. That run keeps Bazel's answer in answer.json for the next one, and so does ANSWER_OUT=<file> in any run.
+# Bazel is asked only about the targets whose kept answer does not hold any more, and the plug-in works on the others meanwhile. With RUN=1 this is
+# the run of those tests, as on main: what has no record that holds runs here first and leaves one, so Bazel tests only what failed here, what the
+# plug-in cannot run, and what it builds or starts in a way in which it never passed. That run keeps Bazel's answer in answer.json for the next one,
+# and so does ANSWER_OUT=<file> in any run.
 set -euo pipefail
 list=$(realpath "$1") state=$(realpath "$2") report=$(realpath -m "$3"); : "${MODULE:?}" "${BAZEL_FLAGS:?}"
-BAZEL=${BAZEL:-bazel}; root=$PWD; work=$(mktemp -d); trap 'rm -rf -- "$work"' EXIT
+BAZEL=${BAZEL:-bazel}; root=$PWD; work=$(mktemp -d) beside=; trap '[[ -z $beside ]] || wait "$beside" 2> /dev/null || true; rm -rf -- "$work"' EXIT
 step() { printf 'before-bazel: %s: %s ms\n' "$1" "$(( ${EPOCHREALTIME/./} / 1000 - began ))" >&2; began=$(( ${EPOCHREALTIME/./} / 1000 )); }
 began=$(( ${EPOCHREALTIME/./} / 1000 ))
 if grep -qE '(^-|\.\.\.|\*|:all$|:all-targets$)' "$list"; then
@@ -33,6 +34,35 @@ if [[ -s $state/answer.json ]] && targets -hold "$state/answer.json" -list "$wor
   ask=$work/ask kept=(-kept "$work/held.json")
 fi
 step 'the kept answer says which targets hold'
+export GOCACHE=$state/gocache GOFLAGS=${GOFLAGS:-}
+# decide <programs> <name>: for each set of options and packages, the plug-in lists the tests, the engine builds their programs (with RUN=1 it runs
+# what has no record) and says what holds.
+decide() {
+  local options packages n=0 plugin units
+  while IFS=$'\t' read -r options packages; do
+    n=$((n + 1))
+    read -ra options <<< "$options"; read -ra packages <<< "$packages"
+    plugin=(gotests "${options[@]}" -keep "$state/keep" -where /etc/hosts -where /etc/resolv.conf)
+    cd "$root/$MODULE"
+    "${plugin[@]}" -list "${packages[@]}" > "$work/tests.$2.$n"
+    step "the plug-in lists the tests of ${#packages[@]} packages with ${options[*]:-no options}"
+    units=()
+    [[ ${RUN:-} == 1 ]] || mapfile -t units < <(awk '$1 != "maker" {print "program " $1}' "$work/tests.$2.$n" | sort -u)
+    incremental-engine run --store "$state/store" --root "$PWD" "${units[@]}" -- "${plugin[@]}" -p "${P:-4}" "${packages[@]}" > "$work/ran.$2.$n" ||
+      echo "before-bazel: the engine's run ended with $?, and Bazel tests what has no record"
+    awk '{n[$1]++} /^failed/ {print "before-bazel: " substr($0, 1, 300)} END {for (word in n) printf "before-bazel: %s %d\n", word, n[word]}' "$work/ran.$2.$n" >&2
+    step "the engine's run of ${#units[@]} units"
+    incremental-engine status --store "$state/store" --root "$PWD" -- "${plugin[@]}" -says "$work/says.$2.$n" "${packages[@]}" > "$work/status.$2.$n"
+    cd "$root"
+    step "what holds of ${#packages[@]} packages with ${options[*]:-no options}"
+  done < "$1"
+}
+# The programs of the answers that hold need no Bazel: the plug-in builds them while Bazel answers for the rest.
+if [[ -s $ask && ${#kept[@]} -gt 0 ]] && grep -vxFf "$ask" "$work/labels" > "$work/held-labels"; then
+  targets -list "$work/held-labels" "${kept[@]}" -root "$root" -out "$work/programs.held"
+  decide "$work/programs.held" held 2> >(sed 's/^before-bazel: /before-bazel: beside Bazel: /' >&2) &
+  beside=$!
+fi
 : > "$work/environment"
 if [[ -s $ask ]]; then
   set_of="set($(paste -sd ' ' "$ask"))"
@@ -57,28 +87,22 @@ if [[ -n $out ]]; then
     step 'Bazel says what they reach'
   fi
 fi
+if [[ -n $beside ]]; then
+  wait "$beside" || echo "before-bazel: the run beside Bazel ended with $?, and Bazel tests what has no record"
+  step 'the run beside Bazel is over'
+fi
 targets -list "$work/labels" "${bazel[@]}" "${kept[@]}" -root "$root" -out "$work/programs"
-says=() status=() start=0
-export GOCACHE=$state/gocache GOFLAGS=${GOFLAGS:-}
-while IFS=$'\t' read -r options packages; do
-  start=$((start + 1))
-  read -ra options <<< "$options"; read -ra packages <<< "$packages"
-  plugin=(gotests "${options[@]}" -keep "$state/keep" -where /etc/hosts -where /etc/resolv.conf)
-  cd "$root/$MODULE"
-  "${plugin[@]}" -list "${packages[@]}" > "$work/tests.$start"
-  step "the plug-in lists the tests of ${#packages[@]} packages with ${options[*]:-no options}"
-  units=()
-  [[ ${RUN:-} == 1 ]] || mapfile -t units < <(awk '$1 != "maker" {print "program " $1}' "$work/tests.$start" | sort -u)
-  incremental-engine run --store "$state/store" --root "$PWD" "${units[@]}" -- "${plugin[@]}" -p "${P:-4}" "${packages[@]}" > "$work/ran.$start" ||
-    echo "before-bazel: the engine's run ended with $?, and Bazel tests what has no record"
-  awk '{n[$1]++} /^failed/ {print "before-bazel: " substr($0, 1, 300)} END {for (word in n) printf "before-bazel: %s %d\n", word, n[word]}' "$work/ran.$start" >&2
-  step "the engine's run of ${#units[@]} units"
-  incremental-engine status --store "$state/store" --root "$PWD" -- "${plugin[@]}" -says "$work/says.$start" "${packages[@]}" > "$work/status.$start"
-  cd "$root"
-  says+=(-says "$work/says.$start") status+=(-status "$work/status.$start")
-  step "what holds of ${#packages[@]} packages with ${options[*]:-no options}"
-done < "$work/programs"
-cat "$work"/tests.* > "$work/tests"
+# What ran beside Bazel does not run again.
+touch "$work/programs.held"
+awk -F '\t' 'FILENAME == ARGV[1] {n = split($2, p, " "); for (i = 1; i <= n; i++) done[$1 "\t" p[i]] = 1; next}
+  {n = split($2, p, " "); rest = ""; for (i = 1; i <= n; i++) if (!(($1 "\t" p[i]) in done)) rest = rest (rest == "" ? "" : " ") p[i]; if (rest != "") print $1 "\t" rest}' \
+  "$work/programs.held" "$work/programs" > "$work/programs.rest"
+decide "$work/programs.rest" rest
+shopt -s nullglob
+says=() status=() tests=("$work"/tests.*)
+for name in "$work"/says.*; do says+=(-says "$name"); done
+for name in "$work"/status.*; do status+=(-status "$name"); done
+if ((${#tests[@]} > 0)); then cat "${tests[@]}" > "$work/tests"; else : > "$work/tests"; fi
 targets -list "$work/labels" "${bazel[@]}" "${kept[@]}" -environment "$work/environment" -tests "$work/tests" -root "$root" -out "$work/targets.json" "${answer[@]}"
 [[ -z $out || ! -s $out.new ]] || mv "$out.new" "$out"
 [[ -z ${TARGETS_OUT:-} ]] || cp "$work/targets.json" "$TARGETS_OUT"

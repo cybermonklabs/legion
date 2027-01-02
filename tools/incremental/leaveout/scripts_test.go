@@ -190,6 +190,9 @@ func TestBazelIsAskedOnlyWhereTheKeptAnswerDoesNotHold(t *testing.T) {
 					t.Errorf("%q was asked:\n%s", not, asked)
 				}
 			}
+			if n := strings.Count(asked, "engine run in "); n != 1 {
+				t.Errorf("the engine ran %d times, want once, beside Bazel or after it:\n%s", n, asked)
+			}
 			kept, _ := os.ReadFile(filepath.Join(c.root, "state/answer.json"))
 			if want := map[bool]string{true: `{"new": 1}` + "\n", false: `{"old": 1}`}[slices.Contains(one.environment, "RUN=1")]; !slices.Contains(one.environment, "GONE=1") && string(kept) != want {
 				t.Errorf("the kept answer is %q, want %q", kept, want)
