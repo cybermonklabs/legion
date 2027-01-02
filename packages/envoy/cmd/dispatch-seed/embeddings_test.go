@@ -347,8 +347,8 @@ func seededSource(t *testing.T, db *store.Store, plan *seedPlan) []seededEmbeddi
 			var parts []itemblocks.Block
 			if kind == refs.ItemAsk {
 				var ask model.Ask
-				seedRequire(t, tx.QueryRow(ctx, `select a.question, a.options, a.answer, coalesce(i.project_key, d.project_key, '')
-					from asks a left join issues i on i.key=a.issue_key
+				seedRequire(t, tx.QueryRow(ctx, `select a.question, a.options, v.answer, coalesce(i.project_key, d.project_key, '')
+					from asks a join ask_answers v on v.ask_id=a.id left join issues i on i.key=a.issue_key
 					left join artifacts d on d.id=coalesce(a.artifact_id, a.block_artifact_id)
 					where a.id=$1`, id).Scan(&ask.Question, &ask.Options, &ask.Answer, &project))
 				label, parts = ask.Question, refs.AskParts(ask)

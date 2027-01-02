@@ -370,7 +370,7 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 	event := answeredEvent(t, ctx, database, askID)
 	var state string
 	var row []byte
-	if err := database.QueryRow(ctx, `select state, answer from asks where id = $1::uuid`, askID).Scan(&state, &row); err != nil {
+	if err := database.QueryRow(ctx, `select a.state, v.answer from asks a join ask_answers v on v.ask_id = a.id where a.id = $1::uuid`, askID).Scan(&state, &row); err != nil {
 		t.Fatalf("%s: read the asks row: %v", what, err)
 	}
 	var answer struct {
@@ -512,22 +512,16 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 	documentAsk := listedAskOf(t, p, "/api/v1/artifacts/"+document+"/asks?state=all", block)
 	answerAsk(t, p, documentAsk, "Ship", "Ship the project's own document now.")
 
-	type stood struct {
-		state  string
-		answer *string
-	}
-	rows := map[string]stood{}
 	facts.LetRowsDiffer(t, database)
 	for _, askID := range []string{c.own, documentAsk} {
-		var row stood
-		if err := database.QueryRow(ctx, `select state, answer::text from asks where id = $1::uuid`, askID).Scan(&row.state, &row.answer); err != nil {
+		var state string
+		if err := database.QueryRow(ctx, `select state from asks where id = $1::uuid`, askID).Scan(&state); err != nil {
 			t.Fatalf("%s: read the row of ask %s: %v", c.what, askID, err)
 		}
-		if row.state != asks.StateAnswered || row.answer == nil {
-			t.Fatalf("%s: the row of ask %s reads %q with answer %v, want it answered: the reads below would prove nothing", c.what, askID, row.state, row.answer)
+		if state != asks.StateAnswered {
+			t.Fatalf("%s: the row of ask %s reads %q, want it answered: the reads below would prove nothing", c.what, askID, state)
 		}
-		rows[askID] = row
-		if _, err := database.Exec(ctx, `update asks set state = 'open', answer = null where id = $1::uuid`, askID); err != nil {
+		if _, err := database.Exec(ctx, `update asks set state = 'open' where id = $1::uuid`, askID); err != nil {
 			t.Fatalf("%s: write the row of ask %s open alone: %v", c.what, askID, err)
 		}
 	}
@@ -628,8 +622,8 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 		}
 	}
 
-	for askID, row := range rows {
-		if _, err := database.Exec(ctx, `update asks set state = $2, answer = $3::jsonb where id = $1::uuid`, askID, row.state, *row.answer); err != nil {
+	for _, askID := range []string{c.own, documentAsk} {
+		if _, err := database.Exec(ctx, `update asks set state = $2 where id = $1::uuid`, askID, asks.StateAnswered); err != nil {
 			t.Fatalf("%s: write the row of ask %s back as it stood: %v", c.what, askID, err)
 		}
 	}

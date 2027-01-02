@@ -24,25 +24,6 @@ func writeGoingRunInteraction(ctx context.Context, tx pgx.Tx, id, login, project
 	return nil
 }
 
-// A caller holding a run row can write a missing node, but must not lock an existing node.
-func ensureGoingRunInteraction(ctx context.Context, tx pgx.Tx, id string) error {
-	var login, project, conversation string
-	var at time.Time
-	err := tx.QueryRow(ctx, `
-		select r.author_login, coalesce(r.context->>'project', ''), coalesce(r.conversation_id, r.id)::text, r.created_at
-		from going_runs r
-		where r.id = $1::uuid and r.state is not null
-		  and not exists (select 1 from graph_nodes n where n.kind = $2 and n.id = r.id::text)
-	`, id, graphstore.KindInteraction).Scan(&login, &project, &conversation, &at)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read the interaction owed by agent run %s: %w", id, err)
-	}
-	return writeGoingRunInteraction(ctx, tx, id, login, project, conversation, at)
-}
-
 // Sweep removes conversations whose newest run is outside the retention window. Their graph
 // nodes become gone in the same transaction; graph history is not deleted.
 func Sweep(ctx context.Context, pool *store.Pool) error {
@@ -127,9 +108,6 @@ func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation,
 	}
 	nodes := make([]graphstore.Node, 0, len(ids))
 	for _, id := range ids {
-		if err := ensureGoingRunInteraction(ctx, tx, id); err != nil {
-			return err
-		}
 		node, exists, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
 		if err != nil {
 			return err

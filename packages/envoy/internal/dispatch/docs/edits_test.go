@@ -3360,7 +3360,7 @@ func blockAskHarness(t *testing.T) (*Service, string, string, func(), func() int
 func askRowState(t *testing.T, service *Service, askID string) (state string, resolutionKind *string) {
 	t.Helper()
 	if err := service.store.Pool.QueryRow(context.Background(), `
-		select state, resolution->>'kind' from asks where id = $1
+		select a.state, v.resolution->>'kind' from asks a join ask_answers v on v.ask_id = a.id where a.id = $1
 	`, askID).Scan(&state, &resolutionKind); err != nil {
 		t.Fatalf("read ask row: %v", err)
 	}

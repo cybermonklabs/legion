@@ -4,6 +4,7 @@ package going_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
@@ -26,33 +26,23 @@ func runWritesSeen(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
 		`create table run_writes_seen (
-			seen text not null, run text not null, sequence integer,
-			node boolean, authored boolean, author boolean, frame boolean, xid bigint not null)`,
+			run text not null, node boolean not null, authored boolean not null, author boolean not null, xid bigint not null)`,
 		`create function run_writes_seen() returns trigger language plpgsql as $$
 		begin
-			if tg_table_name = 'going_requests' then
-				insert into run_writes_seen (seen, run, node, authored, author, xid) values (
-					tg_table_name, new.id::text,
-					exists (select 1 from graph_nodes where kind = 'interaction' and id = new.id::text),
-					exists (select 1 from graph_tuples where from_kind = 'interaction' and from_id = new.id::text
-						and kind = 'authored_by' and asserted),
-					exists (select 1 from graph_tuples a join graph_nodes p on p.kind = a.to_kind and p.id = a.to_id
-						where a.from_kind = 'interaction' and a.from_id = new.id::text and a.kind = 'authored_by'),
-					txid_current());
-			else
-				insert into run_writes_seen (seen, run, sequence, frame, xid) values (
-					tg_table_name, new.request_id::text, new.sequence,
-					exists (select 1 from graph_tuples where from_kind = 'interaction' and from_id = new.request_id::text
-						and kind = 'frame' and to_kind = 'value' and (to_id::jsonb ->> 'sequence')::integer = new.sequence),
-					txid_current());
-			end if;
+			insert into run_writes_seen (run, node, authored, author, xid) values (
+				new.id::text,
+				exists (select 1 from graph_nodes where kind = 'interaction' and id = new.id::text),
+				exists (select 1 from graph_tuples where from_kind = 'interaction' and from_id = new.id::text
+					and kind = 'authored_by' and asserted),
+				exists (select 1 from graph_tuples a join graph_nodes p on p.kind = a.to_kind and p.id = a.to_id
+					where a.from_kind = 'interaction' and a.from_id = new.id::text and a.kind = 'authored_by'),
+				txid_current());
 			return new;
 		end $$`,
 		`create trigger run_writes_seen before insert on going_requests for each row execute function run_writes_seen()`,
-		`create trigger run_writes_seen before insert on going_events for each row execute function run_writes_seen()`,
 	} {
 		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("install the trigger that reads what a run's rows find: %v", err)
+			t.Fatalf("install the trigger that reads what a run's row finds: %v", err)
 		}
 	}
 }
@@ -86,38 +76,16 @@ func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T
 		t.Fatalf("end the run: %v", err)
 	}
 
-	rows, err := rig.Database.Pool.Query(ctx, `
-		select seen, coalesce(sequence, 0), coalesce(node, true), coalesce(authored, true), coalesce(author, true),
-		       coalesce(frame, true), xid % 4294967296
-		from run_writes_seen where run = $1 order by xid, sequence nulls first`, run.ID)
-	if err != nil {
-		t.Fatalf("read what the run's rows found: %v", err)
+	var node, authored, author bool
+	var recorded int64
+	if err := rig.Database.Pool.QueryRow(ctx, `
+		select node, authored, author, xid % 4294967296 from run_writes_seen where run = $1`, run.ID).
+		Scan(&node, &authored, &author, &recorded); err != nil {
+		t.Fatalf("read what the run's row found: %v", err)
 	}
-	type seenRow struct {
-		table                         string
-		sequence                      int
-		node, authored, author, frame bool
-		xid                           int64
-	}
-	var seen []seenRow
-	for rows.Next() {
-		var row seenRow
-		if err := rows.Scan(&row.table, &row.sequence, &row.node, &row.authored, &row.author, &row.frame, &row.xid); err != nil {
-			t.Fatalf("scan what a row found: %v", err)
-		}
-		seen = append(seen, row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read what the run's rows found: %v", err)
-	}
-	t.Logf("the run's rows found %+v", seen)
-	if len(seen) != 4 || seen[0].table != "going_requests" {
-		t.Fatalf("the run's rows found %+v, want its going_requests row and three going_events rows", seen)
-	}
-	row := seen[0]
-	if !row.node || !row.authored || !row.author {
+	if !node || !authored || !author {
 		t.Fatalf("the going_requests row found node %t, authored_by %t and its author's node %t: the node and its tuples come first",
-			row.node, row.authored, row.author)
+			node, authored, author)
 	}
 	for _, written := range []struct {
 		what, table, where string
@@ -131,32 +99,29 @@ func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T
 		{"its author's node", "graph_nodes", "kind = $1 and id = $2", []any{graphstore.KindPerson, asker.ID}},
 		{"the going_requests row", "going_requests", "id = $1::uuid", []any{run.ID}},
 	} {
-		if xid := writtenBy(t, rig.Database, written.what, written.table, written.where, written.args...); xid != row.xid {
-			t.Errorf("%s was written by transaction %d and the going_requests row by %d: one transaction writes both", written.what, xid, row.xid)
-		}
-	}
-	for _, frame := range seen[1:] {
-		if frame.table != "going_events" || !frame.frame {
-			t.Fatalf("frame %d's row found its frame value %t: the value comes first", frame.sequence, frame.frame)
-		}
-		value := writtenBy(t, rig.Database, "the frame value", "graph_tuples",
-			"from_kind = $1 and from_id = $2 and kind = $3 and (to_id::jsonb ->> 'sequence')::integer = $4",
-			graphstore.KindInteraction, run.ID, graphstore.AttributeFrame, frame.sequence)
-		if value != frame.xid || value == row.xid {
-			t.Errorf("frame %d's value was written by transaction %d, its row by %d and the run by %d: each frame is one transaction of its own",
-				frame.sequence, value, frame.xid, row.xid)
+		if xid := writtenBy(t, rig.Database, written.what, written.table, written.where, written.args...); xid != recorded {
+			t.Errorf("%s was written by transaction %d and the going_requests row by %d: one transaction writes both", written.what, xid, recorded)
 		}
 	}
 	apitest.RequireFramesHeldAsValues(t, rig.Database, run.ID, 3)
+	writers := map[int64]bool{recorded: true}
+	for sequence := 1; sequence <= 3; sequence++ {
+		writers[writtenBy(t, rig.Database, "the frame value", "graph_tuples",
+			"from_kind = $1 and from_id = $2 and kind = $3 and (to_id::jsonb ->> 'sequence')::integer = $4",
+			graphstore.KindInteraction, run.ID, graphstore.AttributeFrame, sequence)] = true
+	}
+	if len(writers) != 4 {
+		t.Errorf("the run and its three frames were written by the transactions %v, want one for each", writers)
+	}
 
-	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, rig.Database.Pool, graphstore.KindInteraction, run.ID)
+	stored, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, rig.Database.Pool, graphstore.KindInteraction, run.ID)
 	if err != nil || !held {
 		t.Fatalf("read the run's interaction node: held %t, %v", held, err)
 	}
-	if !node.MadeBy.SameCredential(run.Author) || node.Project != "TEST" || node.Visibility != graphstore.VisibilityAuthor ||
-		node.State != graphstore.StateLive || node.Attributes.(graphstore.InteractionAttributes).Words != run.Words ||
-		node.Attributes.(graphstore.InteractionAttributes).EndsAt != run.EndsAt.UTC().Format(time.RFC3339Nano) {
-		t.Fatalf("the run's node is %+v, want the run %+v reserved for its author", node, run)
+	if !stored.MadeBy.SameCredential(run.Author) || stored.Project != "TEST" || stored.Visibility != graphstore.VisibilityAuthor ||
+		stored.State != graphstore.StateLive || stored.Attributes.(graphstore.InteractionAttributes).Words != run.Words ||
+		stored.Attributes.(graphstore.InteractionAttributes).EndsAt != run.EndsAt.UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("the run's node is %+v, want the run %+v reserved for its author", stored, run)
 	}
 }
 
@@ -272,54 +237,28 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 	}
 }
 
-func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
+func TestARunWithNoNodeGetsNoneFromItsRow(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := rig.Database.Pool
 	var id string
 	facts.RowWithoutFacts(t, pool, &id, `
-		insert into going_requests (author, project, words, ends_at)
-		values ('{"kind":"user","id":"older-pod-asker@example.com"}'::jsonb, 'TEST', 'what did the older pod record?',
-		        now() + make_interval(secs => $1))
+		insert into going_requests (author, project, words, created_at, ends_at)
+		values ('{"kind":"user","id":"alice@example.com"}'::jsonb, 'TEST', 'Who made this row?', now(), now() + interval '1 minute')
 		returning id::text
-	`, contracts.GoingRunWindow.Seconds())
-	if _, err := pool.Exec(ctx, `
-		insert into going_events (request_id, sequence, name, data) values ($1::uuid, 1, 'text', '{"text":"First "}'::jsonb)
-	`, id); err != nil {
-		t.Fatalf("store the older pod's frame: %v", err)
+	`)
+	if _, err := apigoing.AppendGoingEventForTest(ctx, pool, id, going.Text("A word.")); !errors.Is(err, apigoing.ErrGoingRunGoneForTest) {
+		t.Errorf("a frame of a run with no node: %v, want %v", err, apigoing.ErrGoingRunGoneForTest)
+	}
+	if _, err := apigoing.EndGoingRunForTest(ctx, pool, id, going.Fault(going.AnswerStopped)); !errors.Is(err, apigoing.ErrGoingRunGoneForTest) {
+		t.Errorf("the ending of a run with no node: %v, want %v", err, apigoing.ErrGoingRunGoneForTest)
+	}
+	if done, err := apigoing.GoRunGoneForTest(ctx, pool, id); err != nil || apigoing.GoingRunGoneStatedForTest(&done) {
+		t.Errorf("the sweep of a run with no node stated it gone %t, %v, want nothing stated", apigoing.GoingRunGoneStatedForTest(&done), err)
 	}
 	if _, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, id); err != nil || held {
-		t.Fatalf("the older pod's run holds a node %t (%v) before this build writes a frame of it", held, err)
+		t.Errorf("the run has a node %t, %v, want none", held, err)
 	}
-
-	sequence, err := apigoing.AppendGoingEventForTest(ctx, pool, id, going.Text("second."))
-	if err != nil {
-		t.Fatalf("append this build's frame: %v", err)
-	}
-	if sequence != 2 {
-		t.Fatalf("this build's frame took sequence %d, want 2, after the older pod's", sequence)
-	}
-	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, id)
-	if err != nil || !held {
-		t.Fatalf("the run's node once this build wrote a frame of it: held %t, %v", held, err)
-	}
-	if node.MadeBy.Kind != "user" || node.MadeBy.ID != "older-pod-asker@example.com" || node.Project != "TEST" ||
-		node.Visibility != graphstore.VisibilityAuthor || node.Attributes.(graphstore.InteractionAttributes).Words != "what did the older pod record?" {
-		t.Fatalf("the run's node is %+v, want the run its row holds", node)
-	}
-	authors, err := graphstore.CurrentOut(ctx, pool, graphstore.KindInteraction, id, []string{graphstore.TupleAuthoredBy})
-	if err != nil {
-		t.Fatalf("read the run's authored_by: %v", err)
-	}
-	if len(authors) != 1 || authors[0].ToKind != graphstore.KindPerson || authors[0].ToID != "older-pod-asker@example.com" {
-		t.Fatalf("the run states authored_by %+v, want one to its asker's person node", authors)
-	}
-	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, pool, graphstore.KindPerson, "older-pod-asker@example.com"); err != nil || !held {
-		t.Fatalf("the asker's person node: held %t, %v", held, err)
-	}
-	apitest.RequireFramesHeldAsValues(t, rig.Database, id, 2)
-	if _, found, err := refs.Node(ctx, pool, apitest.RecordedReader(t, pool, model.Actor{Kind: "user", ID: "older-pod-asker@example.com"}), graphstore.KindInteraction, id, true); err != nil || !found {
-		t.Fatalf("the asker reads the run the older pod recorded: found %t, %v", found, err)
-	}
+	requireNoFrameOf(t, rig.Database, id, "a run with no node")
 }

@@ -222,9 +222,10 @@ end $$;
 create trigger hand_written_statement before insert on public.comments for each statement execute function by_hand.read_statement();
 create trigger hand_written_statement before insert on public.asks for each statement execute function by_hand.read_statement();
 create trigger hand_written_statement before insert on public.ask_followers for each statement execute function by_hand.read_statement();
-create trigger hand_written_facts before insert on public.comments for each row when (new.node_kind is null) execute function by_hand.give_facts();
-create trigger hand_written_facts before insert on public.asks for each row when (new.node_kind is null) execute function by_hand.give_facts();
-create trigger hand_written_facts before insert on public.ask_followers for each row when (new.node_kind is null) execute function by_hand.give_facts();
+-- The facts come before asks_search, which reads the answer from them. Triggers run in the order of their names.
+create trigger a_hand_written_facts before insert on public.comments for each row when (new.node_kind is null) execute function by_hand.give_facts();
+create trigger a_hand_written_facts before insert on public.asks for each row when (new.node_kind is null) execute function by_hand.give_facts();
+create trigger a_hand_written_facts before insert on public.ask_followers for each row when (new.node_kind is null) execute function by_hand.give_facts();
 
 -- What a test or a seed calls to change a row that has its facts. Each writes the facts and the row.
 create function by_hand.settle(p_ask uuid, p_state text, p_answer jsonb default null, p_resolution jsonb default null) returns void language plpgsql as $$
@@ -266,7 +267,8 @@ begin
 end $$;
 
 -- Makes the graph say of each comment and question what its row says of the author, the time, the
--- documents, the project and the answer, as if the server had written the row so.
+-- documents, the project and the answer, as if the server had written the row so. The server writes an
+-- answer to the graph alone, so an ended question whose row holds none keeps the one of the graph.
 create function by_hand.follow_rows() returns void language plpgsql as $$
 declare
   held record;
@@ -298,7 +300,7 @@ begin
       perform by_hand.write(held.kind, held.id, held.created_at, held.author, '{}',
         array[('project', 'value', held.project)::by_hand.fact, ('parties', 'value', array_to_string(held.members, ' '))::by_hand.fact]);
     end if;
-    if held.kind = 'ask' and (held.state <> 'open' or held.answered <> '{}')
+    if held.kind = 'ask' and (held.answer is not null or held.resolution is not null or held.state = 'open' and held.answered <> '{}')
       and held.answered <> array(select fact from by_hand.answer_of(held.state, held.answer, held.resolution) fact order by fact) then
       perform by_hand.write_answer(held.id, held.state, held.answer, held.resolution);
     end if;

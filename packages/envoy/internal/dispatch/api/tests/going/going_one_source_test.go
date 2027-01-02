@@ -38,8 +38,8 @@ func mustExecOneSource(t *testing.T, q interface {
 	}
 }
 
-// TestTwoPartsOfOneAnswer has two writers of one answer at once, and no row of the first in
-// going_events: only the run's node, which each writer locks, keeps their parts apart.
+// TestTwoPartsOfOneAnswer has two writers of one answer at once. Only the run's node, which each
+// writer locks, keeps their parts apart.
 func TestTwoPartsOfOneAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -75,7 +75,6 @@ func TestTwoPartsOfOneAnswer(t *testing.T) {
 			if err := write(ctx, first, run.ID, both.first); err != nil {
 				t.Fatalf("write the first part: %v", err)
 			}
-			mustExecOneSource(t, first, `delete from going_events where request_id = $1::uuid`, run.ID)
 
 			second, err := rig.Database.Pool.Acquire(ctx)
 			if err != nil {
@@ -215,7 +214,6 @@ func TestAHiddenProjectHidesASavedAnswer(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		mustExecOneSource(t, rig.Database.Pool, `delete from going_events where request_id = $1::uuid`, run.ID)
 		return run.ID
 	}
 	read := func(run, login string) string {
@@ -239,8 +237,8 @@ func TestAHiddenProjectHidesASavedAnswer(t *testing.T) {
 }
 
 // TestAShortAnswerReadsNoOldColumn puts wrong values into each column that a short answer and its
-// parts have on their own tables, and expects the same answers of the API and the same work of the
-// background pass. Its control is the pass: a read of the old times finds neither run.
+// parts have on the tables of the release before, and expects the same answers of the API and the
+// same work of the background pass. Its control is the pass: a read of the old times finds neither run.
 func TestAShortAnswerReadsNoOldColumn(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -297,8 +295,7 @@ func TestAShortAnswerReadsNoOldColumn(t *testing.T) {
 		`update graph_nodes set attributes = jsonb_set(attributes, '{ends_at}', to_jsonb(now() - interval '1 minute')) where kind = 'interaction' and id = '` + overdue + `'`,
 		`update going_requests set author = '{"kind":"user","id":"mallory"}', project = 'WRONG', words = 'wrong', card_person = 'mallory',
 			created_at = now() + interval '1 day', ends_at = case when id = '` + live + `' then now() - interval '1 day' else now() + interval '1 day' end`,
-		`drop index going_events_terminal`,
-		`update going_events set sequence = sequence + 100, name = 'end', data = '{"wrong":true}', created_at = 'epoch'`,
+		`insert into going_events (request_id, sequence, name, data, created_at) select id, 101, 'end', '{"wrong":true}', 'epoch' from going_requests`,
 	} {
 		mustExecOneSource(t, pool, statement)
 	}
@@ -333,5 +330,50 @@ func TestAShortAnswerReadsNoOldColumn(t *testing.T) {
 		"/api/v2/going-requests/"+live+"/cancellation", map[string]string{"reason": "stopped"}, "alice"), http.StatusOK)
 	if got, want := stored.Frames(t, live), []string{`1 text {"text":"Wait. "}`, `2 error {"code":"` + going.AnswerStopped + `"}`}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the cancelled answer has the parts %q, want %q", got, want)
+	}
+}
+
+// TestAShortAnswerWritesNoCopy holds the rule that the graph alone has the facts of a short answer:
+// its row has what the row's own table asks for, and no part has a row.
+func TestAShortAnswerWritesNoCopy(t *testing.T) {
+	t.Parallel()
+	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: pausingAnswerer{goOn: make(chan struct{})}})
+	for _, asked := range []struct {
+		asker goingCaller
+		holds []string
+	}{
+		{w.member, []string{"author", "cancelled_at", "id", "project"}},
+		{w.hidden, []string{"asked_by", "author", "cancelled_at", "id", "project"}},
+	} {
+		t.Run(asked.asker.name, func(t *testing.T) {
+			taken := asked.asker.send(t, w.rig.Handler, http.MethodPost, goingQuestions,
+				map[string]any{"words": "What is due?", "project": apitest.PrivateTestProject})
+			apitest.RequireTaken(t, "ask", taken, http.StatusCreated)
+			run := apitest.DecodeBody[apitest.AskedRun](t, taken).ID
+			parts := func() int {
+				return w.count(t, `select count(*) from going_request_parts where request_id = $1`, run)
+			}
+			testwait.Until(t, "the answer's first part", func() (int, bool) { stored := parts(); return stored, stored == 1 })
+			apitest.RequireTaken(t, "cancel", asked.asker.send(t, w.rig.Handler, http.MethodPut, questionPath(run)+"/cancellation",
+				map[string]string{"reason": "stopped"}), http.StatusOK)
+			if stored := parts(); stored != 2 {
+				t.Fatalf("the cancelled answer has %d parts, want its words and its ending", stored)
+			}
+
+			var holds []string
+			if err := w.rig.Database.Pool.QueryRow(t.Context(), `
+				select array(select field.key from jsonb_each(to_jsonb(r)) field
+					where field.value <> 'null' and field.key !~ '^(target|copied|writer)_|^(project_key|owner|parties|recipient_project)$'
+					order by field.key)
+				from going_requests r where r.id = $1::uuid`, run).Scan(&holds); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(holds, asked.holds) {
+				t.Errorf("the row of the answer holds %q, want %q", holds, asked.holds)
+			}
+			if rows := w.count(t, `select count(*) from going_events where request_id = $1::uuid`, run); rows != 0 {
+				t.Errorf("%d parts of the answer have a row, want none", rows)
+			}
+		})
 	}
 }

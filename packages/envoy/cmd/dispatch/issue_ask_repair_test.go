@@ -100,7 +100,7 @@ func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
 	}
 	var state, kind, actor string
 	if err := database.Pool.QueryRow(ctx, `
-		select state, resolution->>'kind', resolution->'actor'->>'id' from asks where issue_key = $1
+		select a.state, v.resolution->>'kind', v.resolution->'actor'->>'id' from asks a join ask_answers v on v.ask_id = a.id where a.issue_key = $1
 	`, issueKey).Scan(&state, &kind, &actor); err != nil {
 		t.Fatalf("read the ask: %v", err)
 	}

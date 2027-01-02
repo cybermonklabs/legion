@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -81,9 +82,7 @@ func newPlacesDocumentSettling(t *testing.T, kind placesKind, holdsBlock bool, s
 		}
 	}
 	if kind.close != "" {
-		if _, err := service.store.Pool.Exec(ctx, kind.close, placesMarkID); err != nil {
-			t.Fatalf("close the anchor's row: %v", err)
-		}
+		facts.ExecItems(t, service.store.Pool, kind.close, placesMarkID)
 	}
 	document := &placesDocument{t: t, service: service, artifactID: artifactID, kind: kind.table(), ids: map[string]string{}}
 	tree := liveTree(t, service, artifactID)

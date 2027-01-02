@@ -297,6 +297,7 @@ func init() {
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
 	RowSecurityClasses["messages"] = addressed
+	markLeaving(RowSecurityClasses)
 }
 
 func visibleToWriter(column string) string {

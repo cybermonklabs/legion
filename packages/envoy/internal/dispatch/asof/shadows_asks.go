@@ -146,7 +146,7 @@ var (
 )
 
 func askValueAt(value, state string) string {
-	return `case when a.node_kind is null or ` + askStateAt + ` = '` + state + `' then ` + jsonValue(`s.payload->'`+value+`'`) + ` end`
+	return `case when ` + askStateAt + ` = '` + state + `' then ` + jsonValue(`s.payload->'`+value+`'`) + ` end`
 }
 
 func newestAskEvent(cut string) string {

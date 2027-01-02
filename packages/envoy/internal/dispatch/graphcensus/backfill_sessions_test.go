@@ -58,6 +58,27 @@ func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 			t.Fatalf("write the follower %s: %v", follower, err)
 		}
 	}
+	facts.LetRowsDiffer(t, writes.database.Pool)
+	if err := pgx.BeginFunc(ctx, writes.database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`delete from graph_tuples where from_kind = $1 and from_id = any($2)`,
+			`delete from graph_nodes where kind = $1 and id = any($2)`,
+		} {
+			if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+				return err
+			}
+			gone, err := tx.Exec(ctx, statement, graphstore.KindSession, []string{preStoreAsker, preStoreFollower})
+			if err != nil {
+				return err
+			}
+			if gone.RowsAffected() < 2 {
+				t.Errorf("%q takes %d rows, want those of both sessions", statement, gone.RowsAffected())
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("take the nodes of the asker and the follower away: %v", err)
+	}
 	return writes.write(t, func(context.Context, pgx.Tx) (model.Event, error) {
 		return model.Event{
 			IssueKey: new("CENS-1"), Type: "ask.follower_added", Actor: alice,
@@ -68,7 +89,6 @@ func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 
 func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	writes := newAddressingWrites(t)
-	facts.LetRowsDiffer(t, writes.database.Pool)
 	left := seedPreStoreFollowers(t, writes)
 	seedCopiesOnDispatchsForm(t, writes.database, left)
 
@@ -120,7 +140,6 @@ func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 func requireTheSessionBatchLockOrder(t *testing.T) {
 	writes := newAddressingWrites(t)
 	database := writes.database
-	facts.LetRowsDiffer(t, database.Pool)
 	seedPreStoreFollowers(t, writes)
 	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "issue CENS-1's owner lock", Step: lockstep.StepOwner},
 		store.IssueOwner("CENS-1"))

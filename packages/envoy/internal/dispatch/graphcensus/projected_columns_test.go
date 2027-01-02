@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 )
 
-var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
+var projectedTables = slices.Sorted(maps.Keys(censustest.ComparedColumns()))
 
 var censusTableRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:only\s+)?(?:\w+\.)?(` + literalAlternation(projectedTables) +
 	`)\b(?:\s+(?:as\s+)?([a-z_][a-z0-9_]*))?`)
@@ -53,9 +53,9 @@ func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
 		t.Fatal("no projection of the census has a row side statement, so no column the census compares was read")
 	}
 	if len(projectedTables) == 0 {
-		t.Fatal("censustest.ProjectedColumns lists no table, so no table that projects the store is held to the census")
+		t.Fatal("censustest.ComparedColumns lists no table, so no table that projects the store is held to the census")
 	}
-	projected := censustest.ProjectedColumns()
+	projected := censustest.ComparedColumns()
 	for _, table := range projectedTables {
 		if len(compared[table]) == 0 {
 			t.Errorf("the census's row sides read no column of %s, a table that projects the store: either the census no longer holds it against the store, or this reading of its statements broke", table)
@@ -64,7 +64,7 @@ func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
 		columns := slices.Sorted(maps.Keys(compared[table]))
 		for _, column := range columns {
 			if _, listed := projected[table][column]; !listed {
-				t.Errorf("the census compares %s.%s (the row side of %s), which censustest.ProjectedColumns does not list for %s: a column the census holds against the store is one the store states, so the guard that reads this list (internal/dispatch/api/tests/issues/projection_sql_guard_test.go) must refuse a migration or a stored function that updates it",
+				t.Errorf("the census compares %s.%s (the row side of %s), which censustest.ComparedColumns does not list for %s: a column the census holds against the store is one the store states, so the guard that reads this list (internal/dispatch/api/tests/issues/projection_sql_guard_test.go) must refuse a migration or a stored function that updates it",
 					table, column, strings.Join(compared[table][column], ", "), table)
 			}
 		}

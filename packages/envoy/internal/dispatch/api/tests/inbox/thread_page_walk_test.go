@@ -475,7 +475,7 @@ func setAskActivity(t *testing.T, db *store.Store, id, column string, at time.Ti
 	t.Helper()
 	var state string
 	var storedAnswer, storedResolution []byte
-	if err := db.Pool.QueryRow(t.Context(), `select state, answer, resolution from asks where id = $1`, id).
+	if err := db.Pool.QueryRow(t.Context(), `select a.state, v.answer, v.resolution from asks a join ask_answers v on v.ask_id = a.id where a.id = $1`, id).
 		Scan(&state, &storedAnswer, &storedResolution); err != nil {
 		t.Fatalf("read the answer state of ask %s: %v", id, err)
 	}

@@ -19,8 +19,8 @@ import (
 func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	seeded := seedAgreeingStore(t, database)
-	ghost := seeded.document.refKey + "#ghost"
+	seedAgreeingStore(t, database)
+	const ghost = "census-ghost-role"
 	committedAfter := ""
 	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), func(ctx context.Context, kind string) error {
 		if committedAfter != "" {
@@ -32,11 +32,9 @@ func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 			return err
 		}
 		defer tx.Rollback(ctx)
-		if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-			Type: graphstore.TypeBlock, ID: ghost,
-			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
-			MadeAt: time.Now().UTC(), MadeBy: censusWriter, SourceEvent: graphstore.NoEvent,
-		}}, nil); err != nil {
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{
+			graphstore.RoleNode(ghost, censusWriter, time.Now().UTC(), graphstore.NoEvent),
+		}, nil); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
@@ -44,26 +42,26 @@ func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("take the store census with a write committed between its reads: %v", err)
 	}
-	if committedAfter != "comment" {
-		t.Fatalf("the census's hook first ran after kind %q, want after comment, its first read", committedAfter)
+	if committedAfter != "block" {
+		t.Fatalf("the census's hook first ran after kind %q, want after block, its first read", committedAfter)
 	}
-	t.Logf("a live block node %s no row projects was committed on another connection after the census read kind %s and before it read kind block",
+	t.Logf("a live role node %s no row projects was committed on another connection after the census read kind %s and before it read kind role",
 		ghost, committedAfter)
-	blocks := censusKind(t, report, "block")
-	if blocks.NodeDifferences != 0 || report.Differences() != 0 {
-		t.Fatalf("the census read %d block node difference(s) (%+v) and %d in all after a write committed between its read of comment and its read of block: its reads did not all answer one snapshot",
-			blocks.NodeDifferences, blocks.ReportedNodes, report.Differences())
+	roles := censusKind(t, report, graphstore.KindRole)
+	if roles.NodeDifferences != 0 || report.Differences() != 0 {
+		t.Fatalf("the census read %d role node difference(s) (%+v) and %d in all after a write committed between its read of block and its read of role: its reads did not all answer one snapshot",
+			roles.NodeDifferences, roles.ReportedNodes, report.Differences())
 	}
 	requireTheCensusAgrees(t, "the census with a write committed between its reads", report)
 
-	after := censusKind(t, storeCensusOf(t, database), "block")
-	wantAt := "block " + ghost
+	after := censusKind(t, storeCensusOf(t, database), graphstore.KindRole)
+	wantAt := "role " + ghost
 	if after.NodeDifferences != 1 || len(after.ReportedNodes) != 1 || after.ReportedNodes[0].At != wantAt ||
 		!strings.HasPrefix(after.ReportedNodes[0].Cause, "a live node no row projects") {
-		t.Fatalf("the census taken after the write read block node differences %d %+v, want the one at %s: a live node no row projects",
+		t.Fatalf("the census taken after the write read role node differences %d %+v, want the one at %s: a live node no row projects",
 			after.NodeDifferences, after.ReportedNodes, wantAt)
 	}
-	t.Logf("the census taken after the write reads it: kind block, %s: %s", after.ReportedNodes[0].At, after.ReportedNodes[0].Cause)
+	t.Logf("the census taken after the write reads it: kind role, %s: %s", after.ReportedNodes[0].At, after.ReportedNodes[0].Cause)
 }
 
 func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
@@ -103,8 +101,8 @@ func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("take the store census with a tuple appended between its reads: %v", err)
 	}
-	if committedAfter != "comment" {
-		t.Fatalf("the census's hook first ran after kind %q, want after comment, its first read", committedAfter)
+	if committedAfter != "block" {
+		t.Fatalf("the census's hook first ran after kind %q, want after block, its first read", committedAfter)
 	}
 	after := highestTuple(t, database)
 	if after <= before {

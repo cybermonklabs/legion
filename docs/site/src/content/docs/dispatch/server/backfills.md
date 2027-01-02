@@ -139,10 +139,10 @@ To run the fill, as the tables' owner:
 
 ### Backfilling the node and tuple store
 
-Before its passes `envoy-dispatch backfill-graph-store` analyzes `node_kind` of `comments`, `document_blocks` and `block_refs` (`TestTheBackfillAnalyzesTheColumnsItsWalksReadBy`): with no statistics of those columns the planner guesses that a fraction of a percent of the rows name no node and reads every such row through a bitmap for each batch instead of one batch through the index.
+Before its passes `envoy-dispatch backfill-graph-store` analyzes `node_kind` of `document_blocks` and `block_refs` (`TestTheBackfillAnalyzesTheColumnsItsWalksReadBy`): with no statistics of those columns the planner guesses that a fraction of a percent of the rows name no node and reads every such row through a bitmap for each batch instead of one batch through the index.
 That analysis has the migration runner's bound, not the role's default: nothing has measured it at production's size, and a failed backfill costs more than a slow analysis.
 A block-reference batch's read again under its locks checks each row's block node by that node's key, a subquery Postgres runs for each row (`TestTheHeldBlockRefReadProbesEachRowsBlockNode`): as a join, right after the block pass wrote the block nodes and before any analysis counted them, the plan read every block node once per batch.
-Without the four indexes that the command requires, a seeded block pass took 43.9 minutes over 270,529 blocks and 64,460 events, against 20.7 seconds over a tenth of that: repeated full scans made the cost grow with the square of the data.
+Without the indexes that the command requires, a seeded block pass took 43.9 minutes over 270,529 blocks and 64,460 events, against 20.7 seconds over a tenth of that: repeated full scans made the cost grow with the square of the data.
 The block and block-reference walks need ordered indexes because their hash indexes cannot support a key-ordered batch.
 If `envoy-dispatch backfill-graph-store` refuses an absent or invalid index, it prints `backfill-graph-store: refused: the index(es) … are absent or invalid` and its remedy, and exits 1 before it writes any node or tuple.
 The newest baseline makes each of these indexes, so the background index build of a serving Dispatch process builds none of them again ([Background index builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/background-index-builds.md)).
@@ -156,7 +156,7 @@ A kind reads `complete=true` once every row that it counts names its node, so a 
 The run also marks a document that is not retired and whose `store_version` is below its `version`, because an earlier build deletes the rows of dropped blocks, states nothing and leaves no row to read.
 Store debt uses `store_owed_at` rather than a null `version`, so a build that knows only `version` cannot consume that debt without writing the store.
 
-Use the backfill to repair a disagreement between a marked projection row and the store only where the census prints it as the cure, and not for a `missing` comment or block whose row already names a node, or a `missing` block of a retired document: it leaves other marked rows alone, so the census must expose that drift.
+Use the backfill to repair a disagreement between a marked projection row and the store only where the census prints it as the cure, and not for a `missing` block whose row already names a node, or a `missing` block of a retired document: it leaves other marked rows alone, so the census must expose that drift.
 Its reads of a document node's state cause and newest statement time distinguish reused addresses and preserve append order in past-time reads; neither supplies replacement projection content.
 A block-reference row must stay unmarked while its source node is missing or gone, because marking it would hide its link from both `graph_edges` arms.
 The command can be rerun after an interruption or rollback because its markers commit with its writes.
@@ -165,7 +165,7 @@ The outbox writes a role's node only when it settles an event that names the rol
 Run the backfill before you judge a census difference of `kind=role` or `kind=page`.
 It exits 1 when a kind prints `skipped=` or `remaining=` above 0.
 
-Raise `refs.BlockIndexMarkingRule` when what a pass or its tick owes changes (which documents a build marks, which comments its tick writes), so a build with an older rule cannot clear newer work.
+Raise `refs.BlockIndexMarkingRule` when what a pass or its tick owes changes (which documents a build marks), so a build with an older rule cannot clear newer work.
 Block-index event reads stop at the safe horizon because event ids are not commit order and an uncapped cursor can pass an event that is still committing.
 Every tick with a proven safe horizon reads its events, also with no other build live, because an earlier build writes rows with no node and sets no mark.
 Events also owe the object pass, because that build can hold every period of the shared lease while it serves.
@@ -178,7 +178,7 @@ The run records its horizon before it reads any row, once every event at or belo
 The document backfill locks the owner and rechecks the row's UUID before writing, so replacing a document at the same address cannot revive its predecessor's node.
 A lens records its document's row id, so that no read answers a removed document's lenses, whatever reused its address.
 The block scope fill takes the document revision fence before node locks to keep the same order as other block writers.
-The comment backfill locks the owner and rereads the row, so that a cached batch skips a comment that another write has marked since it was listed.
+No pass writes the node of a comment or a question, or its asker, its answer or a follower from a row: these facts stand in the graph alone, and the row repeats them.
 
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.

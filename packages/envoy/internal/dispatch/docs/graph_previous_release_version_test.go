@@ -67,7 +67,6 @@ const (
 func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -85,6 +84,7 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
+	facts.LetRowsDiffer(t, database.Pool)
 	drainBlockIndex(t, service, "seed")
 	takeTheStoreOff(t, database)
 
@@ -214,7 +214,6 @@ func TestAVersionThePreviousReleaseWritesBeforeTheNextBuildStartsReachesTheStore
 
 func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testing.T, started string) {
 	database, stopped := blockIndexService(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -229,6 +228,7 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
+	facts.LetRowsDiffer(t, database.Pool)
 	drainBlockIndex(t, stopped, "seed")
 	takeTheStoreOff(t, database)
 	report, err := graphcensus.Backfill(ctx, database, io.Discard)
@@ -300,13 +300,11 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 // below it the backfill's horizon stands.
 //
 // The first build read every event below its cursor and marked, with the mark this build drains,
-// every document they name that their marking rule owes, and gave every comment they name its
-// node. A build of the same rule owes exactly that (R13), so a second build that started at the
+// every document they name that their marking rule owes. A build of the same rule owes exactly that (R13), so a second build that started at the
 // backfill's horizon instead would read every one of those events again, on every deploy that
 // keeps the rule, as a consumer of a log takes up its group's committed offset and not the oldest
 // one it could start from. The test backfills, has the release before this one edit the
-// backfilled document and write a comment, which the first build's ticks read, mark, drain and
-// give its node, so its cursor stands above the horizon with those events between the two, and
+// backfilled document, which the first build's ticks read, mark and drain, so its cursor stands above the horizon with those events between the two, and
 // then runs the first tick of a second build, which holds no row.
 func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *testing.T) {
 	t.Parallel()
@@ -316,16 +314,12 @@ func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *tes
 	horizon := recordedBackfillHorizon(t, database, first.markingRule)
 
 	added := moveLinkAsThePreviousRelease(t, database, first, document, slug)
-	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A remark the previous release writes after the backfill.")
 	tick := awaitedBlockIndexTick(t, first)
-	if tick.Marked != 1 || tick.Comments != 1 || tick.Documents != 1 {
-		t.Fatalf("the first build's tick marked %d document(s), wrote %d comment(s) and indexed %d document(s), want the one of each the previous release wrote: this test proves nothing",
-			tick.Marked, tick.Comments, tick.Documents)
+	if tick.Marked != 1 || tick.Documents != 1 {
+		t.Fatalf("the first build's tick marked %d document(s) and indexed %d document(s), want the one the previous release wrote: this test proves nothing",
+			tick.Marked, tick.Documents)
 	}
 	requireVersionInTheStore(t, database, document, added)
-	if !commentNamesItsNode(t, database, comment) {
-		t.Fatalf("the first build's tick left comment %s naming no node", comment)
-	}
 	cursor := blockIndexEventCursor(t, database, "")
 	between := countEventsAfter(t, database, horizon) - countEventsAfter(t, database, cursor)
 	if cursor <= horizon || between == 0 {
@@ -339,9 +333,8 @@ func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *tes
 		t.Errorf("the first tick of a build with no cursor of its own read %d event(s) at or below the cursor %d another build left, want none",
 			read, cursor)
 	}
-	if tick.Marked != 0 || tick.Comments != 0 {
-		t.Errorf("the first tick of the second build marked %d document(s) and wrote %d comment(s) the first build's cursor had passed, want none",
-			tick.Marked, tick.Comments)
+	if tick.Marked != 0 {
+		t.Errorf("the first tick of the second build marked %d document(s) the first build's cursor had passed, want none", tick.Marked)
 	}
 	if started := blockIndexEventCursor(t, database, nextBuildCommit); started < cursor {
 		t.Errorf("the second build's cursor stands at %d after its first tick, below the cursor %d the first build left", started, cursor)
@@ -477,7 +470,6 @@ func markingRuleBuild(t *testing.T, database *store.Store, commit string, rule i
 func backfilledDocument(t *testing.T, database *store.Store, service *Service, slug string) string {
 	t.Helper()
 	ctx := context.Background()
-	facts.LetRowsDiffer(t, database.Pool)
 	appendIssueEvent(t, database)
 	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
 	settle(t, database, document)
@@ -489,6 +481,7 @@ func backfilledDocument(t *testing.T, database *store.Store, service *Service, s
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
+	facts.LetRowsDiffer(t, database.Pool)
 	drainBlockIndex(t, service, "seed")
 	takeTheStoreOff(t, database)
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
@@ -590,7 +583,6 @@ func blockRowOf(t *testing.T, database *store.Store, document string) blockRowSt
 func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -606,6 +598,7 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
+	facts.LetRowsDiffer(t, database.Pool)
 	drainBlockIndex(t, service, "seed")
 	takeTheStoreOff(t, database)
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {

@@ -45,7 +45,7 @@ func HandTo(ctx context.Context, u *Unsent, lock store.OwnerLock, id, login stri
 		next.ask.AskedOf = nil
 	}
 	if err := u.queueOpen(ctx, "hand on", id, `
-		update asks set asked_of = $2, asked_of_by = $3, asked_of_at = $4, turn = null where id = $1 and state = 'open'
+		update asks set asked_of = $2, asked_of_by = $3, asked_of_at = $4, turn = null where id = $1
 	`, next.ask.AskedOf, handedOnBy, now); err != nil {
 		return Ask{}, nil, err
 	}

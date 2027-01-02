@@ -60,7 +60,7 @@ func TestASessionThatWritesOrFollowsHasAnIDOfAtMost1024Bytes(t *testing.T) {
 		refusedFor1025Bytes(t, "a "+version+" comment of a session of 1025 bytes", comment(version, past), "ACTOR_KIND")
 
 		if rows := apitest.CountRows(t, database, `
-			select (select count(*) from comments where author->>'id' = $1) + (select count(*) from ask_followers where session_id = $1)
+			select (select count(*) from comments where author->>'id' = $1) + (select count(*) from ask_follows where session_id = $1)
 				+ (select count(*) from comment_thread_follows where session_id = $1)
 		`, past); rows != 0 {
 			t.Errorf("the refused %s requests left %d rows, want none", version, rows)

@@ -281,7 +281,7 @@ func ownerDocuments(owner artifactOwner) (string, string) {
 
 func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
-	asks := askrows.Unchecked(append(slices.Clone(askrows.Bare), askrows.Named)...)
+	asks := askrows.Unchecked(askrows.Bare...)
 	_, atCut := asof.CutFrom(ctx)
 	source := `artifacts d
 		join ` + asks + ` a on a.block_artifact_id = d.id
@@ -301,12 +301,12 @@ func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, st
 	if !atCut {
 		place = `place`
 		joinPlace = `
-		left join artifacts place on place.id = case when not a.named then d.id else (
+		left join artifacts place on place.id = (
 			select part_of.id from artifacts part_of
 			where part_of.ref_key = (
 				select part.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
 			`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = a.id::text and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
-				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end`
+				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1))`
 	}
 	return `
 		select ` + askrows.BareOf("a") + `, ` + place + `.issue_key, coalesce(` + place + `.project_key, ''), coalesce(` + place + `.slug, ''),

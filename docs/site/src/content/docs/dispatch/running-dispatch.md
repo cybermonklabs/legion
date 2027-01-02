@@ -1627,8 +1627,7 @@ What a reader sees while two servers are serving:
 - A document that a server of the earlier version removes or makes again during the rollout can
   leave this version's record of it out of step: `envoy-dispatch census --store` then names it
   `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone`.
-- Once the rollout is done, run `envoy-dispatch backfill-graph-store`. It gives each run of the
-  command bar recorded before this version its interaction node, and it clears each `gone` line.
+- Once the rollout is done, run `envoy-dispatch backfill-graph-store`, which clears each `gone` line.
 - A comment that a server of the earlier version writes during the rollout, and a document block
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run

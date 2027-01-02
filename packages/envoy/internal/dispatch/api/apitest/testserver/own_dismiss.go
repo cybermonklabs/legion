@@ -60,7 +60,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 		{Name: "approval review v2", Site: apitest.ReviewSite, Route: v2Review, Dismisses: true, Drive: f.Review("OWNV", "v2", "approved")},
 		{Name: "request for changes review", Site: apitest.ReviewSite, Route: v1Review, Dismisses: true, Drive: f.Review("OWNG", "v1", "changes_requested")},
 		{Name: "request for changes review v2", Site: apitest.ReviewSite, Route: v2Review, Dismisses: true, Drive: f.Review("OWNJ", "v2", "changes_requested")},
-		{Name: "ask answer row", Site: apitest.SettleSite, Route: v1Answer + "; " + v2Answer + "; " + v1Review + "; " + v2Review, Dismisses: true, Drive: f.Answer("v1")},
+		{Name: "ask answer facts", Site: apitest.SettleSite, Route: v1Answer + "; " + v2Answer + "; " + v1Review + "; " + v2Review, Dismisses: true, Drive: f.Answer("v1")},
 		{Name: "another person's answer", Site: apitest.AnswerSite, Route: v1Answer + ", as carol", ClosesNone: true,
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				ask := f.CreateAsk(t, "bob", "v1")

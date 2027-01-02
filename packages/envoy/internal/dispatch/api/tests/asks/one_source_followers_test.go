@@ -110,7 +110,7 @@ func TestEachListOfFollowersReadsTheGraph(t *testing.T) {
 	}
 }
 
-func TestAFollowOfAFollowerWritesItsRowAgainAndNoEvent(t *testing.T) {
+func TestAFollowOfAFollowerWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "CORE", "Who follows", "# Spec")
@@ -125,39 +125,27 @@ func TestAFollowOfAFollowerWritesItsRowAgainAndNoEvent(t *testing.T) {
 		return response
 	}
 	follow("v2", "first")
-	facts.LetRowsDiffer(t, database.Pool)
-	since := func(relation string) string {
+	read := func() (since string, written, rows int64) {
 		t.Helper()
-		var text string
 		if err := database.Pool.QueryRow(t.Context(), `
-			select coalesce((select since::text from `+relation+` where ask_id = $1 and session_id = $2), '')`, ask, reader).Scan(&text); err != nil {
+			select coalesce((select since::text from ask_follows where ask_id = $1 and session_id = $2), ''),
+			       (select count(*) from events) + (select count(*) from graph_tuples where kind = 'followed_by'),
+			       (select count(*) from ask_followers)`, ask, reader).Scan(&since, &written, &rows); err != nil {
 			t.Fatal(err)
 		}
-		return text
+		return since, written, rows
 	}
-	written := func() int64 {
-		t.Helper()
-		return apitest.CountRows(t, database, `
-			select (select count(*) from events) + (select count(*) from graph_tuples where kind = 'followed_by')`)
-	}
-	held, before := since("ask_follows"), written()
+	held, before, _ := read()
 	for _, version := range []string{"v1", "v2"} {
-		apitest.SeedExec(t, database, "a follow without its row", `delete from ask_followers where ask_id = $1 and session_id = $2`, ask, reader)
 		answered := follow(version, "again-"+version)
-		if row := since("ask_followers"); row != held {
-			t.Errorf("a %s follow of a follower whose row is gone left a row since %q, want %q", version, row, held)
-		}
 		if version == "v2" {
 			if follower := apitest.DecodeBody[model.AskFollower](t, answered); follower.SessionID != reader || follower.Since.UTC().Format("2006-01-02 15:04:05.999999+00") != held {
 				t.Errorf("the follow answers %+v, want %s since %s", follower, reader, held)
 			}
 		}
-	}
-	if now := since("ask_follows"); now != held {
-		t.Errorf("the graph has the follow since %q, want %q", now, held)
-	}
-	if after := written(); after != before {
-		t.Errorf("the follows of a follower wrote %d events and facts, want none", after-before)
+		if since, written, rows := read(); since != held || written != before || rows != 0 {
+			t.Errorf("after a %s follow of a follower: since %q, %d events and facts, %d rows in ask_followers; want %q, %d and none", version, since, written, rows, held, before)
+		}
 	}
 }
 

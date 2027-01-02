@@ -10,12 +10,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestTheBlockIndexTickReadsAResetEventLogFromItsFirstEvent(t *testing.T) {
@@ -25,24 +23,25 @@ func TestTheBlockIndexTickReadsAResetEventLogFromItsFirstEvent(t *testing.T) {
 
 	appendIssueEvent(t, database)
 	appendIssueEvent(t, database)
-	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A remark written into the reset log.")
-	if newTop := latestEventID(t, database); newTop >= oldTop || commentNamesItsNode(t, database, comment) {
-		t.Fatalf("the reset log ends at %d against the old cursor %d, comment names its node %t; want a lower top and no node",
-			newTop, oldTop, commentNamesItsNode(t, database, comment))
+	document := unseenDocument(t, database, service, "reset")
+	recordDocument(t, database, document)
+	if newTop := latestEventID(t, database); newTop >= oldTop {
+		t.Fatalf("the reset log ends at %d against the old cursor %d, want a lower top", newTop, oldTop)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		update block_index_event_cursors set event_at = null where build_commit = $1
 	`, service.buildCommit); err != nil {
 		t.Fatalf("leave the lower-top cursor without a recorded timestamp: %v", err)
 	}
-	requireTheTicksReadTheResetLog(t, database, service, oldTop, comment)
+	requireTheTicksReadTheResetLog(t, database, service, oldTop, document)
 }
 
 func TestTheBlockIndexTickFindsAResetEventLogRefilledPastItsCursor(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	oldTop, oldAt := resetUnderTheCursor(t, database, service)
-	comment, commented := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A remark written into the reset log.")
+	document := unseenDocument(t, database, service, "refilled")
+	created := recordDocument(t, database, document)
 	for range oldTop {
 		appendIssueEvent(t, database)
 	}
@@ -50,31 +49,30 @@ func TestTheBlockIndexTickFindsAResetEventLogRefilledPastItsCursor(t *testing.T)
 	if err := database.Pool.QueryRow(context.Background(), `select created_at from events where id = $1`, oldTop).Scan(&refilledAt); err != nil {
 		t.Fatalf("read the reset log's event at the old cursor: %v", err)
 	}
-	if latestEventID(t, database) <= oldTop || commented >= oldTop || refilledAt.Equal(oldAt) {
-		t.Fatalf("the reset log must pass cursor %d, put comment event %d below it and change its timestamp %s to %s",
-			oldTop, commented, oldAt, refilledAt)
+	if latestEventID(t, database) <= oldTop || created >= oldTop || refilledAt.Equal(oldAt) {
+		t.Fatalf("the reset log must pass cursor %d, put the document's event %d below it and change its timestamp %s to %s",
+			oldTop, created, oldAt, refilledAt)
 	}
-	requireTheTicksReadTheResetLog(t, database, service, oldTop, comment)
+	requireTheTicksReadTheResetLog(t, database, service, oldTop, document)
 }
 
 func TestANewProcessOfTheSameBuildReadsAResetLogRefilledPastItsCursor(t *testing.T) {
 	t.Parallel()
 	database, first := blockIndexService(t)
 	oldTop, _ := resetUnderTheCursor(t, database, first)
-	comment, commented := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A comment below A's old cursor, read first by B.")
+	document := unseenDocument(t, database, first, "below")
+	created := recordDocument(t, database, document)
 	for range oldTop {
 		appendIssueEvent(t, database)
 	}
-	if commented >= oldTop || latestEventID(t, database) <= oldTop || commentNamesItsNode(t, database, comment) {
-		t.Fatal("the reset log must put a node-less comment below the old top and refill past it")
+	if created >= oldTop || latestEventID(t, database) <= oldTop {
+		t.Fatal("the reset log must put a document's event below the old top and refill past it")
 	}
 	second := blockIndexProcess(t, storetest.SecondProcess(t, database), "")
-	requireTheTicksReadTheResetLog(t, database, second, oldTop, comment)
+	requireTheTicksReadTheResetLog(t, database, second, oldTop, document)
+	awaitedBlockIndexTick(t, second)
 	if tick := awaitedBlockIndexTick(t, first); tick.Events != 0 {
 		t.Errorf("A read %d events after B caught up; want none", tick.Events)
-	}
-	if !commentNamesItsNode(t, database, comment) {
-		t.Error("the comment below A's old cursor still names no node after both processes ticked")
 	}
 }
 
@@ -169,12 +167,12 @@ func TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor(t *testing.T) {
 	}
 	awaitedBlockIndexTick(t, service)
 	oldTop := blockIndexEventCursor(t, database, "")
-	var comment string
+	document := unseenDocument(t, database, service, "raced")
 	between.Arm(func() {
 		if _, err := database.Pool.Exec(context.Background(), `truncate events restart identity cascade`); err != nil {
 			t.Fatalf("reset the log after the pool check: %v", err)
 		}
-		comment, _ = commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A comment committed between check and capture.")
+		recordDocument(t, database, document)
 		for range oldTop {
 			appendIssueEvent(t, database)
 		}
@@ -186,17 +184,18 @@ func TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor(t *testing.T) {
 	if cursor := blockIndexEventCursor(t, database, ""); !between.Fired() || tick.Events != 0 || cursor != 0 {
 		t.Fatalf("raced tick read %d events and left cursor %d, reset ran %t; want no events and a recovered cursor at 0", tick.Events, cursor, between.Fired())
 	}
-	requireTheTicksReadTheResetLog(t, database, service, oldTop, comment)
+	requireTheTicksReadTheResetLog(t, database, service, oldTop, document)
 }
 
 func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 	t.Parallel()
 	database, first := blockIndexService(t)
 	oldTop, _ := resetUnderTheCursor(t, database, first)
-	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "B recovers this first comment.")
+	document := unseenDocument(t, database, first, "recovered")
+	recordDocument(t, database, document)
 	appendIssueEvent(t, database)
 	second := blockIndexProcess(t, storetest.SecondProcess(t, database), "")
-	requireTheTicksReadTheResetLog(t, database, second, oldTop, comment)
+	requireTheTicksReadTheResetLog(t, database, second, oldTop, document)
 	recovered := blockIndexEventCursor(t, database, "")
 
 	ctx := context.Background()
@@ -209,7 +208,8 @@ func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hold a lower-id event open: %v", err)
 	}
-	comment, _ = commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A must not skip the held event before this comment.")
+	document = unseenDocument(t, database, first, "behind-the-held")
+	recordDocument(t, database, document)
 	for range oldTop {
 		appendIssueEvent(t, database)
 	}
@@ -228,68 +228,13 @@ func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 	}
 	written := countEventsAfter(t, database, recovered)
 	after := awaitedBlockIndexTick(t, first)
-	t.Logf("after the held event committed, A read %d of %d new events and gave %d comment(s) their nodes", after.Events, written, after.Comments)
-	if after.Events != written || after.Comments != 1 || !commentNamesItsNode(t, database, comment) {
-		t.Errorf("A read %d of %d new events and wrote %d comments, comment names its node %t; want every event including the held one and the comment's node",
-			after.Events, written, after.Comments, commentNamesItsNode(t, database, comment))
+	if after.Events != written || after.Marked != 1 || !documentIsIndexed(t, database, document) {
+		t.Errorf("A read %d of %d new events and marked %d documents, the document is indexed %t; want every event including the held one and the document",
+			after.Events, written, after.Marked, documentIsIndexed(t, database, document))
 	}
+	awaitedBlockIndexTick(t, first)
 	if cursor, top := blockIndexEventCursor(t, database, ""), latestEventID(t, database); cursor != top {
 		t.Errorf("A left cursor %d; want new top %d", cursor, top)
-	}
-	requireCursorTimestampMatches(t, database)
-}
-
-func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *testing.T) {
-	t.Parallel()
-	database, service := blockIndexService(t)
-	facts.LetRowsDiffer(t, database.Pool)
-	ctx := testwait.Context(t)
-	appendIssueEvent(t, database)
-	awaitedBlockIndexTick(t, service)
-	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A node-less comment whose owner the tick must lock.")
-	if _, err := service.blockIndexHorizon().Await(ctx); err != nil {
-		t.Fatalf("prove the comment's event safe: %v", err)
-	}
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the owner lock holder: %v", err)
-	}
-	defer holder.Rollback(ctx)
-	if err := store.LockOwner(ctx, holder, store.IssueOwner("CORE-1")); err != nil {
-		t.Fatalf("hold the comment's owner: %v", err)
-	}
-	answered := make(chan error, 1)
-	go func() {
-		var tick BlockIndexTick
-		_, err := service.readEventsAfterCursor(poolguard.WithTransactionTracking(ctx), &tick)
-		answered <- err
-	}()
-	if answer, early, xids := storetest.AwaitOwnerLockWaiter(t, database, "the tick", answered); early {
-		t.Fatalf("tick returned before waiting at its comment's owner: %v", answer)
-	} else if xids != 0 {
-		t.Errorf("%d owner-lock waiters hold an XID; want none before queued writes", xids)
-	}
-	var holdsLog bool
-	if err := database.Pool.QueryRow(ctx, `
-		select exists (
-			select 1 from pg_stat_activity a join pg_locks l on l.pid = a.pid
-			where a.datname = current_database() and $1 = any(pg_blocking_pids(a.pid))
-			  and l.database = (select oid from pg_database where datname = current_database())
-			  and l.relation = 'events'::regclass and l.mode = 'AccessShareLock' and l.granted)
-	`, storetest.ConnOf(holder).PgConn().PID()).Scan(&holdsLog); err != nil {
-		t.Fatalf("read the waiting tick's event log lock: %v", err)
-	}
-	if !holdsLog {
-		t.Error("the owner-blocked tick holds no ACCESS SHARE lock on events")
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the owner: %v", err)
-	}
-	if err := testwait.Receive(t, "the tick to finish after its owner is released", answered); err != nil {
-		t.Fatalf("finish the tick: %v", err)
-	}
-	if !commentNamesItsNode(t, database, comment) {
-		t.Error("the released tick did not give the comment its node")
 	}
 	requireCursorTimestampMatches(t, database)
 }
@@ -441,7 +386,7 @@ func resetUnderTheCursor(t *testing.T, database *store.Store, service *Service) 
 	return oldTop, oldAt
 }
 
-func requireTheTicksReadTheResetLog(t *testing.T, database *store.Store, service *Service, oldTop int64, comment string) {
+func requireTheTicksReadTheResetLog(t *testing.T, database *store.Store, service *Service, oldTop int64, document string) {
 	t.Helper()
 	newTop := latestEventID(t, database)
 	written := countEventsAfter(t, database, 0)
@@ -450,21 +395,44 @@ func requireTheTicksReadTheResetLog(t *testing.T, database *store.Store, service
 	if after.Events == 0 {
 		more := awaitedBlockIndexTick(t, service)
 		after.Events += more.Events
-		after.Comments += more.Comments
+		after.Marked += more.Marked
 		ticks++
 	}
-	t.Logf("%d tick(s) after reset at %d, new top %d, read %d of %d events and gave %d comment(s) their nodes",
-		ticks, oldTop, newTop, after.Events, written, after.Comments)
-	if after.Events != written || after.Comments != 1 {
-		t.Errorf("%d tick(s) read %d events and gave %d comments their nodes; want all %d events from the first and one comment", ticks, after.Events, after.Comments, written)
+	if after.Events != written || after.Marked != 1 {
+		t.Errorf("%d tick(s) read %d events and marked %d documents; want all %d events from the first and one document", ticks, after.Events, after.Marked, written)
 	}
-	if !commentNamesItsNode(t, database, comment) {
-		t.Errorf("the comment below the old cursor still names no node after %d ticks", ticks)
+	if !documentIsIndexed(t, database, document) {
+		t.Errorf("the document whose event is below the old cursor %d is not indexed after %d ticks", oldTop, ticks)
 	}
 	if cursor := blockIndexEventCursor(t, database, ""); cursor != newTop {
 		t.Errorf("cursor is %d after reset; want new top %d", cursor, newTop)
 	}
 	requireCursorTimestampMatches(t, database)
+}
+
+func unseenDocument(t *testing.T, database *store.Store, service *Service, slug string) string {
+	t.Helper()
+	document := createOwedDocument(t, database, service, "CORE-1", "", slug, "# "+slug+"\n\nA paragraph of another build.\n", "")
+	settle(t, database, document)
+	return document
+}
+
+func recordDocument(t *testing.T, database *store.Store, document string) int64 {
+	t.Helper()
+	id, err := recordIssueEvent(context.Background(), database.Pool, "CORE-1", "artifact.created", aliceActor, []byte(`{"artifact":{"id":"`+document+`"}}`))
+	if err != nil {
+		t.Fatalf("record the document %s: %v", document, err)
+	}
+	return id
+}
+
+func documentIsIndexed(t *testing.T, database *store.Store, document string) bool {
+	t.Helper()
+	var indexed bool
+	if err := database.Pool.QueryRow(context.Background(), `select exists (select from document_blocks where artifact_id = $1 and node_kind is not null)`, document).Scan(&indexed); err != nil {
+		t.Fatalf("read the blocks of %s: %v", document, err)
+	}
+	return indexed
 }
 
 func requireCursorTimestampMatches(t *testing.T, database *store.Store) {

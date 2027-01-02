@@ -83,8 +83,7 @@ func TestAMaintenancePassStartsNoSweepStatementAfterItsCutoff(t *testing.T) {
 			var late []string
 			trace := &apitest.SweepQueryTrace{
 				Match: func(_ context.Context, sql string) bool {
-					return strings.HasPrefix(sql, "delete from ") || strings.HasPrefix(sql, "with doomed as (") || strings.Contains(sql, "from going_requests r") ||
-						strings.HasPrefix(sql, "insert into going_events")
+					return strings.HasPrefix(sql, "delete from ") || strings.HasPrefix(sql, "with doomed as (") || strings.Contains(sql, "from going_requests r")
 				},
 				Start: func(sql string) {
 					if crossed.Load() {

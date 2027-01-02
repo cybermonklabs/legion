@@ -40,7 +40,6 @@ var seededTables = []seededTable{
 	{"refs", "the references of one issue's spec to the other issue and its spec"},
 	{"comments", "POST /api/v1/issues/{key}/comments as a person and as a session, and POST /api/v1/artifacts/{id}/comments"},
 	{"asks", "POST /api/v1/issues/{key}/asks"},
-	{"ask_followers", "the session that opens the ask, and PUT /api/v1/asks/{id}/followers/{session_id}"},
 	{"events", "every write, the change of an issue's status (PATCH /api/v1/issues/{key}) among them"},
 }
 

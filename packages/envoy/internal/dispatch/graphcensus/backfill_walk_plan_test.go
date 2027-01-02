@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -238,32 +237,25 @@ func TestTheBackfillAnalyzesTheColumnsItsWalksReadBy(t *testing.T) {
 	`, document.artifactID, document.refKey+"#only"); err != nil {
 		t.Fatalf("write a block reference naming no node: %v", err)
 	}
-	facts.LetRowsDiffer(t, database.Pool)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into comments (issue_key, author, body)
-		select key, '{"kind":"user","id":"alice"}', 'A remark.' from issues where project_key = 'CORE'
-	`); err != nil {
-		t.Fatalf("write a comment naming no node: %v", err)
-	}
 	analyzed := func() int {
 		var count int
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*) from pg_stats
 			where schemaname = current_schema() and attname = 'node_kind'
-			  and tablename in ('document_blocks', 'block_refs', 'comments')
+			  and tablename in ('document_blocks', 'block_refs')
 		`).Scan(&count); err != nil {
 			t.Fatalf("read the statistics of node_kind: %v", err)
 		}
 		return count
 	}
 	if before := analyzed(); before != 0 {
-		t.Fatalf("node_kind has statistics on %d of the three tables before the backfill, so this test cannot tell the backfill's analysis from another's", before)
+		t.Fatalf("node_kind has statistics on %d of the two tables before the backfill, so this test cannot tell the backfill's analysis from another's", before)
 	}
 	if _, err := Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill: %v", err)
 	}
-	if after := analyzed(); after != 3 {
-		t.Errorf("node_kind has statistics on %d of the three tables after the backfill, want 3", after)
+	if after := analyzed(); after != 2 {
+		t.Errorf("node_kind has statistics on %d of the two tables after the backfill, want 2", after)
 	}
 }
 

@@ -393,14 +393,7 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 
 func requireNoFrameOf(t *testing.T, database *store.Store, run, what string) {
 	t.Helper()
-	var rows, values int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from going_events where request_id = $1::uuid),
-		       (select count(*) from graph_tuples where from_kind = $2 and from_id = $3 and kind = $4)
-	`, run, graphstore.KindInteraction, run, graphstore.AttributeFrame).Scan(&rows, &values); err != nil {
-		t.Fatalf("count the frames of %s: %v", what, err)
-	}
-	if rows != 0 || values != 0 {
-		t.Fatalf("%s stored %d going_events rows and %d frame values, want none", what, rows, values)
+	if values := tuplesOutOfRun(t, database, run, graphstore.AttributeFrame); values != 0 {
+		t.Fatalf("%s stored %d frame values, want none", what, values)
 	}
 }

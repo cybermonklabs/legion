@@ -34,15 +34,6 @@ func followsIn(t *testing.T, q store.Queryer, relation string) []string {
 	return follows
 }
 
-func requireFollowsOfGraph(t *testing.T, database *store.Store, after string) []string {
-	t.Helper()
-	table, graph := followsIn(t, database.Pool, "ask_followers"), followsIn(t, database.Pool, "ask_follows")
-	if !slices.Equal(graph, table) {
-		t.Errorf("after %s ask_follows lists\n%s\nand ask_followers\n%s", after, strings.Join(graph, "\n"), strings.Join(table, "\n"))
-	}
-	return graph
-}
-
 func changeFollow(t *testing.T, database *store.Store, what string, change func(context.Context, transaction) (Following, error)) {
 	t.Helper()
 	x := begin(t, database)
@@ -56,7 +47,7 @@ func changeFollow(t *testing.T, database *store.Store, what string, change func(
 	x.commit()
 }
 
-func TestOneSourceFactsAskFollowsListWhoTheTableLists(t *testing.T) {
+func TestOneSourceFactsAskFollowsListWhoFollows(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssues(t, database)
 	facts.LetRowsDiffer(t, database.Pool)
@@ -66,7 +57,9 @@ func TestOneSourceFactsAskFollowsListWhoTheTableLists(t *testing.T) {
 	byPerson := question("Who else?")
 	byPerson.Author = alice
 	first, second := seedAsk(t, database, asked), seedAsk(t, database, byPerson)
-	requireFollowsOfGraph(t, database, "two new questions")
+	if listed, want := followsIn(t, database.Pool, "ask_follows"), []string{"worker follows " + first + " since 2026-12-30 10:11:12.123456+00"}; !slices.Equal(listed, want) {
+		t.Errorf("after two new questions ask_follows lists %q, want the session that asked, since it asked: %q", listed, want)
+	}
 
 	follow := func(ask string) func(context.Context, transaction) (Following, error) {
 		return func(ctx context.Context, x transaction) (Following, error) {
@@ -97,7 +90,7 @@ func TestOneSourceFactsAskFollowsListWhoTheTableLists(t *testing.T) {
 		}, []string{"reader " + first, "worker " + second}, true},
 	} {
 		changeFollow(t, database, step.name, step.change)
-		listed := requireFollowsOfGraph(t, database, step.name)
+		listed := followsIn(t, database.Pool, "ask_follows")
 		var follows []string
 		for _, follow := range listed {
 			relation, _, _ := strings.Cut(follow, " since ")
@@ -119,18 +112,6 @@ func TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers(t *testing.T
 	seedIssues(t, database)
 	facts.LetRowsDiffer(t, database.Pool)
 	ask := seedAsk(t, database, question("Who follows?"))
-	const withoutNode = "00000000-0000-4000-8000-000000000001"
-	if _, err := database.Pool.Exec(ctx, `
-		insert into asks (id, issue_key, author, question) values ($1, 'FLOCK-1', '{"kind":"user","id":"alice"}', 'Who?')`, withoutNode); err != nil {
-		t.Fatal(err)
-	}
-	follow := func(ask, session string) func(*testing.T) {
-		return func(t *testing.T) {
-			changeFollow(t, database, "a follow", func(ctx context.Context, x transaction) (Following, error) {
-				return Follow(ctx, x.unsent, x.lock, ask, session, alice, followLockAt)
-			})
-		}
-	}
 	byHand := func(statement string, args ...any) func(*testing.T) {
 		return func(t *testing.T) {
 			if changed, err := database.Pool.Exec(ctx, statement, args...); err != nil || changed.RowsAffected() != 1 {
@@ -138,6 +119,8 @@ func TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers(t *testing.T
 			}
 		}
 	}
+	const row = `insert into ask_followers (ask_id, session_id, node_kind, node_address) values ($1::text::uuid, $2, 'ask', $1::text)`
+	byHand(row, ask, worker.ID)(t)
 	long := strings.Repeat("s", graphstore.MaxAddressBytes+1)
 	for _, change := range []struct {
 		name                         string
@@ -149,8 +132,7 @@ func TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers(t *testing.T
 			ask, worker.ID, true, true},
 		{"a session whose node is missing", byHand(`delete from graph_nodes where kind = 'session' and id = $1`, worker.ID),
 			ask, worker.ID, true, true},
-		{"a session whose id is too long for a node", follow(ask, long), ask, long, true, false},
-		{"a question that has no node", follow(withoutNode, "reader"), withoutNode, "reader", true, false},
+		{"a session whose id is too long for a node", byHand(row, ask, long), ask, long, true, false},
 		{"a follow that the graph has ended", byHand(`
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, false
@@ -232,92 +214,37 @@ func TestFollowFromTheGraph(t *testing.T) {
 		}
 	}
 
+	since := func() time.Time {
+		t.Helper()
+		var since time.Time
+		if err := database.Pool.QueryRow(ctx, `select since from ask_follows where ask_id = $1::text::uuid and session_id = $2`, ask, session).Scan(&since); err != nil {
+			t.Fatal(err)
+		}
+		return since
+	}
+
 	if !change(Follow) {
 		t.Error("the first follow changed nothing")
 	}
-	byHand(`delete from ask_followers where ask_id = $1::text::uuid and session_id = $2`)
-	requireFollowers("a follow whose row is gone", worker.ID, session)
+	requireFollowers("a follow that has no row", worker.ID, session)
+	first := since()
+	if change(Follow) {
+		t.Error("the follow of a session that follows changed the graph")
+	}
 	if !change(Unfollow) {
-		t.Error("the unfollow of a session whose row is gone changed nothing")
+		t.Error("the unfollow of a session that has no row changed nothing")
 	}
 	byHand(`insert into ask_followers (ask_id, session_id, node_kind, node_address) values ($1::text::uuid, $2, 'ask', $1::text)`)
 	requireFollowers("a row whose follow has ended", worker.ID)
 	if change(Unfollow) {
 		t.Error("the unfollow of a session that has only a row changed the graph")
 	}
-}
-
-func TestAFollowWritesItsRowAsTheGraphHasIt(t *testing.T) {
-	ctx := context.Background()
-	database := storetest.Open(t)
-	seedIssues(t, database)
-	facts.LetRowsDiffer(t, database.Pool)
-	ask := seedAsk(t, database, question("Who follows?"))
-	const session = "reader"
-	follow := func(what string, changes bool) {
-		t.Helper()
-		changeFollow(t, database, what, func(ctx context.Context, x transaction) (Following, error) {
-			following, err := Follow(ctx, x.unsent, x.lock, ask, session, alice, followLockAt)
-			if err == nil && following.Changed != changes {
-				t.Errorf("%s: changed is %t, want %t", what, following.Changed, changes)
-			}
-			if err == nil && !following.Changed {
-				err = x.writes.Queue(func(b *store.WriteBatch) error {
-					following.QueueCaused(b, graphstore.NoEvent)
-					return nil
-				})
-			}
-			return following, err
-		})
+	if !change(Follow) {
+		t.Error("the follow of a session that has only a row changed nothing")
 	}
-	read := func(what string) (row string, facts int) {
-		t.Helper()
-		if err := database.Pool.QueryRow(ctx, `
-			select coalesce((select concat_ws(' ', f.node_kind, f.node_address = f.ask_id::text, f.since, f.xmin) from ask_followers f
-			                 where f.ask_id = $1::text::uuid and f.session_id = $2), ''),
-			       (select count(*) from graph_tuples t where t.from_kind = 'ask' and t.from_id = $1 and t.kind = 'followed_by' and t.to_id = $2)
-		`, ask, session).Scan(&row, &facts); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-		return row, facts
-	}
-
-	follow("the first follow", true)
-	listed := requireFollowsOfGraph(t, database, "the first follow")
-	written, stated := read("the first follow")
-	follow("a follow of a session that follows", false)
-	if row, facts := read("a follow of a session that follows"); row != written || facts != stated {
-		t.Errorf("a follow of a session that follows left the row %q with %d facts, and before it the row was %q with %d", row, facts, written, stated)
-	}
-	for _, differs := range []struct{ name, statement string }{
-		{"a row that is gone", `delete from ask_followers where ask_id = $1::text::uuid and session_id = $2`},
-		{"a row of another time", `update ask_followers set since = since - interval '1 day' where ask_id = $1::text::uuid and session_id = $2`},
-		{"a row with no node", `update ask_followers set node_kind = null, node_address = null where ask_id = $1::text::uuid and session_id = $2`},
-	} {
-		if changed, err := database.Pool.Exec(ctx, differs.statement, ask, session); err != nil || changed.RowsAffected() != 1 {
-			t.Fatalf("%s: %d rows changed, %v", differs.name, changed.RowsAffected(), err)
-		}
-		follow(differs.name, false)
-		if now := requireFollowsOfGraph(t, database, "a follow over "+differs.name); !slices.Equal(now, listed) {
-			t.Errorf("a follow over %s: the graph lists %q, and before it %q", differs.name, now, listed)
-		}
-		if row, facts := read(differs.name); !strings.HasPrefix(row, "ask t ") || facts != stated {
-			t.Errorf("a follow over %s left the row %q with %d facts, want the ask's node and %d facts", differs.name, row, facts, stated)
-		}
-	}
-
-	changeFollow(t, database, "an unfollow", func(ctx context.Context, x transaction) (Following, error) {
-		return Unfollow(ctx, x.unsent, x.lock, ask, session, alice, followLockAt)
-	})
-	if _, err := database.Pool.Exec(ctx, `insert into ask_followers (ask_id, session_id, since) values ($1::text::uuid, $2, $3)`, ask, session, followLockAt); err != nil {
-		t.Fatal(err)
-	}
-	follow("a follow over a row whose follow has ended", true)
-	if now := requireFollowsOfGraph(t, database, "a follow over a row whose follow has ended"); slices.Equal(now, listed) {
-		t.Errorf("a follow after an unfollow lists %q, with the time of the follow that ended", now)
-	}
-	if row, facts := read("a follow over a row whose follow has ended"); !strings.HasPrefix(row, "ask t ") || facts != stated+2 {
-		t.Errorf("a follow over a row whose follow has ended left the row %q with %d facts, want the ask's node and %d facts", row, facts, stated+2)
+	requireFollowers("a follow after an unfollow", worker.ID, session)
+	if again := since(); !again.After(first) {
+		t.Errorf("the follow after an unfollow counts since %s, and the follow that ended since %s", again, first)
 	}
 }
 

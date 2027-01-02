@@ -342,7 +342,7 @@ func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delive
 		}
 		return planned.payloadResult(json.Marshal(&payload))
 	default:
-		return transitionAsk(ctx, tx, r.plan.asks[planned.item].ID, planned)
+		return r.transitionAsk(ctx, tx, r.plan.asks[planned.item].ID, planned)
 	}
 }
 
@@ -447,7 +447,7 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 	return payload, nil
 }
 
-func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) (eventPayload, error) {
+func (r *seedRun) transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) (eventPayload, error) {
 	var project, slug, name, scope *string
 	var primary *bool
 	ask, err := asks.Scan(tx.QueryRow(ctx, `
@@ -484,7 +484,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 			return err
 		}
 		ask.State, ask.Answer, ask.Resolution = settled.State, settled.Answer, settled.Resolution
-		return nil
+		return r.repeatAskEndings(ctx, tx, []model.Ask{ask.Wire()})
 	}
 	switch planned.eventType {
 	case "ask.answered":

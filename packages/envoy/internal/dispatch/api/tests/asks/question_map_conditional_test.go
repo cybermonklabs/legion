@@ -483,6 +483,13 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			t.Fatalf("build-v1 tag on build-v2 server: status=%d body=%s, want 200", resBuild2.Code, resBuild2.Body.String())
 		}
 
+		// No stored question has such an anchor, because the guard refuses each write of one, its answer too.
+		guards := func(turned string) {
+			for table, trigger := range map[string]string{"asks": "item_guard_state", "graph_tuples": "item_guard_state_insert"} {
+				apitest.SeedExec(t, db, turned+" the guard of "+table, "alter table "+table+" "+turned+" trigger "+trigger)
+			}
+		}
+		guards("disable")
 		for _, tc := range []struct {
 			name, rawJSON string
 		}{
@@ -511,6 +518,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			}
 			requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", anchorDoc, tagBefore, "answer block ask "+tc.name, http.StatusOK, qmIssueMap(anchorDoc, issue.Key, "wa1", waAsk), nil, true)
 		}
+		guards("enable")
 
 		untouchedUpload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 			"content": "", "name": fmt.Sprintf("untouched-%s.md", uuid.NewString()[:8]),

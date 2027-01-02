@@ -59,7 +59,7 @@ func TestTheSeedsDeliveryWriteTakesTheStoreLockOrder(t *testing.T) {
 		}
 		var held, words string
 		if err := f.database.Pool.QueryRow(ctx,
-			`select state, coalesce(answer->>'text', resolution->>'reason', '') from asks where id = $1`,
+			`select a.state, coalesce(v.answer->>'text', v.resolution->>'reason', '') from asks a join ask_answers v on v.ask_id = a.id where a.id = $1`,
 			id).Scan(&held, &words); err != nil {
 			t.Fatalf("read back ask %s: %v", id, err)
 		}

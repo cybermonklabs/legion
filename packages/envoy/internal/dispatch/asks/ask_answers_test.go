@@ -17,28 +17,46 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+const leftByTheReleaseBefore = `
+	update asks set answer = '{"left": "answer"}', resolution = '{"left": "resolution"}' where id = $1::text::uuid`
+
 type answerTexts struct{ answer, resolution string }
 
-func answerOfRowAndGraph(t *testing.T, q store.Queryer, id string) (row, graph answerTexts) {
+func answerOfGraph(t *testing.T, q store.Queryer, id string) answerTexts {
 	t.Helper()
+	var graph answerTexts
 	if err := q.QueryRow(context.Background(), `
-		select coalesce(k.answer::text, 'none'), coalesce(k.resolution::text, 'none'),
-		       coalesce(v.answer::text, 'none'), coalesce(v.resolution::text, 'none')
-		from asks k join ask_answers v on v.ask_id = k.id
-		where k.id = $1::uuid`, id).Scan(&row.answer, &row.resolution, &graph.answer, &graph.resolution); err != nil {
-		t.Fatalf("read the answer of ask %s from its row and from the graph: %v", id, err)
+		select coalesce(answer::text, 'none'), coalesce(resolution::text, 'none') from ask_answers where ask_id = $1::uuid`, id).
+		Scan(&graph.answer, &graph.resolution); err != nil {
+		t.Fatalf("read the answer of ask %s from the graph: %v", id, err)
 	}
-	return row, graph
+	return answerTexts{canonical(t, graph.answer), canonical(t, graph.resolution)}
 }
 
-func requireAnswerOfGraph(t *testing.T, database *store.Store, id string) {
+func requireAnswerOfGraph(t *testing.T, database *store.Store, ask Ask) {
 	t.Helper()
-	if row, graph := answerOfRowAndGraph(t, database.Pool, id); graph != row {
-		t.Errorf("ask_answers gives ask %s\n%+v\nand its row holds\n%+v", id, graph, row)
+	want := answerTexts{"none", "none"}
+	encode := func(value any) string {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("encode the answer of ask %s: %v", ask.ID, err)
+		}
+		return canonical(t, string(encoded))
+	}
+	if ask.Answer != nil {
+		given := *ask.Answer
+		given.ID, given.Selected = "", append([]string{}, given.Selected...)
+		want.answer = encode(given)
+	}
+	if ask.Resolution != nil {
+		want.resolution = encode(ask.Resolution)
+	}
+	if graph := answerOfGraph(t, database.Pool, ask.ID); graph != want {
+		t.Errorf("ask_answers gives ask %s\n%+v\nwant\n%+v", ask.ID, graph, want)
 	}
 }
 
-func TestOneSourceFactsAskAnswersKeepEachMemberOfTheRow(t *testing.T) {
+func TestOneSourceFactsAskAnswersKeepEachMemberOfTheAnswer(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssues(t, database)
 	at := time.Date(2026, 12, 30, 10, 11, 12, 123456789, time.UTC)
@@ -59,7 +77,7 @@ func TestOneSourceFactsAskAnswersKeepEachMemberOfTheRow(t *testing.T) {
 
 	answeredAsk := seedAsk(t, database, blockQuestion(seedDocument(t, database, "spec")))
 	declinedAsk := seedAsk(t, database, question("Who declines?"))
-	requireAnswerOfGraph(t, database, answeredAsk)
+	requireAnswerOfGraph(t, database, Ask{ID: answeredAsk})
 	for _, step := range []struct {
 		name, ask  string
 		ending     Ending
@@ -81,13 +99,12 @@ func TestOneSourceFactsAskAnswersKeepEachMemberOfTheRow(t *testing.T) {
 			fmt.Sprintf(`{"actor":{"id":"alice","kind":"user"},"at":"2026-12-30T10:11:12.123456789Z","dispatch_words":%q,"kind":"declined","reason":"Not <now> & \"never\"."}`, model.DeclineDispatchWords)},
 	} {
 		settleAsk(t, database, step.ask, step.ending)
-		requireAnswerOfGraph(t, database, step.ask)
-		_, graph := answerOfRowAndGraph(t, database.Pool, step.ask)
-		if got, want := canonical(t, graph.answer), canonical(t, step.answer); got != want {
-			t.Errorf("%s: the answer is\n%s\nwant\n%s", step.name, got, want)
+		graph := answerOfGraph(t, database.Pool, step.ask)
+		if want := canonical(t, step.answer); graph.answer != want {
+			t.Errorf("%s: the answer is\n%s\nwant\n%s", step.name, graph.answer, want)
 		}
-		if got, want := canonical(t, graph.resolution), canonical(t, step.resolution); got != want {
-			t.Errorf("%s: the resolution is\n%s\nwant\n%s", step.name, got, want)
+		if want := canonical(t, step.resolution); graph.resolution != want {
+			t.Errorf("%s: the resolution is\n%s\nwant\n%s", step.name, graph.resolution, want)
 		}
 	}
 }
@@ -117,12 +134,16 @@ func TestOneSourceFactsAskAnswersFollowTheGraphWhereTheRowDiffers(t *testing.T) 
 		User: alice.ID, Selected: []string{"Yes"}, Text: new("The crew."), At: followLockAt, Act: &model.ActorAct{Session: "ses_helper"},
 	}, alice, nil))
 	settleAsk(t, database, resolvedAsk, withdrawn())
+	for _, id := range []string{answeredAsk, resolvedAsk} {
+		if _, err := database.Pool.Exec(ctx, leftByTheReleaseBefore, id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const (
 		withoutNode = "00000000-0000-4000-8000-000000000001"
 		insert      = `insert into asks (id, issue_key, author, question, state, answer) values ($1::text::uuid, 'FLOCK-1', '{"kind":"user","id":"alice"}', 'Who?', 'answered', '{"user":"alice","selected":[],"text":null,"at":"2026-11-15T00:00:00Z"}')`
 		deleteNode  = `
-			with unnamed as (update asks set node_kind = null, node_address = null where id = $1::text::uuid),
-			     unfollowed as (delete from ask_followers where ask_id = $1::text::uuid)
+			with unnamed as (update asks set node_kind = null, node_address = null where id = $1::text::uuid)
 			delete from graph_nodes where kind = 'ask' and id = $1::text`
 	)
 	ended := func(kind string) string {
@@ -159,14 +180,13 @@ func TestOneSourceFactsAskAnswersFollowTheGraphWhereTheRowDiffers(t *testing.T) 
 			if changed, err := tx.Exec(ctx, change.statement, change.ask); err != nil || changed.RowsAffected() != 1 {
 				t.Fatalf("%d rows changed, %v", changed.RowsAffected(), err)
 			}
-			row, graph := answerOfRowAndGraph(t, tx, change.ask)
-			if canonical(t, graph.answer) != change.answer || graph.resolution != "none" || graph == row {
-				t.Errorf("ask_answers gives\n%+v\nwant the answer %s and no resolution, and the row holds\n%+v", graph, change.answer, row)
+			if graph, want := answerOfGraph(t, tx, change.ask), (answerTexts{change.answer, "none"}); graph != want {
+				t.Errorf("ask_answers gives\n%+v\nwant\n%+v", graph, want)
 			}
 		})
 	}
-	requireAnswerOfGraph(t, database, answeredAsk)
-	requireAnswerOfGraph(t, database, resolvedAsk)
+	requireAnswerOfGraph(t, database, storedAsk(t, database, answeredAsk))
+	requireAnswerOfGraph(t, database, storedAsk(t, database, resolvedAsk))
 }
 
 func requireReadByID(t testing.TB, subject string, plan json.RawMessage, relations ...string) {

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func shipAsk(blockID string) string {
@@ -1179,35 +1178,6 @@ func unchangedAskDocument(t *testing.T, service *Service, artifactID, askBlock s
 	}
 }
 
-func TestAReadingInAnAnsweredAskWhoseRowNamesNoNodeIsTaken(t *testing.T) {
-	t.Parallel()
-	service, artifactID := seedIndexedShipAsk(t, "ship")
-	facts.LetRowsDiffer(t, service.store.Pool)
-	ctx := context.Background()
-	if tag, err := service.store.Pool.Exec(ctx, `
-		update asks set node_kind = null, node_address = null where block_artifact_id = $1 and block_id = 'ship'
-	`, artifactID); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("leave the ask's row naming no node: %v", err)
-	}
-	answerBlockAs(t, service, artifactID, "ship", "alice", []string{"Ship"})
-	var state string
-	var stated bool
-	if err := service.store.Pool.QueryRow(ctx, `
-		select k.state, exists (
-			select 1 from graph_tuples t
-			where t.from_kind = $2 and t.from_id = k.id::text and t.kind = $3 and t.to_id = $4 and t.asserted)
-		from asks k where k.block_artifact_id = $1 and k.block_id = 'ship'
-	`, artifactID, graphstore.KindAsk, graphstore.TupleAnswerState, asks.StateAnswered).Scan(&state, &stated); err != nil ||
-		state != asks.StateAnswered || stated {
-		t.Fatalf("the ask's row reads %q and its node states it answered %t (%v), want the answer on the row alone", state, stated, err)
-	}
-
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	if _, err := joinedReplaceText(service, artifactID, shipAskWithReading("ship"), actor); err != nil {
-		t.Fatalf("a new version holding a reading in the answered ask whose row names no node = %v, want it taken", err)
-	}
-}
-
 func TestAReadingInACopyOfAnAnsweredAskIsKept(t *testing.T) {
 	t.Parallel()
 	service, original := seedIndexedShipAsk(t, "ship")
@@ -1427,14 +1397,7 @@ func retractAnswered(t *testing.T, service *Service, artifactID, blockID string)
 		resolution := model.AskResolution{
 			Kind: "retracted", Reason: fmt.Sprintf("%s %d", asks.SettlementRetractionReason, version), Actor: SettlementActor, At: time.Now().UTC(),
 		}
-		var held graphstore.Uncaused
-		change := asks.Change{State: asks.StateResolved, Resolution: &resolution}
-		change.Who, change.At, change.Held = SettlementActor, resolution.At, &held
-		settled, err := askstest.SettleAtOnce(ctx, tx, ask.ID, change)
-		if err != nil {
-			return err
-		}
-		ask.State, ask.Answer, ask.Resolution = settled.State, settled.Answer, settled.Resolution
+		ask.State, ask.Answer, ask.Resolution = asks.StateResolved, nil, &resolution
 		ask.BlockArtifact = &model.AskBlockArtifact{ID: artifactID, Slug: owner.Slug, Primary: owner.Primary}
 		resolved := documentOwnerEvent(model.AskResolved, owner, artifactID, SettlementActor,
 			model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, artifactID))
@@ -1442,6 +1405,8 @@ func retractAnswered(t *testing.T, service *Service, artifactID, blockID string)
 		if err != nil {
 			return err
 		}
-		return graphstore.Caused(ctx, tx, held, appended.ID)
+		change := asks.Change{State: ask.State, Resolution: &resolution, Who: SettlementActor, At: resolution.At, Event: appended.ID}
+		_, err = askstest.SettleAtOnce(ctx, tx, ask.ID, change)
+		return err
 	})
 }

@@ -460,16 +460,9 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 			return err
 		}
 		var answer *model.AskAnswer
-		var answerJSON *string
 		if ask.Answer != nil {
 			words := ask.Answer.Text
 			answer = &model.AskAnswer{User: ask.Answer.By, Selected: ask.Answer.Selected, Text: &words, At: ask.Answer.At}
-			encoded, err := json.Marshal(answer)
-			if err != nil {
-				return err
-			}
-			value := string(encoded)
-			answerJSON = &value
 		}
 		project, document, err := w.placeOf(ctx, where)
 		if err != nil {
@@ -480,10 +473,9 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 			return fmt.Errorf("the node of ask %s: %w", ask.ID, err)
 		}
 		if _, err := w.tx.Exec(ctx, `
-			insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, state, answer, created_at, kind, node_kind, node_address)
-			values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7, $8::jsonb, $9, 'question', $10, $11)
-		`, id, where.issue, where.artifact, authorJSON, ask.Question, string(optionsJSON), ask.State, answerJSON,
-			ask.CreatedAt, graphstore.KindAsk, id); err != nil {
+			insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, created_at, kind, node_kind, node_address)
+			values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7, 'question', $8, $9)
+		`, id, where.issue, where.artifact, authorJSON, ask.Question, string(optionsJSON), ask.CreatedAt, graphstore.KindAsk, id); err != nil {
 			return fmt.Errorf("ask %s: %w", ask.ID, err)
 		}
 		if answer != nil {

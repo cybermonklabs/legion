@@ -283,7 +283,7 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 		answered.Answer.Text == nil || *answered.Answer.Text != "Keep the pending edit." {
 		t.Fatalf("the answer did not transition the pending document's ask: %+v", answered)
 	}
-	if n := number(t, f, `select count(*) from asks where id=$1 and state='answered' and answer->>'text'=$2`,
+	if n := number(t, f, `select count(*) from asks a join ask_answers v on v.ask_id=a.id where a.id=$1 and a.state='answered' and v.answer->>'text'=$2`,
 		askID, "Keep the pending edit."); n != 1 {
 		t.Fatal("the answer transition was not persisted")
 	}

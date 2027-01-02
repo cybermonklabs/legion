@@ -788,7 +788,7 @@ var (
 		Name: "ask-item", Key: single(extendedHash("ask:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "One question, its row and its facts in the graph alike: each transaction that changes either compares the two under this lock, and keeps it until it ends.",
 		ChanceMeeting: chance64,
-		ReachedBy:     "The deferred constraint triggers item_guard_insert and item_guard_update of asks, and item_guard_update, item_guard_delete and item_guard_insert of graph_nodes and graph_tuples, and item_guard_update and item_guard_delete of artifacts, call ask_guard, which takes it through item_copies_lock before it reads.",
+		ReachedBy:     "The deferred constraint triggers item_guard_insert, item_guard_update and item_guard_state of asks, and item_guard_update, item_guard_delete and item_guard_insert of graph_nodes and graph_tuples, and item_guard_state_insert, item_guard_state_update and item_guard_state_delete of graph_tuples, and item_guard_update and item_guard_delete of artifacts, call ask_guard, which takes it through item_copies_lock before it reads.",
 		KeyCapturedAt: "f9f8509c5368",
 	}
 	GitHubSnippetCache = Row{

@@ -48,7 +48,6 @@ func closingReadings(ask *pmdoc.Node) []askReading {
 type askAnswer struct {
 	id       string
 	address  string
-	named    bool
 	answered bool
 }
 
@@ -96,8 +95,8 @@ func readingAnswers(ctx context.Context, tx pgx.Tx, blockIDs []string, rows map[
 
 func askAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askAnswer, error) {
 	rows, err := tx.Query(ctx, `
-		select k.id::text, k.state, k.issue_key, a.project_key, coalesce(a.slug, ''), k.named
-		from `+askrows.Unchecked(askrows.ID, askrows.State, askrows.IssueKey, askrows.BlockArtifactID, askrows.Named)+` k join artifacts a on a.id = k.block_artifact_id
+		select k.id::text, k.state, k.issue_key, a.project_key, coalesce(a.slug, '')
+		from `+askrows.Unchecked(askrows.ID, askrows.State, askrows.IssueKey, askrows.BlockArtifactID)+` k join artifacts a on a.id = k.block_artifact_id
 		where k.id = any($1::uuid[])
 	`, ids)
 	if err != nil {
@@ -108,8 +107,7 @@ func askAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askAns
 	for rows.Next() {
 		var id, state, slug string
 		var issueKey, project *string
-		var named bool
-		if err := rows.Scan(&id, &state, &issueKey, &project, &slug, &named); err != nil {
+		if err := rows.Scan(&id, &state, &issueKey, &project, &slug); err != nil {
 			return nil, fmt.Errorf("scan the answer of an ask a reading stands in: %w", err)
 		}
 		var node asks.NodeAnswer
@@ -122,7 +120,7 @@ func askAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askAns
 		} else if project != nil {
 			ref.Project = *project
 		}
-		answers[id] = askAnswer{id: id, address: refs.AskRef(ref), named: named, answered: state == asks.StateAnswered}
+		answers[id] = askAnswer{id: id, address: refs.AskRef(ref), answered: state == asks.StateAnswered}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the answers of the asks readings stand in: %w", err)
@@ -227,7 +225,7 @@ func readingShownAsks(ctx context.Context, tx pgx.Tx, artifactID string, tree *p
 	}
 	shown := make(map[string]refs.ShownAsk, len(answers))
 	for block, answer := range answers {
-		shown[block] = refs.ShownAsk{ID: answer.id, Named: answer.named, Answered: answer.answered}
+		shown[block] = refs.ShownAsk{ID: answer.id, Answered: answer.answered}
 	}
 	return shown, nil
 }

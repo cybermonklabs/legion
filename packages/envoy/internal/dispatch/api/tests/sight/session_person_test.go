@@ -163,7 +163,8 @@ func TestAPersonsTokenWritesNoAskAsASessionOfAnotherPerson(t *testing.T) {
 		if err := p.rig.Database.Pool.QueryRow(context.Background(), `
 			select jsonb_build_object(
 				'asks', (select jsonb_agg(to_jsonb(a) order by a.id) from asks a),
-				'followers', (select jsonb_agg(to_jsonb(f) order by to_jsonb(f)::text) from ask_followers f))::text
+				'answers', (select jsonb_agg(to_jsonb(v) order by v.ask_id) from ask_answers v),
+				'followers', (select jsonb_agg(to_jsonb(f) order by to_jsonb(f)::text) from ask_follows f))::text
 		`).Scan(&rows); err != nil {
 			t.Fatalf("read the stored asks: %v", err)
 		}

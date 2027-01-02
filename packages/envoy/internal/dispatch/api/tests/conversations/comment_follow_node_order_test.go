@@ -91,7 +91,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 
 	var follows bool
 	if err := rig.Database.Pool.QueryRow(ctx,
-		`select exists (select 1 from ask_followers where ask_id = $1::uuid and session_id = $2)`,
+		`select exists (select 1 from ask_follows where ask_id = $1::uuid and session_id = $2)`,
 		ask, apitest.BrokerTestSession).Scan(&follows); err != nil {
 		t.Fatalf("read whether the session follows the ask: %v", err)
 	}
