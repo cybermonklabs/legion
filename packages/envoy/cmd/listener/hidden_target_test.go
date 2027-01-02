@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
@@ -158,9 +159,16 @@ func (h *hiddenTargetRig) readsOf(t *testing.T, sessionID string, do func()) []s
 		return reads
 	}
 	drain()
-	asked := h.moves.reads.asked.Load()
+	var asked atomic.Int64
+	heard := func(request []byte) {
+		if named := string(request); strings.Contains(named, sessionID) || strings.Contains(named, nobodysSession) {
+			asked.Add(1)
+		}
+	}
+	h.moves.reads.heard.Store(&heard)
+	defer h.moves.reads.heard.Store(nil)
 	do()
-	return append(drain(), fmt.Sprintf("%d requests for a record of moves", h.moves.reads.asked.Load()-asked))
+	return append(drain(), fmt.Sprintf("%d requests for its record of moves", asked.Load()))
 }
 
 func loseSessionBucket(t *testing.T, rig *edgeRig, held ...string) {
@@ -907,7 +915,7 @@ func (h *hiddenTargetRig) answerProbes(t *testing.T, ids ...string) map[string]*
 	return probes
 }
 
-func (h *hiddenTargetRig) agentReadsUnanswered(t *testing.T, ids ...string) {
+func (h *hiddenTargetRig) agentReadsUnanswered(t *testing.T, ids ...string) []*testnats.UnansweredRelay {
 	t.Helper()
 	url, relays := h.url, []*testnats.UnansweredRelay(nil)
 	for _, id := range ids {
@@ -923,6 +931,7 @@ func (h *hiddenTargetRig) agentReadsUnanswered(t *testing.T, ids ...string) {
 		relay.Arm(1000)
 	}
 	h.rebuildRoutes()
+	return relays
 }
 
 func TestAListOfUnresponsiveSessionsJudgesARecordedOneByItsAgentEntryAsTheLookupDoes(t *testing.T) {
@@ -1337,21 +1346,32 @@ func TestALookupNoRuleHoldsProbesARecordedSessionBeforeItReadsItsAgentEntry(t *t
 		_, state := sessions.Lookup(privIntruder)
 		return state != session.Gone
 	})
-	h.deps.sessions, h.deps.handoff.sessions, h.deps.clock = sessions, sessions, clock.Real()
+	fake := clocktest.New(time.Now())
+	h.deps.sessions, h.deps.handoff.sessions, h.deps.clock, h.deps.handoff.clock = sessions, sessions, fake, fake
 	h.rebuildRoutes()
 	h.answerProbes(t, shownHiddenAgent)
 	path := "/v1/registry/" + shownHiddenAgent + "?include=unresponsive"
 	if control := h.callDispatch(t, http.MethodGet, path, ""); control.Code != http.StatusOK || !strings.Contains(control.Body.String(), `"state":"unresponsive"`) {
 		t.Fatalf("control: the lookup by a caller no rule holds answers %d %s, want 200 unresponsive", control.Code, control.Body.String())
 	}
-	h.agentReadsUnanswered(t, shownHiddenAgent)
+	agentReads := h.agentReadsUnanswered(t, shownHiddenAgent)[0]
+	const slow = 1900 * time.Millisecond
 	release := make(chan struct{})
+	land := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(land)
 	sessionRelay.HoldNext(release)
-	held := time.AfterFunc(1900*time.Millisecond, func() { close(release) })
-	t.Cleanup(func() { held.Stop() })
-	started := time.Now()
-	if got := h.callDispatch(t, http.MethodGet, path, ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"state":"unresponsive"`) {
-		t.Errorf("the lookup by a caller no rule holds, with a slow session read and an agent read that does not answer, answers %d %s after %s, want 200 unresponsive inside the %s budget",
-			got.Code, got.Body.String(), time.Since(started), listenerSendRequestBudget)
+	answered := serveInBackground(h.identity, h.identityRequest(t, listenerListedSubject, http.MethodGet, path, ""))
+	testwait.Until(t, "the lookup to read the session's entry", func() (int, bool) {
+		sent := sessionRelay.Sent()
+		return sent, sent > 0
+	})
+	fake.Advance(slow)
+	land()
+	if got := testwait.Receive(t, "the lookup's answer, though its agent read gets none", answered); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"state":"unresponsive"`) {
+		t.Errorf("the lookup by a caller no rule holds, with a session read of %s and an agent read that does not answer, answers %d %s, want 200 unresponsive inside the %s budget",
+			slow, got.Code, got.Body.String(), listenerSendRequestBudget)
+	}
+	if sent := agentReads.Sent(); sent != 0 {
+		t.Errorf("the lookup read the session's agent entry %d times before it answered, want the probe to answer it with no such read", sent)
 	}
 }

@@ -45,6 +45,7 @@ type moveRecords struct {
 type moveReads struct {
 	bus.Requester
 	asked    atomic.Int64
+	heard    atomic.Pointer[func(request []byte)]
 	fail     atomic.Bool
 	wait     atomic.Pointer[func(context.Context)]
 	answered atomic.Pointer[func()]
@@ -52,6 +53,9 @@ type moveReads struct {
 
 func (r *moveReads) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
 	r.asked.Add(1)
+	if heard := r.heard.Load(); heard != nil {
+		(*heard)(data)
+	}
 	if r.fail.Load() {
 		return nil, errors.New("no answer")
 	}
