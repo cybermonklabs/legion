@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -111,6 +112,59 @@ func TestQuotedItemsAreTightWhereTheirTypedBlocksEndInBlankLines(t *testing.T) {
 			}
 			if listSpread(item).Value() {
 				t.Errorf("ParseForWrite(%q) reads its outer item spread, want tight, as the browser editor's parser reads it", test.markdown)
+			}
+		})
+	}
+}
+
+func TestAListKeepsItsSpacingWhereverItEnds(t *testing.T) {
+	t.Parallel()
+	const callout = `:::callout{#c1 kind="note" title="T"}`
+	for _, row := range []struct {
+		name, markdown string
+		lists, items   []bool
+	}{
+		{"a list that ends a footnote of a quote", "> [^1]: - a\n>\n>\n",
+			[]bool{true}, []bool{false}},
+		{"a list of two items that ends a footnote of a quote", "> [^1]: - a\n>\n>     - b\n>\n>\n",
+			[]bool{true}, []bool{true, false}},
+		{"a list that ends a footnote of a quote, before a paragraph", "> [^1]: - a\n>\n>\n> p\n",
+			[]bool{true}, []bool{false}},
+		{"a list in a footnote of an item of a quote, before the next item", "> - a\n>   [^1]: - k\n>\n>\n> - z\n",
+			[]bool{false, true}, []bool{false, false, false}},
+		{"a list that ends a panel of a footnote of a quote", "> [^1]: " + callout + "\n>     - a\n>\n>\n>     :::\n",
+			[]bool{true}, []bool{false}},
+		{"a close list in a panel of a footnote of a quote, before a heading", "> [^1]: " + callout + "\n>     - a\n>     # h\n>     :::\n",
+			[]bool{false}, []bool{false}},
+		{"a list that ends a quote of a footnote", "[^1]: > - a\n    >\n    >\n",
+			[]bool{false}, []bool{true}},
+		{"a list that ends a quote in a panel of a footnote", "[^1]: " + callout + "\n    > - a\n    >\n    >\n    :::\n",
+			[]bool{false}, []bool{true}},
+		{"an inner list in a panel of a footnote, before the next item", "[^1]: " + callout + "\n    - a\n      - b\n\n    - c\n    :::\n",
+			[]bool{false, false}, []bool{false, true, false}},
+		{"an item of a footnote that holds a list and a quote, before the next item", "[^1]: - - a\n      > q\n\n    - b\n",
+			[]bool{false, false}, []bool{true, false, false}},
+		{"the same in a quote of the footnote", "[^1]: > - - a\n    >   > q\n    >\n    > - b\n",
+			[]bool{false, false}, []bool{true, false, false}},
+		{"a list whose first item ends in a footnote, at the end of a quote", "> - w\n>\n>   [^1]: p\n> - b\n>\n>\n",
+			[]bool{true}, []bool{true, false}},
+		{"a list whose first item ends in a quote, at the end of a quoted panel", "> " + callout + "\n> - w\n>\n>   > a\n>\n> - b\n>\n>\n> :::\n",
+			[]bool{true}, []bool{true, false}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			doc, err := ParseForWrite(row.markdown, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readCodeAndSpread(doc); !slices.Equal(got.lists, row.lists) || !slices.Equal(got.items, row.items) {
+				t.Errorf("ParseForWrite(%q) spreads lists %v and items %v, want %v and %v", row.markdown, got.lists, got.items, row.lists, row.items)
+			}
+			if got := mustRender(t, doc); got != row.markdown {
+				t.Errorf("Render(ParseForWrite(%q)) = %q", row.markdown, got)
+			}
+			if err := RefuseMisreadDocument(doc); err != nil {
+				t.Errorf("a write of %q is refused: %v", row.markdown, err)
 			}
 		})
 	}

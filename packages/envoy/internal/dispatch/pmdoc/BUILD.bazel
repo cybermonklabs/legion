@@ -115,6 +115,7 @@ go_library(
         "lines.go",
         "link_definitions.go",
         "linkify.go",
+        "list_marking.go",
         "list_spacing.go",
         "logged_error.go",
         "manifest.go",
