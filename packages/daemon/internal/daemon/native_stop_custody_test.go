@@ -247,6 +247,97 @@ func testPersistedApprovalHandover(t *testing.T, at phase.Phase, stoppedBy strin
 	}
 }
 
+func TestANativeChildTodoUsesOnlyAuthorityNewEnoughForItsInheritedStop(t *testing.T) {
+	t.Parallel()
+	const key, parent, person = "LEGION-208", "LEGION-207", "smoke"
+	const beforeStop, stop, landed = 2, 3, 4
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}
+	for _, tc := range []struct {
+		name        string
+		actor       dispatch.Actor
+		reading     int64
+		wantAsked   bool
+		wantResumed bool
+	}{
+		{name: "legacy Todo before the inherited stop", actor: daemon, reading: beforeStop},
+		{name: "legacy Todo read the inherited stop", actor: daemon, reading: stop, wantAsked: true, wantResumed: true},
+		{name: "direct person Todo after the inherited stop", actor: dispatch.Actor{Kind: "user", ID: person}, wantResumed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			putOutboxIssue(t, pool, records, record.Issue{
+				Key: parent, Tree: parent, Project: "LEGION", Title: parent,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "A",
+				Phase: phase.Done, Status: "backlog", DispatchStatus: "backlog", HandedOver: true,
+				Generation: 1, LastDispatchSeq: 20,
+			})
+			putOutboxIssue(t, pool, records, record.Issue{
+				Key: key, Tree: parent, Project: "LEGION", Parent: record.ParentOf(parent), Title: key,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "A",
+				Phase: phase.Implementing, Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true,
+				Generation: 1, LastDispatchSeq: beforeStop,
+			})
+			if tc.reading > 0 {
+				asker := record.OwnWriteAsker{Issue: key, ReadingSeq: tc.reading, Status: "todo",
+					Requester: record.RequesterPerson, Person: person, Operation: "legacy-approval-todo"}
+				recordOwnWriteIn(t, pool, asker)
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return records.LandOwnWriteAsker(ctx, tx, asker, landed)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			board := &nativeStopBoard{events: map[int64]json.RawMessage{
+				1000 + stop: issueEvent(key, stop, intake.StopReachedEventType, nativeReadmitPerson,
+					map[string]any{"by": parent, "by_seq": 20, "cause": "backlog"}),
+				1000 + landed: nativeStatusMove(key, landed, tc.actor, "todo", map[string]any{"parent": parent}),
+			}}
+			seen := &factCollector{}
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			queue := nativeStopQueue(t, pool, records, board, engine, seen)
+			queue.work.engine = engine
+			stopHint := intake.IssueHint{Issue: key, Kind: intake.StopReachedEventType, Event: 1000 + stop, Revision: stop}
+			if err := queue.applyStopReached(ctx, stopHint, board.IssueEvent); err != nil {
+				t.Fatal(err)
+			}
+			if held := readIssue(t, pool, key); held == nil || held.StoppedBy != parent || held.StopSeq != stop {
+				t.Fatalf("the inherited stop at %d was not recorded: %+v", stop, held)
+			}
+			if applied := appliedSeqIn(t, pool, key); applied >= stop {
+				t.Fatalf("the status cursor %d already covers the inherited stop at %d", applied, stop)
+			}
+			shown := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true,
+				Status: "todo", Revision: landed, Parent: &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/child"}}
+			if _, err := queue.applyLifecycle(ctx, shown, nativeLifecycleHint(key, landed), board.IssueEvent); err != nil {
+				t.Fatal(err)
+			}
+			var echoes int
+			for _, fact := range seen.facts {
+				if issue, ok := fact.(intake.DispatchIssue); ok && issue.Seq == landed && !issue.Observed {
+					echoes++
+					if issue.PersonAskedOwnStatus() != tc.wantAsked {
+						t.Errorf("the Todo at %d has requester %q and attributed person %q, want approval authority %t",
+							landed, issue.Requester, issue.PersonActor, tc.wantAsked)
+					}
+				}
+			}
+			if echoes != 1 {
+				t.Errorf("the issue worker handled %d delivered Todo facts, want one", echoes)
+			}
+			got := readIssue(t, pool, key)
+			if tc.wantResumed {
+				if got.StoppedBy != "" {
+					t.Fatalf("the authorized Todo left the child stopped by %s at %d", got.StoppedBy, got.StopSeq)
+				}
+			} else if got.StoppedBy != parent || got.StopSeq != stop || got.Generation != 1 {
+				t.Fatalf("the stale Todo changed the inherited hold or generation: %+v", got)
+			}
+		})
+	}
+}
+
 // TestANativeControllersParkOfAVerifyingChildKeepsItsVerificationAndReleasesItsCheckerOnce moves a
 // verifying child to backlog as Dispatch stores a controller's direct write: the controller's own
 // session, which Dispatch names as the controller's status move. Nothing injects the daemon's own

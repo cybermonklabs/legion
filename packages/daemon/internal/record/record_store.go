@@ -644,7 +644,7 @@ type Store interface {
 
 	ControllerSession(ctx context.Context, tx pgx.Tx, project string) (string, error)
 
-	PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string, approvalSeq int64) (bool, error)
 
 	EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish GatedStepsPublish, nextAt time.Time) error
 

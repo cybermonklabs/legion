@@ -722,7 +722,7 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 }
 
 func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key string, seq int64, observedStatus, source string) error {
-	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
+	pending, err := a.store.PersonHandoverPending(ctx, tx, key, 0)
 	if err != nil || pending {
 		return err
 	}
@@ -1038,6 +1038,11 @@ func parentsFirst(summaries []intake.DispatchIssue) []intake.DispatchIssue {
 }
 
 func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intake.DispatchIssue, logOrphan bool) error {
+	if observation.AdmissionStopSeq > 0 {
+		a.logOnCommit(ctx, "admission: the root is stopped in Dispatch and awaits a person's Todo",
+			"issue", observation.Key, "stop_seq", observation.AdmissionStopSeq, "dispatch_seq", observation.Seq)
+		return nil
+	}
 	resolution, err := a.engine.ResolveIssueRepository(observation)
 	if err != nil {
 		return fmt.Errorf("resolve the repository of %s: %w", observation.Key, err)
@@ -1081,6 +1086,11 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 	}
 	if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
 		return fmt.Errorf("record admitted root %s: %w", observation.Key, err)
+	}
+	if review := observation.AdmissionReview; review != nil {
+		if err := a.store.AddParkedDecision(ctx, tx, *review); err != nil {
+			return err
+		}
 	}
 	a.engine.HearRepository(ctx, issue.GitHubRepo)
 	if err := a.drawExperiments(ctx, tx, issue.Key, config.ExperimentIssue, observation.CreatedAt); err != nil {

@@ -5,6 +5,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestWalkIssueEventsGivesEachIssueEventAndPassesOverTheRest(t *testing.T) {
@@ -71,6 +74,37 @@ func TestWalkIssueEventsRefusesAnEventItCannotDecode(t *testing.T) {
 			}
 			if !reflect.DeepEqual(given, []int64{1}) {
 				t.Fatalf("walkIssueEvents gave the events at %v, want only the one before the error, at 1", given)
+			}
+		})
+	}
+}
+
+func TestAPersonsApprovalCanQueueOnlyTheFirstHandover(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, prior string
+		wantQueue   bool
+	}{
+		{name: "initial Backlog placement", prior: "triage", wantQueue: true},
+		{name: "park after a labelled Todo", prior: "todo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key, artifact = "LEGION-755", "primary"
+			review := DispatchArtifact{Key: key, ArtifactID: artifact, Kind: DispatchArtifactApproved, Version: 2,
+				Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: record.EventMark{Seq: 3},
+				Issue: &dispatch.Issue{Key: key, Status: "backlog", HandedOver: true, PrimaryArtifactID: artifact, LastSeq: 4}}
+			events := []json.RawMessage{
+				logEvent(1, "issue.created", "user", `{"key":"LEGION-755","status":"`+tc.prior+`","labels":["legion"]}`),
+				logEvent(2, "issue.updated", "user", `{"key":"LEGION-755","status":"backlog","labels":["legion"],"changed":["status"]}`),
+				logEvent(3, "artifact.approved", "user", `{"artifact_id":"primary","version":2}`),
+				logEvent(4, "issue.updated", "user", `{"key":"LEGION-755","status":"backlog","labels":["legion"],"changed":["title"]}`),
+			}
+			checked, err := review.WithStatusChange(events)
+			if err != nil {
+				t.Fatalf("read the approval's issue history: %v", err)
+			}
+			if got := checked.MayQueueHandover(); got != tc.wantQueue {
+				t.Fatalf("the primary approval after %s may queue a handover = %t, want %t", tc.name, got, tc.wantQueue)
 			}
 		})
 	}

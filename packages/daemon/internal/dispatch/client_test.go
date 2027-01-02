@@ -2542,3 +2542,20 @@ func TestEventsAfterNamesTheEventOfAPageItCannotRead(t *testing.T) {
 		})
 	}
 }
+
+func TestEventsPageKeepsTheTypedErrorForAnArrayEnvelope(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		events := []json.RawMessage{json.RawMessage(`{"seq":10}`), json.RawMessage(`[9]`)}
+		writeJSON(t, w, dispatchtest.Page(nil, events))
+	}))
+	t.Cleanup(server.Close)
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	page, err := client.EventsPage(t.Context(), "LEGION-1", 9)
+	var entry *EventLogError
+	var cause *json.UnmarshalTypeError
+	if len(page.Events) != 0 || !errors.As(err, &entry) || entry.Event != 2 || entry.Seq != 0 ||
+		!errors.As(err, &cause) || cause.Value != "array" {
+		t.Fatalf("EventsPage = %+v, %v; want the typed array error at event 2 with no sequence", page, err)
+	}
+}

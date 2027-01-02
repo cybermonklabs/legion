@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A primary-spec handover keeps the approval’s original sequence and checks that the review still stands before writing Todo.
+  The daemon checks the park before queuing a handover and retries failed Dispatch reads.
+time: 2027-01-02T13:03:38Z
+custom:
+  Issue: INFRA-3570

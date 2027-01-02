@@ -11,8 +11,47 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+func (e *Engine) replaceWaitingPrimaryReview(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
+	view := fact.Issue
+	decision := fact.DirectReviewDecision()
+	if view == nil || view.Key != fact.Key || view.Status != "todo" || !view.HandedOver ||
+		view.PrimaryArtifactID != fact.ArtifactID || view.LastSeq < fact.Mark.Seq || decision == "" {
+		return nil
+	}
+	root, err := e.recordedRoot(ctx, tx, fact.Key)
+	if err != nil || root == nil || root.Status != "todo" || root.StoppedBy != "" {
+		return err
+	}
+	if err := e.store.KeepIssue(ctx, tx, *root); err != nil {
+		return err
+	}
+	waiting, err := record.WaitsForSlot(ctx, tx, e.store, *root, e.cfg.Steps)
+	if err != nil || !waiting {
+		return err
+	}
+	decisions, _, err := e.store.UnclaimedKept(ctx, tx, root.Key)
+	if err != nil {
+		return err
+	}
+	ref := dispatch.DocumentRef(root.Key, true, "")
+	for _, kept := range decisions {
+		if kept.Issue != root.Key || kept.Ref != ref || kept.Artifact != fact.ArtifactID || kept.Seq <= 0 || kept.Seq >= fact.Mark.Seq ||
+			(kept.Decision != record.DecisionDesignApproved && kept.Decision != record.DecisionDesignChangesRequested) {
+			continue
+		}
+		forgotten, err := e.store.ForgetKeptDecisions(ctx, tx, root.Key, record.KeptDecisions{Decisions: []record.DecisionMark{kept.Mark()}}, 0)
+		if err != nil || len(forgotten.Decisions) != 1 {
+			return err
+		}
+		return e.store.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: ref, Decision: decision,
+			Actor: fact.Actor.Name(), At: fact.Mark.At, Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version})
+	}
+	return nil
+}
 
 func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {
 	root, err := treeRootOf(ctx, tx, e.store, key)

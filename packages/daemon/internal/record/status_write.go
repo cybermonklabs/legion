@@ -11,8 +11,8 @@ const (
 
 var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, HandOverStatusRow, CloseStatusRow}
 
-// StatusWrite is the payload of a status row. Legacy handover rows use ApprovalSeq to identify
-// the person's approval that the daemon attributed the Todo to.
+// StatusWrite is the payload of a status row. New approval handovers record the approval event's sequence in ApprovalSeq.
+// Historical approval handovers have no ApprovalSeq and name a parked issue's observed status.
 type StatusWrite struct {
 	Kind            StatusRowKind `json:"kind"`
 	Status          string        `json:"status"`

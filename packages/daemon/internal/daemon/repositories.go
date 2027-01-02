@@ -1739,6 +1739,14 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 }
 
 func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.DispatchArtifact) (intake.DispatchArtifact, error) {
+	waiting, err := w.waitingPrimaryReviewIssue(ctx, fact)
+	if err != nil {
+		return fact, err
+	}
+	if waiting != nil {
+		fact.Issue = waiting
+		return fact, nil
+	}
 	if !fact.PersonApproval() {
 		return fact, nil
 	}
@@ -2184,6 +2192,16 @@ func (w *workflowRuntime) prepareUnrecorded(ctx context.Context, issue intake.Di
 	}
 	if !issue.AdmissionBound() || issue.ResolvedRepo == "" {
 		return issue, nil
+	}
+	if issue.HandedOver && !issue.UnderParentOfItsProject() && issue.Seq > 0 {
+		checked, err := w.readUnrecordedRootAdmission(ctx, issue)
+		if err != nil {
+			return issue, fmt.Errorf("%w: %w", errUnrecordedRootAdmissionRead, err)
+		}
+		if checked.AdmissionStopSeq > 0 {
+			return checked, nil
+		}
+		issue = checked
 	}
 	read, recorded := w.repositories.lookup(issue.ResolvedRepo)
 	if !recorded {

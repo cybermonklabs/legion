@@ -646,19 +646,20 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
 	lost := errors.New("the reply to the status write was lost")
 	for _, tc := range []struct {
-		name       string
-		took       bool
-		unsettled  bool
-		personTodo bool
-		stored     string
-		movedTo    string
-		unlabelled bool
-		committed  bool
-		eventLate  bool
-		malformed  bool
-		statuses   []string
-		landed     int64
-		sends      int
+		name           string
+		took           bool
+		unsettled      bool
+		personTodo     bool
+		stored         string
+		movedTo        string
+		unlabelled     bool
+		committed      bool
+		eventLate      bool
+		historyRefused bool
+		malformed      bool
+		statuses       []string
+		landed         int64
+		sends          int
 	}{
 		{name: "Dispatch took the write", took: true, statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch has not settled the key", took: true, unsettled: true, statuses: []string{"todo"}, landed: 4, sends: 3},
@@ -667,8 +668,12 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		{name: "Dispatch took the write and a person moved the root on to icebox", took: true, movedTo: "icebox", statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch took the write and a person moved the root back to backlog and took its legion label off", took: true, movedTo: "backlog", unlabelled: true,
 			statuses: []string{"todo"}, landed: 4, sends: 2},
+		{name: "history read refused after a person moved the root back to backlog", took: true, movedTo: "backlog", historyRefused: true,
+			statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch committed the write and lost its answer", took: true, committed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch committed the write and shows no event past the reading yet", took: true, committed: true, eventLate: true, statuses: []string{"todo"}, landed: 4, sends: 3},
+		{name: "history read refused while recovering a committed write", took: true, committed: true, historyRefused: true,
+			statuses: []string{"todo"}, landed: 4, sends: 3},
 		{name: "Dispatch committed the write, and an event Dispatch holds past the write's own cannot be decoded", took: true, committed: true, malformed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch took the write, whose record is stored under the row's key alone", took: true, stored: "legion:outbox:%d", statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch took the write, whose record is stored under the row's key and its reading", took: true, stored: "legion:outbox:%d:3", statuses: []string{"todo"}, landed: 4, sends: 2},
@@ -745,6 +750,18 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 						`{"id":5,"issue_key":"LEGION-208","seq":5,"type":"issue.updated","actor":{"kind":"user","id":"smoke"},"payload":"not an object"}`))
 				}
 			}
+			if tc.historyRefused {
+				const message = "cannot read the status events"
+				client.eventsErr = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: message}
+				err := runner.execute(ctx, row)
+				if err == nil || !strings.Contains(err.Error(), message) || permanentRefusal(row, err) {
+					t.Fatalf("the refused recovery read returned %v, want an error that keeps the row", err)
+				}
+				if landed := ownWriteLandings(t, pool, key); !maps.Equal(landed, map[int64]int64{3: 0}) {
+					t.Fatalf("before recovery the own writes read and landed at %v, want one unlanded at 3", landed)
+				}
+				client.eventsErr = nil
+			}
 			if tc.unsettled {
 				client.unsettled = true
 				err := runner.execute(ctx, row)
@@ -780,6 +797,49 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 			}
 			if gateSees != (tc.landed > 0) {
 				t.Fatalf("the approval gate sees a landed handover of %s read at 3: %t, want %t", key, gateSees, tc.landed > 0)
+			}
+		})
+	}
+}
+
+func TestOutboxRecoversOnlyItsOwnHandoverOperation(t *testing.T) {
+	t.Parallel()
+	const key, spec, person = "LEGION-208", "the-spec", "reviewer"
+	for _, tc := range []struct {
+		name, keyFormat string
+		rowOffset       int64
+		wantLanded      int64
+	}{
+		{name: "original operation", keyFormat: "legion:outbox:%d", wantLanded: 4},
+		{name: "operation keyed to its reading", keyFormat: "legion:outbox:%d:3", wantLanded: 4},
+		{name: "suffix for a different reading", keyFormat: "legion:outbox:%d:2"},
+		{name: "operation of another row", keyFormat: "legion:outbox:%d:3", rowOffset: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			write := record.PersonHandoverStatusWrite("todo", "backlog")
+			write.ApprovalSeq = 3
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
+			operation := fmt.Sprintf(tc.keyFormat, row.ID+tc.rowOffset)
+			recordOwnWriteIn(t, pool, record.OwnWriteAsker{
+				Issue: key, ReadingSeq: 3, Status: "todo", Requester: record.RequesterPerson, Person: person, Operation: operation,
+			})
+			board := approvalBoard(key, spec, spec, person, false)
+			board.issue.Status, board.issue.LastSeq = "todo", 5
+			board.approval.State = "changes_requested"
+			answer := board.issue
+			answer.LastSeq = 4
+			client := &keyedReplayDispatch{approvalStatusDispatch: board, answers: map[string]dispatch.Issue{operation: answer}}
+			runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION", log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+			if err := runner.execute(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+			landed := ownWriteLandings(t, pool, key)
+			if !maps.Equal(landed, map[int64]int64{3: tc.wantLanded}) || len(client.statuses) != 0 {
+				t.Fatalf("operation %q landed at %v after new PATCH calls %v, want reading 3 at %d with no new write",
+					operation, landed, client.statuses, tc.wantLanded)
 			}
 		})
 	}

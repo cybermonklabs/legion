@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -19,6 +21,113 @@ import (
 )
 
 const parkedDecisionSource = "parked-decision"
+
+func (w *workflowRuntime) readFirstRootReview(ctx context.Context, issue intake.DispatchIssue, project string) (*record.ParkedDecision, error) {
+	shown, err := w.taskRootIssueAt(ctx, issue.Key, project, issue.Status, issue.Seq)
+	if err != nil {
+		return nil, err
+	}
+	if !shown.HandedOver || intake.ParentKey(shown.Parent) != issue.Parent {
+		return nil, fmt.Errorf("the label or parent of %s at %d disagrees with its admission read", issue.Key, issue.Seq)
+	}
+	return w.readPrimaryReviewAt(ctx, shown)
+}
+
+func (w *workflowRuntime) readPrimaryReviewAt(ctx context.Context, shown dispatch.Issue) (*record.ParkedDecision, error) {
+	key, project, through := shown.Key, shown.Project, shown.LastSeq
+	artifact := shown.PrimaryArtifactID
+	if artifact == "" {
+		return nil, nil
+	}
+	current, err := w.dispatch.Approval(ctx, artifact)
+	if err != nil {
+		return nil, fmt.Errorf("read the primary review of %s: %w", key, err)
+	}
+	if current.Seq > through || current.IssueKey != "" && current.IssueKey != key {
+		return nil, fmt.Errorf("the primary review for %s at %d belongs to %s at revision %d", key, through, current.IssueKey, current.Seq)
+	}
+	if !current.ByPerson() || current.CarriesVersion != nil || current.At.IsZero() || current.Version == nil || *current.Version <= 0 {
+		return nil, nil
+	}
+	var kind record.DecisionKind
+	var eventKind intake.DispatchArtifactKind
+	switch {
+	case current.Stands():
+		kind, eventKind = record.DecisionDesignApproved, intake.DispatchArtifactApproved
+	case current.State == "changes_requested" && *current.Version == current.LatestVersion:
+		kind, eventKind = record.DecisionDesignChangesRequested, intake.DispatchArtifactChangesRequested
+	default:
+		return nil, nil
+	}
+	seq := current.Seq
+	if seq <= 0 || current.IssueKey == "" {
+		events, err := w.dispatch.EventsAfter(ctx, key, 0)
+		if err != nil {
+			return nil, err
+		}
+		review, _, err := intake.LatestArtifactReviewThrough(project, key, artifact, events, through)
+		if err != nil {
+			return nil, err
+		}
+		if review.Kind != eventKind || review.Actor != current.By || !review.Mark.At.Equal(current.At) ||
+			review.Version != *current.Version || review.Carry() || !dispatch.ByPerson(review.Actor, review.ReviewKind) ||
+			(seq > 0 && seq != review.Mark.Seq) || review.Mark.Seq <= 0 {
+			return nil, fmt.Errorf("the standing primary review of %s does not match the review through revision %d", key, through)
+		}
+		seq = review.Mark.Seq
+	}
+	confirmed, err := w.taskRootIssueAt(ctx, key, project, shown.Status, through)
+	if err != nil {
+		return nil, err
+	}
+	if confirmed.PrimaryArtifactID != artifact || confirmed.HandedOver != shown.HandedOver || intake.ParentKey(confirmed.Parent) != intake.ParentKey(shown.Parent) {
+		return nil, fmt.Errorf("the primary document, label or parent of %s changed while reading its review", key)
+	}
+	return &record.ParkedDecision{Issue: key, Ref: dispatch.DocumentRef(key, true, ""), Decision: kind,
+		Actor: current.By.Name(), At: current.At, Seq: seq, Artifact: artifact, Version: *current.Version}, nil
+}
+
+func (w *workflowRuntime) waitingPrimaryReviewIssue(ctx context.Context, fact intake.DispatchArtifact) (*dispatch.Issue, error) {
+	decision := fact.DirectReviewDecision()
+	if w.pool == nil || w.records == nil || decision == "" {
+		return nil, nil
+	}
+	ref := dispatch.DocumentRef(fact.Key, true, "")
+	kept, err := store.ReadOnly(ctx, w.pool, "read whether this root still owes a primary review", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		local, err := w.records.Issue(ctx, tx, fact.Key)
+		if err != nil || local == nil || local.Tree != local.Key || local.Status != "todo" || local.StoppedBy != "" {
+			return false, err
+		}
+		decisions, err := w.records.ParkedDecisions(ctx, tx, local.Key)
+		return slices.ContainsFunc(decisions, func(kept record.ParkedDecision) bool {
+			return kept.Issue == local.Key && kept.Ref == ref && kept.Artifact == fact.ArtifactID &&
+				kept.Seq > 0 && kept.Seq < fact.Mark.Seq &&
+				(kept.Decision == record.DecisionDesignApproved || kept.Decision == record.DecisionDesignChangesRequested)
+		}), err
+	})
+	if err != nil || !kept {
+		return nil, err
+	}
+	shown, err := w.dispatch.IssueRow(ctx, fact.Key)
+	if err != nil {
+		return nil, err
+	}
+	if shown.Key != fact.Key || shown.Project != claim.ProjectOfKey(fact.Key) || shown.LastSeq < fact.Mark.Seq {
+		return nil, fmt.Errorf("the issue read does not confirm %s at review %d", fact.Key, fact.Mark.Seq)
+	}
+	if shown.Status != "todo" || !shown.HandedOver || shown.PrimaryArtifactID != fact.ArtifactID {
+		return nil, nil
+	}
+	current, err := w.readPrimaryReviewAt(ctx, shown)
+	if err != nil || current == nil {
+		return nil, err
+	}
+	if current.Decision != decision || current.Seq != fact.Mark.Seq || current.Actor != fact.Actor.Name() ||
+		!current.At.Equal(fact.Mark.At) || current.Version != fact.Version {
+		return nil, nil
+	}
+	return &shown, nil
+}
 
 func keptJSON(kept *record.KeptDecisions) ([]byte, error) {
 	if kept == nil {

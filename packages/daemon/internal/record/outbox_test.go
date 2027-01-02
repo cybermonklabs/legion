@@ -352,12 +352,12 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 			must(t, records.Enqueue(ctx, tx, row))
 		})
 	}
-	pending := func(issue string) bool {
+	pending := func(issue string, approvalSeq int64) bool {
 		t.Helper()
 		var got bool
 		inTx(t, st, func(tx pgx.Tx) {
 			var err error
-			got, err = records.PersonHandoverPending(ctx, tx, issue)
+			got, err = records.PersonHandoverPending(ctx, tx, issue, approvalSeq)
 			must(t, err)
 		})
 		return got
@@ -367,18 +367,22 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 	enqueue("LEGION-209", HandOverStatusWrite("todo", "backlog", "LEGION-200", 3))
 	enqueue("LEGION-210", OrdinaryStatusWrite("todo", "triage", ""))
 	enqueue("LEGION-210", ControllerNotice{Kind: TickNotice})
+	enqueue("LEGION-212", StatusWrite{Kind: PersonHandoverStatusRow, Status: "todo", ObservedStatus: "backlog", ApprovalSeq: 9})
 
-	if !pending("LEGION-208") {
+	if !pending("LEGION-208", 0) {
 		t.Fatalf("PersonHandoverPending(LEGION-208) = false, want true while its marked row is in the outbox")
 	}
-	if pending("LEGION-209") {
+	if pending("LEGION-209", 0) {
 		t.Fatalf("PersonHandoverPending(LEGION-209) = true, want false for an issue whose only pending row is a hand-over")
 	}
-	if pending("LEGION-210") {
+	if pending("LEGION-210", 0) {
 		t.Fatalf("PersonHandoverPending(LEGION-210) = true, want false for an unmarked todo and a tick")
 	}
-	if pending("LEGION-211") {
+	if pending("LEGION-211", 0) {
 		t.Fatalf("PersonHandoverPending(LEGION-211) = true, want false for an issue with no row")
+	}
+	if pending("LEGION-208", 9) || !pending("LEGION-212", 9) || pending("LEGION-212", 10) {
+		t.Fatal("a pending approval must match its own sequence and cannot match a label handover")
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
@@ -394,7 +398,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 		}
 		must(t, records.FinishOutbox(ctx, tx, claimed.ID, claimed.LeaseToken))
 	})
-	if pending("LEGION-208") {
+	if pending("LEGION-208", 0) {
 		t.Fatalf("PersonHandoverPending(LEGION-208) = true after its row finished, want false")
 	}
 }

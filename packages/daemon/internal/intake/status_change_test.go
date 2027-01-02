@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -292,7 +293,7 @@ func TestStatusChangedAfterIsTheFirstLaterIssueEventOfAnotherStatus(t *testing.T
 		{name: "an empty log", seq: 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := statusChangedAfter(tc.events, tc.seq)
+			got, err := statusChangedAfter(tc.events, tc.seq, math.MaxInt64)
 			if err != nil {
 				t.Fatalf("statusChangedAfter: %v", err)
 			}
@@ -306,9 +307,37 @@ func TestStatusChangedAfterIsTheFirstLaterIssueEventOfAnotherStatus(t *testing.T
 func TestStatusChangedAfterRefusesAnEventItCannotDecode(t *testing.T) {
 	t.Parallel()
 	const want = "decode Dispatch issue payload of event 2 of 2"
-	_, err := statusChangedAfter([]json.RawMessage{approvalLogEvent(9), payloadlessLogEvent(10, "issue.updated")}, 9)
+	_, err := statusChangedAfter([]json.RawMessage{approvalLogEvent(9), payloadlessLogEvent(10, "issue.updated")}, 9, math.MaxInt64)
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("statusChangedAfter error = %v, want one containing %q", err, want)
+	}
+}
+
+func TestApprovalStatusChangeReadsOnlyThroughTheCapturedIssueRevision(t *testing.T) {
+	t.Parallel()
+	review := approvalLogEvent(9)
+	fact, _, err := DecodeDispatchEvent("LEGION", "LEGION-755", review)
+	approval, ok := fact.(DispatchArtifact)
+	if err != nil || !ok {
+		t.Fatalf("decode the approval: fact=%+v, error=%v", fact, err)
+	}
+	approval.Issue = &dispatch.Issue{LastSeq: 9}
+	history := []json.RawMessage{statusLogEvent(1, "issue.created", "backlog", "root"), review,
+		payloadlessLogEvent(10, "issue.updated")}
+	after, err := approval.WithStatusChange(history)
+	if err != nil || after.StatusChangedSeq != 0 {
+		t.Fatalf("approval at revision 9 read past its capture: status changed at %d, error=%v", after.StatusChangedSeq, err)
+	}
+
+	history[2] = statusLogEvent(10, "issue.updated", "todo", "root")
+	after, err = approval.WithStatusChange(history)
+	if err != nil || after.StatusChangedSeq != 0 {
+		t.Fatalf("a later Todo superseded approval at revision 9: status changed at %d, error=%v", after.StatusChangedSeq, err)
+	}
+	approval.Issue.LastSeq = 10
+	after, err = approval.WithStatusChange(history)
+	if err != nil || after.StatusChangedSeq != 10 {
+		t.Fatalf("approval at revision 10 missed its captured status change: changed at %d, error=%v", after.StatusChangedSeq, err)
 	}
 }
 

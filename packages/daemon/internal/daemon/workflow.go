@@ -532,6 +532,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 			fact.Ancestry, fact.RepositoryRead = prepared.Ancestry, prepared.RepositoryRead
 			fact.RepositoryRefusal, fact.RepositoryRefusalKind = prepared.RepositoryRefusal, prepared.RepositoryRefusalKind
 			fact.PreparedAgainst = prepared.PreparedAgainst
+			fact.AdmissionStopSeq, fact.AdmissionReview = prepared.AdmissionStopSeq, prepared.AdmissionReview
 			if recorded := records[summary.Key]; recorded != nil {
 				change, moved, err := w.listingWrite(ctx, recorded, fact)
 				if w.listedWriteLeftOut(summary.Key, err, reconcile, reconcile && !issueStale(*recorded, summary)) {

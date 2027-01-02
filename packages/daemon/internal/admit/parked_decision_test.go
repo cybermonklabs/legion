@@ -845,7 +845,8 @@ func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
 			handovers = append(handovers, write)
 		}
 	}
-	if want := []record.StatusWrite{record.PersonHandoverStatusWrite("todo", "backlog")}; !reflect.DeepEqual(handovers, want) {
+	want := []record.StatusWrite{{Kind: record.PersonHandoverStatusRow, Status: "todo", ObservedStatus: "backlog", ApprovalSeq: 4}}
+	if !reflect.DeepEqual(handovers, want) {
 		t.Fatalf("status writes for LEGION-ROOT = %#v, want the person's handover %#v", handovers, want)
 	}
 	readmitRoot(t, pool, admission)

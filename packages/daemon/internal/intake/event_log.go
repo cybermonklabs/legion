@@ -68,3 +68,56 @@ func walkIssueEventsWhere(events []json.RawMessage, bounds *eventBounds) iter.Se
 		}
 	}
 }
+
+// LatestArtifactReviewThrough returns the document's last review and the events after it through the captured revision.
+func LatestArtifactReviewThrough(project, key, artifactID string, events []json.RawMessage, through int64) (DispatchArtifact, []json.RawMessage, error) {
+	end := len(events)
+	for i, raw := range events {
+		var head struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return DispatchArtifact{}, nil, &dispatch.EventLogError{Event: i + 1, Err: err}
+		}
+		if head.Seq > through {
+			end = i
+			break
+		}
+	}
+	for i := end - 1; i >= 0; i-- {
+		var head struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(events[i], &head); err != nil {
+			return DispatchArtifact{}, nil, &dispatch.EventLogError{Event: i + 1, Err: err}
+		}
+		if head.Type != "artifact.approved" && head.Type != "artifact.changes_requested" {
+			continue
+		}
+		fact, _, err := DecodeDispatchEvent(project, key, events[i])
+		if err != nil {
+			return DispatchArtifact{}, nil, &dispatch.EventLogError{Event: i + 1, Err: err}
+		}
+		if review, ok := fact.(DispatchArtifact); ok && review.ArtifactID == artifactID {
+			return review, events[i+1 : end], nil
+		}
+	}
+	return DispatchArtifact{}, nil, nil
+}
+
+// LabelledParkAt identifies a move from outside the parked statuses that stopped the labelled root.
+func LabelledParkAt(events []json.RawMessage, through int64) (int64, error) {
+	park, stored, err := NewestParkUpTo(events, "", through)
+	if err != nil || park == nil || park.ManagingParentPark {
+		return 0, err
+	}
+	for event, err := range walkIssueEvents([]json.RawMessage{stored}) {
+		if err != nil {
+			return 0, err
+		}
+		if dispatch.CarriesLegionLabel(event.Labels) {
+			return park.Seq, nil
+		}
+	}
+	return 0, nil
+}
