@@ -13,8 +13,12 @@
           "numbers": {
             "sessions": {
               "total": 3,
-              "named": 2,
-              "subagents": 1
+              "named": null,
+              "subagents": null,
+              "subagents_unknown": {
+                "reason": "no_session_parent",
+                "detail": "The store records no session that started another, so the sessions are not split into root sessions and subagents."
+              }
             },
             "sessions_unknown": null,
             "first_seen": "2027-01-01T00:00:00Z",
@@ -101,8 +105,12 @@
               {
                 "role": "implementer",
                 "sessions": 2,
-                "named": 1,
-                "subagents": 1,
+                "named": null,
+                "subagents": null,
+                "subagents_unknown": {
+                  "reason": "no_session_parent",
+                  "detail": "The store records no session that started another, so the sessions are not split into root sessions and subagents."
+                },
                 "open_ms": 10800000,
                 "states": {
                   "interrupted": 600000,
@@ -130,8 +138,12 @@
               {
                 "role": "architect",
                 "sessions": 1,
-                "named": 1,
-                "subagents": 0,
+                "named": null,
+                "subagents": null,
+                "subagents_unknown": {
+                  "reason": "no_session_parent",
+                  "detail": "The store records no session that started another, so the sessions are not split into root sessions and subagents."
+                },
                 "open_ms": 10800000,
                 "states": {
                   "model": 2700000,

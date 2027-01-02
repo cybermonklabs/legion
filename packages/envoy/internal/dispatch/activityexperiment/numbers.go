@@ -25,6 +25,7 @@ const (
 	reasonNoGradeRun     = "no_grade_run"
 	reasonGradeRuns      = "grade_run_ambiguous"
 	reasonGradesFailed   = "grades_unavailable"
+	reasonNoParent       = "no_session_parent"
 )
 
 var (
@@ -115,9 +116,8 @@ func (s source) dataTo() *time.Time {
 }
 
 type session struct {
-	role     string
-	subagent bool
-	hours    []activity.ExperimentHour
+	role  string
+	hours []activity.ExperimentHour
 }
 
 func sessionsOf(rows []activity.ExperimentHour) []*session {
@@ -132,7 +132,7 @@ func sessionsOf(rows []activity.ExperimentHour) []*session {
 			if role == "" {
 				role = row.AgentName
 			}
-			s = &session{role: role, subagent: row.AgentName != ""}
+			s = &session{role: role}
 			seen[k] = s
 			out = append(out, s)
 		}
@@ -339,7 +339,7 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 		}
 	}
 	n := activity.ExperimentNumbers{
-		Sessions:         &activity.SessionCounts{},
+		Sessions:         &activity.SessionCounts{SubagentsUnknown: noParent()},
 		Delivered:        s.delivered(w),
 		PartsUnknown:     partsUnknown(nil),
 		ToolsWorkUnknown: new(toolWorkUnknown),
@@ -372,17 +372,10 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 		n.Sessions.Total++
 		role := roles[in.session.role]
 		if role == nil {
-			role = &roleTally{row: activity.RoleNumbers{Role: in.session.role}, states: map[string]time.Duration{}}
+			role = &roleTally{row: activity.RoleNumbers{Role: in.session.role, SubagentsUnknown: noParent()}, states: map[string]time.Duration{}}
 			roles[in.session.role] = role
 		}
 		role.row.Sessions++
-		if in.session.subagent {
-			n.Sessions.Subagents++
-			role.row.Subagents++
-		} else {
-			n.Sessions.Named++
-			role.row.Named++
-		}
 		for state, d := range in.states {
 			states[state] += d
 			role.states[state] += d
@@ -467,6 +460,11 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 	}
 	n.Grades, n.GradesUnknown = s.gradeNumbers(w)
 	return n
+}
+
+func noParent() *activity.Unknown {
+	return activity.NewUnknown(reasonNoParent,
+		"The store records no session that started another, so the sessions are not split into root sessions and subagents.")
 }
 
 func (s source) unknownNumbers(w activity.Window, u *activity.Unknown) activity.ExperimentNumbers {

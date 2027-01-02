@@ -75,12 +75,14 @@ type ExperimentNumbers struct {
 	GradesUnknown    *Unknown         `json:"grades_unknown"`
 }
 
-// SessionCounts counts the sessions with agent time or a model call in the window: Named are root
-// sessions and Subagents the rest.
+// SessionCounts counts the sessions with agent time or a model call in the window. Named would be
+// the root sessions and Subagents the rest, but the store records no session that started
+// another, so both are null beside SubagentsUnknown.
 type SessionCounts struct {
-	Total     int `json:"total"`
-	Named     int `json:"named"`
-	Subagents int `json:"subagents"`
+	Total            int      `json:"total"`
+	Named            *int     `json:"named"`
+	Subagents        *int     `json:"subagents"`
+	SubagentsUnknown *Unknown `json:"subagents_unknown"`
 }
 
 // Delivered is what the experiment delivered: the pull requests of the experiment that merged in
@@ -193,17 +195,18 @@ type PartUnknown struct {
 // RoleNumbers are the numbers of the sessions of one role: the issue worker's role, else the agent
 // name; empty when the store names neither.
 type RoleNumbers struct {
-	Role       string           `json:"role"`
-	Sessions   int              `json:"sessions"`
-	Named      int              `json:"named"`
-	Subagents  int              `json:"subagents"`
-	OpenMs     int64            `json:"open_ms"`
-	States     map[string]int64 `json:"states"`
-	Parts      Parts            `json:"parts"`
-	USD        *float64         `json:"usd"`
-	USDUnknown *Unknown         `json:"usd_unknown"`
-	ModelCalls int              `json:"model_calls"`
-	Unpriced   int              `json:"unpriced"`
+	Role             string           `json:"role"`
+	Sessions         int              `json:"sessions"`
+	Named            *int             `json:"named"`
+	Subagents        *int             `json:"subagents"`
+	SubagentsUnknown *Unknown         `json:"subagents_unknown"`
+	OpenMs           int64            `json:"open_ms"`
+	States           map[string]int64 `json:"states"`
+	Parts            Parts            `json:"parts"`
+	USD              *float64         `json:"usd"`
+	USDUnknown       *Unknown         `json:"usd_unknown"`
+	ModelCalls       int              `json:"model_calls"`
+	Unpriced         int              `json:"unpriced"`
 }
 
 // ToolNumbers is the time inside the tool calls of one class in the window and the calls of it that

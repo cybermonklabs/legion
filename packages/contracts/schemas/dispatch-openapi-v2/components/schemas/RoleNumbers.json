@@ -5,7 +5,10 @@
       "type": "integer"
     },
     "named": {
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "open_ms": {
       "format": "int64",
@@ -31,7 +34,20 @@
       ]
     },
     "subagents": {
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "subagents_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "unpriced": {
       "type": "integer"
@@ -58,6 +74,7 @@
     "sessions",
     "named",
     "subagents",
+    "subagents_unknown",
     "open_ms",
     "states",
     "parts",

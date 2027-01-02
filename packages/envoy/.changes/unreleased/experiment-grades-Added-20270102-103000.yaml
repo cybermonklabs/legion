@@ -3,6 +3,7 @@ body: |-
   `GET /api/v2/activity?by=experiment` with `include=numbers` gives the grader's counts of each experiment from its own record on the MLflow server that the new settings `DISPATCH_MLFLOW_URL` and `DISPATCH_MLFLOW_GRADE_EXPERIMENT` name; with neither set, the counts are null beside `no_grader_data` as before.
   `delivered.points` and `delivered.functions` are the change of each count over the window, from the newest reading in the 7 days before the window (or the window's oldest, when it holds two or more) to the window's newest, beside the count at the end, the release's total, the times of both readings and a note. The proved functions are `functions.proved` plus `functions.linked` at a reading whose `functions.judged` is 1, and each count has its own times. `numbers.grades` lists the readings in the window.
   The counts show only when the event store says every run of the experiment is on issues the viewer may see.
+  `sessions.named` and `sessions.subagents`, and the same two members of each role row, are null beside `no_session_parent`: the store records no session that started another.
 time: 2027-01-02T10:30:00Z
 custom:
   Issue: experiment-grades
