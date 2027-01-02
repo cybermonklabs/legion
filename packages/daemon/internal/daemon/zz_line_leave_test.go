@@ -30,8 +30,9 @@ import (
 
 type lineFacts struct {
 	upgradeFacts
-	Stands string
-	Runs   []lineRun
+	Stands   string
+	Runs     []lineRun
+	RootRuns []lineRun
 }
 
 type lineRun struct{ ID, Kind, Role, Run, Task, Result, Session, Forgotten string }
@@ -83,6 +84,12 @@ func TestLineLeave(t *testing.T) {
 		{name: "retronosource", stands: "retronosource", forget: "implementer", plan: owner},
 		{name: "ownnamestep", stands: "ownnamestep", plan: []string{"implementer"}},
 		{name: "ownnameboth", stands: "ownnameboth", plan: []string{"implementer"}},
+		{name: "rootwaits", stands: "rootwaits"},
+		{name: "rootwaitspaused", stands: "rootwaitspaused"},
+		{name: "rootplanned", stands: "rootplanned"},
+		{name: "rootplannedpaused", stands: "rootplannedpaused"},
+		{name: "rootplanstopped", stands: "rootplanstopped"},
+		{name: "rootplannednohead", stands: "rootplannednohead"},
 	} {
 		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.pushed, row.plan) })
 	}
@@ -158,7 +165,9 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	} else {
 		artifact = r.givePlan(steps...)
 	}
-	r.openGate(stepPhase(t, steps[0]))
+	if !rootStands(stands) {
+		r.openGate(stepPhase(t, steps[0]))
+	}
 	idle := func(role claim.Role) *stepClaimant {
 		c := r.worker(role)
 		c.take()
@@ -183,6 +192,8 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		heads = append(heads, lineSecondHead)
 	}
 	switch stands {
+	case "rootwaits", "rootwaitspaused", "rootplanned", "rootplannedpaused", "rootplanstopped", "rootplannednohead":
+		last, subject = leaveRoot(t, r, name, stands)
 	case "twotasks":
 		starts := two.takeStarts("a")
 		step, _ := taskStepOf(starts["a"].prompt)
@@ -503,6 +514,25 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			fmt.Printf("OLD %s BY HAND the %s's finished run %s lost %s\n", name, forget, run.ID, run.Forgotten)
 		}
 		facts.Runs = append(facts.Runs, run)
+	}
+	if subject != r.key {
+		for _, text := range texts(`select json_build_object('ID', record->>'id', 'Kind', kind, 'Role', role, 'Run', run, 'Task', record->>'task', 'Result', record->>'result',
+			'Session', record->>'session')::text from step_starts where issue = $1 order by started_at`, r.key) {
+			var run lineRun
+			if err := json.Unmarshal([]byte(text), &run); err != nil {
+				t.Fatal(err)
+			}
+			facts.RootRuns = append(facts.RootRuns, run)
+			fmt.Printf("OLD %s ROOT RUN %s\n", name, text)
+		}
+		if read, err := r.readStepsOf(r.key); err == nil {
+			for _, task := range read.Tasks {
+				for _, step := range task.Steps {
+					text, _ := json.Marshal(step)
+					fmt.Printf("OLD %s DISPATCH step record of the root's task %s: %.700s\n", name, task.Task, text)
+				}
+			}
+		}
 	}
 	for _, query := range []string{
 		`select 'issue ' || (jsonb_strip_nulls(to_jsonb(i)))::text from issues i`,

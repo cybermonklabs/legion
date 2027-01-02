@@ -32,7 +32,7 @@ const (
 	linePostgresEnv    = "LINE_POSTGRES"
 	lineMergeCommit    = "00000000000000000000000000000000000003e8"
 	lineSecondHead     = stepCommitsTested
-	lineStoresAtOnce   = 5
+	lineStoresAtOnce   = 6
 	lineStoresPerStore = 9 * time.Minute
 )
 
@@ -125,7 +125,7 @@ func TestLineStores(t *testing.T) {
 }
 
 func lineStoreNames() []string {
-	return []string{"reopenedretro"}
+	return []string{"rootwaits", "rootwaitspaused", "rootplanned", "rootplannedpaused", "rootplanstopped", "rootplannednohead"}
 }
 
 func stopTask(t *testing.T, r *ownerStepsRig, architect *stepClaimant, task string) {
