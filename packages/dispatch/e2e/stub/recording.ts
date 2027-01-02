@@ -318,7 +318,7 @@ export function retargeted(text: string, origin: string): Har {
   return har;
 }
 
-export const READS_ROUTE = "/api/v1/reference-reads";
+export const READS_ROUTE = "/api/v2/reference-reads";
 
 export interface ReplayedAnswer {
   readonly body: string;
@@ -360,7 +360,7 @@ export function readsBatchedAnotherWay(
       offset: 0,
       total: reads.length,
     }),
-    headers: headersWithout(page.entry, ["content-encoding", "content-length"]),
+    headers: headersWithout(page.entry, ["content-encoding", "content-length", "etag"]),
     status: page.entry.response.status,
   };
 }
@@ -388,7 +388,7 @@ export function readAloneFromItsBatch(
   const [body, entry] = answer;
   return {
     body,
-    headers: headersWithout(entry, ["content-encoding", "content-length", "link"]),
+    headers: headersWithout(entry, ["content-encoding", "content-length", "etag", "link"]),
     status: 200,
   };
 }

@@ -2947,12 +2947,12 @@ test("listAgentStates against a Dispatch with no states route answers the same r
 test("the read of several records against a Dispatch with no such route reads each record at its own route, and asks it no more", async () => {
   const reads = ["/api/v1/issues/CORE-1", "/api/v1/asks/ask-1/thread"];
   const stub = stubFetch(({ path }) => {
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
         {
-          code: "NOT_FOUND",
-          error: "no route for GET /api/v1/reference-reads",
-          hint: "GET /api/v1 lists every route",
+          code: "NO_ROUTE",
+          error: "no route for GET /api/v2/reference-reads",
+          hint: "GET /api/v2 lists every route",
         },
         { status: 404 }
       );
@@ -2992,7 +2992,7 @@ test("the read of several records against a Dispatch with no such route reads ea
     offset: 0,
     total: 2,
   });
-  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v1/reference-reads"));
+  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v2/reference-reads"));
   expect(several.length).toBeGreaterThan(0);
   expect(stub.requests.slice(several.length).map(({ path }) => path)).toEqual(reads);
 
@@ -3008,9 +3008,9 @@ test("the reads of each record alone run a few at a time, and answer in the orde
   let most = 0;
   const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
     const path = new URL(String(input), "http://dispatch.test").pathname;
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
-        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { code: "NO_ROUTE", error: "no route for GET /api/v2/reference-reads" },
         { status: 404 }
       );
     }
@@ -3037,9 +3037,9 @@ test("the reads of each record alone stay a few at a time across reads of severa
   let most = 0;
   const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
     const path = new URL(String(input), "http://dispatch.test").pathname;
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
-        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { code: "NO_ROUTE", error: "no route for GET /api/v2/reference-reads" },
         { status: 404 }
       );
     }

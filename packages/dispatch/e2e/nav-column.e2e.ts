@@ -68,7 +68,7 @@ const INBOX_WITH_COLUMN_READS = [
 ];
 
 function eachRead(url: URL): string[] {
-  if (url.pathname === "/api/v1/reference-reads") return url.searchParams.getAll("read");
+  if (url.pathname === "/api/v2/reference-reads") return url.searchParams.getAll("read");
   const ids = url.searchParams.getAll("id");
   if (url.pathname === "/api/v1/agents/states" && ids.length > 0) {
     return ids.map((id) => `${url.pathname}?${new URLSearchParams({ id })}`);
@@ -344,7 +344,7 @@ function navigationCases() {
     const summaries = page.waitForResponse((response) => {
       const request = new URL(response.url());
       return (
-        request.pathname === "/api/v1/reference-reads" &&
+        request.pathname === "/api/v2/reference-reads" &&
         request.searchParams.getAll("read").includes("/api/v1/issues/CORE-1/summary")
       );
     });

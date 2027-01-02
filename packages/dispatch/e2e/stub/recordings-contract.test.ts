@@ -1212,6 +1212,7 @@ describe("every committed recording answers what the generated contract declares
       });
       entry.response.headers = [
         { name: "Content-Type", value: "application/json" },
+        { name: "Etag", value: '"the-batch"' },
         { name: "Link", value: '<?offset=0>; rel="first"' },
       ];
       return entry;
