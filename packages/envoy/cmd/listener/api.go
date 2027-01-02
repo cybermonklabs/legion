@@ -616,7 +616,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer charge.settle()
 		sender := senderOf(r, item)
 		if aliasSource {
-			registered, err := d.sendsForSubagent(ctx, senderSession, sourceSession)
+			registered, err := d.sendsForSubagent(ctx, r, senderSession, sourceSession)
 			if err != nil {
 				record.refuseBusUnavailable(w, err)
 				return
@@ -656,7 +656,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 		}
 		hold := d.privateProjects.holdOf(r)
-		sought, hasEntry, hidden, err := d.readRecipient(ctx, r, hold, recipientSession, aliasTarget)
+		sought, hasEntry, hidden, err := d.readRecipient(ctx, r, hold, recipientSession)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
 			return
@@ -665,15 +665,19 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
-		if aliasTarget && !hasEntry {
-			if _, needsList := sought.withAgent(legionEntryRead{}, hold); needsList {
+		if aliasTarget && !hasEntry && !sought.onNewPath() {
+			_, needsList := sought.withAgent(legionEntryRead{}, hold)
+			switch {
+			case needsList:
 				refuseWithoutList(w, record)
-				return
+			case sought.away.path == pathNotKnown:
+				record.refuseBusUnavailable(w, sought.away.err)
+			default:
+				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			}
-			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
-		if aliasTarget {
+		if aliasTarget && !sought.onNewPath() {
 			registered, interestErr := taskSubagentRegistered(ctx, d.registry, recipientSession, targetSession)
 			if interestErr != nil {
 				record.refuseBusUnavailable(w, interestErr)
@@ -724,8 +728,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 		}
 		var handed *legionHandedOff
+		onlyConnected := request.ConnectedOnly || aliasTarget
 		decision, err := decideSend(ctx, d, &target, sendDuty{
-			address: targetSession, subject: placed.subject, item: item, connectedOnly: request.ConnectedOnly, probe: probe,
+			address: targetSession, subject: placed.subject, item: item, connectedOnly: onlyConnected, probe: probe,
 			handOff: func(ctx context.Context) (bool, *keyedRepeat, error) {
 				var stored *keyedRepeat
 				var answered bool
@@ -756,7 +761,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		repeat = target.repeat
 		wake := func() {
-			if decision.wakeOwed {
+			if decision.wakeOwed && !aliasTarget {
 				if target.unseen == nil {
 					woken, agent := target.away.woken(targetSession, entryRead)
 					reportAgentWake(d, logger, woken, wakeKey, agent)
@@ -784,7 +789,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				arrived.Add(listenerSendRequestBudget-sendRequestBound(directSendPublishReserve)))
 		}
 		if target.hasEntry {
-			probed := target.judgeEntry(ctx, logger.Slog(), probe)
+			probed := target.judgeEntry(ctx, logger, probe)
 			if !probed {
 				item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 			}
@@ -811,7 +816,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuseBusUnavailable(w, err)
 				return
 			}
-			if (request.ConnectedOnly || aliasTarget) && !target.judged.connected() {
+			if onlyConnected && !target.judged.connected() {
 				wake()
 				record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 				return
@@ -1804,7 +1809,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		case listenerwire.RecipientView:
 			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 			defer cancel()
-			writeRecipient(ctx, w, r, d, sessionID)
+			writeRecipient(ctx, w, r, d, logger, sessionID)
 			return
 		case "":
 		default:

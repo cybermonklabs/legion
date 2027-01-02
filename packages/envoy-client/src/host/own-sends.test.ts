@@ -240,23 +240,24 @@ describe("a message that the session keeps", () => {
     expect(logged).toEqual([]);
   });
 
-  const unwritten: readonly (readonly [how: string, isNoted: () => boolean])[] = [
-    ["was not", () => false],
+  const unwritten: readonly (readonly [how: string, isNoted: () => boolean, why: string[]])[] = [
+    ["was not", () => false, []],
     [
       "failed to be",
       () => {
         throw new Error("the note was not written");
       },
+      ["session ses_left: cannot note a lost send: the note was not written"],
     ],
   ];
   test.each(unwritten)(
     "is named in the log where the line to its agent %s written",
-    async (_, isNoted) => {
+    async (_, isNoted, why) => {
       const { sessions, open, logged } = program(kept(Promise.resolve(lost)), isNoted);
       await open.send(request);
       const lines = await sessions.finish(1_000);
       expect(lines).toEqual([expect.stringMatching(/^session ses_left: Your message send-5 /)]);
-      expect(logged).toEqual([...lines]);
+      expect(logged).toEqual([...why, ...lines]);
     }
   );
 

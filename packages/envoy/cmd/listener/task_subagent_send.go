@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -15,10 +16,13 @@ func isTaskSubagentAddress(address string) bool {
 	return strings.HasPrefix(address, contracts.TaskSubagentPrefix)
 }
 
-func (d *listenerDeps) sendsForSubagent(ctx context.Context, owner, alias string) (bool, error) {
+func (d *listenerDeps) sendsForSubagent(ctx context.Context, r *http.Request, owner, alias string) (bool, error) {
 	registered, err := taskSubagentRegistered(ctx, d.registry, owner, alias)
 	if registered || err != nil {
 		return registered, err
+	}
+	if _, proved := brokerCaller(r); !proved {
+		return false, nil
 	}
 	entry, state := d.sessions.Lookup(owner)
 	var unregistered error
