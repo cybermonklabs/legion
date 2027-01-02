@@ -42,6 +42,7 @@ var ownerRunFunctions = []string{
 	"delivery_runs_changed",
 	"delivery_session_groups_changed",
 	"delivery_settings_changed",
+	"document_block_versions_owe",
 	"embedding_windows_dequeue",
 	"embedding_windows_enqueue",
 	"event_delivery_changed",
@@ -136,6 +137,14 @@ func functionsGivenToTheirOwner(migrations []pgmigrate.Migration) map[string]str
 	return given
 }
 
+func inRunOrder(migrations []pgmigrate.Migration) []pgmigrate.Migration {
+	last := pgmigrate.PlanRun(migrations, nil, pgmigrate.Through(latestVersion)).Steps
+	first := slices.DeleteFunc(slices.Clone(migrations), func(m pgmigrate.Migration) bool {
+		return slices.ContainsFunc(last, func(after pgmigrate.Migration) bool { return after.Name == m.Name })
+	})
+	return append(first, last...)
+}
+
 func functionsWithTheirCallersRights(t *testing.T, q Queryer, names []string) []string {
 	t.Helper()
 	rows, err := q.Query(t.Context(), `select distinct p.proname::text from pg_catalog.pg_proc p
@@ -195,7 +204,7 @@ func TestTheListedFunctionsRunAsTheirOwner(t *testing.T) {
 func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	given := functionsGivenToTheirOwner(shippedMigrations(t))
+	given := functionsGivenToTheirOwner(inRunOrder(shippedMigrations(t)))
 	if len(given) == 0 {
 		t.Fatal("no migration has a function run as its owner, so nothing is compared")
 	}

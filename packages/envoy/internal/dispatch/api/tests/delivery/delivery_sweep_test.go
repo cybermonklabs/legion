@@ -1098,21 +1098,21 @@ func TestAResumePassNamesEachSweepThatItsEndCutsOff(t *testing.T) {
 		want            []string
 	}{
 		{name: "before the read of the owed side questions", after: "update definitions set", strand: strandQuestion,
-			want: []string{"owed side questions", "stopped Defines", "undeliverable mentions", "superseded mentions"}},
+			want: []string{"owed side questions", "stopped Defines", "undeliverable mentions", "superseded mentions", "write receipts of gone sessions"}},
 		{name: "before the send of the owed side questions", after: "select id::text from definitions", strand: strandQuestion,
-			want: []string{"stopped Defines", "undeliverable mentions", "superseded mentions", "owed side questions"}},
+			want: []string{"stopped Defines", "undeliverable mentions", "superseded mentions", "write receipts of gone sessions", "owed side questions"}},
 		{name: "between the read of the stopped Defines and a resume", after: "select id::text, person from definitions", strand: strandDefine,
-			want: []string{"stopped Defines", "undeliverable mentions", "superseded mentions"}},
+			want: []string{"stopped Defines", "undeliverable mentions", "superseded mentions", "write receipts of gone sessions"}},
 		{name: "in the claim of the last stopped Define", after: "select id::text, person from definitions", claim: true, strand: strandDefine,
-			want: []string{"stopped Defines", "undeliverable mentions", "superseded mentions"}},
+			want: []string{"stopped Defines", "undeliverable mentions", "superseded mentions", "write receipts of gone sessions"}},
 		{name: "between two undeliverable mentions", after: "commit", strand: strandMentions,
-			want: []string{"undeliverable mentions", "superseded mentions"}},
+			want: []string{"undeliverable mentions", "superseded mentions", "write receipts of gone sessions"}},
 		{name: "between two undeliverable mentions at a shutdown", after: "commit", shutdown: true, strand: strandMentions},
 		{name: "between two superseded mentions", after: "commit", strand: func(rig testserver.SweepRig, issue, _ string) {
 			rig.Exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 				select id::uuid, 'session:s1', 2, 'steer', 's1', 'sent' from unnest($1::text[]) id`,
 				rig.StrandMentions(issue, 2, "10 minutes", true))
-		}, want: []string{"superseded mentions"}},
+		}, want: []string{"superseded mentions", "write receipts of gone sessions"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ticks := clocktest.New(time.Now())

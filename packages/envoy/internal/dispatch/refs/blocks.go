@@ -976,6 +976,8 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 			select $1::uuid, t.id, t.version, t.text from unnest($2::text[], $3::text[], $4::int[]) as t (id, text, version)
 			on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text
 		`, artifactID, b.textIDs, b.texts, b.textVersions)
+		batch.Queue(fmt.Sprintf("record when block texts of %s were written", artifactID),
+			`update document_block_versions set texts_written_at = now() where artifact_id = $1`, artifactID)
 	}
 	b.queueBlockParents(batch)
 	b.queueBlockRefs(batch)
@@ -993,6 +995,7 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 // text by the first version that held it, although a batch of a pass that did not end has recorded a later text.
 func QueueStandingTexts(b *store.WriteBatch, artifactID string, version int) {
 	b.Queue(fmt.Sprintf("record the texts that stand at version %d of %s over later ones", version, artifactID), `
+		with written as (
 		insert into document_block_text_store (artifact_id, block_id, version, kept_text)
 		select d.artifact_id, d.block_id, $2::int, stands.text
 		from document_blocks d
@@ -1009,6 +1012,9 @@ func QueueStandingTexts(b *store.WriteBatch, artifactID string, version int) {
 		where d.artifact_id = $1::uuid and newest.version > d.changed_version
 		  and latest.text_sha256 is distinct from stands.text_sha256
 		on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text
+		returning 1)
+		update document_block_versions set texts_written_at = now()
+		where artifact_id = $1::uuid and exists (select from written)
 	`, artifactID, version)
 }
 
@@ -1978,7 +1984,7 @@ func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtif
 		) target
 		left join document_blocks t on t.node_id = target.node_id and t.artifact_id = $2::uuid
 		left join asks k on k.id = case when target.ask_id is not null then target.ask_id::uuid end and k.block_artifact_id = $2::uuid
-		where r.from_kind = 'artifact' and r.from_id = $1::uuid and `+graphstore.FactKindSQL("r.to_kind", "r.to_id")+` = 'block'
+		where r.from_kind = 'artifact' and r.from_id = $1::uuid and r.to_kind = 'block' and `+graphstore.FactKindSQL("r.to_kind", "r.to_id")+` = 'block'
 		  and (t.node_id is not null and (r.kind = 'mentions' or block_ref_listed(block_pointer_targets(f.node_id, r.kind), t.node_id))
 			or k.id is not null and r.kind = 'mentions')
 		order by r.created_at desc, f.node_id, coalesce(t.node_id, k.id::text)`, fromArtifact, toArtifact)

@@ -114,6 +114,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
 	{name: "document-compaction", doneSQL: `select count(*) = 1 from doc_updates where artifact_id = ` + takeoverCompactionDoc},
+	{name: docs.BlockTextCompactionLease, fill: "document_block_text_compaction", fenced: true, doneSQL: pastBlockTextShortened},
 	{name: "text-tree-fill", fill: "text_tree_rebuild", doneSQL: fmt.Sprintf(`select done from text_tree_rebuild where version = %d`, pmdoc.DisplayTreeVersion)},
 	{name: hnswfreeze.Lease},
 	{name: embedqueue.ReportLease},
@@ -161,6 +162,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
+	{name: "rewrite-links", otherTest: bootRepairTakeoverTest},
 }
 
 func (row workerTakeover) passRan() lineWant {
@@ -550,6 +552,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobTaskProgressReconciliation, check: workerAloneSQL(`select exists (
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
+	{job: jobBlockTextCompaction, seed: func(r *workerAloneRig) { seedPastBlockText(r.exec, "ACME-1") }, check: workerAloneSQL(pastBlockTextShortened)},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
 	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
@@ -573,8 +576,8 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobBlockIndexReconciliation, seed: (*workerAloneRig).seedBlockIndex, check: (*workerAloneRig).checkBlockIndex},
 	{job: jobObjectNodes, check: workerAloneSQL(`select exists (select from block_index_event_cursors where object_nodes_finished_at is not null)`)},
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
-	{job: jobTextLinksCopy, check: workerAloneSQL(`select copied_at is not null and compared_at is not null from table_copies where copy = 'text_links'`)},
-	{job: jobTextEditionsCopy, check: workerAloneSQL(`select copied_at is not null and compared_at is not null from table_copies where copy = 'text_editions'`)},
+	{job: jobTextLinksCopy, check: workerAloneSQL(`select copied_at is not null and compared_at is not null and place ->> 'stage' = 'both-ways' from table_copies where copy = 'text_links'`)},
+	{job: jobTextEditionsCopy, check: workerAloneSQL(`select copied_at is not null and compared_at is not null and place ->> 'stage' = 'edition-numbers' from table_copies where copy = 'text_editions'`)},
 	{job: jobKeptCounts, seed: (*workerAloneRig).seedKeptCount, check: (*workerAloneRig).checkKeptCount},
 	{job: jobTableSizes, check: (*workerAloneRig).checkTableSizes},
 	{job: jobAccessLosses, seed: (*workerAloneRig).seedAccessLoss, check: (*workerAloneRig).checkAccessLoss},

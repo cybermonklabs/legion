@@ -75,6 +75,7 @@ const (
 	jobSearchItemLengths
 	jobTaskProgressReconciliation
 	jobCompactionSweep
+	jobBlockTextCompaction
 	jobDisplayTreeFill
 	jobVersionPass
 	jobGraphCopy
@@ -138,7 +139,7 @@ var jobs = [...]struct {
 	jobStartupAnnouncer:           {"startup announcer", roles.All, nil, nil},
 	jobPprof:                      {"pprof", roles.All, nil, nil},
 	jobNATSStreamPresence:         {"NATS stream presence", roles.All, nil, nil},
-	jobNATSAccess:                 {"NATS access", workerRole, nil, nil},
+	jobNATSAccess:                 {"NATS access", apiRole | workerRole, nil, nil},
 	jobGitHubCallReceipts:         {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:               {"caller shares", roles.All, nil, nil},
 	jobCommitStamps:               {"commit stamps", roles.All, nil, nil},
@@ -182,6 +183,7 @@ var jobs = [...]struct {
 	jobSearchItemLengths:          {"search item lengths", workerRole, nil, []string{"search-item-lengths"}},
 	jobTaskProgressReconciliation: {"task progress reconciliation", workerRole, nil, nil},
 	jobCompactionSweep:            {"compaction sweep", workerRole, []string{"document compaction"}, []string{"document-compaction"}},
+	jobBlockTextCompaction:        {"block text compaction", workerRole, []string{"block text compaction"}, []string{docs.BlockTextCompactionLease}},
 	jobDisplayTreeFill:            {"display tree fill", workerRole, []string{"text tree fill"}, []string{"text-tree-fill"}},
 	jobVersionPass:                {"version pass", workerRole, nil, nil},
 	jobGraphCopy:                  {"graph copy", workerRole, nil, nil},

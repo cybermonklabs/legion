@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const (
@@ -228,21 +229,21 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 			if at := blockIndexAt(t, database, document); (at != nil && *at == version) != c.indexed {
 				t.Errorf("the block index stands at version %v, want version %d to be indexed: %v", derefOrNil(at), version, c.indexed)
 			}
-			var blocks, placed, versions int
+			var blocks, placed, newest int
 			var stored string
 			if err := database.Pool.QueryRow(ctx, `
 				select (select count(*) from document_blocks where artifact_id = $1),
 				       (select count(position) from document_blocks where artifact_id = $1),
 				       (select max(number) from artifact_versions where artifact_id = $1),
 				       (select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1)
-			`, document).Scan(&blocks, &placed, &versions, &stored); err != nil {
+			`, document).Scan(&blocks, &placed, &newest, &stored); err != nil {
 				t.Fatalf("read the document's blocks: %v", err)
 			}
 			if blocks < 3 || placed != map[bool]int{true: blocks}[c.indexed] {
 				t.Errorf("%d of the document's %d blocks have a position, want all of them: %v", placed, blocks, c.indexed)
 			}
-			if versions != version || stored != c.stored {
-				t.Errorf("the newest version is %d with %q, want version %d with the stored text", versions, stored, version)
+			if newest != version || stored != c.stored {
+				t.Errorf("the newest version is %d with %q, want version %d with the stored text", newest, stored, version)
 			}
 		})
 	}
@@ -292,5 +293,22 @@ func TestAPassEndsBeforeTheBatchAfterAnEditOfADocumentThatAnOlderBuildWrote(t *t
 	}
 	if at := blockIndexAt(t, database, d.id); at != nil && *at == d.newest().number {
 		t.Errorf("the index stands at version %d, want the document still owed", *at)
+	}
+}
+
+func TestAnOlderVersionsTextIsParsedOnce(t *testing.T) {
+	t.Parallel()
+	const unreadable = ":::future_block{#later}\nBody.\n:::\n"
+	renderer := 10
+	reading := &versionReading{Stored: versions.Stored{Text: "First.\n", RendererVersion: &renderer}}
+	if reading.holds("Second.\n") {
+		t.Fatal("the text holds another document's rendering")
+	}
+	reading.Text = unreadable
+	if !reading.parses() {
+		t.Error("the text was parsed again after the comparison had parsed it")
+	}
+	if (&versionReading{Stored: versions.Stored{Text: unreadable, RendererVersion: &renderer}}).parses() {
+		t.Error("a text that this build cannot read parses, where no comparison has parsed it")
 	}
 }

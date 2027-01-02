@@ -31,7 +31,7 @@ func TestTheLinksOfATextAreCarriedFromFewRowsEach(t *testing.T) {
 			select id, 'b' || n, '', 'issue', 'BIG-' || n, 1 from other;
 		insert into refs (from_kind, from_id, to_kind, to_id) select 'artifact', id::text, 'issue', 'BIG-' || n from other;
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', '%[3]s#b' || n, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+			select 'block', '%[3]s#b' || n, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
 			from generate_series(10, %[2]d) n on conflict do nothing`, others, links, w.refKeys[document.ID]))
 
 	for _, text := range []linkedText{document, comment} {

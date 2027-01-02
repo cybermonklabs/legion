@@ -613,6 +613,9 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	citesTwo := message(citing.Key, "It cites "+issueRef+"/comment/"+comment.ID+" and "+issueRef+"/ask/"+ask.ID+" here.")
 	citesMessage := apitest.CreateReferenceAPIAsk(t, handler, citing.Key, "Does "+issueRef+"/message/"+issueMessage.ID+" settle it?")
 	citesPart := apitest.CreateReferenceAPIComment(t, handler, citing.Key, "It cites "+issueRef+"/ask/"+ask.ID+"#b-b2 here.")
+	citesInOption := apitest.CreateSearchAsk(t, handler, citing.Key, "Which way does the option go?", "As "+issueRef+" says", "Another way")
+	citesInAnswer := apitest.CreateSearchAsk(t, handler, citing.Key, "Which way does the answer go?", "One way", "Another way")
+	apitest.AnswerSearchAsk(t, handler, citesInAnswer, map[string]any{"text": "As " + issueRef + " says."})
 	intoRemovedComment := apitest.CreateReferenceAPIComment(t, handler, citing.Key, "It cites "+issueRef+"/comment/"+comment.ID+"#b-b9 here.")
 	intoRemovedMessage := message(citing.Key, "It cites "+issueRef+"/message/"+issueMessage.ID+"#b-b9 here.")
 	intoRemovedPart := upload(citing.Key, "cites-a-removed-part.md", "It cites "+issueRef+"/ask/"+ask.ID+"#b-b9 here.\n")
@@ -629,6 +632,7 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		citesIssue.ID:  "a document citing the issue", citesBlock.ID: "a document citing a block of the spec",
 		citesSpec.ID: "a comment citing the spec", citesTwo.ID: "a message citing the comment and the ask",
 		citesMessage.ID: "an ask citing the message", citesPart.ID: "a comment citing a part of the ask",
+		citesInOption: "an ask citing the issue in an option", citesInAnswer: "an ask citing the issue in its answer",
 		intoRemovedComment.ID: "a comment citing a removed block of the comment",
 		intoRemovedMessage.ID: "a message citing a removed block of the message",
 		intoRemovedPart.ID:    "a document citing a removed part of the ask",
@@ -656,6 +660,8 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		linkRow("comment", citesTwo.ID, mentions, "ask", ask.ID),
 		linkRow("ask", citesMessage.ID, mentions, "comment", issueMessage.ID),
 		linkRow("comment", citesPart.ID, mentions, "ask", ask.ID),
+		linkRow("ask", citesInOption, mentions, "issue", issue.Key),
+		linkRow("ask", citesInAnswer, mentions, "issue", issue.Key),
 		linkRow("artifact", childChecks.ID, serves, "artifact", specRefKey),
 	}
 	wantMembers := []model.ReferenceMember{
@@ -719,6 +725,19 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		if got, want := referenceLinkLines(field.rows, labels), referenceLinkLines(field.want, labels); !slices.Equal(got, want) {
 			t.Errorf("%s holds\n\t%s\nwant one row for each node at the other end of a link\n\t%s", field.name, shownLines(got), shownLines(want))
 		}
+	}
+	found := apitest.SearchResponse(t, handler, url.Values{"q": {issue.Key}}.Encode())
+	var searched, linkedFrom []string
+	for _, result := range found.Results {
+		searched = append(searched, result.Kind+" "+result.ID+" ("+fixtureLabel(labels, result.ID)+")")
+	}
+	for _, row := range answer.LinkedFrom {
+		linkedFrom = append(linkedFrom, strings.Replace(row.Node.Kind, "artifact", "document", 1)+" "+row.Node.ID+" ("+fixtureLabel(labels, row.Node.ID)+")")
+	}
+	if len(searched) == 0 || found.Results[0].ID != issue.Key {
+		t.Errorf("a search for the key lists\n\t%s\nwant the issue first", shownLines(searched))
+	} else if searched = searched[1:]; found.Total != len(linkedFrom)+1 || !slices.Equal(slices.Sorted(slices.Values(searched)), slices.Sorted(slices.Values(linkedFrom))) {
+		t.Errorf("a search for the key counts %d and lists after the issue\n\t%s\nwant what linked_from holds\n\t%s", found.Total, shownLines(searched), shownLines(linkedFrom))
 	}
 	if rows := slices.Concat(answer.Links, answer.LinkedFrom); len(rows) > 0 {
 		nodes := make([]string, len(rows))
