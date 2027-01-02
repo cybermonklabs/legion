@@ -168,9 +168,6 @@ def target_results(archive):
             retried = any(len(group) > 1 or any(item.get("attempt", 1) != 1 or item.get("run", 1) != 1 for item in group)
                           for group in per_shard.values())
             summary = summaries.get(label, {})
-            if state is None and (retried or summary.get("overallStatus") == "FLAKY"
-                                  or int(summary.get("attemptCount", 1)) > len(per_shard)):
-                state = "RETRIED"
             cases = defaultdict(list)
             for name in reports[label]:
                 member = members.get(name)
