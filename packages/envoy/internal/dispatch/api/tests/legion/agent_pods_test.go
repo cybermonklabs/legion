@@ -656,24 +656,24 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 			}
 		}
 	}
-	for _, row := range []struct {
-		login, after, want string
-		total              int
-	}{
-		{apitest.SightOutsider, "", seenSession, 2},
-		{apitest.SightControl, "", apitest.SightHiddenSession, 3},
-		{apitest.SightOutsider, apitest.SightHiddenSession, seenSession, 2},
-		{apitest.SightOutsider, seenSession, impostorSession, 2},
-	} {
-		target := "/api/v2/agents?sort=session_id&limit=1&after=" + row.after
-		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, row.login)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s as %s: %d %s", target, row.login, response.Code, response.Body.String())
+	onePage := func(login, target, want string, total int) (next string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, login)
+		page := agentsListOf(t, "GET "+target+" as "+login, response)
+		if page.Total != total || !slices.Equal(page.sessionIDs(), []string{want}) {
+			t.Errorf("GET %s as %s answers %s, want session %s of %d", target, login, response.Body.String(), want, total)
 		}
-		page := apitest.DecodeBody[core.PageForTest[map[string]any]](t, response)
-		if page.Total != row.total || len(page.Items) != 1 || page.Items[0]["session_id"] != row.want {
-			t.Errorf("GET %s as %s answers %s, want session %s of %d", target, row.login, response.Body.String(), row.want, row.total)
+		if page.Next == nil {
+			return ""
 		}
+		return *page.Next
+	}
+	const first = "/api/v2/agents?sort=session_id&limit=1"
+	pastSeen := onePage(apitest.SightOutsider, first, seenSession, 2)
+	pastHidden := onePage(apitest.SightControl, first, apitest.SightHiddenSession, 3)
+	onePage(apitest.SightOutsider, pastHidden, seenSession, 2)
+	if beyond := onePage(apitest.SightOutsider, pastSeen, impostorSession, 2); beyond != "" {
+		t.Errorf("the last page of %s names a next page %s, want none", apitest.SightOutsider, beyond)
 	}
 	apitest.SeedExec(t, f.Rig.Database, "remove the session-project backfill marker", `delete from session_projects_filled`)
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {

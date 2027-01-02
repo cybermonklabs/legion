@@ -1,7 +1,8 @@
 kind: Added
 body: |-
   `GET /api/v2/agents`, `GET /api/v2/issues/{key}/subscribers` and
-  `GET /api/v2/artifacts/{id}/subscribers` take `sort=session_id`, and with it `after=<session id>`.
+  `GET /api/v2/artifacts/{id}/subscribers` take `sort=session_id`, and the two lists of subscribers
+  take `after=<session id>` with it.
   A heartbeat moves a session in their default order, the newest heartbeat first, so a reader of
   several pages could miss a session there. In the order of the ids it gets each one. The default
   order stays as it was.

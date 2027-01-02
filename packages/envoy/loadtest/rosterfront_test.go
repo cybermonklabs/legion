@@ -280,7 +280,7 @@ func TestTheListsMixNamesAgentsOfTheRosterFront(t *testing.T) {
 			}
 			continue
 		}
-		if target.Path != "/api/v2/agents" || !query.Has("after") {
+		if target.Path != "/api/v2/agents" || query.Get("sort") != "session_id" || !query.Has("offset") {
 			continue
 		}
 		pages++
@@ -288,9 +288,12 @@ func TestTheListsMixNamesAgentsOfTheRosterFront(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		at := slices.Index(synthetic, query.Get("after"))
-		if query.Get("sort") != "session_id" || at < 0 || len(synthetic)-at-1 < limit {
-			t.Errorf("%s does not read a full page after a session of the roster front in the order of session_id", rt.Name)
+		offset, err := strconv.Atoi(query.Get("offset"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if offset == 0 || offset+limit > listSeedSizes().Sessions {
+			t.Errorf("%s does not read a full page of the roster front behind the first", rt.Name)
 		}
 	}
 	if pages != 2 {

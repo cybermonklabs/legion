@@ -416,10 +416,6 @@ func OpenOwnerRefusal(ctx context.Context, q wirekit.Queryer, owner sightkit.Own
 	return sightkit.OpenOwnerRefusal(ctx, q, owner, write)
 }
 
-func OrderedSessionPage[T any](rows []T, position sightkit.SessionPosition, sessionID func(T) string) wirekit.Page[T] {
-	return sightkit.OrderedSessionPage[T](rows, position, sessionID)
-}
-
 func OutsideProjectScopeError(covers sightkit.ProjectTie) *apicode.Refused {
 	return sightkit.OutsideProjectScopeError(covers)
 }

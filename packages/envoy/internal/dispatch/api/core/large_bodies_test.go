@@ -58,6 +58,12 @@ func TestLargeBodiesShareOneRoom(t *testing.T) {
 	})
 }
 
+func TestFreeRoomIsTakenHoweverShortTheWait(t *testing.T) {
+	t.Parallel()
+	bodies := LargeBodies{Wait: time.Nanosecond}
+	enterLargeBody(t, &bodies, LargeBodyRoom)()
+}
+
 func TestALargeBodyLongerThanTheRoomTakesAllOfIt(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -82,6 +88,19 @@ func TestALargeBodyWhoseRequestEndsStopsWaiting(t *testing.T) {
 			t.Errorf("a request that ended while it waited: %v, want its own end", err)
 		}
 		leave()
+		enterLargeBody(t, &bodies, LargeBodyRoom)()
+	})
+}
+
+func TestALargeBodyWhoseRequestHasEndedTakesNoFreeRoom(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var bodies LargeBodies
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := bodies.Enter(ctx, MaxJSONRequestBytes); !errors.Is(err, context.Canceled) || errors.Is(err, ErrRequestBodiesBusy) {
+			t.Errorf("a request that had ended before it asked for free room: %v, want its own end", err)
+		}
 		enterLargeBody(t, &bodies, LargeBodyRoom)()
 	})
 }

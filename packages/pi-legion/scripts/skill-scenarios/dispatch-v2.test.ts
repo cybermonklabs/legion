@@ -714,6 +714,7 @@ const suggested = (accepted: boolean | null) => ({
 const issueRow = { ...counted, open_asks: 1 };
 const laterIssueRow = { ...issueRow, key: "DEMO-2" };
 const listed = { issues: [issueRow], total: 1, limit: 50, offset: 0 };
+const listedTwo = { ...listed, issues: [issueRow, laterIssueRow], total: 2 };
 const openAsks = {
   as_of: at,
   asks: [{ ...ask, last_reply: null, ref: "/issues/DEMO-1/asks/ask-1" }],
@@ -849,7 +850,7 @@ const GAPS: readonly {
   },
   ...(
     [
-      ["/api/v1/issues?limit=50", { ...listed, issues: [issueRow, laterIssueRow], total: 2 }],
+      ["/api/v1/issues?limit=50", listedTwo],
       ["/api/v1/issues?limit=1", { ...listed, total: 2, limit: 1 }],
       ["/api/v1/issues?limit=1", [issueRow]],
     ] as const
@@ -862,14 +863,14 @@ const GAPS: readonly {
   {
     read: "/api/v2/issues?limit=1&offset=1",
     partial: [capturedAnswer("/api/v1/issues?limit=1", { ...listed, total: 2, limit: 1 })],
-    whole: [
-      capturedAnswer("/api/v1/issues?limit=50", {
-        ...listed,
-        issues: [issueRow, laterIssueRow],
-        total: 2,
-      }),
-    ],
+    whole: [capturedAnswer("/api/v1/issues?limit=50", listedTwo)],
     answer: { items: [{ key: "DEMO-2" }], total: 2, offset: 1, next: null },
+  },
+  {
+    read: "/api/v2/issues?limit=0",
+    partial: [capturedAnswer("/api/v1/issues?limit=1", [issueRow])],
+    whole: [capturedAnswer("/api/v1/issues?limit=50", listedTwo)],
+    answer: { items: [], total: 2, limit: 0, next: null },
   },
   {
     read: "/api/v2/lens-kinds",

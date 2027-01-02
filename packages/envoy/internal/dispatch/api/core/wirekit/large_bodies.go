@@ -64,11 +64,18 @@ func (b *LargeBodies) GiveBack(size int64) { b.kept.Add(-size) }
 
 func (b *LargeBodies) Kept() int64 { return b.kept.Load() }
 
-// Enter waits for room for a body of size bytes, which the caller has read to its end. The caller
-// must hold no connection and no lock while it waits, since the bodies that have room may need them.
+// Enter waits for room for a body of size bytes, which the caller has read to its end. Wait limits the
+// wait alone, so a request that has not ended takes free room however short Wait is. The caller must
+// hold no connection and no lock while it waits, since the bodies that have room may need them.
 func (b *LargeBodies) Enter(ctx context.Context, size int64) (leave func(), err error) {
 	b.once.Do(func() { b.room = semaphore.NewWeighted(LargeBodyRoom) })
 	size = min(size, LargeBodyRoom)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if b.room.TryAcquire(size) {
+		return func() { b.room.Release(size) }, nil
+	}
 	bounded, cancel := context.WithTimeout(ctx, cmp.Or(b.Wait, LargeBodyWait))
 	defer cancel()
 	if err := b.room.Acquire(bounded, size); err != nil {

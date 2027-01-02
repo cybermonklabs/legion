@@ -386,23 +386,22 @@ func wantAgentsFound(t *testing.T, callers map[string]func(path string) *httptes
 			wantAgentsListed(t, name, get, path, wantListed)
 		}
 		var paged []string
-		for full := true; full && len(paged) <= len(wantListed); {
-			last := ""
-			if len(paged) > 0 {
-				last = paged[len(paged)-1]
-			}
-			page := apitest.DecodeBody[core.PageForTest[listedAgent]](t, apitest.WantStatus(t, name+" lists a page",
-				get("/api/v2/agents?sort=session_id&limit=2&after="+last), http.StatusOK))
-			if page.Total != len(wantListed) {
-				t.Errorf("%s finds a total of %d after %q, want %d", name, page.Total, last, len(wantListed))
+		target := new("/api/v2/agents?sort=session_id&limit=2")
+		for pages := 0; target != nil && pages < max(1, (len(wantListed)+1)/2); pages++ {
+			page := apitest.DecodeBody[struct {
+				core.PageForTest[listedAgent]
+				Next *string `json:"next"`
+			}](t, apitest.WantStatus(t, name+" lists a page", get(*target), http.StatusOK))
+			if rows := min(len(wantListed)-2*pages, 2); len(page.Items) != rows || page.Total != len(wantListed) {
+				t.Errorf("%s finds %d rows of %d at %s, want %d of %d", name, len(page.Items), page.Total, *target, rows, len(wantListed))
 			}
 			for _, row := range page.Items {
 				paged = append(paged, row.SessionID)
 			}
-			full = len(page.Items) == 2
+			target = page.Next
 		}
-		if !slices.Equal(paged, wantListed) {
-			t.Errorf("%s finds %q in pages of two that end at the first short one, want %q", name, paged, wantListed)
+		if !slices.Equal(paged, wantListed) || target != nil {
+			t.Errorf("%s finds %q by the next of pages of two and then a next page %t, want %q and none", name, paged, target != nil, wantListed)
 		}
 		for _, agent := range agents {
 			wantConversation(t, name, get, agent, conversations[agent], slices.Contains(want, agent))

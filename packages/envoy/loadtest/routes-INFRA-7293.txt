@@ -100,14 +100,14 @@
 0.63 cli token GET /api/v2/agents/states?id=ses-list-00050&id=ses-list-00268&id=ses-list-00486&id=ses-list-00704&id=ses-list-00922&id=ses-list-01140&id=ses-list-01358&id=ses-list-01576&id=ses-list-01794&id=ses-list-02012&id=ses-list-02230&id=ses-list-02448&id=ses-list-02666&id=ses-list-02884&id=ses-list-03102&id=ses-list-03320&id=ses-list-03538&id=ses-list-03756&id=ses-list-03974&id=ses-list-04192&id=ses-list-04410&id=ses-list-04628&id=ses-list-04846&id=ses-list-05064&id=ses-list-05282&id=ses-list-05500&id=ses-list-05718&id=ses-list-05936&id=ses-list-06154&id=ses-list-06372&id=ses-list-06590&id=ses-list-06808&id=ses-list-07026&id=ses-list-07244&id=ses-list-07462&id=ses-list-07680&id=ses-list-07898&id=ses-list-08116&id=ses-list-08334&id=ses-list-08552&id=ses-list-08770&id=ses-list-08988&id=ses-list-09206&id=ses-list-09424&id=ses-list-09642&id=ses-list-09860&id=ses-list-10078&id=ses-list-10296&id=ses-list-10514&id=ses-list-10732&id=ses-list-10950&id=ses-list-11168&id=ses-list-11386&id=ses-list-11604&id=ses-list-11822&id=ses-list-12040&id=ses-list-12258&id=ses-list-12476&id=ses-list-12694&id=ses-list-12912&id=ses-list-13130&id=ses-list-13348&id=ses-list-13566&id=ses-list-13784&id=ses-list-14002&id=ses-list-14220&id=ses-list-14438&id=ses-list-14656&id=ses-list-14874&id=ses-list-15092&id=ses-list-15310&id=ses-list-15528&id=ses-list-15746&id=ses-list-15964&id=ses-list-16182&id=ses-list-16400&id=ses-list-16618&id=ses-list-16836&id=ses-list-17054&id=ses-list-17272&id=ses-list-17490&id=ses-list-17708&id=ses-list-17926&id=ses-list-18144&id=ses-list-18362&id=ses-list-18580&id=ses-list-18798&id=ses-list-19016&id=ses-list-19234&id=ses-list-19452&id=ses-list-19670&id=ses-list-19888&id=ses-list-20106&id=ses-list-20324&id=ses-list-20542&id=ses-list-20760&id=ses-list-20978&id=ses-list-21196&id=ses-list-21414&id=ses-list-21632
 
 # GET /api/v2/agents: 1.5, the roster of 22,890 sessions that the front answers. The web app's whole
-# reads are 0.5 over the first, the middle and the last page: a whole read goes by session_id, and
-# each next page names the last id it was answered. ses-list-<n> is session n of the padded roster,
-# which holds the step's own 1,000 sessions too, so its last one is ses-list-21889. The other 1, over
+# reads are 0.5 over the first, the middle and the last page, in the order of session_id. Their pages
+# are named by offset here, since the token in a page's next is not known before that page is read,
+# and the last of them starts 200 rows before the end, so that it is a full page. The other 1, over
 # the same three pages of the default order, is the line that the table counted at /api/v2. Its
 # reader is theorem-session, which reads the whole list.
 0.17 browser person GET /api/v2/agents?limit=200&sort=session_id
-0.17 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-10944
-0.16 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-21689
+0.17 browser person GET /api/v2/agents?limit=200&sort=session_id&offset=11945
+0.16 browser person GET /api/v2/agents?limit=200&sort=session_id&offset=22690
 0.34 browser person GET /api/v2/agents?limit=200
 0.33 browser person GET /api/v2/agents?limit=200&offset=11400
 0.33 browser person GET /api/v2/agents?limit=200&offset=22800

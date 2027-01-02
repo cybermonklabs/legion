@@ -69,6 +69,15 @@ func (r RouteRoster) Lists(sessionID string) bool {
 	return held
 }
 
+// LastSeen is the time of the session's last heartbeat, or 0 for a session that the roster does not list.
+func (r RouteRoster) LastSeen(sessionID string) int64 {
+	index, held := r.entries[sessionID]
+	if !held {
+		return 0
+	}
+	return r.Sessions[index].LastSeen
+}
+
 func (r RouteRoster) state(sessionID string) string {
 	index, held := r.entries[sessionID]
 	if !held {
@@ -708,11 +717,7 @@ func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model
 		return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
 	}
 	held := r.state(claim.Actor.ID)
-	var lastSeen int64
-	if index, found := r.entries[claim.Actor.ID]; found {
-		lastSeen = r.Sessions[index].LastSeen
-	}
-	judged := JudgeClaim(held, lastSeen, now)
+	judged := JudgeClaim(held, r.LastSeen(claim.Actor.ID), now)
 	if r.hides(claim.Actor.ID) {
 		if !judged.Takeable {
 			return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}

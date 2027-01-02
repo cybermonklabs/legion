@@ -45,6 +45,7 @@ var pagedLists = map[string]func(t *testing.T) pagedList{
 		list.target, list.hidden = "/api/v2/issues?label=paged", "VAULT-1"
 		return list
 	},
+	"/api/v2/agents": pagedAgents,
 	"/api/v2/projects/{key}/issues": func(t *testing.T) pagedList {
 		list := pagedIssues(t)
 		list.target = "/api/v2/projects/PAGE/issues?label=paged"
@@ -64,7 +65,6 @@ var listsWhoseDefaultOrderMoves = []string{"/api/v2/issues", "/api/v2/projects/{
 
 var listsPagedByOffsetAlone = []string{
 	"/api/v2",
-	"/api/v2/agents",
 	"/api/v2/agents/pods",
 	"/api/v2/agents/states",
 	"/api/v2/agents/{session_id}/answers",
@@ -196,6 +196,10 @@ func namesOfNoList(named []string, lists map[string]declaredList, ended map[stri
 	})
 }
 
+const noOrderFault = "GET %s takes a limit and declares no order to page it in: give its row Orders, at least one of them Fixed " +
+	"(no row ever changes its place in it); declare page_token in its query; answer next by keyset.Cut; and add its fixture to pagedLists. " +
+	"V2IssueOrders in api/issues/lists/issue_list_orders.go and the fixture pagedIssues are the example"
+
 func declaredListFaults(t *testing.T, lists map[string]declaredList, offsetAlone []string, fixtures map[string]func(t *testing.T) pagedList) []string {
 	t.Helper()
 	var faults []string
@@ -205,7 +209,7 @@ func declaredListFaults(t *testing.T, lists map[string]declaredList, offsetAlone
 		_, fixture := fixtures[name]
 		switch ordered := len(list.route.Orders) > 0; {
 		case !ordered && !listed:
-			faults = append(faults, fmt.Sprintf("GET %s takes a limit and declares no order to page it in: give its row Orders, and add its fixture to pagedLists", name))
+			faults = append(faults, fmt.Sprintf(noOrderFault, name))
 		case ordered && listed:
 			faults = append(faults, fmt.Sprintf("GET %s declares its orders: remove it from listsPagedByOffsetAlone", name))
 		case ordered && !fixture:
@@ -254,7 +258,7 @@ func TestEachCaseOfAnAddressIsAListOfItsOwn(t *testing.T) {
 	}{
 		{"with a fixture for the case that is paged, and the other named", []string{all}, fixtures, nil},
 		{"with the case that is paged without a fixture", []string{all}, nil, []string{"GET " + project + " declares its orders and has no fixture in pagedLists"}},
-		{"with the other case unnamed", nil, fixtures, []string{"GET " + all + " takes a limit and declares no order to page it in: give its row Orders, and add its fixture to pagedLists"}},
+		{"with the other case unnamed", nil, fixtures, []string{fmt.Sprintf(noOrderFault, all)}},
 		{"with the address named for both", []string{address}, fixtures, []string{"GET " + project + " declares its orders: remove it from listsPagedByOffsetAlone"}},
 	} {
 		if got := declaredListFaults(t, lists, control.offsetAlone, control.fixtures); !slices.Equal(got, control.want) {
@@ -579,6 +583,62 @@ func pagedIssues(t *testing.T) pagedList {
 					closed = start.Add(10 * time.Minute)
 				}
 				apitest.SeedExec(t, database, "the close of "+key, `update issues set closed_at = $2 where key = $1`, key, closed)
+			},
+		},
+	}
+}
+
+func pagedAgents(t *testing.T) pagedList {
+	t.Helper()
+	listenerURL, listener := testserver.NewFakeListener(t, nil, nil)
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL, ListenerRosterUncached: true})
+	testserver.SeedSessionProjects(t, database, "OPEN", "VAULT")
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
+	const first, last, hidden = "ses_A", "ses_z", "ses_b"
+	rows := map[string]int64{"ses_B": 300, "ses_a": 500, hidden: 300, "ses_c": 300, "ses_d": 100, "ses_e": 300, "ses_f": 400}
+	apitest.SeedExec(t, database, "the sessions of OPEN", `insert into session_projects (session_id, project_key) select unnest($1::text[]), 'OPEN'`,
+		slices.DeleteFunc(append(slices.Collect(maps.Keys(rows)), first, last), func(session string) bool { return session == hidden }))
+	apitest.SeedExec(t, database, "the session of VAULT", `insert into session_projects (session_id, project_key) values ($1, 'VAULT')`, hidden)
+	apitest.SeedExec(t, database, "the mark that each session has its projects", `insert into session_projects_filled default values`)
+	leave := func(session string) {
+		listener.Mu.Lock()
+		defer listener.Mu.Unlock()
+		listener.Sessions = slices.DeleteFunc(listener.Sessions, func(held map[string]any) bool { return held["session_id"] == session })
+	}
+	beat := func(session string, at int64) {
+		leave(session)
+		listener.Mu.Lock()
+		defer listener.Mu.Unlock()
+		listener.Sessions = append(listener.Sessions, apitest.StatesSession(session, at))
+	}
+	as := func(login string) func(string) *httptest.ResponseRecorder {
+		return func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
+		}
+	}
+	return pagedList{
+		target: "/api/v2/agents", id: "session_id", send: as("bob"), sendAll: as("alice"), hidden: hidden, leave: leave,
+		seed: func() {
+			leave(first)
+			leave(last)
+			for session, at := range rows {
+				beat(session, at)
+			}
+		},
+		join: func(atStart bool) {
+			if atStart {
+				beat(first, 1)
+			} else {
+				beat(last, 900)
+			}
+		},
+		change: map[string]func(string, bool){
+			"heartbeat": func(session string, toStart bool) {
+				if toStart {
+					beat(session, 1)
+				} else {
+					beat(session, 900)
+				}
 			},
 		},
 	}

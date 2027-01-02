@@ -284,13 +284,14 @@ class Read {
 
   page(listed: readonly unknown[], members: Json = {}): Json {
     const { limit, offset } = this;
-    const { itemMembers, members: declared } = this.declared;
+    const { itemMembers, members: listMembers } = this.declared;
     const items = listed
       .slice(offset, offset + limit)
       .map((row) => (itemMembers === undefined || !isJson(row) ? row : picked(row, itemMembers)));
     const page: Json = { total: listed.length, ...members, items, limit, offset };
-    const ends = typeof page.total === "number" && offset + items.length >= page.total;
-    return ends && declared?.includes("next") === true ? { ...page, next: null } : page;
+    const ends =
+      typeof page.total === "number" && (limit === 0 || offset + items.length >= page.total);
+    return ends && listMembers?.includes("next") === true ? { ...page, next: null } : page;
   }
 
   list(template: string, query: URLSearchParams, under = "items") {

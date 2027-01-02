@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -255,12 +256,10 @@ type v2PlainRead struct {
 	board       []any
 	moved       bool
 	routeStatus string
-	page        core.PageQuery
-	window      keyset.Page
-	listed      *core.RouteRoster
+	takeable    bool
+	page        keyset.Page
+	taken       *listingRoster
 	roster      []byte
-	fetched     *core.RouteRoster
-	fetchErr    error
 	include     apiissues.IssueListIncludes
 }
 
@@ -273,7 +272,7 @@ func (read v2PlainRead) text(count, routes bool) (string, error) {
 	if count {
 		key.counted, key.order = false, v2OrderStatus
 	}
-	if !count && !routes && read.window.After != nil {
+	if !count && !routes && read.page.After != nil {
 		key.counted, key.behind = false, true
 	}
 	return v2IssueListText(key)
@@ -290,33 +289,47 @@ func (read v2PlainRead) arguments(page bool) []any {
 		}
 	}
 	if page {
-		arguments = append(arguments, read.window.Fetch(), read.page.Offset)
+		arguments = append(arguments, read.page.Fetch(), read.page.Offset)
 	}
 	if read.texts.routed {
 		arguments = append(arguments, read.roster)
 	}
 	if page {
-		arguments = append(arguments, read.texts.order.keyset().Arguments(read.window.After)...)
+		arguments = append(arguments, read.texts.order.keyset().Arguments(read.page.After)...)
 	}
 	return arguments
 }
 
-func (read *v2PlainRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, error) {
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.include, read.common, &read.viewer)
+func (read *v2PlainRead) snapshotViewer(s *Server, r *http.Request, tx pgx.Tx) (context.Context, error) {
+	ctx, viewer, err := issueListSnapshotViewer(r, tx)
 	if err != nil {
 		return ctx, err
 	}
-	if read.include.InSnapshot() && len(read.projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+	read.viewer = issueListArgumentsSeenBy(read.common, viewer)
+	if len(read.projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
 		read.projects = slices.Clone(viewer.Sees)
 		read.common[0] = read.projects
 		read.texts.filters.ProjectScan = true
 		read.texts.everyProject = false
 	}
-	return ctx, nil
+	if err := s.seeListingAgentsIn(ctx, tx, read.taken, read.routeStatus); err != nil {
+		return ctx, err
+	}
+	if read.takeable {
+		blockers := read.taken.roster.BlockingClaimHolders(time.Now())
+		read.common[issueListBlockersArgument] = blockers
+		if read.texts.board {
+			read.board[issueListBoardBlockersArgument] = blockers
+		}
+	}
+	if read.texts.routed {
+		read.roster, err = RouteStatusArgumentOf(read.taken.roster, read.routeStatus)
+	}
+	return ctx, err
 }
 
 func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
-	if read.routeStatus != "" {
+	if read.routeStatus != "" && !(read.texts.routed && read.texts.order.ofColumns()) {
 		s.answerPlainRouteStatusListV2(w, r, read)
 		return
 	}
@@ -326,11 +339,10 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 	var next *string
 	err := s.InPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
 		var err error
-		ctx, err = read.snapshotViewer(r, tx)
-		if err != nil {
+		if ctx, err = read.snapshotViewer(s, r, tx); err != nil {
 			return err
 		}
-		first := read.window.After == nil
+		first := read.page.After == nil
 		counted := read.texts.counted && first
 		var placed []v2PlacedKey
 		if read.page.Limit > 0 {
@@ -343,7 +355,7 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 			}
 		}
 		switch {
-		case first && read.page.Offset == 0 && len(placed) < read.window.Fetch():
+		case first && read.page.Offset == 0 && len(placed) < read.page.Fetch():
 			total = len(placed)
 		case !counted || len(placed) == 0:
 			countText, err := read.text(true, false)
@@ -357,7 +369,7 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		if len(placed) == 0 {
 			return nil
 		}
-		placed, next = keyset.Cut(read.window, placed, placeOfKey)
+		placed, next = keyset.Cut(read.page, placed, placeOfKey)
 		keys := make([]string, len(placed))
 		for index, listed := range placed {
 			keys[index] = listed.key
@@ -366,11 +378,11 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		if err != nil {
 			return err
 		}
-		return s.addListedIssueFields(ctx, tx, items, read.include)
+		if err := s.addListedIssueFields(ctx, tx, items, read.include); err != nil {
+			return err
+		}
+		return s.enrichIssueListV2(ctx, tx, items, read.taken)
 	})
-	if err == nil {
-		err = s.enrichIssueListV2(ctx, items, read.listed)
-	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -382,13 +394,13 @@ func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 	ctx := r.Context()
 	var total int
 	var next *string
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.fetched, read.fetchErr, s.InPlainReadSnapshot,
-		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.taken, s.InPlainReadSnapshot,
+		func(tx pgx.Tx) (context.Context, error) {
 			var err error
-			ctx, err = read.snapshotViewer(r, tx)
-			if err != nil {
-				return nil, err
-			}
+			ctx, err = read.snapshotViewer(s, r, tx)
+			return ctx, err
+		},
+		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(false, true)
 			if err != nil {
 				return nil, err
@@ -402,7 +414,7 @@ func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 			}
 			total = len(kept)
 			var listed []v2IssueRouteCandidate
-			listed, next = cutRouteCandidates(read.window, read.page.Offset, kept)
+			listed, next = keyset.Sort(read.page, kept, placeOfCandidate)
 			if len(listed) == 0 {
 				return nil, nil
 			}

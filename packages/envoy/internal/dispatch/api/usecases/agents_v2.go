@@ -14,6 +14,7 @@ import (
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -24,8 +25,8 @@ const (
 
 type agentsV2Query struct {
 	routing.PageQuery `dispatch:"private"`
+	PageToken         *string           `query:"page_token"`
 	Sort              routing.QuerySort `query:"sort" enum:"last_seen,session_id" default:"session_id"`
-	After             *string           `query:"after"`
 	IDs               []string          `query:"ids,comma"`
 	Role              []string          `query:"role"`
 	Include           []string          `query:"include,comma" enum:"asks,pod"`
@@ -49,6 +50,21 @@ func (query agentsV2Query) shape() (shape core.ReadShape) {
 	return shape
 }
 
+var agentsBySessionID = keyset.Order{Name: "session_id", Fixed: true, Columns: []keyset.Column{{Type: keyset.Text}}}
+
+// agentsByLastSeen has the higher session_id first of two sessions with one heartbeat, so that the newest heartbeat
+// first, which is this order read backwards, has the lower one first.
+var agentsByLastSeen = keyset.Order{Name: "last_seen", Columns: []keyset.Column{{Type: keyset.Integer}, {Type: keyset.Text, Descending: true}}}
+
+func placeOfAgent(roster core.RouteRoster, sort routing.QuerySort) func(sessionID string) keyset.Place {
+	if sort.Field == agentsBySessionID.Name {
+		return func(sessionID string) keyset.Place { return keyset.Place{keyset.TextValue(sessionID)} }
+	}
+	return func(sessionID string) keyset.Place {
+		return keyset.Place{keyset.IntegerValue(roster.LastSeen(sessionID)), keyset.TextValue(sessionID)}
+	}
+}
+
 type agentRow struct {
 	core.AgentResponse
 	Pod  *apilegion.AgentPod `json:"pod,omitempty"`
@@ -57,16 +73,12 @@ type agentRow struct {
 
 type agentsPage struct {
 	core.Page[agentRow] `dispatch:"private"`
+	Next                *string  `json:"next" description:"The address of the next page, to be sent as it stands, or null on the last page and with limit=0."`
 	Unread              []string `json:"unread,omitempty" enum:"state,role,pod,asks"`
 }
 
 func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[agentsV2Query](r)
-	position, err := core.SessionListQuery{PageQuery: query.PageQuery, Sort: query.Sort, After: query.After}.Position(apicode.InvalidInput)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	person, err := s.admitAgentsV2(r, query)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -82,7 +94,7 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteUnansweredRoster(w, r, roster)
 		return
 	}
-	ctx, answer, err := s.agentsPageOf(r.Context(), w, roster, query, position)
+	ctx, answer, err := s.agentsPageOf(w, r, roster, query)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -114,22 +126,25 @@ func (s *Server) admitAgentsV2(r *http.Request, query agentsV2Query) (person mod
 
 // agentsPageOf answers the page, and the context that carries the caller's projects by which it was decided. To read the
 // pods of the page can take many seconds, so it decides the page again where it waited for them.
-func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, query agentsV2Query, position core.SessionPosition) (_ context.Context, answer agentsPage, err error) {
-	ctx, page, visibility, err := s.decideAgents(ctx, w, roster, query, position, nil)
+func (s *Server) agentsPageOf(w http.ResponseWriter, r *http.Request, roster core.RouteRoster, query agentsV2Query) (_ context.Context, answer agentsPage, err error) {
+	ctx, seen, visibility, err := s.decideAgents(r.Context(), w, roster, query, nil)
 	if err != nil {
 		return ctx, answer, err
 	}
+	place := placeOfAgent(roster, query.Sort)
+	page, next := core.SortedPage(r, query.PageQuery, seen, place)
 	withPods := query.includes(agentsIncludePods) && s.Deps.PodView != nil
 	var pods map[string]*apilegion.AgentPod
 	if running := slices.DeleteFunc(slices.Clone(page.Items), func(id string) bool { return !roster.Lists(id) }); withPods && len(running) > 0 {
 		var waited bool
 		if pods, waited = s.readPods(ctx, w, &visibility, running); waited {
 			if ctx, err = s.CallerAfterWait(ctx); err == nil {
-				ctx, page, _, err = s.decideAgents(ctx, w, roster, query, position, &visibility)
+				ctx, seen, _, err = s.decideAgents(ctx, w, roster, query, &visibility)
 			}
 			if err != nil {
 				return ctx, answer, err
 			}
+			page, next = core.SortedPage(r, query.PageQuery, seen, place)
 		}
 	}
 	told, err := apiaccess.Of(s.Server).AgentRows(ctx, roster, page.Items)
@@ -142,7 +157,7 @@ func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster
 		rows[index] = agentRow{AgentResponse: agent, Pod: pod}
 		podUnread = podUnread || withPods && !read && roster.Lists(agent.SessionID)
 	}
-	answer.Page = core.NewPage(rows, page.Total, query.PageQuery)
+	answer.Page, answer.Next = core.NewPage(rows, page.Total, query.PageQuery), next
 	if !roster.Answered {
 		answer.Unread = append(answer.Unread, "state")
 		if len(query.Role) > 0 {
@@ -155,14 +170,14 @@ func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster
 	return ctx, answer, nil
 }
 
-// decideAgents answers the sessions of the page for the caller that ctx carries. before is what an earlier decision held,
+// decideAgents answers the sessions of the list for the caller that ctx carries. before is what an earlier decision held,
 // whose pod bindings it does not wait for again.
-func (s *Server) decideAgents(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, query agentsV2Query, position core.SessionPosition, before *core.RosterVisibility) (_ context.Context, page core.Page[string], visibility core.RosterVisibility, err error) {
-	agents, sessionID := apiaccess.Of(s.Server), func(id string) string { return id }
+func (s *Server) decideAgents(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, query agentsV2Query, before *core.RosterVisibility) (_ context.Context, seen []string, visibility core.RosterVisibility, err error) {
+	agents := apiaccess.Of(s.Server)
 	if query.named() {
 		named, err := agents.NamedSessions(ctx, roster, query.IDs, query.Role)
 		if err != nil {
-			return ctx, page, visibility, err
+			return ctx, seen, visibility, err
 		}
 		if before != nil {
 			visibility, err = s.RosterVisibilityAfterWait(ctx, named, *before)
@@ -176,21 +191,13 @@ func (s *Server) decideAgents(ctx context.Context, w http.ResponseWriter, roster
 			ctx = after
 		}
 		if err != nil {
-			return ctx, page, visibility, err
+			return ctx, seen, visibility, err
 		}
-		named = slices.DeleteFunc(named, func(id string) bool { return !visibility.Seen[id] })
-		page = core.SessionPage(named, position, sessionID)
-	} else {
-		var seen []string
-		if ctx, seen, err = agents.SeenAgents(ctx, w, roster, query.Sort); err != nil {
-			return ctx, page, visibility, err
-		}
-		page = core.OrderedSessionPage(seen, position, sessionID)
+		seen = slices.DeleteFunc(named, func(id string) bool { return !visibility.Seen[id] })
+	} else if ctx, seen, err = agents.SeenAgents(ctx, w, roster, query.Sort); err != nil {
+		return ctx, seen, visibility, err
 	}
-	if query.Limit == 0 { // To cut a page, a limit of 0 is the whole list.
-		page.Items = nil
-	}
-	return ctx, page, visibility, nil
+	return ctx, seen, visibility, nil
 }
 
 // readPods answers the pod of each running session that it could ask for, nil for one that has none, and whether it waited

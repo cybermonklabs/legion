@@ -7,6 +7,7 @@ import {
   sleep,
 } from "@legion/contracts";
 import { spyOnRum } from "../__tests__/first-screen-timing";
+import { problemResponse } from "../__tests__/problem-response";
 import { runningPage } from "../__tests__/running-page";
 import { beginNamedPress, identifyBrowserUser, startBrowserVisit } from "../lib/browser-timings";
 import {
@@ -220,24 +221,6 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
 });
 
-function problem(
-  status: number,
-  title: string,
-  refusal: { code: string; error: string; hint?: string }
-): Response {
-  const body = {
-    type: `https://cybermonklabs.github.io/legion/dispatch/reference/problems/#${refusal.code.toLowerCase()}`,
-    title,
-    status,
-    detail: refusal.error,
-    ...refusal,
-  };
-  return new Response(`${JSON.stringify(body)}\n`, {
-    status,
-    headers: { "Content-Type": "application/problem+json" },
-  });
-}
-
 const commentBodyNoRoute = {
   code: "NO_ROUTE",
   error: "no route for GET /api/v2/comments/c-1/body",
@@ -245,7 +228,7 @@ const commentBodyNoRoute = {
 };
 
 for (const [form, noRouteAnswer] of [
-  ["a problem", () => problem(404, "Not Found", commentBodyNoRoute)],
+  ["a problem", () => problemResponse(404, "Not Found", commentBodyNoRoute)],
   ["a bare {code, error, hint}", () => Response.json(commentBodyNoRoute, { status: 404 })],
 ] as const) {
   test(`an /api/v2 route answered 404 NO_ROUTE as ${form} is sent again, and the next answer resolves the request`, async () => {
@@ -273,7 +256,10 @@ for (const [form, noRouteAnswer] of [
 test("an /api/v2 404 problem other than NO_ROUTE is not sent again", async () => {
   const stub = scriptedFetch([
     () =>
-      problem(404, "Not Found", { code: "COMMENT_NOT_FOUND", error: "no comment has the id c-1" }),
+      problemResponse(404, "Not Found", {
+        code: "COMMENT_NOT_FOUND",
+        error: "no comment has the id c-1",
+      }),
   ]);
   const wait = recordedSleep();
   const api = createApiClient(stub.fetch, undefined, wait.sleep);

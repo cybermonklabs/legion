@@ -4,4 +4,3 @@ INVALID_PRIORITY priority invalid
 INVALID_QUERY a check_in filter beside changed_after
 INVALID_QUERY issue list text too long
 PAGE_TOKEN_CALLER continuation of another caller
-PAGE_TOKEN_OFFSET offset beside a continuation

@@ -1211,6 +1211,9 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - The ask lists, the Inbox and My threads show their rows, and the event log (`GET /api/v1/events/log`, `GET /api/v2/events`) its recorded plans, by the access that chose them (`core.WithSnapshotViewer`, `core.SnapshotViewerOf`, `core.EventLogSelect`), because the caller's access can change after the request first read it.
 
+- A page of `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` shows its rows, its total and its details from one snapshot, at a past time too.
+  The listener's answer about its sessions is taken before that snapshot begins, and the holders are judged by the access of the snapshot.
+
 - A references read loads the nodes at the far ends of its edges in one round trip: `internal/dispatch/refs` queues one statement for each kind of node and sends them as one batch (`nodeRead`).
   So a loader queues exactly one statement, and what a node needs of another node, such as the parent of a lens, comes from that statement.
   A caller whose connection has no `SendBatchInOneTrip`, such as a plain transaction, runs the same statements one after another.

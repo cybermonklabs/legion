@@ -36,24 +36,20 @@ func NextTarget(escapedPath string, query url.Values, token string) string {
 	return target.String()
 }
 
-// NextLink is the whole Link value of a page's next page, `<target>; rel="next"`, its target
-// NextTarget's. A handler adds it with Header().Add before it writes the body, so a Link value
-// another layer set stays beside it.
-func NextLink(escapedPath string, query url.Values, token string) string {
-	return "<" + NextTarget(escapedPath, query, token) + `>; rel="next"`
-}
+// NextLink is the whole Link value of a page whose next page stands at target. A handler adds it with
+// Header().Add before it writes the body, so a Link value another layer set stays beside it.
+func NextLink(target string) string { return "<" + target + `>; rel="next"` }
 
-// CursorLink is the whole Link value of a page whose next page a cursor of the list's own names
-// rather than a continuation's token, as a changed_after page names its changed_through:
-// `<target>; rel="next"`, its target escapedPath, then ?, then query without offset, continuation
-// and page_token and with key set to value alone, encoded by url.Values.Encode (its keys in
-// sorted order, each key's values in the order sent). So a reader that follows it reads on from
-// value with the same filters and limit. query itself is left as it is, since it is the decoder's
-// own record of the request.
-func CursorLink(escapedPath string, query url.Values, key, value string) string {
+// CursorTarget is the address of a next page that a cursor of the list's own names rather than a
+// continuation's token, as a changed_after page names its changed_through: escapedPath, then ?, then
+// query without offset, continuation and page_token and with key set to value alone, encoded by
+// url.Values.Encode (its keys in sorted order, each key's values in the order sent). So a reader that
+// follows it reads on from value with the same filters and limit. query itself is left as it is, since
+// it is the decoder's own record of the request.
+func CursorTarget(escapedPath string, query url.Values, key, value string) string {
 	kept := without(query, offsetKey, continuationKey, pageTokenKey)
 	kept[key] = []string{value}
-	return "<" + escapedPath + "?" + kept.Encode() + `>; rel="next"`
+	return escapedPath + "?" + kept.Encode()
 }
 
 // FilterDigest is the digest of a list's filters, the filters column of its continuation: the

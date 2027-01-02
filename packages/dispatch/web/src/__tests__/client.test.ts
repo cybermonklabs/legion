@@ -38,6 +38,7 @@ import {
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+import { problemResponse } from "./problem-response";
 
 type Api = ReturnType<typeof createApiClient>;
 
@@ -528,26 +529,19 @@ test("an upload whose count stops growing is given up 15 s after the ask before 
   });
 });
 
-function notFoundProblem(refusal: { code: string; error: string; received?: number }): Response {
-  return Response.json(
-    { detail: refusal.error, status: 404, title: "Not Found", type: "about:blank", ...refusal },
-    { headers: { "Content-Type": "application/problem+json" }, status: 404 }
-  );
-}
-
 for (const [how, answer] of [
   [
     "answered 404 for no route",
-    () => notFoundProblem({ code: "NO_ROUTE", error: `no route for GET ${RECEIVED_PATH}` }),
-  ],
-  [
-    "answered 404 KEY_NOT_RECEIVING",
-    () => notFoundProblem({ code: "KEY_NOT_RECEIVING", error: "not receiving" }),
+    () =>
+      problemResponse(404, "Not Found", {
+        code: "NO_ROUTE",
+        error: `no route for GET ${RECEIVED_PATH}`,
+      }),
   ],
   [
     "answered 404 with a growing count in the refusal",
     () =>
-      notFoundProblem({
+      problemResponse(404, "Not Found", {
         code: "KEY_NOT_RECEIVING",
         error: "not receiving",
         received: performance.now(),
@@ -577,7 +571,11 @@ for (const [how, answer] of [
       expect(await uploaded).toBeInstanceOf(RequestTimeoutError);
       expect((endedAt as number) - started).toBeGreaterThanOrEqual(15_000);
       expect((endedAt as number) - started).toBeLessThan(15_500);
-      expect(stub.requests.filter((request) => request.path === RECEIVED_PATH)).toHaveLength(3);
+      expect(stub.requests.map((request) => request.path)).toEqual([
+        RECEIVED_PATH,
+        RECEIVED_PATH,
+        RECEIVED_PATH,
+      ]);
     });
   });
 }

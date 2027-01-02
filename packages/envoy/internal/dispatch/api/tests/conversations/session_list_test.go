@@ -40,13 +40,25 @@ func (lists sessionLists) leave(session string) {
 	lists.listener.Sessions = slices.DeleteFunc(lists.listener.Sessions, func(held map[string]any) bool { return held["session_id"] == session })
 }
 
-func (lists sessionLists) page(t *testing.T, target string) (page core.PageForTest[map[string]any], ids []string) {
+type sessionPage struct {
+	core.PageForTest[map[string]any]
+	Next *string `json:"next"`
+}
+
+func (page sessionPage) following(first, last string) string {
+	if page.Next != nil {
+		return *page.Next
+	}
+	return first + "&after=" + last
+}
+
+func (lists sessionLists) page(t *testing.T, target string) (page sessionPage, ids []string) {
 	t.Helper()
 	response := apitest.DispatchRequest(t, lists.handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	page = apitest.DecodeBody[core.PageForTest[map[string]any]](t, response)
+	page = apitest.DecodeBody[sessionPage](t, response)
 	for _, row := range page.Items {
 		ids = append(ids, row["session_id"].(string))
 	}
@@ -79,10 +91,11 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 		if page, _ := lists.page(t, "/api/v2"+path+"?sort=-last_seen"); !reflect.DeepEqual(page.Items, apitest.DecodeBody[[]map[string]any](t, response)) {
 			t.Errorf("GET /api/v2%s?sort=-last_seen holds %v, want the rows of GET /api/v1%s: %s", path, page.Items, path, response.Body.String())
 		}
-		for _, read := range []struct {
+		type read struct {
 			name, query string
 			want        []string
-		}{
+		}
+		reads := []read{
 			{"no sort", "", byDefault},
 			{"no sort, a second page", "limit=2&offset=2", byDefault[2:4]},
 			{"newest heartbeat first", "sort=-last_seen", newestFirst},
@@ -90,12 +103,17 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 			{"by id", "sort=session_id", byID},
 			{"by id reversed", "sort=-session_id", reversed(byID)},
 			{"by id, a second page", "sort=session_id&limit=2&offset=2", byID[2:4]},
-			{"an empty after", "sort=session_id&after=", byID},
-			{"by id, a page after a session", "sort=session_id&after=ses_B&limit=1", byID[1:2]},
-			{"after names no session", "sort=session_id&after=ses_aa", byID[2:]},
-			{"after beside an offset of 0", "sort=session_id&after=ses_a&limit=1&offset=0", byID[2:3]},
-			{"the page after a full last page", "sort=session_id&after=ses_e&limit=5", nil},
-		} {
+		}
+		if resource != "agents" {
+			reads = append(reads,
+				read{"an empty after", "sort=session_id&after=", byID},
+				read{"by id, a page after a session", "sort=session_id&after=ses_B&limit=1", byID[1:2]},
+				read{"after names no session", "sort=session_id&after=ses_aa", byID[2:]},
+				read{"after beside an offset of 0", "sort=session_id&after=ses_a&limit=1&offset=0", byID[2:3]},
+				read{"the page after a full last page", "sort=session_id&after=ses_e&limit=5", nil},
+			)
+		}
+		for _, read := range reads {
 			t.Run(resource+", "+read.name, func(t *testing.T) {
 				target := "/api/v2" + path + "?" + read.query
 				if page, ids := lists.page(t, target); !slices.Equal(ids, read.want) || page.Total != len(byID) {
@@ -106,15 +124,24 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 		for _, limit := range []int{2, len(byID)} {
 			t.Run(fmt.Sprintf("%s, read to its end in pages of %d", resource, limit), func(t *testing.T) {
 				var held []string
-				for last, full := "", true; full && len(held) <= len(byID); last = held[len(held)-1] {
-					_, ids := lists.page(t, fmt.Sprintf("/api/v2%s?sort=session_id&limit=%d&after=%s", path, limit, last))
-					if len(ids) == 0 {
-						break
+				first := fmt.Sprintf("/api/v2%s?sort=session_id&limit=%d", path, limit)
+				target, more := first, true
+				for pages := 0; more && pages <= len(byID); pages++ {
+					page, ids := lists.page(t, target)
+					if rows := min(limit, len(byID)-len(held)); len(ids) != rows {
+						t.Errorf("GET %s holds %v behind %v, want %d rows", target, ids, held, rows)
 					}
-					held, full = append(held, ids...), len(ids) == limit
+					held = append(held, ids...)
+					if resource == "agents" {
+						if more = page.Next != nil; more {
+							target = *page.Next
+						}
+						continue
+					}
+					target, more = first+"&after="+held[len(held)-1], len(ids) == limit
 				}
-				if !slices.Equal(held, byID) {
-					t.Errorf("the pages hold %v, want %v", held, byID)
+				if !slices.Equal(held, byID) || more {
+					t.Errorf("the pages hold %v and another one follows %t, want %v and none", held, more, byID)
 				}
 			})
 		}
@@ -126,18 +153,15 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 			"sort=session_id&after=ses_a&offset=1":    apicode.InvalidQuery,
 			"sort=title":                              apicode.InvalidQuery,
 			"sort=session_id&before=ses_a":            apicode.QueryKeyUnknown,
+			"after=ses_a":                             apicode.InvalidQuery,
+			"after=":                                  apicode.InvalidQuery,
 		}
 		if resource == "agents" {
-			for _, query := range []string{"sort=-last_seen&after=ses_a", "sort=last_seen&after=ses_a", "sort=-session_id&after=ses_a", "sort=session_id&after=ses_a&offset=1"} {
-				refusals[query] = apicode.InvalidInput
+			refusals = map[string]apicode.Code{
+				"sort=title":                   apicode.InvalidQuery,
+				"sort=session_id&after=ses_a":  apicode.QueryKeyUnknown,
+				"sort=session_id&before=ses_a": apicode.QueryKeyUnknown,
 			}
-			t.Run("agents, after in the order that no sort names", func(t *testing.T) {
-				if _, ids := lists.page(t, "/api/v2/agents?after=ses_a"); !slices.Equal(ids, byID[2:]) {
-					t.Errorf("GET /api/v2/agents?after=ses_a holds %v, want %v", ids, byID[2:])
-				}
-			})
-		} else {
-			refusals["after=ses_a"], refusals["after="] = apicode.InvalidQuery, apicode.InvalidQuery
 		}
 		for query, code := range refusals {
 			t.Run(resource+" refuses "+query, func(t *testing.T) {
@@ -155,19 +179,13 @@ func TestAHeartbeatBetweenTwoPagesHidesNoSessionInTheOrderOfTheIDs(t *testing.T)
 	t.Parallel()
 	for index, list := range []string{"agents", "issue subscribers", "document subscribers"} {
 		for _, read := range []struct {
-			name, beats string
-			next        func(offset int, last string) string
-			want        []string
+			name, beats, query string
+			byOffset           bool
+			want               []string
 		}{
-			{"newest heartbeat first by offset", "ses_a", func(offset int, _ string) string {
-				return fmt.Sprintf("?sort=-last_seen&limit=2&offset=%d", offset)
-			}, []string{"ses_e", "ses_d", "ses_d", "ses_c", "ses_b"}},
-			{"session_id by offset", "ses_e", func(offset int, _ string) string {
-				return fmt.Sprintf("?sort=session_id&limit=2&offset=%d", offset)
-			}, []string{"ses_a", "ses_b", "ses_c", "ses_d", "ses_e"}},
-			{"session_id by after", "ses_e", func(_ int, last string) string {
-				return "?sort=session_id&limit=2&after=" + last
-			}, []string{"ses_a", "ses_b", "ses_c", "ses_d", "ses_e"}},
+			{"newest heartbeat first by offset", "ses_a", "?sort=-last_seen&limit=2", true, []string{"ses_e", "ses_d", "ses_d", "ses_c", "ses_b"}},
+			{"session_id by offset", "ses_e", "?sort=session_id&limit=2", true, []string{"ses_a", "ses_b", "ses_c", "ses_d", "ses_e"}},
+			{"session_id by the place of the last session", "ses_e", "?sort=session_id&limit=2", false, []string{"ses_a", "ses_b", "ses_c", "ses_d", "ses_e"}},
 		} {
 			t.Run(list+", "+read.name, func(t *testing.T) {
 				t.Parallel()
@@ -175,9 +193,10 @@ func TestAHeartbeatBetweenTwoPagesHidesNoSessionInTheOrderOfTheIDs(t *testing.T)
 				for at, session := range []string{"ses_a", "ses_b", "ses_c", "ses_d", "ses_e"} {
 					lists.beat(session, int64(at+1))
 				}
+				first := "/api/v2" + lists.paths[index] + read.query
 				var held []string
-				for last := ""; len(held) < 5; last = held[len(held)-1] {
-					_, ids := lists.page(t, "/api/v2"+lists.paths[index]+read.next(len(held), last))
+				for target := first; len(held) < 5; {
+					page, ids := lists.page(t, target)
 					if len(ids) == 0 {
 						break
 					}
@@ -185,6 +204,10 @@ func TestAHeartbeatBetweenTwoPagesHidesNoSessionInTheOrderOfTheIDs(t *testing.T)
 						lists.beat(read.beats, 6)
 					}
 					held = append(held, ids...)
+					target = page.following(first, held[len(held)-1])
+					if read.byOffset {
+						target = fmt.Sprintf("%s&offset=%d", first, len(held))
+					}
 				}
 				if !slices.Equal(held, read.want) {
 					t.Errorf("the pages hold %v, want %v: %s beat after the first page, which did not hold it", held, read.want, read.beats)
@@ -198,16 +221,17 @@ func TestAHeartbeatBetweenTwoPagesHidesNoSessionInTheOrderOfTheIDs(t *testing.T)
 				lists.beat(session, int64(at+1))
 			}
 			target := "/api/v2" + lists.paths[index] + "?sort=session_id&limit=2"
-			if _, first := lists.page(t, target); !slices.Equal(first, []string{"ses_a", "ses_b"}) {
-				t.Fatalf("the first page holds %v, want ses_a and ses_b", first)
+			page, ids := lists.page(t, target)
+			if !slices.Equal(ids, []string{"ses_a", "ses_b"}) {
+				t.Fatalf("the first page holds %v, want ses_a and ses_b", ids)
 			}
 			lists.leave("ses_a")
 			lists.leave("ses_b")
 			lists.beat("ses_0", 7)
-			if page, ids := lists.page(t, target+"&after=ses_b"); !slices.Equal(ids, []string{"ses_c", "ses_d"}) || page.Total != 4 {
+			if page, ids = lists.page(t, page.following(target, "ses_b")); !slices.Equal(ids, []string{"ses_c", "ses_d"}) || page.Total != 4 {
 				t.Errorf("the page after ses_b holds %v of %d, want ses_c and ses_d of 4", ids, page.Total)
 			}
-			if page, ids := lists.page(t, target+"&after=ses_d"); !slices.Equal(ids, []string{"ses_e"}) || page.Total != 4 {
+			if page, ids = lists.page(t, page.following(target, "ses_d")); !slices.Equal(ids, []string{"ses_e"}) || page.Total != 4 {
 				t.Errorf("the page after ses_d holds %v of %d, want ses_e, the last of 4", ids, page.Total)
 			}
 		})

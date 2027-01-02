@@ -420,6 +420,7 @@ type v2IssueListRead struct {
 	anchor        string
 	keys          []string
 	ref           *string
+	checkIn       *string
 	projects      []string
 	statuses      []string
 	viewer        []byte
@@ -427,33 +428,65 @@ type v2IssueListRead struct {
 	pinned        bool
 	login         string
 	routeStatus   string
-	page          core.PageQuery
-	window        keyset.Page
+	takeable      bool
+	page          keyset.Page
 	noProjectSeen bool
-	known         *core.RouteRoster
+	taken         *listingRoster
 	include       apiissues.IssueListIncludes
 }
 
-func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model.Viewer, error) {
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.include, read.common, &read.viewer)
-	if err != nil || read.ref == nil {
+func (read *v2IssueListRead) snapshotViewer(s *Server, r *http.Request, tx pgx.Tx) (context.Context, model.Viewer, error) {
+	ctx, viewer, err := issueListSnapshotViewer(r, tx)
+	if err != nil {
 		return ctx, viewer, err
 	}
-	keys, err := issuekit.IssueRefKeysOn(ctx, tx, *read.ref)
-	if err != nil {
-		return ctx, model.Viewer{}, err
+	read.viewer = issueListArgumentsSeenBy(read.common, viewer)
+	if read.filters.ChangedAfter {
+		if len(read.projects) > 0 && !viewer.All {
+			read.projects = slices.DeleteFunc(slices.Clone(read.projects), func(project string) bool { return !viewer.Reads(project) })
+			read.noProjectSeen = len(read.projects) == 0
+			read.common[0] = read.projects
+		}
+		read.filters.ProjectScan = !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1
 	}
-	keys = slices.DeleteFunc(keys, func(key string) bool { return !viewer.Reads(core.LegionProjectOf(key)) })
+	if read.ref != nil {
+		keys, err := issuekit.IssueRefKeysOn(ctx, tx, *read.ref)
+		if err != nil {
+			return ctx, viewer, err
+		}
+		keys = slices.DeleteFunc(keys, func(key string) bool { return !viewer.Reads(core.LegionProjectOf(key)) })
+		read.keepKeys(keys)
+	}
+	if read.checkIn != nil {
+		keys, err := apiissues.CheckInSessionKeys(ctx, tx, *read.checkIn)
+		if err != nil {
+			return ctx, viewer, err
+		}
+		read.keepKeys(keys)
+	}
+	if err := s.seeListingAgentsIn(ctx, tx, read.taken, read.routeStatus); err != nil {
+		return ctx, viewer, err
+	}
+	if read.takeable {
+		read.common[issueListBlockersArgument] = read.taken.roster.BlockingClaimHolders(time.Now())
+	}
+	return ctx, viewer, nil
+}
+
+func (read *v2IssueListRead) keepKeys(keys []string) {
 	if read.keys != nil {
 		keys = intersectKeySlices(read.keys, keys)
 	}
-	read.keys = keys
-	return ctx, viewer, nil
+	read.keys = append([]string{}, keys...)
+}
+
+func (read v2IssueListRead) holdsNothing() bool {
+	return read.noProjectSeen || read.filters.Key && len(read.keys) == 0
 }
 
 func (read v2IssueListRead) text(routes bool) (string, error) {
 	return v2IssueListText(v2IssueListTextKey{
-		filters: read.filters, order: read.order, pinned: read.pinned, routes: routes, behind: !routes && read.window.After != nil,
+		filters: read.filters, order: read.order, pinned: read.pinned, routes: routes, behind: !routes && read.page.After != nil,
 	})
 }
 
@@ -480,8 +513,8 @@ func (read v2IssueListRead) arguments(routes bool, cursor, horizon int64) []any 
 	case read.filters.ChangedAfter:
 		arguments = append(arguments, read.page.Limit)
 	default:
-		arguments = append(arguments, read.window.Fetch(), read.page.Offset)
-		arguments = append(arguments, read.order.keyset().Arguments(read.window.After)...)
+		arguments = append(arguments, read.page.Fetch(), read.page.Offset)
+		arguments = append(arguments, read.order.keyset().Arguments(read.page.After)...)
 	}
 	return arguments
 }
@@ -520,8 +553,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 		var total int
 		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
-			ctx, _, err = read.snapshotViewer(r, tx)
-			if err != nil {
+			if ctx, _, err = read.snapshotViewer(s, r, tx); err != nil || read.holdsNothing() {
 				return err
 			}
 			if read.page.Limit > 0 {
@@ -534,20 +566,20 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 					return err
 				}
 				items, total = page.items, page.total
-				_, next = keyset.Cut(read.window, page.places, placeItself)
+				next = read.page.Next(page.last, page.follows)
 			}
-			if len(items) == 0 && (read.page.Limit == 0 || read.page.Offset != 0 || read.window.After != nil) {
+			if len(items) == 0 && (read.page.Limit == 0 || read.page.Offset != 0 || read.page.After != nil) {
 				countText, err := read.countText()
 				if err != nil {
 					return err
 				}
 				return tx.QueryRow(ctx, countText, read.arguments(true, 0, 0)...).Scan(&total)
 			}
-			return s.addListedIssueFields(ctx, tx, items, read.include)
+			if err := s.addListedIssueFields(ctx, tx, items, read.include); err != nil {
+				return err
+			}
+			return s.enrichIssueListV2(ctx, tx, items, read.taken)
 		})
-		if err == nil {
-			err = s.enrichIssueListV2(ctx, items, read.known)
-		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -557,12 +589,15 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 
 	var total int
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
-		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.taken, s.Deps.Store.Pool.InSnapshot,
+		func(tx pgx.Tx) (context.Context, error) {
 			var err error
-			ctx, _, err = read.snapshotViewer(r, tx)
-			if err != nil {
-				return nil, err
+			ctx, _, err = read.snapshotViewer(s, r, tx)
+			return ctx, err
+		},
+		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+			if read.holdsNothing() {
+				return nil, nil
 			}
 			routesText, err := read.text(true)
 			if err != nil {
@@ -574,7 +609,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			kept := keptRouteCandidates(candidates, roster, read.routeStatus, 0)
 			total = len(kept)
 			var listed []v2IssueRouteCandidate
-			listed, next = cutRouteCandidates(read.window, read.page.Offset, kept)
+			listed, next = keyset.Sort(read.page, kept, placeOfCandidate)
 			if len(listed) == 0 {
 				return nil, nil
 			}

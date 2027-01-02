@@ -76,6 +76,7 @@ func (rig agentsListRig) silence() {
 
 type agentsListAnswer struct {
 	statesAnswer
+	Next   *string  `json:"next"`
 	Unread []string `json:"unread"`
 }
 
@@ -112,7 +113,7 @@ func TestTheAgentsListTellsARunningAnEndedAndAnUnknownSessionApart(t *testing.T)
 	}
 
 	alone := rig.Read(t, "/api/v2/agents?ids="+listNever, "")
-	if want := `{"items":[],"total":0,"limit":50,"offset":0}`; alone.Code != http.StatusOK || strings.TrimSpace(alone.Body.String()) != want {
+	if want := `{"items":[],"total":0,"limit":50,"offset":0,"next":null}`; alone.Code != http.StatusOK || strings.TrimSpace(alone.Body.String()) != want {
 		t.Errorf("the list of a session that never was answers %d %s, want 200 %s", alone.Code, alone.Body, want)
 	}
 
@@ -157,6 +158,36 @@ func TestTheAgentsListFindsTheHolderOfARole(t *testing.T) {
 	} {
 		if answer := rig.list(t, query); !slices.Equal(answer.sessionIDs(), want) || answer.Total != len(want) {
 			t.Errorf("GET /api/v2/agents?%s lists %v of %d, want %v", query, answer.sessionIDs(), answer.Total, want)
+		}
+	}
+}
+
+// TestTheNextPagesOfNamedSessionsHoldEachOfThemOnce reads one session to a page. The ended session has the last_seen 0
+// in the list, so it stands behind every running one in the order of the newest heartbeat.
+func TestTheNextPagesOfNamedSessionsHoldEachOfThemOnce(t *testing.T) {
+	t.Parallel()
+	const a, b, c = "ses-a", "ses-b", "ses-z"
+	rig := newAgentsListRig(t, testserver.TestServerOptions{},
+		apitest.StatesSession(b, apitest.StatesSeen), apitest.StatesSession(a, apitest.StatesSeen), apitest.StatesSession(c, apitest.StatesSeen+1, listRole))
+	rig.recordEnded(t, listEnded)
+	for sort, want := range map[string][]string{
+		"":                 {a, b, listEnded, c},
+		"&sort=-last_seen": {c, a, b, listEnded},
+		"&sort=last_seen":  {listEnded, b, a, c},
+	} {
+		first := "/api/v2/agents?limit=1&role=" + listRole + "&ids=" + strings.Join([]string{b, listEnded, a}, ",") + sort
+		var held []string
+		target := &first
+		for pages := 0; target != nil && pages < len(want); pages++ {
+			answer := agentsListOf(t, "GET "+*target, rig.Read(t, *target, ""))
+			ids := answer.sessionIDs()
+			if len(ids) != 1 || answer.Total != len(want) {
+				t.Errorf("GET %s holds %v of %d, want one session of %d", *target, ids, answer.Total, len(want))
+			}
+			held, target = append(held, ids...), answer.Next
+		}
+		if !slices.Equal(held, want) || target != nil {
+			t.Errorf("the pages from %s hold %v and then a next page %t, want %v and none", first, held, target != nil, want)
 		}
 	}
 }
@@ -938,11 +969,12 @@ func TestTheAgentsListCutsTheRowsOfTheV1ListInEachOrder(t *testing.T) {
 	}
 	b, a, c := string(rows[0]), string(rows[1]), string(rows[2])
 	for query, want := range map[string]string{
-		"limit=200&offset=0&sort=-last_seen":      `{"items":[` + b + `,` + a + `,` + c + `],"total":3,"limit":200,"offset":0}`,
-		"limit=2&offset=2&sort=-last_seen":        `{"items":[` + c + `],"total":3,"limit":2,"offset":2}`,
-		"limit=200&offset=0":                      `{"items":[` + a + `,` + b + `,` + c + `],"total":3,"limit":200,"offset":0}`,
-		"limit=2&offset=2":                        `{"items":[` + c + `],"total":3,"limit":2,"offset":2}`,
-		"sort=session_id&limit=1&after=ses-old-a": `{"items":[` + b + `],"total":3,"limit":1,"offset":0}`,
+		"limit=200&offset=0&sort=-last_seen": `{"items":[` + b + `,` + a + `,` + c + `],"total":3,"limit":200,"offset":0,"next":null}`,
+		"limit=2&offset=2&sort=-last_seen":   `{"items":[` + c + `],"total":3,"limit":2,"offset":2,"next":null}`,
+		"limit=200&offset=0":                 `{"items":[` + a + `,` + b + `,` + c + `],"total":3,"limit":200,"offset":0,"next":null}`,
+		"limit=2&offset=2":                   `{"items":[` + c + `],"total":3,"limit":2,"offset":2,"next":null}`,
+		"limit=1&offset=9223372036854775806": `{"items":[],"total":3,"limit":1,"offset":9223372036854775806,"next":null}`,
+		"limit=1&offset=9223372036854775807": `{"items":[],"total":3,"limit":1,"offset":9223372036854775807,"next":null}`,
 	} {
 		if response := rig.Read(t, "/api/v2/agents?"+query, ""); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
 			t.Errorf("GET /api/v2/agents?%s: %d %s, want 200 %s", query, response.Code, response.Body, want)

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -44,7 +45,7 @@ type IssueListPageV2 struct {
 	ChangedComplete               *bool   `json:"changed_complete,omitempty" description:"Present only on a page read with changed_after: true where the read examined every issue up to the commit-safe horizon (changed_through is then the horizon), so the caller waits for its next poll; false where more issues changed after changed_through, so the caller reads again from it at once."`
 }
 
-func newIssueListPageV2(items []issueListItemV2, total int, query core.PageQuery, next *string) IssueListPageV2 {
+func newIssueListPageV2(items []issueListItemV2, total int, page keyset.Page, next *string) IssueListPageV2 {
 	if items == nil {
 		items = []issueListItemV2{}
 	}
@@ -52,8 +53,8 @@ func newIssueListPageV2(items []issueListItemV2, total int, query core.PageQuery
 		LogPage: core.LogPage[issueListItemV2]{
 			Items:  items,
 			Total:  &total,
-			Limit:  query.Limit,
-			Offset: query.Offset,
+			Limit:  page.Limit,
+			Offset: page.Offset,
 		},
 		Next: next,
 	}
@@ -61,20 +62,13 @@ func newIssueListPageV2(items []issueListItemV2, total int, query core.PageQuery
 
 //carry:part issue_list_v2_changed_after.go
 
-func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page IssueListPageV2, include apiissues.IssueListIncludes, link string) {
-	if include.BillingOwner && !include.InSnapshot() {
-		if err := readIssueBillingOwners(r.Context(), s.Deps.Store.Pool, page.Items); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
+func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page IssueListPageV2, include apiissues.IssueListIncludes, next string) {
 	for index := range page.Items {
 		core.WithholdPriorities(r.Context(), &page.Items[index].Advances, &page.Items[index].AdvancesRevision)
 	}
-	if link != "" {
-		w.Header().Add("Link", link)
-		target, _, _ := strings.Cut(strings.TrimPrefix(link, "<"), ">")
-		page.Next = &target
+	if next != "" {
+		w.Header().Add("Link", continuation.NextLink(next))
+		page.Next = &next
 	}
 	if reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r)); reader != nil {
 		for index := range page.Items {
@@ -96,7 +90,14 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 	core.WriteTreesJSON(w, r, page)
 }
 
-const issueListViewerArgument = 18
+const (
+	issueListAdvancesArgument = 10
+	issueListOwnArgument      = 14
+	issueListViewerArgument   = 18
+	issueListBlockersArgument = 23
+
+	issueListBoardBlockersArgument = 1
+)
 
 func issueListSnapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model.Viewer, error) {
 	ctx, viewer, err := core.SnapshotViewerOf(r.Context(), tx)
@@ -109,27 +110,25 @@ func issueListSnapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model
 	return ctx, viewer, nil
 }
 
-func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, include apiissues.IssueListIncludes, common []any, argument *[]byte) (context.Context, model.Viewer, error) {
-	if !include.InSnapshot() {
-		return r.Context(), model.Viewer{}, nil
+func issueListArgumentsSeenBy(common []any, viewer model.Viewer) []byte {
+	argument := access.VisibilityArgument(viewer)
+	common[issueListViewerArgument] = argument
+	if !viewer.Open {
+		advances := common[issueListAdvancesArgument : issueListAdvancesArgument+3]
+		advances[0], advances[1], advances[2] = AdvancesFilterWithoutPriorities(
+			advances[0].([]string), advances[1].(bool), advances[2].(bool), common[issueListOwnArgument].(bool)), false, false
 	}
-	ctx, viewer, err := issueListSnapshotViewer(r, tx)
-	if err != nil {
-		return ctx, model.Viewer{}, err
-	}
-	*argument = access.VisibilityArgument(viewer)
-	common[issueListViewerArgument] = *argument
-	return ctx, viewer, nil
+	return argument
 }
 
 func (s *Server) addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV2, include apiissues.IssueListIncludes) error {
+	if len(items) == 0 {
+		return nil
+	}
 	if include.CheckIn {
 		if err := s.fillIssueListCheckIns(ctx, tx, items); err != nil {
 			return err
 		}
-	}
-	if !include.InSnapshot() || len(items) == 0 {
-		return nil
 	}
 	if _, held := core.ViewerFrom(ctx); !held {
 		return core.ErrNoRequestViewer
@@ -605,9 +604,10 @@ func intersectKeySlices(a, b []string) []string {
 //carry:part issue_list_v2_changed_after.go
 
 type v2FilteredPage struct {
-	items  []issueListItemV2
-	places []keyset.Place
-	total  int
+	items   []issueListItemV2
+	last    keyset.Place
+	follows bool
+	total   int
 }
 
 func scanIssuePageV2(ctx context.Context, q core.Queryer, listQuery string, arguments []any, order v2Order) (v2FilteredPage, error) {
@@ -618,10 +618,9 @@ func scanIssuePageV2(ctx context.Context, q core.Queryer, listQuery string, argu
 	defer rows.Close()
 	page := v2FilteredPage{items: []issueListItemV2{}}
 	actors := make(issuekit.ActorDecodeCache)
-	more := false
 	var values []*string
 	var row issueListRowV2
-	targets := row.targets(&page.total, &more, &values)
+	targets := row.targets(&page.total, &page.follows, &values)
 	for rows.Next() {
 		row = issueListRowV2{}
 		if err := rows.Scan(targets...); err != nil {
@@ -631,14 +630,10 @@ func scanIssuePageV2(ctx context.Context, q core.Queryer, listQuery string, argu
 		if err != nil {
 			return v2FilteredPage{}, err
 		}
-		place, err := order.keyset().ReadPlace(values)
-		if err != nil {
+		if page.last, err = order.keyset().ReadPlace(values); err != nil {
 			return v2FilteredPage{}, err
 		}
-		page.items, page.places = append(page.items, issue), append(page.places, place)
-	}
-	if more {
-		page.places = append(page.places, nil)
+		page.items = append(page.items, issue)
 	}
 	return page, rows.Err()
 }
@@ -651,23 +646,15 @@ func scanIssuePageV2(ctx context.Context, q core.Queryer, listQuery string, argu
 
 //carry:part issue_list_v2_route_status.go
 
-func (s *Server) enrichIssueListV2(ctx context.Context, items []issueListItemV2, known *core.RouteRoster) error {
+func (s *Server) enrichIssueListV2(ctx context.Context, tx pgx.Tx, items []issueListItemV2, taken *listingRoster) error {
 	shown := routesAndClaimsOf(len(items), func(index int) *displaymodel.IssueSummary { return &items[index].IssueSummary })
-	if len(shown) == 0 {
-		return nil
-	}
-	var roster core.RouteRoster
-	if known == nil {
-		roster = s.RouteRosterOrUnknown(ctx, shown)
-	} else {
-		var err error
-		if roster, err = s.SeeAgentsOf(ctx, *known, shown); err != nil {
-			return err
-		}
+	roster, err := s.SeeAgentsOfIn(ctx, tx, taken.roster, shown)
+	if err := taken.keep(ctx, roster, err); err != nil {
+		return err
 	}
 	now := s.Clock().Now()
 	for i := range items {
-		roster.Judge(&items[i].IssueSummary, now)
+		taken.roster.Judge(&items[i].IssueSummary, now)
 	}
 	return nil
 }
