@@ -53,6 +53,9 @@ func TestLoadReadsTheProgramsSettings(t *testing.T) {
 	require.Equal(t, given["BROKER_NATS_LOGIN_DATABASE_URL"], settings.Login.NATS.LoginDatabaseURL)
 }
 
+// retiredSetting is one that the broker reads only to log that it does nothing any more.
+const retiredSetting = "BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"
+
 // The guide's tables are what whoever deploys the program takes its settings from.
 func TestTheGuideListsEachSettingOfTheProgram(t *testing.T) {
 	t.Parallel()
@@ -98,7 +101,7 @@ func TestTheGuideListsEachSettingOfTheProgram(t *testing.T) {
 	require.Empty(t, without(listed, asked), "the guide's tables list these settings, and the program reads none of them")
 	require.Empty(t, without(asked, settingNames()), "the program reads these settings, and settingnames does not list them")
 	for name := range brokers {
-		if !strings.HasPrefix(name, "BROKER_NATS_") && !strings.HasPrefix(name, "BROKER_NATIVE_NATS_") && !strings.HasPrefix(name, "BROKER_EXCHANGE_") {
+		if name == retiredSetting || !strings.HasPrefix(name, "BROKER_NATS_") && !strings.HasPrefix(name, "BROKER_NATIVE_NATS_") && !strings.HasPrefix(name, "BROKER_EXCHANGE_") {
 			delete(brokers, name)
 		}
 	}
