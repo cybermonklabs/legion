@@ -152,6 +152,61 @@ func TestProvisionRepairsACloneThatLacksACommitOfMain(t *testing.T) {
 	}
 }
 
+func TestIssueProvisionRefetchesMissingObjectsAfterARepairRefusal(t *testing.T) {
+	t.Parallel()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	var logged []string
+	req.Log = func(line string) { logged = append(logged, line) }
+	req.Source = ForIssuePod(staticToken(testInstallationToken), req.StateDir, "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
+	working, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, working.Dir, map[string]string{"tracked.txt": "before\n"})
+	rewriteWorkspaceParent(t, parentWriter(t, working))
+	writeFiles(t, working.Dir, map[string]string{"tracked.txt": "private edit\n"})
+	files := readRecoveredFiles(t, working.Dir)
+	lost := loseACommitOfMain(t, run, working.Clone)
+	latest := strings.TrimSpace(runSetup(t, run.remote, "git", "rev-parse", "refs/heads/main"))
+
+	const refusal = "injected working-copy edit refusal"
+	var edits int
+	var fetches []bool
+	blocked := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+		switch {
+		case command.Argv[0] == "jj" && command.Dir == working.Dir &&
+			slices.Contains(command.Argv, "--ignore-working-copy") && slices.Contains(command.Argv, "edit"):
+			edits++
+			return Result{ExitCode: 1, Stderr: refusal}, true
+		case commandWith(command.Argv, "git") && slices.Contains(command.Argv, "fetch"):
+			fetches = append(fetches, slices.Contains(command.Argv, "--refetch"))
+		}
+		return Result{}, false
+	}}
+	reopened, err := Provision(t.Context(), blocked, req)
+	assertRecoveredFiles(t, working.Dir, files)
+	if edits != 1 {
+		t.Errorf("the working-copy edit was refused %d times, want once", edits)
+	}
+	if err != nil || reopened.Dir != working.Dir {
+		t.Fatalf("the issue did not reopen after the repair refusal and missing object: %q (%v); fetches %v", reopened.Dir, err, fetches)
+	}
+	if !slices.Equal(fetches, []bool{false, true}) {
+		t.Errorf("ordinary and whole-history fetches = %v, want one of each in that order", fetches)
+	}
+	if got := commitOf(t, reopened.Clone, "main@origin"); got != latest {
+		t.Errorf("main@origin = %s, want %s", got, latest)
+	}
+	if got := commitOf(t, reopened.Clone, byCommitID(lost)+" & ::main@origin"); got != lost {
+		t.Errorf("the whole-history fetch recovered %q, want %s", got, lost)
+	}
+	if !slices.ContainsFunc(logged, func(line string) bool {
+		return strings.HasPrefix(line, "the shared clone lacks an object; ") && strings.Contains(line, lost)
+	}) {
+		t.Errorf("the whole-history fetch did not log the missing object %s: %q", lost, logged)
+	}
+}
+
 func TestProvisionRetriesOnlyWhenItCannotReadAFullObject(t *testing.T) {
 	t.Parallel()
 	const (
