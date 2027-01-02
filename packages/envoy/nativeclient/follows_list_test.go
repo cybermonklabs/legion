@@ -793,7 +793,7 @@ func TestFollows_FO14_AnEndBetweenTwoTriesOfTheFollow(t *testing.T) {
 			want := []string{r.wishes(topicA, false)}
 			goes("add a, on l1:11")
 			first := r.f.call.number
-			r.now = r.now.Add(4 * time.Second)
+			r.now = r.now.Add(9 * time.Second)
 			want = append(want, r.wishes(topicA, true))
 			goes()
 			r.now = r.now.Add(time.Second)
@@ -868,7 +868,7 @@ func TestFollows_FO16_OnlyTheFirstAnswerToTheWholeListCounts(t *testing.T) {
 			first := r.f.call.number
 			followed := r.wishes(topicA, false)
 			r.brings()
-			r.now = r.now.Add(5 * time.Second)
+			r.now = r.now.Add(10 * time.Second)
 			r.brings("list start, whole [c], on l1:10")
 			second := r.f.call.number
 			if isLater {

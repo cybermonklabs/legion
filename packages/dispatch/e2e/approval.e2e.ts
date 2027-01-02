@@ -2,9 +2,8 @@
  *  writes and reloads */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { WriteAdvice } from "@legion/contracts";
+import type { Artifact, WriteAdvice } from "@legion/contracts";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
-import type { Artifact } from "../web/src/api/types";
 import { COPY_REF_SELECTOR } from "../web/src/features/refs/CopyRefButton";
 
 import { setLiveSessions } from "./agents";

@@ -199,6 +199,7 @@ a {
   --color-primary: var(--color-rail-badge);
   --color-on-primary: var(--color-rail);
   --color-link: var(--color-rail-accent);
+  --color-link-hover: var(--color-rail-accent-hover);
 }
 
 [data-palette="icon-rail"] {
@@ -343,9 +344,9 @@ html[data-issue-page-drawn] {
     inset: -15px 0 -15px -29px;
   }
 
-  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) .ds-control::before {
+  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) button::before {
     left: 0;
-    transform: translateY(-50%);
+    translate: 0 -50%;
   }
 }
 
@@ -391,8 +392,9 @@ html[data-issue-page-drawn] {
   .ds-press-below
     :is(
       .ds-control,
-      [data-head-assign] button,
-      [data-head-dismiss] button,
+      [data-ask-head-priority] button,
+      [data-inbox-snooze],
+      :is([data-head-assign], [data-head-dismiss]) button,
       button[data-ask-more]
     ):not([role="menu"] *)::before {
     top: calc(50% + 4px);

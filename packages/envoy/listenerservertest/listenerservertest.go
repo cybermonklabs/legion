@@ -456,13 +456,6 @@ func (s *Server) EndSession(t testing.TB, sessionID string) {
 	for _, stand := range stands {
 		stand.Close()
 	}
-	s.RemoveRegistration(t, sessionID)
-}
-
-// RemoveRegistration removes sessionID's registration from the session bucket and waits until
-// the listener's registry lookup no longer finds it among live or unresponsive sessions.
-func (s *Server) RemoveRegistration(t testing.TB, sessionID string) {
-	t.Helper()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
