@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -121,12 +121,7 @@ func JudgeLegionEpoch(project string, epoch int64, named bool, fence int64) (str
 	return legion.OutcomePassed, nil
 }
 
-type LegionFenceAnswer struct {
-	Project  string     `json:"project"`
-	Epoch    int64      `json:"epoch"`
-	RaisedAt *time.Time `json:"raised_at"`
-	RaisedBy *string    `json:"raised_by"`
-}
+type LegionFenceAnswer = legionwire.LegionFenceAnswer
 
 func answerLegionFence(fence legion.Fence) LegionFenceAnswer {
 	return LegionFenceAnswer{Project: fence.Project, Epoch: fence.Epoch, RaisedAt: fence.RaisedAt, RaisedBy: fence.RaisedBy}
@@ -138,13 +133,21 @@ const (
 )
 
 func (s *Server) PutLegionFence(w http.ResponseWriter, r *http.Request) {
-	project := r.PathValue("key")
-	epoch := int64(core.V2Body[core.PutLegionFenceInput](r).Epoch)
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	raised, err := legion.RaiseFence(r.Context(), s.Deps.Store.Pool, project, epoch, caller.ID, s.FenceRaiseHooks)
+	answer, err := s.RaiseLegionFence(r.Context(), r.PathValue("key"), int64(core.V2Body[core.PutLegionFenceInput](r).Epoch), caller.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+// RaiseLegionFence raises the fence of project to epoch for the session by, and counts how the raise ended.
+func (s *Server) RaiseLegionFence(ctx context.Context, project string, epoch int64, by string) (LegionFenceAnswer, error) {
+	raised, err := legion.RaiseFence(ctx, s.Deps.Store.Pool, project, epoch, by, s.FenceRaiseHooks)
 	var notChecked *legion.FenceNotCheckedError
 	switch {
 	case errors.As(err, &notChecked):
@@ -152,26 +155,23 @@ func (s *Server) PutLegionFence(w http.ResponseWriter, r *http.Request) {
 			"processes", len(notChecked.Processes), "error", err)
 		refusal := core.Errorf(apicode.FenceNotChecked, "%s", notChecked.Error())
 		refusal.RetryAfter = fenceNotCheckedRetryAfter
-		s.WriteHandlerError(w, r, refusal)
-		return
+		return LegionFenceAnswer{}, refusal
 	case errors.Is(err, legion.ErrFenceBusy):
 		s.JudgedRaise(project, raiseOutcomeBusy, "epoch", epoch, "fence", raised.Fence.Epoch, "error", err)
 		refusal := core.Errorf(apicode.FenceBusy,
 			"the raise of the Legion fence of %s to %d waited longer than %s for a lock (a daemon write's transaction holding the fence's gate, or a server process's registration holding its activation lock), and changed nothing; send it again",
 			project, epoch, legion.RaiseLockTimeout)
 		refusal.RetryAfter = fenceBusyRetryAfter
-		s.WriteHandlerError(w, r, refusal)
-		return
+		return LegionFenceAnswer{}, refusal
 	case err != nil:
-		s.WriteHandlerError(w, r, err)
-		return
+		return LegionFenceAnswer{}, err
 	}
 	outcome := raiseOutcomeUnchanged
 	if raised.Raised {
 		outcome = raiseOutcomeRaised
 	}
-	s.JudgedRaise(project, outcome, "epoch", epoch, "fence", raised.Fence.Epoch, "by", caller.ID)
-	core.WriteJSON(w, http.StatusOK, answerLegionFence(raised.Fence))
+	s.JudgedRaise(project, outcome, "epoch", epoch, "fence", raised.Fence.Epoch, "by", by)
+	return answerLegionFence(raised.Fence), nil
 }
 
 func (s *Server) GetLegionFence(w http.ResponseWriter, r *http.Request) {

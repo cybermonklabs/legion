@@ -32,14 +32,15 @@ func OperationCallerOf(ctx context.Context) (OperationCaller, error) {
 	return OperationCaller{Actor: actor, Broker: broker, Project: ProjectOfCaller(sent, actor)}, nil
 }
 
-// OperationWriter is what RequestWriter answers of a request that names no actor.
-func OperationWriter(ctx context.Context) (IssueWriter, error) {
+// OperationWriter is what RequestWriter answers of a request whose body names supplied as its writer, or
+// nobody where supplied is nil.
+func OperationWriter(ctx context.Context, supplied *model.Actor) (IssueWriter, error) {
 	caller, err := OperationCallerOf(ctx)
 	if err != nil {
 		return IssueWriter{}, err
 	}
 	request, _ := routing.RequestOf(ctx)
-	recorded, err := request.Callers.From(nil)
+	recorded, err := request.Callers.From(supplied)
 	if err != nil {
 		return IssueWriter{}, err
 	}

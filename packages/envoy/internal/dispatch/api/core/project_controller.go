@@ -11,17 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+	"github.com/sjawhar/envoy/dispatchops/projectcalls"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type ProjectControllerInput struct {
-	legionwire.ProjectControllerWrite
-	Actor *model.Actor `json:"actor"`
-}
+type ProjectControllerInput = projectcalls.ProjectControllerInput
 
 func (writer IssueWriter) ProvesProjectDaemon(project string) bool {
 	return writer.Actor.Proven && CredentialProvesSession(writer.Actor) &&
@@ -71,12 +68,12 @@ func QueryProjectControllerMatch(ctx context.Context, q Queryer, statement, proj
 
 const ControllerPublicationRefusal = "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"
 
-func ControllerSessions(r *http.Request, input ProjectControllerInput) (session, statusSession *string, invalid string) {
-	session, sent, err := controllerSessionInput(r, "session", input.Session)
+func ControllerSessions(ctx context.Context, input ProjectControllerInput) (session, statusSession *string, invalid string) {
+	session, sent, err := controllerSessionInput(ctx, "session", input.Session)
 	if !sent || err != nil {
 		return nil, nil, "session must be a non-empty session ID or null"
 	}
-	statusSession, sent, err = controllerSessionInput(r, "status_session", input.StatusSession)
+	statusSession, sent, err = controllerSessionInput(ctx, "status_session", input.StatusSession)
 	if err != nil {
 		return nil, nil, "status_session must be a non-empty session ID or null"
 	}
@@ -89,15 +86,15 @@ func ControllerSessions(r *http.Request, input ProjectControllerInput) (session,
 	return session, statusSession, ""
 }
 
-func controllerClears(r *http.Request, input ProjectControllerInput) bool {
-	session, statusSession, invalid := ControllerSessions(r, input)
+func controllerClears(ctx context.Context, input ProjectControllerInput) bool {
+	session, statusSession, invalid := ControllerSessions(ctx, input)
 	return invalid == "" && session == nil && statusSession == nil
 }
 
 func refuseControllerWriter(_ *Server, w http.ResponseWriter, r *http.Request, rule routing.Caller) {
 	message := ControllerPublicationRefusal
 	if decoded, ok := DecodedV2(r); ok && decoded.BodyRead {
-		if input, ok := decoded.Body.(ProjectControllerInput); ok && controllerClears(r, input) {
+		if input, ok := decoded.Body.(ProjectControllerInput); ok && controllerClears(r.Context(), input) {
 			message = "only this project's Legion daemon, with its own broker credential holding legion-status, or a person, with a credential holding the " +
 				model.ScopePerson + " scope, can clear its controller"
 		}
@@ -105,13 +102,13 @@ func refuseControllerWriter(_ *Server, w http.ResponseWriter, r *http.Request, r
 	WriteError(w, r, CallerRuleRefusalCode(rule), message)
 }
 
-func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) (session *string, sent bool, err error) {
+func controllerSessionInput(ctx context.Context, field string, raw json.RawMessage) (session *string, sent bool, err error) {
 	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var session string
 		if err := json.Unmarshal(raw, &session); err != nil {
 			return nil, err
 		}
-		apiform.WarnLoneCR(r.Context(), field, session)
+		apiform.WarnLoneCR(ctx, field, session)
 		if session == "" || strings.TrimSpace(session) != session {
 			return nil, errors.New("the session ID is empty or has spaces around it")
 		}

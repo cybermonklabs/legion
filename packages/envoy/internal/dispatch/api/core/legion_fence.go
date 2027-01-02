@@ -4,10 +4,10 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/dispatchops/projectcalls"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -147,32 +147,4 @@ func (s *Server) refuseFenceInput(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-type PutLegionFenceInput struct {
-	Epoch fenceEpoch `json:"epoch" required:"true"`
-}
-
-type fenceEpoch int64
-
-// UnmarshalJSON reads data, any JSON value, as an epoch: an integer literal that int64 holds and
-// that is 1 or more is that epoch, and every other value is 0. It refuses nothing.
-func (e *fenceEpoch) UnmarshalJSON(data []byte) error {
-	value, err := strconv.ParseInt(string(data), 10, 64)
-	if err != nil || value < 1 {
-		value = 0
-	}
-	*e = fenceEpoch(value)
-	return nil
-}
-
-// JSONSchemaBytes is the schema the OpenAPI emitter writes for the epoch (jsonschema-go's
-// RawExposer): an integer of 1 or more. refuseFenceInput holds a value to less than the schema
-// says, an integer literal that int64 holds (UnmarshalJSON), so 1.0, 1e0 and a value past
-// 9223372036854775807 answer 400 FENCE_INPUT too.
-func (fenceEpoch) JSONSchemaBytes() ([]byte, error) {
-	return []byte(`{"type":"integer","minimum":1}`), nil
-}
-
-// InlineJSONSchema marks the schema to be written where the epoch stands rather than declared
-// under a name of its own (jsonschema-go's SchemaInliner): an epoch is an integer, and no client
-// imports a name for it.
-func (fenceEpoch) InlineJSONSchema() {}
+type PutLegionFenceInput = projectcalls.PutLegionFenceInput

@@ -9,16 +9,17 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// ProjectCallOperations binds the calls about a project that read what its Legion daemon does to
+// ProjectCallOperations binds the calls about a project that read or write what its Legion daemon does to
 // handlers that run on the server that server answers.
 func ProjectCallOperations(server func() *core.Server) []routing.Binding {
 	return []routing.Binding{
 		routing.Bind(projectcalls.HeldTasks, func(ctx context.Context, in *projectcalls.ProjectInput) (*projectcalls.HeldTasksAnswer, error) {
-			writer, err := core.OperationWriter(ctx)
+			writer, err := core.OperationWriter(ctx, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -34,6 +35,28 @@ func ProjectCallOperations(server func() *core.Server) []routing.Binding {
 				return nil, err
 			}
 			return &projectcalls.AdmissionBlockAnswer{Body: block}, nil
+		}, routing.Hooks{}),
+		routing.Bind(projectcalls.PublishController, func(ctx context.Context, in *projectcalls.ControllerInput) (*projectcalls.ControllerAnswer, error) {
+			writer, err := core.OperationWriter(ctx, in.Body.Actor)
+			if err != nil {
+				return nil, err
+			}
+			stored, err := Of(server()).publishController(ctx, in.Key, writer, in.Body)
+			if err != nil {
+				return nil, err
+			}
+			return &projectcalls.ControllerAnswer{Body: stored}, nil
+		}, routing.Hooks{}),
+		routing.Bind(projectcalls.RaiseFence, func(ctx context.Context, in *projectcalls.FenceInput) (*projectcalls.FenceAnswer, error) {
+			caller, err := core.OperationCallerOf(ctx)
+			if err != nil {
+				return nil, err
+			}
+			fence, err := requestkit.Of(server()).RaiseLegionFence(ctx, in.Key, int64(in.Body.Epoch), caller.Actor.ID)
+			if err != nil {
+				return nil, err
+			}
+			return &projectcalls.FenceAnswer{Body: fence}, nil
 		}, routing.Hooks{}),
 	}
 }

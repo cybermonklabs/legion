@@ -21,3 +21,12 @@ type ProjectControllerRecord struct {
 	WrittenAt     *time.Time `json:"written_at"`
 	Revision      *int64     `json:"revision" minimum:"0"`
 }
+
+// LegionFenceAnswer is the Legion fence of a project: the epoch below which Dispatch refuses a write of the
+// project's daemon, and who raised it. Both of the last are null where nobody raised it.
+type LegionFenceAnswer struct {
+	Project  string     `json:"project"`
+	Epoch    int64      `json:"epoch"`
+	RaisedAt *time.Time `json:"raised_at"`
+	RaisedBy *string    `json:"raised_by"`
+}

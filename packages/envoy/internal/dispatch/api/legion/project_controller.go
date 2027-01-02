@@ -82,37 +82,33 @@ func (s *Server) putProjectController(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-
-	session, statusSession, invalid := core.ControllerSessions(r, input)
-	if invalid != "" {
-		core.WriteError(w, r, apicode.InvalidProject, invalid)
-		return
-	}
-
-	key := r.PathValue("key")
-	daemon := writer.ProvesProjectDaemon(key)
-	bindsController := session != nil || statusSession != nil
-	if bindsController && !daemon {
-		core.WriteError(w, r, apicode.RoleHolderForbidden, core.ControllerPublicationRefusal)
-		return
-	}
-	var revision *int64
-	if daemon {
-		parsed, err := strconv.ParseInt(string(input.Revision), 10, 64)
-		if err != nil || parsed < 0 || (parsed == 0 && bindsController) {
-			core.WriteError(w, r, apicode.InvalidProject, "invalid controller publication revision")
-			return
-		}
-		revision = &parsed
-	}
-
-	ctx := r.Context()
-	stored, err := s.storeProjectController(ctx, key, writer, session, statusSession, revision)
+	stored, err := s.publishController(r.Context(), r.PathValue("key"), writer, input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, stored)
+}
+
+func (s *Server) publishController(ctx context.Context, key string, writer core.IssueWriter, input core.ProjectControllerInput) (legionwire.ProjectControllerRecord, error) {
+	session, statusSession, invalid := core.ControllerSessions(ctx, input)
+	if invalid != "" {
+		return legionwire.ProjectControllerRecord{}, core.Errorf(apicode.InvalidProject, "%s", invalid)
+	}
+	daemon := writer.ProvesProjectDaemon(key)
+	bindsController := session != nil || statusSession != nil
+	if bindsController && !daemon {
+		return legionwire.ProjectControllerRecord{}, core.Errorf(apicode.RoleHolderForbidden, core.ControllerPublicationRefusal)
+	}
+	var revision *int64
+	if daemon {
+		parsed, err := strconv.ParseInt(string(input.Revision), 10, 64)
+		if err != nil || parsed < 0 || (parsed == 0 && bindsController) {
+			return legionwire.ProjectControllerRecord{}, core.Errorf(apicode.InvalidProject, "invalid controller publication revision")
+		}
+		revision = &parsed
+	}
+	return s.storeProjectController(ctx, key, writer, session, statusSession, revision)
 }
 
 func (s *Server) storeProjectController(ctx context.Context, key string, writer core.IssueWriter, session, statusSession *string, revision *int64) (legionwire.ProjectControllerRecord, error) {
