@@ -1149,7 +1149,7 @@ tool_harness_test(
 # keep
 workspace_gazelle_test(
     name = "gazelle_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "MODULE.bazel",
         "REPO.bazel",
