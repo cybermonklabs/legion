@@ -582,6 +582,19 @@ class RequiredTest(RequiredFixture):
         self.assertEqual(set(), selector['related_targets'](order, definitions, set(), False))
         self.assertTrue(selector['changes_envoy_module'](order))
 
+    def test_a_change_that_the_unused_check_reads_outside_the_envoy_module_selects_both_dead_code_checks(self):
+        selector = runpy.run_path(str(SCRIPT))
+        definitions = {'packages/envoy/checks/dead-code': '100644'}
+        both = {'//packages/envoy/checks/dead-code:deadcode_test', '//packages/envoy/checks/dead-code:unused_test'}
+        for changed, expected in (
+            ('dispatch/internal', both), ('dispatch/internal/store', both),
+            ('tools/unusedcheck', both), ('tools', both),
+            ('tools/uncomment', set()), ('dispatch/internalx', set()), ('dispatch', set()),
+        ):
+            with self.subTest(changed=changed):
+                self.assertEqual(expected, selector['related_targets']({changed}, definitions, set(), False))
+                self.assertFalse(selector['changes_envoy_module']({changed}))
+
     def test_a_change_of_a_release_list_selects_the_import_check(self):
         order = 'packages/envoy/checks/subject-order'
         for package in ('packages/envoy/checks/dead-code', order, 'docs/site'):

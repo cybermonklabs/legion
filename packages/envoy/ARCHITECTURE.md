@@ -5654,7 +5654,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It also does not find an exported method of a type whose values go into an interface, since reflection could call that method.
   It does not read the module `packages/envoy/infra`, so it also names a function that only that module calls.
   A new program that imports the server goes into that list, unless the import rule's `exclude` in `checks/subject-order/depguard.yml` names it.
-  golangci-lint's `unused` reads each package of the server alone and names what the package itself never uses, such as an unexported constant, field or function.
+  `unused` runs staticcheck's analyzer `unused`, the one that golangci-lint's linter `unused` wraps, through `tools/unusedcheck`, one build action for each package of the server, and names what the package itself never uses, such as an unexported constant, field or function.
+  Each action reads the package's files and the export data that the Go build already makes for its imports, so after an edit only that package, and the packages that import one whose export data changed, are read again.
+  It fails where a package of the server does not compile, where a Go file of the server that go builds is in no go_library that it reads, and where a directory of the server holds more than one go_library.
+  Like golangci-lint with cgo off, it reads no file that imports `C`.
   Both leave out generated files.
   `_PENDING` in `checks/dead-code/BUILD.bazel` lists the packages whose dead code is still on `main`: a line goes with the last finding of its package, and none is added.
   `bazel build //packages/envoy/checks/dead-code:deadcode //packages/envoy/checks/dead-code:unused` writes every finding, those of the pending packages too, to one file for each tool.

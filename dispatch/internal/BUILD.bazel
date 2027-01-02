@@ -55,6 +55,14 @@ go_vet(
     variants = {"host": [""] + _VET_TAG_SETS},
 )
 
+# keep
+alias(
+    name = "unused_roots",
+    testonly = True,
+    actual = ":vet_inputs_tree",
+    visibility = ["//packages/envoy/checks/dead-code:__pkg__"],
+)
+
 go_library(
     name = "dispatch",
     srcs = ["doc.go"],
