@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { HOUR } from "../plan-filter/gantt-time";
-import { compactMilestoneWords, MILESTONE_DATE_WORDS, ownerFinish } from "./milestone-dates";
+import { compactMilestoneWords, MILESTONE_DATE_WORDS, ownerFinish } from "./milestone-owner-dates";
 import type { MilestoneStanding } from "./milestone-standing";
 import { issueFinish } from "./timeline-arithmetic";
 import { milestoneEstimate } from "./timeline-milestone-rows";

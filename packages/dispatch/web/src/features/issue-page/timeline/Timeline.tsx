@@ -41,8 +41,8 @@ import { axisOf, dayEnd, type WallClock, wallClock } from "../plan-filter/gantt-
 import { planOrder } from "../plan-filter/plan-order";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { FAILED_READ_RETRY } from "../tree-focus";
-import { ownerFinish } from "./milestone-dates";
 import { useMilestonesShown } from "./milestone-due-write";
+import { ownerFinish } from "./milestone-owner-dates";
 import { CHECKED_WORDS } from "./since-last-check";
 import {
   type AgentsKnown,

@@ -7,7 +7,7 @@ import {
   milestoneSteps,
 } from "./issue-course";
 import type { MilestoneAsk } from "./milestone-asks";
-import { type OwnerFinish, ownerFinish } from "./milestone-dates";
+import { type OwnerFinish, ownerFinish } from "./milestone-owner-dates";
 import {
   countedRuns,
   type Finish,

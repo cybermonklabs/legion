@@ -18,8 +18,8 @@ import { authorText, pageChrome } from "../page-marks";
 import { iso } from "../plan-filter/GanttTimeMarks";
 import { MINUTE } from "../plan-filter/gantt-time";
 import { asksForReader, type MilestoneAsk, NeedsYouLink, useReader } from "./milestone-asks";
-import { compactMilestoneWords } from "./milestone-dates";
 import { MilestoneDueControl } from "./milestone-due-control";
+import { compactMilestoneWords } from "./milestone-owner-dates";
 import { type MilestoneSign, SignGlyph, signLook } from "./milestone-sign";
 import type { MilestoneStanding } from "./milestone-standing";
 import { childIssueHref, type Frame, type RowParts, share } from "./TimelineRows";
@@ -48,98 +48,6 @@ interface WordPiece {
   readonly silent?: true;
   readonly text: string;
   readonly tone?: "blocked" | "failed" | "quiet";
-}
-
-/** The words a milestone's row in a pane says beside its bar. */
-const PANE_FACT_WORDS = {
-  blocked: "Blocked",
-  waiting_on_you: "Waiting on you",
-  late: (day: string) => `Late: due ${day}`,
-  late_expected: (day: string) => `Late: ${day}`,
-  likely_late: (day: string) => `Likely late: ${day}`,
-} as const;
-
-/** How far past a bar's end, in px, the words after it need the track to reach; nearer the
- *  track's end they stand before the bar's end. */
-const PANE_FACTS_ROOM = 160;
-
-/** Whether a milestone still to deliver is late - its due day is over, or, without one, its
- *  expected day is - or likely late: expected on or after its due day, or so a certain forecast
- *  says. */
-function paneLateness(item: MilestoneItem, now: number): "late" | "likely_late" | undefined {
-  if (!lateAfterDue(item.standing)) return undefined;
-  const due = item.standing.due;
-  const at = item.estimate?.at;
-  if (due === undefined ? at !== undefined && at <= now : now >= due) return "late";
-  if (due === undefined) return undefined;
-  return (at !== undefined && at >= due) || certainForecast(item) !== undefined
-    ? "likely_late"
-    : undefined;
-}
-
-/** A milestone's words in a pane, right after its bar's end on its track, and only for what needs
- *  the reader: "Waiting on you" while it waits for a question asked of the reader, as a link that
- *  opens the question in the Inbox; "Late" or "Likely late" with its day, in red; "Blocked". Near
- *  the track's end they stand before the bar's end. The row's dates stay for a screen reader
- *  (`compactMilestoneWords`), and its open details say them. */
-function CompactFacts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
-  const { sign, spans, standing } = item;
-  const asks = asksForReader(item.milestone, standing, useReader());
-  const { words } = compactMilestoneWords(item, frame.now, frame.day);
-  const lateness = paneLateness(item, frame.now);
-  const blocked = sign.kind === "blocked";
-  const heard = <span className="sr-only">{words}</span>;
-  if (asks.length === 0 && lateness === undefined && !blocked) return heard;
-  const end = Math.max(
-    ...[spans.expected?.to, spans.worked?.to, standing.due].flatMap((at) => at ?? [])
-  );
-  const place = Number.isFinite(end) ? Math.min(100, Math.max(0, share(frame.axis, end))) : 0;
-  const before = ((100 - place) / 100) * frame.room < PANE_FACTS_ROOM;
-  const lateDay = item.estimate?.at ?? standing.due;
-  const firstAsk = asks[0];
-  return (
-    <>
-      {heard}
-      <span
-        className={`pointer-events-auto absolute top-1/2 inline-flex -translate-y-1/2 items-center gap-2 px-1 whitespace-nowrap ${pagePaperBg}`}
-        data-timeline-milestone-facts=""
-        style={before ? { right: `${100 - place}%` } : { left: `${place}%` }}
-        {...pageChrome}
-      >
-        {firstAsk === undefined ? null : (
-          <Link
-            aria-label={TIMELINE_WORDS.needs_you_title(firstAsk.title)}
-            className={`font-semibold text-page-step underline-offset-2 hover:underline ${focusVisibleRing}`}
-            data-timeline-milestone-needs-you={firstAsk.id}
-            tabIndex={-1}
-            to={inboxAskPath(firstAsk)}
-          >
-            {PANE_FACT_WORDS.waiting_on_you}
-          </Link>
-        )}
-        {lateness === undefined || lateDay === undefined ? null : (
-          <span
-            className="font-semibold text-page-failed"
-            data-timeline-milestone-late={lateness === "late" ? "late" : "likely-late"}
-          >
-            {lateness === "likely_late"
-              ? PANE_FACT_WORDS.likely_late(frame.day(lateDay))
-              : standing.due === undefined
-                ? PANE_FACT_WORDS.late_expected(frame.day(lateDay))
-                : PANE_FACT_WORDS.late(frame.day(standing.due - 1))}
-          </span>
-        )}
-        {blocked ? (
-          <span
-            className={`font-semibold ${signLook(sign).tone}`}
-            data-timeline-milestone-blocked=""
-          >
-            {PANE_FACT_WORDS.blocked}
-          </span>
-        ) : null}
-      </span>
-    </>
-  );
 }
 
 function certainForecast(
@@ -252,6 +160,98 @@ function askPath(ask: MilestoneAsk): string {
 /** Where a question asked of the reader opens from a pane in the Inbox: its own row there. */
 function inboxAskPath(ask: MilestoneAsk): string {
   return buildInboxPath({ item: ask.id });
+}
+
+/** The words a milestone's row in a pane says beside its bar. */
+const PANE_FACT_WORDS = {
+  blocked: "Blocked",
+  waiting_on_you: "Waiting on you",
+  late: (day: string) => `Late: due ${day}`,
+  late_expected: (day: string) => `Late: ${day}`,
+  likely_late: (day: string) => `Likely late: ${day}`,
+} as const;
+
+/** How far past a bar's end, in px, the words after it need the track to reach; nearer the
+ *  track's end they stand before the bar's end. */
+const PANE_FACTS_ROOM = 160;
+
+/** Whether a milestone still to deliver is late - its due day is over, or, without one, its
+ *  expected day is - or likely late: expected on or after its due day, or so a certain forecast
+ *  says. */
+function paneLateness(item: MilestoneItem, now: number): "late" | "likely_late" | undefined {
+  if (!lateAfterDue(item.standing)) return undefined;
+  const due = item.standing.due;
+  if (due === undefined) {
+    const at = item.estimate?.at;
+    return at !== undefined && at <= now ? "late" : undefined;
+  }
+  if (now >= due) return "late";
+  return pastDue(item, now) ? "likely_late" : undefined;
+}
+
+/** A milestone's words in a pane, right after its bar's end on its track, and only for what needs
+ *  the reader: "Waiting on you" while it waits for a question asked of the reader, as a link that
+ *  opens the question in the Inbox; "Late" or "Likely late" with its day, in red; "Blocked". Near
+ *  the track's end they stand before the bar's end. The row's dates stay for a screen reader
+ *  (`compactMilestoneWords`), and its open details say them. */
+function CompactFacts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
+  const { sign, spans, standing } = item;
+  const asks = asksForReader(item.milestone, standing, useReader());
+  const { words } = compactMilestoneWords(item, frame.now, frame.day);
+  const lateness = paneLateness(item, frame.now);
+  const blocked = sign.kind === "blocked";
+  const heard = <span className="sr-only">{words}</span>;
+  if (asks.length === 0 && lateness === undefined && !blocked) return heard;
+  const end = Math.max(
+    ...[spans.expected?.to, spans.worked?.to, standing.due].flatMap((at) => at ?? [])
+  );
+  const place = Number.isFinite(end) ? Math.min(100, Math.max(0, share(frame.axis, end))) : 0;
+  const before = ((100 - place) / 100) * frame.room < PANE_FACTS_ROOM;
+  const lateDay = item.estimate?.at ?? standing.due;
+  const firstAsk = asks[0];
+  return (
+    <>
+      {heard}
+      <span
+        className={`pointer-events-auto absolute top-1/2 inline-flex -translate-y-1/2 items-center gap-2 px-1 whitespace-nowrap ${pagePaperBg}`}
+        data-timeline-milestone-facts=""
+        style={before ? { right: `${100 - place}%` } : { left: `${place}%` }}
+        {...pageChrome}
+      >
+        {firstAsk === undefined ? null : (
+          <Link
+            aria-label={TIMELINE_WORDS.needs_you_title(firstAsk.title)}
+            className={`font-semibold text-page-step underline-offset-2 hover:underline ${focusVisibleRing}`}
+            data-timeline-milestone-needs-you={firstAsk.id}
+            tabIndex={-1}
+            to={inboxAskPath(firstAsk)}
+          >
+            {PANE_FACT_WORDS.waiting_on_you}
+          </Link>
+        )}
+        {lateness === undefined || lateDay === undefined ? null : (
+          <span
+            className="font-semibold text-page-failed"
+            data-timeline-milestone-late={lateness === "late" ? "late" : "likely-late"}
+          >
+            {lateness === "likely_late"
+              ? PANE_FACT_WORDS.likely_late(frame.day(lateDay))
+              : standing.due === undefined
+                ? PANE_FACT_WORDS.late_expected(frame.day(lateDay))
+                : PANE_FACT_WORDS.late(frame.day(standing.due - 1))}
+          </span>
+        )}
+        {blocked ? (
+          <span
+            className={`font-semibold ${signLook(sign).tone}`}
+            data-timeline-milestone-blocked=""
+          >
+            {PANE_FACT_WORDS.blocked}
+          </span>
+        ) : null}
+      </span>
+    </>
+  );
 }
 
 function Facts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
