@@ -66,8 +66,8 @@ func NewGateReader(deps core.Deps, worker *conflicts.Client) *GateReader {
 // record cannot decide for the current activation fails the check without making the results
 // unread. A failed evidence read makes the results unread. Neither mode lists check runs at GitHub
 // for the gate.
-// A pull request needs its own acceptance at head or across only merges of the base.
-// For a Legion pull request, every owner acceptance step the newest plan names must pass too.
+// The acceptance that applies to the pull request must pass at head or across only merges of the
+// base (acceptanceAt): on an issue Legion runs, only its own task's owner acceptance steps.
 // A passing task-form result can record proof that the exact head carried the
 // producer's receipt. With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, after a merge of the base
 // (R41), Dispatch counts no result at an earlier head by itself: a check that holds no result at
@@ -376,9 +376,38 @@ func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, 
 	return delivery.AttributedHead{}, fmt.Errorf("read the stored head of %s#%d: %s holds no open or merged head of it", repo, number, issueKey)
 }
 
+// acceptanceAt answers whether the acceptance that pull request number of repo needs passed at
+// head (INFRA-7964). On an issue Legion runs, one with a plan (NewestPlan), only the
+// acceptance:owner steps of the task that names the pull request's branch as its own (OwnTask)
+// apply: each must be a proven daemon run that passed for this pull request at head or at a commit
+// that only merges of the base carry to head (ownAcceptanceAt). A task without such a step, and a
+// pull request that no task names as its own, whatever its branch, need no acceptance here: their
+// approval and checks decide. An issue without a plan needs its assignee's acceptance of the pull
+// request (AcceptanceForPR).
 func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string, number int, headBranch string) (bool, error) {
 	q := g.S.Deps.Store.Pool
-	step, found, err := workflowstore.AcceptanceForPR(ctx, q, issueKey, repo, number, headBranch)
+	plan, err := workflowstore.NewestPlan(ctx, q, issueKey)
+	if err != nil {
+		return false, err
+	}
+	if plan == nil {
+		return g.assigneeAcceptanceAt(ctx, issueKey, head, repo, base, number, headBranch)
+	}
+	task, own := workflowstore.OwnTask(plan, issueKey, headBranch)
+	if !own {
+		return true, nil
+	}
+	steps, err := workflowstore.TaskAcceptanceSteps(ctx, q, issueKey, plan, task.ID)
+	if err != nil {
+		return false, err
+	}
+	return g.ownAcceptanceAt(ctx, issueKey, head, repo, base, number, steps)
+}
+
+// assigneeAcceptanceAt answers whether the acceptance of the pull request that AcceptanceForPR
+// selects passed at head, or at a commit that only merges of the base carry to head.
+func (g *GateReader) assigneeAcceptanceAt(ctx context.Context, issueKey, head, repo, base string, number int, headBranch string) (bool, error) {
+	step, found, err := workflowstore.AcceptanceForPR(ctx, g.S.Deps.Store.Pool, issueKey, repo, number, headBranch)
 	if err != nil || !found {
 		return false, err
 	}
@@ -390,22 +419,19 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 	if commit != head {
 		pairs = append(pairs, conflicts.ForwardMergePair{From: commit, To: head})
 	}
-	if !step.MadeByDaemon() {
-		return g.acceptanceCarries(ctx, issueKey, repo, base, pairs)
-	}
-	steps, err := workflowstore.AcceptanceSteps(ctx, q, issueKey)
-	if err != nil {
-		return false, err
-	}
-	return g.daemonAcceptanceAt(ctx, issueKey, head, repo, base, steps, pairs)
+	return g.acceptanceCarries(ctx, issueKey, repo, base, pairs)
 }
 
-func (g *GateReader) daemonAcceptanceAt(ctx context.Context, issueKey, head, repo, base string, steps []workflowstore.StepRead, pairs []conflicts.ForwardMergePair) (bool, error) {
-	for _, planned := range steps {
-		commit, accepted := workflowstore.AcceptedCommit(planned.Step)
-		if !accepted {
-			return false, nil
-		}
+// ownAcceptanceAt answers whether each of steps, the acceptance:owner steps of the pull request's
+// own task, accepted this pull request (OwnAcceptedCommits) at head or at a commit that only merges
+// of the base carry to head.
+func (g *GateReader) ownAcceptanceAt(ctx context.Context, issueKey, head, repo, base string, number int, steps []workflowstore.StepRead) (bool, error) {
+	commits, accepted := workflowstore.OwnAcceptedCommits(steps, repo, number)
+	if !accepted {
+		return false, nil
+	}
+	var pairs []conflicts.ForwardMergePair
+	for _, commit := range commits {
 		if pair := (conflicts.ForwardMergePair{From: commit, To: head}); commit != head && !slices.Contains(pairs, pair) {
 			pairs = append(pairs, pair)
 		}

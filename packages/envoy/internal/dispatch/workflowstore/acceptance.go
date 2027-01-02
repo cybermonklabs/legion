@@ -27,29 +27,28 @@ func AcceptanceStepID(issue, repo string, pullRequest int, head string) string {
 	return uuid.NewSHA1(AcceptanceNamespace, fmt.Appendf(nil, "%s/%s/%d/%s", issue, repo, pullRequest, head)).String()
 }
 
-// AcceptanceSteps answers each acceptance:owner step of the issue's newest plan, in plan order,
-// with its newest run in that plan's generation, matched by task, place, kind and role as the
-// steps route does. A step that has not run has its planned identity and no result or commit.
-// No plan, or a plan without that step, answers none. Default and owner plans are read alike.
-// EndCommit is the accepted head only when Result is passed; an absent commit proves no head.
-// Select the newest daemon-named run before judging the writer's proof. Dropping an unproven run
-// here would expose an older result. A person's run does not fill a daemon's plan position.
-func AcceptanceSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead, error) {
-	plan, err := NewestPlan(ctx, q, issue)
-	if err != nil || plan == nil {
-		return nil, err
-	}
-	type place struct {
-		task string
-		step int
+// TaskAcceptanceSteps answers each acceptance:owner step of task in plan, the newest plan of issue
+// (NewestPlan), in plan order, with its newest run in plan's generation, matched by task, place,
+// kind and role as the steps route does. A step that has not run has its planned identity and no
+// result or commit. A task without that step, no task of that id, or no plan, answers none.
+// Default and owner plans are read alike. EndCommit is the accepted head only when Result is
+// passed; an absent commit proves no head. It selects the newest daemon-named run before judging
+// the writer's proof, since dropping an unproven run here would expose an older result:
+// OwnAcceptedCommits judges that proof. A person's run does not fill a daemon's plan position.
+func TaskAcceptanceSteps(ctx context.Context, q store.Queryer, issue string, plan *Plan, task string) ([]StepRead, error) {
+	if plan == nil {
+		return nil, nil
 	}
 	var acceptance []StepRead
-	positions := map[place]int{}
-	for _, task := range plan.Tasks {
-		for index, name := range task.Steps {
+	positions := map[int]int{}
+	for _, planned := range plan.Tasks {
+		if planned.ID != task {
+			continue
+		}
+		for index, name := range planned.Steps {
 			if name == "acceptance:owner" {
-				positions[place{task.ID, index + 1}] = len(acceptance)
-				acceptance = append(acceptance, StepRead{Step: Step{Task: task.ID, Place: index + 1,
+				positions[index+1] = len(acceptance)
+				acceptance = append(acceptance, StepRead{Step: Step{Task: task, Place: index + 1,
 					Generation: plan.Generation, Kind: StepKindStep, Role: RoleAcceptance}})
 			}
 		}
@@ -63,12 +62,30 @@ func AcceptanceSteps(ctx context.Context, q store.Queryer, issue string) ([]Step
 	}
 	for i := range steps {
 		step := &steps[i]
-		if step.Generation != plan.Generation || step.Kind != StepKindStep || step.Role != RoleAcceptance || !step.madeByDaemonSession() {
+		if step.Task != task || step.Generation != plan.Generation || step.Kind != StepKindStep || step.Role != RoleAcceptance || !step.madeByDaemonSession() {
 			continue
 		}
-		if index, held := positions[place{step.Task, step.Place}]; held {
+		if index, held := positions[step.Place]; held {
 			acceptance[index] = *step
 		}
 	}
 	return acceptance, nil
+}
+
+// OwnAcceptedCommits answers the commit that each of steps, the acceptance:owner steps of a pull
+// request's own task as TaskAcceptanceSteps answers them, accepted, in their order. It answers
+// true only where the run of each step is a daemon's run with proof (MadeByDaemon) that passed at
+// a whole commit (AcceptedCommit) and names repo#number as its pull request. No step answers none
+// and true: a task without an acceptance:owner step asks no acceptance of its pull request.
+func OwnAcceptedCommits(steps []StepRead, repo string, number int) ([]string, bool) {
+	commits := make([]string, 0, len(steps))
+	for i := range steps {
+		run := &steps[i].Step
+		commit, accepted := AcceptedCommit(*run)
+		if !accepted || !run.MadeByDaemon() || !namesPullRequest(run.PullRequest, repo, number) {
+			return nil, false
+		}
+		commits = append(commits, commit)
+	}
+	return commits, true
 }

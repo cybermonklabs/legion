@@ -397,9 +397,21 @@ func TestAnOwnAcceptanceWritesOnlyARunOfAcceptanceItsWriterMade(t *testing.T) {
 	}
 }
 
-// The plan's acceptance step is the daemon's run alone (AcceptanceSteps, the merge bot's read):
-// alice's acceptance at that very place, passed with an end commit, is no run of the step, which
-// answers its planned identity with no result. The daemon's run there, the control, is answered.
+// defaultAcceptance is the acceptance:owner steps of LEG-1's task default in its newest plan
+// (TaskAcceptanceSteps, the merge bot's read).
+func defaultAcceptance(t *testing.T, pool store.Queryer) ([]StepRead, error) {
+	t.Helper()
+	plan, err := NewestPlan(t.Context(), pool, "LEG-1")
+	if err != nil {
+		return nil, err
+	}
+	return TaskAcceptanceSteps(t.Context(), pool, "LEG-1", plan, "default")
+}
+
+// The plan's acceptance step is the daemon's run alone (TaskAcceptanceSteps, the merge bot's
+// read): alice's acceptance at that very place, passed with an end commit, is no run of the step,
+// which answers its planned identity with no result. The daemon's run there, the control, is
+// answered.
 func TestAnAssigneesAcceptanceIsNoRunOfThePlansAcceptanceStep(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	putPlan(t, pool, PlanWrite{ID: uuid.NewString(), Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceDefault),
@@ -412,7 +424,7 @@ func TestAnAssigneesAcceptanceIsNoRunOfThePlansAcceptanceStep(t *testing.T) {
 	if _, err := tryPutOwn(pool, passedAt(uuid.NewString()), alice, minute(1)); err != nil {
 		t.Fatalf("alice's acceptance at the plan's acceptance step: %v", err)
 	}
-	read, err := AcceptanceSteps(context.Background(), pool, "LEG-1")
+	read, err := defaultAcceptance(t, pool)
 	planned := Step{Task: "default", Place: 3, Generation: 1, Kind: StepKindStep, Role: RoleAcceptance}
 	if err != nil || len(read) != 1 || !reflect.DeepEqual(read[0].Step, planned) {
 		t.Fatalf("the plan's acceptance after alice's = %+v, %v; want its planned identity alone, %+v", read, err, planned)
@@ -420,13 +432,13 @@ func TestAnAssigneesAcceptanceIsNoRunOfThePlansAcceptanceStep(t *testing.T) {
 
 	daemons := uuid.NewString()
 	put(t, pool, passedAt(daemons), minute(2))
-	read, err = AcceptanceSteps(context.Background(), pool, "LEG-1")
+	read, err = defaultAcceptance(t, pool)
 	if err != nil || len(read) != 1 || read[0].ID != daemons || read[0].Result != ResultPassed {
 		t.Fatalf("the plan's acceptance after the daemon's run = %+v, %v; want the daemon's run %s, passed", read, err, daemons)
 	}
 }
 
-func TestAcceptanceStepsSelectsTheNewerUnprovenDaemonRun(t *testing.T) {
+func TestTaskAcceptanceStepsSelectsTheNewerUnprovenDaemonRun(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	putPlan(t, pool, PlanWrite{ID: uuid.NewString(), Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceDefault),
 		Tasks: []PlanTask{{ID: "default", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}}}, minute(0))
@@ -441,7 +453,7 @@ func TestAcceptanceStepsSelectsTheNewerUnprovenDaemonRun(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record the older proven run: %v", err)
 	}
-	selected, err := AcceptanceSteps(t.Context(), pool, "LEG-1")
+	selected, err := defaultAcceptance(t, pool)
 	if err != nil || len(selected) != 1 || selected[0].ID != older.ID ||
 		!selected[0].MadeBy.Proven || selected[0].Result != ResultPassed {
 		t.Fatalf("acceptance before the new run = %+v, %v; want proven passed run %s", selected, err, older.ID)
@@ -450,7 +462,7 @@ func TestAcceptanceStepsSelectsTheNewerUnprovenDaemonRun(t *testing.T) {
 	newer := startOf(acceptanceOf(uuid.NewString()), minute(2))
 	newer.Place = new(3)
 	put(t, pool, newer, minute(2))
-	selected, err = AcceptanceSteps(t.Context(), pool, "LEG-1")
+	selected, err = defaultAcceptance(t, pool)
 	if err != nil || len(selected) != 1 || selected[0].ID != newer.ID ||
 		selected[0].MadeBy.Proven || selected[0].Result != "" {
 		t.Fatalf("acceptance after the new run = %+v, %v; want newer unproven run %s, not older pass %s", selected, err, newer.ID, older.ID)

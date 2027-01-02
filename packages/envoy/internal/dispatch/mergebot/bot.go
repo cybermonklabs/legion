@@ -111,9 +111,10 @@ const GitHubCaller = "merge_bot"
 // of each pull-request head that left the merge queue. A repository whose mode is ModeOff gets
 // nothing kept and nothing recorded.
 //
-// Results reads the issue's acceptance:owner steps and before_merge checks for pull request
-// number at head in repo (api.GateReader.ResultsAt). base is the judged head of that pull
-// request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
+// Results reads the acceptance that applies to pull request number at head in repo (the
+// acceptance:owner steps of its own task, on an issue Legion runs) and the issue's before_merge
+// checks (api.GateReader.ResultsAt). base is the judged head of that pull request's own base
+// branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
 // clean-base-merge-only proof. A failed read is not ready. OwnCI reads the fact on the pull
 // request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such
 // fact. Now is the bot's time, time.Now when nil.

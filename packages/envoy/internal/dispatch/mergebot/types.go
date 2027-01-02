@@ -177,9 +177,10 @@ const (
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"
-	// LeftOutIssueAcceptanceNotPassed is a head whose pull request's own acceptance has not passed
-	// or, for a Legion pull request, one of whose planned acceptance:owner steps has not passed;
-	// each pass counts at that head or at an earlier head with a proved clean-base-merge-only suffix.
+	// LeftOutIssueAcceptanceNotPassed is a head whose pull request's acceptance has not passed: on
+	// an issue Legion runs, an acceptance:owner step of the task whose branch the pull request is;
+	// on any other issue, the assignee's acceptance of the pull request. Each pass counts at that
+	// head or at an earlier head with a proved clean-base-merge-only suffix.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
 	// LeftOutDesignGateNotOpen is a stage- or land-mode head of a Legion pull request whose Dispatch
 	// issue's design is not ready, whatever checks the base's ruleset requires. An issue whose work

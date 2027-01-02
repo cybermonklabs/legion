@@ -2,6 +2,8 @@ package workflowstore
 
 import (
 	"context"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -396,6 +398,145 @@ func TestAcceptedCommitJudgesTheResultAndTheCommit(t *testing.T) {
 			head, ok := AcceptedCommit(Step{Result: row.result, EndCommit: row.head})
 			if head != row.want || ok != (row.want != "") {
 				t.Fatalf("accepted commit = %q, %t; want %q, %t", head, ok, row.want, row.want != "")
+			}
+		})
+	}
+}
+
+// TestOwnTaskIsTheTaskWhoseLegionBranchTheHeadIs: a pull request is a task's own only on that
+// task's Legion branch, as the daemon names it (INFRA-7964). The hashed names are the SHA-256 of
+// the id, computed outside Go: python3 -c 'import hashlib; print(hashlib.sha256(b"Fix Parser").hexdigest()[:12])'.
+func TestOwnTaskIsTheTaskWhoseLegionBranchTheHeadIs(t *testing.T) {
+	planOf := func(ids ...string) *Plan {
+		plan := &Plan{Issue: "LEG-1", Generation: 1}
+		for _, id := range ids {
+			plan.Tasks = append(plan.Tasks, PlanTask{ID: id, Steps: []string{"implementer", "acceptance:owner"}})
+		}
+		return plan
+	}
+	for _, row := range []struct {
+		name   string
+		plan   *Plan
+		branch string
+		want   string
+	}{
+		{"the one task owns the issue's branch", planOf("a"), "legion/LEG-1", "a"},
+		{"the one task owns its task branch", planOf("a"), "legion/LEG-1.a", "a"},
+		{"a later give of the task branch", planOf("a"), "legion/LEG-1.a.2", "a"},
+		{"a later give from ten", planOf("a"), "legion/LEG-1.a.10", "a"},
+		{"no give 1", planOf("a"), "legion/LEG-1.a.1", ""},
+		{"no give with a leading zero", planOf("a"), "legion/LEG-1.a.02", ""},
+		{"no give of words", planOf("a"), "legion/LEG-1.a.x", ""},
+		{"another task's name", planOf("a"), "legion/LEG-1.b", ""},
+		{"default owns the issue's branch", planOf("default", "child"), "legion/LEG-1", "default"},
+		{"default owns its task branch", planOf("default", "child"), "legion/LEG-1.default", "default"},
+		{"the other task owns its branch", planOf("default", "child"), "legion/LEG-1.child", "child"},
+		{"no task owns the issue's branch of two tasks without default", planOf("a", "b"), "legion/LEG-1", ""},
+		{"the second of two tasks", planOf("a", "b"), "legion/LEG-1.b", "b"},
+		{"an id that is no slug", planOf("Fix Parser"), "legion/LEG-1.t-4823258b69d1", "Fix Parser"},
+		{"an id that is no slug, as it is", planOf("a", "Fix Parser"), "legion/LEG-1.Fix Parser", ""},
+		{"an id of the hashed shape", planOf("a", "t-0123456789ab"), "legion/LEG-1.t-7b410b26499a", "t-0123456789ab"},
+		{"an id of the hashed shape, as it is", planOf("a", "t-0123456789ab"), "legion/LEG-1.t-0123456789ab", ""},
+		{"join is hashed", planOf("a", "join"), "legion/LEG-1.t-58393216032b", "join"},
+		{"a join branch", planOf("a", "join"), "legion/LEG-1.join", ""},
+		{"another issue's branch", planOf("a"), "legion/LEG-10", ""},
+		{"another issue's task branch", planOf("a"), "legion/LEG-10.a", ""},
+		{"a lowercase key", planOf("a"), "legion/leg-1", ""},
+		{"an issue-keyed branch off Legion", planOf("default"), "LEG-1/words-revision", ""},
+		{"a hyphen after the key", planOf("default"), "legion/LEG-1-words-revision-tests", ""},
+		{"an empty branch", planOf("default"), "", ""},
+		{"no plan", nil, "legion/LEG-1", ""},
+		{"a plan without tasks", planOf(), "legion/LEG-1", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			task, own := OwnTask(row.plan, "LEG-1", row.branch)
+			if own != (row.want != "") || task.ID != row.want {
+				t.Fatalf("own task of %q = %q, %t; want %q", row.branch, task.ID, own, row.want)
+			}
+		})
+	}
+	if task, own := OwnTask(planOf("default"), "", "legion/"); own {
+		t.Fatalf("own task with no issue key = %q; want none", task.ID)
+	}
+}
+
+// TestTaskAcceptanceStepsReadsOnlyTheTasksSteps: the acceptance of task child is child's run alone.
+// Default's step answers its planned identity while only child's ran, and a task without an
+// acceptance:owner step answers none.
+func TestTaskAcceptanceStepsReadsOnlyTheTasksSteps(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	putPlan(t, pool, PlanWrite{ID: uuid.NewString(), Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceDefault),
+		Tasks: []PlanTask{
+			{ID: "default", Steps: []string{"implementer", "acceptance:owner"}},
+			{ID: "child", Steps: []string{"implementer", "acceptance:owner"}},
+			{ID: "docs", Steps: []string{"implementer"}},
+		}}, minute(0))
+	child := daemonAcceptance(t, pool, "LEG-1", "child", 13, 1, 1, commitOf("c"))
+	plan, err := NewestPlan(t.Context(), pool, "LEG-1")
+	if err != nil || plan == nil {
+		t.Fatalf("the newest plan = %+v, %v", plan, err)
+	}
+	read := func(task string) []StepRead {
+		t.Helper()
+		steps, err := TaskAcceptanceSteps(t.Context(), pool, "LEG-1", plan, task)
+		if err != nil {
+			t.Fatalf("the acceptance of task %s: %v", task, err)
+		}
+		return steps
+	}
+	if got := read("child"); len(got) != 1 || got[0].ID != child.ID || got[0].Result != ResultPassed {
+		t.Fatalf("child's acceptance = %+v; want child's run %s", got, child.ID)
+	}
+	planned := Step{Task: "default", Place: 2, Generation: 1, Kind: StepKindStep, Role: RoleAcceptance}
+	if got := read("default"); len(got) != 1 || !reflect.DeepEqual(got[0].Step, planned) {
+		t.Fatalf("default's acceptance = %+v; want its planned identity alone, %+v", got, planned)
+	}
+	if got := read("docs"); len(got) != 0 {
+		t.Fatalf("docs's acceptance = %+v; want none", got)
+	}
+	if got, err := TaskAcceptanceSteps(t.Context(), pool, "LEG-1", nil, "child"); err != nil || len(got) != 0 {
+		t.Fatalf("the acceptance with no plan = %+v, %v; want none", got, err)
+	}
+}
+
+// TestOwnAcceptedCommitsCountsOnlyProvenDaemonPassesOfThePullRequest: each step must be a proven
+// daemon run that passed for this pull request; an unproven run, a person's run, a run for another
+// pull request or repository, a failed run and one without its commit each refuse.
+func TestOwnAcceptedCommitsCountsOnlyProvenDaemonPassesOfThePullRequest(t *testing.T) {
+	proven := daemon
+	proven.Proven = true
+	run := func(edit func(*Step)) StepRead {
+		step := Step{Task: "a", Place: 2, Kind: StepKindStep, Role: RoleAcceptance, Result: ResultPassed, EndCommit: commitOf("a"),
+			PullRequest: &StepPullRequest{Repo: acceptanceRepo, Number: 12}, MadeBy: proven}
+		if edit != nil {
+			edit(&step)
+		}
+		return StepRead{Step: step}
+	}
+	second := run(func(s *Step) { s.Place, s.EndCommit = 3, commitOf("b") })
+	for _, row := range []struct {
+		name  string
+		steps []StepRead
+		want  []string
+	}{
+		{"no step", nil, []string{}},
+		{"one pass", []StepRead{run(nil)}, []string{commitOf("a")}},
+		{"two passes in order", []StepRead{run(nil), second}, []string{commitOf("a"), commitOf("b")}},
+		{"the repository in another case", []StepRead{run(func(s *Step) { s.PullRequest.Repo = "Acme/Widgets" })}, []string{commitOf("a")}},
+		{"an unproven daemon run", []StepRead{run(func(s *Step) { s.MadeBy.Proven = false })}, nil},
+		{"a person's run", []StepRead{run(func(s *Step) { s.MadeBy = alice })}, nil},
+		{"another pull request", []StepRead{run(func(s *Step) { s.PullRequest.Number = 13 })}, nil},
+		{"another repository", []StepRead{run(func(s *Step) { s.PullRequest.Repo = "acme/other" })}, nil},
+		{"no pull request", []StepRead{run(func(s *Step) { s.PullRequest = nil })}, nil},
+		{"a failed run", []StepRead{run(func(s *Step) { s.Result = ResultFailed })}, nil},
+		{"a run not yet ended", []StepRead{run(func(s *Step) { s.Result = "" })}, nil},
+		{"no commit", []StepRead{run(func(s *Step) { s.EndCommit = "" })}, nil},
+		{"one pass and one planned step that has not run", []StepRead{run(nil), {Step: Step{Task: "a", Place: 3, Kind: StepKindStep, Role: RoleAcceptance}}}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, accepted := OwnAcceptedCommits(row.steps, acceptanceRepo, 12)
+			if accepted != (row.want != nil) || !slices.Equal(got, row.want) {
+				t.Fatalf("own accepted commits = %v, %t; want %v, %t", got, accepted, row.want, row.want != nil)
 			}
 		})
 	}

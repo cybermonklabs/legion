@@ -2,6 +2,10 @@ package workflowstore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -39,6 +43,66 @@ func IsLegionBranch(issueKey, headBranch string) bool {
 	}
 	suffix, ok := strings.CutPrefix(branch, issueKey)
 	return ok && (suffix == "" || len(suffix) > 1 && suffix[0] == '.')
+}
+
+// defaultTask is the id of the task of the daemon's default plan, which works on legion/<issue>.
+const defaultTask = "default"
+
+var (
+	// branchTaskSlug and notBranchTaskSlugs are the daemon's rule for a task id that its branch
+	// names as it is (the daemon's claim.IsTaskSlug); hashedBranchTaskSlug is the shape of the
+	// name it gives any other id (plan.TaskSlug).
+	branchTaskSlug       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+	hashedBranchTaskSlug = regexp.MustCompile(`^t-[0-9a-f]{12}$`)
+	notBranchTaskSlugs   = []string{"lock", "removing", "join"}
+	// laterBranchGive is the number the daemon gives a task's branch from its second give on
+	// (claim.TaskBranchOfGive).
+	laterBranchGive = regexp.MustCompile(`^(?:[2-9]|[1-9][0-9]+)$`)
+)
+
+// taskBranchSlug is the name the daemon gives task in its branch legion/<issue>.<slug>: the id
+// itself where it is a task slug that is not of the hashed shape, else "t-" and the first 6 bytes
+// of the SHA-256 of the id in hex (the daemon's plan.TaskSlug).
+func taskBranchSlug(task string) string {
+	if branchTaskSlug.MatchString(task) && !slices.Contains(notBranchTaskSlugs, task) && !hashedBranchTaskSlug.MatchString(task) {
+		return task
+	}
+	sum := sha256.Sum256([]byte(task))
+	return "t-" + hex.EncodeToString(sum[:6])
+}
+
+// OwnTask answers the task of plan, the newest plan of issue, whose Legion branch headBranch is,
+// and false where no task of plan names headBranch as its own. Each task owns
+// legion/<issue>.<slug>, with slug as taskBranchSlug gives it, and legion/<issue>.<slug>.<n> for
+// each later give n from 2. The one task of a plan of one task, and the task `default`, also own
+// legion/<issue>. Only the branch decides: a step record that names the pull request does not make
+// it a task's own.
+func OwnTask(plan *Plan, issue, headBranch string) (PlanTask, bool) {
+	if plan == nil || issue == "" {
+		return PlanTask{}, false
+	}
+	if headBranch == "legion/"+issue {
+		for _, task := range plan.Tasks {
+			if len(plan.Tasks) == 1 || task.ID == defaultTask {
+				return task, true
+			}
+		}
+		return PlanTask{}, false
+	}
+	rest, ok := strings.CutPrefix(headBranch, "legion/"+issue+".")
+	if !ok {
+		return PlanTask{}, false
+	}
+	slug, give, given := strings.Cut(rest, ".")
+	if given && !laterBranchGive.MatchString(give) {
+		return PlanTask{}, false
+	}
+	for _, task := range plan.Tasks {
+		if taskBranchSlug(task.ID) == slug {
+			return task, true
+		}
+	}
+	return PlanTask{}, false
 }
 
 func hasProvenDaemonRun(runs []StepRead, repo string, number int) bool {

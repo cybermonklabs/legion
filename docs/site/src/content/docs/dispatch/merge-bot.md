@@ -204,15 +204,31 @@ the summary has room, and they hold nothing. The line that the bot keeps as a gr
 holds no information. An unread issue result or design gate leaves the verdicts it could change
 not judged.
 
-Issue acceptance is a separate fact from the `before_merge` checks. A pull request with a
-Dispatch issue needs its own acceptance, even if the newest plan names no acceptance step.
-On a Legion pull request, the architect's daemon run must accept that pull request, and the
-newest run of each `acceptance:owner` step in the plan must also pass. Off Legion, the issue's
-assignee must accept the pull request. Each acceptance must be at the current head or satisfy
-the Git proof below.
+Issue acceptance is a separate fact from the `before_merge` checks. An issue can land several pull
+requests, one after another, before its last acceptance, so the acceptance that a pull request
+with a Dispatch issue needs depends on the pull request:
+
+- On an issue that Legion runs (the issue has a Legion plan), a task's own pull request is the one
+  whose head branch is the task's Legion branch. The task of a plan of one task, and the task
+  `default`, own `legion/<KEY>`. Each task owns `legion/<KEY>.<task>`, and
+  `legion/<KEY>.<task>.<n>` for a later give `<n>`, where `<task>` is the task's id, or `t-` and
+  12 hex digits where the daemon cannot put the id in a branch name. Only the branch decides. A step
+  record that names the pull request does not make it a task's own.
+- A task's own pull request needs each `acceptance:owner` step of that task in the newest plan. The
+  newest run of each step must be a run of the daemon with proof that passed and names this pull
+  request. The steps of the other tasks do not apply. Where the task has no `acceptance:owner` step,
+  the pull request needs its approval and its checks only.
+- A pull request that no task owns, on an issue that Legion runs, needs its approval and its checks
+  only, whatever its branch. No person's acceptance applies to it.
+- On an issue that Legion never ran (it has no plan), the issue's assignee must accept the pull
+  request. A Legion pull request on such an issue cannot pass, because no plan step can accept it.
+
+Each acceptance must be at the current head or satisfy the Git proof below. The issue's own
+acceptance still decides when the issue is done.
 
 A pull request is Legion if its head branch is its issue's Legion branch, `legion/<KEY>` or
 `legion/<KEY>.<suffix>`, or if a step record from a proven daemon session for the issue names it.
+The design gate below and the issue without a plan use this test.
 
 For an earlier accepted commit, the conflict worker's `base_merges_only` answer, or its
 `forward_merge_only` answer from a worker built before `base_merges_only`, must prove that it is
