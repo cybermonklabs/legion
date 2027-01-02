@@ -179,6 +179,36 @@ func TestTheListenerBinaryTakesItsRolesFromTheRoleFrontUnderEnforce(t *testing.T
 	}
 }
 
+func TestTheListenerBinaryAdmitsDispatchsMintedGoogleTokenUnderEnforce(t *testing.T) {
+	t.Parallel()
+	const account = "dispatch-cipher@example-project.iam.gserviceaccount.com"
+	google := startGoogleIssuerStandIn(t)
+	projected := oidctest.New(t)
+	projectedToken := projected.Mint(t, projected.PublishKey(t, "cluster-key"), projected.Claims("system:serviceaccount:dispatch:example-dispatch", listenerGoogleAudience))
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "role-front-minted-dispatch", append(google.env(),
+		"ENVOY_OIDC_GOOGLE_AUDIENCE="+listenerGoogleAudience, "ENVOY_OIDC_GOOGLE_ACCOUNTS="+account, "ENVOY_DISPATCH_PRINCIPAL="+account,
+		"ENVOY_ROLE_FRONT=enforce", "ENVOY_ROLE_GROUP=access-listener-{role}@example.com", "ENVOY_ROLE_PRINCIPAL_PREFIX=wp-")...)
+	listener.waitHealthy(t)
+	const dispatchRead = "/v1/registry/unknown?view=live-move-registration"
+	call := func(bearer string) int {
+		t.Helper()
+		request := mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+dispatchRead).WithContext(testwait.Context(t))
+		request.Header.Set("Authorization", "Bearer "+bearer)
+		request.Header.Set("X-Theorem-Roles", "access-listener-dispatch@example.com")
+		status, _ := do(t, request)
+		return status
+	}
+	if status := call(google.tokenFor(t, account, listenerGoogleAudience)); status != http.StatusNotFound {
+		t.Fatalf("Dispatch's minted token for the front's audience, with the role of Dispatch: status %d, want 404 (admitted as Dispatch)\n%s", status, listener.Output.String())
+	}
+	if status := call(google.tokenFor(t, account, "https://another-listener.example")); status != http.StatusUnauthorized {
+		t.Fatalf("the same account's token for another audience: status %d, want 401\n%s", status, listener.Output.String())
+	}
+	if status := call(projectedToken); status != http.StatusUnauthorized {
+		t.Fatalf("Dispatch's projected Kubernetes token: status %d, want 401\n%s", status, listener.Output.String())
+	}
+}
+
 func TestTheListenerBinaryChecksItsAccountSettingsByTheModeOfItsRoleFront(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -392,7 +422,12 @@ func (g *googleIssuerStandIn) env() []string {
 
 func (g *googleIssuerStandIn) token(t *testing.T, account string) string {
 	t.Helper()
-	claims := g.issuer.Claims("118000000000000000001", listenerGoogleAudience)
+	return g.tokenFor(t, account, listenerGoogleAudience)
+}
+
+func (g *googleIssuerStandIn) tokenFor(t *testing.T, account, audience string) string {
+	t.Helper()
+	claims := g.issuer.Claims("118000000000000000001", audience)
 	claims["iss"], claims["email"], claims["email_verified"] = oidc.GoogleIssuer, account, true
 	return g.issuer.Mint(t, g.key, claims)
 }

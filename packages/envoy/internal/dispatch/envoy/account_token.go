@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 
@@ -20,11 +21,13 @@ func (accountTokenError) Is(target error) bool {
 
 func (e accountTokenError) Unwrap() error { return e.error }
 
-var ErrNoListenerIdentity = errors.New("envoy: this Dispatch presents no identity to the Envoy listener, which takes every send's source dispatch, a send's role mark, and the post a role publish delivers, from Dispatch's own identity alone; set ENVOY_ACCOUNT_TOKEN_FILE to Dispatch's service-account token for the listener's audience, or on Google Cloud ENVOY_ACCOUNT_GOOGLE_AUDIENCE to the listener's ENVOY_OIDC_GOOGLE_AUDIENCE (packages/envoy/deploy/README.md, \"Dispatch's identity at the Envoy listener\")")
+var ErrNoListenerIdentity = errors.New("envoy: this Dispatch presents no identity to the Envoy listener, which takes every send's source dispatch, a send's role mark, and the post a role publish delivers, from Dispatch's own identity alone; set " + config.DispatchAccountTokenFileEnvVar + " to Dispatch's service-account token for the listener's audience, on Google Cloud " + config.DispatchGoogleAudienceEnvVar + " to the listener's ENVOY_OIDC_GOOGLE_AUDIENCE, or " + config.DispatchIDTokenAccountEnvVar + " and " + config.DispatchIDTokenAudienceEnvVar + " to the Google service account Dispatch mints an identity token of and that audience (packages/envoy/deploy/README.md, \"Dispatch's identity at the Envoy listener\")")
 
-func CheckGoogleIdentity(ctx context.Context) error {
+// CheckGoogleIdentity refuses a machine no Google metadata server answers for, where setting
+// names a Google identity that the metadata server mints or whose mint it pays for.
+func CheckGoogleIdentity(ctx context.Context, setting string) error {
 	if _, err := googleidentity.Probe(ctx); errors.Is(err, googleidentity.ErrNoMetadataServer) {
-		return fmt.Errorf("ENVOY_ACCOUNT_GOOGLE_AUDIENCE gives Dispatch its Google Cloud machine's identity at the Envoy listener, and this machine has no Google metadata server to mint it; set ENVOY_ACCOUNT_TOKEN_FILE off Google Cloud (packages/envoy/deploy/README.md, \"Dispatch's identity at the Envoy listener\"): %w", err)
+		return fmt.Errorf("%s gives Dispatch a Google identity at the Envoy listener that this Google Cloud machine's metadata server mints, or whose mint its access token pays for, and this machine has no Google metadata server; set %s off Google Cloud (packages/envoy/deploy/README.md, \"Dispatch's identity at the Envoy listener\"): %w", setting, config.DispatchAccountTokenFileEnvVar, err)
 	}
 	return nil
 }
@@ -33,8 +36,6 @@ type listenerIdentity interface {
 	ReadContext(ctx context.Context) (string, error)
 	Forget()
 }
-
-const accountTokenFileSetting = "ENVOY_ACCOUNT_TOKEN_FILE"
 
 type fileIdentity struct{ *ciphertoken.AccountToken }
 

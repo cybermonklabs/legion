@@ -283,6 +283,11 @@ func rumShellConfig(t *testing.T, boot bootConfig) map[string]string {
 
 func listenerBearers(t *testing.T, overrides map[string]string, taken string) []string {
 	t.Helper()
+	return listenerBearersOf(t, overrides, taken, func(*bootConfig) {})
+}
+
+func listenerBearersOf(t *testing.T, overrides map[string]string, taken string, adjust func(*bootConfig)) []string {
+	t.Helper()
 	authorizations := make(chan string, 8)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authorizations <- r.Header.Get("Authorization")
@@ -297,7 +302,9 @@ func listenerBearers(t *testing.T, overrides map[string]string, taken string) []
 	overrides["ENVOY_URL"] = listener.URL
 	request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice")
 	response := httptest.NewRecorder()
-	routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t)}).ServeHTTP(response, request)
+	boot := resolveWith(t, overrides)
+	adjust(&boot)
+	routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)}).ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/agents: %d %s", response.Code, response.Body.String())
 	}

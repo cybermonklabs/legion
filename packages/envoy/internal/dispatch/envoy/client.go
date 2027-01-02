@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerclient"
@@ -177,10 +178,12 @@ func WithToken(token string) Option {
 // is made once more (listenerCall.Do). It is presented in WithToken's bearer's place, which is then
 // presented only on a call that is no send (a read, an unsubscribe) and whose account token the
 // listener did not take on two tries, and it is what lets a send carry the source dispatch and its
-// role mark (SendInput.Role): a client with neither it nor WithGoogleIdentity makes no send
-// (ErrNoListenerIdentity).
+// role mark (SendInput.Role): a client with none of it, WithGoogleIdentity and WithMintedIdentity
+// makes no send (ErrNoListenerIdentity).
 func WithAccountTokenFile(path string) Option {
-	return func(c *Client) { c.identity = fileIdentity{ciphertoken.NewAccountToken(accountTokenFileSetting, path)} }
+	return func(c *Client) {
+		c.identity = fileIdentity{ciphertoken.NewAccountToken(config.DispatchAccountTokenFileEnvVar, path)}
+	}
 }
 
 // WithGoogleIdentity makes every listener call present Dispatch's own identity as the service
@@ -189,10 +192,41 @@ func WithAccountTokenFile(path string) Option {
 // mints (googleidentity.Token) and the client holds as it holds the token of WithAccountTokenFile
 // (ciphertoken.GoogleAccount), and drops when the listener refuses it (listenerCall.Do). A mint that
 // failed is that call's failure (ErrAccountToken), which the delivery tries again; whether the
-// machine has a metadata server at all is decided at Dispatch's start (CheckGoogleIdentity). It and
-// WithAccountTokenFile are one identity each; cmd/dispatch refuses both at once.
+// machine has a metadata server at all is decided at Dispatch's start (CheckGoogleIdentity). It,
+// WithAccountTokenFile and WithMintedIdentity are one identity each; cmd/dispatch refuses two at
+// once.
 func WithGoogleIdentity(audience string) Option {
 	return func(c *Client) { c.identity = ciphertoken.NewGoogleAccount(audience) }
+}
+
+// MintedIdentity is the Google service account whose identity token Dispatch presents to the
+// listener (cmd/dispatch: ENVOY_ACCOUNT_ID_TOKEN_ACCOUNT and ENVOY_ACCOUNT_ID_TOKEN_AUDIENCE):
+// Account, minted for Audience, the listener's ENVOY_OIDC_GOOGLE_AUDIENCE, at IAM Credentials at
+// IAMCredentialsURL (empty: Google's own). The zero value names none.
+type MintedIdentity struct {
+	Account           string
+	Audience          string
+	IAMCredentialsURL string
+}
+
+// Named reports whether it names an account.
+func (m MintedIdentity) Named() bool { return m.Account != "" }
+
+// WithMintedIdentity makes every listener call present Dispatch's own identity as the service
+// account identity names: an identity token with its email for identity.Audience, which IAM
+// Credentials' generateIdToken mints with the access token of the machine Dispatch runs on
+// (cipherclient.AccountIdentity, the one place Envoy mints a named account's token), so that
+// machine's account must be allowed to mint for that account. The client holds the token as it
+// holds the token of WithGoogleIdentity (ciphertoken.GoogleAccount), and drops it when the
+// listener refuses it. A mint that failed is that call's failure (ErrAccountToken). It,
+// WithAccountTokenFile and WithGoogleIdentity are one identity each; cmd/dispatch refuses two at
+// once.
+func WithMintedIdentity(identity MintedIdentity) Option {
+	return func(c *Client) {
+		account := ciphertoken.NewGoogleAccount(identity.Audience)
+		account.ServiceAccount, account.IAMCredentialsURL = identity.Account, identity.IAMCredentialsURL
+		c.identity = account
+	}
 }
 
 // WithSessionCopyForm configures whether Send names a project on each send so the listener stores

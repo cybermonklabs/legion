@@ -12,7 +12,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	envoyconfig "github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,8 +41,12 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
 		LargeFileStorage:      strings.TrimSpace(env.get(largeFileStorageVariable)),
 		EnvoyToken:            env.get("ENVOY_TOKEN"),
-		EnvoyAccountTokenFile: strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")),
-		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
+		EnvoyAccountTokenFile: strings.TrimSpace(env.get(envoyconfig.DispatchAccountTokenFileEnvVar)),
+		EnvoyGoogleAudience:   strings.TrimSpace(env.get(envoyconfig.DispatchGoogleAudienceEnvVar)),
+		EnvoyMintedIdentity: dispatchenvoy.MintedIdentity{
+			Account:  strings.TrimSpace(env.get(envoyconfig.DispatchIDTokenAccountEnvVar)),
+			Audience: strings.TrimSpace(env.get(envoyconfig.DispatchIDTokenAudienceEnvVar)),
+		},
 	}
 	boot = resolveBootIssuesCore(env, boot)
 	set, err := dispatchroles.Parse(env.get("DISPATCH_ROLES"))
@@ -65,10 +71,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.ConnectionBudget = collectConnectionBudget(env, perProcess, problems)
 	boot = collectBootGitHubAPIBase(env, boot, problems)
 	boot = collectBootProjectsCore(env, boot, problems)
-	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
-		err := errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
-		problems.group("conflict", err, "ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
-	}
+	checkListenerIdentity(boot, problems)
 	problems.invalid(largeFileStorageVariable, largeFileStorageRefusal(boot.LargeFileStorage))
 	boot = collectBootGitHubLink(env, boot, problems)
 	boot = collectBootIdentityCore(env, boot, problems)
@@ -114,6 +117,34 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot = collectBootIssuesStreamBound(env, boot, problems)
 	boot = collectBootSearchCore(env, boot, problems)
 	return boot
+}
+
+func checkListenerIdentity(boot bootConfig, problems *settingProblems) {
+	file, google := envoyconfig.DispatchAccountTokenFileEnvVar, envoyconfig.DispatchGoogleAudienceEnvVar
+	account, audience := envoyconfig.DispatchIDTokenAccountEnvVar, envoyconfig.DispatchIDTokenAudienceEnvVar
+	values := map[string]string{
+		file: boot.EnvoyAccountTokenFile, google: boot.EnvoyGoogleAudience,
+		account: boot.EnvoyMintedIdentity.Account, audience: boot.EnvoyMintedIdentity.Audience,
+	}
+	if (values[account] == "") != (values[audience] == "") {
+		unset := account
+		if values[audience] == "" {
+			unset = audience
+		}
+		problems.group("invalid", fmt.Errorf("%s and %s are set together or not at all: %s is unset", account, audience, unset), account, audience)
+	}
+	var named, set []string
+	for _, source := range [][]string{{file}, {google}, {account, audience}} {
+		given := slices.DeleteFunc(slices.Clone(source), func(name string) bool { return values[name] == "" })
+		if len(given) > 0 {
+			named, set = append(named, source[0]), append(set, given...)
+		}
+	}
+	if len(named) > 1 {
+		last := len(named) - 1
+		err := fmt.Errorf("%s and %s each name Dispatch's identity at the Envoy listener; set one of them", strings.Join(named[:last], ", "), named[last])
+		problems.group("conflict", err, set...)
+	}
 }
 
 const largeFileStorageMaxBytes = 200

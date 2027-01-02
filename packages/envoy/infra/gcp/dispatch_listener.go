@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
 )
 
 func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, listenerSecret, url string) (corev1.EnvVarArray, error) {
@@ -62,12 +63,45 @@ const (
 	dispatchAccountTokenSeconds = 3600
 )
 
+type dispatchListenerIDToken struct{ account, audience string }
+
+func (t dispatchListenerIDToken) given() bool { return t.account != "" }
+
+func dispatchListenerIDTokenOf(args *DispatchArgs, enforced bool) (dispatchListenerIDToken, error) {
+	token := dispatchListenerIDToken{account: args.ListenerIdTokenAccount, audience: args.ListenerIdTokenAudience}
+	const both = "listenerIdTokenAccount and listenerIdTokenAudience name the Google identity token Dispatch presents to its listener in place of its projected Kubernetes token, and are given together"
+	switch {
+	case token.account == "" && token.audience != "":
+		return dispatchListenerIDToken{}, core.InputErrorf("listenerIdTokenAccount", "listenerIdTokenAccount is required when listenerIdTokenAudience is set: %s", both)
+	case token.account != "" && token.audience == "":
+		return dispatchListenerIDToken{}, core.InputErrorf("listenerIdTokenAudience", "listenerIdTokenAudience is required when listenerIdTokenAccount is set: %s", both)
+	case token.given() && !googleServiceAccountRule.MatchString(token.account):
+		return dispatchListenerIDToken{}, core.InputErrorf("listenerIdTokenAccount", "listenerIdTokenAccount must be <account>@<project>.iam.gserviceaccount.com with valid Google IAM account and project ids")
+	case enforced && !token.given():
+		return dispatchListenerIDToken{}, core.InputErrorf("listenerRoleFront", "listenerRoleFront enforce needs listenerIdTokenAccount and listenerIdTokenAudience: the role front admits a caller on a Google identity token alone, and without them Dispatch presents its projected Kubernetes token")
+	}
+	return token, nil
+}
+
 func dispatchListenerIdentityEnv(s dispatchSettings, issuer, audience string) corev1.EnvVarArray {
-	subject := dispatchServiceAccountSubject(s)
-	return append(corev1.EnvVarArray{
-		valueEnv("ENVOY_OIDC_ISSUER", issuer), valueEnv("ENVOY_OIDC_AUDIENCE", audience),
-		valueEnv("ENVOY_OIDC_ACCOUNTS", subject), valueEnv("ENVOY_DISPATCH_PRINCIPAL", subject),
-	}, envVars(s.listenerRoleFront)...)
+	env := corev1.EnvVarArray{}
+	if token := s.listenerIDToken; token.given() {
+		env = append(env, valueEnv("ENVOY_OIDC_GOOGLE_AUDIENCE", token.audience),
+			valueEnv("ENVOY_OIDC_GOOGLE_ACCOUNTS", token.account), valueEnv("ENVOY_DISPATCH_PRINCIPAL", token.account))
+	} else {
+		subject := dispatchServiceAccountSubject(s)
+		env = append(env, valueEnv("ENVOY_OIDC_ISSUER", issuer), valueEnv("ENVOY_OIDC_AUDIENCE", audience),
+			valueEnv("ENVOY_OIDC_ACCOUNTS", subject), valueEnv("ENVOY_DISPATCH_PRINCIPAL", subject))
+	}
+	return append(env, envVars(s.listenerRoleFront)...)
+}
+
+func dispatchAppListenerIdentity(s dispatchSettings, listenerURL string) (corev1.EnvVarArray, corev1.VolumeMountArray, corev1.VolumeArray) {
+	if token := s.listenerIDToken; token.given() {
+		return corev1.EnvVarArray{valueEnv(config.DispatchIDTokenAccountEnvVar, token.account), valueEnv(config.DispatchIDTokenAudienceEnvVar, token.audience)}, nil, nil
+	}
+	mount, volume := dispatchAccountTokenVolume(listenerURL)
+	return corev1.EnvVarArray{valueEnv(config.DispatchAccountTokenFileEnvVar, dispatchAccountTokenFile)}, corev1.VolumeMountArray{mount}, corev1.VolumeArray{volume}
 }
 
 func dispatchAccountTokenVolume(audience string) (corev1.VolumeMountArgs, corev1.VolumeArgs) {

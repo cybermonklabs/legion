@@ -841,15 +841,14 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.consumerNames != "" {
 		appEnv = append(appEnv, valueEnv(core.EnvConsumerNames, s.consumerNames))
 	}
-	appEnv = append(appEnv, valueEnv("ENVOY_URL", listenerURL), valueEnv("ENVOY_ACCOUNT_TOKEN_FILE", dispatchAccountTokenFile))
+	identityEnv, identityMounts, identityVolumes := dispatchAppListenerIdentity(s, listenerURL)
+	appEnv = append(appEnv, valueEnv("ENVOY_URL", listenerURL))
+	appEnv = append(appEnv, identityEnv...)
 	if s.listenerSharedToken {
 		appEnv = append(appEnv, secretEnv("ENVOY_TOKEN", listenerName, "ENVOY_API_TOKEN"))
 	}
-	appMounts := corev1.VolumeMountArray{natsMount}
-	tokenMount, tokenVolume := dispatchAccountTokenVolume(listenerURL)
-	appMounts = append(appMounts, tokenMount)
-	appVolumes := corev1.VolumeArray{nats.volume}
-	appVolumes = append(appVolumes, tokenVolume)
+	appMounts := append(corev1.VolumeMountArray{natsMount}, identityMounts...)
+	appVolumes := append(corev1.VolumeArray{nats.volume}, identityVolumes...)
 	appGrants := nats.appGrants
 	if s.agentSecretsURL != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_AGENT_SECRETS_URL", s.agentSecretsURL), valueEnv("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", "/var/run/secrets/dispatch/agent-secrets-account-token"))

@@ -872,6 +872,12 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the listener's role front", "listenerRoleFront", func(a *gcp.DispatchArgs) { a.ListenerRoleFront = seed }},
 		{"a seed inside the listener's role group", "listenerRoleGroup", func(a *gcp.DispatchArgs) { a.ListenerRoleGroup = lower + "-{role}@example.com" }},
 		{"a seed as the listener's role principal prefix", "listenerRolePrincipalPrefix", func(a *gcp.DispatchArgs) { a.ListenerRolePrincipalPrefix = lower }},
+		{"a seed inside the listener's identity token account", "listenerIdTokenAccount", func(a *gcp.DispatchArgs) {
+			a.ListenerIdTokenAccount, a.ListenerIdTokenAudience = lower+"@example-project.iam.gserviceaccount.com", exampleListenerIDTokenAudience
+		}},
+		{"a seed as the listener's identity token audience", "listenerIdTokenAudience", func(a *gcp.DispatchArgs) {
+			a.ListenerIdTokenAccount, a.ListenerIdTokenAudience = exampleListenerIDTokenAccount, seed
+		}},
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"

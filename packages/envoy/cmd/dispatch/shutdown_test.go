@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	envoyconfig "github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -2094,9 +2095,11 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if budget > 0 {
 		environment["DISPATCH_TEST_POOL_BUDGET"] = strconv.Itoa(budget)
 	}
-	_, tokenFile := options.Env["ENVOY_ACCOUNT_TOKEN_FILE"]
-	_, googleAudience := options.Env["ENVOY_ACCOUNT_GOOGLE_AUDIENCE"]
-	if options.Env["ENVOY_URL"] != "" && !tokenFile && !googleAudience {
+	given := slices.ContainsFunc([]string{envoyconfig.DispatchAccountTokenFileEnvVar, envoyconfig.DispatchGoogleAudienceEnvVar, envoyconfig.DispatchIDTokenAccountEnvVar}, func(name string) bool {
+		_, set := options.Env[name]
+		return set
+	})
+	if options.Env["ENVOY_URL"] != "" && !given {
 		environment["ENVOY_ACCOUNT_TOKEN_FILE"] = writeFile(t, "envoy-account-token", "dispatch-test-account-token\n")
 	}
 	maps.Copy(environment, options.Env)

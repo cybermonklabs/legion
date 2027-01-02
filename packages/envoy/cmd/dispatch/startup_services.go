@@ -303,6 +303,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyToken = boot.EnvoyToken
 	built.EnvoyAccountTokenFile = boot.EnvoyAccountTokenFile
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
+	built.EnvoyMintedIdentity = boot.EnvoyMintedIdentity
 	built.EnvoyCallDeadline = boot.EnvoyCallDeadline
 	built.GitHubAPIBase = boot.GitHubAPIBase
 	built.ResultsGitHubTokenSource = boot.ResultsGitHubTokenSource

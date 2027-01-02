@@ -189,7 +189,7 @@ func TestGoogleAccountWithARefusedMintIsAnErrorAndNoFallback(t *testing.T) {
 	metadata := ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
 	const refusal = `{"error":{"code":403,"message":"Permission 'iam.serviceAccounts.getOpenIdToken' denied on resource (or it may not exist).","status":"PERMISSION_DENIED"}}`
-	iam.AnswersStatus(http.StatusForbidden, refusal+strings.Repeat(" ", 512)+"past-the-cut")
+	iam.AnswersStatus(http.StatusForbidden, refusal)
 	account := mintingAccount(iam)
 
 	token, err := account.Read()
@@ -205,8 +205,8 @@ func TestGoogleAccountWithARefusedMintIsAnErrorAndNoFallback(t *testing.T) {
 			t.Errorf("the error %q does not carry %q", text, want)
 		}
 	}
-	if strings.Contains(text, "past-the-cut") {
-		t.Errorf("the error %q carries Google's body past 512 bytes", text)
+	if strings.Contains(text, "getOpenIdToken") {
+		t.Errorf("the error %q carries the text of Google's answer, where it names the status and the registered code alone", text)
 	}
 	for _, held := range []string{ciphertokentest.MetadataAccessBearer, ciphertokentest.MetadataIdentityToken} {
 		if strings.Contains(text, held) {

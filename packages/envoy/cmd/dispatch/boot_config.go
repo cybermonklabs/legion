@@ -88,6 +88,7 @@ type bootConfig struct {
 	EnvoyToken               string
 	EnvoyAccountTokenFile    string
 	EnvoyGoogleAudience      string
+	EnvoyMintedIdentity      dispatchenvoy.MintedIdentity
 	EnvoyCallDeadline        clock.Deadline
 	RoleHolderWindows        roleresolution.Windows
 	identityBootConfig

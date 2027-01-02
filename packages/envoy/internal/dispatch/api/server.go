@@ -110,13 +110,18 @@ type DepsInput struct {
 	// EnvoyGoogleAudience is the audience of the identity token the metadata server mints for
 	// Dispatch's Google Cloud machine (cmd/dispatch: ENVOY_ACCOUNT_GOOGLE_AUDIENCE), which every
 	// listener call presents in EnvoyToken's place (envoy.WithGoogleIdentity); empty presents none.
-	// With neither it nor EnvoyAccountTokenFile, Dispatch presents no identity and refuses every
-	// send and every publish for a role (envoy.ErrNoListenerIdentity): every send carries the
-	// source dispatch, which the listener takes from Dispatch's identity alone, and a publish for a
-	// role no live session holds whose project answers carries that source and the post it
-	// delivers, so the listener keeps it and tells Dispatch the end of its copy's hour
+	// With none of it, EnvoyAccountTokenFile and EnvoyMintedIdentity, Dispatch presents no identity
+	// and refuses every send and every publish for a role (envoy.ErrNoListenerIdentity): every send
+	// carries the source dispatch, which the listener takes from Dispatch's identity alone, and a
+	// publish for a role no live session holds whose project answers carries that source and the
+	// post it delivers, so the listener keeps it and tells Dispatch the end of its copy's hour
 	// (publishForRole).
 	EnvoyGoogleAudience string
+	// EnvoyMintedIdentity is the Google service account and audience of the identity token IAM
+	// Credentials mints for Dispatch (cmd/dispatch: ENVOY_ACCOUNT_ID_TOKEN_ACCOUNT and
+	// ENVOY_ACCOUNT_ID_TOKEN_AUDIENCE), which every listener call presents in EnvoyToken's place
+	// (envoy.WithMintedIdentity); the zero value presents none.
+	EnvoyMintedIdentity envoy.MintedIdentity
 	// EnvoyTimeout replaces the listener client's window. Zero keeps the client's own default;
 	// a test exercising a receipt timeout sets a short one rather than waiting that out.
 	EnvoyTimeout time.Duration
@@ -235,6 +240,9 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		}
 		if input.EnvoyGoogleAudience != "" {
 			options = append(options, envoy.WithGoogleIdentity(input.EnvoyGoogleAudience))
+		}
+		if input.EnvoyMintedIdentity.Named() {
+			options = append(options, envoy.WithMintedIdentity(input.EnvoyMintedIdentity))
 		}
 		if input.EnvoyTimeout > 0 {
 			options = append(options, envoy.WithTimeout(input.EnvoyTimeout))

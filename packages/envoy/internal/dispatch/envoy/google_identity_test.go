@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -76,7 +77,7 @@ func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testin
 		server := httptest.NewServer(http.HandlerFunc(metadata.serve))
 		defer server.Close()
 		t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(server.URL, "http://"))
-		if err := CheckGoogleIdentity(context.Background()); err != nil {
+		if err := CheckGoogleIdentity(context.Background(), config.DispatchGoogleAudienceEnvVar); err != nil {
 			t.Fatalf("control: the start-time check on a machine with a metadata server: %v", err)
 		}
 		client := New(listener.URL, WithGoogleIdentity("envoy-listener"), WithToken("shared"))
@@ -112,7 +113,7 @@ func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testin
 
 	t.Run("a machine with no metadata server refuses to start, naming the setting", func(t *testing.T) {
 		t.Setenv(googleidentity.MetadataHostVar, testport.Refused(t))
-		err := CheckGoogleIdentity(context.Background())
+		err := CheckGoogleIdentity(context.Background(), config.DispatchGoogleAudienceEnvVar)
 		if !errors.Is(err, googleidentity.ErrNoMetadataServer) || !strings.Contains(err.Error(), "ENVOY_ACCOUNT_GOOGLE_AUDIENCE") {
 			t.Fatalf("the start-time check with no metadata server = %v, want ErrNoMetadataServer naming ENVOY_ACCOUNT_GOOGLE_AUDIENCE", err)
 		}

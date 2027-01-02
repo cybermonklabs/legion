@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	envoyconfig "github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -197,6 +198,8 @@ var configCheckCases = map[string]configCheckCase{
 	"ENVOY_URL":                                  {"https://user:secret@issuer.example", nil},
 	"ENVOY_ACCOUNT_TOKEN_FILE":                   {"unread-on-purpose", map[string]string{"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": "audience"}},
 	"ENVOY_ACCOUNT_GOOGLE_AUDIENCE":              {"invalid-secret", map[string]string{"ENVOY_ACCOUNT_TOKEN_FILE": "unread-on-purpose"}},
+	envoyconfig.DispatchIDTokenAccountEnvVar:     {"invalid-secret", nil},
+	envoyconfig.DispatchIDTokenAudienceEnvVar:    {"invalid-secret", nil},
 	"ENVOY_SESSION_LIVE_WINDOW":                  {"-6572ms", nil},
 	"ENVOY_SESSION_GONE_HORIZON":                 {"-6572ms", nil},
 	"DISPATCH_PROJECT_OWNER_FALLBACK":            {"invalid-secret", nil},
@@ -1574,6 +1577,9 @@ func TestConfigCheckMakesNoNetworkCall(t *testing.T) {
 	requireConfigCheck(t, env, 0, "OK")
 	delete(env, "DISPATCH_SERVED_ORIGINS")
 	env["DISPATCH_FORMER_ORIGINS"] = alias
+	requireConfigCheck(t, env, 0, "OK")
+	delete(env, envoyconfig.DispatchGoogleAudienceEnvVar)
+	env[envoyconfig.DispatchIDTokenAccountEnvVar], env[envoyconfig.DispatchIDTokenAudienceEnvVar] = "iam-must-not-be-called@example.iam.gserviceaccount.com", "audience"
 	requireConfigCheck(t, env, 0, "OK")
 	if n := calls.Load(); n != 0 {
 		t.Errorf("network peers accepted %d connections, want none", n)

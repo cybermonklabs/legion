@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/envoy/clock"
+	envoyconfig "github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -45,8 +46,14 @@ func prepareStartup(build buildOptions) *startupState {
 	runner, leaseCallers, leases, declaredCallers := reserveLeases(boot)
 	logConnectionBudget(boot.ConnectionBudget)
 
-	if boot.EnvoyGoogleAudience != "" {
-		if err := dispatchenvoy.CheckGoogleIdentity(context.Background()); err != nil {
+	for setting, given := range map[string]bool{
+		envoyconfig.DispatchGoogleAudienceEnvVar: boot.EnvoyGoogleAudience != "",
+		envoyconfig.DispatchIDTokenAccountEnvVar: boot.EnvoyMintedIdentity.Named(),
+	} {
+		if !given {
+			continue
+		}
+		if err := dispatchenvoy.CheckGoogleIdentity(context.Background(), setting); err != nil {
 			slog.Error("dispatch: Envoy listener identity", "error", err)
 			os.Exit(1)
 		}

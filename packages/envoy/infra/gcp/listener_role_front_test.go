@@ -26,13 +26,15 @@ func TestDispatchRendersTheListenersRoleFrontOnlyWhenItsInputsAreGiven(t *testin
 
 	args := dispatchArgs()
 	args.ListenerRoleFront, args.ListenerRoleGroup, args.ListenerRolePrincipalPrefix = "enforce", exampleListenerRoleGroup, exampleListenerPrincipalPrefix
+	setListenerIDToken(args)
 	m, err = runDispatch(t, args, true)
 	require.NoError(t, err)
 	env := listenerEnv(t, m)
 	require.Equal(t, "enforce", env["ENVOY_ROLE_FRONT"])
 	require.Equal(t, exampleListenerRoleGroup, env["ENVOY_ROLE_GROUP"])
 	require.Equal(t, exampleListenerPrincipalPrefix, env["ENVOY_ROLE_PRINCIPAL_PREFIX"])
-	require.Equal(t, unset["ENVOY_OIDC_ACCOUNTS"], env["ENVOY_OIDC_ACCOUNTS"], "the role front leaves the listener's own account settings as they are")
+	require.Equal(t, exampleListenerIDTokenAudience, env["ENVOY_OIDC_GOOGLE_AUDIENCE"], "under enforce the listener verifies Dispatch's minted token on the Google pair")
+	require.Equal(t, exampleListenerIDTokenAccount, env["ENVOY_OIDC_GOOGLE_ACCOUNTS"])
 	for _, name := range listenerRoleFrontSettings {
 		require.NotContains(t, appEnv(t, m), name, "the role front is the listener's setting alone")
 	}
@@ -55,6 +57,9 @@ func TestDispatchRendersTheListenersRoleFrontOnlyWhenItsInputsAreGiven(t *testin
 		}},
 		{"a principal prefix with a capital", "listenerRolePrincipalPrefix", "listenerRolePrincipalPrefix must be the lowercase start", func(a *gcp.DispatchArgs) {
 			a.ListenerRolePrincipalPrefix = "WP-"
+		}},
+		{"enforce with no minted identity", "listenerRoleFront", "listenerRoleFront enforce needs listenerIdTokenAccount and listenerIdTokenAudience", func(a *gcp.DispatchArgs) {
+			a.ListenerRoleFront, a.ListenerRoleGroup, a.ListenerRolePrincipalPrefix = "enforce", exampleListenerRoleGroup, exampleListenerPrincipalPrefix
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

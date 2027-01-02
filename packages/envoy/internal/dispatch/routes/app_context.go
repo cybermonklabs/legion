@@ -105,6 +105,7 @@ type AppContextOptions struct {
 	EnvoyToken               string
 	EnvoyAccountTokenFile    string
 	EnvoyGoogleAudience      string
+	EnvoyMintedIdentity      envoy.MintedIdentity
 	EnvoyCallDeadline        clock.Deadline
 	EnvoyDirectory           func(*envoy.Client) envoy.Directory
 	Docs                     docs.API
@@ -213,6 +214,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyToken:               opts.EnvoyToken,
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
+		EnvoyMintedIdentity:      opts.EnvoyMintedIdentity,
 		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
 		EnvoyDirectory:           opts.EnvoyDirectory,
 		Docs:                     opts.Docs,

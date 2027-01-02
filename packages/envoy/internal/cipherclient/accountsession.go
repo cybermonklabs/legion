@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ctxlock"
@@ -99,7 +98,7 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 		if err != nil {
 			return nil, fmt.Errorf("cipherclient: read this host's name, which names the session's runtime: %w", err)
 		}
-		access = oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource())
+		access = MachineAccess()
 	}
 	httpClient := cfg.HTTP
 	if httpClient == nil {
@@ -212,28 +211,6 @@ func (s *AccountSession) liveSession(ctx context.Context) (*accountSession, erro
 	return s.current, nil
 }
 
-type accountIdentity struct {
-	account, audience, iamURL string
-	http                      *http.Client
-	access                    oauth2.TokenSource
-}
-
-func (a accountIdentity) Token(ctx context.Context) (string, string, error) {
-	access, err := a.access.Token()
-	if err != nil {
-		return "", "", fmt.Errorf("read this machine's own access token, which mints the identity token of %s: %w", a.account, err)
-	}
-	token, err := generateIDToken(ctx, a.http, a.iamURL, a.account, a.account, a.audience, access.AccessToken)
-	if err != nil {
-		return "", "", err
-	}
-	return token, oauthwire.SubjectTokenTypeGoogle, nil
-}
-
-func (a accountIdentity) Describe() string {
-	return "the Google identity token of " + a.account
-}
-
 func (s *AccountSession) register(ctx context.Context) (*accountSession, error) {
 	s.current = nil
 	s.registrations++
@@ -244,7 +221,7 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 	if err != nil {
 		return nil, err
 	}
-	identity := accountIdentity{account: s.cfg.Account, audience: audience, iamURL: s.cfg.IAMCredentialsURL, http: s.http, access: s.access}
+	identity := &AccountIdentity{Account: s.cfg.Account, Audience: audience, IAMCredentialsURL: s.cfg.IAMCredentialsURL, HTTP: s.http, Access: s.access}
 	key, err := proof.NewKey()
 	if err != nil {
 		return nil, err
