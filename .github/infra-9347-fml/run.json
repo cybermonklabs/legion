@@ -1,38 +1,33 @@
 {
-  "label": "realhub-1481-overlap",
+  "label": "browser-multiprocess-shard12",
   "brief": {
-    "artifact": "twobuild-realhub-1481-remote-pack-brief@1",
-    "sha256": "f8e37122010fe0db41c928ede585784ef2f9d106721b617dbae5b2b058d54507"
+    "artifact": "Browser multiprocess dashboard shard 12 replay",
+    "sha256": "922309aca50f035df536ffb035a70f7ab829a8300ef68b4f842e858a9047759b"
   },
   "record": [
-    "Third run for row 1481. Run 53247285550 stopped before Bazel: the driver's option allow-list refused --remote_cache_compression, which cybermonklabs/legion #20506 (5da6e949, merged 2027-01-01T10:14:44Z) added to build-service.sh sign-in. Run 53249660064, with the widened driver, ran all three labels remote, uncached and PASSED, but one after the other: testnats 04:59:36.749Z for 3.827 s, realhub 05:00:18.190Z for 42.012 s, listener 05:01:10.506Z for 45.035 s. measure.py ended with 'the realhub action overlapped no remote sibling'.",
-    "Cause, from upstream: Bazel runs a test tagged exclusive-if-local in its exclusive bucket even when the test executes remotely (bazelbuild/bazel#17834, fixed by #29758 and released in 9.4 and 10.0). This tested commit pins Bazel 8.9.0 in .bazelversion, so one invocation cannot place realhub_test beside a sibling. realhub_test carries cpu:16 and exclusive-if-local; listener_serverchange_test carries cpu:1 only.",
-    "So this run keeps the brief's command as its control and adds the arms that settle the question: a-single-three is the brief's invocation unchanged and must reproduce the serial placement; b-single-pair is the same invocation without realhub and must show this client overlapping two remote tests; then c1-realhub and c2-siblings start together in two Bazel servers after a warm-up build, which gives realhub's remote attempt a remote sibling with every tag and target setting intact.",
-    "Each invocation keeps its Build Event Protocol file with the progress events dropped and a count per event key, and Bazel's gRPC log where the client accepts the option. Run 53249660064 recorded 'worker': 'UNKNOWN' for every attempt because Bazel's remote runner never sets the BEP's executionInfo.hostname; ActionResult.execution_metadata.worker in the gRPC log is the only place the worker's name appears.",
-    "Chosen by BUILDS (INFRA-9385 owner). The heap for the concurrent pair is -Xmx4g each, not CI's -Xmx8g, so two Bazel servers fit the 16 GiB client; every other option is the brief's."
+    "Replay the exact source tree from the native shard 12 timeout on the signed CI Buildbarn pool.",
+    "Run the one dashboard shard with its five cases, one uncached attempt, and the existing 60 s action deadline. Retain the test output and worker execution clocks."
   ],
-  "head": "f0fcc5a2beacc5a31b8445ca5b21e54ffb00e016",
-  "second_ref": "0abe9deb01e1f82d73beea3edaf17ac0d1b21833",
+  "head": "580e57f82f64d7492a3c944019490ffefa3be5b4",
+  "second_ref": "008a96296ae2f7f9a79885dcc17f7e5fa2860602",
   "client": {
     "cpus": 4,
     "memory_gib": 16,
     "shm": "1G",
-    "note": "GitHub's standard 4-vCPU, 16 GiB runner with /dev/shm at 1 GiB, the brief's --cpus 4 --mem 16Gi --shm 1Gi on the rocq/legion-ci route."
+    "note": "The GitHub-hosted client reports its allocation. The Buildbarn action uses the CI worker image."
   },
   "inputs": [
     {
-      "artifact": "realhub-1481-overlap-py@1",
-      "file": "realhub-1481-overlap-py",
+      "artifact": "browser-multiprocess-shard12-fml-py@1",
+      "file": "browser-multiprocess-shard12-fml-py",
       "as": "measure.py",
-      "sha256": "3f9e838184d068e085ae538fbc26c7353f84283cde866ef69a795686483e2bc4",
-      "derived_from": "twobuild-realhub-1481-remote-pack-compression-py@1 sha256 26ab121e8a43cf5be4814eb74168b605c3a679cca6e1432f874562fe4316d4e6, which is the brief's twobuild-realhub-1481-remote-pack-py@1 with one pin changed; this file keeps the same checkout check, driver pins, labels and command, and adds the arms and the kept evidence"
+      "sha256": "7b7870f15c27eb3d8ef07be43502f510da26ff8947521db92395a04e9da5c4ec"
     },
     {
       "artifact": "realhub-1481-packed-driver-compression-py@1",
       "file": "realhub-1481-packed-driver-compression-py",
       "as": "packed-reader.py",
-      "sha256": "29fcd126d177884cbf2dc4ae0eedb10ddac684c4d320de69512463d2cafedce4",
-      "derived_from": "full-margin-15272-packed-driver@1 sha256 70f3e0c0a21c5d81210e3dfd197b299c1d7f583d94b9a2c11a778f821e0f7871; only remote_config's allowed set adds --remote_cache_compression"
+      "sha256": "29fcd126d177884cbf2dc4ae0eedb10ddac684c4d320de69512463d2cafedce4"
     },
     {
       "artifact": "full-margin-packed-helpers-py@1",
@@ -41,19 +36,8 @@
       "sha256": "76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90"
     }
   ],
-  "argv": [
-    "/work/in/measure.py",
-    "--inputs",
-    "/work/in",
-    "--out",
-    "/work/tmp/art/realhub-1481-overlap"
-  ],
-  "out": "/work/tmp/art/realhub-1481-overlap",
-  "arms": [
-    "a-single-three",
-    "b-single-pair",
-    "c1-realhub",
-    "c2-siblings"
-  ],
+  "argv": ["/work/in/measure.py"],
+  "out": "/work/tmp/art/browser-multiprocess-shard12",
+  "arms": ["replay"],
   "deadline_seconds": 7200
 }

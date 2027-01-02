@@ -1,0 +1,219 @@
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import runpy
+import shutil
+import subprocess
+import tempfile
+from uuid import uuid4
+from zipfile import BadZipFile, ZipFile
+import zlib
+
+HEAD = '580e57f82f64d7492a3c944019490ffefa3be5b4'
+PARENT = '41df4939a14e6a1b611189e20164e120fc99c24c'
+TREE = '969c90489b67cec72f75bb9a1ca44346ed687d3d'
+BASE = '008a96296ae2f7f9a79885dcc17f7e5fa2860602'
+TARGET = 'e2e_multiprocess_dashboard_12'
+LABEL = f'//packages/dispatch:{TARGET}'
+DOWNLOAD = rf'--remote_download_regex=.*testlogs/packages/dispatch/{TARGET}/test[.](log|xml|outputs(/.*|_manifest/.*))$'
+RESULT = Path('/work/tmp/art/browser-multiprocess-shard12/replay')
+DRIVER_PINS = {
+    'packed-reader.py': '29fcd126d177884cbf2dc4ae0eedb10ddac684c4d320de69512463d2cafedce4',
+    'packed-helpers.py': '76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90',
+}
+
+
+def worker_times(path, decoder):
+    read_int = decoder['read_varint']
+    read_bytes = decoder['read_proto_bytes']
+    fields = decoder['proto_fields']
+
+    def millis(value):
+        stamp = dict(fields(value))
+        return stamp.get(1, 0) * 1000 + stamp.get(2, 0) // 1_000_000
+
+    rows = []
+    with subprocess.Popen(['zstd', '-dc', str(path)], stdout=subprocess.PIPE) as job:
+        try:
+            while (size := read_int(job.stdout)) is not None:
+                packed = read_bytes(job.stdout, size)
+                if b'TestRunner' not in packed:
+                    continue
+                spawn = dict(fields(dict(fields(packed)).get(7, b'')))
+                if spawn.get(8) != b'TestRunner' or spawn.get(11) != b'remote' or spawn.get(12):
+                    continue
+                metrics = dict(fields(spawn.get(18, b'')))
+                start_ms = millis(metrics.get(20, b''))
+                duration_ms = millis(metrics.get(8, b''))
+                rows.append({'label': spawn[7].decode(), 'start_ms': start_ms,
+                             'end_ms': start_ms + duration_ms, 'duration_ms': duration_ms,
+                             'exit': spawn.get(9, 0), 'status': spawn.get(10, b'').decode()})
+        except Exception:
+            job.kill()
+            raise
+        if job.wait() != 0:
+            raise ValueError('Bazel execution log decompression failed')
+    return rows
+
+
+OUTPUT_ERRORS = (BadZipFile, OSError, RuntimeError, ValueError, subprocess.SubprocessError, zlib.error)
+
+
+def store_output(source, destination, problems):
+    if destination.suffix == '.zip':
+        members = destination.with_suffix('.zip.files')
+        with ZipFile(source) as archive:
+            for entry in archive.infolist():
+                if entry.is_dir():
+                    continue
+                try:
+                    path = PurePosixPath(entry.filename)
+                    if path.is_absolute() or '..' in path.parts or not path.name:
+                        raise ValueError('invalid ZIP member path')
+                    with archive.open(entry) as stream:
+                        store_output(stream, members / path, problems)
+                except OUTPUT_ERRORS as error:
+                    problems.append(f'cannot retain {destination.name}/{entry.filename}: {error}')
+        return
+
+    compressed = subprocess.run(['zstd', '-q', '-c'], input=source.read(),
+                                check=True, stdout=subprocess.PIPE, timeout=60).stdout
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    target = destination.with_name(destination.name + '.zst')
+    pending = target.with_suffix('.zst.partial')
+    try:
+        pending.write_bytes(compressed)
+        pending.replace(target)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def collect_outputs(output, problems):
+    roots = sorted(output.glob(f'execroot/_main/bazel-out/*/testlogs/packages/dispatch/{TARGET}'))
+    destination = RESULT / 'testlogs' / 'packages' / 'dispatch' / TARGET
+    if len(roots) != 1:
+        problems.append(f'{LABEL}: expected one test output directory, found {len(roots)}')
+    for root in roots:
+        target = destination if len(roots) == 1 else destination / root.parents[3].name
+        files = [root / 'test.log', root / 'test.xml',
+                 *(root / 'test.outputs').rglob('*'), *(root / 'test.outputs_manifest').rglob('*')]
+        for path in files:
+            if not path.is_file() or path.is_symlink():
+                continue
+            relative = path.relative_to(root)
+            try:
+                with path.open('rb') as source:
+                    store_output(source, target / relative, problems)
+            except OUTPUT_ERRORS as error:
+                problems.append(f'cannot retain {relative}: {error}')
+
+    files = sorted(str(path.relative_to(destination)) for path in destination.rglob('*.zst'))
+    names = {Path(path).name for path in files}
+    missing = [name for name in ('test.log', 'test.xml', 'playwright-report.json')
+               if name + '.zst' not in names]
+    if not any(name.endswith('.trace.zst') for name in names):
+        missing.append('Playwright trace')
+    if 'test.log' in missing:
+        problems.append(f'{LABEL}: missing test.log')
+    return files, missing
+
+
+def collect(private, output, status, helper):
+    bep = private / 'bep.json'
+    evidence = helper['read_bep'](bep, HEAD, [LABEL], False)
+    attempts, problems = evidence['tests'], evidence['problems']
+    for item in attempts:
+        item.pop('hostname')
+        if (item['run'], item['attempt'], item['shard']) != (1, 1, 1):
+            problems.append(f"unexpected attempt identity for {item['label']}")
+
+    if bep.is_file():
+        with bep.open() as source, (RESULT / 'bep.json').open('w') as target:
+            for line in source:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                identity = event.get('id', {})
+                if 'testResult' in identity:
+                    result = event['testResult']
+                    result.pop('testActionOutput', None)
+                    result.get('executionInfo', {}).pop('hostname', None)
+                elif not {'buildMetadata', 'buildFinished'}.intersection(identity):
+                    continue
+                target.write(json.dumps(event) + '\n')
+
+    clocks = []
+    compact = private / 'test-exec.binpb.zst'
+    if compact.is_file() and compact.stat().st_size:
+        try:
+            decoder = runpy.run_path('.github/scripts/test-target.py')
+            clocks = worker_times(compact, decoder)
+        except (OSError, ValueError) as error:
+            problems.append(f'compact execution log: {error}')
+    if [item['label'] for item in clocks] != [LABEL]:
+        problems.append('compact worker log lacks one exact uncached shard 12 action')
+    if any(not row['start_ms'] or not row['duration_ms'] for row in clocks):
+        problems.append('one or more worker spans lack execution clocks')
+
+    stored, missing = collect_outputs(output, problems)
+
+    with (private / 'build.log').open(errors='replace') as console:
+        digests = sorted({found[0] for line in console for found in re.finditer(
+            r'rocq/legion-ci/blobs/sha256/historical_execute_response/[a-f0-9]{64}-[0-9]+/', line)})
+    (RESULT / 'receipt.json').write_text(json.dumps({
+        'revision': HEAD, 'tree': TREE, 'parent': PARENT, 'comparison_base': BASE,
+        'labels': [LABEL], 'action_timeout_s': 60, 'route': 'rocq/legion-ci',
+        'bazel_exit': status, 'build_finished': evidence['exit'], 'attempts': attempts,
+        'worker_times': clocks, 'historical_execute_responses': digests, 'problems': problems,
+        'test_outputs': stored, 'missing_test_outputs': missing,
+    }, indent=2) + '\n')
+    return status or int(bool(problems))
+
+
+def run():
+    commit = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD'], text=True, timeout=25)
+    actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True, timeout=25).strip()
+    parents = [line[7:] for line in commit.split('\n\n', 1)[0].splitlines() if line.startswith('parent ')]
+    tree = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], text=True, timeout=25).strip()
+    if (actual, tree, parents) != (HEAD, TREE, [PARENT]):
+        raise ValueError('wrong shard 12 checkout, parent or tree')
+    if Path('.bazelversion').read_text().strip() != '8.9.0':
+        raise ValueError('wrong Bazel pin')
+    inputs = Path(__file__).resolve().parent
+    authorization = runpy.run_path(str(inputs / 'packed-reader.py'))
+    helper = runpy.run_path(str(inputs / 'packed-helpers.py'))
+    flags_path = Path(os.environ['LEGION_CI_REMOTE_FLAGS_FILE'])
+    remote = authorization['remote_config'](flags_path)
+    bazel = shutil.which('bazel')
+    if bazel is None:
+        raise ValueError('pinned Bazel is unavailable')
+    RESULT.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(prefix='browser-buildbarn-', dir='/work/tmp') as directory:
+        private = Path(directory)
+        snapshots, output = private / 'snapshots', private / 'bazel-output'
+        resolved = subprocess.run(['git', 'cat-file', '-e', f'{BASE}^{{commit}}'], timeout=25)
+        if resolved.returncode:
+            subprocess.run(['git', 'fetch', '--depth=1', '--no-tags', '--no-write-fetch-head',
+                            os.environ['RT_SECOND_ROOT'], BASE], check=True, timeout=180)
+        subprocess.run(['python3', '-I', 'bazel/stage-change-base.py', BASE, str(snapshots)],
+                       check=True, timeout=900)
+        command = helper['startup_args'](bazel, output) + helper['test_args'](
+            sha=HEAD, base=BASE, snapshots=snapshots, repo_cache=private / 'repo-cache',
+            invocation=str(uuid4()), bep=private / 'bep.json', exec_log=private / 'test-exec.binpb.zst',
+            remote=remote, names=[LABEL], dry_run=False)
+        command[command.index('--jobs=256')] = '--jobs=8'
+        command.insert(command.index('--'), DOWNLOAD)
+        with (private / 'build.log').open('wb') as log:
+            try:
+                status = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=5400).returncode
+            except subprocess.TimeoutExpired:
+                status = 124
+        return collect(private, output, status, helper)
+
+
+if __name__ == 'preflight':
+    (Path(os.environ['RUNNER_TEMP']) / 'fml' / 'refresh.log').symlink_to('/dev/null')
+elif __name__ == '__main__':
+    raise SystemExit(run())
