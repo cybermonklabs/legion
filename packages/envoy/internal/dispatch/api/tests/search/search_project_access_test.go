@@ -718,7 +718,7 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 	t.Run("an ask block's check", func(t *testing.T) {
 		spec := strings.TrimPrefix(held.Items["OPEN"][1], "document ")
 		for _, writer := range []string{"bob", "alice"} {
-			response := apitest.DispatchRequest(t, held.Handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits",
+			response := apitest.DispatchRequest(t, held.Handler, http.MethodPost, "/api/v2/artifacts/"+spec+"/edits",
 				apitest.InsertAtEnd(":::ask{#asked-by-"+writer+"}\n"+apitest.ProjectAccessWord+"\n:::"), writer)
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s adds an ask block to OPEN-1's spec: status=%d body=%s", writer, response.Code, response.Body.String())
