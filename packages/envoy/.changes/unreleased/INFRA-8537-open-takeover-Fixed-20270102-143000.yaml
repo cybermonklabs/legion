@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Where an agent goes back to the old mail path before the mail of its earlier session has come over,
+  as soon after a `/clear`, the command now says that it is not known whether unread mail stays behind,
+  and the agent's letter says that there may be some. Before, both said nothing, and messages to the
+  earlier session or to its task subagents were lost without a word.
+time: 2027-01-02T14:30:00Z
+custom:
+  Issue: INFRA-8537-open-takeover

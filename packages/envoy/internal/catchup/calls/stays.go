@@ -47,7 +47,11 @@ func (m *moveEndCall) finds(ctx context.Context, at lists.State, handedOver bool
 	if err != nil {
 		return false
 	}
-	boxes, here, err := m.boxesBehind(ctx, own, names)
+	read, err := m.settleReplaced(ctx, m.store, own, own.Record.Unfinished)
+	if err != nil {
+		return false
+	}
+	boxes, err := m.boxesBehind(ctx, read)
 	if err != nil {
 		return false
 	}
@@ -64,7 +68,8 @@ func (m *moveEndCall) finds(ctx context.Context, at lists.State, handedOver bool
 	if err != nil {
 		return false
 	}
-	viewer := copies.Viewer{Reader: readerOf(own, scope, names, here), MayFollow: m.settings.MayFollow}
+	known = known && !m.takeoverIsOpen(ctx, asker{at: own, scope: scope, began: m.settings.Clock.Now()}, names, read)
+	viewer := copies.Viewer{Reader: readerOf(own, scope, names, leadingHere(read)), MayFollow: m.settings.MayFollow}
 	noted, page := found.lost, m.store.OpenMailboxPage(own.Mailboxes)
 	for _, each := range append(boxes, box) {
 		known = m.goesThrough(ctx, page, viewer, each, found) && known
@@ -77,30 +82,53 @@ func (m *moveEndCall) finds(ctx context.Context, at lists.State, handedOver bool
 	return known
 }
 
-func (m *moveEndCall) boxesBehind(ctx context.Context, own lists.State, names lists.Names) (boxes []*mailbox, here []string, err error) {
-	read, err := m.settleReplaced(ctx, m.store, own, own.Record.Unfinished)
-	if err != nil {
-		return nil, nil, err
+func (m *moveEndCall) takeoverIsOpen(ctx context.Context, by asker, names lists.Names, read []replaced) bool {
+	noted, back, own := map[string]bool{}, map[string]bool{}, map[string]bool{by.at.Session: true}
+	for _, each := range read {
+		noted[each.Session] = true
 	}
+	var gone []string
+	for _, name := range names.Sessions {
+		back[name.Session], own[name.Session] = name.BackBy != 0, name.BackBy == 0
+		if name.BackBy == 0 && !name.Led && !noted[name.Session] {
+			gone = append(gone, name.Session)
+		}
+	}
+	lost := slices.DeleteFunc(slices.Clone(read), func(each replaced) bool { return each.End.End != "" || back[each.Session] })
+	waits, _ := gather(ctx, lost, func(ctx context.Context, each replaced) (bool, error) {
+		switch m.judgeName(ctx, m.store, by, each).word.Status {
+		case native.SessionReplacedStatusLater, native.SessionReplacedStatusTryAgain, wordWrite:
+			return true, nil
+		}
+		return false, nil
+	})
+	asked, err := gather(ctx, gone, func(ctx context.Context, name string) (bool, error) {
+		at, look, err := m.store.ReadLook(ctx, name)
+		return at.Value.Data != nil && slices.ContainsFunc(forms.Look(look).Sessions(), func(session string) bool { return own[session] }), err
+	})
+	return err != nil || slices.Contains(waits, true) || slices.Contains(asked, true)
+}
+
+func (m *moveEndCall) boxesBehind(ctx context.Context, read []replaced) (boxes []*mailbox, err error) {
 	for _, each := range read {
 		finished, _, err := each.finished(m.settings.Clock.Now().UnixMilli())
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if finished {
 			continue
 		}
 		if each.At.State, err = m.settings.Keeper.Cut(ctx, m.store, each.At.State, nil); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		box, err := newMailbox(each.At.State, false)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		box.replaced = each
 		boxes = append(boxes, box)
 	}
-	return boxes, leadingHere(read), nil
+	return boxes, nil
 }
 
 func (m *moveEndCall) goesThrough(ctx context.Context, page *stores.MailboxPage, viewer copies.Viewer, box *mailbox, found *stayingMail) (known bool) {

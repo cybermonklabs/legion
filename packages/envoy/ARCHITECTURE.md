@@ -363,7 +363,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The tool names the entry that it has read, so a list that came in between is never ended unseen, and a repeat of the same change finds its own end and writes nothing.
   Over a handover, the session that reads the mail gets the gap `went_back` first, and its names say by which change each session went back: else it would ask for that mail again.
   The handovers of the sessions that it had replaced stand on, so they lead to it again if it moves over within 72 hours.
-  The end never waits for the count of the mail that stays: until fan-out has passed the end and each handover that leads to this session, and wherever something cannot be read or judged, the answer says that the count is not known.
+  The end never waits for the count of the mail that stays: until fan-out has passed the end and each handover that leads to this session, while the mail of an earlier session has not come over yet, and wherever something cannot be read or judged, the answer says that the count is not known.
 
 - Four duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.

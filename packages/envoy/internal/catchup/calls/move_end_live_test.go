@@ -193,6 +193,61 @@ func TestTheToolHearsOfMailForASubagentOfAReplacedSession(t *testing.T) {
 	}
 }
 
+func TestTheCountIsNotKnownWhileATakeoverIsOpen(t *testing.T) {
+	const session, first = "ses_s", "ses_a"
+	asks := func(s *stocked) {
+		s.starts(session, first)
+		s.hearsLater(session, first)
+		s.namesStand(session, nil, first)
+	}
+	leavesTheRecord := func(s *stocked) {
+		asks(s)
+		s.stands(session)
+		s.namesStand(session, []int{0}, first)
+		s.advance(time.Minute)
+		s.stands(session)
+		s.namesStand(session, nil)
+	}
+	isUnknown := func(s *stocked) {
+		require.Equal(s.t, native.SessionReplaced{Status: native.SessionReplacedStatusUnknown}, s.asksFor(session, first)[first])
+	}
+	none := native.MoveEndLeft{Known: true, Sessions: []string{}, Senders: []string{}}
+	for _, row := range []struct {
+		name string
+		set  func(s *stocked)
+		want native.MoveEndLeft
+	}{
+		{"the earlier session is still there", asks, native.MoveEndLeft{}},
+		{"its name has left the session's record after two looks", leavesTheRecord, native.MoveEndLeft{}},
+		{"it has gone, and nobody has its mail yet", func(s *stocked) { asks(s); s.leaves(first) }, native.MoveEndLeft{}},
+		{"a session before it is still there, and its request went over with it", func(s *stocked) {
+			const before = "ses_0"
+			s.starts(session, first, before)
+			s.hearsLater(first, before)
+			s.leaves(first)
+			s.takes(session, first)
+			s.changeRecord(session, func(record *stores.Session) { record.Unfinished = nil })
+			s.isLookedFor(before, first)
+		}, native.MoveEndLeft{}},
+		{"it is another person's", func(s *stocked) { s.starts(session); s.belongsToAnother(first); isUnknown(s) }, none},
+		{"it was never on the new path", func(s *stocked) { s.starts(session); isUnknown(s) }, none},
+		{"it went back itself", func(s *stocked) {
+			asks(s)
+			s.keepsNames(session, func(value *stores.Replaced) { value.Sessions[0].BackBy = 7 }, first)
+		}, none},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := startHandovers(t)
+			s.listsPrivate()
+			row.set(s)
+			s.holds(first, nil)
+			s.fanoutPasses(s.lastNumber())
+			request := native.MoveEndRequest{Entry: s.standsLast(session), CountOnly: true}
+			require.Equal(t, row.want, *s.endsByMove(session, request).Left)
+		})
+	}
+}
+
 func TestTheCountWaitsUntilFanoutHasPassedTheHandoverOfAReplacedSession(t *testing.T) {
 	s := startHandovers(t)
 	const session, replaced = "ses_s", "ses_a"
