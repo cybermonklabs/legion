@@ -201,7 +201,7 @@ func ChildArchitectRetryAt(deps *Deps, c Claim, earlierFailures int) (time.Time,
 	if base <= 0 || c.FailedAt.IsZero() {
 		return time.Time{}, false
 	}
-	due := c.FailedAt.Add(backoff.Step(base, earlierFailures+1))
+	due := c.FailedAt.Add(backoff.Step(base, 1))
 	return due, deps.Clock.Now().Before(due)
 }
 
