@@ -8,7 +8,12 @@ import { issue } from "../margin/margin-fixture";
 import { issueMarginCommentsKey } from "../margin/useMarginItems";
 import { DrawerDock } from "./DrawerDock";
 import { useDrawerPage } from "./drawer-page";
-import { MarginSlotProvider, useFillMarginSlot, useMarginDrawerState } from "./margin-slot";
+import {
+  MarginSlotProvider,
+  OPEN_UNSEEN_MS,
+  useFillMarginSlot,
+  useMarginDrawerState,
+} from "./margin-slot";
 
 export function detailsDrawerClient(): QueryClient {
   const queryClient = new QueryClient({
@@ -71,4 +76,35 @@ export function DetailsDrawerPane({ children }: { children: ReactNode }): ReactN
   const fill = useCallback(() => <div ref={attach} />, [attach]);
   useFillMarginSlot(fill);
   return createPortal(children, stage);
+}
+
+export interface HeldUnseenWindow {
+  readonly armed: () => number;
+  readonly end: () => void;
+  readonly mockRestore: () => void;
+}
+
+export function holdUnseenWindow(): HeldUnseenWindow {
+  const own = Object.getOwnPropertyDescriptor(window, "setTimeout");
+  const realTimeout = window.setTimeout.bind(window);
+  const ends: (() => void)[] = [];
+  let armed = 0;
+  window.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
+    if (delay !== OPEN_UNSEEN_MS || typeof handler !== "function") {
+      return realTimeout(handler, delay, ...rest);
+    }
+    armed += 1;
+    ends.push(() => handler());
+    return -armed;
+  }) as typeof window.setTimeout;
+  return {
+    armed: () => armed,
+    end: () => {
+      for (const seen of ends.splice(0)) seen();
+    },
+    mockRestore: () => {
+      if (own === undefined) Reflect.deleteProperty(window, "setTimeout");
+      else Object.defineProperty(window, "setTimeout", own);
+    },
+  };
 }
