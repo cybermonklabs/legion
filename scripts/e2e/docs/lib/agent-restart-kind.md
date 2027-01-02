@@ -51,7 +51,9 @@ In `create-refused` and `old-pod-stays`, the controller must get one notice afte
 The notice must name the issue, the pod, its node and the last error.
 In `create-refused` there is no pod on a node, so the notice only has to say something about the node.
 The script holds the agent of the controller as soon as the notice is there, because it could otherwise act by itself.
-It then waits two more failures long for a second notice.
+It then waits two more failures long.
+The daemon sends a notice only to an agent that answers, so a second one waits while the controller is held.
+So the script reads the agent and its pod, lets the controller go on, and reads what was sent 3 minutes later.
 The architect may get a word of its own, and the script does not judge it.
 
 ## Controls

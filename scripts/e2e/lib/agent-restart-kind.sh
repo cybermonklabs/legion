@@ -258,7 +258,9 @@ kind_freezes() {
   else
     kind_until_told
     [ -z "$held" ] || [ "$what" = launcher-lock ] || kind_thaws
-    take published work pod claims
+    take work pod claims
+    kind_lets_go
+    take published
   fi
 }
 
@@ -291,11 +293,22 @@ kind_until_told() {
   done
 }
 
+# kind_lets_go: the daemon sends a notice only to an agent that answers, so a second notice waits while the controller is
+# held.
+kind_lets_go() {
+  [ -n "$held" ] || return 0
+  staging "do" controller go-on >/dev/null || unknown "the controller is still held"
+  held=''
+  sleep 180
+}
+
 kind_cannot_start() {
   kind_faulty=yes
   kind_fault "$what" on "$(jq -r .name "$dir/pod-before.json")" >"$dir/fault.json" || unknown "the fault did not act"
   kind_until_told
-  take published work pod claims
+  take work pod claims
+  kind_lets_go
+  take published
 }
 
 kind_off() {
