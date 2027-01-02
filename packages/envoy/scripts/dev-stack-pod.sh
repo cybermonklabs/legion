@@ -147,7 +147,7 @@ build_web() (
   cd "$REPO_ROOT"
   if web_is_built; then exit 0; fi
   bun install --frozen-lockfile --ignore-scripts
-  cd packages/dispatch
+  cd "$REPO_ROOT/packages/dispatch"
   bun run build:contracts
   bun run build:web
 ) >&2
@@ -238,6 +238,7 @@ esac
 KUBE=(kubectl ${DEV_STACK_CONTEXT:+--context="$DEV_STACK_CONTEXT"} -n "$DEV_STACK_NAMESPACE")
 MINUTES=""
 BINARIES=""
+BUILD_DIR=""
 if [ "$COMMAND" != list ]; then
   LC_ALL=C
   [[ "${1:-}" =~ ^[a-z0-9]([-a-z0-9]{0,48}[a-z0-9])?$ ]] ||
