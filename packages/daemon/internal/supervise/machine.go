@@ -572,6 +572,7 @@ var ErrOtherDelivery = errors.New("the claim's row holds another delivery")
 var ErrEvicted = errors.New("the machine of a claim that is over was evicted")
 
 type Machine struct {
+	endedTasks int
 	mu              sync.Mutex
 	ctx             context.Context
 	deps            Deps
@@ -1739,6 +1740,10 @@ func (m *Machine) markTaskProcessQueued() {
 }
 
 func (m *Machine) queueEndedTaskProcess(ctx context.Context) error {
+	m.endedTasks++
+	if m.exhausts() && m.endedTasks >= m.deps.Limits.PromptFailures*m.deps.Limits.PromptRetires {
+		return m.persistEndedClaim(ctx, StateExhausted, CausePromptRetiresExhausted, "prompt retirements ran out")
+	}
 	m.markTaskProcessQueued()
 	return m.durableWrite(ctx, StateQueued, m.persist)
 }
