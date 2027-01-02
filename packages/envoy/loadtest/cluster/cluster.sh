@@ -754,10 +754,10 @@
 #       --merges-per-day or on a copy with no --github-fake is refused before anything is made.
 #       Before any load, loadgen start-tables writes <step>/start-tables.json: how many rows
 #       search_items_unwritten holds, and how many documents have a row in document_scope_questions.
-#       Its settings give DISPATCH_POOL_SIZE_SHARED, DISPATCH_SEARCH_INDEX_JOINS, DISPATCH_SEARCH_ITEMS_WRITERS and DISPATCH_SEARCH_PAGES_WARM_BYTES of each
+#       Its settings give DISPATCH_MEANING_SLOTS, DISPATCH_POOL_SIZE_SHARED, DISPATCH_SEARCH_INDEX_JOINS, DISPATCH_SEARCH_ITEMS_WRITERS and DISPATCH_SEARCH_PAGES_WARM_BYTES of each
 #       Dispatch Deployment as the cluster holds them, not as the run was given them ("not set" where
 #       the Deployment does not name one), and the database's answer for
-#       pg_textsearch.memtable_pages_threshold. A Deployment that holds another value of these four
+#       pg_textsearch.memtable_pages_threshold. A Deployment that holds another value of these five
 #       than the run was given, or that can't be read where the run was given one, ends the run before its load.
 #       A build that lists DISPATCH_SEARCH_KEYWORD_LIST in its settings is given it at one (an up
 #       --dispatch-env overrides that). At one, its worker starts before its other servers, and neither those
@@ -2851,7 +2851,7 @@ START_TABLES_BEFORE_JOB=before-worker-tables START_TABLES_BEFORE=/work/before-wo
 START_TABLES_WORKER_JOB=worker-start-tables START_TABLES_WORKER=/work/worker-start-tables.json
 START_TABLES_LIMIT_SECONDS=1800 START_TABLES_MARGIN_SECONDS=600 LOAD_START_TABLES_WAIT=60s
 DECISIONS_STEP_FILE=decisions-step.json
-SERVER_SETTINGS_FILE=server-settings.json SERVER_SETTINGS='["DISPATCH_POOL_SIZE_SHARED", "DISPATCH_SEARCH_INDEX_JOINS", "DISPATCH_SEARCH_ITEMS_WRITERS", "DISPATCH_SEARCH_PAGES_WARM_BYTES"]'
+SERVER_SETTINGS_FILE=server-settings.json SERVER_SETTINGS='["DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_SEARCH_INDEX_JOINS", "DISPATCH_SEARCH_ITEMS_WRITERS", "DISPATCH_SEARCH_PAGES_WARM_BYTES"]'
 DECISIONS_STEP_LIMIT_SECONDS=1800 DECISIONS_STEP_JOBS_SECONDS=120 DECISIONS_STEP_POLL_SECONDS=5
 OBJECT_PASS_FILE=object-pass.json OBJECT_PASS_COLUMN=block_index_event_cursors.object_nodes_finished_at OBJECT_PASS_LINES=null
 # shellcheck disable=SC2016 # awk's variables

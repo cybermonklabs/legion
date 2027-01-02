@@ -74,8 +74,8 @@ args=$(grep -A12 -- '^start-tables-ready ' "$fake/runner-starts")
 grep -qE -- ' -limit 1800s -worker-start /work/worker-start-tables\.json -server-settings /work/steps/ready/server-settings\.json -scope-questions -decisions-step /work/steps/ready/decisions-step\.json -search-read /work/steps/ready/search-read\.json -out /work/steps/ready/start-tables\.json -object-pass /work/steps/ready/object-pass\.json -object-pass-lines \{"lines": 2, "object_nodes": 435, "orphans_gone": 4, "stale_lenses_gone": 0\}$' <<<"$args" ||
   fail "the wait before the load has no limit, does not carry the worker's start or reads no document_scope_questions: $args"
 grep -qE -- '^replay-mix-ready .* -load-start-tables 60s( |$)' "$fake/runner-starts" || fail "the load does not read both tables once more at its start: $(grep '^replay-mix-ready ' "$fake/runner-starts")"
-jq -e '. == {deployments: [{name: "dispatch", settings: {DISPATCH_POOL_SIZE_SHARED: "not set", DISPATCH_SEARCH_INDEX_JOINS: "writes", DISPATCH_SEARCH_ITEMS_WRITERS: "4", DISPATCH_SEARCH_PAGES_WARM_BYTES: "not set"}}]}' "$run_dir/steps/ready/server-settings.json" >/dev/null &&
-  grep -qF 'holds before the load: dispatch DISPATCH_POOL_SIZE_SHARED: not set, DISPATCH_SEARCH_INDEX_JOINS: writes, DISPATCH_SEARCH_ITEMS_WRITERS: 4, DISPATCH_SEARCH_PAGES_WARM_BYTES: not set' "$tmp/out" ||
+jq -e '. == {deployments: [{name: "dispatch", settings: {DISPATCH_MEANING_SLOTS: "not set", DISPATCH_POOL_SIZE_SHARED: "not set", DISPATCH_SEARCH_INDEX_JOINS: "writes", DISPATCH_SEARCH_ITEMS_WRITERS: "4", DISPATCH_SEARCH_PAGES_WARM_BYTES: "not set"}}]}' "$run_dir/steps/ready/server-settings.json" >/dev/null &&
+  grep -qF 'holds before the load: dispatch DISPATCH_MEANING_SLOTS: not set, DISPATCH_POOL_SIZE_SHARED: not set, DISPATCH_SEARCH_INDEX_JOINS: writes, DISPATCH_SEARCH_ITEMS_WRITERS: 4, DISPATCH_SEARCH_PAGES_WARM_BYTES: not set' "$tmp/out" ||
   fail "the run's record does not name the settings that the cluster's Deployment holds: $(cat "$run_dir/steps/ready/server-settings.json")"
 jq -e '.servers | length > 0 and all(.[]; .runs_step and .finished_at != null)' "$run_dir/steps/ready/decisions-step.json" >/dev/null ||
   fail "the run's record does not say when each server finished a tick of its decisions step: $(cat "$run_dir/steps/ready/decisions-step.json")"
@@ -121,6 +121,16 @@ jq -e '.deployments[0].settings.DISPATCH_SEARCH_ITEMS_WRITERS == "2"' "$run_dir/
   answer=48
   if (replay_server_settings s) >"$RUN_DIR/said" 2>&1 || ! grep -qF 'replay-mix s: dispatch has DISPATCH_POOL_SIZE_SHARED 48, and the run was given 40; no load was started' "$RUN_DIR/said"; then
     echo "web servers with another pool than the run was given do not end it: $(cat "$RUN_DIR/said")"
+    exit 1
+  fi
+  slots() { jq -n --arg n "$1" '{items: [["dispatch", $n], ["dispatch-worker", "6"] | {metadata: {name: .[0]}, spec: {template: {spec: {containers: [{name: "envoy-dispatch", env: [{name: "DISPATCH_MEANING_SLOTS", value: .[1]}]}]}}}}]}'; }
+  jq -n '{dispatch_env: {DISPATCH_MEANING_SLOTS: "6"}}' >"$STATE"
+  kube_read() { slots "$answer"; }
+  answer=6
+  (replay_server_settings s) >"$RUN_DIR/said" 2>&1 || { echo "the run's own slots end the run: $(cat "$RUN_DIR/said")"; exit 1; }
+  answer=4
+  if (replay_server_settings s) >"$RUN_DIR/said" 2>&1 || ! grep -qF 'replay-mix s: dispatch has DISPATCH_MEANING_SLOTS 4, and the run was given 6; no load was started' "$RUN_DIR/said"; then
+    echo "web servers with other slots than the run was given do not end it: $(cat "$RUN_DIR/said")"
     exit 1
   fi
 ) >"$tmp/out" 2>&1 || fail "the comparison of the servers' settings with the run's is wrong: $(cat "$tmp/out")"

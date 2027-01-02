@@ -171,9 +171,9 @@ So no load starts before `object_nodes_finished_at`, in the row of `block_index_
 A database without that column, the base's control build and `--fleet` are not waited for.
 *start-tables.json*'s `object_pass` says which of the two it was, the age of that end in seconds, and the count and sums of the workers' lines `dispatch: object pass`: on a finished copy no pass writes, so a line before the run's first load says that a fill is missing.
 *start-tables.json* holds each such server's seconds from its start to that line, the time from the worker's start until the count was reached, the count before the load, and how many documents have a row in `document_scope_questions`, which holds no run.
-Its `settings` name `DISPATCH_POOL_SIZE_SHARED`, `DISPATCH_SEARCH_INDEX_JOINS`, `DISPATCH_SEARCH_ITEMS_WRITERS` and `DISPATCH_SEARCH_PAGES_WARM_BYTES` of each Dispatch Deployment as the cluster holds them, "not set" where it names none, and the database's answer for `pg_textsearch.memtable_pages_threshold`.
+Its `settings` name `DISPATCH_MEANING_SLOTS`, `DISPATCH_POOL_SIZE_SHARED`, `DISPATCH_SEARCH_INDEX_JOINS`, `DISPATCH_SEARCH_ITEMS_WRITERS` and `DISPATCH_SEARCH_PAGES_WARM_BYTES` of each Dispatch Deployment as the cluster holds them, "not set" where it names none, and the database's answer for `pg_textsearch.memtable_pages_threshold`.
 SHAPES.md gives them in the run's first row under "Tables that a run's server starts from".
-A Deployment that holds another value of these four than the run was given, or that can't be read where the run was given one, ends the run before its load.
+A Deployment that holds another value of these five than the run was given, or that can't be read where the run was given one, ends the run before its load.
 Between that count and the first request `loadgen run` makes its lists from the copy, which takes up to an hour.
 So with the lists made it counts `search_items_unwritten` once more, waiting at most 60 s for 500 rows, and times about 200 single blocks of `search_items` and its indexes, chosen at random by size (`-load-start-tables`).
 *meta.json*'s `load_start_tables` holds what stood then and each time in microseconds, and no value of it stops or voids a run.
