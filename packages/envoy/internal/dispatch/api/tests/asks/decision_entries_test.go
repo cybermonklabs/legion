@@ -945,18 +945,18 @@ func TestAReadingsTextAndTreeHoldOnlyItsOwnWords(t *testing.T) {
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
 	const (
 		fridayWords = "The agent reads it as **Friday**.\n\nIt ships that day."
-		mondayWords = "The agent reads it as *Monday* in the quote."
+		mondayWords = "The agent reads it as *Monday* in the list item."
 	)
 	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md",
 		"::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#g1}\n"+fridayWords+"\n:::\n::::\n\n"+
-			"> ::::decision{#d2}\n> We ship on Monday.\n>\n> :::reading{#g2}\n> "+mondayWords+"\n> :::\n> ::::\n", nil)
+			"- ::::decision{#d2}\n  We ship on Monday.\n\n  :::reading{#g2}\n  "+mondayWords+"\n  :::\n  ::::\n", nil)
 	choices := apitest.ReadDecisionDocument(t, database, issue.Key, "choices-md")
 	for _, want := range []struct {
 		decision, words string
 		tree            []string
 	}{
 		{"d1", fridayWords, []string{"paragraph: The agent reads it as <strong>Friday</strong>.", "paragraph: It ships that day."}},
-		{"d2", mondayWords, []string{"paragraph: The agent reads it as <emphasis>Monday</emphasis> in the quote."}},
+		{"d2", mondayWords, []string{"paragraph: The agent reads it as <emphasis>Monday</emphasis> in the list item."}},
 	} {
 		node := refs.BlockNodeKind + ":" + choices.Address(want.decision)
 		for _, target := range []string{"/api/v1/issues/" + issue.Key + "/decisions", "/api/v2/issues/" + issue.Key + "/decisions?include=entries"} {
