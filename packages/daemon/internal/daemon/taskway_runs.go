@@ -293,7 +293,7 @@ func (t *taskwayRuns) useCapacityTurnEnds(save func(context.Context, claim.Token
 
 func capacityStatus(statusText string) int {
 	status, err := strconv.Atoi(statusText)
-	if err != nil || strconv.Itoa(status) != statusText || !wakepace.RefusesCapacity(status) {
+	if err != nil || strconv.Itoa(status) != statusText || status != 429 && status < 500 {
 		return 0
 	}
 	return status
