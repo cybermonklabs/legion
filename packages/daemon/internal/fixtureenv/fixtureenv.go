@@ -141,7 +141,7 @@ func realTools(path string) (string, error) {
 		args []string
 		env  []string
 	}{
-		{"git", []string{"-c", "alias.binary=!" + parentExe, "binary"}, []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}},
+		{"git", []string{"-c", "alias.binary=!" + parentExe, "binary"}, []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1"}},
 		{"jj", []string{"util", "exec", "--", "sh", "-c", parentExe}, []string{"JJ_CONFIG=" + emptyConfig}},
 	} {
 		onPath, found := lookpath.On(path, tool.name)
@@ -292,7 +292,7 @@ func Isolated(home string) []string {
 	})
 	env = append(env, Home(home)...)
 	return append(env,
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
 		"GIT_ALLOW_PROTOCOL=file",
 		"GIT_AUTHOR_NAME=Legion test", "GIT_AUTHOR_EMAIL=legion-test@example.invalid",
 		"GIT_COMMITTER_NAME=Legion test", "GIT_COMMITTER_EMAIL=legion-test@example.invalid",

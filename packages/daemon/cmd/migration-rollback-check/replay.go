@@ -526,7 +526,8 @@ func extractTree(ref, destination string, paths ...string) error {
 		return err
 	}
 	defer os.Remove(archive.Name())
-	source := exec.Command("git", append([]string{"archive", "--format=tar", ref}, paths...)...)
+	source := exec.Command("git", append([]string{"-c", "core.attributesFile=" + os.DevNull, "-c", "core.autocrlf=false", "archive", "--format=tar", ref}, paths...)...)
+	source.Env = append(os.Environ(), "GIT_ATTR_NOSYSTEM=1")
 	source.Stdout, source.Stderr = archive, os.Stderr
 	if err := errors.Join(source.Run(), archive.Close()); err != nil {
 		return fmt.Errorf("archive daemon source %s: %w", ref, err)

@@ -3,12 +3,9 @@
 package main
 
 import (
-	"archive/tar"
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"path"
 	"slices"
@@ -393,33 +390,9 @@ func addedNames(stmt *pgquery.Node) []column {
 // previousMigrations returns the text of each migration file of the release at ref, by its path.
 func previousMigrations(ref string) (map[string]string, error) {
 	const dir = daemon + "/internal/store/migrations"
-	files := map[string]string{}
-	listed, err := git("ls-tree", "-z", "--name-only", ref, "--", dir+"/")
-	if err != nil || len(listed) == 0 {
-		return files, err
-	}
-	archive, err := git("archive", "--format=tar", ref, dir)
-	if err != nil {
-		return nil, err
-	}
-	reader := tar.NewReader(bytes.NewReader(archive))
-	for {
-		file, err := reader.Next()
-		if err == io.EOF {
-			return files, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if file.Typeflag != tar.TypeReg || path.Dir(file.Name) != dir || !strings.HasSuffix(file.Name, ".up.sql") {
-			continue
-		}
-		content, err := io.ReadAll(reader)
-		if err != nil {
-			return nil, err
-		}
-		files[file.Name] = string(content)
-	}
+	return treeFiles(ref, dir, func(name string) bool {
+		return path.Dir(name) == dir && strings.HasSuffix(name, ".up.sql")
+	})
 }
 
 // read applies a migration's CREATE FUNCTION and CREATE PROCEDURE statements, its DROP, RENAME and SET

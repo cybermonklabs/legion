@@ -3,7 +3,6 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
 	"cmp"
 	"context"
@@ -24,13 +23,13 @@ const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql
 
 func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
-	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check that only the replay can make")
+	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check that only the replay can make; with --records: check the records as a pull request's static check, which also refuses a record whose file the previous release already has")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
-	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
-	release := flag.Bool("release", false, "with --records: the candidate is a release of main, so a record whose file it lacks fails the check")
+	records := flag.Bool("records", false, "check only the accepted-migration records; with --release or --static, against the previous release and the candidate")
+	release := flag.Bool("release", false, "with --records: check the records as a release of main, which refuses a record when the candidate lacks its file, or lacks its exact bytes where the previous release lacks the file, and names in a warning a record whose file the previous release already has")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--replay | --static] PREVIOUS_RELEASE CANDIDATE")
-		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records [--release] CANDIDATE")
+		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records [--release | --static] PREVIOUS_RELEASE CANDIDATE")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -39,11 +38,17 @@ func main() {
 		return
 	}
 	if *records {
-		if flag.NArg() != 1 || *replay || *static || *apply != "" {
+		if flag.NArg() != 2 || *replay || *release && *static || *apply != "" {
 			flag.Usage()
 			os.Exit(2)
 		}
-		exitOnError(checkRecords(os.Stdout, flag.Arg(0), *release))
+		run := recordsUnchecked
+		if *release {
+			run = recordsOfARelease
+		} else if *static {
+			run = recordsOfAStaticCheck
+		}
+		exitOnError(checkRecords(os.Stdout, flag.Arg(0), flag.Arg(1), run))
 		return
 	}
 	if flag.NArg() != 2 || *apply != "" || *release || *replay && *static {
@@ -79,15 +84,19 @@ func exitOnError(err error) {
 }
 
 func git(args ...string) ([]byte, error) {
-	output, err := exec.Command("git", args...).Output()
+	return gitOutput(exec.Command("git", args...), args[0])
+}
+
+func gitOutput(cmd *exec.Cmd, command string) ([]byte, error) {
+	output, err := cmd.Output()
 	if err == nil {
 		return output, nil
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, bytes.TrimSpace(exit.Stderr))
+		return nil, fmt.Errorf("git %s: %w: %s", command, err, bytes.TrimSpace(exit.Stderr))
 	}
-	return nil, fmt.Errorf("git %s: %w", args[0], err)
+	return nil, fmt.Errorf("git %s: %w", command, err)
 }
 
 func commit(ref string) (string, error) {
@@ -275,27 +284,115 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 }
 
 func daemonSources(ref string) (map[string]string, error) {
-	archive, err := git("archive", "--format=tar", ref, daemon)
+	return treeFiles(ref, daemon, func(name string) bool {
+		return strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
+	})
+}
+
+func treeFiles(ref, dir string, keep func(name string) bool) (map[string]string, error) {
+	tree, err := git("ls-tree", "-r", "-z", "--full-tree", ref, "--", dir)
 	if err != nil {
 		return nil, err
 	}
-	reader := tar.NewReader(bytes.NewReader(archive))
-	sources := map[string]string{}
-	for {
-		file, err := reader.Next()
-		if err == io.EOF {
-			return sources, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if file.Typeflag != tar.TypeReg || !strings.HasSuffix(file.Name, ".go") || strings.HasSuffix(file.Name, "_test.go") {
+	var paths, ids []string
+	for entry := range strings.SplitSeq(string(tree), "\x00") {
+		if entry == "" {
 			continue
 		}
-		content, err := io.ReadAll(reader)
-		if err != nil {
-			return nil, err
+		info, name, _ := strings.Cut(entry, "\t")
+		fields := strings.Fields(info)
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("git ls-tree: cannot read entry %q", entry)
 		}
-		sources[file.Name] = string(content)
+		if fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") || !strings.HasPrefix(name, dir+"/") || !keep(name) {
+			continue
+		}
+		paths = append(paths, name)
+		ids = append(ids, fields[2])
 	}
+	sources := make(map[string]string, len(paths))
+	if len(ids) == 0 {
+		return sources, nil
+	}
+	if err := fetchMissingBlobs(ids); err != nil {
+		return nil, err
+	}
+	read := exec.Command("git", "cat-file", "--batch")
+	read.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
+	output, err := gitOutput(read, "cat-file")
+	if err != nil {
+		return nil, err
+	}
+	for i, name := range paths {
+		header, rest, _ := bytes.Cut(output, []byte{'\n'})
+		fields := strings.Fields(string(header))
+		if len(fields) != 3 || fields[0] != ids[i] || fields[1] != "blob" {
+			return nil, fmt.Errorf("git cat-file --batch: read %q for %s, want the header of blob %s", header, name, ids[i])
+		}
+		size, err := strconv.Atoi(fields[2])
+		if err != nil || size < 0 || size >= len(rest) || rest[size] != '\n' {
+			return nil, fmt.Errorf("git cat-file --batch: cannot read the %s bytes of %s", fields[2], name)
+		}
+		sources[name] = string(rest[:size])
+		output = rest[size+1:]
+	}
+	return sources, nil
+}
+
+func fetchMissingBlobs(ids []string) error {
+	promisors, err := git("config", "--type=bool", "--get-regexp", `^remote\..+\.promisor$`)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var remotes []string
+	for line := range strings.Lines(string(promisors)) {
+		key, ok := strings.CutSuffix(strings.TrimSpace(line), " true")
+		if remote := strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".promisor"); ok && !slices.Contains(remotes, remote) {
+			remotes = append(remotes, remote)
+		}
+	}
+	if len(remotes) == 0 {
+		return nil
+	}
+	present := exec.Command("git", "cat-file", "--batch-check=%(objectname)")
+	present.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	present.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
+	listed, err := gitOutput(present, "cat-file")
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for line := range strings.Lines(string(listed)) {
+		if id, ok := strings.CutSuffix(strings.TrimSpace(line), " missing"); ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	for _, remote := range remotes {
+		var stderr lastBytes
+		fetch := exec.Command("git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-auto-maintenance", "--filter=blob:none", "--stdin", "--end-of-options", remote)
+		fetch.Stdin, fetch.Stderr = strings.NewReader(strings.Join(missing, "\n")+"\n"), &stderr
+		err := fetch.Run()
+		if err == nil {
+			break
+		}
+		fmt.Fprintf(os.Stderr, "git fetch of the missing previous blobs from promisor remote %q failed (%v):\n%s", remote, err, stderr)
+	}
+	return nil
+}
+
+type lastBytes []byte
+
+func (b *lastBytes) Write(p []byte) (int, error) {
+	*b = append(*b, p...)
+	if extra := len(*b) - 64<<10; extra > 0 {
+		*b = (*b)[extra:]
+	}
+	return len(p), nil
 }

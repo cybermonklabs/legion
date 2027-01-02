@@ -20,9 +20,13 @@ import (
 	"strings"
 	"testing"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
 func TestRollbackColumnReads(t *testing.T) {
@@ -419,18 +423,19 @@ func TestAStaticCheckRefusesWhatTheReleaseRefuses(t *testing.T) {
 // run the checker as the wrapper does and read its exit status.
 const runAsChecker = "LEGION_ROLLBACK_CHECK_RUN_MAIN"
 
-func TestMain(m *testing.M) {
-	if os.Getenv(runAsChecker) == "1" {
-		main()
-		os.Exit(0)
+func checkerCopyRefusal() error {
+	if value, ok := os.LookupEnv(runAsChecker); ok {
+		return fmt.Errorf("this process has %s=%s, the marker of a copy of this test binary that runs the checker, yet it runs the tests, so a copy started here could run the tests again", runAsChecker, value)
 	}
-	os.Exit(m.Run())
+	return nil
 }
 
-// TestTheCheckerExitsAsTheWrapperReadsIt runs main() as a process on commits. The wrapper reads only
-// its exit status and output: a static refusal must exit 1, a static run that leaves an index to the
-// replay must exit 0, --replay with --static is a usage error, and a run with neither mode refuses
-// the index that a static run leaves to the replay.
+// TestTheCheckerExitsAsTheWrapperReadsIt runs main() as a process on commits, with no compiled-in
+// record, so a record in accepted.go changes no row. The wrapper reads only its exit status and
+// output: a static refusal must exit 1, a static run that leaves an index to the replay must exit 0,
+// --records --static checks the records as a pull request's static check and exits 0 with no record,
+// --replay with --static, --records with --replay and --records with both --release and --static are
+// usage errors, and a run with neither mode refuses the index that a static run leaves to the replay.
 func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
 	const migration = daemon + "/internal/store/migrations/20990101000001_probe.up.sql"
 	const index = "create index claims_probe on claims (token);\n"
@@ -448,10 +453,16 @@ func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
 			[]string{"--static"}, 1, migration + ": adds a CHECK constraint to public.claims"},
 		{"a static run leaves an index to the replay", index, []string{"--static"}, 0, "Left to the replay, which must pass: 1 index checks"},
 		{"--replay with --static is a usage error", index, []string{"--replay", "--static"}, 2, "usage: migration-rollback-check"},
+		{"--records with --static checks the records", index, []string{"--records", "--static"}, 0, ": no accepted-migration records"},
+		{"--records with --release and --static is a usage error", index, []string{"--records", "--release", "--static"}, 2, "usage: migration-rollback-check"},
+		{"--records with --replay is a usage error", index, []string{"--records", "--replay"}, 2, "usage: migration-rollback-check"},
 		{"a run with neither mode refuses the index", index, nil, 1,
 			"B-tree index claims_probe on public.claims requires PostgreSQL replay to prove column bounds in the previous release"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if err := checkerCopyRefusal(); err != nil {
+				t.Fatal(err)
+			}
 			gitRepository(t, claimsReader, map[string]string{migration: tc.sql})
 			cmd := exec.Command(checker, append(slices.Clone(tc.args), "HEAD~1", "HEAD")...)
 			cmd.Env = append(os.Environ(), runAsChecker+"=1")
@@ -466,6 +477,31 @@ func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
 			if status != tc.status || !strings.Contains(string(output), tc.want) {
 				t.Errorf("migration-rollback-check %s HEAD~1 HEAD = exit %d, %q; want exit %d with %q",
 					strings.Join(tc.args, " "), status, output, tc.status, tc.want)
+			}
+		})
+	}
+}
+
+// TestACopyOfTheCheckerStartsNoCopy runs checkerCopyRefusal, which a test asks before it starts a
+// copy of this test binary as the checker: in a process that carries the checker's marker, with any
+// value, it refuses, names the marker and its value and says that a copy started there could run the
+// tests again, and in a process without the marker it permits the start.
+func TestACopyOfTheCheckerStartsNoCopy(t *testing.T) {
+	publicfixtureenv.Unset(t, runAsChecker)
+	if err := checkerCopyRefusal(); err != nil {
+		t.Fatalf("checkerCopyRefusal without %s = %v, want nil", runAsChecker, err)
+	}
+	for _, value := range []string{"1", "", "0"} {
+		t.Run(fmt.Sprintf("%s=%q", runAsChecker, value), func(t *testing.T) {
+			t.Setenv(runAsChecker, value)
+			if err := checkerCopyRefusal(); err == nil || !strings.Contains(err.Error(), runAsChecker+"="+value+",") ||
+				!strings.Contains(err.Error(), "a copy started here could run the tests again") || strings.Contains(err.Error(), "no TestMain") {
+				t.Errorf("checkerCopyRefusal with %s=%q = %v, want a refusal that names %s=%s and says a copy started here could run the tests again, and no claim about TestMain",
+					runAsChecker, value, err, runAsChecker, value)
+			}
+			publicfixtureenv.Unset(t, runAsChecker)
+			if err := checkerCopyRefusal(); err != nil {
+				t.Fatalf("checkerCopyRefusal once %s is gone = %v, want nil", runAsChecker, err)
 			}
 		})
 	}
@@ -2678,32 +2714,88 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 	}
 }
 
-func gitRepository(t *testing.T, commits ...map[string]string) {
+type fixtureFile struct {
+	content    string
+	executable bool
+	removed    bool
+}
+
+func fixtureFiles(contents map[string]string) map[string]fixtureFile {
+	files := make(map[string]fixtureFile, len(contents))
+	for name, content := range contents {
+		files[name] = fixtureFile{content: content}
+	}
+	return files
+}
+
+func gitRepository(t *testing.T, commits ...map[string]string) string {
+	t.Helper()
+	files := make([]map[string]fixtureFile, len(commits))
+	for i, contents := range commits {
+		files[i] = fixtureFiles(contents)
+	}
+	return gitRepositoryOf(t, files...)
+}
+
+func gitRepositoryOf(t *testing.T, commits ...map[string]fixtureFile) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_ATTR_NOSYSTEM", "1")
 	dir := t.TempDir()
-	run := func(args ...string) {
+	fixture := fixturegit.Isolated(t, t.TempDir())
+	run := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "user.name=test", "-c", "user.email=test@example.com",
-			"-c", "commit.gpgsign=false"}, args...)...)
-		cmd.Dir = dir
-		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %s: %v: %s", args[0], err, output)
-		}
+		return fixture.Run(dir, append([]string{"git", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fileMode=false", "-c", "commit.gpgsign=false"}, args...)...)
 	}
-	run("init", "-q")
+	fixture.Run(dir, fixturegit.InitWorkTree(dir, "main")...)
 	for i, files := range commits {
-		for name, content := range files {
+		for name, file := range files {
 			path := filepath.Join(dir, name)
-			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), 0o644)); err != nil {
+			if file.removed {
+				if file != (fixtureFile{removed: true}) {
+					t.Fatalf("commit %d removes %s and also gives it content or a mode, which a removal ignores", i, name)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			mode := os.FileMode(0o644)
+			if file.executable {
+				mode = 0o755
+			}
+			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(file.content), mode), os.Chmod(path, mode)); err != nil {
 				t.Fatal(err)
 			}
 		}
 		run("add", ".")
+		for name, file := range files {
+			if file.removed {
+				continue
+			}
+			chmod := "--chmod=-x"
+			if file.executable {
+				chmod = "--chmod=+x"
+			}
+			run("update-index", chmod, "--", name)
+		}
 		run("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("commit %d", i))
+		for name, file := range files {
+			if file.removed {
+				continue
+			}
+			mode := "100644"
+			if file.executable {
+				mode = "100755"
+			}
+			if entry := run("ls-tree", "HEAD", "--", name); !strings.HasPrefix(entry, mode+" blob ") {
+				t.Fatalf("commit %d lists %s as %q, want mode %s", i, name, entry, mode)
+			}
+		}
 	}
 	t.Chdir(dir)
+	return dir
 }
 
 func commitAt(t *testing.T, ref string) string {
@@ -2854,12 +2946,12 @@ func TestASecondMigrationsRefusalStillStopsTheCheck(t *testing.T) {
 func TestARecordWhoseFileTheCandidateLacksFailsOnlyAReleaseOfMain(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{daemon + "/internal/store/migrations/20990101000001_probe_note.up.sql": "create table probe_note (note text);\n"})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
-	err := checkRecords(io.Discard, "HEAD", true)
+	err := checkRecords(io.Discard, "HEAD~1", "HEAD", recordsOfARelease)
 	if want := "record 20990101000000 names " + recordedProbe + ", which candidate " + commitAt(t, "HEAD") + " does not have"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("checkRecords for a release of main = %v, want the refusal %q", err, want)
 	}
 	var out strings.Builder
-	if err := checkRecords(&out, "HEAD", false); err != nil {
+	if err := checkRecords(&out, "HEAD~1", "HEAD", recordsUnchecked); err != nil {
 		t.Errorf("checkRecords for another build = %v, want nil", err)
 	}
 	if want := "candidate " + commitAt(t, "HEAD") + " is not a release of main"; !strings.Contains(out.String(), want) {
@@ -2876,11 +2968,11 @@ func TestARecordWhoseFileTheCandidateLacksFailsOnlyAReleaseOfMain(t *testing.T) 
 func TestARecordWhosePathTheCandidateHoldsAsADirectoryFailsOnlyAReleaseOfMain(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe + "/probe.sql": probeSQL})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
-	err := checkRecords(io.Discard, "HEAD", true)
+	err := checkRecords(io.Discard, "HEAD~1", "HEAD", recordsOfARelease)
 	if want := "record 20990101000000 names " + recordedProbe + ", which candidate " + commitAt(t, "HEAD") + " does not have as a regular file"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("checkRecords for a release of main = %v, want the refusal %q", err, want)
 	}
-	if err := checkRecords(io.Discard, "HEAD", false); err != nil {
+	if err := checkRecords(io.Discard, "HEAD~1", "HEAD", recordsUnchecked); err != nil {
 		t.Errorf("checkRecords for another build = %v, want nil", err)
 	}
 	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
@@ -3038,31 +3130,518 @@ func TestARecordDoesNotAcceptItsBytesUnderAnotherName(t *testing.T) {
 	}
 }
 
-// TestTheRecordsCheckFailsOnlyWhenAReleaseOfMainLacksARecordsFile runs checkRecords, the check the
-// release wrapper runs before it skips a candidate that adds no migration. Only a release of main
-// fails for a missing file; a test image of a branch that left main before the recorded migration
-// passes.
-func TestTheRecordsCheckFailsOnlyWhenAReleaseOfMainLacksARecordsFile(t *testing.T) {
+// TestTheRecordsCheckNamesEachRecordThatNoLongerApplies runs checkRecords, the check the release
+// wrapper runs before it skips a candidate that adds no migration, against a previous release and a
+// candidate. A pull request's static check refuses a record whose file the candidate lacks, whose file
+// at the candidate differs from the recorded bytes where the previous release lacks the file, or whose
+// file the previous release already has. A release of main refuses the first two, and names the third
+// in a ::warning:: line and passes, since no later release of main reads that record. The error holds
+// each refusal of the case and no other, and the output holds no other workflow command. Each refusal
+// names the record and says what to do: delete the record, or, for changed bytes, audit them, set the
+// record's SHA-256 to theirs and, where the edit changes an accepted statement, set its findings to
+// the ones the migration check then prints. The test then does what the static check's refusals say,
+// and both records checks pass with no warning, and the whole check of a pull request passes. Any
+// other build passes in each case.
+func TestTheRecordsCheckNamesEachRecordThatNoLongerApplies(t *testing.T) {
+	edited := strings.Replace(probeSQL, ";\n", "; ", 1)
+	renamed := strings.Replace(probeSQL, "trigger probe_fence", "trigger probe_guard", 1)
+	const remedy = ": delete the record from " + recordsFile
+	const lacks = "record 20990101000000 names " + recordedProbe + ", which candidate <candidate> does not have as a regular file" + remedy
+	const stale = "record 20990101000000 names " + recordedProbe + ", which previous release HEAD~1 (<previous>) already has" + remedy
+	const findingsStep = ", list <previous> in its previous and, where the edit changes a statement the record accepts, set its findings to the record finding: lines that the migration check then prints, in " + recordsFile
+	differs := func(sql string) string {
+		return "record 20990101000000 names " + recordedProbe + ", whose SHA-256 at candidate <candidate> is " + fileSum(sql) +
+			", not the record's " + fileSum(probeSQL) + ", and previous release HEAD~1 (<previous>) lacks it: audit the migration at these bytes" +
+			" against that release and, if the audit accepts them, set the record's fileSHA256 to " + fileSum(sql) + findingsStep
+	}
+	audit := regexp.MustCompile("set the record's fileSHA256 to ([0-9a-f]{64}), list ([0-9a-f]+) in its previous and, where the edit changes a statement the record accepts, set its findings to the record finding: lines that the migration check then prints, in " + regexp.QuoteMeta(recordsFile) + "$")
+	printedFinding := regexp.MustCompile(`(?m)^record finding: (.+)$`)
+	reader := fixtureFiles(claimsReader)
+	recorded := func(file fixtureFile) map[string]fixtureFile { return map[string]fixtureFile{recordedProbe: file} }
 	for _, tc := range []struct {
-		name    string
-		files   map[string]string
-		release bool
-		want    string
+		name                string
+		previous, candidate map[string]fixtureFile
+		refusals            []string
+		stale               bool
 	}{
-		{"a release of main with the recorded file", map[string]string{recordedProbe: probeSQL}, true, ""},
-		{"a release of main without the recorded file", claimsReader, true, "record 20990101000000 names " + recordedProbe},
-		{"another build with the recorded file", map[string]string{recordedProbe: probeSQL}, false, ""},
-		{"another build without the recorded file", claimsReader, false, ""},
+		{"the candidate adds the recorded file", reader, recorded(fixtureFile{content: probeSQL}), nil, false},
+		{"the candidate adds the recorded file with mode 100755", reader, recorded(fixtureFile{content: probeSQL, executable: true}), nil, false},
+		{"the candidate lacks the recorded file", reader, nil, []string{lacks}, false},
+		{"the candidate adds the recorded file with one changed byte", reader, recorded(fixtureFile{content: edited}), []string{differs(edited)}, false},
+		{"the candidate adds the recorded file with its trigger renamed", reader, recorded(fixtureFile{content: renamed}), []string{differs(renamed)}, false},
+		{"the previous release has the recorded file", recorded(fixtureFile{content: probeSQL}), reader, nil, true},
+		{"the previous release has the recorded file with mode 100755", recorded(fixtureFile{content: probeSQL, executable: true}), reader, nil, true},
+		{"the previous release holds the recorded path as a directory", fixtureFiles(map[string]string{recordedProbe + "/probe.sql": probeSQL}), nil, []string{lacks}, false},
+		{"the previous release has the recorded file with one changed byte", recorded(fixtureFile{content: edited}),
+			recorded(fixtureFile{content: probeSQL}), nil, true},
+		{"the candidate changes one byte of the recorded file that the previous release has", recorded(fixtureFile{content: probeSQL}),
+			recorded(fixtureFile{content: edited}), nil, true},
+		{"the candidate deletes the recorded file that the previous release has", recorded(fixtureFile{content: probeSQL}),
+			recorded(fixtureFile{removed: true}), []string{lacks}, true},
+		{"the candidate deletes the recorded file that the previous release has with mode 100755", recorded(fixtureFile{content: probeSQL, executable: true}),
+			recorded(fixtureFile{removed: true}), []string{lacks}, true},
+		{"the candidate gives mode 100644 to the recorded file that the previous release has with mode 100755", recorded(fixtureFile{content: probeSQL, executable: true}),
+			recorded(fixtureFile{content: probeSQL}), nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gitRepository(t, tc.files)
-			useRecords(t, probeRecord(probeSQL))
-			err := checkRecords(io.Discard, "HEAD", tc.release)
-			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-				t.Errorf("checkRecords = %v, want %q", err, tc.want)
+			gitRepositoryOf(t, tc.previous, tc.candidate)
+			useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
+			names := strings.NewReplacer("<previous>", commitAt(t, "HEAD~1"), "<candidate>", commitAt(t, "HEAD"))
+			records := func(run recordsRun) (string, string, error) {
+				var out, commands strings.Builder
+				err := checkRecords(&out, "HEAD~1", "HEAD", run)
+				for line := range strings.Lines(out.String()) {
+					if strings.HasPrefix(line, "::") {
+						commands.WriteString(line)
+					}
+				}
+				return out.String(), commands.String(), err
+			}
+			static, warning := slices.Clone(tc.refusals), ""
+			if tc.stale {
+				static, warning = append(static, stale), "::warning::"+names.Replace(stale)+"\n"
+			}
+			for _, run := range []struct {
+				name     string
+				run      recordsRun
+				refusals []string
+				warning  string
+			}{
+				{"a pull request's static check", recordsOfAStaticCheck, static, ""},
+				{"a release of main", recordsOfARelease, tc.refusals, warning},
+			} {
+				out, commands, err := records(run.run)
+				want := names.Replace(strings.Join(run.refusals, "\n"))
+				if len(run.refusals) == 0 && err != nil || len(run.refusals) > 0 && (err == nil || err.Error() != want) {
+					t.Errorf("checkRecords for %s = %v, want %q", run.name, err, want)
+				}
+				if commands != run.warning {
+					t.Errorf("checkRecords for %s wrote the workflow commands %q, want %q", run.name, commands, run.warning)
+				}
+				if passes := names.Replace("release candidate <candidate> passes against previous release HEAD~1 (<previous>), where 1 of its 1 accepted-migration records name a file that release already has"); err == nil && run.warning != "" && !strings.Contains(out, passes) {
+					t.Errorf("checkRecords for %s wrote %q, want it to hold %q", run.name, out, passes)
+				}
+			}
+			if out, _, err := records(recordsUnchecked); err != nil || !strings.Contains(out, "candidate "+commitAt(t, "HEAD")+" is not a release of main") {
+				t.Errorf("checkRecords for another build = %v, %q; want nil and that it is not a release of main", err, out)
+			}
+			var kept []acceptedMigration
+			if _, _, err := records(recordsOfAStaticCheck); err != nil {
+				for _, refusal := range strings.Split(err.Error(), "\n") {
+					if strings.HasSuffix(refusal, remedy) {
+						continue
+					}
+					audited := audit.FindStringSubmatch(refusal)
+					if audited == nil {
+						t.Fatalf("refusal %q says neither to delete the record nor to set its SHA-256", refusal)
+					}
+					record := probeRecord(probeSQL, audited[2])
+					record.fileSHA256 = audited[1]
+					kept = append(kept, record)
+				}
+				useRecords(t, kept...)
+			}
+			for _, run := range []recordsRun{recordsOfAStaticCheck, recordsOfARelease} {
+				if _, commands, err := records(run); err != nil || commands != "" {
+					t.Errorf("checkRecords (%d) after the remedy the refusals name = %v with the workflow commands %q, want nil and none", run, err, commands)
+				}
+			}
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStatic)
+			refound := false
+			if err != nil && len(kept) == 1 {
+				kept[0].findings = nil
+				for _, printed := range printedFinding.FindAllStringSubmatch(out.String()+"\n"+err.Error(), -1) {
+					kept[0].findings = append(kept[0].findings, printed[1])
+				}
+				useRecords(t, kept...)
+				out.Reset()
+				err, refound = check(&out, "HEAD~1", "HEAD", runStatic), true
+			}
+			if err != nil {
+				t.Errorf("check of a pull request after the remedy the refusals name = %v, want nil; output %q", err, out.String())
+			}
+			if want := tc.candidate[recordedProbe].content == renamed; refound != want {
+				t.Errorf("the remedy set the findings that the check prints: %v, want %v", refound, want)
 			}
 		})
 	}
+}
+
+// TestAReleaseOfMainNamesThePreviousReleaseItChecked runs checkRecords for a release of main whose
+// candidate adds the recorded file and whose previous release lacks it, with the record and with no
+// record: the check passes and names the candidate by its commit, and the previous release by its ref
+// and commit, each in its role.
+func TestAReleaseOfMainNamesThePreviousReleaseItChecked(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		records []acceptedMigration
+		count   string
+	}{
+		{"one record", []acceptedMigration{probeRecord(probeSQL)}, " each of 1 accepted-migration records"},
+		{"no record", nil, ": no accepted-migration records"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
+			useRecords(t, tc.records...)
+			var out strings.Builder
+			if err := checkRecords(&out, "HEAD~1", "HEAD", recordsOfARelease); err != nil {
+				t.Fatalf("checkRecords = %v, want nil", err)
+			}
+			for _, want := range []string{"release candidate " + commitAt(t, "HEAD") + " ", "previous release HEAD~1 (" + commitAt(t, "HEAD~1") + ")", tc.count} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("output = %q, want it to hold %q", out.String(), want)
+				}
+			}
+		})
+	}
+}
+
+// TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate runs the checker's command line,
+// --records --release PREVIOUS_RELEASE CANDIDATE, in a child process that holds no record, with the
+// previous release as a commit and as an annotated tag under refs/tags/, as the release job passes it:
+// it exits 0 and names each commit in its role.
+func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T) {
+	const child = "MIGRATION_ROLLBACK_CHECK_RECORDS_ARGS"
+	if args := os.Getenv(child); args != "" {
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		t.Setenv("GIT_ATTR_NOSYSTEM", "1")
+		acceptedMigrations = nil
+		os.Args = append([]string{"migration-rollback-check"}, strings.Fields(args)...)
+		main()
+		return
+	}
+	dir := gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
+	const release = "refs/tags/legion-v1.0.0"
+	fixture := fixturegit.Isolated(t, t.TempDir())
+	fixture.Run(dir, "git", "-c", "tag.gpgSign=false", "tag", "-a", "-m", "release", "legion-v1.0.0", "HEAD~1")
+	if kind := fixture.Run(dir, "git", "cat-file", "-t", release); kind != "tag" {
+		t.Fatalf("git cat-file -t %s = %q, want an annotated tag object", release, kind)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, previous := range []string{"HEAD~1", release} {
+		cmd := exec.Command(self, "-test.run=^TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate$")
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), child+"=--records --release "+previous+" HEAD", "TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=", "TEST_SHARD_STATUS_FILE=")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("migration-rollback-check --records --release %s HEAD: %v\n%s", previous, err, out)
+		}
+		for _, want := range []string{"release candidate " + commitAt(t, "HEAD") + " ", "previous release " + previous + " (" + commitAt(t, "HEAD~1") + ")"} {
+			if !strings.Contains(string(out), want) {
+				t.Errorf("--records --release %s HEAD: output = %q, want it to hold %q", previous, out, want)
+			}
+		}
+	}
+}
+
+// TestTheCheckReadsThePreviousSourceWithoutTheCallersAttributes runs check on a candidate whose
+// foreign key the previous daemon's source reads, first with no git attributes file of the caller's,
+// then with one at $XDG_CONFIG_HOME/git/attributes, at $HOME/.config/git/attributes or at
+// info/attributes in the repository's git directory that drops .go files from git archive or
+// re-encodes them as UTF-16, which git check-attr shows in effect. The check reads the previous
+// source as the commit holds it, so each run prints and refuses what the run with no file does.
+func TestTheCheckReadsThePreviousSourceWithoutTheCallersAttributes(t *testing.T) {
+	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
+	dir := gitRepository(t, claimsReader, map[string]string{migration: "create table fence (claim_token text references claims (token));\n"})
+	run := func() (string, string) {
+		var out strings.Builder
+		err := check(&out, "HEAD~1", "HEAD", runStatic)
+		return out.String(), fmt.Sprint(err)
+	}
+	wantOut, wantErr := run()
+	if want := "previous release uses it at " + daemon + "/store/claims.go:3:"; !strings.Contains(wantErr, want) {
+		t.Fatalf("check with no attributes file = %s, want a refusal that holds %q", wantErr, want)
+	}
+	for _, where := range []string{"XDG_CONFIG_HOME", "HOME", "info/attributes"} {
+		for _, tc := range []struct{ attributes, live string }{
+			{"*.go export-ignore\n", "export-ignore: set"},
+			{"*.go working-tree-encoding=UTF-16\n", "working-tree-encoding: UTF-16"},
+		} {
+			t.Run(where+" "+strings.TrimSpace(tc.attributes), func(t *testing.T) {
+				plantGitAttributes(t, dir, where, tc.attributes)
+				requireGitAttribute(t, dir, daemon+"/store/claims.go", tc.live)
+				if out, err := run(); out != wantOut || err != wantErr {
+					t.Errorf("check with %q in the attributes file at %s = %q, %s; want %q, %s", tc.attributes, where, out, err, wantOut, wantErr)
+				}
+			})
+		}
+	}
+}
+
+// TestTheReplayExtractsEachFileWithoutTheCallersAttributesFileOrAutocrlf runs extractTree, which
+// writes the trees that the replay builds and migrates, with no git attributes file of the caller's,
+// with one under $XDG_CONFIG_HOME or $HOME that drops .go and .sql files from git archive or
+// re-encodes them as UTF-16, and with core.autocrlf set in the caller's git config. Each file it
+// writes holds the bytes of its blob. extractTree runs git archive, so info/attributes in the git
+// directory and the tree's own .gitattributes still apply to it, and this test plants neither.
+func TestTheReplayExtractsEachFileWithoutTheCallersAttributesFileOrAutocrlf(t *testing.T) {
+	const source = daemon + "/store/claims.go"
+	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
+	dir := gitRepository(t, map[string]string{source: claimsReader[source], migration: "create table fence (claim_token text);\n"})
+	const dropped = "*.go export-ignore\n*.sql export-ignore\n"
+	const utf16 = "*.go working-tree-encoding=UTF-16\n*.sql working-tree-encoding=UTF-16\n"
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T)
+	}{
+		{"no attributes file", func(*testing.T) {}},
+		{"export-ignore under XDG_CONFIG_HOME", func(t *testing.T) {
+			plantGitAttributes(t, dir, "XDG_CONFIG_HOME", dropped)
+			requireGitAttribute(t, dir, migration, "export-ignore: set")
+		}},
+		{"UTF-16 under XDG_CONFIG_HOME", func(t *testing.T) {
+			plantGitAttributes(t, dir, "XDG_CONFIG_HOME", utf16)
+			requireGitAttribute(t, dir, migration, "working-tree-encoding: UTF-16")
+		}},
+		{"export-ignore under HOME", func(t *testing.T) {
+			plantGitAttributes(t, dir, "HOME", dropped)
+			requireGitAttribute(t, dir, migration, "export-ignore: set")
+		}},
+		{"UTF-16 under HOME", func(t *testing.T) {
+			plantGitAttributes(t, dir, "HOME", utf16)
+			requireGitAttribute(t, dir, migration, "working-tree-encoding: UTF-16")
+		}},
+		{"core.autocrlf in the caller's git config", func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "gitconfig")
+			if err := os.WriteFile(config, []byte("[core]\n\tautocrlf = true\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GIT_CONFIG_GLOBAL", config)
+			if value, err := callerGit(t).Try(dir, "git", "config", "core.autocrlf"); err != nil || strings.TrimSpace(value) != "true" {
+				t.Fatalf("git config core.autocrlf = %q (%v), want true: git must read the planted config", value, err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.plant(t)
+			destination := t.TempDir()
+			if err := extractTree("HEAD", destination); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{source, migration} {
+				blob := callerGit(t).Out(dir, "git", "cat-file", "blob", "HEAD:"+path)
+				if got, err := os.ReadFile(filepath.Join(destination, path)); err != nil || string(got) != string(blob) {
+					t.Errorf("extractTree wrote %s as %q (%v), want its blob %q", path, got, err, blob)
+				}
+			}
+		})
+	}
+}
+
+// TestAPartialCloneReadsThePreviousSourceInOneFetch runs check in a clone made as the CI jobs make
+// theirs, with git init and git fetch --filter=blob:none, with the candidate checked out. The clone
+// lacks the blobs of the four previous files that the candidate changes, claims.go among them, and
+// its info/attributes drops .go files from git archive. The check prints and refuses what it does in
+// the full repository with no attributes file, and git asks the origin for the missing blobs once,
+// not once for each blob, also when a promisor remote listed before the origin cannot serve them.
+// That remote's git error goes to the checker's stderr after a line that names the remote and the
+// fetch's exit status. In two rows a git on PATH fails each blob prefetch of the checker, with
+// nothing on its stderr or with 70014 bytes there, and hands every other command to the real
+// git. The checker's stderr then holds the line for the origin and the last 64 KiB of the fake's
+// stderr, and cat-file fetches the blobs itself, so those two rows skip the count check. In the
+// other rows the checker's stderr holds nothing else, and they count each remote's requests by
+// the end of the git-upload-pack line in GIT_TRACE, the quoted path it serves, because the
+// directories above that path come from TMPDIR, which may hold any text.
+func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
+	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
+	const claims = daemon + "/store/claims.go"
+	previous := maps.Clone(claimsReader)
+	candidate := map[string]string{
+		migration: "create table fence (claim_token text references claims (token));\n",
+		claims:    "package store\n\nconst read = `select 1`\n",
+	}
+	for i := range 3 {
+		name := fmt.Sprintf("%s/store/changed%d.go", daemon, i)
+		previous[name] = fmt.Sprintf("package store\n\nconst changed%d = 1\n", i)
+		candidate[name] = fmt.Sprintf("package store\n\nconst changed%d = 2\n", i)
+	}
+	origin := gitRepository(t, previous, candidate)
+	var out strings.Builder
+	wantErr := fmt.Sprint(check(&out, "HEAD~1", "HEAD", runStatic))
+	wantOut := out.String()
+	if want := "previous release uses it at " + claims + ":3:"; !strings.Contains(wantErr, want) {
+		t.Fatalf("check in the full repository = %s, want a refusal that holds %q", wantErr, want)
+	}
+	setup := fixturegit.Isolated(t, t.TempDir())
+	setup.Run(origin, "git", "config", "uploadpack.allowFilter", "true")
+	setup.Run(origin, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
+	head := setup.Run(origin, "git", "rev-parse", "HEAD")
+	for _, tc := range []struct {
+		name        string
+		remote      string
+		broken      int
+		fetch       string
+		fetchStderr string
+	}{
+		{name: "origin"},
+		{name: "a broken promisor remote before the origin", remote: "broken", broken: 1},
+		{name: "a broken promisor remote listed twice before the origin", remote: "broken", broken: 2},
+		{name: "a broken promisor remote whose name starts with a dash before the origin", remote: "-broken", broken: 1},
+		{name: "the origin, with a blob prefetch that fails and writes nothing", fetch: "exit 1"},
+		{
+			name:        "the origin, with a blob prefetch that fails after 70000 bytes on its stderr",
+			fetch:       "head -c 70000 /dev/zero | tr '\\0' x >&2; echo the last line >&2; exit 1",
+			fetchStderr: strings.Repeat("x", 70000) + "the last line\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := fixturegit.Isolated(t, t.TempDir())
+			clone := t.TempDir()
+			broken := filepath.Join(t.TempDir(), "absent")
+			run.Run(clone, fixturegit.InitWorkTree("", "")...)
+			wantPromisors := ""
+			if tc.broken > 0 {
+				run.Run(clone, "git", "config", "remote."+tc.remote+".url", testbin.FileURL(broken))
+			}
+			for range tc.broken {
+				run.Run(clone, "git", "config", "--add", "remote."+tc.remote+".promisor", "true")
+				wantPromisors += "remote." + tc.remote + ".promisor true\n"
+			}
+			wantPromisors += "remote.origin.promisor true\n"
+			run.Run(clone, "git", "remote", "add", "origin", testbin.FileURL(filepath.Join(origin, ".git")))
+			run.Run(clone, "git", "fetch", "-q", "--no-tags", "--filter=blob:none", "origin", head)
+			run.Run(clone, "git", "checkout", "-q", "--detach", head)
+			if listed := run.Out(clone, "git", "config", "--type=bool", "--get-regexp", `^remote\..+\.promisor$`); listed != wantPromisors {
+				t.Fatalf("the clone lists its promisor remotes as %q, want %q", listed, wantPromisors)
+			}
+			t.Chdir(clone)
+			plantGitAttributes(t, clone, "info/attributes", "*.go export-ignore\n")
+			requireGitAttribute(t, clone, claims, "export-ignore: set")
+			missing := func() int {
+				listed := run.Out(clone, "git", "rev-list", "--objects", "--missing=print", "HEAD~1")
+				n := 0
+				for line := range strings.SplitSeq(listed, "\n") {
+					if strings.HasPrefix(line, "?") {
+						n++
+					}
+				}
+				return n
+			}
+			if n := missing(); n != 4 {
+				t.Fatalf("the partial clone lacks %d blobs of HEAD~1, want the 4 that the candidate changes", n)
+			}
+			if tc.fetch != "" {
+				realGit, err := exec.LookPath("git")
+				if err != nil {
+					t.Fatal(err)
+				}
+				bin := t.TempDir()
+				script := "#!/bin/sh\nfetch= options=\nfor a; do\n\tcase $a in\n\tfetch) fetch=1 ;;\n\t--end-of-options) options=1 ;;\n\tesac\ndone\n" +
+					"if [ -n \"$fetch\" ] && [ -n \"$options\" ]; then\n\t" + tc.fetch + "\nfi\n" +
+					"exec " + shellprefix.Literal(realGit) + " \"$@\"\n"
+				if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			}
+			trace := filepath.Join(t.TempDir(), "trace")
+			t.Setenv("GIT_TRACE", trace)
+			stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			callerStderr := os.Stderr
+			os.Stderr = stderr
+			t.Cleanup(func() { os.Stderr = callerStderr })
+			var out strings.Builder
+			gotErr := fmt.Sprint(check(&out, "HEAD~1", "HEAD", runStatic))
+			os.Stderr = callerStderr
+			publicfixtureenv.Unset(t, "GIT_TRACE")
+			written, err := os.ReadFile(stderr.Name())
+			if err := errors.Join(err, stderr.Close()); err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case tc.broken > 0:
+				named := fmt.Sprintf("git fetch of the missing previous blobs from promisor remote %q failed (exit status 128):\n", tc.remote)
+				fatal := "fatal: '" + broken + "' does not appear to be a git repository"
+				if i := strings.Index(string(written), named); i < 0 || !strings.Contains(string(written)[i:], fatal) {
+					t.Errorf("check in the partial clone wrote %q to its stderr; want %q, then the broken remote's git error, %q", written, named, fatal)
+				}
+			case tc.fetch != "":
+				kept := tc.fetchStderr[max(0, len(tc.fetchStderr)-64<<10):]
+				if want := "git fetch of the missing previous blobs from promisor remote \"origin\" failed (exit status 1):\n" + kept; string(written) != want {
+					t.Errorf("check in the partial clone wrote %d bytes to its stderr, %q … %q; want the line that names the remote and the fetch's exit status, then the last %d bytes of the fetch's stderr", len(written), written[:min(len(written), 120)], written[max(0, len(written)-120):], len(kept))
+				}
+			case len(written) != 0:
+				t.Errorf("check in the partial clone wrote %q to its stderr; want nothing", written)
+			}
+			if out.String() != wantOut || gotErr != wantErr {
+				t.Errorf("check in the partial clone = %q, %s; want %q, %s", out.String(), gotErr, wantOut, wantErr)
+			}
+			traced, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			asked := map[string]int{}
+			for line := range strings.SplitSeq(string(traced), "\n") {
+				if !strings.Contains(line, "run_command:") || !strings.Contains(line, "git-upload-pack") {
+					continue
+				}
+				switch end := strings.TrimRight(line, `'\`); {
+				case strings.HasSuffix(end, "/.git"):
+					asked["origin"]++
+				case strings.HasSuffix(end, "/absent"):
+					asked["broken"]++
+				default:
+					asked[line]++
+				}
+			}
+			wantAsked := map[string]int{"origin": 1}
+			if tc.broken > 0 {
+				wantAsked["broken"] = 1
+			}
+			if tc.fetch == "" && !maps.Equal(asked, wantAsked) {
+				t.Errorf("check in the partial clone started git-upload-pack for these remotes, this many times (in its GIT_TRACE): %v; want %v", asked, wantAsked)
+			}
+			if n := missing(); n != 0 {
+				t.Errorf("after the check, the partial clone still lacks %d blobs of HEAD~1", n)
+			}
+		})
+	}
+}
+
+func plantGitAttributes(t *testing.T, dir, where, attributes string) {
+	t.Helper()
+	var file string
+	switch where {
+	case "info/attributes":
+		file = filepath.Join(dir, ".git", "info", "attributes")
+		t.Cleanup(func() {
+			if err := os.Remove(file); err != nil {
+				t.Error(err)
+			}
+		})
+	case "HOME":
+		home := t.TempDir()
+		t.Setenv(where, home)
+		file = filepath.Join(home, ".config", "git", "attributes")
+		publicfixtureenv.Unset(t, "XDG_CONFIG_HOME")
+	default:
+		home := t.TempDir()
+		t.Setenv(where, home)
+		file = filepath.Join(home, "git", "attributes")
+	}
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, []byte(attributes), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireGitAttribute(t *testing.T, dir, path, want string) {
+	t.Helper()
+	listed, err := callerGit(t).Try(dir, "git", "check-attr", "-a", "--", path)
+	if err != nil || !strings.Contains(listed, want) {
+		t.Fatalf("git check-attr -a -- %s in %s = %q (%v), want %q: git must read the planted attributes file", path, dir, listed, err, want)
+	}
+}
+
+func callerGit(t *testing.T) fixturegit.Runner {
+	return fixturegit.Runner{TB: t, Env: os.Environ()}
 }
 
 // TestASecondMigrationsClassificationRefusalStillStopsTheCheck runs check on a candidate that adds the
@@ -4305,6 +4884,40 @@ func TestAFunctionsRefusalNeedsNoReadOfThePreviousDaemonsGoSource(t *testing.T) 
 	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 	if want := sameName("public.issues.issue_key", "probe_mark(text)"); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check = %v, want %q", err, want)
+	}
+}
+
+// TestTheFunctionCheckReadsThePreviousMigrationsWithoutTheCallersAttributes runs check on a previous
+// release whose migration creates a function that writes issue_key without a table name, and a
+// candidate that adds issues.issue_key, with no attributes file and with one at each place git reads
+// that drops .sql files from git archive or re-encodes them as UTF-16. The check refuses the column
+// the same way each time.
+func TestTheFunctionCheckReadsThePreviousMigrationsWithoutTheCallersAttributes(t *testing.T) {
+	const function = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	dir := gitRepository(t, map[string]string{probeFunctionPath: function + "\n"}, map[string]string{probeColumnPath: "alter table issues add column issue_key text;\n"})
+	useRecords(t)
+	run := func() (string, string) {
+		var out strings.Builder
+		err := check(&out, "HEAD~1", "HEAD", runStandalone)
+		return out.String(), fmt.Sprint(err)
+	}
+	wantOut, wantErr := run()
+	if want := sameName("public.issues.issue_key", "probe_mark(text)"); !strings.Contains(wantErr, want) {
+		t.Fatalf("check with no attributes file = %s, want a refusal that holds %q", wantErr, want)
+	}
+	for _, where := range []string{"XDG_CONFIG_HOME", "HOME", "info/attributes"} {
+		for _, tc := range []struct{ attributes, live string }{
+			{"*.sql export-ignore\n", "export-ignore: set"},
+			{"*.sql working-tree-encoding=UTF-16\n", "working-tree-encoding: UTF-16"},
+		} {
+			t.Run(where+" "+strings.TrimSpace(tc.attributes), func(t *testing.T) {
+				plantGitAttributes(t, dir, where, tc.attributes)
+				requireGitAttribute(t, dir, probeFunctionPath, tc.live)
+				if out, err := run(); out != wantOut || err != wantErr {
+					t.Errorf("check with %q in the attributes file at %s = %q, %s; want %q, %s", tc.attributes, where, out, err, wantOut, wantErr)
+				}
+			})
+		}
 	}
 }
 
