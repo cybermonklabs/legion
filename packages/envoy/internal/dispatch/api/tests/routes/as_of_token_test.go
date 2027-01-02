@@ -196,6 +196,7 @@ func missingCallerScope(credential *model.Credential, route core.ApiRouteForTest
 func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
+	apitest.CreateArtifactIssue(t, rig.Handler)
 	caller := testserver.NewBrokerCaller(t)
 	clock := apitest.DatabaseClock(t, rig.Database)
 	cut := asof.CutAt(clock.Add(-time.Hour))
@@ -225,7 +226,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 		t.Run(pass.name, func(t *testing.T) {
 			query, rows, want := "", table, len(table)
 			if pass.asOf != "" {
-				query = "?" + url.Values{core.AsOfParameterForTest: {pass.asOf}}.Encode()
+				query = url.Values{core.AsOfParameterForTest: {pass.asOf}}.Encode()
 				rows, want = slices.Collect(maps.Values(samples)), len(samples)
 			}
 			walked, answered, present, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0, 0
@@ -246,7 +247,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						own(w, r)
 					}
 				}
-				request := caller.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern)+query, token, testserver.RouteProbePayload(route))
+				request := caller.Presenting(t, route.Method, testserver.ReadOnlyProbeTarget(route, query), token, testserver.RouteProbePayload(route))
 				request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
 				response := httptest.NewRecorder()
 				api.ServerRouteHandlerForTest(rig.Served, route).ServeHTTP(response, request)

@@ -21,8 +21,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -102,147 +100,6 @@ const artifactChangesText = "both versions read " +
 	"left unpaired is added or removed. A block is never marked moved. Each list holds the later version's items in " +
 	"its document order, a moved unit where the later version holds it, then what only the earlier holds, in its " +
 	"order."
-
-type artifactListV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	core.PageQuery `dispatch:"private"`
-	Slug           string   `query:"slug"`
-	IncludeDeleted bool     `query:"include_deleted"`
-	Include        []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
-}
-
-type projectArtifactsV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	core.PageQuery `dispatch:"private"`
-	Issue          routing.QueryFilter[string] `query:"issue"`
-	Slug           string                      `query:"slug"`
-	Reference      *string                     `query:"reference"`
-	IncludeDeleted bool                        `query:"include_deleted"`
-	Include        []string                    `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
-}
-
-type agentArtifactsV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	Slug           string            `query:"slug"`
-	Sort           routing.QuerySort `query:"sort" enum:"created_at" default:"created_at"`
-}
-
-var agentArtifactListAuthority = routing.AuthorityRule{
-	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "slug"}, Absent: true, Scopes: routing.Scopes{model.ScopePerson},
-}
-
-func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[agentArtifactsV2Query](r)
-	var shape core.ReadShape
-	shape.Given("slug", query.Slug != "")
-	shape.Page(query.PageQuery)
-	core.NoteReadShape(r.Context(), shape)
-	if query.Slug == "" {
-		if _, ok := s.ActingPersonWithCredential(w, r); !ok {
-			return
-		}
-	}
-	session, err := core.RequestSessionID(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reads, err := s.ReadsRow(r.Context(), routing.ProjectPathSession, r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	var list ArtifactList
-	list.Where("session_id = " + list.Argument(session))
-	if !reads {
-		list.Where("false")
-	}
-	if query.Slug != "" {
-		list.Where("slug = " + list.Argument(query.Slug))
-	}
-	list.Sort(query.Sort)
-	s.AnswerArtifactList(w, r, list, query.PageQuery, nil)
-}
-
-func refuseListTextAtCut(ctx context.Context, include []string) error {
-	return apiform.RefuseFormAtCut(ctx, slices.Contains(include, "text"), "include=text",
-		"a list at a past time answers no document's text, and GET /api/v2/artifacts/{id} answers one document's")
-}
-
-func (s *Server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[artifactListV2Query](r)
-	var shape core.ReadShape
-	shape.List("include", query.Include)
-	shape.Flag("include_deleted", query.IncludeDeleted)
-	shape.Given("slug", query.Slug != "")
-	shape.Page(query.PageQuery)
-	core.NoteReadShape(r.Context(), shape)
-	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include)) {
-		return
-	}
-	key := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, key) {
-		return
-	}
-	var list ArtifactList
-	list.Where("issue_key = " + list.Argument(key))
-	list.BySlugOrStanding(query.Slug)
-	if core.JudgeCalls(r.Context()) {
-		list.Where("slug = " + list.Argument(query.Slug))
-	}
-	if !query.IncludeDeleted {
-		list.Live()
-	}
-	s.AnswerArtifactList(w, r, list, query.PageQuery, query.Include)
-}
-
-func (s *Server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[projectArtifactsV2Query](r)
-	var shape core.ReadShape
-	shape.List("include", query.Include)
-	shape.Flag("include_deleted", query.IncludeDeleted)
-	shape.Given("issue", query.Issue.Set)
-	shape.Given("reference", query.Reference != nil)
-	shape.Given("slug", query.Slug != "")
-	shape.Page(query.PageQuery)
-	core.NoteReadShape(r.Context(), shape)
-	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include),
-		apiform.RefuseFormAtCut(r.Context(), query.Issue.Set && !query.Issue.None, "issue=<key>",
-			"a project's list at a past time keeps no one issue's documents, and GET /api/v2/issues/{key}/artifacts lists them"),
-		apiform.RefuseFormAtCut(r.Context(), query.Reference != nil, "reference",
-			"a project's list at a past time looks no reference up, and slug finds a document by its slug or its file name")) {
-		return
-	}
-	key := r.PathValue("key")
-	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	var list ArtifactList
-	list.Where("project_key = " + list.Argument(key))
-	list.Where("not is_primary")
-	switch {
-	case query.Issue.None:
-		list.Where("issue_key is null")
-		list.Where("session_id is null")
-	case query.Issue.Set:
-		list.Where("issue_key = " + list.Argument(query.Issue.Value))
-	}
-	if query.Reference == nil {
-		list.BySlugOrStanding(query.Slug)
-	} else {
-		list.Standing()
-		placeholder := list.Argument(*query.Reference)
-		list.Where("(id::text = " + placeholder + " or slug = " + placeholder + " or name = " + placeholder + ")")
-		if query.Slug != "" {
-			list.BySlugOrStanding(query.Slug)
-		}
-	}
-	if !query.IncludeDeleted {
-		list.Live()
-	}
-	s.AnswerArtifactList(w, r, list, query.PageQuery, query.Include)
-}
 
 func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[renameArtifactInput](r)
@@ -738,7 +595,7 @@ func ArtifactIncludeOf(include []string) documentkit.ArtifactV2Include {
 
 // ArtifactRowV2 is ArtifactRowsV2 for the one artifact that is the whole answer.
 func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact model.Artifact, heads map[string]documentkit.ArtifactHead, include documentkit.ArtifactV2Include) (documentkit.ArtifactV2, error) {
-	rows, err := documentkit.Of(s.Server).ArtifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, include, func(int) string { return "" })
+	rows, err := documentkit.Of(s.Server).ArtifactRowsV2(ctx, r.Header, []model.Artifact{artifact}, heads, include, func(int) string { return "" })
 	if err != nil {
 		return documentkit.ArtifactV2{}, err
 	}
@@ -748,83 +605,19 @@ func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact mo
 // WriteArtifactRowsError answers err, a failure of ArtifactRowsV2. A document outside the Proof
 // schema is answered with its count of deletes, which the upload that repairs it names.
 func (s *Server) WriteArtifactRowsError(w http.ResponseWriter, r *http.Request, err error) {
-	if unread, ok := errors.AsType[*core.OutsideSchemaDocument](err); ok {
+	if !s.AnswersOutsideSchema(w, r, err) {
+		s.WriteHandlerError(w, r, err)
+	}
+}
+
+// AnswersOutsideSchema answers err where it is a document outside the Proof schema, and reports
+// whether it was.
+func (s *Server) AnswersOutsideSchema(w http.ResponseWriter, r *http.Request, err error) bool {
+	unread, ok := errors.AsType[*core.OutsideSchemaDocument](err)
+	if ok {
 		s.writeOutsideSchemaText(w, r, unread, func(err error) error { return err })
-		return
 	}
-	s.WriteHandlerError(w, r, err)
-}
-
-type ArtifactList struct {
-	conditions []string
-	arguments  []any
-	sort       routing.QuerySort
-}
-
-func (list *ArtifactList) Argument(value any) string {
-	list.arguments = append(list.arguments, value)
-	return "$" + strconv.Itoa(len(list.arguments))
-}
-
-func (list *ArtifactList) Where(condition string) {
-	list.conditions = append(list.conditions, condition)
-}
-
-func (list *ArtifactList) Sort(sort routing.QuerySort) {
-	list.sort = sort
-}
-
-func (list *ArtifactList) Standing() {
-	list.Where(core.StandingArtifact)
-}
-
-func (list *ArtifactList) BySlugOrStanding(slug string) {
-	if slug == "" {
-		list.Standing()
-		return
-	}
-	placeholder := list.Argument(slug)
-	list.Where("(slug = " + placeholder + " or (kind = 'doc' and name = " + placeholder + " and " + core.StandingArtifact + "))")
-}
-
-func (list *ArtifactList) Live() {
-	list.Where("not exists (select 1 from artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)")
-}
-
-func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list ArtifactList, query core.PageQuery, include []string) {
-	ctx, pool := r.Context(), s.Deps.Store.Pool
-	clause := strings.Join(list.conditions, " and ")
-	var total int
-	if err := pool.QueryRow(ctx, `select count(*) from artifacts where `+clause, list.arguments...).Scan(&total); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("count the artifacts: %w", err))
-		return
-	}
-	direction := core.SqlDirection(list.sort)
-	limit, offset := list.Argument(query.Limit), list.Argument(query.Offset)
-	rows, err := pool.Query(ctx, `
-		select `+docs.ArtifactColumns+`
-		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+`
-		order by created_at `+direction+`, id `+direction+` limit `+limit+` offset `+offset, list.arguments...)
-	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the artifacts: %w", err))
-		return
-	}
-	artifacts, err := documentkit.CollectArtifacts(rows)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	heads, err := LoadArtifactHeads(ctx, pool, documentkit.ArtifactPointers(artifacts))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	items, err := documentkit.Of(s.Server).ArtifactRowsV2(ctx, r, artifacts, heads, ArtifactIncludeOf(include), asof.ElementsOf("/items"))
-	if err != nil {
-		s.WriteArtifactRowsError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
+	return ok
 }
 
 func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget, recovery core.RecoveryHandle[core.UploadRecovery]) {

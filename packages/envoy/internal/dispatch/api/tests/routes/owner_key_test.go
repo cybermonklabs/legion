@@ -212,6 +212,7 @@ func TestAReadIsHeldToTheOneOwnerThatItsQueryNames(t *testing.T) {
 		"?project=%20SEEN%20":        {"project", "SEEN", "SEEN"},
 		"?agent=a-session-long-gone": {"agent", "a-session-long-gone", ""},
 		"?ids=one,two":               {"ids", "one,two", ""},
+		"?ids=one&ids=two":           {"ids", "one,two", ""},
 		"?issue=none&project=SEEN":   {"project", "SEEN", "SEEN"},
 		"?project=SEEN&slug=notes":   {"project", "SEEN", "SEEN"},
 	} {

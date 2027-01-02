@@ -70,7 +70,7 @@ func (mismatch *FileBaseMismatch) Error() string {
 }
 
 func (s *Server) DocumentDeleteCounts(ctx context.Context, artifactIDs []string) ([]int64, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, `
+	rows, err := s.StoreOf(ctx).Pool.Query(ctx, `
 		select coalesce(d.delete_count, 0) from unnest($1::uuid[]) with ordinality as asked(id, place)
 		left join artifact_deletions d on d.artifact_id = asked.id order by asked.place
 	`, artifactIDs)

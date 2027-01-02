@@ -5,6 +5,10 @@ import (
 	"fmt"
 )
 
+const attributeValueText = "the value as the block's opening line writes it, unescaped and unquoted, " +
+	"as a JSON string; a minutes attribute's value is the whole number of minutes it holds, " +
+	"as a JSON number"
+
 type BlockAttributeValue struct {
 	Name    string `json:"name"`
 	Value   string `json:"value"`
@@ -51,10 +55,8 @@ func (BlockAttributeValue) JSONSchemaBytes() ([]byte, error) {
 		"properties": map[string]any{
 			"name": map[string]any{"type": "string"},
 			"value": map[string]any{
-				"type": []any{"string", "integer"},
-				"description": "the value as the block's opening line writes it, unescaped and unquoted, " +
-					"as a JSON string; a minutes attribute's value is the whole number of minutes it holds, " +
-					"as a JSON number",
+				"type":        []any{"string", "integer"},
+				"description": attributeValueText,
 			},
 			"kind": map[string]any{"type": "string"},
 		},

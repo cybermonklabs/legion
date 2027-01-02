@@ -53,6 +53,15 @@ func (statedChoice) JSONSchemaBytes() ([]byte, error) {
 
 func (statedChoice) InlineJSONSchema() {}
 
+type statedPair struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+func (statedPair) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type": "object", "properties": {"name": {"type": "string"}, "value": {"type": ["string", "integer"], "description": "a text or a number"}}, "required": ["name", "value"], "additionalProperties": false}`), nil
+}
+
 type nullForms struct {
 	Plain     *nullOwner     `json:"plain"`
 	Noted     *nullOwner     `json:"noted" doc:"who holds it"`
@@ -302,6 +311,20 @@ func TestAStructWithNoNameIsStatedInPlace(t *testing.T) {
 			"tally": {"type": "array", "items": `+counted+`},
 			"again": {"type": "array", "items": `+counted+`},
 			"by_key": {"type": "object", "additionalProperties": `+counted+`}
+		}`)
+	}
+}
+
+// A component whose type states its schema has the members that it states, one of two types among them.
+func TestAComponentHasTheMembersThatItsTypeStates(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{1, 2} {
+		registry := NewRegistry(nil)
+		registry.Schema(reflect.TypeFor[statedPair](), true, "")
+		FinishSchemas(registry, version, SchemaSets{})
+		requireJSON(t, "the members", component(t, registry, "StatedPair")["properties"], `{
+			"name": {"type": "string"},
+			"value": {"type": ["string", "integer"], "description": "a text or a number"}
 		}`)
 	}
 }
