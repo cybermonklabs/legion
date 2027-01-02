@@ -21,7 +21,7 @@ func TestMakeRefPlan(t *testing.T) {
 		{Key: "LGA-4", Project: "LGA"}, {Key: "OTHER-1", Project: "OTHER"},
 	}}
 	sample := [][]int{{1, 3}, {2}, {}}
-	plan, err := makeRefPlan(seed, sample)
+	plan, err := makeRefPlan(seed, sample, refTargetCount)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestMakeRefPlan(t *testing.T) {
 			seen[index] = true
 		}
 	}
-	if again, err := makeRefPlan(seed, sample); err != nil || !reflect.DeepEqual(again, plan) {
+	if again, err := makeRefPlan(seed, sample, refTargetCount); err != nil || !reflect.DeepEqual(again, plan) {
 		t.Fatalf("the same sample and issue keys produced a different seed: %v", err)
 	}
 }

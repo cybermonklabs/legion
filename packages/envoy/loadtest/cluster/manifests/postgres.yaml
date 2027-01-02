@@ -47,13 +47,75 @@ spec:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
         dispatch-loadtest/tier: __PG_TIER__
     spec:
+      nodeSelector:
+        cloud.google.com/compute-class: __PG_COMPUTE_CLASS__
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 60
+      # Postgres must not be process 1: cluster.sh runs commands apart from the exec that starts them,
+      # and Postgres takes an orphan that ends with a signal or a status above 1 for a crashed server
+      # process and restarts all of its processes. The pod's pause container adopts them instead.
+      shareProcessNamespace: true
+      # The server is the official image of production's Postgres release. pgvector and
+      # pg_textsearch come from the pinned image that builds them for the same major, whose files
+      # the server loads unchanged (dynamic_library_path and extension_control_path below).
+      initContainers:
+        - name: extensions
+          image: __PG_EXTENSIONS_IMAGE__
+          command: [sh, -ec]
+          args:
+            - >-
+              mkdir -p /ext/lib /ext/share/extension &&
+              cp /usr/lib/postgresql/18/lib/vector.so /usr/lib/postgresql/18/lib/pg_textsearch.so /ext/lib/ &&
+              cp /usr/share/postgresql/18/extension/vector.control /usr/share/postgresql/18/extension/vector--*.sql
+              /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql
+              /ext/share/extension/
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: 1Gi
+          volumeMounts:
+            - name: extensions
+              mountPath: /ext
       containers:
         - name: postgres
           image: __PG_IMAGE__
+          # A statement or an error's detail in Postgres's log can quote the source's data, so the
+          # log and the entrypoint's output stay on the pod's volume. The image stops Postgres with
+          # SIGINT, which a shell's background command ignores unless env resets it.
+          command:
+            - sh
+            - -c
+            - |
+              (umask 077; : >>/private-log/startup.log)
+              env --default-signal=INT,QUIT docker-entrypoint.sh "$@" >>/private-log/startup.log 2>&1 &
+              child=$! signal=""
+              trap 'signal=1; kill -INT "$child" 2>/dev/null' INT
+              trap 'signal=1; kill -TERM "$child" 2>/dev/null' TERM
+              echo "postgres: started; its log is on the pod's private volume"
+              wait "$child"; status=$?
+              while [ -n "$signal" ]; do
+                signal=""
+                wait "$child"; again=$?
+                [ "$again" = 127 ] || status=$again
+              done
+              if [ "$(LC_ALL=C pg_controldata "$PGDATA" 2>/dev/null | sed -n 's/^Database cluster state: *//p')" = "shut down" ]; then
+                echo "postgres: ended with exit $status; database system is shut down"
+              else
+                echo "postgres: ended with exit $status, and its data directory does not say that it shut down"
+              fi
+              exit "$status"
+            - postgres
           args:
+            - -c
+            - dynamic_library_path=/ext/lib:$libdir
+            - -c
+            - extension_control_path=/ext/share:$system
             - -c
             - max_connections=__PG_MAX_CONNECTIONS__
             - -c
@@ -65,15 +127,55 @@ spec:
             - -c
             - maintenance_work_mem=__PG_MAINTENANCE_WORK_MEM__
             - -c
-            - max_wal_size=__PG_MAX_WAL_SIZE__
-            - -c
             - track_commit_timestamp=on
             - -c
             - log_lock_waits=on
             - -c
+            - track_io_timing=on
+            - -c
+            - pg_stat_statements.track_utility=off
+            - -c
+            - log_temp_files=8
+            - -c
+            - log_connections=on
+            - -c
+            - logging_collector=on
+            - -c
+            - log_destination=stderr
+            - -c
+            - log_directory=/private-log
+            - -c
+            - log_filename=postgres.log
+            - -c
+            - log_rotation_age=0
+            - -c
+            - log_rotation_size=0
+            # Production sets none of the next five. The statement log of 1 s or more counts the
+            # commits a disk stall holds, with parameters cut at 1kB so that writing the log does
+            # not stall the statements; WAL I/O timing gives pg_stat_io its WAL write and fsync times;
+            # track_functions gives pg_stat_user_functions each trigger function's calls and time.
+            - -c
+            - log_min_duration_statement=1s
+            - -c
+            - log_parameter_max_length=1kB
+            - -c
+            - log_parameter_max_length_on_error=1kB
+            - -c
+            - track_wal_io_timing=on
+            - -c
+            - track_functions=pl
+            - -c
             - jit=off
             - -c
             - pg_textsearch.compress_segments=off
+            # pg_stat_statements, which loadgen's pg-statements reads: Cloud SQL preloads it, so
+            # the in-cluster Postgres must too (it is no default library). The copy runs
+            # `create extension pg_stat_statements` before seed renames the database to the
+            # template, so every reset from the template already holds the extension. The
+            # setting replaces the image's own list, so it names pg_textsearch, which the image
+            # preloads, beside it.
+            - -c
+            - shared_preload_libraries=pg_stat_statements,pg_textsearch
           env:
             - name: POSTGRES_USER
               value: dispatch
@@ -91,7 +193,7 @@ spec:
               containerPort: 5432
           readinessProbe:
             exec:
-              command: [pg_isready, -U, dispatch, -d, dispatch, -h, 127.0.0.1]
+              command: [pg_isready, -U, dispatch, -d, postgres, -h, 127.0.0.1]
             periodSeconds: 5
             timeoutSeconds: 3
           resources:
@@ -108,11 +210,22 @@ spec:
               mountPath: /var/lib/postgresql/copy
             - name: shm
               mountPath: /dev/shm
+            - name: extensions
+              mountPath: /ext
+              readOnly: true
+            - name: private-log
+              mountPath: /private-log
       volumes:
+        - name: private-log
+          emptyDir:
+            sizeLimit: 1Gi
         - name: shm
           emptyDir:
             medium: Memory
             sizeLimit: 1Gi
+        - name: extensions
+          emptyDir:
+            sizeLimit: 256Mi
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -122,6 +235,7 @@ spec:
       spec:
         accessModes: [ReadWriteOnce]
         storageClassName: __STORAGE_CLASS__
+        dataSource: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: __PG_DATA_SNAPSHOT__}
         resources:
           requests:
             storage: __PG_VOLUME__

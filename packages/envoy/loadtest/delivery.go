@@ -28,10 +28,11 @@ type writeRec struct {
 }
 
 type commitRow struct {
-	EventID  int64
-	Type     string
-	Marker   int64
-	CommitNs int64
+	EventID   int64
+	Type      string
+	Marker    int64
+	CommitNs  int64
+	CreatedNs int64
 }
 
 type commitTagRow struct {
@@ -39,6 +40,7 @@ type commitTagRow struct {
 	Type    string
 	Tag     string
 	At      *time.Time
+	Created *time.Time
 }
 
 type receipt struct {
@@ -487,8 +489,10 @@ func readCommits(ctx context.Context, pgURL string, nonce int64, markers []int64
 		tags[i] = markerTag(nonce, m)
 	}
 	rows, err := conn.Query(ctx, `
-		select event_id, type, marker, pg_xact_commit_timestamp(xmin)
-		from public.loadtest_event_commits where marker = any($1)`, tags)
+		select c.event_id, c.type, c.marker,
+		       case when current_setting('track_commit_timestamp') = 'on' then pg_xact_commit_timestamp(c.xmin) end,
+		       (select e.created_at from public.events e where e.id = c.event_id)
+		from public.loadtest_event_commits c where c.marker = any($1)`, tags)
 	if err != nil {
 		return nil, fmt.Errorf("read public.loadtest_event_commits (is commit-trigger.sql installed?): %w", err)
 	}
@@ -496,7 +500,7 @@ func readCommits(ctx context.Context, pgURL string, nonce int64, markers []int64
 	var read []commitTagRow
 	for rows.Next() {
 		var c commitTagRow
-		if err := rows.Scan(&c.EventID, &c.Type, &c.Tag, &c.At); err != nil {
+		if err := rows.Scan(&c.EventID, &c.Type, &c.Tag, &c.At, &c.Created); err != nil {
 			return nil, fmt.Errorf("read public.loadtest_event_commits: %w", err)
 		}
 		read = append(read, c)
@@ -517,6 +521,9 @@ func runCommits(read []commitTagRow, nonce int64) []commitRow {
 		c := commitRow{EventID: r.EventID, Type: r.Type, Marker: counter}
 		if r.At != nil {
 			c.CommitNs = r.At.UnixNano()
+		}
+		if r.Created != nil {
+			c.CreatedNs = r.Created.UnixNano()
 		}
 		out = append(out, c)
 	}

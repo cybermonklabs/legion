@@ -64,7 +64,7 @@ var answerClasses = []answerClass{
 	{"5 MB or more", 0, 190},
 }
 
-func classOf(n int64) int {
+func byteClassOf(n int64) int {
 	for i, c := range answerClasses[:len(answerClasses)-1] {
 		if n < c.below {
 			return i
@@ -162,7 +162,7 @@ func percentilesOf(values []int64) percentiles {
 		return percentiles{}
 	}
 	slices.Sort(values)
-	return percentiles{N: len(values), P50: nearestRank(values, 50), P95: nearestRank(values, 95), P99: nearestRank(values, 99)}
+	return percentiles{N: len(values), P50: nearestRank(values, 0.50), P95: nearestRank(values, 0.95), P99: nearestRank(values, 0.99)}
 }
 
 func (p percentiles) cell() string {
@@ -405,7 +405,7 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 		if f.priorityPage {
 			continue
 		}
-		k := classOf(l.Bytes)
+		k := byteClassOf(l.Bytes)
 		byClass[k] = append(byClass[k], l)
 		if isForm {
 			if formClasses[name] == nil {

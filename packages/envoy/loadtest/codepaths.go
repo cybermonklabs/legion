@@ -7,7 +7,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -377,6 +376,9 @@ func dispatchRole(cf *cgroupFile) (cgroupRole, string) {
 		return cgroupRole{}, "no cgroup.json (loadgen cgroup-merge)"
 	}
 	r, ok := cf.Roles["dispatch"]
+	if pods := cf.podRoleNames("dispatch"); len(pods) > 0 {
+		return r, fmt.Sprintf("cgroup.json holds %d Dispatch pods that ran at once (%s), each with its own figures and none for all", len(pods), strings.Join(pods, ", "))
+	}
 	if !ok {
 		return r, "cgroup.json has no dispatch role"
 	}
@@ -839,8 +841,8 @@ func parseOutageCores(s string) (low, high float64, err error) {
 }
 
 func runCodepaths(args []string) error {
-	fs := newCommandFlagSet("codepaths", flag.ExitOnError)
-	step := fs.String("step", "", "the replay step directory; each file flag defaults to its file there")
+	fs := newCommandFlagSet("codepaths", "", "")
+	step := fs.String("step", "", "the load step directory; each file flag defaults to its file there")
 	cpuPath := fs.String("cpu", "", "the window's CPU profile (default <step>/cpu.pprof)")
 	heapStartPath := fs.String("heap-start", "", "the heap profile at the window's start (default <step>/heap-start.pprof)")
 	heapEndPath := fs.String("heap-end", "", "the heap profile at the window's end (default <step>/heap-end.pprof, else <step>/heap.pprof)")
@@ -852,6 +854,11 @@ func runCodepaths(args []string) error {
 	windowOffset := fs.Duration("window-offset", 0, "how long after 22:55 the replay's window starts, in whole minutes")
 	notesPath := fs.String("residual-notes", "", "a markdown file whose list lines are what the replay does not reproduce")
 	out := fs.String("out", "", "the directory that receives CODEPATHS.md and codepaths.json (required)")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen codepaths -step <step dir> -out <dir> [flags]")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads profiles from a load step, including a replay. Writes CODEPATHS.md and codepaths.json, comparing CPU and memory by code path with the outage.")
+		fs.PrintDefaults()
+	}
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const defaultRouteMixName = "routes-2026-10-26-1719Z.txt"
@@ -39,7 +40,7 @@ type route struct {
 	holes       []string
 	lits        []string
 	need        loopNeed
-	form        *routeForm
+	form        *encodedForm
 	issueList   map[string]string
 	cursor      *changedAfterLine
 	cycle       *formCycle
@@ -77,6 +78,11 @@ type routeMix struct {
 const groupMarker = "group="
 
 func (m routeMix) groupCount() int { return max(0, len(m.groups)-1) }
+
+// fixedWindow reports whether the mix lays its load out over a window whose end is known when it starts.
+func (m routeMix) fixedWindow() bool {
+	return m.groupCount() > 0 || slices.ContainsFunc(m.Routes, func(rt route) bool { return rt.Readers > 0 })
+}
 
 func parseGroupMarker(word string) (int, error) {
 	value := strings.TrimPrefix(word, groupMarker)
@@ -150,8 +156,8 @@ const eventHeadHole = "event_head"
 const (
 	rosterMiddleHole = "roster_middle"
 	rosterEndHole    = "roster_end"
-	rosterMiddleBack = rosterFrontSpreadMs / 2 * time.Millisecond
-	rosterEndBack    = (rosterFrontFixtureLagMs + rosterFrontSpreadMs) * time.Millisecond
+	rosterMiddleBack = contracts.SessionHeartbeat / 2
+	rosterEndBack    = contracts.SessionHeartbeat
 )
 
 const rosterPositionLayout = "2006-01-02T15:04:05.000Z07:00"
@@ -245,7 +251,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if trees {
 			options = nil
 		}
-		form, err := parseRouteForm(f[1], options)
+		form, err := parseEncodedForm(f[1], options)
 		if err != nil {
 			return fail("%v", err)
 		}

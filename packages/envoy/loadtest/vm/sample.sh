@@ -17,23 +17,24 @@ while [ $# -gt 0 ]; do
   case $flag in
     -h | --help)
       cat <<'EOF'
-sample.sh: readings of a VM's containers and of the VM itself, for loadgen vm-sample, which sends
-this script on ssh's standard input to each VM, so that a VM needs nothing installed.
+packages/envoy/loadtest/vm/sample.sh
+
+The sampler that runs on a load-test VM: every -i seconds it prints one reading per watched
+container, from that container's cgroup v2 files, and one reading for the machine itself, from
+/proc. A reading is "key value" lines ended by a line "end". `loadgen vm-sample` (vmsample.go)
+holds one long-lived ssh per VM that runs this script and turns every reading into a line of
+the cgroup.jsonl that `loadgen cgroup-merge` already merges. cluster.sh's SAMPLE_SCRIPT
+(cluster/cluster.sh) is the model: the deployment runs its containers on plain
+virtual machines, so only the transport changes, from kubectl exec to ssh.
 
   sample.sh -h | --help
-  sample.sh [-i SECONDS] [-n ROUNDS] [-m ROLE] [--] ROLE[=CGROUP_DIR]...
+  sample.sh [-i SECONDS] [-n ROUNDS] [-m MACHINE ROLE] [--] ROLE[=CGROUP DIR] ...
 
-Each round prints one reading of each ROLE's cgroup v2 files and one of the machine from /proc:
-"role R", "container C", then its usage_usec, throttled_usec, cpu_max, memory_current,
-inactive_file and memory_max lines, then "end". The machine's reading has no memory_max line. A file
-it cannot read is an "error" line of that reading, never a dropped reading.
-
-  -i SECONDS   the pause between rounds (default 5)
-  -n ROUNDS    stop after ROUNDS rounds; 0, the default, never stops
-  -m ROLE      the role of the machine's own reading (default vm)
-  --           the end of the flags
-  ROLE         a container's role, whose cgroup is /sys/fs/cgroup/ROLE, or CGROUP_DIR after "="
-  -h, --help   print this help
+-i is the interval (default 5 s); -n is the number of sampling rounds (default 0, no limit).
+The collector keeps ssh open for the whole run and ends it itself. -m names the role for
+the machine reading (default vm). A role with no "=" reads /sys/fs/cgroup/<role>. -- ends the
+options. An unreadable file yields an "error" line in that reading rather than dropping the
+reading.
 EOF
       exit 0
       ;;

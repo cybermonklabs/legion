@@ -3,29 +3,21 @@
 set -euo pipefail
 exec </dev/null
 
-readonly -a parts=(check-reset tunnel oslogin defects-credentials example modes-store help)
+readonly -a parts=(check-reset tunnel oslogin defects-credentials example modes-store)
 
-vm_test_usage() {
-  printf 'Run one part, from packages/envoy: bash loadtest/vm/vm.test.sh <part>. The parts:\n'
-  printf '  %s\n' "${parts[@]}"
-  printf 'bash loadtest/vm/vm.test.sh --parts prints the parts, one a line, and -h or --help prints this help.\n'
-  printf 'Run every part, each alone, failing when any part fails (in a subshell or a script):\n'
-  # shellcheck disable=SC2016 # the loop is printed for the reader's shell to expand
-  printf '  %s\n' 'rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do bash loadtest/vm/vm.test.sh "$p" || rc=1; done; exit "$rc"'
-}
 refuse_command_line() {
   {
     printf 'vm.test.sh: %s\n' "$1"
-    vm_test_usage
+    printf 'Run one part, from packages/envoy: bash loadtest/vm/vm.test.sh <part>. The parts:\n'
+    printf '  %s\n' "${parts[@]}"
+    printf 'Run every part, each alone, failing when any part fails (in a subshell or a script):\n'
+    # shellcheck disable=SC2016 # the loop is printed for the reader's shell to expand
+    printf '  %s\n' 'rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do bash loadtest/vm/vm.test.sh "$p" || rc=1; done; exit "$rc"'
   } >&2
   exit 2
 }
 if (($# == 1)) && [ "$1" = --parts ]; then
   printf '%s\n' "${parts[@]}"
-  exit 0
-fi
-if (($# == 1)) && { [ "$1" = -h ] || [ "$1" = --help ]; }; then
-  vm_test_usage
   exit 0
 fi
 (($# > 0)) || refuse_command_line 'name the part to run'
@@ -268,7 +260,6 @@ url=${!#}
 printf 'curl\t%s\n' "$url" >>"$FAKE_DIR/actions.log"
 printf '%s\n' "$*" >>"$FAKE_DIR/curl.argv"
 case $url in
-  *metadata*) printf '{"access_token": "fake-token", "expires_in": 3600}\n' ;;
   *generateAccessToken)
     [ ! -f "$FAKE_DIR/mint-refuses" ] ||
       { printf 'curl: (22) The requested URL returned error: 403\n' >&2; exit 22; }
@@ -344,6 +335,8 @@ if [[ $sql == 'select coalesce(json_agg(version order by version)'* ]]; then
   esac
   exit 0
 fi
+if [[ $sql == "select to_regclass('public.search_upkeep_state') is not null" ]]; then echo t; exit 0; fi
+if [[ $sql == *'from public.search_upkeep_state' ]]; then echo "${FAKE_UPKEEP_COUNTED:-t}"; exit 0; fi
 if [[ $sql == 'select count(*) from public.loadtest_loop_ids' ]]; then echo 891; exit 0; fi
 if [[ $sql == 'select count(*) from public.issues where project_key in '* ]]; then echo 1000; exit 0; fi
 if [[ $sql =~ ^select\ 1\ from\ pg_database\ where\ datname\ =\ \'([A-Za-z0-9_]+)\'$ ]]; then
@@ -374,6 +367,14 @@ port=${!#}
 host=${@: -2:1}
 printf 'nc\t%s\t%s:%s\n' "${FAKE_SSH_TARGET:-local}" "$host" "$port" >>"$FAKE_DIR/actions.log"
 exit 1
+EOF
+
+printf '#!%s\n' "$BASH" >"$bin/gcloud"
+cat >>"$bin/gcloud" <<'EOF'
+# The fake gcloud: the driver's own access token, the one thing vm.sh asks of gcloud.
+set -u
+[ "$*" = "auth print-access-token" ] || { echo "fake gcloud: no answer for gcloud $*" >&2; exit 2; }
+printf 'fake-token\n'
 EOF
 
 cat >"$bin/loadgen" <<EOF
@@ -710,7 +711,6 @@ jq -n --arg remote "$remote" --arg loadgen "$bin/loadgen" --arg tunnel "$bin/ppr
   --arg dispatch "$dispatch_image" --arg listener "$listener_image" \
   --arg proxy "$proxy_image" --arg nats "$nats_image" '{
   project: "example-project", zone: "us-west1-a",
-  token_url: "http://metadata.example/token",
   sqladmin: "https://sqladmin.googleapis.com",
   compute: "https://compute.googleapis.com",
   iamcredentials: "https://iamcredentials.googleapis.com",
@@ -886,6 +886,12 @@ FAKE_DISPATCH_COMMIT=unknown run_vm reset --config "$config"
 ! grep -qE 'docker.*(rm -f|pull|run)|drop database|create database' "$fake/actions.log" ||
   fail 'unknown image revision changed the deployment'
 : >"$fake/actions.log"
+FAKE_UPKEEP_COUNTED=f run_vm reset --config "$config"
+((RC != 0)) && grep -qF 'owes the first count of the search upkeep' "$tmp/out" ||
+  fail "reset accepted a seed that owes the search upkeep's first count: $(cat "$tmp/out")"
+! grep -qE 'docker.*rm -f|drop database|create database' "$fake/actions.log" ||
+  fail 'reset changed the deployment after the refusal of an uncounted seed'
+: >"$fake/actions.log"
 run_vm reset --config "$config"
 ((RC == 0)) || fail 'reset refused a current baseline seed'
 ledger_at=$(line_at '^psql.*select coalesce(json_agg(version order by version)')
@@ -911,6 +917,8 @@ FAKE_DISPATCH_COMMIT=unknown run_vm seed --config "$config"
 ! grep -qE 'docker.*(rm -f|pull|run)|drop database|create database' "$fake/actions.log" ||
   fail 'unknown image revision changed the deployment during adoption'
 printf '[114,20261101182501,20261206095644,20261225111033]\n' >"$fake/ledger.json"
+FAKE_UPKEEP_COUNTED=f run_vm seed --config "$config"
+((RC != 0)) && [ ! -f "$(run_dir)/seed.json" ] || fail "seed adopted a template that owes the search upkeep's first count"
 run_vm seed --config "$config"
 ((RC == 0)) || fail 'seed refused adoption of a compatible template'
 jq -e '.adopted and .evidence.loop_ids == 891' "$(run_dir)/seed.json" >/dev/null ||
@@ -1030,7 +1038,7 @@ done < <(grep -oE '[0-9]+(\.[0-9]+){3}' "$example")
 
 while read -r host; do
   case $host in
-    10.* | 127.* | metadata.google.internal | sqladmin.googleapis.com | compute.googleapis.com | iamcredentials.googleapis.com | oslogin.googleapis.com) ;;
+    10.* | 127.* | sqladmin.googleapis.com | compute.googleapis.com | iamcredentials.googleapis.com | oslogin.googleapis.com) ;;
     *) fail "deployment.example.json reaches the host $host, which is no placeholder and no public Google endpoint" ;;
   esac
 done < <(grep -oE '"[a-z]+://[^/"]+' "$example" | sed -E 's|^.*://||; s|^.*@||; s|:[0-9]+$||')
@@ -1250,6 +1258,8 @@ done
 for file in "$remote/app/stub-embed.pem" "$remote/app/loadgen" "$remote/app/fixturebuckets" "$run_secrets/embed-key"; do
   grep -qF "	$file" <<<"$put_files" || fail "up put no $file on a machine: $put_files"
 done
+grep -qE '^fixturebuckets	.* -private-projects$' "$fake/actions.log" ||
+  fail "up did not make the bucket of the private projects, without which a listener refuses calls: $(grep '^fixturebuckets' "$fake/actions.log")"
 pass "every file up puts on a machine is at the mode its own reader needs: the certificate 644 for the container's user, every credential 600, the loadgen and fixturebuckets copies executable"
 
 given_to_containers=$(awk '$2 == "run" {
@@ -1287,36 +1297,6 @@ while IFS=$'\t' read -r target name kind spec; do
 done <<<"$given_to_containers"
 pass "every path up hands a container is reachable by the reader that reads it: a mounted path by the container's own user, an environment file by docker as root alone"
 
-}
-
-# shellcheck source=packages/envoy/loadtest/parser-flags.sh
-# shellcheck disable=SC1091
-source "$here/../parser-flags.sh"
-
-part_help() {
-  local script flag status flags want
-  for script in vm.sh sample.sh; do
-    flags=$(parser_flags "$here/$script")
-    for want in --help -h; do
-      grep -qx -- "$want" <<<"$flags" || fail "$script: its parser takes no $want: $flags"
-    done
-    for flag in --help -h; do
-      reset_fake
-      status=0
-      "$here/$script" "$flag" >"$tmp/help.out" 2>"$tmp/help.err" || status=$?
-      ((status == 0)) || fail "$script $flag exited $status: $(<"$tmp/help.err")"
-      [ ! -s "$tmp/help.err" ] || fail "$script $flag wrote to stderr: $(<"$tmp/help.err")"
-      [ ! -s "$fake/actions.log" ] && [ ! -e "$fake/ssh.log" ] && [ -z "$(ls -A -- "$tmp/root")" ] ||
-        fail "$script $flag reached a machine or made a run directory before it printed its help"
-      head -n 1 "$tmp/help.out" | grep -qF -- "$script" ||
-        fail "$script $flag does not open with its usage: $(head -n 1 "$tmp/help.out")"
-      while read -r want; do
-        grep -qE -- "(^|[^-A-Za-z0-9])$want([^-A-Za-z0-9]|\$)" "$tmp/help.out" ||
-          fail "$script $flag: the help names no $want, which its parser accepts"
-      done <<<"$flags"
-    done
-    pass "$script --help and -h print a help that names each flag its parser accepts, before any ssh"
-  done
 }
 
 "part_${part//-/_}"

@@ -89,7 +89,7 @@ func issueListMix(t *testing.T) *routeMix {
 
 func formAgent(form string) string { return issueListUserAgent + form }
 
-func reportOf(t *testing.T, lines []accessLine, mix *routeMix, offered map[string]int) issueListReport {
+func listReportOf(t *testing.T, lines []accessLine, mix *routeMix, offered map[string]int) issueListReport {
 	t.Helper()
 	rep, err := issueListReportOf(lines, mix, offered)
 	if err != nil {
@@ -132,7 +132,7 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 			t.Fatalf("issue-list-advances-forms.txt holds the forms %v, want one id, any, none and two ids", forms)
 		}
 		for _, m := range []*routeMix{nil, mix} {
-			rep := reportOf(t, lines, m, nil)
+			rep := listReportOf(t, lines, m, nil)
 			if r := rowNamed(t, rep.Routes, issueListOnePriority); r.Completed != 1 || r.ElapsedMs.P99 != 15 {
 				t.Fatalf("the list of one priority holds %d lines (p99 %d ms), want the advances_form=one line of 15 ms alone", r.Completed, r.ElapsedMs.P99)
 			}
@@ -142,7 +142,7 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 		}
 	})
 	t.Run("production's sizes", func(t *testing.T) {
-		rep := reportOf(t, readFixture(t, "issue-list-production.txt"), nil, nil)
+		rep := listReportOf(t, readFixture(t, "issue-list-production.txt"), nil, nil)
 		if want := []int{2, 1, 1, 1, 1}; rep.Requests != 6 || !slices.Equal(rep.ClassLines, want) {
 			t.Fatalf("production's lines read %d requests in the classes %v, want 6 in %v", rep.Requests, rep.ClassLines, want)
 		}
@@ -171,7 +171,7 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 			withFields(v2, map[string]string{"user_agent": formAgent("v2-project-keys"), "route": "/api/v2/projects/{key}/issues", "path": "/api/v2/projects/P01/issues"}),
 			withFields(v2, map[string]string{"query_keys": "changed_after,limit"}),
 		)
-		rep := reportOf(t, lines, mix, nil)
+		rep := listReportOf(t, lines, mix, nil)
 		for name, want := range map[string]int{"v1-advances": 2, "v1-open-priority": 1, "v1-big-project": 1, "v2-ancestor": 1, "v2-project-keys": 1, "v2-keys": 0} {
 			if r := rowNamed(t, rep.Forms, name); r.Completed != want {
 				t.Errorf("the form %s holds %d lines, want %d", name, r.Completed, want)
@@ -233,7 +233,7 @@ func holdsLinesOfItsForms(t *testing.T, lines []accessLine, mix *routeMix) {
 			classes++
 		}
 	}
-	rep := reportOf(t, lines, mix, nil)
+	rep := listReportOf(t, lines, mix, nil)
 	for form, n := range perForm {
 		if r := rowNamed(t, rep.Forms, form); r.Completed != n {
 			t.Errorf("the form %s holds %d lines, want %d", form, r.Completed, n)
@@ -277,7 +277,7 @@ func TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rep := reportOf(t, linesOf(t, c.line), mix, nil)
+			rep := listReportOf(t, linesOf(t, c.line), mix, nil)
 			form := rowNamed(t, rep.Forms, "v1-big-project")
 			if toFirstByte := form.FirstByteMs.N; form.P50Ms != c.judged || toFirstByte != c.toFirstByte || form.Completed-toFirstByte != 1-c.toFirstByte {
 				t.Fatalf("the form judged %d ms, %d to its first byte and %d to its last; want %d ms, %d to its first byte", form.P50Ms, toFirstByte, form.Completed-toFirstByte, c.judged, c.toFirstByte)
@@ -299,7 +299,7 @@ func TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte(t *testing.T) {
 			{withFields(streamed, slow), ""},
 			{withFields(streamed, slow, "first_byte_ms"), "p95 5000 ms is over 300 ms"},
 		} {
-			rep := reportOf(t, linesOf(t, slices.Repeat([]string{c.line}, 100)...), mix, nil)
+			rep := listReportOf(t, linesOf(t, slices.Repeat([]string{c.line}, 100)...), mix, nil)
 			rep.judgeRows(true)
 			route := rowNamed(t, rep.Routes, issueListV1Route)
 			if failures := strings.Join(route.Failures, "; "); (c.fail == "") != (failures == "") || !strings.Contains(failures, c.fail) {
@@ -349,7 +349,7 @@ func TestTheAccessLogJudgeFailsASizeClassOverItsLimit(t *testing.T) {
 		{"the same class within the limits", "250", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			rep := reportOf(t, run(c.firstByte), nil, nil)
+			rep := listReportOf(t, run(c.firstByte), nil, nil)
 			var out strings.Builder
 			err := issueListVerdict(&out, &rep, true, true, false)
 			text := out.String()
@@ -395,7 +395,7 @@ func TestTheAccessLogJudgeFailsASizeClassOverItsLimit(t *testing.T) {
 func TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault(t *testing.T) {
 	shapes := fixtureText(t, "issue-list-new-shapes.txt")
 	whole, database, write, timeout, closed := shapes[0], shapes[1], shapes[2], shapes[3], shapes[4]
-	rep := reportOf(t, linesOf(t, whole, database, write, timeout, closed), nil, nil)
+	rep := listReportOf(t, linesOf(t, whole, database, write, timeout, closed), nil, nil)
 	if r := rowNamed(t, rep.Routes, issueListV1Route); r.Completed != 5 || r.Faults != 3 || r.Left != 1 || r.Refused != 0 {
 		t.Fatalf("a whole stream, three early ends and a client's close read %d 5xx, %d 499 and %d 4xx of %d; want 3, 1 and 0 of 5", r.Faults, r.Left, r.Refused, r.Completed)
 	}
@@ -410,7 +410,7 @@ func TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault(t *testing.T) {
 		fail    string
 	}{{1, ""}, {2, "2 5xx in 1000 is over 1 in 1000"}} {
 		lines := append(slices.Repeat([]string{whole}, 1000-c.aborted), slices.Repeat([]string{database}, c.aborted)...)
-		rep := reportOf(t, linesOf(t, lines...), nil, nil)
+		rep := listReportOf(t, linesOf(t, lines...), nil, nil)
 		rep.judgeRows(false)
 		route := rowNamed(t, rep.Routes, issueListV1Route)
 		if failures := strings.Join(route.Failures, "; "); failures != c.fail {
@@ -425,7 +425,7 @@ func TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault(t *testing.T) {
 		head bool
 		fail string
 	}{{false, ""}, {true, "1 answers of a streamed form were 499 at the head"}} {
-		rep := reportOf(t, linesOf(t, tagged(whole), tagged(closed)), mix, nil)
+		rep := listReportOf(t, linesOf(t, tagged(whole), tagged(closed)), mix, nil)
 		rep.judgeRows(c.head)
 		form := rowNamed(t, rep.Forms, "v1-big-project")
 		if failures := strings.Join(form.Failures, "; "); (c.fail == "") != (failures == "") || !strings.Contains(failures, c.fail) || form.Faults != 0 {
@@ -467,7 +467,7 @@ func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 				kept = append(kept, l)
 			}
 		}
-		rep := reportOf(t, kept, mix, nil)
+		rep := listReportOf(t, kept, mix, nil)
 		rep.judgeRows(true)
 		return rep
 	}
@@ -520,7 +520,7 @@ func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 		})
 	}
 	t.Run("production's lines carry no filter", func(t *testing.T) {
-		rep := reportOf(t, readFixture(t, "issue-list-production.txt"), nil, nil)
+		rep := listReportOf(t, readFixture(t, "issue-list-production.txt"), nil, nil)
 		rep.judgeRows(false)
 		for _, filter := range issueListFilters {
 			if r := rowNamed(t, rep.Routes, filterRow(filter)); !slices.Equal(r.Failures, []string{unmeasured}) {
@@ -567,7 +567,7 @@ func TestTheAccessLogJudgeCountsTheMostStreamsHeldAtOnce(t *testing.T) {
 			[]string{heldLine(t, at, 3, 400, 450), heldLine(t, ms(100), 3, 400, 450), heldLine(t, ms(200), 3, 400, 450), unheld}, 3, 400},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			rep := reportOf(t, linesOf(t, c.lines...), nil, nil)
+			rep := listReportOf(t, linesOf(t, c.lines...), nil, nil)
 			held := len(c.lines)
 			if slices.Contains(c.lines, unheld) {
 				held--
@@ -622,7 +622,7 @@ func TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets(t *testing.T) {
 	lines := linesOf(t, heldLine(t, at, 3, 900, 1000), heldLine(t, at.Add(500*time.Millisecond), 3, 900, 1000))
 	report := func(samplesPath string) (issueListReport, string) {
 		t.Helper()
-		rep := reportOf(t, lines, nil, nil)
+		rep := listReportOf(t, lines, nil, nil)
 		var ss []sample
 		if samplesPath != "" {
 			ss = readSamplesOf(samplesPath)
@@ -741,7 +741,7 @@ func TestTheAccessLogJudgeFailsAMixOutsideProductionsShares(t *testing.T) {
 		{"the 5 MB-and-up class at 0.9%", []int{296, 461, 222, 12, 9}, "5 MB or more"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			rep := reportOf(t, logAt(c.counts), nil, nil)
+			rep := listReportOf(t, logAt(c.counts), nil, nil)
 			var out strings.Builder
 			err := issueListVerdict(&out, &rep, true, true, false)
 			text := out.String()
@@ -799,7 +799,7 @@ func TestTheAccessLogJudgeFailsAMixOutsideProductionsShares(t *testing.T) {
 					classes += n
 				}
 			}
-			rep := reportOf(t, lines, mix, nil)
+			rep := listReportOf(t, lines, mix, nil)
 			outside := rep.sharesOutside()
 			if (len(outside) > 0) != c.outside || rep.Requests != classes {
 				t.Fatalf("%d lines in the classes %v of %d put %v outside production's shares, want %d in the classes and outside %t", rep.Requests, rep.ClassLines, route, outside, classes, c.outside)
@@ -869,13 +869,13 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			lines := logWith(c.form, c.ms, c.faults)
-			plain := reportOf(t, lines, &mix, nil)
+			plain := listReportOf(t, lines, &mix, nil)
 			plain.judgeRows(true)
 			if form := rowNamed(t, plain.Forms, c.form); len(form.Failures) != 0 {
 				t.Fatalf("without -v2-forms the form %s judged %q, want it measured and not failed", c.form, form.Failures)
 			}
 
-			rep := reportOf(t, lines, &mix, nil)
+			rep := listReportOf(t, lines, &mix, nil)
 			if err := rep.keepV2Forms(&mix); err != nil {
 				t.Fatal(err)
 			}
@@ -918,7 +918,7 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 			}
 		})
 	}
-	if rep := reportOf(t, nil, issueListMix(t), nil); rep.keepV2Forms(issueListMix(t)) == nil {
+	if rep := listReportOf(t, nil, issueListMix(t), nil); rep.keepV2Forms(issueListMix(t)) == nil {
 		t.Fatal("-v2-forms took routes-INFRA-7548.txt, whose lines of GET /api/v1/issues it would leave out")
 	}
 }
@@ -993,7 +993,7 @@ func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			lines := logWith(c.form, c.early, c.late, c.gone)
-			rep := reportOf(t, lines, &mix, nil)
+			rep := listReportOf(t, lines, &mix, nil)
 			if err := rep.keepV2Forms(&mix); err != nil {
 				t.Fatal(err)
 			}
@@ -1299,7 +1299,7 @@ func TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsSt
 	}
 	reportWith := func(t *testing.T, path string) (string, error) {
 		t.Helper()
-		rep := reportOf(t, nil, &mix, nil)
+		rep := listReportOf(t, nil, &mix, nil)
 		if err := rep.keepV2Forms(&mix); err != nil {
 			t.Fatal(err)
 		}
@@ -1436,7 +1436,7 @@ func TestTheV2FormsJudgeFailsAStartStateWhoseVisibilityDidNotRecover(t *testing.
 			"the share of the heap pages of issues not all-visible after the updates: 50.00% (500 of 1000), at least 50%; autovacuum runs of issues from the reading after the updates to the window's start: 6 (its autovacuum_count 3 and then 9), at least 1; the share of its heap pages all-visible at the window's start: 98.30% (983 of 1000), at least 90%"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			rep := reportOf(t, lines, &mix, nil)
+			rep := listReportOf(t, lines, &mix, nil)
 			if err := rep.keepV2Forms(&mix); err != nil {
 				t.Fatal(err)
 			}
@@ -1475,7 +1475,7 @@ func TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep := reportOf(t, v2FormLines(t, mix, 100), &mix, nil)
+	rep := listReportOf(t, v2FormLines(t, mix, 100), &mix, nil)
 	if err := rep.keepV2Forms(&mix); err != nil {
 		t.Fatal(err)
 	}
@@ -1683,7 +1683,7 @@ func TestTheV2FormsJudgeFailsAFormWhosePagerReachedNoLastPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := v2FormLines(t, mix, 100)
-	rep := reportOf(t, lines, &mix, offered)
+	rep := listReportOf(t, lines, &mix, offered)
 	if err := rep.keepV2Forms(&mix); err != nil {
 		t.Fatal(err)
 	}
@@ -1720,7 +1720,7 @@ func TestTheV2FormsJudgeFailsAFormWhosePagerReachedNoLastPage(t *testing.T) {
 		}
 	}
 
-	plain := reportOf(t, lines, &mix, offered)
+	plain := listReportOf(t, lines, &mix, offered)
 	if err := plain.keepV2Forms(&mix); err != nil {
 		t.Fatal(err)
 	}
@@ -1756,7 +1756,7 @@ func TestTheV2FormsJudgeSeparatesValueLatencyAndMissingValues(t *testing.T) {
 						UserAgent: "loadgen-issue-list/v2-priority/" + value, Status: 200, ElapsedMs: ms})
 				}
 			}
-			rep := reportOf(t, lines, &mix, nil)
+			rep := listReportOf(t, lines, &mix, nil)
 			if err := rep.keepV2Forms(&mix); err != nil {
 				t.Fatal(err)
 			}
@@ -1838,7 +1838,7 @@ func TestTheV2ValueCoverageRejectsMissingPagesAndReportsOffsetQuarters(t *testin
 						UserAgent: fmt.Sprintf("loadgen-issue-list/v2-priority/%s/%d/1000/250", value, offset)})
 				}
 			}
-			rep := reportOf(t, lines, &mix, nil)
+			rep := listReportOf(t, lines, &mix, nil)
 			if err := rep.keepV2Forms(&mix); err != nil {
 				t.Fatal(err)
 			}
@@ -1874,7 +1874,7 @@ func TestTheV2SummaryKeepsValueOffersAndPagerOutcomes(t *testing.T) {
 		request := mix.Routes[0].nextRequest()
 		records = append(records, requestRecord(request, callResult{status: 200}, outcome))
 	}
-	summary := summarizeRequests(records, 0, nil, 1, 4)
+	summary := summarizeRequests(records, requestSendSnapshot{}, 0, nil, 1, 4)
 	path := filepath.Join(t.TempDir(), "summary.json")
 	writeFixtureJSON(t, path, struct {
 		Requests requestsSummary `json:"requests"`

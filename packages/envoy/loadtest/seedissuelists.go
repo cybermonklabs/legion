@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -324,25 +323,16 @@ func writePrivateProject(ctx context.Context, db issueListDB, corpus issuelistse
 	return project, nil
 }
 
-const seedIssueListsHelp = `With -issues n, each of production's 25 projects P01 to P25 holds its issues, open issues, trees and
-priority lists scaled from 17,502 to n, and the projects' sizes sum to n: at n = 178,440, P01 holds
-77,057. From 163,710 issues on, the two large subtrees are those of -profile tenfold, 8,690 and 5,250
-issues below their roots, and the open asks and read marks of -profile tenfold are written too. An n
-whose P01 would hold more than 147,763 issues, the most whose ranks keep their numbers' order, is
-refused, so n goes up to about 342,000. -issues takes no -profile but production.
-
-"stack.sh seed --corpus issue-list-scale" runs it with -issues, and asks -plan-only before it drops a
-seed.`
-
 func runSeedIssueLists(args []string) error {
-	fs := newCommandFlagSet("seed-issue-lists", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-issue-lists", "[flags]",
+		"Writes the issue list's corpus by SQL (issuelistseed.Seed), writes issue-list-corpus.json and prints the counts it reads back.")
 	var ef endpointFlags
 	ef.register(fs)
 	corpusOut := fs.String("corpus-out", "", "where the corpus is written, which the {il_...} placeholders of a route read (default $LOADTEST_ROOT/"+issueListCorpusFileName+")")
 	profileName := fs.String("profile", issuelistseed.Production.String(), "the corpus's profile: "+issuelistseed.Production.String()+" (production's shape at its sizes), "+issuelistseed.Tenfold.String()+" (at ten times the data, 163,710 issues) or "+issuelistseed.Tenth.String()+" (at a tenth of its size, 1,750 issues, to try the harness)")
 	issues := fs.Int("issues", 0, "the corpus's issues: issuelistseed.ProductionAt of this many, production's 25 projects scaled to it (default 0: issuelistseed.Production, 17,502 issues)")
 	planOnly := fs.Bool("plan-only", false, "refuse a corpus that cannot be written, and write nothing: no database is read")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

@@ -1,8 +1,8 @@
-# oidc-issuer.yaml: the token issuer the copy's listener verifies Dispatch's identity against
+# oidc-issuer.yaml: the token issuer the copy's dispatch-listener verifies Dispatch's identity against
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: oidc-issuer
+  name: __P__oidc-issuer
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -33,7 +33,7 @@ data:
 apiVersion: v1
 kind: Service
 metadata:
-  name: oidc-issuer
+  name: __P__oidc-issuer
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -51,13 +51,14 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: oidc-issuer
+  name: __P__oidc-issuer
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
     dispatch-loadtest/run: __RUN_ID__
 spec:
   replicas: 1
+  progressDeadlineSeconds: 2700
   selector:
     matchLabels:
       dispatch-loadtest/run: __RUN_ID__
@@ -102,4 +103,4 @@ spec:
       volumes:
         - name: documents
           configMap:
-            name: oidc-issuer
+            name: __P__oidc-issuer

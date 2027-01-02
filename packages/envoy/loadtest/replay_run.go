@@ -106,14 +106,14 @@ func newReplayStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 			home = index[k]
 		}
 		s := session{home: home, watched: []int{home}}
-		size := len(registrationBody(id, p.topics(s), cfg.mentionFrac > 0))
+		size := len(registrationBody(id, p.topics(s)))
 		for k := 1; k < n && size < replayRosterEntryBytes; k++ {
 			w := (home + k*37) % n
 			if slices.Contains(s.watched, w) {
 				continue
 			}
 			next := append(slices.Clone(s.watched), w)
-			nb := len(registrationBody(id, p.topics(session{watched: next}), cfg.mentionFrac > 0))
+			nb := len(registrationBody(id, p.topics(session{watched: next})))
 			if nb > replayRosterEntryBytes+20 {
 				break
 			}
@@ -238,9 +238,7 @@ func (rr *replayRun) readBaseTexts(ctx context.Context, a *api) error {
 			continue
 		}
 		res := a.callRetry(ctx, "GET", "/api/v1/artifacts/"+url.PathEscape(local)+"/text", who{}, nil)
-		var got struct {
-			Markdown string `json:"markdown"`
-		}
+		var got documentText
 		if !res.ok() || json.Unmarshal(res.body, &got) != nil {
 			rec.Unread++
 			rr.lg.Printf("replay: base text of document %s not read: status %d %s %v", logged, res.status, res.errorCode(), res.err)
@@ -297,7 +295,7 @@ func (st *step) runReplay(ctx context.Context, a *api) (load *requestLoad, done 
 		}
 		rr.cpu.start = rr.readCPU()
 		rr.meta.HeapStartAt = time.Now()
-		fetchTo(rr.pprof+"/debug/pprof/heap", rr.out+"/heap-start.pprof", 60*time.Second, rr.lg)
+		fetchProfiles(st.podsNow(ctx), rr.pprof, "/debug/pprof/heap", rr.out+"/heap-start.pprof", 60*time.Second, rr.lg)
 
 		actionsDone := make(chan struct{})
 		endDone := make(chan struct{})
@@ -308,7 +306,7 @@ func (st *step) runReplay(ctx context.Context, a *api) (load *requestLoad, done 
 				return
 			}
 			rr.meta.HeapEndAt = time.Now()
-			fetchTo(rr.pprof+"/debug/pprof/heap", rr.out+"/heap-end.pprof", 60*time.Second, rr.lg)
+			fetchProfiles(st.podsNow(ctx), rr.pprof, "/debug/pprof/heap", rr.out+"/heap-end.pprof", 60*time.Second, rr.lg)
 			rr.cpu.end = rr.readCPU()
 			rr.inflightAtEnd = int(rr.inflight.Load())
 			close(rr.endRead)
@@ -327,7 +325,7 @@ func (st *step) runReplay(ctx context.Context, a *api) (load *requestLoad, done 
 				break
 			}
 			load.pace.record(at, time.Now())
-			wg.Go(func() { rr.do(ctx, a.base, a.token, act, at, load.recs) })
+			wg.Go(func() { rr.do(ctx, a.base, a.token, act, at, load) })
 		}
 		wg.Wait()
 		close(actionsDone)
@@ -380,7 +378,7 @@ func (rr *replayRun) settle(act *replayAction, produced map[replayRef]string) {
 	}
 }
 
-func (rr *replayRun) do(ctx context.Context, base, token string, act *replayAction, at time.Time, recs *collector[reqRec]) {
+func (rr *replayRun) do(ctx context.Context, base, token string, act *replayAction, at time.Time, load *requestLoad) {
 	rr.inflight.Add(1)
 	defer rr.inflight.Add(-1)
 	turn := rr.turns[act]
@@ -449,8 +447,8 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 				start = from
 			}
 			tolerated := !res.ok() && r.Tolerate != 0 && res.status == r.Tolerate && res.err == nil
-			recs.add(reqRec{route: r.route(act.Kind), status: res.status, code: res.errorCode(), tolerated: tolerated, transport: res.err != nil,
-				connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - start), connWait: res.connWait})
+			load.settle(reqRec{route: r.route(act.Kind), status: res.status, code: res.errorCode(), tolerated: tolerated, transport: res.err != nil,
+				connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - start), connWait: res.connWait}, res.wrote)
 			if !res.ok() && !tolerated {
 				ok = false
 				continue
@@ -516,15 +514,15 @@ type replayActionState struct {
 	token    string
 }
 
+type observedAnswer struct {
+	LastSeq  *int64          `json:"last_seq"`
+	EditedAt json.RawMessage `json:"edited_at"`
+	Token    string          `json:"token"`
+	Ask      *servedAsk      `json:"ask"`
+}
+
 func (s *replayActionState) observe(body []byte) {
-	var r struct {
-		LastSeq  *int64          `json:"last_seq"`
-		EditedAt json.RawMessage `json:"edited_at"`
-		Token    string          `json:"token"`
-		Ask      *struct {
-			EditedAt json.RawMessage `json:"edited_at"`
-		} `json:"ask"`
-	}
+	var r observedAnswer
 	if json.Unmarshal(body, &r) != nil {
 		return
 	}
@@ -536,8 +534,11 @@ func (s *replayActionState) observe(body []byte) {
 	if r.Token != "" {
 		s.token = r.Token
 	}
-	if r.Ask != nil && len(r.Ask.EditedAt) > 0 {
-		s.editedAt = r.Ask.EditedAt
+	if r.Ask != nil {
+		s.editedAt = json.RawMessage("null")
+		if r.Ask.EditedAt != nil {
+			s.editedAt, _ = json.Marshal(*r.Ask.EditedAt)
+		}
 	} else if len(r.EditedAt) > 0 && s.editedAt == nil {
 		s.editedAt = r.EditedAt
 	}
@@ -547,13 +548,17 @@ func responseField(body []byte, field string) string {
 	if field == "id" {
 		return idOf(body)
 	}
-	var m map[string]json.RawMessage
-	if json.Unmarshal(body, &m) != nil {
+	var is servedIssue
+	if json.Unmarshal(body, &is) != nil {
 		return ""
 	}
-	var s string
-	_ = json.Unmarshal(m[field], &s)
-	return s
+	switch field {
+	case "key":
+		return is.Key
+	case "primary_artifact_id":
+		return is.PrimaryArtifactID
+	}
+	return ""
 }
 
 func (rr *replayRun) send(ctx context.Context, ac *api, r *replayReq, local map[replayRef]string, state *replayActionState) callResult {
@@ -583,7 +588,7 @@ func renderArg(a replayArg, local map[replayRef]string, state *replayActionState
 		if state.lastSeq == nil {
 			return "0"
 		}
-		return strconv.FormatInt(max(0, *state.lastSeq-10), 10)
+		return strconv.FormatInt(max(0, *state.lastSeq-replayReadEventLimit), 10)
 	case a.URI && a.Sub != nil:
 		return url.QueryEscape("dispatch://" + local[*a.Ref] + "/comment/" + local[*a.Sub])
 	case a.URI:

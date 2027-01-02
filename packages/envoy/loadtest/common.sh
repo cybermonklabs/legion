@@ -2,6 +2,7 @@
 
 die() {
   printf '%s: %s\n' "${0##*/}" "$*" >&2
+  if declare -F die_context >/dev/null; then die_context "$*"; fi
   if [ -n "${LOADTEST_DIE_FILE:-}" ]; then
     { printf '%s: %s\n' "${0##*/}" "$*" >"$LOADTEST_DIE_FILE"; } 2>/dev/null || true
   fi
@@ -19,16 +20,18 @@ sha256_of() { sha256sum -- "$1" | cut -d' ' -f1; }
 
 joined_sha256() { cat -- "$@" | sha256sum | cut -d' ' -f1; }
 
-print_header() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
-
-usage() {
-  print_header >&2
-  exit 2
+print_header() {
+  sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'
 }
 
 help_text() {
   print_header
   exit 0
+}
+
+usage() {
+  print_header >&2
+  exit 2
 }
 
 resolve_paths() {
@@ -63,7 +66,7 @@ pg_bindir() {
 
 check_pg_data() {
   local bin=$1 data=$ROOT/pg/data recorded="" version="" major
-  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root (README.md, Requirements). Do not reuse this data directory."
+  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root. Do not reuse this data directory."
   if [ -f "$data/PG_VERSION" ]; then
     major=$(cat -- "$data/PG_VERSION")
     [ "$major" = 18 ] ||
@@ -93,6 +96,15 @@ pg_tool() {
   is_pg18_version "$version" ||
     die "$bin/$tool reports '$version', not PostgreSQL 18. Select one PostgreSQL 18 installation for the server and all clients."
   printf '%s\n' "$bin/$tool"
+}
+
+# make_request_roles WRITER... makes the roles of Dispatch's migrations (request-roles.sql) in the
+# server that WRITER, a command that takes one SQL text as its last argument, writes to. Without them
+# pg_restore fails at the dump's first row policy, and a later migration at its first grant.
+make_request_roles() {
+  local text
+  text=$(cat -- "$(dirname -- "${BASH_SOURCE[0]}")/request-roles.sql") || die "reading request-roles.sql failed"
+  "$@" "$text" >/dev/null || die "making the roles of Dispatch's migrations failed"
 }
 
 sql_dispatch() {
@@ -760,7 +772,7 @@ seed_reuse_check() {
     elif [[ $'\n'$seed$'\n' == *$'\n'"$creator"$'\n'* ]]; then
       continue
     fi
-    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (README.md, Replay)"
+    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (WORKLOADS.md, Finishing the seed's one-time fills)"
   done
 }
 
@@ -771,6 +783,26 @@ seed_template_check() {
   seed=$(migration_set <<<"$ledger") ||
     die "database $db returned an invalid schema_migrations ledger; refusing seed reuse"
   seed_reuse_check "$build" "$seed" "database $db"
+}
+
+UPKEEP_MIGRATION=20261224030000
+
+# A server embeds nothing before the search upkeep has counted every window and issue once, which
+# can take hours on a large copy. So that count is part of a saved database, never of a run on it.
+upkeep_counted_check() {
+  local query=$1 db=$2 build=$3 present counted
+  local save="save it again: loadgen seed-finish waits for that count before a database is saved"
+  present=$("$query" "$db" "select to_regclass('public.search_upkeep_state') is not null") ||
+    die "cannot read whether database $db holds search_upkeep_state; refusing its reuse"
+  if [ "$present" != t ]; then
+    [[ $'\n'$build$'\n' != *$'\n'"$UPKEEP_MIGRATION"$'\n'* ]] ||
+      die "database $db was made before migration $UPKEEP_MIGRATION, which the build under test holds, so the first count of its search upkeep would run inside the measured time; seed again with this build, and $save"
+    return 0
+  fi
+  counted=$("$query" "$db" "select marking and activated_at is not null from public.search_upkeep_state") ||
+    die "cannot read database $db's search_upkeep_state; refusing its reuse"
+  [ "$counted" = t ] ||
+    die "database $db owes the first count of the search upkeep (search_upkeep_state answers '$counted'), so that count would run inside the measured time; $save"
 }
 
 stack_seed_sql() { sql_dispatch -d "$1" -Atc "$2"; }
@@ -1086,6 +1118,11 @@ issue_list_scale_issues() {
 }
 
 replay_download() {
+  if [ -z "${DISPATCH_TOKEN_FILE:-}" ] && command -v dispatch >/dev/null; then
+    note "downloading dispatch://$2/artifact/$3 version $4 (dispatch api)"
+    dispatch api --path "/api/v1/issues/$2/artifacts/$3/versions/$4" >"$1"
+    return
+  fi
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"
   [ -r "${DISPATCH_TOKEN_FILE:-}" ] || die "DISPATCH_TOKEN_FILE does not name a readable file: set it to download the replay's parts, or pass --from-dir"
   local token

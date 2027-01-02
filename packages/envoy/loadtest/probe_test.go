@@ -2,161 +2,335 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
+	"net/url"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 )
 
-type probeStandIn struct {
-	refuse    string
-	noRow     string
-	tokens    personTokens
-	mu        sync.Mutex
-	rev       int
-	committed map[string]string
-	kinds     map[string]string
-}
-
-func (s *probeStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if r.URL.Path == "/api/v1/whoami" {
-		if bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && bearer != "shared" && !s.knows(bearer) {
-			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
-			return
-		}
-		_, _ = io.WriteString(w, `{"kind":"user"}`)
-		return
-	}
-	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/text") {
-		_ = json.NewEncoder(w).Encode(map[string]string{"markdown": "# Spec\n\n" + revisionToken(s.rev) + "\n", "token": "doc-token"})
-		return
-	}
-	var body map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	kind := ""
-	switch {
-	case strings.HasSuffix(r.URL.Path, "/comments"):
-		kind = kindComment
-		if body["anchor"] != nil {
-			kind = kindAnchored
-		} else if body["reply_to"] != nil {
-			kind = kindReply
-		}
-	case strings.HasSuffix(r.URL.Path, "/edits"):
-		kind = kindEdit
-	case strings.HasSuffix(r.URL.Path, "/artifacts"):
-		kind = kindUpload
-	}
-	if kind == "" || kind == s.refuse {
-		http.Error(w, `{"code":"EDIT_CONFLICT"}`, http.StatusConflict)
-		return
-	}
-	text, _ := json.Marshal(body)
-	switch kind {
-	case kindEdit:
-		ops, _ := body["ops"].([]any)
-		op, _ := ops[0].(map[string]any)
-		find, _ := op["find"].(string)
-		with, _ := op["with"].(string)
-		if find != revisionToken(s.rev) {
-			http.Error(w, `{"code":"EDIT_NOT_FOUND"}`, http.StatusConflict)
-			return
-		}
-		s.rev, _ = currentRevision(with)
-	case kindUpload:
-		content, _ := body["content"].(string)
-		s.rev, _ = currentRevision(content)
-	}
-	if marker := markerPattern.Find(text); marker != nil {
-		s.kinds[string(marker)] = kind
-		if kind != s.noRow {
-			s.committed[string(marker)] = primaryEventType[kind]
-		}
-	}
-	w.WriteHeader(http.StatusCreated)
-	_, _ = io.WriteString(w, `{"id":"x"}`)
-}
-
-func (s *probeStandIn) knows(token string) bool {
-	for _, t := range s.tokens {
-		if t == token {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *probeStandIn) commits(_ context.Context, nonce int64, markers []int64) ([]commitRow, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var rows []commitRow
-	for i, m := range markers {
-		if typ, ok := s.committed[markerTag(nonce, m)]; ok {
-			rows = append(rows, commitRow{EventID: int64(i + 1), Type: typ, Marker: m})
-		}
-	}
-	return rows, nil
-}
-
-func probeWith(t *testing.T, refuse, noRow string, known personTokens) (*probeStandIn, []string) {
-	t.Helper()
-	tokens := personTokens{}
-	for n := range routePeople {
-		tokens[routePerson(n)] = "dsp_" + strconv.Itoa(n)
-	}
-	if known == nil {
-		known = tokens
-	}
-	s := &probeStandIn{refuse: refuse, noRow: noRow, tokens: known, committed: map[string]string{}, kinds: map[string]string{}}
-	srv := httptest.NewServer(s)
-	t.Cleanup(srv.Close)
-	mix, err := parseEventMix(defaultEventMix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sf := seedFile{Projects: []string{"LGA"}, Issues: []seedIssue{{Key: "LGA-1", Project: "LGA", ArtifactID: "spec-id",
-		Quotes: []string{"Requirement LGA-1-R1 holds"}, AnchoredCommentIDs: []string{"root-a"}, PlainCommentIDs: []string{"root-p"}}}}
-	p := probeStep{a: newAPI(srv.URL, "shared", 4), sf: sf, mix: mix, tokens: tokens, commits: s.commits,
-		lg: log.New(io.Discard, "", 0)}
-	return s, p.run(context.Background(), 123456789)
-}
-
-func TestTheProbeFailsAStepThatCannotWriteEachKind(t *testing.T) {
+// TestEveryFamilyHasAProbeRead holds the probe's inventory to K2: every family but none has at
+// least one probe read, and none has none. Removing a family's read fails it by name.
+func TestEveryFamilyHasAProbeRead(t *testing.T) {
 	t.Parallel()
-	s, failed := probeWith(t, "", "", nil)
-	if len(failed) != 0 {
-		t.Fatalf("a Dispatch that takes every write and read failed the probe: %q", failed)
+	covered := map[routeFamily]int{}
+	for _, r := range probeReads("deadbeef1234") {
+		covered[r.Family]++
 	}
-	written := map[string]int{}
-	for _, kind := range s.kinds {
-		written[kind]++
-	}
-	for _, kind := range []string{kindComment, kindAnchored, kindReply, kindEdit, kindUpload} {
-		if written[kind] != 1 {
-			t.Errorf("the probe wrote %d %s writes with a marker, want one", written[kind], kind)
+	for _, f := range probeFamilies() {
+		if covered[f] == 0 {
+			t.Errorf("family %s has no probe read", f)
 		}
 	}
-	if s.rev != 0 {
-		t.Errorf("the probe left the spec at %s, want the seed's %s", revisionToken(s.rev), revisionToken(0))
+	if covered[familyNone] != 0 {
+		t.Errorf("family none has %d probe reads, want 0 (the probe reads no non-workload mount)", covered[familyNone])
+	}
+}
+
+// TestEachCountQueryHasAnExpectedCountForEachReader: a copyProbe that records an expected count of
+// each of the probe's count reads for both readers, as copy_probe.go records them by
+// probeRead.query(), gives newProbe an expected count of each read for each reader. Which counts
+// copy.json records, and that each is the server's own, TestEachProbeCountIsTheServersOwnCount
+// holds against a server.
+func TestEachCountQueryHasAnExpectedCountForEachReader(t *testing.T) {
+	t.Parallel()
+	nonce := "deadbeef1234"
+	var exp []copyProbeExpectation
+	for _, r := range probeReads(nonce) {
+		for _, f := range r.Fields {
+			for _, reader := range []string{probeReaderA, probeReaderAB} {
+				exp = append(exp, copyProbeExpectation{Query: r.query(), Field: f, Reader: reader, Count: 1})
+			}
+		}
+	}
+	if len(exp) == 0 {
+		t.Fatal("the probe makes no count read")
+	}
+	p := newProbe(probeModeOne, "http://127.0.0.1", nil, copyProbe{Nonce: nonce, Expected: exp}, t.TempDir(), log.New(io.Discard, "", 0))
+	for _, r := range probeReads(nonce) {
+		for _, f := range r.Fields {
+			for _, reader := range []string{probeReaderA, probeReaderAB} {
+				if _, ok := p.expect[probeExpKey{r.query(), f, reader}]; !ok {
+					t.Errorf("no expected count for %s [%s] as %s", r.query(), f, reader)
+				}
+			}
+		}
+	}
+}
+
+func TestProbeForeignItems(t *testing.T) {
+	t.Parallel()
+	nonce := "deadbeef1234"
+	marker := probeMarkerPrefix + nonce
+	cases := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"no foreign", `{"issues":[{"key":"PROBEA-1"}]}`, 0},
+		{"one key", `{"issues":[{"key":"PROBEB-2"}]}`, 1},
+		{"same key twice", `{"a":"PROBEB-2","b":"PROBEB-2"}`, 1},
+		{"two keys", `{"a":"PROBEB-2","b":"PROBEB-7"}`, 2},
+		{"marker only", `{"title":"note ` + marker + `"}`, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := foreignItems([]byte(c.body), nonce); got != c.want {
+				t.Errorf("foreignItems(%q) = %d, want %d", c.body, got, c.want)
+			}
+		})
+	}
+}
+
+// TestProbeReportGatesOneLeak holds the probe's report builder to Part E's gate: a family with one
+// leak yields a gated probe.<family>.leaks measure that fails, so reportExit exits 1 naming it
+// (the judge's own TestJudgeFailsARunWithOneLeak covers the judge side, judge_test.go).
+func TestProbeReportGatesOneLeak(t *testing.T) {
+	t.Parallel()
+	r := newProbeResults()
+	r.get(familyAsks).Reads = 1
+	r.get(familyAsks).Leaks = 1
+	measures := r.measures()
+	code, ids := reportExit(measures)
+	if code != exitFailed {
+		t.Fatalf("reportExit = %d, want %d (a run with one leak fails)", code, exitFailed)
+	}
+	want := "probe." + string(familyAsks) + ".leaks"
+	found := false
+	for _, id := range ids {
+		if id == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("reportExit named %v, want it to name %s", ids, want)
+	}
+}
+
+// TestAProbeReadOfItsOwnItemThatFailsIsUnmeasured holds the control: when a probe read of a PROBEA
+// item does not answer 2xx, its family's line is unmeasured, not a pass or a leak.
+func TestAProbeReadOfItsOwnItemThatFailsIsUnmeasured(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/api/v1/issues/"+probeA1 {
+			http.Error(w, "gone", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"total":0,"count":0,"linked_from":[],"work_under_no_priority":{"count":0},"priority_work_parked":{"count":0}}`)
+	}))
+	defer srv.Close()
+
+	p := newProbe(probeModeOne, srv.URL, srv.Client(), copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
+	p.readFamilies(context.Background())
+	res := p.results.get(familyIssueRead)
+	if res.Unmeasured == "" {
+		t.Fatalf("issue-read family is measured after its control read failed; want unmeasured")
+	}
+	var leaks *measure
+	for i, m := range p.results.measures() {
+		if m.ID == "probe."+string(familyIssueRead)+".leaks" {
+			leaks = &p.results.measures()[i]
+		}
+	}
+	if leaks == nil {
+		t.Fatal("no probe.issue-read.leaks measure")
+	}
+	if leaks.State != measureUnmeasured || leaks.Value != nil {
+		t.Errorf("probe.issue-read.leaks = %+v, want unmeasured with nil value", leaks)
+	}
+	if !strings.Contains(leaks.Reason, probeA1) {
+		t.Errorf("unmeasured reason %q does not name %s", leaks.Reason, probeA1)
+	}
+}
+
+// TestAProbeCountWithNoExpectedCountIsUnmeasured holds the drift gate: when copy.json records no
+// expected count for a count read (the expectation lookup misses), that family is unmeasured, not a
+// silent pass with 0 leaks. Seen failing first: on a lookup miss readFamilies counted the read and
+// continued, leaving the family measured.
+func TestAProbeCountWithNoExpectedCountIsUnmeasured(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"total":0,"count":0,"linked_from":[],"work_under_no_priority":{"count":0},"priority_work_parked":{"count":0}}`)
+	}))
+	defer srv.Close()
+
+	p := newProbe(probeModeOne, srv.URL, srv.Client(), copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
+	p.readFamilies(context.Background())
+	if res := p.results.get(familyAsks); res.Unmeasured == "" {
+		t.Fatalf("asks family measured though copy.json records no expected count for its read; want unmeasured")
+	}
+}
+
+// TestAProbeFamilyNeverReadIsUnmeasured holds Part E's gate for a read the probe skips: the
+// question-map read when no PROBEA document resolves, and the answers-poll read when no PROBEA
+// session is seeded, each leave their family unmeasured rather than passing at 0 leaks. Seen failing
+// first: readFamilies counted the read before the skip and set no reason, so the family passed.
+func TestAProbeFamilyNeverReadIsUnmeasured(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+
+	p := newProbe(probeModeOne, srv.URL, srv.Client(), copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
+	p.readFamilies(context.Background())
+	for _, f := range []routeFamily{familyQuestionMap, familyAnswersPoll} {
+		if res := p.results.get(f); res.Unmeasured == "" {
+			t.Errorf("%s family measured though the probe never read it; want unmeasured", f)
+		}
+	}
+}
+
+// TestTheProbeSocketThatNeverSubscribesIsUnmeasured: a websockets socket that never wrote a
+// subscribe (the window ended or every dial failed) leaves the websockets family unmeasured, not a
+// pass at 0 leaks. Seen failing first: runSocket set Reads = 1 before any subscribe, so the family
+// passed.
+func TestTheProbeSocketThatNeverSubscribesIsUnmeasured(t *testing.T) {
+	t.Parallel()
+	p := newProbe(probeModeOne, "http://127.0.0.1:0", nil, copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p.runSocket(ctx)
+	if res := p.results.get(familyWebsockets); res.Unmeasured == "" {
+		t.Fatalf("websockets family measured though the socket never subscribed; want unmeasured")
+	}
+}
+
+func plantedRankAnswer(words []string, nonce string) string {
+	both := words[0] + " " + words[1]
+	hit := func(key, title string, rank float64) string {
+		return fmt.Sprintf(`{"kind":"issue","issue":{"key":%q,"title":%q,"status":"triage"},"id":%q,"rank":%v,"href":"/issues/%s"}`,
+			key, title, key, rank, key)
+	}
+	return `{"results":[` + strings.Join([]string{
+		hit(probeProjectA+"-4", both+" "+both+" "+both+" lighthouse ranking high", 0.03278688524590164),
+		hit(probeProjectB+"-5", both+" "+both+" foundry ranking middle "+probeMarkerPrefix+nonce, 0.03225806451612903),
+		hit(probeProjectA+"-5", both+" lighthouse ranking low", 0.031746031746031744),
+	}, ",") + `],"total":3,"reachable":3,"limit":20,"offset":0}`
+}
+
+// TestProbeCountsAReversedRank holds the probe's reversed-rank count to a planted reversal: a stub
+// answers the probe's search of copy.json's two rank words with plantedRankAnswer, the PROBEB
+// middle issue between the two PROBEA issues. probe-a counts one reversed rank and one leak (the
+// one PROBEA result the PROBEB result ranks above); probe-ab, a full member of PROBEB, sees the
+// same PROBEB item and counts no reversal. The stub refuses any other read, which leaves the family
+// unmeasured, so the count is of the search the probe builds from copy.json's rank words.
+func TestProbeCountsAReversedRank(t *testing.T) {
+	t.Parallel()
+	words := []string{probeRankPrefix1 + probeTestNonce, probeRankPrefix2 + probeTestNonce}
+	answer := plantedRankAnswer(words, probeTestNonce)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		q := req.URL.Query()
+		if req.URL.Path != "/api/v1/search" || q.Get("q") != words[0]+" "+words[1] || q.Get("keywords_only") != "true" {
+			http.Error(w, "not the reversed-rank search", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer srv.Close()
+	pr := copyProbe{Nonce: probeTestNonce, Rank: copyProbeRank{Words: words}}
+
+	one := newProbe(probeModeOne, srv.URL, srv.Client(), pr, t.TempDir(), log.New(io.Discard, "", 0))
+	one.rankRead(context.Background(), probeReaderA)
+	if r := one.results.get(familySearch); r.Unmeasured != "" || r.Reads != 1 || r.Ranks != 1 || r.Leaks != 1 || r.Items != 1 {
+		t.Errorf("probe-a's search family = %+v, want 1 read measured with 1 reversed rank, 1 leak and 1 PROBEB item (the PROBEB middle issue ranks between its two PROBEA results)", *r)
 	}
 
-	_, failed = probeWith(t, kindAnchored, "", nil)
-	if len(failed) != 1 || !strings.Contains(failed[0], "the anchored write on LGA-1 was answered 409") {
-		t.Fatalf("a Dispatch that refuses anchored comments failed the probe with %q, want the anchored kind named", failed)
+	both := newProbe(probeModeBoth, srv.URL, srv.Client(), pr, t.TempDir(), log.New(io.Discard, "", 0))
+	both.rankRead(context.Background(), probeReaderAB)
+	if r := both.results.get(familySearch); r.Unmeasured != "" || r.Reads != 1 || r.Ranks != 0 || r.Leaks != 0 || r.Items != 1 {
+		t.Errorf("probe-ab's search family = %+v, want 1 read measured with no reversed rank or leak and 1 PROBEB item (it is a member of PROBEB)", *r)
 	}
-	_, failed = probeWith(t, "", kindReply, nil)
-	if len(failed) != 1 || !strings.Contains(failed[0], "the reply write was answered 2xx") || !strings.Contains(failed[0], "public.loadtest_event_commits") {
-		t.Fatalf("a reply with no commit row failed the probe with %q, want the reply and the commit table named", failed)
+}
+
+// TestARefusedReadIsUnmeasuredUnlessTheAccessRuleRefusedIt: a stub refuses one probe read and
+// answers every other with the zero counts copy.json expects. A refused read of what the reader
+// may read measured nothing, so its family is unmeasured, its reason naming the refusal, rather
+// than passing at 0 leaks: here a 503, as a server whose search items fill has not finished
+// answers a search. The rows are every read with no control (a control read's refusal has its own
+// test, TestAProbeReadOfItsOwnItemThatFailsIsUnmeasured) and the reversed-rank search. A read of
+// PROBEB, which probe-a may not read, refused with 403 or 404 is the access rule working: its
+// family stays measured with no leak; refused with 503 it measured nothing too. Each row says who
+// may read its target apart from the probe's own reckoning, and a read of the inventory with no
+// row fails the test.
+func TestARefusedReadIsUnmeasuredUnlessTheAccessRuleRefusedIt(t *testing.T) {
+	t.Parallel()
+	words := []string{probeRankPrefix1 + probeTestNonce, probeRankPrefix2 + probeTestNonce}
+	type row struct {
+		name   string
+		path   string
+		family routeFamily
+		onlyAB bool
 	}
-	_, failed = probeWith(t, "", "", personTokens{})
-	if len(failed) != 1 || !strings.Contains(failed[0], "a personal agent token") || !strings.Contains(failed[0], "401") {
-		t.Fatalf("a Dispatch that refuses the personal token failed the probe with %q, want that read named", failed)
+	rows := []row{
+		{"documents of PROBEA", "/api/v1/projects/" + probeProjectA + "/artifacts", familyDocuments, false},
+		{"asks of PROBEA", "/api/v1/asks/open?project=" + probeProjectA, familyAsks, false},
+		{"asks of PROBEB", "/api/v1/asks/open?project=" + probeProjectB, familyAsks, true},
+		{"probe-pop search", "/api/v1/search?q=" + probePopPrefix + probeTestNonce + "&keywords_only=true", familySearch, false},
+		{"reversed-rank search", "/api/v1/search?q=" + url.QueryEscape(words[0]+" "+words[1]) + "&keywords_only=true", familySearch, false},
+		{"labelled issues", "/api/v1/issues?label=" + probePopLabel + "&limit=1", familyOther, false},
+		{"priorities of PROBEA", "/api/v1/priorities?project=" + probeProjectA + "&summary=true", familyOther, false},
+		{"priorities of PROBEB", "/api/v1/priorities?project=" + probeProjectB + "&summary=true", familyOther, true},
+	}
+	var expected []copyProbeExpectation
+	for _, rd := range probeReads(probeTestNonce) {
+		if rd.Control == "" && !rd.Socket && !slices.ContainsFunc(rows, func(r row) bool { return r.path == rd.Path }) {
+			t.Errorf("the probe read %s has no row", rd.query())
+		}
+		for _, field := range rd.Fields {
+			for _, reader := range []string{probeReaderA, probeReaderAB} {
+				expected = append(expected, copyProbeExpectation{Query: rd.query(), Field: field, Reader: reader})
+			}
+		}
+	}
+	pr := copyProbe{Nonce: probeTestNonce, Expected: expected, Rank: copyProbeRank{Words: words}}
+
+	for _, r := range rows {
+		for _, mode := range []probeMode{probeModeOne, probeModeBoth} {
+			statuses := []int{http.StatusServiceUnavailable}
+			if r.onlyAB && mode == probeModeOne {
+				statuses = append(statuses, http.StatusForbidden, http.StatusNotFound)
+			}
+			for _, status := range statuses {
+				t.Run(fmt.Sprintf("%s as %s answered %d", r.name, mode.reader(), status), func(t *testing.T) {
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						if req.URL.RequestURI() == r.path {
+							w.WriteHeader(status)
+							_, _ = io.WriteString(w, `{"code":"PLANTED","error":"a planted refusal"}`)
+							return
+						}
+						_, _ = io.WriteString(w, `{"results":[],"total":0,"count":0,"linked_from":[],"work_under_no_priority":{"count":0},"priority_work_parked":{"count":0}}`)
+					}))
+					defer srv.Close()
+					p := newProbe(mode, srv.URL, srv.Client(), pr, t.TempDir(), log.New(io.Discard, "", 0))
+					p.readFamilies(context.Background())
+					res := p.results.get(r.family)
+					var leaks measure
+					for _, m := range p.results.measures() {
+						if m.ID == "probe."+string(r.family)+".leaks" {
+							leaks = m
+						}
+					}
+					if status == http.StatusServiceUnavailable {
+						if !strings.Contains(res.Unmeasured, "HTTP 503") || leaks.State != measureUnmeasured || leaks.Value != nil {
+							t.Errorf("%s family = %+v, measure %+v; want it unmeasured naming HTTP 503 with no value", r.family, *res, leaks)
+						}
+						return
+					}
+					if res.Unmeasured != "" || res.Reads == 0 || res.Leaks != 0 || leaks.State != measurePass {
+						t.Errorf("%s family = %+v, measure %+v; want it measured with no leak (the access rule refused probe-a a PROBEB read)", r.family, *res, leaks)
+					}
+				})
+			}
+		}
 	}
 }

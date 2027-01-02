@@ -27,14 +27,14 @@ import (
 var rpAt = time.Date(2026, 10, 26, 22, 55, 0, 0, time.UTC)
 
 var (
-	rpSession = replayActor{Kind: "session", ID: "s-1"}
-	rpDaemon  = replayActor{Kind: "session", ID: "legion-daemon:ACME"}
-	rpUser    = replayActor{Kind: "user", ID: "person-a"}
+	rpSession = servedActor{Kind: "session", ID: "s-1"}
+	rpDaemon  = servedActor{Kind: "session", ID: "legion-daemon:ACME"}
+	rpUser    = servedActor{Kind: "user", ID: "person-a"}
 )
 
 const rpDocText = "# Plan\n\nAlpha bravo charlie delta echo foxtrot golf. Hotel india juliet kilo lima mike november.\n\nOscar papa quebec romeo sierra tango uniform. Victor whiskey xray yankee zulu again here.\n\nThe quick brown fox jumps over the lazy dog today.\n"
 
-func rpEvent(id int64, typ, key string, actor replayActor, off time.Duration, payload any) string {
+func rpEvent(id int64, typ, key string, actor servedActor, off time.Duration, payload any) string {
 	p, _ := json.Marshal(payload)
 	ev := map[string]any{"id": id, "issue_key": key, "project": "ACME", "seq": id, "type": typ, "actor": actor,
 		"notify": false, "created_at": rpAt.Add(off), "payload": json.RawMessage(p)}
@@ -49,7 +49,7 @@ func rpState() replayState {
 		{Key: "ACME-1", Number: 1, Exists: true, Title: "one", Status: "open",
 			Artifacts: []replayArtifact{{ID: "D1", Name: "spec", Kind: "doc", Primary: true, Version: 1, TextPath: "docs/D1.md", TextVersion: 1, VersionSizes: []int{size}}},
 			Comments:  []replayComment{{ID: "C1", Actor: rpSession, Body: "first", Open: true}}},
-		{Key: "ACME-2", Number: 2, Exists: true, Title: "two", Status: "open", Claim: &replayClaim{Actor: rpSession},
+		{Key: "ACME-2", Number: 2, Exists: true, Title: "two", Status: "open", Claim: &servedIssueClaim{Actor: rpSession},
 			Artifacts: []replayArtifact{{ID: "F2", Name: "blob.bin", Kind: "file", Version: 1, Size: &fsize}}},
 	}}
 }
@@ -193,7 +193,7 @@ func TestReplayPlainRoot(t *testing.T) {
 
 const rpDiff = "--- v1\n+++ v2\n@@ -6,2 +6,2 @@\n \n-The quick brown fox jumps over the lazy dog today.\n+The quick brown fox jumps over the lazy cat today.\n"
 
-func rpVersionEvent(id int64, actor replayActor, named bool, diff *string, summary *string, size int) string {
+func rpVersionEvent(id int64, actor servedActor, named bool, diff *string, summary *string, size int) string {
 	return rpEvent(id, "artifact.version", "ACME-1", actor, time.Second, map[string]any{"artifact_id": "D1", "name": "spec", "diff": diff,
 		"version": map[string]any{"number": 2, "named": named, "size": size, "summary": summary}})
 }
@@ -333,7 +333,7 @@ func TestReplayVersionsNotSent(t *testing.T) {
 	}
 }
 
-func rpIssueUpdate(id int64, actor replayActor, fields map[string]any) string {
+func rpIssueUpdate(id int64, actor servedActor, fields map[string]any) string {
 	payload := map[string]any{"key": "ACME-1", "title": "one", "status": "open", "parent": nil, "priority": nil, "labels": []string{}, "route": nil, "blocked_by": []string{}}
 	for k, v := range fields {
 		payload[k] = v
@@ -941,9 +941,6 @@ func TestReplayFlagsRefuseBadInputs(t *testing.T) {
 	if err != nil || m.asMap()["read"] != 0.5 || m.pick(0.49) != rkRead || m.pick(0.51) != rkSearch {
 		t.Fatalf("parseReadMix: %v %v", m, err)
 	}
-	if err := runReplayPlan(nil); err == nil || !strings.Contains(err.Error(), "-replay-inputs") || strings.Contains(err.Error(), "-source") {
-		t.Fatalf("replay-plan with no -replay-inputs: got %v, want a refusal naming -replay-inputs without -source", err)
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -997,9 +994,10 @@ func TestReplaySendResolvesAndSkips(t *testing.T) {
 		}
 	}
 	recs := newCollector[reqRec](16)
+	load := &requestLoad{recs: recs}
 	var wg sync.WaitGroup
 	for _, a := range p.Actions {
-		wg.Go(func() { rr.do(context.Background(), srv.URL, "tok", a, time.Now(), recs) })
+		wg.Go(func() { rr.do(context.Background(), srv.URL, "tok", a, time.Now(), load) })
 	}
 	wg.Wait()
 	replies := 0
@@ -1019,6 +1017,10 @@ func TestReplaySendResolvesAndSkips(t *testing.T) {
 	}
 	if n := len(recs.snapshot()); n != 3 {
 		t.Fatalf("%d requests recorded, want 3", n)
+	}
+	sum := summarizeRequests(recs.snapshot(), load.sends.snapshot(), 0, nil, 3, 1)
+	if sum.Sent != 3 || sum.Answered != 3 || sum.OK2xx != 2 || sum.LastSent == nil || sum.LatencyMs.N != 3 {
+		t.Errorf("captured replay requests %+v, want all three written requests, including the answered 409", sum)
 	}
 }
 

@@ -20,18 +20,6 @@ import (
 	"time"
 )
 
-type apiTestTransport func(*http.Request) (*http.Response, error)
-
-func (fn apiTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
-
-func refusedTestDial() *api {
-	return &api{base: "http://dispatch.example", client: &http.Client{Transport: &http.Transport{
-		DialContext: func(context.Context, string, string) (net.Conn, error) {
-			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
-		},
-	}}}
-}
-
 type timeoutErr struct{}
 
 func (timeoutErr) Error() string   { return "i/o timeout" }
@@ -176,6 +164,7 @@ func TestRefusalTallySplitsFailures(t *testing.T) {
 	tally.add(false, "", 503, "DATABASE_BUSY", 900)
 	tally.add(false, "", 503, "REQUEST_TIMEOUT", 3000)
 	tally.add(false, "", 429, "EDIT_QUEUE_FULL", 1)
+	tally.add(false, "", 429, "BROKER_TOKEN_RATE_LIMITED", 4)
 	tally.add(false, "", 404, "ISSUE_NOT_FOUND", 7)
 	tally.add(false, "", 500, "", 8)
 	tally.add(true, connectTimeout, 0, "", 5000)
@@ -183,7 +172,7 @@ func TestRefusalTallySplitsFailures(t *testing.T) {
 	tally.add(true, connReset, 200, "", 10)
 	tally.add(true, "", 0, "", 0)
 	s := tally.summary()
-	for code, want := range map[string]int{"OVERLOADED": 2, "DATABASE_BUSY": 1, "REQUEST_TIMEOUT": 1, "EDIT_QUEUE_FULL": 1} {
+	for code, want := range map[string]int{"OVERLOADED": 2, "DATABASE_BUSY": 1, "REQUEST_TIMEOUT": 1, "EDIT_QUEUE_FULL": 1, "BROKER_TOKEN_RATE_LIMITED": 1} {
 		if s.Codes[code] != want {
 			t.Errorf("%s: %d, want %d", code, s.Codes[code], want)
 		}
@@ -196,8 +185,8 @@ func TestRefusalTallySplitsFailures(t *testing.T) {
 			t.Errorf("%s: %d (present %t), want %d", class, n, ok, want)
 		}
 	}
-	if s.RefusalMs.N != 5 || s.RefusalMs.P50 != 4 || s.RefusalMs.P99 != 900 {
-		t.Errorf("refusal ms %+v, want 5 values, p50 4, p99 900", s.RefusalMs)
+	if s.RefusalMs.N != 6 || s.RefusalMs.P50 != 4 || s.RefusalMs.P99 != 900 {
+		t.Errorf("refusal ms %+v, want 6 values, p50 4, p99 900", s.RefusalMs)
 	}
 }
 

@@ -233,7 +233,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			}
 		}
 		var out bytes.Buffer
-		err := serverLatency([]string{"--log", logPath, "--window", windowPath}, &out, io.Discard)
+		err := serverLatency([]string{"--log", logPath, "--window", windowPath}, &out)
 		if err == nil || !strings.Contains(err.Error(), "no verdict") || !strings.Contains(err.Error(), windowPath) {
 			t.Errorf("command verdict = %v, want none, naming %s", err, windowPath)
 		}
@@ -404,7 +404,7 @@ func runLatencyFixture(t *testing.T, log string, routes []string, schedule *late
 		args = append(args, "--scheduled", write("summary.json", body))
 	}
 	var output bytes.Buffer
-	err := serverLatency(args, &output, io.Discard)
+	err := serverLatency(args, &output)
 	return output.String(), err
 }
 
@@ -472,12 +472,12 @@ func TestSequencedRouteTagsKeepTheRequestWindow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := window.match(requestLine{agent: tc.agent, routeKey: routeKey{"GET", "/api/v1/inbox"}})
+			got, err := window.match(latencyLine{agent: tc.agent, routeKey: routeKey{"GET", "/api/v1/inbox"}})
 			if err != nil || got != tc.want {
 				t.Fatalf("match %q = %t, %v, want %t", tc.agent, got, err, tc.want)
 			}
 			if tc.want {
-				if _, err := window.match(requestLine{agent: tc.agent}); err == nil || !strings.Contains(err.Error(), "duplicate request") {
+				if _, err := window.match(latencyLine{agent: tc.agent}); err == nil || !strings.Contains(err.Error(), "duplicate request") {
 					t.Errorf("duplicate tagged request: %v", err)
 				}
 				window.finish()
@@ -491,10 +491,10 @@ func TestSequencedRouteTagsKeepTheRequestWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := window.match(requestLine{agent: "loadgen/1 measured 1 loadgen-route-cost/references-to"}); err != nil {
+	if _, err := window.match(latencyLine{agent: "loadgen/1 measured 1 loadgen-route-cost/references-to"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := window.match(requestLine{agent: "loadgen/1 other 2 loadgen-route-cost/references-from"}); err == nil || !strings.Contains(err.Error(), "not \"measured\"") {
+	if _, err := window.match(latencyLine{agent: "loadgen/1 other 2 loadgen-route-cost/references-from"}); err == nil || !strings.Contains(err.Error(), "not \"measured\"") {
 		t.Errorf("another step's tagged request: %v", err)
 	}
 }
@@ -518,7 +518,7 @@ func TestServerLatencyReadsBothFormsOfTheRequestLine(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "1 malformed request line") || !strings.Contains(out, "malformed request line 4:") {
 		t.Errorf("a cut JSON line was not refused and named: %v\n%s", err, out)
 	}
-	numbered, err := parseRequestLine(strings.Replace(jsonLine, `"user_agent":"loadgen test"`, `"user_agent":"loadgen/1 measured 7","db_wait_ms":140`, 1))
+	numbered, err := parseLatencyLine(strings.Replace(jsonLine, `"user_agent":"loadgen test"`, `"user_agent":"loadgen/1 measured 7","db_wait_ms":140`, 1))
 	if err != nil || numbered.agent != "loadgen/1 measured 7" || !numbered.hasDBWait || numbered.dbWaitMs != 140 {
 		t.Errorf("a numbered JSON line reads as %+v, %v; want its user agent and its 140 ms of pool wait", numbered, err)
 	}

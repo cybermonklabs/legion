@@ -28,41 +28,10 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
-)
-
-// TestMain removes the binaries the tests built (cmdtest) and runs the tests through
-// storetest.MainEager, which storetest.Open needs. Where DISPATCH_ISSUE_LIST_SCALE_TESTS=1 lets
-// the scale tests run, as the Job's scale-tests mode sets it, it makes the template of Production's
-// seeded corpus (productionTemplate) before the tests, so no test that reads it pays its seed inside
-// a case; CI never sets it, and those tests skip there (requireScaleTests).
-func TestMain(m *testing.M) {
-	var eager []storetest.Filled
-	if os.Getenv(scaleTestsEnv) == "1" {
-		eager = append(eager, productionTemplate)
-	}
-	os.Exit(cmdtest.Run(func() int { return storetest.MainEager(m, eager...) }))
-}
-
-const scaleTestsEnv = "DISPATCH_ISSUE_LIST_SCALE_TESTS"
-
-func requireScaleTests(t *testing.T) {
-	t.Helper()
-	if os.Getenv(scaleTestsEnv) != "1" {
-		t.Skip(scaleTestsEnv + " is unset: this test reads Production's seeded corpus and runs in the Job's " +
-			"scale-tests mode (job/issue-list-run.sh), which sets it; CI never sets it")
-	}
-}
-
-const (
-	testDispatchSubject = "system:serviceaccount:loadtest:default"
-	testRunnerSubject   = "system:serviceaccount:loadtest:loadgen-runner"
-	testStrangerSubject = "system:serviceaccount:loadtest:stranger"
-	testMintAudience    = "envoy-listener-loadtest"
 )
 
 type issuerManifest struct {
@@ -547,11 +516,11 @@ func TestOIDCMintRefusesWhatNoListenerCouldVerify(t *testing.T) {
 		{with("-issuer", "ftp://oidc-issuer.loadtest.svc"), "is not an absolute http or https URL"},
 		{append(good[:6:6], "-sub", testDispatchSubject), "is not <subject>=<file>"},
 		{append(good[:6:6], "-sub", testDispatchSubject+"="), "is not <subject>=<file>"},
-		{append(good[:6:6], "-sub", "default=/tmp/x"), `subject "default" is not system:serviceaccount:<namespace>:<name>`},
+		{append(good[:6:6], "-sub", "default=/tmp/x"), "subject is not system:serviceaccount:<namespace>:<name>"},
 		{append(good[:6:6], "-sub", "system:serviceaccount:loadtest:a:b=/tmp/x"), "is not system:serviceaccount:<namespace>:<name>"},
 		{append(good[:6:6], "-sub", "system:serviceaccount::default=/tmp/x"), "is not system:serviceaccount:<namespace>:<name>"},
-		{append(append([]string(nil), good...), "-sub", testDispatchSubject+"=/tmp/other"), "subject " + testDispatchSubject + " is given twice"},
-		{append(append([]string(nil), good...), "-sub", testRunnerSubject+"="+strings.TrimPrefix(sub, "-sub="+testDispatchSubject+"=")), "is given twice"},
+		{append(append([]string(nil), good...), "-sub", testDispatchSubject+"=/tmp/other"), "the same subject is given twice"},
+		{append(append([]string(nil), good...), "-sub", testRunnerSubject+"="+strings.TrimPrefix(sub, "-sub="+testDispatchSubject+"=")), "the same file is given twice"},
 		{append(append([]string(nil), good...), "extra"), `unexpected argument "extra"`},
 	} {
 		if _, err := oidcMintArgs(row.args); err == nil || !strings.Contains(err.Error(), row.want) {

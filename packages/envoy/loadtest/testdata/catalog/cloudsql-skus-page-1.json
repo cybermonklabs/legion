@@ -1,0 +1,1347 @@
+{
+  "skus": [
+    {
+      "name": "services/9662-B51E-5089/skus/7D78-5211-83A3",
+      "skuId": "7D78-5211-83A3",
+      "description": "Cloud SQL for Postgres: Regional - Enterprise N4 vCPU in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SQLGen2InstancesCPU",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 82600000
+                }
+              }
+            ],
+            "usageUnitDescription": "hour",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 3600
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/9D08-083B-47B7",
+      "skuId": "9D08-083B-47B7",
+      "description": "Cloud SQL for Postgres: Zonal - Enterprise N4 vCPU in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SQLGen2InstancesCPU",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 41300000
+                }
+              }
+            ],
+            "usageUnitDescription": "hour",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 3600
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/F992-CFAD-D065",
+      "skuId": "F992-CFAD-D065",
+      "description": "Cloud SQL for Postgres: Regional- Enterprise N4 RAM in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SQLGen2InstancesRAM",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "GiBy.h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 14000000
+                }
+              }
+            ],
+            "usageUnitDescription": "gibibyte hour",
+            "baseUnit": "By.s",
+            "baseUnitDescription": "byte second",
+            "baseUnitConversionFactor": 3865470566400
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/49EB-6C64-85FE",
+      "skuId": "49EB-6C64-85FE",
+      "description": "Cloud SQL for Postgres: Zonal- Enterprise N4 RAM in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SQLGen2InstancesRAM",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "GiBy.h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 7000000
+                }
+              }
+            ],
+            "usageUnitDescription": "gibibyte hour",
+            "baseUnit": "By.s",
+            "baseUnitDescription": "byte second",
+            "baseUnitConversionFactor": 3865470566400
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/7C13-DE37-DFED",
+      "skuId": "7C13-DE37-DFED",
+      "description": "Cloud SQL for Postgres: Regional - Enterprise Storage Hyperdisk Balanced Capacity in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "GiBy.mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 230000000
+                }
+              }
+            ],
+            "usageUnitDescription": "gibibyte month",
+            "baseUnit": "By.s",
+            "baseUnitDescription": "byte second",
+            "baseUnitConversionFactor": 2875910101401600.0
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/12F2-4F93-7F2D",
+      "skuId": "12F2-4F93-7F2D",
+      "description": "Cloud SQL for Postgres: Zonal - Enterprise Storage Hyperdisk Balanced Capacity in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "GiBy.mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 115000000
+                }
+              }
+            ],
+            "usageUnitDescription": "gibibyte month",
+            "baseUnit": "By.s",
+            "baseUnitDescription": "byte second",
+            "baseUnitConversionFactor": 2875910101401600.0
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/9E37-33E5-1EDE",
+      "skuId": "9E37-33E5-1EDE",
+      "description": "Cloud SQL for Postgres: Regional - Enterprise Storage Hyperdisk Balanced IOPS in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 40000000
+                }
+              }
+            ],
+            "usageUnitDescription": "month",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 2678400
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/A4A4-DB06-B181",
+      "skuId": "A4A4-DB06-B181",
+      "description": "Cloud SQL for Postgres: Zonal - Enterprise Storage Hyperdisk Balanced IOPS in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 20000000
+                }
+              }
+            ],
+            "usageUnitDescription": "month",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 2678400
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/C148-5D22-B790",
+      "skuId": "C148-5D22-B790",
+      "description": "Cloud SQL for Postgres: Regional - Enterprise Storage Hyperdisk Balanced Throughput in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 160000000
+                }
+              }
+            ],
+            "usageUnitDescription": "month",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 2678400
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/921F-1252-A0F4",
+      "skuId": "921F-1252-A0F4",
+      "description": "Cloud SQL for Postgres: Zonal - Enterprise Storage Hyperdisk Balanced Throughput in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 80000000
+                }
+              }
+            ],
+            "usageUnitDescription": "month",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 2678400
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/0E15-C2AF-5D1E",
+      "skuId": "0E15-C2AF-5D1E",
+      "description": "Cloud SQL for PostgreSQL: Regional - Enterprise Plus N vCPU in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SQLGen2InstancesCPU",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 107400000
+                }
+              }
+            ],
+            "usageUnitDescription": "hour",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 3600
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/4B37-D669-05BD",
+      "skuId": "4B37-D669-05BD",
+      "description": "Cloud SQL for PostgreSQL: Zonal - Enterprise Plus N vCPU in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SQLGen2InstancesCPU",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 53700000
+                }
+              }
+            ],
+            "usageUnitDescription": "hour",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 3600
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/5B44-8E5C-6880",
+      "skuId": "5B44-8E5C-6880",
+      "description": "Cloud SQL for PostgreSQL: Regional - Enterprise Plus N RAM in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SQLGen2InstancesRAM",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "GiBy.h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 18200000
+                }
+              }
+            ],
+            "usageUnitDescription": "gibibyte hour",
+            "baseUnit": "By.s",
+            "baseUnitDescription": "byte second",
+            "baseUnitConversionFactor": 3865470566400
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/A20F-05B2-E90A",
+      "skuId": "A20F-05B2-E90A",
+      "description": "Cloud SQL for PostgreSQL: Zonal - Enterprise Plus N RAM in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SQLGen2InstancesRAM",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "GiBy.h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 9100000
+                }
+              }
+            ],
+            "usageUnitDescription": "gibibyte hour",
+            "baseUnit": "By.s",
+            "baseUnitDescription": "byte second",
+            "baseUnitConversionFactor": 3865470566400
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/71CF-CEA6-748F",
+      "skuId": "71CF-CEA6-748F",
+      "description": "Cloud SQL for PostgreSQL: Regional - Enterprise Plus Data Cache Storage in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "GiBy.mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 320000000
+                }
+              }
+            ],
+            "usageUnitDescription": "gibibyte month",
+            "baseUnit": "By.s",
+            "baseUnitDescription": "byte second",
+            "baseUnitConversionFactor": 2875910101401600.0
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/F417-DFB4-2F68",
+      "skuId": "F417-DFB4-2F68",
+      "description": "Cloud SQL for PostgreSQL: Zonal - Enterprise Plus Data Cache Storage in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "GiBy.mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 160000000
+                }
+              }
+            ],
+            "usageUnitDescription": "gibibyte month",
+            "baseUnit": "By.s",
+            "baseUnitDescription": "byte second",
+            "baseUnitConversionFactor": 2875910101401600.0
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/A048-C27F-9CC9",
+      "skuId": "A048-C27F-9CC9",
+      "description": "Cloud SQL for PostgreSQL: Regional - Enterprise Plus Standard Storage in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "GiBy.mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 340000000
+                }
+              }
+            ],
+            "usageUnitDescription": "gibibyte month",
+            "baseUnit": "By.s",
+            "baseUnitDescription": "byte second",
+            "baseUnitConversionFactor": 2875910101401600.0
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/BCAB-5535-5C59",
+      "skuId": "BCAB-5535-5C59",
+      "description": "Cloud SQL for PostgreSQL: Zonal - Enterprise Plus Standard Storage in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "GiBy.mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 170000000
+                }
+              }
+            ],
+            "usageUnitDescription": "gibibyte month",
+            "baseUnit": "By.s",
+            "baseUnitDescription": "byte second",
+            "baseUnitConversionFactor": 2875910101401600.0
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/BBAD-C428-5B34",
+      "skuId": "BBAD-C428-5B34",
+      "description": "Cloud SQL for PostgreSQL: Regional - Enterprise Plus Standard Storage HyperDisk Capacity in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "GiBy.mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 230000000
+                }
+              }
+            ],
+            "usageUnitDescription": "gibibyte month",
+            "baseUnit": "By.s",
+            "baseUnitDescription": "byte second",
+            "baseUnitConversionFactor": 2875910101401600.0
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/DFBA-7E11-E40E",
+      "skuId": "DFBA-7E11-E40E",
+      "description": "Cloud SQL for PostgreSQL: Zonal - Enterprise Plus Standard Storage HyperDisk Capacity in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "GiBy.mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 115000000
+                }
+              }
+            ],
+            "usageUnitDescription": "gibibyte month",
+            "baseUnit": "By.s",
+            "baseUnitDescription": "byte second",
+            "baseUnitConversionFactor": 2875910101401600.0
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/6944-4214-7772",
+      "skuId": "6944-4214-7772",
+      "description": "Cloud SQL for PostgreSQL: Regional - Enterprise Plus Standard Storage HyperDisk IOPS in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 40000000
+                }
+              }
+            ],
+            "usageUnitDescription": "month",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 2678400
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/2C5B-5616-ABDF",
+      "skuId": "2C5B-5616-ABDF",
+      "description": "Cloud SQL for PostgreSQL: Zonal - Enterprise Plus Standard Storage HyperDisk IOPS in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 20000000
+                }
+              }
+            ],
+            "usageUnitDescription": "month",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 2678400
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/4547-A5F5-4E3B",
+      "skuId": "4547-A5F5-4E3B",
+      "description": "Cloud SQL for PostgreSQL: Regional - Enterprise Plus Standard Storage HyperDisk Throughput in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 160000000
+                }
+              }
+            ],
+            "usageUnitDescription": "month",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 2678400
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/B174-EC82-E881",
+      "skuId": "B174-EC82-E881",
+      "description": "Cloud SQL for PostgreSQL: Zonal - Enterprise Plus Standard Storage HyperDisk Throughput in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SSD",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "mo",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 80000000
+                }
+              }
+            ],
+            "usageUnitDescription": "month",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 2678400
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/D9ED-8023-0461",
+      "skuId": "D9ED-8023-0461",
+      "description": " Cloud SQL for PostgreSQL: Regional - Extended support vCPU v13 in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SQLGen2InstancesCPU",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 140000000
+                }
+              }
+            ],
+            "usageUnitDescription": "hour",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 3600
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/63BA-5526-3619",
+      "skuId": "63BA-5526-3619",
+      "description": "Cloud SQL for PostgreSQL: Regional - Enterprise Plus C4 vCPU in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SQLGen2InstancesCPU",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 108000000
+                }
+              }
+            ],
+            "usageUnitDescription": "hour",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 3600
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/A5FB-FA77-C281",
+      "skuId": "A5FB-FA77-C281",
+      "description": "Cloud SQL for PostgreSQL: Regional - Enterprise Plus N vCPU in Day0 (Alabama)",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SQLGen2InstancesCPU",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-east7"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 107400000
+                }
+              }
+            ],
+            "usageUnitDescription": "hour",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 3600
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-east7"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/65FF-4DA1-9D5B",
+      "skuId": "65FF-4DA1-9D5B",
+      "description": "Commitment - dollar based v1: Cloud SQL database us-west1 for 1 year",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "CloudSQLCUD",
+        "usageType": "Commit1Yr"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 7500000
+                }
+              }
+            ],
+            "usageUnitDescription": "hour",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 3600
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    },
+    {
+      "name": "services/9662-B51E-5089/skus/C7DF-8230-F8AC",
+      "skuId": "C7DF-8230-F8AC",
+      "description": "Cloud SQL for PostgreSQL: Developer Compute in Oregon",
+      "category": {
+        "serviceDisplayName": "Cloud SQL",
+        "resourceFamily": "ApplicationServices",
+        "resourceGroup": "SQLGen2InstancesCPU",
+        "usageType": "OnDemand"
+      },
+      "serviceRegions": [
+        "us-west1"
+      ],
+      "pricingInfo": [
+        {
+          "summary": "",
+          "pricingExpression": {
+            "usageUnit": "h",
+            "displayQuantity": 1,
+            "tieredRates": [
+              {
+                "startUsageAmount": 0,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 0
+                }
+              },
+              {
+                "startUsageAmount": 50,
+                "unitPrice": {
+                  "currencyCode": "USD",
+                  "units": "0",
+                  "nanos": 100000000
+                }
+              }
+            ],
+            "usageUnitDescription": "hour",
+            "baseUnit": "s",
+            "baseUnitDescription": "second",
+            "baseUnitConversionFactor": 3600
+          },
+          "currencyConversionRate": 1,
+          "effectiveTime": "2026-12-22T09:13:40.512Z"
+        }
+      ],
+      "serviceProviderName": "Google",
+      "geoTaxonomy": {
+        "type": "REGIONAL",
+        "regions": [
+          "us-west1"
+        ]
+      }
+    }
+  ],
+  "nextPageToken": "page-2"
+}

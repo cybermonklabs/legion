@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -141,16 +140,9 @@ func (s *listenerCensusSeries) report() listenerCensusReport {
 	return report
 }
 
-const listenerCensusHelp = `Reads the sessions, then the interests, right away, and again -every after each read began. The JSON
-holds the first read's UTC date (date), the number of reads (reads), and in ranges the minimum and
-maximum of each count: the live and unresponsive sessions, the interest rows of listed, ended and
-stopped sessions, and the topics of all rows. An ended row is one whose session is not listed and
-that is not marked stopped. ends_per_minute is the number of rows that were ended in a read and not
-in the read before it, divided by the minutes from the first read to the last, and 0 for one read.
-The JSON holds no session id, machine id or topic name.`
-
 func runListenerCensus(args []string) (err error) {
-	fs := newCommandFlagSet("listener-census", flag.ExitOnError)
+	fs := newCommandFlagSet("listener-census", "-listener <url> -token-file <path> -out <path> [flags]",
+		"Counts the listener's sessions and their notification topics.")
 	listener := fs.String("listener", "", "listener base URL (required)")
 	tokenFile := fs.String("token-file", "", "file holding the listener bearer (required)")
 	reads := fs.Int("reads", 12, "number of times to read both lists")
@@ -158,7 +150,7 @@ func runListenerCensus(args []string) (err error) {
 	out := fs.String("out", "", "where to write the counts as JSON (required)")
 	var removed removedFlag
 	removed.register(fs, "token", "-token-file")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
@@ -192,5 +184,5 @@ func runListenerCensus(args []string) (err error) {
 		}
 		series.add(at, sample)
 	}
-	return writePGJSON(*out, series.report())
+	return writeIndentedJSON(*out, series.report())
 }

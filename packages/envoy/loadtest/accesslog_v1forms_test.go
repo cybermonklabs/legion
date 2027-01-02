@@ -395,7 +395,7 @@ func TestTheIssueListJudgeHoldsTheListOfOnePriorityToItsLastByte(t *testing.T) {
 			if c.keys != "" {
 				fields["query_keys"], fields["advances_form"] = c.keys, c.advances
 			}
-			rep := reportOf(t, linesOf(t, withFields(streamed, fields)), c.mix, nil)
+			rep := listReportOf(t, linesOf(t, withFields(streamed, fields)), c.mix, nil)
 			toFirst := 0
 			if c.judged == 34 {
 				toFirst = 1

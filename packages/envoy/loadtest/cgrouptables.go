@@ -55,12 +55,11 @@ func failedMark(kinds []string) string {
 const failedKindsText = "`restart`: a container of the copy restarted during the step; " +
 	"`loadgen_exit`: loadgen run exited non-zero; " +
 	"`copy_back`: the step's files could not be copied back from the runner, so they are missing here; " +
-	"`pg_disk`: the Postgres data volume had less free space than the step needs, so the step sent no load or its load was stopped; " +
-	"`open_docs`: the open-documents drive beside the load did not hold its documents before the load, which was then not sent, or it failed, missed a limit or has no verdict once the load had run"
+	"`pg_disk`: the Postgres data volume had less free space than the step needs, so the step sent no load or its load was stopped"
 
 func failedNote(md *markdown, marked bool) {
 	if marked {
-		md.line("\n(failed: <kinds>): the step directory holds step-failed.json, whose `reasons[].kind` say why the step failed ("+failedKindsText+"; `sampler_gap`: loadgen cgroup-merge found a role over %s without a good cgroup sample in the window). The row of a failed step, in every table here, is no result; after `open_docs` or `sampler_gap` alone, the load itself can have run whole.", seconds(cgroupMaxGap))
+		md.line("\n(failed: <kinds>): the step directory holds step-failed.json, whose `reasons[].kind` say why the step failed ("+failedKindsText+"; `sampler_gap`: loadgen cgroup-merge found a role over %s without a good cgroup sample in the window), so its row, in every table here, does not measure the load.", seconds(cgroupMaxGap))
 	}
 }
 
@@ -69,17 +68,18 @@ const (
 	cgroupUnmeasuredPrefix = "(no cgroup cores: "
 	cgroupUnmeasuredMark   = cgroupUnmeasuredPrefix + "<roles>)"
 	cgroupWorkingSetH      = "Dispatch working set max MiB"
+	dispatchListenerCoresH = "dispatch-listener cores"
 )
 
 type cgroupResources struct {
-	dispatch, postgres, listener, nats, loadgen, workingSet string
-	dispatchCPUS                                            *float64
-	failed                                                  bool
-	unmeasured                                              []string
+	dispatch, postgres, listener, dispatchListener, nats, loadgen, workingSet string
+	dispatchCPUS                                                              *float64
+	failed                                                                    bool
+	unmeasured                                                                []string
 }
 
 func (cf *cgroupFile) resources() cgroupResources {
-	c := cgroupResources{dispatch: "-", postgres: "-", listener: "-", nats: "-", loadgen: "-", workingSet: "-"}
+	c := cgroupResources{dispatch: "-", postgres: "-", listener: "-", dispatchListener: "-", nats: "-", loadgen: "-", workingSet: "-"}
 	if cf.Failed {
 		c.failed = true
 		return c
@@ -98,7 +98,23 @@ func (cf *cgroupFile) resources() cgroupResources {
 	if d := cores("dispatch", 2); d != "-" {
 		c.dispatch = d + " / " + numPtr(cf.Roles["dispatch"].CoresPeak5s, 2)
 	}
-	c.postgres, c.listener, c.loadgen = cores("postgres", 2), cores("listener", 3), cores("runner", 2)
+	if pods := cf.podRoleNames("dispatch"); len(pods) > 0 {
+		total, cpuS, all := 0.0, 0.0, true
+		for _, name := range pods {
+			r := cf.Roles[name]
+			if r.CoresMean == nil {
+				c.unmeasured = append(c.unmeasured, name)
+				all = false
+				continue
+			}
+			total += *r.CoresMean
+			cpuS += *r.CPUS
+		}
+		if all {
+			c.dispatch, c.dispatchCPUS = num(total, 2)+" / -", &cpuS
+		}
+	}
+	c.postgres, c.listener, c.dispatchListener, c.loadgen = cores("postgres", 2), cores("listener", 3), cores("dispatch-listener", 3), cores("runner", 2)
 	natsRoles := cf.natsRoleNames()
 	sum, measured := 0.0, len(natsRoles) > 0
 	for _, name := range natsRoles {
@@ -119,6 +135,14 @@ func (cf *cgroupFile) resources() cgroupResources {
 		c.dispatchCPUS = d.CPUS
 	}
 	return c
+}
+
+func (cf *cgroupFile) rolesNamed(names []string) []cgroupRole {
+	out := make([]cgroupRole, len(names))
+	for i, name := range names {
+		out[i] = cf.Roles[name]
+	}
+	return out
 }
 
 func (cf *cgroupFile) natsRoleNames() []string {
@@ -145,7 +169,7 @@ func (c cgroupResources) mark() string {
 
 func cgroupNotes(md *markdown, present, failed, unmeasured bool) {
 	if present {
-		md.line("\nA step whose directory holds cgroup.json (loadgen cgroup-merge of the cluster sampler's cgroup v2 reads) takes its Dispatch, Postgres, listener, NATS (the sum of the nats-* pods) and loadgen (the runner pod) cores, its %s (memory.current less inactive_file) and, when summary.json has none, its Dispatch CPU-s per operation from cgroup.json.", cgroupWorkingSetH)
+		md.line("\nA step whose directory holds cgroup.json (loadgen cgroup-merge of the cluster sampler's cgroup v2 reads) takes its Dispatch (the sum of its pods, with no peak and no working set, where several ran at once), Postgres, listener, dispatch-listener, NATS (the sum of the nats-* pods) and loadgen (the runner pod) cores, its %s (memory.current less inactive_file) and, when summary.json has none, its Dispatch CPU-s per operation from cgroup.json.", cgroupWorkingSetH)
 	}
 	if failed {
 		md.line("\n%s: cgroup.json marks the step failed (`failed`, `failures`: a role went over %s without a good sample in the window, or had none), so every cell taken from cgroup.json shows `-`, not a measured number.", cgroupFailedMark, seconds(cgroupMaxGap))

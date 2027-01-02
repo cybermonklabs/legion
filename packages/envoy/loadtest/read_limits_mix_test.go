@@ -538,7 +538,7 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 						return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(`{"code":"` + code + `"}`))}, nil
 					})}}
 					st := &step{lg: lg, pops: []*population{{routes: mix}}}
-					reg := &registrar{bodies: []listenerwire.SubscribeRequest{registrationFieldsOf(session, []string{topic}, false)}, registered: []bool{true}}
+					reg := &registrar{bodies: []listenerwire.SubscribeRequest{registrationFieldsOf(session, []string{topic})}, registered: []bool{true}}
 					if err := st.checkSubscribers(t.Context(), a, reg); (err != nil) != refused {
 						t.Errorf("got error %v; want a refusal: %t", err, refused)
 					}

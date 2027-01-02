@@ -36,55 +36,21 @@ type replayState struct {
 }
 
 type replayIssue struct {
-	Key               string           `json:"key"`
-	Number            int              `json:"number"`
-	Exists            bool             `json:"exists"`
-	Title             string           `json:"title,omitempty"`
-	Status            string           `json:"status,omitempty"`
-	Parent            *string          `json:"parent,omitempty"`
-	Priority          *int             `json:"priority,omitempty"`
-	Labels            []string         `json:"labels,omitempty"`
-	Route             *string          `json:"route,omitempty"`
-	Claim             *replayClaim     `json:"claim,omitempty"`
-	BlockedBy         []string         `json:"blocked_by,omitempty"`
-	PrimaryArtifactID string           `json:"primary_artifact_id,omitempty"`
-	CreatedAt         time.Time        `json:"created_at"`
-	CreatedBy         *replayActor     `json:"created_by,omitempty"`
-	Artifacts         []replayArtifact `json:"artifacts,omitempty"`
-	Comments          []replayComment  `json:"comments,omitempty"`
-	Asks              []replayAsk      `json:"asks,omitempty"`
-}
-
-type replayClaim struct {
-	Actor replayActor `json:"actor"`
-	At    time.Time   `json:"at"`
-}
-
-type replayActor struct {
-	Kind   string        `json:"kind"`
-	ID     string        `json:"id"`
-	Origin *replayOrigin `json:"origin,omitempty"`
-}
-
-type replayOrigin struct {
-	SessionTitle string `json:"session_title,omitempty"`
-	Machine      string `json:"machine,omitempty"`
-	Cwd          string `json:"cwd,omitempty"`
+	servedIssue
+	Exists    bool             `json:"exists"`
+	Artifacts []replayArtifact `json:"artifacts,omitempty"`
+	Comments  []replayComment  `json:"comments,omitempty"`
+	Asks      []replayAsk      `json:"asks,omitempty"`
 }
 
 type replayArtifact struct {
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	Slug         string    `json:"slug"`
-	Kind         string    `json:"kind"`
-	Primary      bool      `json:"primary"`
-	CreatedAt    time.Time `json:"created_at"`
-	Version      int       `json:"version"`
-	Size         *int      `json:"size,omitempty"`
-	MIME         *string   `json:"mime,omitempty"`
-	TextPath     string    `json:"text_path,omitempty"`
-	TextVersion  int       `json:"text_version,omitempty"`
-	VersionSizes []int     `json:"version_sizes,omitempty"`
+	servedArtifact
+	Version      int     `json:"version"`
+	Size         *int    `json:"size,omitempty"`
+	MIME         *string `json:"mime,omitempty"`
+	TextPath     string  `json:"text_path,omitempty"`
+	TextVersion  int     `json:"text_version,omitempty"`
+	VersionSizes []int   `json:"version_sizes,omitempty"`
 }
 
 type replayBlockMap struct {
@@ -105,73 +71,51 @@ type replayInnerBlock struct {
 }
 
 type replayComment struct {
-	ID           string        `json:"id"`
-	CreatedAt    time.Time     `json:"created_at"`
-	Actor        replayActor   `json:"actor"`
-	Body         string        `json:"body"`
-	ArtifactID   *string       `json:"artifact_id,omitempty"`
-	ReplyTo      *string       `json:"reply_to,omitempty"`
-	ThreadRootID *string       `json:"thread_root_id,omitempty"`
-	Anchor       *replayAnchor `json:"anchor,omitempty"`
-	AskID        *string       `json:"ask_id,omitempty"`
-	Open         bool          `json:"open"`
-	ResolvedAt   *string       `json:"resolved_at,omitempty"`
-	ResolvedBy   *replayActor  `json:"resolved_by,omitempty"`
-	DeletedAt    *time.Time    `json:"deleted_at,omitempty"`
-	WindowRefs   bool          `json:"window_refs"`
-}
-
-type replayAnchor struct {
-	ArtifactID string  `json:"artifact_id"`
-	Quote      string  `json:"quote"`
-	BlockID    *string `json:"block_id,omitempty"`
-	Orphaned   bool    `json:"orphaned"`
+	servedComment
+	Actor        servedActor `json:"actor"`
+	ThreadRootID *string     `json:"thread_root_id,omitempty"`
+	Open         bool        `json:"open"`
+	WindowRefs   bool        `json:"window_refs"`
 }
 
 type replayAsk struct {
-	ID              string               `json:"id"`
-	Kind            string               `json:"kind"`
-	State           string               `json:"state"`
-	Question        string               `json:"question"`
-	Options         []replayAskOption    `json:"options,omitempty"`
-	Multiple        bool                 `json:"multiple"`
-	Urgency         string               `json:"urgency,omitempty"`
-	Author          replayActor          `json:"author"`
-	CreatedAt       time.Time            `json:"created_at"`
-	ArtifactID      *string              `json:"artifact_id,omitempty"`
-	Anchor          *replayAnchor        `json:"anchor,omitempty"`
-	BlockID         *string              `json:"block_id,omitempty"`
-	BlockArtifactID *string              `json:"block_artifact_id,omitempty"`
-	Answer          *replayAskAnswer     `json:"answer,omitempty"`
-	Approval        *replayAskApproval   `json:"approval,omitempty"`
-	AnswerVersion   int                  `json:"answer_version,omitempty"`
-	Resolution      *replayAskResolution `json:"resolution,omitempty"`
-	ResolveVersion  int                  `json:"resolve_version,omitempty"`
+	servedAsk
+	AnswerVersion  int `json:"answer_version,omitempty"`
+	ResolveVersion int `json:"resolve_version,omitempty"`
 }
 
-type replayAskOption struct {
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
+func (a *replayAsk) blockDocument() *string {
+	if a.BlockArtifact == nil {
+		return nil
+	}
+	return &a.BlockArtifact.ID
 }
 
-type replayAskAnswer struct {
-	User     string    `json:"user"`
-	Selected []string  `json:"selected,omitempty"`
-	Text     *string   `json:"text,omitempty"`
-	At       time.Time `json:"at"`
-}
-
-type replayAskResolution struct {
-	Kind   string      `json:"kind"`
-	Reason string      `json:"reason"`
-	By     replayActor `json:"by"`
-	At     time.Time   `json:"at"`
-}
-
-type replayAskApproval struct {
-	ArtifactID       string `json:"artifact_id"`
-	Version          int    `json:"version"`
-	RequestedVersion int    `json:"requested_version"`
+// UnmarshalJSON reads a bundle replay-fetch wrote at 4a5720f4 or later. A bundle of 4a5720f4 and
+// before kept a typed ask block's document as block_artifact_id and a resolution's actor as by,
+// where the server's ask carries block_artifact.id and resolution.actor; each is read into the
+// server's field, and a bundle of the server's shape reads as it is.
+func (a *replayAsk) UnmarshalJSON(data []byte) error {
+	type plain replayAsk
+	var legacy struct {
+		BlockArtifactID *string `json:"block_artifact_id"`
+		Resolution      *struct {
+			By *servedActor `json:"by"`
+		} `json:"resolution"`
+	}
+	if err := json.Unmarshal(data, (*plain)(a)); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return err
+	}
+	if a.BlockArtifact == nil && legacy.BlockArtifactID != nil {
+		a.BlockArtifact = &servedAskBlockArtifact{ID: *legacy.BlockArtifactID}
+	}
+	if a.Resolution != nil && a.Resolution.Actor == (servedActor{}) && legacy.Resolution != nil && legacy.Resolution.By != nil {
+		a.Resolution.Actor = *legacy.Resolution.By
+	}
+	return nil
 }
 
 type replayRosterEntry struct {
@@ -252,31 +196,32 @@ const (
 
 	evChildStatus = "child.status"
 
-	evPrefixIssue     = "issue."
 	evPrefixAsk       = "ask."
 	evPrefixUserState = "user_state."
 )
 
-func decodePayload[T any](ev replayEvent) (T, error) {
-	var v T
-	if err := json.Unmarshal(ev.Payload, &v); err != nil {
-		return v, fmt.Errorf("event %d (%s): %w", ev.ID, ev.Type, err)
+func decodePayload(ev replayEvent, v any) error {
+	if err := json.Unmarshal(ev.Payload, v); err != nil {
+		return fmt.Errorf("event %d (%s): %w", ev.ID, ev.Type, err)
 	}
-	return v, nil
+	return nil
 }
 
 type replayEvent struct {
-	ID         int64           `json:"id"`
-	IssueKey   *string         `json:"issue_key"`
-	ArtifactID *string         `json:"artifact_id"`
-	Project    string          `json:"project"`
-	Seq        int             `json:"seq"`
-	Type       string          `json:"type"`
-	Actor      replayActor     `json:"actor"`
-	Notify     bool            `json:"notify"`
-	CreatedAt  time.Time       `json:"created_at"`
-	Payload    json.RawMessage `json:"payload"`
-	Raw        []byte          `json:"-"`
+	servedEvent
+	Payload json.RawMessage `json:"payload"`
+	Raw     []byte          `json:"-"`
+}
+
+type artifactCreatedPayload struct {
+	Artifact servedArtifact `json:"artifact"`
+}
+
+type artifactVersionPayload struct {
+	ArtifactID string        `json:"artifact_id"`
+	Name       string        `json:"name"`
+	Version    servedVersion `json:"version"`
+	Diff       *string       `json:"diff"`
 }
 
 func parseReplayEvent(b []byte) (replayEvent, error) {
@@ -284,11 +229,12 @@ func parseReplayEvent(b []byte) (replayEvent, error) {
 	if err := json.Compact(&buf, b); err != nil {
 		return replayEvent{}, err
 	}
+	b = buf.Bytes()
 	var ev replayEvent
-	if err := json.Unmarshal(buf.Bytes(), &ev); err != nil {
+	if err := json.Unmarshal(b, &ev); err != nil {
 		return replayEvent{}, err
 	}
-	ev.Raw = buf.Bytes()
+	ev.Raw = b
 	return ev, nil
 }
 

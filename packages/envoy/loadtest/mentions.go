@@ -10,6 +10,8 @@ const maxMentions = 10
 
 const mentionDelivery = "steer"
 
+const messageDelivery = "btw"
+
 func commentWrite(kind string) bool {
 	return kind == kindComment || kind == kindAnchored || kind == kindReply
 }

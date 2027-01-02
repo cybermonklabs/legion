@@ -25,19 +25,33 @@ type api struct {
 	client      *http.Client
 	forms       *http.Client
 	conditional conditionalReads
+	journal     *writeJournal
 }
 
+const (
+	apiDialTimeout    = 5 * time.Second
+	apiRequestTimeout = 30 * time.Second
+)
+
 func newAPI(base, token string, maxIdle int) *api {
-	tr := &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+	forms := keepingTransport(maxIdle)
+	forms.DisableCompression = true
+	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: keepingTransport(maxIdle), Timeout: apiRequestTimeout},
+		forms: &http.Client{Transport: forms, Timeout: issueListTimeout}}
+}
+
+// driverIdleConns is more connections than one address has local ports for, so the driver closes none
+// that a slow moment of the server made it open. A closed one holds its port for a minute, and a
+// driver that closed those over a limit ran out of ports and could not send again.
+const driverIdleConns = 1 << 16
+
+func keepingTransport(maxIdle int) *http.Transport {
+	return &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: apiDialTimeout}).DialContext,
 		MaxIdleConns:        maxIdle,
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	forms := tr.Clone()
-	forms.DisableCompression = true
-	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second},
-		forms: &http.Client{Transport: forms, Timeout: issueListTimeout}}
 }
 
 func noRedirectClient(timeout time.Duration) *http.Client {
@@ -68,6 +82,9 @@ type callResult struct {
 	replayed          bool
 	attachment        bool
 	start, wrote, end int64
+	process           string
+	received          int64
+	transportAttempts int64
 	connWait          time.Duration
 	conn              connInfo
 	err               error
@@ -115,6 +132,10 @@ func (r callResult) landed() bool {
 	return r.replayed && r.status/100 == 2 && errorCode(r.body) == contracts.IdempotencyAnswerNotKept
 }
 
+func (r callResult) mayHaveLanded() bool {
+	return r.err != nil || r.status/100 == 5 || r.code == contracts.IdempotencyKeyInFlight || r.code == contracts.IdempotencyKeyCommitted
+}
+
 func (r callResult) transient() bool {
 	return r.err != nil || httpoutage.Is(r.status)
 }
@@ -126,7 +147,7 @@ func (r callResult) arrival() int64 {
 	return r.start
 }
 
-var refusalCodes = []string{"OVERLOADED", "DATABASE_BUSY", "REQUEST_TIMEOUT", "EDIT_QUEUE_FULL"}
+var refusalCodes = []string{"OVERLOADED", "DATABASE_BUSY", "REQUEST_TIMEOUT", "EDIT_QUEUE_FULL", "BROKER_TOKEN_RATE_LIMITED"}
 
 const (
 	connectTimeout  = "connect_timeout"
@@ -218,14 +239,18 @@ func (a *api) call(ctx context.Context, method, path string, w who, body any) ca
 }
 
 func (a *api) callKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
+	return a.callJSON(ctx, method, path, w, body, key, sendOptions{})
+}
+
+func (a *api) callJSON(ctx context.Context, method, path string, w who, body any, key string, opts sendOptions) callResult {
 	if body == nil {
-		return a.callRawKeyed(ctx, method, path, w, "", nil, key)
+		return a.send(ctx, method, path, w, "", nil, key, opts)
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return callResult{err: err}
 	}
-	return a.callRawKeyed(ctx, method, path, w, "application/json", payload, key)
+	return a.send(ctx, method, path, w, "application/json", payload, key, opts)
 }
 
 func (a *api) callRaw(ctx context.Context, method, path string, w who, contentType string, payload []byte) callResult {
@@ -233,24 +258,33 @@ func (a *api) callRaw(ctx context.Context, method, path string, w who, contentTy
 }
 
 func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
-	return a.callRawRequest(ctx, method, path, w, contentType, payload, requestHeaders{idempotencyKey: key})
+	return a.send(ctx, method, path, w, contentType, payload, key, sendOptions{})
 }
 
-type requestHeaders struct {
-	idempotencyKey string
-	ifNoneMatch    string
-	userAgent      string
-	trees          bool
-	form           *routeForm
+type sendOptions struct {
+	ifNoneMatch string
+	userAgent   string
+	anonymous   bool
+	credential  *callerCredential
+	trees       bool
+	asks        bool
+	form        *encodedForm
 }
 
-func (a *api) callRawRequest(ctx context.Context, method, path string, w who, contentType string, payload []byte, headers requestHeaders) callResult {
+func (a *api) callMix(ctx context.Context, method, path string, w who, body any, opts sendOptions) callResult {
+	return a.callJSON(ctx, method, path, w, body, "", opts)
+}
+
+func (a *api) send(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string, opts sendOptions) callResult {
+	res := callResult{start: time.Now().UnixNano()}
 	var getConn, gotConn, wrote atomic.Int64
+	var transportAttempts atomic.Int64
 	var connectErr atomic.Pointer[error]
 	var conn atomic.Pointer[connInfo]
 	trace := &httptrace.ClientTrace{
 		GetConn: func(string) { getConn.Store(time.Now().UnixNano()) },
 		GotConn: func(info httptrace.GotConnInfo) {
+			transportAttempts.Add(1)
 			gotConn.Store(time.Now().UnixNano())
 			conn.Store(&connInfo{got: true, reused: info.Reused, wasIdle: info.WasIdle, idleTime: info.IdleTime})
 		},
@@ -271,46 +305,67 @@ func (a *api) callRawRequest(ctx context.Context, method, path string, w who, co
 	}
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), method, a.base+path, rdr)
 	if err != nil {
-		return callResult{err: err}
+		res.end, res.err = time.Now().UnixNano(), err
+		return res
 	}
 	req.Header.Set("Accept", "application/json")
-	if headers.ifNoneMatch != "" {
-		req.Header.Set("If-None-Match", headers.ifNoneMatch)
+	if opts.ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", opts.ifNoneMatch)
 	}
-	if headers.userAgent != "" {
-		req.Header.Set("User-Agent", headers.userAgent)
+	if opts.userAgent != "" {
+		req.Header.Set("User-Agent", opts.userAgent)
 	}
 	routeCostTagReferences(req)
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
 	switch {
+	case opts.anonymous:
 	case w.person != "":
-		req.Header.Set("X-Dispatch-User", w.person)
+		if err := setPerson(ctx, req.Header, a.base, w.person, isWrite(method)); err != nil {
+			res.end, res.err = time.Now().UnixNano(), err
+			return res
+		}
+	case opts.credential != nil:
+		if err := opts.credential.present(req.Header, method, a.base+path); err != nil {
+			res.end, res.err = time.Now().UnixNano(), err
+			return res
+		}
 	case w.token != "":
 		req.Header.Set("Authorization", "Bearer "+w.token)
 	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
-	if headers.idempotencyKey != "" {
-		req.Header.Set(contracts.IdempotencyKeyHeader, headers.idempotencyKey)
+	if key != "" {
+		req.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
-	if headers.trees {
-		req.Header.Set("Dispatch-Trees", "1")
+	if opts.trees {
+		req.Header.Set(dispatchTreesHeader, "1")
+	}
+	if opts.asks {
+		req.Header.Set(contracts.DispatchAsksHeader, "1")
 	}
 	client := a.client
-	if headers.form != nil {
+	if opts.form != nil {
 		client = a.forms
-		headers.form.setHeaders(req.Header)
+		opts.form.setHeaders(req.Header)
+	} else {
+		req.Header.Set("Accept-Encoding", encodingGzip)
 	}
-	res := callResult{start: time.Now().UnixNano()}
+	res.start = time.Now().UnixNano()
 	resp, err := client.Do(req)
+
 	if err == nil {
 		res.status = resp.StatusCode
+		if processes := resp.Header.Values("X-Dispatch-Process"); len(processes) == 1 &&
+			processes[0] != "" && !strings.ContainsFunc(processes[0], func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+			res.process = processes[0]
+		}
+		res.received = time.Now().UnixNano()
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
-		switch form := headers.form; {
+		switch form := opts.form; {
 		case form != nil && form.whole && resp.StatusCode/100 == 2:
 			res.whole, res.bytes, err = form.readWhole(resp)
 			res.cut = err != nil
@@ -318,13 +373,14 @@ func (a *api) callRawRequest(ctx context.Context, method, path string, w who, co
 			res.body, res.bytes, err = form.read(resp)
 			res.cut = err != nil
 		default:
-			res.body, err = io.ReadAll(resp.Body)
+			res.body, res.bytes, err = readAnswer(resp)
 		}
 		_ = resp.Body.Close()
 	}
 	res.end = time.Now().UnixNano()
 	res.err = err
 	res.wrote = wrote.Load()
+	res.transportAttempts = transportAttempts.Load()
 	if got := conn.Load(); got != nil {
 		res.conn = *got
 	}
@@ -341,6 +397,9 @@ func (a *api) callRawRequest(ctx context.Context, method, path string, w who, co
 		}
 		res.connFailure = connFailureOf(err, dialErr, gotConn.Load() != 0)
 	}
+	if a.journal != nil && isWrite(method) {
+		a.journal.record(method, path, w.person, key, payload, res)
+	}
 	return res
 }
 
@@ -354,8 +413,16 @@ func (a *api) callRetry(ctx context.Context, method, path string, w who, body an
 }
 
 func (a *api) callRetryKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
+	return retryCall(ctx, key, func() callResult { return a.callKeyed(ctx, method, path, w, body, key) })
+}
+
+func (a *api) callRetryRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
+	return retryCall(ctx, key, func() callResult { return a.callRawKeyed(ctx, method, path, w, contentType, payload, key) })
+}
+
+func retryCall(ctx context.Context, key string, call func() callResult) callResult {
 	for attempt := 0; ; attempt++ {
-		res := a.callKeyed(ctx, method, path, w, body, key)
+		res := call()
 		transient := res.transient() ||
 			(key != "" && res.status == http.StatusConflict && errorCode(res.body) == contracts.IdempotencyKeyInFlight)
 		if res.ok() || !transient || attempt >= 6 || ctx.Err() != nil {

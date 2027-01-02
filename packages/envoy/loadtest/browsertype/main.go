@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
 const fragmentName = "prosemirror"
@@ -48,20 +49,28 @@ type result struct {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	code, _ := run(os.Args[1:], os.Stdout, os.Stderr)
+	os.Exit(code)
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
-	cfg, err := parseFlags(args)
-	var help helpRequest
-	if errors.As(err, &help) {
-		help.flags.SetOutput(stdout)
-		help.flags.Usage()
-		return 0
+func run(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
+	flags := flag.NewFlagSet("browsertype", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {}
+	cfg, err := parseFlags(flags, args)
+	if errors.Is(err, flag.ErrHelp) {
+		flags.SetOutput(stdout)
+		printBrowserUsage(flags)
+		return 0, flags
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "browsertype: %v\n", err)
-		return 2
+		return 2, nil
+	}
+	people, err := signin.FromEnv()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "browsertype: %v\n", err)
+		return 2, nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -77,7 +86,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			wg.Go(func() {
 				random := rand.New(rand.NewPCG(cfg.seed, uint64(index)))
 				header := http.Header{}
-				header.Set(identity.UserHeader, fmt.Sprintf("%s-%d", cfg.person, p))
+				if err := people.Set(ctx, header, cfg.baseURL.String(), fmt.Sprintf("%s-%d", cfg.person, p), true); err != nil {
+					results[index].err = err
+					return
+				}
 				typePeer(ctx, cfg, roomURL(cfg.baseURL, artifact), header, random, &results[index])
 			})
 		}
@@ -93,29 +105,33 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "artifact=%s peer=%d sent=%d skipped=%d errors=%d error=%q\n", r.artifact, r.peer, r.sent, r.skipped, failures, message)
 	}
 	if failed {
-		return 1
+		return 1, nil
 	}
-	return 0
+	return 0, nil
 }
 
-type helpRequest struct{ flags *flag.FlagSet }
+func printBrowserUsage(flags *flag.FlagSet) {
+	_, _ = fmt.Fprint(flags.Output(), `Usage: browsertype -url URL (-artifact ID ... | -artifacts-file FILE) [flags]
 
-func (helpRequest) Error() string { return flag.ErrHelp.Error() }
+Connects browser peers to each document's websocket room and types in existing
+paragraphs until -duration, SIGINT or SIGTERM. About 80% of updates insert a letter,
+10% replace a short range, and 10% delete a short range. -protect excludes
+paragraphs containing the given text.
 
-func (helpRequest) Unwrap() error { return flag.ErrHelp }
+The Dispatch test server must use DISPATCH_IDENTITY=header:X-Dispatch-User
+and DISPATCH_IDENTITY_HEADER_TRUSTED=1, or, with LOADTEST_SIGN_IN_ISSUER and
+LOADTEST_SIGN_IN_ROOTS set, Google sign-in through the stand-in issuer they name:
+each peer then signs its person in and carries the session's cookies.
+No positional arguments are taken.
+Prints one line per peer with its artifact, sent and skipped updates, and errors.
+Exits 1 if a peer failed to connect or ended early with an error, 2 on a usage error.
 
-func parseFlags(args []string) (config, error) {
-	flags := flag.NewFlagSet("browsertype", flag.ContinueOnError)
-	flags.Usage = func() {
-		fmt.Fprintf(flags.Output(), "Usage: browsertype -url URL (-artifact ID ... | -artifacts-file FILE) [flags]\n\n"+
-			"Connects -peers browser peers to each document's websocket room and types into its paragraphs at\n"+
-			"-rate keystrokes per second per peer until -duration ends or SIGINT/SIGTERM: about 80%% type one\n"+
-			"letter, 10%% replace a short range in one transaction, 10%% delete a short range. A paragraph whose\n"+
-			"text holds a -protect value is never edited. Prints one line per peer (artifact, peer, sent,\n"+
-			"skipped, errors, error); exits 1 when a peer failed to connect or ended early with an error, 2 on\n"+
-			"a usage error.\n\nFlags:\n")
-		flags.PrintDefaults()
-	}
+Flags:
+`)
+	flags.PrintDefaults()
+}
+
+func parseFlags(flags *flag.FlagSet, args []string) (config, error) {
 	var cfg config
 	var rawURL, artifactsFile, identityHeader string
 	var artifacts, protect stringList
@@ -126,19 +142,11 @@ func parseFlags(args []string) (config, error) {
 	flags.StringVar(&artifactsFile, "artifacts-file", "", "file of document artifact ids, one per line (blank lines and lines starting with # skipped); adds to -artifact")
 	flags.IntVar(&cfg.peers, "peers", 2, "peers per document")
 	flags.Float64Var(&cfg.rate, "rate", 5, "keystroke updates per second, per peer")
-	flags.DurationVar(&cfg.duration, "duration", time.Minute, "how long the peers run: the time they take to connect, then type")
+	flags.DurationVar(&cfg.duration, "duration", time.Minute, "how long the peers type")
 	flags.DurationVar(&cfg.connectTimeout, "connect-timeout", 30*time.Second, "how long a peer may take to connect and receive the room's document")
 	flags.Uint64Var(&cfg.seed, "seed", 1, "seed of the peers' random choices (each peer draws from its own stream of it)")
 	flags.Var(&protect, "protect", "text marking a paragraph the peers never edit: one whose text holds it, anywhere in the document (repeatable)")
-	usage := flags.Usage
-	flags.Usage = func() {}
-	err := flags.Parse(args)
-	flags.Usage = usage
-	if errors.Is(err, flag.ErrHelp) {
-		return config{}, helpRequest{flags}
-	}
-	if err != nil {
-		flags.Usage()
+	if err := flags.Parse(args); err != nil {
 		return config{}, err
 	}
 	if flags.NArg() > 0 {

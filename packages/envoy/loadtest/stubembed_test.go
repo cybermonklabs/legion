@@ -1,16 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,57 +24,60 @@ import (
 
 func startStubEmbed(t *testing.T, key string) (endpoint string, client *http.Client) {
 	t.Helper()
-	endpoint, client, _ = serveStubEmbed(t, stubEmbedOptions{key: key})
+	return startStubEmbedWith(t, stubEmbedOptions{key: key})
+}
+
+func startStubEmbedWith(t *testing.T, opts stubEmbedOptions) (endpoint string, client *http.Client) {
+	t.Helper()
+	endpoint, client, _ = serveStubEmbed(t, opts)
 	return endpoint, client
 }
 
-func serveStubEmbed(t *testing.T, opts stubEmbedOptions) (endpoint string, client *http.Client, logged *logtest.Buffer) {
-	t.Helper()
-	certOut := filepath.Join(t.TempDir(), "stub-embed.pem")
-	logged = &logtest.Buffer{}
-	opts.listen, opts.certOut, opts.lg = "127.0.0.1:0", certOut, log.New(logged, "", 0)
-	stub, err := newStubEmbed(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	served := make(chan error, 1)
-	go func() { served <- stub.serve() }()
-	t.Cleanup(func() {
-		if err := stub.close(); err != nil {
-			t.Errorf("close the stub: %v", err)
+//nolint:paralleltest // its 400 ms bound on the call that waits no stated time is time the load of tests running beside it could use up.
+func TestStubEmbedAnswersEachKindOfCallAtItsOwnTime(t *testing.T) {
+	const latency = 400 * time.Millisecond
+	took := func(opts stubEmbedOptions) (query, document time.Duration, served map[string]standInServed) {
+		opts.key = "stub-key"
+		endpoint, client := startStubEmbedWith(t, opts)
+		azure := azureClientFor(t, endpoint, "stub-key", client)
+		call := func(input embed.InputType) time.Duration {
+			started := time.Now()
+			if _, err := azure.Embed(context.Background(), []string{"a text"}, input); err != nil {
+				t.Fatal(err)
+			}
+			return time.Since(started)
 		}
-		if err := <-served; err != nil {
-			t.Errorf("serve: %v", err)
+		query, document = call(embed.InputQuery), call(embed.InputDocument)
+		response, err := client.Get(endpoint + standInServedRoute)
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
-	certPEM, err := os.ReadFile(certOut)
+		defer func() { _ = response.Body.Close() }()
+		if err := json.NewDecoder(response.Body).Decode(&served); err != nil {
+			t.Fatal(err)
+		}
+		return query, document, served
+	}
+	query, document, served := took(stubEmbedOptions{latency: latency})
+	if query < latency || document >= latency {
+		t.Errorf("a stub whose queries wait %s answered a query in %s and a document batch in %s, want the query alone to wait", latency, query, document)
+	}
+	if want := (standInServed{Alive: true, Answered: 1}); served[stubEmbedKey] != want || served[stubEmbedDocumentsKey] != want {
+		t.Errorf("the stub served %+v, want one answer under %q and one under %q", served, stubEmbedKey, stubEmbedDocumentsKey)
+	}
+	query, document, _ = took(stubEmbedOptions{documentsLatency: latency})
+	if document < latency || query >= latency {
+		t.Errorf("a stub whose document batches wait %s answered a document batch in %s and a query in %s, want the batch alone to wait", latency, document, query)
+	}
+	opts, err := stubEmbedArgs([]string{"-describe", "-latency", "300ms", "-no-record", "no meaning search of the day", "-documents-latency", "2s"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(certPEM) {
-		t.Fatalf("%s holds no certificate:\n%s", certOut, certPEM)
+	described, _ := json.Marshal(stubEmbedDescription{Embed: opts.answerTime, Documents: opts.documentsAnswerTime})
+	if want := `{"embed":{"answer_time":"fallback","latency":"300ms","why":"no meaning search of the day"},"embed_documents":{"answer_time":"fallback","latency":"2s","why":"` +
+		stubEmbedDocumentsWhy + `"}}`; string(described) != want {
+		t.Errorf("-describe prints %s, want %s", described, want)
 	}
-	client = &http.Client{
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}},
-		Timeout:   30 * time.Second,
-	}
-	return "https://" + stub.addr(), client, logged
-}
-
-func azureClientFor(t *testing.T, endpoint, key string, client *http.Client) *embed.AzureClient {
-	t.Helper()
-	azure, err := embed.NewAzure(embed.AzureConfig{
-		Endpoint:        endpoint,
-		Deployment:      "embed-v-4-0",
-		TokensPerMinute: 1_000_000,
-		APIKey:          key,
-		HTTPClient:      client,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return azure
 }
 
 func TestStubEmbedRefusesAWrongAPIKey(t *testing.T) {
@@ -87,7 +92,7 @@ func TestStubEmbedRefusesAWrongAPIKey(t *testing.T) {
 
 func TestStubEmbedCertificateCoversItsHostsAndIsItsOwnRoot(t *testing.T) {
 	hosts := []string{"dispatch-loadtest.internal", "127.0.0.1", "10.4.1.7"}
-	certificate, certPEM, err := stubEmbedCertificate(hosts, time.Now())
+	certificate, certPEM, err := standInCertificate(hosts, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +121,35 @@ func TestStubEmbedCertificateCoversItsHostsAndIsItsOwnRoot(t *testing.T) {
 	}
 	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: "another.host", Roots: roots}); err == nil {
 		t.Error("the certificate verified for a host it does not cover")
+	}
+}
+
+func TestAStubEmbedThatStartsAgainServesTheCertificateItsServersTrust(t *testing.T) {
+	dir := t.TempDir()
+	pair := filepath.Join(dir, "stub", "pair.pem")
+	start := func(host string) ([]byte, error) {
+		ln, config, certPEM, err := listenStandInTLS("127.0.0.1:0", []string{host}, "", pair)
+		if err != nil {
+			return nil, err
+		}
+		defer ln.Close()
+		if len(config.Certificates) != 1 || config.Certificates[0].PrivateKey == nil {
+			t.Fatalf("it serves %d certificates, want one with its key", len(config.Certificates))
+		}
+		return certPEM, nil
+	}
+	first, err := start("embed.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := start("embed.example.test"); err != nil || !bytes.Equal(again, first) {
+		t.Errorf("the second start serves another certificate (%v), which a server that read its roots before does not trust", err)
+	}
+	if _, err := start("other.example.test"); err == nil {
+		t.Error("a start for a host the kept certificate does not cover was taken")
+	}
+	if info, err := os.Stat(pair); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the kept key's file is %v (%v), want it readable by its owner alone", info, err)
 	}
 }
 
@@ -181,6 +215,85 @@ func TestStubEmbedAnswersAQueryCallAfterADrawnDelayAndABatchAtOnce(t *testing.T)
 	t.Logf("a query call answered in %v after a drawn %v; the stub logged:\n%s", took, delay, logged.String())
 }
 
+func TestStubEmbedDealsEachQueryDelayOnceBeforeItRepeatsOne(t *testing.T) {
+	want := make([]time.Duration, 200)
+	for i := range want {
+		want[i] = time.Duration(i) * time.Millisecond
+	}
+	q := &stubEmbedQueryDelays{times: slices.Clone(want)}
+	for pass := range 3 {
+		dealt := make([]time.Duration, len(want))
+		for i := range dealt {
+			dealt[i] = q.deal()
+		}
+		if slices.IsSorted(dealt) {
+			t.Errorf("pass %d dealt the delays in the file's order", pass)
+		}
+		slices.Sort(dealt)
+		if !slices.Equal(dealt, want) {
+			t.Errorf("pass %d dealt %v, want each delay once", pass, dealt)
+		}
+	}
+}
+
+// TestStubEmbedAnswersBothCallsOfASearchAfterOneTime: a server that sends each search's text twice
+// takes the first answer, and production's time of a pair is already that one.
+func TestStubEmbedAnswersBothCallsOfASearchAfterOneTime(t *testing.T) {
+	drawn := regexp.MustCompile(`query delay (\d+)us`)
+	delaysOf := func(pairs bool, texts ...string) []string {
+		t.Helper()
+		endpoint, client, logged := serveStubEmbed(t, stubEmbedOptions{key: "stub-key", queryPairs: pairs,
+			queryDelays: []time.Duration{time.Millisecond, 2 * time.Millisecond, 3 * time.Millisecond, 4 * time.Millisecond}})
+		azure := azureClientFor(t, endpoint, "stub-key", client)
+		var calls sync.WaitGroup
+		for _, text := range texts {
+			calls.Go(func() {
+				if _, err := azure.Embed(context.Background(), []string{text}, embed.InputQuery); err != nil {
+					t.Errorf("the query call was refused: %v", err)
+				}
+			})
+		}
+		calls.Wait()
+		var out []string
+		for _, m := range drawn.FindAllStringSubmatch(logged.String(), -1) {
+			out = append(out, m[1])
+		}
+		slices.Sort(out)
+		if len(out) != len(texts) {
+			t.Fatalf("%d query calls logged the delays %v, want one each", len(texts), out)
+		}
+		return out
+	}
+	if got := delaysOf(true, "the words of a search", "the words of a search"); got[0] != got[1] {
+		t.Errorf("two calls of one text waited %v us, want one time for both", got)
+	}
+	if got := delaysOf(true, "the words of a search", "the words of another"); got[0] == got[1] {
+		t.Errorf("two calls of two texts at once waited %v us, want a time each", got)
+	}
+	if got := delaysOf(false, "the words of a search", "the words of a search"); got[0] == got[1] {
+		t.Errorf("with single calls' times, two calls of one text waited %v us, want a time each", got)
+	}
+}
+
+func TestStubEmbedDrawsAgainForATextAskedLater(t *testing.T) {
+	q := &stubEmbedQueryDelays{times: []time.Duration{time.Millisecond, 2 * time.Millisecond}, pairs: true}
+	delayAt := func(at time.Time) time.Duration {
+		_, delay := q.paired("one", at)
+		return delay
+	}
+	start := time.Now()
+	first := delayAt(start)
+	if again := delayAt(start.Add(stubEmbedPairWindow - 1)); again != first {
+		t.Errorf("a call within the window waited %v, want the first's %v", again, first)
+	}
+	if later := delayAt(start.Add(stubEmbedPairWindow)); later == first {
+		t.Errorf("a search with the same text after the window waited %v again, want a time of its own", later)
+	}
+	if len(q.recent) != 1 {
+		t.Errorf("the stub keeps %d texts, want the one within its window", len(q.recent))
+	}
+}
+
 func TestStubEmbedAnswersAQueryCallAtOnceWithNoTimesGiven(t *testing.T) {
 	endpoint, client, logged := serveStubEmbed(t, stubEmbedOptions{key: "stub-key"})
 	azure := azureClientFor(t, endpoint, "stub-key", client)
@@ -210,6 +323,13 @@ func TestStubEmbedReadsItsQueryDelaysFromAFile(t *testing.T) {
 	if want := []time.Duration{412 * time.Millisecond, 1250 * time.Microsecond, 0}; !slices.Equal(opts.queryDelays, want) {
 		t.Errorf("the stub read %v, want %v", opts.queryDelays, want)
 	}
+	if opts.queryPairs {
+		t.Error("the stub read single calls' times as those of pairs")
+	}
+	pairs := queryDelaysOfPairs + "\n" + strings.Repeat("412000\n", queryDelaysPairsLeast)
+	if opts, err := stubEmbedArgs([]string{"-key-file", keyFile, "-query-delays", write("pairs", pairs)}); err != nil || !opts.queryPairs || len(opts.queryDelays) != queryDelaysPairsLeast {
+		t.Errorf("a file of pairs read as %d times, of pairs %t (%v)", len(opts.queryDelays), opts.queryPairs, err)
+	}
 	if opts, err := stubEmbedArgs([]string{"-key-file", keyFile}); err != nil || opts.queryDelays != nil {
 		t.Errorf("with no -query-delays the stub read %v (%v), want none", opts.queryDelays, err)
 	}
@@ -219,6 +339,8 @@ func TestStubEmbedReadsItsQueryDelaysFromAFile(t *testing.T) {
 		{write("fraction", "41.2\n"), `line 1: "41.2"`},
 		{write("negative", "-5\n"), `line 1: "-5"`},
 		{write("empty", "\n\n"), "holds no time"},
+		{write("few-pairs", queryDelaysOfPairs+"\n412000\n"), "1 times of pairs"},
+		{write("late-pairs", "412000\n"+queryDelaysOfPairs+"\n"), "line 2"},
 	} {
 		_, err := stubEmbedArgs([]string{"-key-file", keyFile, "-query-delays", bad.path})
 		if err == nil || !strings.Contains(err.Error(), "-query-delays") || !strings.Contains(err.Error(), bad.path) ||

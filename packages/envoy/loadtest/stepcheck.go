@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -129,13 +128,6 @@ func statReading(s stat, unit string, decimals int) (string, bool) {
 		num(s.P50, decimals), unit, num(s.P99, decimals), unit, num(s.Max, decimals), unit, num(float64(s.N), 0)), true
 }
 
-type pgStatement struct {
-	Query   string  `json:"query"`
-	Calls   int64   `json:"calls"`
-	MeanMs  float64 `json:"mean_ms"`
-	TotalMs float64 `json:"total_ms"`
-}
-
 type pgLockWait struct {
 	LockType     string   `json:"lock_type"`
 	Target       string   `json:"target"`
@@ -159,8 +151,9 @@ func longestLockWait(waits []pgLockWait) *float64 {
 }
 
 type pgStatementsFile struct {
-	Statements *[]pgStatement `json:"statements"`
-	LockWaits  *[]pgLockWait  `json:"lock_waits"`
+	Statements        *[]rankedStatement `json:"statements"`
+	StatementsPartial bool               `json:"statements_partial"`
+	LockWaits         *[]pgLockWait      `json:"lock_waits"`
 }
 
 type pgSizeFile struct {
@@ -242,7 +235,7 @@ func (sc *stepCheck) rateClauses() []stepClause {
 	for _, p := range s.Populations {
 		out = append(out,
 			rateClause("R5 writes offered ("+p.Name+")", "/s", p.EventsPerS*mean, p.Events.OfferedPerS, ""),
-			rateClause("R5 reads sent ("+p.Name+")", "/s", p.Requests.TargetPerS, p.Requests.SentPerS, ""))
+			rateClause("R5 reads sent ("+p.Name+")", "/s", p.RequestsPerS*mean, p.Requests.SentPerS, ""))
 	}
 	return append(out, sc.unitStartClause(), sc.concurrentClause())
 }
@@ -554,8 +547,18 @@ func (sc *stepCheck) componentClause(label, role string) stepClause {
 	if sc.step.cgroup == nil {
 		return failClause(name, "the step has no cgroup.json")
 	}
-	reading, ok := cgroupReading(sc.step.role(role))
-	return recordedClause(name, ok, role+": "+reading)
+	names := sc.step.cgroup.podRoleNames(role)
+	if len(names) == 0 {
+		names = []string{role}
+	}
+	var readings []string
+	all := true
+	for _, name := range names {
+		reading, ok := cgroupReading(sc.step.role(name))
+		readings = append(readings, name+": "+reading)
+		all = all && ok
+	}
+	return recordedClause(name, all, strings.Join(readings, "; "))
 }
 
 func cgroupReading(r *cgroupRole) (string, bool) {
@@ -666,10 +669,14 @@ func (sc *stepCheck) statementsAndLocksClause() stepClause {
 		return failClause(name, pgStatementsFileName+" holds no lock_waits array")
 	}
 	statements, waits := *sc.statements.Statements, *sc.statements.LockWaits
+	partial := ""
+	if sc.statements.StatementsPartial {
+		partial = " (partial: pg_stat_statements evicted a statement in the window)"
+	}
 	top := statements[0]
-	reading := fmt.Sprintf("%s, the first taking %s ms over %s calls (mean %s ms); %s",
-		plural(len(statements), "statement"), num(top.TotalMs, 0), num(float64(top.Calls), 0), num(top.MeanMs, 1),
-		plural(len(waits), "lock wait"))
+	reading := fmt.Sprintf("%s, the first growing %s ms over %s calls in the window%s; %s",
+		plural(len(statements), "statement"), num(top.TotalExecTimeIncrease, 0), num(float64(top.CallsIncrease), 0),
+		partial, plural(len(waits), "lock wait"))
 	if longest := longestLockWait(waits); longest != nil {
 		reading += fmt.Sprintf(", the longest %s ms", num(*longest, 1))
 	}
@@ -887,7 +894,19 @@ func printStepCheck(w io.Writer, sc *stepCheck, clauses []stepClause) int {
 }
 
 func runStepCheck(args []string) error {
-	fs := newCommandFlagSet("step-check", flag.ExitOnError)
+	fs := newCommandFlagSet("step-check", "", "")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen step-check <step dir>")
+		_, _ = fmt.Fprintln(fs.Output(), "  One step directory judged against acceptance A3 of dispatch://INFRA-988: every offered")
+		_, _ = fmt.Fprintf(fs.Output(), "  rate of R5, the unit starts and the unit sessions at once within %s of the step's own\n", percent(stepCheckTolerance))
+		_, _ = fmt.Fprintf(fs.Output(), "  targets, no proposal past %d unit sessions, every measurement of R6 present, and a pass\n", unitCapPerProposal)
+		_, _ = fmt.Fprintln(fs.Output(), "  or a fail for each criterion of R8.")
+		_, _ = fmt.Fprintln(fs.Output(), "  Prints the step name, factor, window, warm-up and directory. Then it prints one line")
+		_, _ = fmt.Fprintln(fs.Output(), "  per clause: <clause>: <reading> — ok|FAIL|n/a|set aside. A verdict line follows.")
+		_, _ = fmt.Fprintln(fs.Output(), "  Exits 1 if any clause fails or the step is set aside.")
+		_, _ = fmt.Fprintln(fs.Output(), "  A set-aside step is neither a pass nor a failure.")
+		fs.PrintDefaults()
+	}
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}

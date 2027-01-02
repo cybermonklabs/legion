@@ -1,8 +1,7 @@
-# listener.yaml: the copy's Envoy listener, production's dispatch-listener at
 apiVersion: v1
 kind: Service
 metadata:
-  name: listener
+  name: __P__listener
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -20,13 +19,14 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: listener
+  name: __P__listener
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
     dispatch-loadtest/run: __RUN_ID__
 spec:
   replicas: 0
+  progressDeadlineSeconds: 2700
   strategy:
     type: Recreate
   selector:
@@ -45,10 +45,30 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      initContainers:
+        - name: loadgen
+          image: __LOADGEN_IMAGE__
+          terminationMessagePolicy: FallbackToLogsOnError
+          command: [cp, /usr/local/bin/loadgen, /opt/loadgen/loadgen]
+          volumeMounts:
+            - name: loadgen
+              mountPath: /opt/loadgen
+          resources:
+            requests:
+              cpu: 250m
+              memory: 128Mi
+              ephemeral-storage: 512Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+              ephemeral-storage: 512Mi
       containers:
         - name: envoy-listener
           image: __LISTENER_IMAGE__
+          command: [/opt/loadgen/loadgen, server-log, -dir, /var/run/server-log, -limit-bytes=536870912, -segment-bytes=16777216, --, /usr/local/bin/envoy-listener]
           env:
+            - name: GOMEMLIMIT
+              value: 2560MiB
             - name: PORT
               value: "9020"
             - name: ENVOY_LISTEN_HOST
@@ -56,7 +76,7 @@ spec:
             - name: ENVOY_MACHINE_ID
               value: loadtest
             - name: NATS_URLS
-              value: nats://nats.__NAMESPACE__.svc:4222
+              value: nats://__P__nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS
               value: "1"
             - name: ENVOY_NATS_REPLICAS
@@ -64,30 +84,83 @@ spec:
             - name: ENVOY_API_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: listener-credentials
+                  name: __P__listener-credentials
                   key: ENVOY_API_TOKEN
-            - name: ENVOY_OIDC_ISSUER
-              value: __OIDC_ISSUER__
-            - name: ENVOY_OIDC_AUDIENCE
-              value: envoy-listener-loadtest
-            - name: ENVOY_OIDC_ACCOUNTS
-              value: system:serviceaccount:__NAMESPACE__:default
-            - name: ENVOY_DISPATCH_PRINCIPAL
-              value: system:serviceaccount:__NAMESPACE__:default
+            - name: ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION
+              value: "1"
+            - name: ENVOY_LEGION_KEY_POLICY
+              value: enforce
+            - name: ENVOY_SENDER_MESSAGES_PER_MINUTE
+              value: "4"
+            - name: ENVOY_SENDER_MESSAGE_BURST
+              value: "8"
+            - name: ENVOY_SESSION_MAX_AGE
+              value: 2h
+            # @githubfake
+            # Production's GitHub route, checking each webhook against the run's throwaway secret,
+            # with production's App ids (the merge window's is the copy's Dispatch's DISPATCH_APP_ID).
+            - name: ENVOY_WEBHOOKS
+              value: github
+            - name: ENVOY_GITHUB_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: __P__listener-credentials
+                  key: ENVOY_GITHUB_WEBHOOK_SECRET
+            - name: ENVOY_REVIEWER_APP_ID
+              value: "5341243"
+            - name: ENVOY_VERDICT_APP_ID
+              value: "5341240"
+            - name: ENVOY_MERGE_WINDOW_APP_ID
+              value: "5341305"
+            - name: ENVOY_MERGE_BOT_APP_ID
+              value: "5341240"
+            - name: ENVOY_CI_VERIFY
+              value: "on"
+            - name: ENVOY_CI_LANE
+              value: "on"
+            - name: ENVOY_GITHUB_BODIES
+              value: "on"
+            # @end
           ports:
             - name: http
               containerPort: 9020
+          livenessProbe:
+            exec:
+              command: [curl, -sS, --max-time, "8", -o, /dev/null, http://127.0.0.1:9020/healthz]
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 6
           readinessProbe:
             exec:
-              command: [curl, -fsS, http://127.0.0.1:9020/healthz]
-            periodSeconds: 5
-            timeoutSeconds: 3
+              command: [curl, -sS, --fail, --max-time, "6", -o, /dev/null, http://127.0.0.1:9020/readyz]
+            periodSeconds: 10
+            timeoutSeconds: 8
+            failureThreshold: 3
+          startupProbe:
+            exec:
+              command: [curl, --disable, -sS, --fail, --max-time, "5", -o, /dev/null, http://127.0.0.1:9020/readyz]
+            periodSeconds: 10
+            timeoutSeconds: 6
+            failureThreshold: 60
           resources:
             requests:
-              cpu: 500m
-              memory: 512Mi
-              ephemeral-storage: 1Gi
+              cpu: "__LISTENER_CPU__"
+              memory: __LISTENER_MEMORY__
+              ephemeral-storage: 2Gi
             limits:
-              cpu: 500m
-              memory: 512Mi
-              ephemeral-storage: 1Gi
+              cpu: "__LISTENER_CPU__"
+              memory: __LISTENER_MEMORY__
+              ephemeral-storage: 2Gi
+          volumeMounts:
+            - name: loadgen
+              mountPath: /opt/loadgen
+              readOnly: true
+            - name: server-log
+              mountPath: /var/run/server-log
+      volumes:
+        - name: loadgen
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: server-log
+          emptyDir:
+            sizeLimit: 1Gi

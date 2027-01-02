@@ -30,7 +30,7 @@
 # Each form is read at limit=250 from offset 0 ({il_page_offset}, a pager's first page), with
 # identity encoding (no Accept-Encoding).
 #
-# Format, one route per line (README.md, "Run a step"):
+# Format, one route per line (README.md, "Route mix"):
 #   <weight> <form> <identity: person|person:<login>|agent|token> GET <path template> <identity|gzip> [trees]
 
 # As a person's token, who sees every project but the private one: 10.0

@@ -120,6 +120,14 @@ func ratePlan(base float64, start, winStart time.Time, s schedule) []rateSegment
 	return plan
 }
 
+func minuteFactorSegments(factors []float64) schedule {
+	out := make(schedule, len(factors))
+	for i, f := range factors {
+		out[i] = scheduleSegment{Factor: f, DurationS: 60}
+	}
+	return out
+}
+
 type groupSpan struct {
 	Group           int
 	Start, From, To time.Time

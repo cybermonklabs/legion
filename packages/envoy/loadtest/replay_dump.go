@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"regexp"
@@ -13,21 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const replayLogicalDumpHelp = `A row is named by its place and not by its id. In the fields listed here each uuid is replaced by
-<id1>, <id2> and so on, in order of first use in the issue or document, and each timestamp by <ts>:
-an issue's blocked_by, claimed_by and created_by; a version's summary, authors and markdown; an ask's
-options, answer, approval and resolution; and a comment's author, suggestion and resolved_by. An ask's
-block, and an anchor's block and mark, are written as ordinals; an issue's claimed_at becomes claimed
-(true or false). Every other field is written as stored, with any uuid or timestamp that it holds: among them an issue's
-title, labels, route and assignee, an artifact's name and slug, an ask's question, a comment's body,
-and the quote of an ask's or a comment's anchor.`
-
 func runReplayLogicalDump(args []string) error {
-	fs := newCommandFlagSet("replay-logical-dump", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-logical-dump", "-db <name> -out <file> [flags]", "Writes a replay seed's documents and comments with UUIDs and timestamps masked.\nThe stack defaults to $LOADTEST_ROOT/stack.json.")
 	var df dbFlags
 	df.register(fs)
-	out := fs.String("out", "", "output file (required)")
-	if err := parseArgs(fs, args); err != nil {
+	out := fs.String("out", "", "output file")
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -307,14 +297,7 @@ func dumpAnchorOf(raw []byte, docOrd map[string]int, scope func(string) ordinals
 	if len(raw) == 0 {
 		return nil
 	}
-	var a struct {
-		ArtifactID string  `json:"artifact_id"`
-		BlockID    *string `json:"block_id"`
-		MarkID     string  `json:"mark_id"`
-		Version    int     `json:"version"`
-		Quote      string  `json:"quote"`
-		Orphaned   bool    `json:"orphaned"`
-	}
+	var a servedAnchor
 	if json.Unmarshal(raw, &a) != nil {
 		return &dumpAnchor{Quote: "<undecodable>"}
 	}

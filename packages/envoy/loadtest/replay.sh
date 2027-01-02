@@ -1,52 +1,5 @@
-#!/usr/bin/env bash
+# shellcheck shell=bash
 # shellcheck disable=SC2154
-
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-  case ${1:-} in
-    -h | --help)
-      cat <<'EOF'
-replay.sh: the LINUX replay's commands. stack.sh sources this file and runs each command as
-`stack.sh <command>`; `stack.sh --help` says more of each.
-
-  replay.sh -h | --help
-      Print this help.
-  stack.sh replay-seed-patch-check BUNDLE_DIR
-      Build Dispatch at the replay seed's commit with replay-seed-len16.patch and run the patch's
-      tests (TestLen16Seed) with every *.md under BUNDLE_DIR as the corpus.
-  stack.sh replay-seed --bundle DIR [--keys-file FILE] [--stock] [--resume] [--out DIR] [-- ARGS]
-      The seed of the bundle, made by Dispatch at 35efd326 on database dispatch_replay_build,
-      dumped into 24 MiB parts beside its seed.meta.json.
-        --bundle DIR      the bundle, loadgen replay-fetch's directory; required
-        --keys-file FILE  seed only the issues FILE lists; the others become placeholders
-        --stock           build Dispatch without replay-seed-len16.patch
-        --resume          keep dispatch_replay_build and go on from a killed seed
-        --out DIR         where the parts and seed.meta.json go (default $LOADTEST_ROOT/replay-seed)
-        -- ARGS           the arguments after -- go to loadgen replay-seed as given
-  stack.sh replay-manifest --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N] > MANIFEST
-      Print a replay manifest (schema 1).
-        --bundle-pack FILE  loadgen replay-pack's JSON; required
-        --bundle DIR        the bundle, for its bundle.meta.json; required
-        --seed-dir DIR      replay-seed's --out, for its seed.meta.json; without it "seed" is null
-        --part-version N    the version of every part (default 1)
-  stack.sh replay-get [--manifest FILE] [--from-dir DIR]
-      The manifest's parts under $LOADTEST_ROOT/replay/parts, each checked against its sha256, the
-      bundle unpacked and verified, and the seed dump restored once into the template
-      dispatch_replay_seed. LOADTEST_REPLAY_ISSUE names the issue the parts are file artifacts of.
-        --manifest FILE  the manifest (default replay-2026-10-26.json)
-        --from-dir DIR   copy each part from DIR instead of downloading it
-  stack.sh replay-prepare
-      This build's replay template dispatch_replay_<key>, made from dispatch_replay_seed.
-  stack.sh reset --replay [LOG]
-      Reset the stack from this build's replay template and start Dispatch, its log to LOG.
-EOF
-      exit 0
-      ;;
-    *)
-      echo "replay.sh: stack.sh runs these commands: stack.sh <command>; replay.sh --help lists them" >&2
-      exit 2
-      ;;
-  esac
-fi
 
 REPLAY_COMMIT=35efd326b66aea9ee2476396dabab7f7685fdbf3
 REPLAY_MIGRATION=114
@@ -218,7 +171,7 @@ cmd_replay_seed() {
   trap - EXIT
 
   note "vacuum analyze"
-  sql "$REPLAY_DB" 'vacuum analyze' >/dev/null
+  maintenance_sql "$REPLAY_DB" 'vacuum analyze' >/dev/null
   local migration
   migration=$(sql "$REPLAY_DB" 'select max(version) from public.schema_migrations')
   [ "$migration" = "$REPLAY_MIGRATION" ] ||
@@ -359,7 +312,9 @@ restore_replay_seed() {
   shift
   local restored=$REPLAY_DIR/seed-restored.json want
   want=$(jq -er .seed.dump_sha256 "$manifest")
-  if [ -f "$restored" ] && [ "$(jq -r .seed_dump_sha256 "$restored")" = "$want" ] && db_exists "$REPLAY_SEED_DB"; then
+  if [ -f "$restored" ] &&
+    jq -e --arg sha "$want" '.seed_dump_sha256 == $sha and .dump_checksum_verified == true' "$restored" >/dev/null &&
+    db_exists "$REPLAY_SEED_DB"; then
     note "seed dump $want is already restored into $REPLAY_SEED_DB; kept"
     return 0
   fi
@@ -375,8 +330,12 @@ restore_replay_seed() {
   local dump=$ROOT/tmp/replay-seed.dump log=$LOGS/replay-restore.log started=$SECONDS
   mkdir -p -- "$ROOT/tmp"
   cat -- "$@" >"$dump"
-  note "pg_restore -j 2 of seed dump $want into $REPLAY_SEED_DB; log $log"
-  env -i "${base_env[@]}" "$pg_restore" --no-owner --no-privileges -j 2 -h 127.0.0.1 \
+  local got
+  got=$(sha256_of "$dump") || die "reading the joined replay seed dump checksum failed"
+  [ "$got" = "$want" ] || die "replay seed dump checksum $got differs from the manifest's $want"
+  make_request_roles sql "$REPLAY_SEED_DB"
+  note "PGOPTIONS='-c max_parallel_maintenance_workers=0' pg_restore -j 2 of seed dump $want into $REPLAY_SEED_DB; log $log"
+  env -i "${base_env[@]}" PGOPTIONS='-c max_parallel_maintenance_workers=0' "$pg_restore" --no-owner --no-privileges -j 2 -h 127.0.0.1 \
     -p "$(port postgres)" -U postgres -d "$REPLAY_SEED_DB" "$dump" >"$log" 2>&1 || {
     rm -f -- "$dump"
     tail -n 20 -- "$log" >&2 || true
@@ -391,7 +350,7 @@ restore_replay_seed() {
     --arg pg "$("$PGBIN/postgres" --version)" --arg at "$(date -u +%FT%TZ)" \
     --argjson passed "$(jq '.seed.check.passed == true' "$manifest")" \
     --arg commit "$(jq -r .seed.dispatch_commit "$manifest")" \
-    '{seed_dump_sha256: $sha, migration: $migration, restore_seconds: $seconds, postgres_version: $pg,
+    '{seed_dump_sha256: $sha, dump_checksum_verified: true, migration: $migration, restore_seconds: $seconds, postgres_version: $pg,
       restored_at: $at, check_passed: $passed, dispatch_commit: $commit}' >"$restored"
   note "restored the replay seed into $REPLAY_SEED_DB in $seconds s (migration $migration)"
 }
@@ -478,13 +437,23 @@ cmd_replay_prepare() {
   local seed_migration seed_sha
   seed_migration=$(sql "$REPLAY_SEED_DB" 'select max(version) from public.schema_migrations')
   seed_sha=$(jq -er .seed_dump_sha256 "$restored")
+  [ "$(jq -r '.dump_checksum_verified == true' "$restored")" = true ] ||
+    die "the restored seed has no verified dump checksum; run stack.sh replay-get first"
   ((BUILD_MIGRATION >= seed_migration)) ||
     die "this build (envoy-dispatch from $BUILD_COMMIT) has newest migration $BUILD_MIGRATION, older than the replay seed's $seed_migration; build a newer Dispatch (LOADTEST_DISPATCH_COMMIT=<rev> stack.sh setup)"
   [ "$(jq -r .check_passed "$restored")" = true ] ||
     die "the restored replay seed's check did not pass (the manifest's seed.check.passed is not true); refusing to prepare it"
+  local creator_sql fixture_preparation
+  [ -x "$BIN/loadgen" ] || die "no $BIN/loadgen; run stack.sh setup first"
+  creator_sql=$(loadgen replay-creator-sql -seed-dump-sha256 "$seed_sha") ||
+    die "the restored replay seed is not a source fixture that replay-prepare may change"
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json
-  if [ -f "$rec" ] && db_exists "$db" && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$seed_sha" ]; then
-    stack_seed_check "$db"
+  if [ -f "$rec" ] && db_exists "$db" &&
+    jq -e --arg sha "$seed_sha" '.seed_dump_sha256 == $sha and
+      .fixture_preparation.ran == true and .fixture_preparation.seed_dump_sha256 == $sha and
+      .fixture_preparation.events_changed == 1 and .fixture_preparation.project == "LINUX" and
+      .fixture_preparation.person == "person-seed"' "$rec" >/dev/null; then
+    stack_template_check "$db"
     touch_prepared "$rec"
     note "prepared template $db for this build (envoy-dispatch from $BUILD_COMMIT) exists; reused"
     return 0
@@ -499,10 +468,13 @@ cmd_replay_prepare() {
   stop_one listener
   sql postgres "drop database if exists $db" >/dev/null
   sql postgres "create database $db template $REPLAY_SEED_DB" >/dev/null
-  sql "$db" "insert into people (email) values ('person-seed') on conflict do nothing;
-    update events set actor = actor || jsonb_build_object('owner', 'person-seed')
-    where type = 'project.created' and coalesce(actor->>'kind', '') <> 'user'
-      and coalesce(actor->>'owner', '') = ''" >/dev/null
+  fixture_preparation=$(psql_db "$db" -qAt -c "$creator_sql") ||
+    die "preparing the verified replay fixture failed before its migrate step"
+  jq -e --arg sha "$seed_sha" '.ran == true and .seed_dump_sha256 == $sha and
+    .project == "LINUX" and .person == "person-seed" and .events_changed == 1' \
+    <<<"$fixture_preparation" >/dev/null ||
+    die "replay fixture preparation returned no valid preparation record"
+  note "replay fixture preparation ran: $fixture_preparation"
   local legacy_names
   legacy_names=$(
     cat <<'SQL'
@@ -533,11 +505,13 @@ SQL
   wait_block_index_backfill "$db" "$seed_sha" "$log" 3600
   local backfill_seconds=$((SECONDS - backfill_started))
   note "block-index backfill done after $backfill_seconds s"
+  loadgen seed-finish -pg "$(seed_database_url "$db")" -only search_upkeep ||
+    die "the search upkeep's first count on $db did not end (above), so $db is no template; see $log"
   wait_quiet "$db" "$log"
   stop_one dispatch
   trap - EXIT
   note "vacuum analyze $db"
-  sql "$db" 'vacuum analyze' >/dev/null
+  maintenance_sql "$db" 'vacuum analyze' >/dev/null
   local migration_after at
   migration_after=$(sql "$db" 'select max(version) from public.schema_migrations')
   at=$(now_ns)
@@ -547,8 +521,9 @@ SQL
     --argjson excluded "$BLOCK_INDEX_EXCLUDED" \
     --argjson seconds "$((SECONDS - started))" --argjson backfill "$backfill_seconds" \
     --argjson quiet "$QUIET_SECONDS" --arg at "$at" \
+    --argjson fixture_preparation "$fixture_preparation" \
     '{key: $key, dispatch_commit: $commit, dispatch_binary_sha256: $binary_sha, seed_dump_sha256: $seed,
-      migration_before: $before, migration_after: $after, prepare_seconds: $seconds,
+      migration_before: $before, migration_after: $after, fixture_preparation: $fixture_preparation, prepare_seconds: $seconds,
       backfill_wait_seconds: $backfill, quiet_wait_seconds: $quiet,
       block_index_excluded: $excluded, created_at: $at, last_used_at: $at}' >"$rec"
   note "prepared template $db in $((SECONDS - started)) s: $(jq -c . "$rec")"
@@ -604,7 +579,7 @@ cmd_reset_replay() {
   seed_sha=$(jq -r .seed_dump_sha256 "$rec")
   { [ -f "$restored" ] && [ "$(jq -r .seed_dump_sha256 "$restored")" = "$seed_sha" ]; } ||
     die "prepared template $db was made from seed dump $seed_sha, not the restored one; run stack.sh replay-prepare"
-  stack_seed_check "$db"
+  stack_template_check "$db"
   local last=$REPLAY_DIR/last-reset.json
   rm -f -- "$last"
   stop_one dispatch
