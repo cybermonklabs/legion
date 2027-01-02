@@ -337,17 +337,17 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		if direct.ReturnPending {
 			s.Hooks.AfterDeliveryCommitForAPI(r.Context(), core.DeliveryWrite{PostKind: model.IntentPostComment, PostID: comment.ID, IntentIDs: queued.intentIDs})
 		} else {
-			s.awaitOneAttemptSettled(r.Context(), &comment, queued.intentIDs)
+			s.awaitOneAttemptSettled(r.Context(), comment, queued.intentIDs)
 		}
-		direct.noted(r.Context(), comment)
-		AnswerPost(w, r, http.StatusCreated, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+		direct.noted(r.Context(), *comment)
+		AnswerPost(w, r, http.StatusCreated, texttrees.NewShapedComment(*comment, texttrees.Wanted(r)))
 		return
 	}
 	if _, message := core.MessageRouteOf(r); message {
-		s.awaitOneAttemptSettled(r.Context(), &comment, queued.intentIDs)
+		s.awaitOneAttemptSettled(r.Context(), comment, queued.intentIDs)
 	}
 	AnswerPost(w, r, http.StatusCreated, displaymodel.WithAdvice(core.CommentWriteResponse{
-		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), AskWaitingOn: queued.waitingOn, People: queued.people,
+		ShapedComment: texttrees.NewShapedComment(*comment, texttrees.Wanted(r)), AskWaitingOn: queued.waitingOn, People: queued.people,
 		JoinedThread: queued.joinedThread, Under: queued.under,
 	}, queued.advice))
 }
@@ -374,11 +374,14 @@ func (s *Server) QueueTreeComment(
 	queued, err := s.queueComment(ctx, ledger.ReadContext(ctx), ledger, owner,
 		ValidatedComment{Input: input, Actor: author, Visibility: graphstore.VisibilityProject},
 		commentWrite{tx: tx, lock: lock, CommentResolution: CommentResolution{quiet: true}}, place, "", nil)
-	return queued.comment, queued.events, err
+	if err != nil {
+		return model.Comment{}, nil, err
+	}
+	return *queued.comment, queued.events, nil
 }
 
 type queuedComment struct {
-	comment      model.Comment
+	comment      *model.Comment
 	created      *model.Event
 	events       []*model.Event
 	attempts     []model.CommentDelivery
@@ -393,7 +396,7 @@ type queuedComment struct {
 func (s *Server) queueComment(
 	ctx, documentCtx context.Context, ledger *docs.Ledger, owner core.Owner, validated ValidatedComment, start commentWrite, place commentPlace,
 	marksAgentRead string, recovery *core.RecoveryHandle[core.CommentRecovery],
-) (queuedComment, error) {
+) (*queuedComment, error) {
 	input, actor, visibility, delivery, parties := validated.Input, validated.Actor, validated.Visibility, validated.Delivery, validated.Parties
 	direct, mentionTargets := validated.direct, parties.Targets
 	tx, status, resolvedMentions := start.tx, start.status, start.Mentions
@@ -401,18 +404,18 @@ func (s *Server) queueComment(
 	if input.Suggestion == nil {
 		documentCtx = docs.WithCommentMarks(documentCtx)
 	}
-	var queued queuedComment
+	queued := &queuedComment{}
 	responds, threadTarget, repair := place.responds, place.thread, place.repair
 	if repair.Owed() {
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			repair.Queue(b)
 			return nil
 		}); err != nil {
-			return queuedComment{}, err
+			return nil, err
 		}
 	}
 	if err := commentTurnRefusal(input, threadTarget.AskID != nil); err != nil {
-		return queuedComment{}, err
+		return nil, err
 	}
 	input.ReplyTo = threadTarget.ReplyTo
 	input.AskID = threadTarget.AskID
@@ -423,7 +426,7 @@ func (s *Server) queueComment(
 			queueOwnAgentReplyRootLock(b, replyRoot.ID)
 			return nil
 		}); err != nil {
-			return queuedComment{}, err
+			return nil, err
 		}
 	}
 	rowID := CommentRowID()
@@ -431,7 +434,7 @@ func (s *Server) queueComment(
 	var err error
 	if !onMessageRoute {
 		if queued.joinedThread, err = joinedThreadBy(ctx, tx, actor, threadTarget, rowID); err != nil {
-			return queuedComment{}, err
+			return nil, err
 		}
 	}
 	queued.under = threadTarget.Under.address()
@@ -451,11 +454,11 @@ func (s *Server) queueComment(
 	}
 	anchor, artifactName, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
 	if err != nil {
-		return queuedComment{}, err
+		return nil, err
 	}
 	snapshot, err := s.snapshotAnchor(documentCtx, anchor, actor)
 	if err != nil {
-		return queuedComment{}, err
+		return nil, err
 	}
 
 	projection := model.Comment{Anchor: anchor}
@@ -464,7 +467,7 @@ func (s *Server) queueComment(
 	}
 	projectionKind, err := s.CommentProjectionKind(documentCtx, projection)
 	if err != nil {
-		return queuedComment{}, err
+		return nil, err
 	}
 	var suggestion *model.Suggestion
 	if input.Suggestion != nil {
@@ -478,13 +481,13 @@ func (s *Server) queueComment(
 	if threadTarget.ReplyBlock != nil {
 		issueKey, project, slug, err := s.OwnerAddress(ctx, tx, owner)
 		if err != nil {
-			return queuedComment{}, err
+			return nil, err
 		}
 		comment.ReplyBlock = threadTarget.ReplyBlock.ReplyBlock(issueKey, project, slug)
 	}
 	reads, err := ReadNewComment(ctx, tx, comment)
 	if err != nil {
-		return queuedComment{}, err
+		return nil, err
 	}
 	if owner.SessionID != nil {
 		head := actor
@@ -500,19 +503,19 @@ func (s *Server) queueComment(
 	var priorMark *time.Time
 	if keepsMessageMark {
 		if err := tx.QueryRow(ctx, core.OwnMessageMarkPrior, actor.ID, core.CommentThread(comment)).Scan(&priorMark); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return queuedComment{}, err
+			return nil, err
 		}
 	}
 	ranked, err := treeTuples(ctx, tx, actor, core.Deref(owner.IssueKey), core.Deref(input.Under), input.After, responds,
 		graphstore.KindComment, rowID, reads.CreatedAt)
 	if err != nil {
-		return queuedComment{}, err
+		return nil, err
 	}
 	comment.Note = onMessageRoute && actor.Kind == "session" && comment.ReplyTo == nil && len(comment.Mentions) == 0
 	stored, err := QueueCommentRow(ctx, tx, ledger, &comment, visibility, projectionKind, reads,
 		append(threadTarget.Under.tuples(graphstore.KindComment, rowID, actor, reads.CreatedAt), ranked...)...)
 	if err != nil {
-		return queuedComment{}, err
+		return nil, err
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if direct != nil && direct.SendRequestKey != nil {
@@ -542,7 +545,7 @@ func (s *Server) queueComment(
 		}
 		return nil
 	}); err != nil {
-		return queuedComment{}, err
+		return nil, err
 	}
 	queued.waitingOn = threadTarget.WaitingOnAfter(turn)
 	registered := comment
@@ -551,7 +554,7 @@ func (s *Server) queueComment(
 			ID: comment.ID, Kind: markKind, Anchor: *comment.Anchor, Open: true, Writes: docs.RefreshWritesRow,
 		})
 		if err := s.Deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, CommentMarkRecord(comment, nil, projectionKind), actor); err != nil {
-			return queuedComment{}, err
+			return nil, err
 		}
 	}
 	var reopenedRoot *model.Comment
@@ -564,37 +567,37 @@ func (s *Server) queueComment(
 		ThreadID: core.CommentThread(comment), Kind: kind, ItemKind: "comment", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
 		ID: comment.ID, At: comment.CreatedAt, Author: actor, BodyPeople: parties.BodyPeople,
 	}, parties.People, parties.Explicit, &queued.people); err != nil {
-		return queuedComment{}, err
+		return nil, err
 	}
 	if replyRoot != nil {
 		root := *replyRoot
 		if replyReopensRoot(root) {
 			if err := QueueReopen(ledger, &root); err != nil {
-				return queuedComment{}, err
+				return nil, err
 			}
 			reopenedRoot = &root
 			s.RegisterCommentAnchor(ledger, root, actor)
 			reopenedArtifactName, err = s.CommentArtifactName(ctx, tx, root)
 			if err != nil {
-				return queuedComment{}, err
+				return nil, err
 			}
 		}
 		if root.Anchor != nil {
 			replies, err := s.LoadReplyChain(ctx, tx, core.EveryReader, "reply_to", root.ID)
 			if err != nil {
-				return queuedComment{}, err
+				return nil, err
 			}
 			replies = withReply(replies, comment)
 			rootProjectionKind := ""
 			kind, kindErr := s.CommentProjectionKind(documentCtx, root)
 			if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
-				return queuedComment{}, kindErr
+				return nil, kindErr
 			}
 			if kindErr == nil {
 				rootProjectionKind = kind
 			}
 			if err := s.Deps.Docs.ProjectMark(documentCtx, root.Anchor.ArtifactID, root.Anchor.MarkID, CommentMarkRecord(root, replies, rootProjectionKind), actor); err != nil {
-				return queuedComment{}, err
+				return nil, err
 			}
 		}
 	}
@@ -615,42 +618,42 @@ func (s *Server) queueComment(
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 			values ($1, $2, $3, $4)
 		`, comment.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
-			return queuedComment{}, err
+			return nil, err
 		}
 		attempt := attemptOf
 		if onMessageRoute || mention.Target == sentTo {
 			attempt = asMessage
 		}
 		if err := QueueMentionAttempt(ledger, comment.ID, mention, attempt, &queued.attempts[index]); err != nil {
-			return queuedComment{}, err
+			return nil, err
 		}
 	}
 	referenceChanges, err := s.QueueCommentReferences(ctx, tx, ledger, comment, reads)
 	if err != nil {
-		return queuedComment{}, err
+		return nil, err
 	}
 	if snapshot != nil {
 		snapshotEvent, err := documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
 		if err != nil {
-			return queuedComment{}, err
+			return nil, err
 		}
 		queued.events = append(queued.events, snapshotEvent)
 	}
 	if reopenedRoot != nil {
 		payload, err := s.CommentEventPayload(ctx, tx, ledger, reopenedRoot, reopenedArtifactName, CommentEventThread{}, model.ReferenceChanges{})
 		if err != nil {
-			return queuedComment{}, err
+			return nil, err
 		}
 		event, err := s.QueueEvent(ledger, model.CommentReopened.New(owner.Event(actor), actor, payload))
 		if err != nil {
-			return queuedComment{}, err
+			return nil, err
 		}
 		queued.events = append(queued.events, event)
 	}
 	if queued.created, err = s.QueueCommentCreated(
 		ctx, tx, ledger, owner, &comment, artifactName, threadTarget, queued.waitingOn, referenceChanges, start.CommentResolution, stored, reads,
 	); err != nil {
-		return queuedComment{}, err
+		return nil, err
 	}
 	queued.events = append(queued.events, queued.created)
 	comment.Anchor = AnchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
@@ -663,24 +666,24 @@ func (s *Server) queueComment(
 			})
 		}
 		if err != nil {
-			return queuedComment{}, err
+			return nil, err
 		}
 	}
 	if len(resolvedMentions) > 0 {
 		if err := QueueMentionIntents(ledger, comment, resolvedMentions, attemptOf, &queued.intentIDs); err != nil {
-			return queuedComment{}, err
+			return nil, err
 		}
 	}
 	if registered.Anchor != nil {
 		if refresh, refreshed := model.AnchorRefreshOf(*registered.Anchor, *comment.Anchor); refreshed {
 			refreshEvent, err := s.queueCreatedCommentRefresh(ctx, tx, ledger, registered, refresh, actor)
 			if err != nil {
-				return queuedComment{}, err
+				return nil, err
 			}
 			queued.events = append(queued.events, refreshEvent)
 		}
 	}
-	queued.comment = comment
+	queued.comment = &comment
 	return queued, nil
 }
 
