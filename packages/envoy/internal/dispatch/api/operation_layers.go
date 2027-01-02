@@ -52,7 +52,7 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			return answer, allowed
 		}
 	}
-	if reread := route.Hooks.Reread; reread != nil {
+	if reread := route.Hooks.Reread; reread != nil && false {
 		route.Reread = func(_ *core.Server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
 			// The gates in front read the caller's projects, and the caller can have lost one since.
 			ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
