@@ -13,7 +13,6 @@
 package editcompare
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"encoding/json"
@@ -129,13 +128,12 @@ func documentOf(blocks []json.RawMessage) (*pmdoc.Node, error) {
 
 func readEdits(t *testing.T, path string) []edit {
 	t.Helper()
-	file, err := os.Open(path)
+	encoded, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
 	var edits []edit
-	for lines := json.NewDecoder(bufio.NewReader(file)); ; {
+	for lines := json.NewDecoder(bytes.NewReader(encoded)); ; {
 		var next edit
 		if err := lines.Decode(&next); errors.Is(err, io.EOF) {
 			return edits
@@ -385,10 +383,10 @@ func (c *tally) table() string {
 	var out strings.Builder
 	table := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
 	columns := []kind{refusalDiffers, blocksDiffer, marksDiffer, factsDiffer, readerDiffers, textDiffers, spellingDiffers}
-	fmt.Fprintf(table, "operation\tedits\taccepted\t%s\n", strings.Join(mapped(columns, func(k kind) string { return string(k) }), "\t"))
+	_, _ = fmt.Fprintf(table, "operation\tedits\taccepted\t%s\n", strings.Join(mapped(columns, func(k kind) string { return string(k) }), "\t"))
 	for _, operation := range slices.Sorted(maps.Keys(c.edits)) {
 		counts := mapped(columns, func(k kind) string { return strconv.Itoa(c.kinds[operation][k]) })
-		fmt.Fprintf(table, "%s\t%d\t%d\t%s\n", operation, c.edits[operation], c.accepted[operation], strings.Join(counts, "\t"))
+		_, _ = fmt.Fprintf(table, "%s\t%d\t%d\t%s\n", operation, c.edits[operation], c.accepted[operation], strings.Join(counts, "\t"))
 	}
 	_ = table.Flush()
 	for _, counted := range []struct {
@@ -454,7 +452,7 @@ func TestEachEditGetsOneAnswer(t *testing.T) {
 		texts := editorTexts(t, asked)
 		next = func(index int) (edit, error) { return asked.generated(texts, index) }
 	}
-	var written io.Writer = io.Discard
+	written := io.Discard
 	if asked.write != "" {
 		file, err := os.Create(asked.write)
 		if err != nil {
