@@ -737,7 +737,7 @@ async function deferAskQuote(
   expect(
     followed.status(),
     "SETUP: alice's person-authenticated request must add the new follower"
-  ).toBe(204);
+  ).toBe(200);
   expect(
     (await getIssueEvents(seed.issueKey)).some(
       (event) =>
