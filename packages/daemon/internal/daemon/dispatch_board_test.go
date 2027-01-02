@@ -1962,7 +1962,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     labeled is the Legion label (handed); admission.rank is the board's rank; admission.blocked_by lists the
 //     blockers the board does not hold done (IssueUnmetBlockersOf); admission.eligible is WorkflowAdmissionEligible;
 //     parent and children come only from a task's child_issue in a plan with roles (readWorkflowChildren).
-//   - plan as workflowstore.NewestPlan and planRecord shape it: the plan of the greatest generation the daemon
+//   - plan as workflowstore.NewestPlan and core.PlanRecord shape it: the plan of the greatest generation the daemon
 //     published (PUT /api/v2/issues/{key}/plans/{id}).
 //     Derived: where the daemon published none for an issue the board holds handed and in flight, the plan is the
 //     positional default plan the engine publishes for it (workflow/plan.go, planNode): id workflow.PlanID(key,
@@ -1974,7 +1974,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //   - attempts as readTaskWorkflowFacts answers a plan without roles: one per step record
 //     the daemon wrote, in the order it wrote them, each with the record and the launches the daemon bound to that
 //     run (readEvidence).
-//   - approval as readWorkflowApproval: no gate line on the board names a step, so it is not required, approved,
+//   - approval as documentkit.ReadWorkflowApproval: no gate line on the board names a step, so it is not required, approved,
 //     cites nothing, at the issue's revision.
 //   - people as readWorkflowPeopleFor: the status at the issue's revision and the event that set it, where the board
 //     holds that event; no approvals, asks, waits or notices, which the board holds none of. asks likewise.
@@ -2125,7 +2125,7 @@ func (b *liveDispatch) newestPlanLocked(key string) map[string]any {
 var livePlanTaskFields = []string{"block_id", "steps", "role", "type", "agent", "model", "attests", "workspace", "merges", "repository",
 	"pull_request", "child_issue", "qualified_needs", "dependency_inputs", "fixes_defect", "text"}
 
-// workflowPlanLocked answers the issue's plan as planRecord shapes it, or the derived positional default plan.
+// workflowPlanLocked answers the issue's plan as core.PlanRecord shapes it, or the derived positional default plan.
 func (b *liveDispatch) workflowPlanLocked(key string, issue liveDispatchIssue) map[string]any {
 	stored := b.newestPlanLocked(key)
 	if stored == nil && !b.storedPlansOnly && issue.handed && slices.Contains(liveInFlight, issue.status) {

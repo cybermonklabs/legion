@@ -31,7 +31,7 @@ type SearchIssue struct {
 // were given: Operators names the operator forms the query was read as using
 // (contracts.SearchOperatorPhrase, SearchOperatorOr, SearchOperatorExclude), empty for a query that
 // wrote none. A caller showing a person what was done with their words reads it rather than
-// parsing them again. Mirrors contracts' SearchQueryReading.
+// parsing them again.
 //
 // Broadened is whether the answer came from the query's words read with no condition: a search of
 // the present whose query writes an operator (a phrase, an OR, an exclusion), and whose conditions
@@ -53,8 +53,7 @@ type SearchQueryReading struct {
 
 // SearchFilters is what one search narrowed every leg of itself by: the project, the issue
 // status a row belongs to, who wrote the item it names, and the time the item was last written
-// (RFC 3339). Each is absent when the request named it not at all. Mirrors contracts'
-// SearchFilters.
+// (RFC 3339). Each is absent when the request named it not at all.
 type SearchFilters struct {
 	Project      string `json:"project,omitempty"`
 	Status       string `json:"status,omitempty"`

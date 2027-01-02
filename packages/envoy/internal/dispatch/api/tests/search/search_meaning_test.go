@@ -144,9 +144,10 @@ func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 	}
 }
 
-// TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning exercises the score
-// that the "fused" CTE (searchBM25Fused) sums for each (kind, id): reciprocal rank fusion of the
-// lists that hold a hit, each contributing 1/(searchFusionK + place). An
+// TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning exercises the score that the
+// "fused_lists" CTE (searchkit/search_bm25_page.go) sums for each (kind, id): reciprocal rank fusion
+// of the lists that hold a hit, each contributing 1/(searchFusionK + place). The "fused" CTE takes
+// that sum over, and lifts an issue to just above its best document where that is higher. An
 // issue the query both keyword-matches and whose embedding cosine-matches at 0.9 is first on every
 // list: the body list (its title and spec hold both words), the title list (its name holds every
 // word) and the meaning list, so it scores 3/61. An issue the query shares no word with (so it never

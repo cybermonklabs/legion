@@ -23,7 +23,7 @@ import (
 // AbortedStatementBound is how long the server waits, once a client has ended its request or its
 // socket while a statement of it runs (accesslog.ClientEnded), for the database to take the server's
 // cancel and to end that statement before it closes the statement's connection;
-// cmd/dispatch/README.md states it as the abort bound. It is above the 2.8 s that a cancel took at
+// cmd/dispatch/README.md calls it the abort bound. It is above the 2.8 s that a cancel took at
 // its slowest through the deployment's database proxy, so a cancel the database answers keeps its
 // connection.
 //
