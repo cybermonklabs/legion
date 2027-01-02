@@ -83,10 +83,10 @@ func TestLoginLevelLoopGoesOnWhileTheLogIsStalled(t *testing.T) {
 	log.releaseAtCleanup(t)
 	log.awaitStuck(t)
 
-	before, _, _ := service.hub.Connection()
+	before, _, _ := service.logins[0].hub.Connection()
 	require.NoError(t, hubConn(t, service).ForceReconnect())
 	testwait.Until(t, "the service to connect again", func() (uint64, bool) {
-		epoch, connected, _ := service.hub.Connection()
+		epoch, connected, _ := service.logins[0].hub.Connection()
 		return epoch, connected && epoch > before
 	})
 	require.NoError(t, service.Ready(testwait.Context(t)), "the service did not ask the hub again while the log was stalled")
@@ -140,7 +140,7 @@ func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
 		go connect()
 	}
 	testwait.Until(t, "nats.go dropping the two past the one that the subscription holds", func() (int, bool) {
-		dropped := service.hub.countDropped()
+		dropped := service.logins[0].hub.countDropped()
 		return dropped, dropped == 2
 	})
 	hold.release()

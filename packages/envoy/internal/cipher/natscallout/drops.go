@@ -36,7 +36,11 @@ func (d *drops) note(reason int, detail string) {
 
 func (s *Service) countDrops() {
 	d := s.answer.drops
-	if dropped := s.hub.countDropped(); dropped > d.subDropped {
+	dropped := 0
+	for _, login := range s.logins {
+		dropped += login.hub.countDropped()
+	}
+	if dropped > d.subDropped {
 		d.pending[dropPendingLimit].Add(int64(dropped - d.subDropped))
 		d.note(dropPendingLimit, "past the subscription's pending limits, dropped by nats.go on arrival")
 		d.subDropped = dropped

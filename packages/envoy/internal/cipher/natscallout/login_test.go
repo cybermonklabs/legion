@@ -651,25 +651,25 @@ func TestLoginLevelLoopReadsARefusalAsItArrives(t *testing.T) {
 func TestLoginLevelLoopCountsARefusedKeyBeforeTheLoopReadsIt(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Unix(1_000_000, 0))
-	service := &Service{hub: newNATSHub(1, fake), login: newLoginStatus(fake.Now()), clock: fake}
+	service := &Service{logins: []*hubLogin{{hub: newNATSHub(1, fake), status: newLoginStatus(fake.Now())}}, clock: fake}
 	require.ErrorIs(t, service.LoginReady(), ErrLoginPending)
 	fake.Advance(loginPendingBound - time.Nanosecond)
-	service.hub.hear(false, nats.ErrAuthorization)
+	service.logins[0].hub.hear(false, nats.ErrAuthorization)
 	refused := LoginState{Level: noLevel, Refused: true}
 	require.ErrorIs(t, service.LoginReady(), ErrLoginRefused)
 	require.Equal(t, refused, service.LoginState())
 	fake.Advance(time.Hour)
 	require.ErrorIs(t, service.LoginReady(), ErrLoginRefused)
-	service.hub.hear(true, nil)
+	service.logins[0].hub.hear(true, nil)
 	require.NoError(t, service.LoginReady(), "a refusal of the key counts until a connection stands")
 	require.Equal(t, LoginState{Level: noLevel}, service.LoginState())
-	service.hub.hear(false, nats.ErrAuthorization)
+	service.logins[0].hub.hear(false, nats.ErrAuthorization)
 	require.NoError(t, service.LoginReady(), "it was healthy before")
 	require.Equal(t, refused, service.LoginState())
 
-	late := &Service{hub: newNATSHub(1, fake), login: newLoginStatus(fake.Now()), clock: fake}
+	late := &Service{logins: []*hubLogin{{hub: newNATSHub(1, fake), status: newLoginStatus(fake.Now())}}, clock: fake}
 	fake.Advance(loginPendingBound)
-	late.hub.hear(false, nats.ErrAuthorization)
+	late.logins[0].hub.hear(false, nats.ErrAuthorization)
 	require.NoError(t, late.LoginReady(), "the hub had said nothing for the whole wait")
 }
 
