@@ -138,6 +138,17 @@ func TestClosedSearchTablesTimes(t *testing.T) {
 
 	bench.policies(false)
 	bench.requireControls(false)
+	if os.Getenv("CLOSED_BENCH_PLANS_ONLY") != "" {
+		// A database restored from a dump is the seeded one only where its plans are: each statement's plan as the
+		// owner, to hold beside the owner's TIME line of the run on the seeded database.
+		for _, request := range captured {
+			for index, statement := range request.statements {
+				scans, _ := bench.explain(request.key(index), statement, closedOwner(), false)
+				t.Logf("PLANONLY key=%s scans=%q", request.key(index), scans)
+			}
+		}
+		return
+	}
 	results := map[string]map[string]closedTiming{}
 	for _, request := range captured {
 		for index, statement := range request.statements {
@@ -154,7 +165,7 @@ func TestClosedSearchTablesTimes(t *testing.T) {
 			continue
 		}
 		for index, statement := range request.statements {
-			filterControl[request.key(index)] = bench.rowsWithoutServerFilter(statement, closedApp(request.reader))
+			filterControl[request.key(index)], _ = bench.rowsWithoutServerFilter(statement, closedApp(request.reader))
 		}
 	}
 
@@ -453,7 +464,9 @@ func (b *closedBench) installPolicies() {
 	}
 	for _, statement := range []string{
 		`grant execute on all functions in schema public to dispatch_app, dispatch_open`,
-		`create or replace view public.closed_bench_search_items_ruled as select * from public.search_items where ` + b.searchItemsRule(),
+		`drop view if exists public.closed_bench_search_items_ruled`,
+		// A view has no system columns; the statements select s.ctid, so the view names the table's.
+		`create view public.closed_bench_search_items_ruled as select s.ctid as ctid, s.* from public.search_items s where ` + b.searchItemsRule(),
 		`create or replace view public.closed_bench_meaning_vectors_ruled as select * from public.meaning_vectors where ` + closedProjectRule,
 	} {
 		if _, err := b.database.Pool.Exec(ctx, statement); err != nil {
@@ -651,11 +664,33 @@ func (b *closedBench) runOnce(statement closedStatement, arm closedArm, ruled bo
 	return time.Since(started), rows, nil
 }
 
+// closedParam is the parameter an error names.
+var closedParam = regexp.MustCompile(`parameter (\$[0-9]+)`)
+
+// logStatementFault names what a statement that failed as the owner was sent: the Go type of each argument, and the
+// statement's text around the first use of the parameter the error names. The arguments' values are not printed.
+func (b *closedBench) logStatementFault(key string, statement closedStatement, fault string) {
+	types := make([]string, len(statement.args))
+	for index, arg := range statement.args {
+		types[index] = fmt.Sprintf("%T", arg)
+	}
+	around := ""
+	if named := closedParam.FindStringSubmatch(fault); named != nil {
+		for _, at := range regexp.MustCompile(regexp.QuoteMeta(named[1])+`\b`).FindAllStringIndex(statement.sql, 3) {
+			around += fmt.Sprintf(" at=%d %q", at[0], statement.sql[max(0, at[0]-160):min(len(statement.sql), at[1]+80)])
+		}
+	}
+	b.t.Logf("FAULT key=%s sql_bytes=%d args=%s settings=%d%s", key, len(statement.sql), strings.Join(types, ","), len(statement.settings), around)
+}
+
 func (b *closedBench) measure(key string, statement closedStatement, arm closedArm, ruled bool) closedTiming {
 	var timing closedTiming
 	took, rows, err := b.runOnce(statement, arm, ruled, false)
 	if err != nil {
 		timing.err = sqlStateOf(err)
+		if arm.name == "owner" {
+			b.logStatementFault(key, statement, timing.err)
+		}
 		b.t.Logf("TIME key=%s class=%s arm=%s error=%q", key, statement.class(), arm.name, timing.err)
 		return timing
 	}
@@ -809,18 +844,118 @@ func matchingParen(text string) int {
 	return -1
 }
 
-func (b *closedBench) rowsWithoutServerFilter(statement closedStatement, arm closedArm) string {
-	_, rows, err := b.runOnce(b.withoutServerFilter(statement), arm, false, true)
+func (b *closedBench) rowsWithoutServerFilter(statement closedStatement, arm closedArm) (string, [][]any) {
+	rows, values, err := b.valuesOf(b.withoutServerFilter(statement), arm)
 	if err != nil {
-		return "error: " + sqlStateOf(err)
+		return "error: " + sqlStateOf(err), nil
 	}
 	sort.Strings(rows)
-	return strings.Join(rows, "\n")
+	return strings.Join(rows, "\n"), values
+}
+
+// valuesOf runs a statement once and answers each row printed, and its values.
+func (b *closedBench) valuesOf(statement closedStatement, arm closedArm) ([]string, [][]any, error) {
+	ctx := context.Background()
+	tx, err := b.begin(ctx, statement, arm)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	result, err := tx.Query(ctx, statement.sql, statement.args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	var rows []string
+	var values [][]any
+	for result.Next() {
+		row, err := result.Values()
+		if err != nil {
+			result.Close()
+			return nil, nil, err
+		}
+		rows = append(rows, fmt.Sprint(row))
+		values = append(values, row)
+	}
+	result.Close()
+	return rows, values, result.Err()
+}
+
+// hiddenFrom is every name of an item the reader may not read, as the owner reads them: the id and the node id of
+// each search item outside the reader's project, and each meaning vector's id and owner there.
+func (b *closedBench) hiddenFrom(project string) map[string]bool {
+	ctx := context.Background()
+	hidden := map[string]bool{}
+	rows, err := b.database.Pool.Query(ctx, `
+		select s.id from search_items s where s.subject_project is distinct from $1
+		union select s.node_id from search_items s where s.subject_project is distinct from $1
+		union select v.id from meaning_vectors v where v.project_key <> $1
+		union select v.owner_id from meaning_vectors v where v.project_key <> $1`, project)
+	if err != nil {
+		b.t.Fatalf("read the names of the hidden items: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			b.t.Fatalf("read a name of a hidden item: %v", err)
+		}
+		hidden[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		b.t.Fatalf("read the names of the hidden items: %v", err)
+	}
+	return hidden
+}
+
+// hiddenRows counts the rows that name a hidden item in any of their values, a value that is a list by each element.
+func hiddenRows(values [][]any, hidden map[string]bool) int {
+	var count int
+	var names func(value any) bool
+	names = func(value any) bool {
+		switch v := value.(type) {
+		case nil:
+			return false
+		case []any:
+			return slices.ContainsFunc(v, names)
+		case [16]byte:
+			return hidden[fmt.Sprintf("%x-%x-%x-%x-%x", v[0:4], v[4:6], v[6:8], v[8:10], v[10:16])]
+		default:
+			return hidden[fmt.Sprint(v)]
+		}
+	}
+	for _, row := range values {
+		if slices.ContainsFunc(row, names) {
+			count++
+		}
+	}
+	return count
+}
+
+// onlyIn counts the lines of a that b lacks, each line as often as it is there.
+func onlyIn(a, b string) int {
+	held := map[string]int{}
+	for line := range strings.SplitSeq(b, "\n") {
+		held[line]++
+	}
+	var count int
+	for line := range strings.SplitSeq(a, "\n") {
+		if held[line] > 0 {
+			held[line]--
+			continue
+		}
+		count++
+	}
+	return count
 }
 
 func (b *closedBench) compareWithoutServerFilter(captured []closedRequest, control map[string]string) {
 	t := b.t
-	var same, differ, controlDiffers, failed int
+	var same, differ, controlDiffers, failed, leaked, controlLeaked int
+	hidden := b.hiddenFrom(b.small)
+	if len(hidden) == 0 {
+		t.Fatalf("no item is hidden from the reader of %s, so the count of hidden rows could not fail", b.small)
+	}
+	t.Logf("FILTER hidden_names=%d", len(hidden))
 	for _, request := range captured {
 		if request.reader.login != closedBenchLimited {
 			continue
@@ -835,9 +970,17 @@ func (b *closedBench) compareWithoutServerFilter(captured []closedRequest, contr
 			}
 			sort.Strings(owned)
 			want := strings.Join(owned, "\n")
-			got := b.rowsWithoutServerFilter(statement, closedApp(request.reader))
+			got, values := b.rowsWithoutServerFilter(statement, closedApp(request.reader))
 			equal := got == want
 			controlEqual := control[key] == want
+			// The control: the same statement without the server's filter as the owner, whom no policy holds.
+			_, controlValues, controlErr := b.valuesOf(b.withoutServerFilter(statement), closedOwner())
+			hiddenPolicy, hiddenControl := hiddenRows(values, hidden), -1
+			if controlErr == nil {
+				hiddenControl = hiddenRows(controlValues, hidden)
+			}
+			leaked += hiddenPolicy
+			controlLeaked += max(hiddenControl, 0)
 			if equal {
 				same++
 			} else {
@@ -846,10 +989,11 @@ func (b *closedBench) compareWithoutServerFilter(captured []closedRequest, contr
 			if !controlEqual {
 				controlDiffers++
 			}
-			t.Logf("FILTER key=%s class=%s rows=%d policy_without_filter_equal=%t no_policy_without_filter_equal=%t", key, statement.class(), len(owned), equal, controlEqual)
+			t.Logf("FILTER key=%s class=%s rows=%d policy_without_filter_equal=%t no_policy_without_filter_equal=%t only_policy=%d only_server=%d hidden_rows_policy=%d hidden_rows_control=%d",
+				key, statement.class(), len(owned), equal, controlEqual, onlyIn(got, want), onlyIn(want, got), hiddenPolicy, hiddenControl)
 		}
 	}
-	t.Logf("FILTER SUMMARY equal=%d differ=%d errors=%d control_differs=%d", same, differ, failed, controlDiffers)
+	t.Logf("FILTER SUMMARY equal=%d differ=%d errors=%d control_differs=%d hidden_rows_policy=%d hidden_rows_control=%d", same, differ, failed, controlDiffers, leaked, controlLeaked)
 }
 
 // indexControl runs two statements whose plans the policies must change or keep: a text match counts with the GIN
