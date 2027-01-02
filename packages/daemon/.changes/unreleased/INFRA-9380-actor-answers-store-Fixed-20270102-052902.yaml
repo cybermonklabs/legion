@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Under runtime actors, the answer loop now reads a stopped agent's conversation from the project's
+  session database, where each actor's Oh My Pi keeps its sessions, with the login in
+  runtime.actors.daemon_session_dsn_file. Before, the loop looked for the conversation as a file on
+  the daemon's own host, which an actor's session never is, so it found none. answers.conversation_store
+  is refused under runtime actors, as under a tmux database store, and the refusal names runtime
+  actors, not tmux.
+time: 2027-01-02T05:29:02Z
+custom:
+  Issue: INFRA-9380

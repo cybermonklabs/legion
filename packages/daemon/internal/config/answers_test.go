@@ -149,6 +149,12 @@ func TestAnswersBoundsTheFileSetsOverrideTheDefaults(t *testing.T) {
 	}
 }
 
+// Under runtime actors the daemon reads each conversation from the project's session database,
+// where each actor's Oh My Pi keeps its sessions, with the login it sends each role start
+// (runtime.actors.daemon_session_dsn_file), so answers.conversation_store is refused there as under
+// a tmux database store.
+const actorsStoreRefusal = "answers.conversation_store is not used under runtime actors: the daemon reads every conversation from the database runtime.actors.daemon_session_dsn_file names, where each actor's Oh My Pi keeps its sessions; remove it"
+
 func TestAnswersConversationStoreFollowsTheRuntimesStore(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -231,6 +237,21 @@ func TestAnswersConversationStoreFollowsTheRuntimesStore(t *testing.T) {
 			name: "tmux files named, no conversation_store",
 			body: minimalFile + "runtime: {tmux: {session_store: files}}\n" + answersBlock(anthropicByFile, opusPrice, ""),
 		},
+		{
+			name: "actors, no conversation_store",
+			body: actorsFile(t, "", "") + answersBlock(anthropicByFile, opusPrice, ""),
+			want: ConversationStore{DSNFile: "/etc/legion/actor-store/dsn"},
+		},
+		{
+			name:    "actors, a conversation_store",
+			body:    actorsFile(t, "", "") + answersBlock(anthropicByFile, opusPrice, daemonDSNFile),
+			refusal: actorsStoreRefusal,
+		},
+		{
+			name:    "actors, an empty conversation_store",
+			body:    actorsFile(t, "", "") + answersBlock(anthropicByFile, opusPrice, noStoreKey),
+			refusal: actorsStoreRefusal,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeAnswersFile(t, tc.body)
@@ -257,7 +278,7 @@ func TestAnswersConversationStoreFollowsTheRuntimesStore(t *testing.T) {
 				t.Errorf("Warnings = %#v, want none for a block that names its store", cfg.Warnings)
 			}
 			want := tc.want
-			if want.DSNFile != "" {
+			if want.DSNFile != "" && !filepath.IsAbs(want.DSNFile) {
 				want.DSNFile = filepath.Join(filepath.Dir(path), want.DSNFile)
 			}
 			if cfg.Answers.ConversationStore != want {

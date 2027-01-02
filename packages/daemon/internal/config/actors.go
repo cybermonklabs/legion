@@ -31,6 +31,8 @@ const (
 	actorsTolerationsKey = actorsPlacementsKey + ".tolerations[]"
 	// The operator's Oh My Pi model-routes file, which every Oh My Pi start in an actor copies.
 	actorsModelRoutesKey = actorsKey + ".model_routes_file"
+	// The daemon's login for the project's session database, which it sends with each role start.
+	actorsDaemonDSNKey = actorsKey + ".daemon_session_dsn_file"
 
 	// ModelGatewayAudience is the audience of the actor token the model gateway takes, one string
 	// on both stacks.
