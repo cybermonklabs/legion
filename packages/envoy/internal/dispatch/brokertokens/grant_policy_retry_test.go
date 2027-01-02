@@ -189,22 +189,23 @@ func TestPolicyStaleProxyRetriesTunnelRefusal(t *testing.T) {
 }
 
 // TestPolicyStaleProxyChecksTheSendGateBeforeEachAttempt sends a write whose first attempt the
-// airlock proxy refuses with 503 POLICY_STALE before it forwards it. The write's send gate refuses
-// the first attempt, or allows it and refuses the attempt after the wait, as a stop committed during
-// the wait makes it refuse. The test stands in for the transport's wait and lets it end at once. The
-// control's gate allows both attempts.
+// airlock proxy refuses with 503 POLICY_STALE before it forwards it. The write's send gate reads
+// whether an operator stopped the landings. The stop is in place before the write, or the test's
+// stand-in for the transport's wait puts it in place during the wait and lets the wait end at once.
+// The control's stop never comes, and the gate allows both attempts.
 //
-// Fails where the transport sends an attempt without asking the gate right before it, so that a stop
+// Fails where the transport sends an attempt without asking the gate after its wait, so that a stop
 // committed while the transport waits to try again lets the write go.
 func TestPolicyStaleProxyChecksTheSendGateBeforeEachAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                           string
-		refuseAt, calls, checks, waits int
+		name                   string
+		stopBefore, stopInWait bool
+		calls, checks, waits   int
 	}{
-		{"the gate refuses the first attempt", 1, 0, 1, 0},
-		{"the gate refuses the attempt after the wait", 2, 1, 2, 1},
-		{"control: the gate allows each attempt", 0, 2, 2, 1},
+		{"a stop before the write", true, false, 0, 1, 0},
+		{"a stop during the wait", false, true, 1, 2, 1},
+		{"control: no stop", false, false, 2, 2, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -224,15 +225,21 @@ func TestPolicyStaleProxyChecksTheSendGateBeforeEachAttempt(t *testing.T) {
 			roots.AddCert(tlsProxy.Certificate())
 			client := (&Client{roots: roots}).HTTPClient()
 			t.Cleanup(client.CloseIdleConnections)
+			var stopped atomic.Bool
+			stopped.Store(row.stopBefore)
 			var waits atomic.Int32
 			client.Transport.(*policyProxyTransport).wait = func(ctx context.Context, _ time.Duration) error {
 				waits.Add(1)
+				if row.stopInWait {
+					stopped.Store(true)
+				}
 				return ctx.Err()
 			}
 			refusal := errors.New("an operator stopped the landings")
 			var checks atomic.Int32
 			ctx := sendgate.With(WithGrant(t.Context(), Grant{proxy: testConnectProxy(t, tlsProxy.Listener.Addr().String())}), func(context.Context) error {
-				if int(checks.Add(1)) == row.refuseAt {
+				checks.Add(1)
+				if stopped.Load() {
 					return refusal
 				}
 				return nil
@@ -240,7 +247,7 @@ func TestPolicyStaleProxyChecksTheSendGateBeforeEachAttempt(t *testing.T) {
 			request, err := http.NewRequestWithContext(ctx, http.MethodPut, tlsProxy.URL+"/repos/acme/widgets/pulls/7/merge", strings.NewReader(`{"sha":"head"}`))
 			require.NoError(t, err)
 			response, err := client.Do(request)
-			if row.refuseAt == 0 {
+			if !row.stopBefore && !row.stopInWait {
 				require.NoError(t, err)
 				defer response.Body.Close()
 				require.Equal(t, http.StatusOK, response.StatusCode)
