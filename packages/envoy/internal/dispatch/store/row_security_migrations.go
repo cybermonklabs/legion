@@ -345,7 +345,11 @@ var droppedTables = RowSecurityList{
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
 	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(releasedRegistry)))
-	maps.Copy(classes, droppedTables)
+	for name, table := range droppedTables {
+		if table.Leaving == "" {
+			classes[name] = table
+		}
+	}
 	return classes
 }
 

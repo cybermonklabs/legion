@@ -560,9 +560,14 @@ const (
 )
 
 // writeOlderDirectPosts writes a broadcast, its copy to an agent of a private project, and rows that name the two, through
-// the stamps of the schema before the direct posts.
+// the stamps of the schema before the direct posts. Where the key fill of that release has ended, it ends the steps of the
+// tables that left the key fill since, too.
 func writeOlderDirectPosts(t *testing.T, database *Store) {
 	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `insert into key_fills (table_name, started_at, done_at) select step, now(), now() from unnest($1::text[]) step
+		where exists (select from key_fills where done_at is not null) on conflict (table_name) do nothing`, stepsThatLeft()); err != nil {
+		t.Fatalf("end the steps of the tables that left the key fill: %v", err)
+	}
 	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1::uuid, $2, 'DIRPUB', 'words', now() + interval '1 hour')`, olderRequest, carolWrites)
 	for _, row := range []struct {
 		insert string
