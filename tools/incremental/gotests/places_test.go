@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 )
 
 // seen is a package with one test that sees something of a file, a directory or a link, and what changes there.
@@ -281,20 +283,17 @@ func sorted(all map[string]seen) (names []string) {
 	return names
 }
 
-// TestWhatNobodyCanHearIsNeverKept has a name that no question can hold, a child that nobody hears, and a file to which a test gives one more
-// name, which the engine takes for a change while the test ran. It also changes the directory for temporary files, and a variable whose name
-// shared a place with another one in a table that went by the name alone.
+// TestWhatNobodyCanHearIsNeverKept has a name that no question can hold, a child that is told to say elsewhere what it uses, and a file to which a
+// test gives one more name, which the engine takes for a change while the test ran. A child that is told nothing of it is heard, and what it reads
+// counts. It also changes the directory for temporary files, and a variable whose name shared a place with another one in a table that went by the
+// name alone.
 func TestWhatNobodyCanHearIsNeverKept(t *testing.T) {
 	const first, second = "8yn0iYCKYHlIj4-BwPqk", "GReLUrM4wMqfg9yzV3KQ"
 	test := func(imports, says string) string {
 		return fmt.Sprintf("package m\n\nimport (\"testing\"; %s)\n\nfunc TestSays(t *testing.T) { %s }\n", imports, says)
 	}
-	h := newHost(t, map[string]string{
-		"go.mod":         "module example.com/m\n\ngo 1.26\n",
-		"hard/word.txt":  "one",
-		"hard/m_test.go": test(`"os"`, `at := t.TempDir() + "/x"; t.Log(os.Link("word.txt", at)); text, err := os.ReadFile(at); t.Log(text, err)`),
-		"odd/m_test.go":  test(`"os"`, `_, err := os.ReadFile("caf\xe9.txt"); t.Log(err)`),
-		"child/m_test.go": `package m
+	child := func(more string) string {
+		return `package m
 
 import ("fmt"; "os"; "os/exec"; "testing")
 
@@ -310,20 +309,30 @@ func TestMain(m *testing.M) {
 func TestSays(t *testing.T) {
 	self, _ := os.Executable()
 	c := exec.Command(self)
-	c.Env = []string{"PATH=" + os.Getenv("PATH"), "CHILD=1"}
+	c.Env = []string{"PATH=" + os.Getenv("PATH"), "CHILD=1"` + more + `}
 	out, err := c.Output()
 	t.Log(string(out), err)
 }
-`,
-		"temp/m_test.go": test(`"os"`, `t.Log(os.TempDir())`),
-		"two/m_test.go":  test(`"os"`, `t.Log(os.Getenv("`+first+`"), os.Getenv("`+second+`"))`),
+`
+	}
+	h := newHost(t, map[string]string{
+		"go.mod":           "module example.com/m\n\ngo 1.26\n",
+		"hard/word.txt":    "one",
+		"hard/m_test.go":   test(`"os"`, `at := t.TempDir() + "/x"; t.Log(os.Link("word.txt", at)); text, err := os.ReadFile(at); t.Log(text, err)`),
+		"odd/m_test.go":    test(`"os"`, `_, err := os.ReadFile("caf\xe9.txt"); t.Log(err)`),
+		"child/m_test.go":  child(""),
+		"hidden/m_test.go": child(`, "` + flags.DirVariable + `=/nowhere"`),
+		"temp/m_test.go":   test(`"os"`, `t.Log(os.TempDir())`),
+		"two/m_test.go":    test(`"os"`, `t.Log(os.Getenv("`+first+`"), os.Getenv("`+second+`"))`),
 	})
 	h.pattern = "./..."
 	h.env = append(h.env, second+"=one", "TMPDIR="+t.TempDir())
-	h.expectTests("nothing", "m/child TestSays", "m/hard TestSays", "m/odd TestSays", "m/temp TestSays", "m/two TestSays")
-	h.expectTests("no change", "m/child TestSays", "m/hard TestSays", "m/odd TestSays")
+	h.expectTests("nothing", "m/child TestSays", "m/hard TestSays", "m/hidden TestSays", "m/odd TestSays", "m/temp TestSays", "m/two TestSays")
+	h.expectTests("no change", "m/hard TestSays", "m/hidden TestSays", "m/odd TestSays")
+	h.write("child/word.txt", "one")
+	h.expectTests("a file that the child reads", "m/child TestSays", "m/hard TestSays", "m/hidden TestSays", "m/odd TestSays")
 	h.env = append(h.env, second+"=two")
-	h.expectTests("another value", "m/child TestSays", "m/hard TestSays", "m/odd TestSays", "m/two TestSays")
+	h.expectTests("another value", "m/hard TestSays", "m/hidden TestSays", "m/odd TestSays", "m/two TestSays")
 	h.env = append(h.env, "TMPDIR="+t.TempDir())
-	h.expectTests("another directory for temporary files", "m/child TestSays", "m/hard TestSays", "m/odd TestSays", "m/temp TestSays")
+	h.expectTests("another directory for temporary files", "m/hard TestSays", "m/hidden TestSays", "m/odd TestSays", "m/temp TestSays")
 }

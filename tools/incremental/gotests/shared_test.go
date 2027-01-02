@@ -199,7 +199,129 @@ func TestMeets(t *testing.T) {
 	if ran := h.run(); !slices.Contains(ran, "m TestMeets") {
 		t.Fatalf("the two did not meet, so this says nothing: %q", ran)
 	}
-	if ran := h.run(); !slices.Contains(ran, "failed m TestMeets") {
-		t.Errorf("without the other test beside it these ran: %q", ran)
+	if ran := h.run(); !runs(ran, "TestMeets") {
+		t.Errorf("without an edit these ran: %q", ran)
+	}
+}
+
+// runs says whether a test is among what ran, whether it passed or not.
+func runs(ran []string, test string) bool {
+	return slices.Contains(ran, "m "+test) || slices.Contains(ran, "failed m "+test)
+}
+
+// TestAProcessThatFoundWhatDidNotStayRunsAgain has a test that makes two files beside the others and takes them away when they have found them. One
+// looks until it finds the first, and one looks only once, when it is there. The third makes the second file itself and takes it away before the
+// other one makes it. Of each of them nothing is left to see after the run. The fourth reads back what it made itself, by all the ways to make it, so
+// it is kept, and so is the fifth, but only after a run that finds nothing to clean.
+func TestAProcessThatFoundWhatDidNotStayRunsAgain(t *testing.T) {
+	dir := sharedDir(t)
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": strings.ReplaceAll(`package m
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func put(t *testing.T, name string) {
+	if err := os.WriteFile(name, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func there(name string) bool { _, err := os.Stat(name); return err == nil }
+
+func waits(t *testing.T, name string) {
+	for end := time.Now().Add(20 * time.Second); !there(name); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("nobody made " + name)
+		}
+	}
+}
+
+func TestMakes(t *testing.T) {
+	put(t, "DIR/first")
+	waits(t, "DIR/gone")
+	put(t, "DIR/second")
+	for _, name := range []string{"DIR/looked", "DIR/once", "DIR/again"} {
+		waits(t, name)
+		os.Remove(name)
+	}
+	os.Remove("DIR/gone")
+	os.Remove("DIR/first")
+	os.Remove("DIR/second")
+}
+
+func TestLooks(t *testing.T) { waits(t, "DIR/first"); put(t, "DIR/looked") }
+
+func TestOnce(t *testing.T) {
+	time.Sleep(2 * time.Second)
+	if !there("DIR/first") {
+		t.Fatal("nobody is here")
+	}
+	put(t, "DIR/once")
+}
+
+func TestAgain(t *testing.T) {
+	put(t, "DIR/second")
+	os.Remove("DIR/second")
+	put(t, "DIR/gone")
+	waits(t, "DIR/second")
+	put(t, "DIR/again")
+}
+
+func TestOwn(t *testing.T) {
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, "own.txt")
+	os.Symlink("own.txt", "link.txt")
+	os.Link("own.txt", here+"/hard.txt")
+	l, err := net.Listen("unix", "DIR/own")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, "DIR/new")
+	os.Rename("DIR/new", "DIR/renamed")
+	for _, name := range []string{here + "/own.txt", "own.txt", "link.txt", "hard.txt", "DIR/own", "DIR/renamed"} {
+		if !there(name) {
+			t.Error("it is not there: " + name)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	l.Close()
+	for _, name := range []string{"own.txt", filepath.Join(here, "link.txt"), "hard.txt", "DIR/renamed"} {
+		if err := os.Remove(name); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestCleans(t *testing.T) {
+	if there("DIR/stale") {
+		os.Remove("DIR/stale")
+	}
+}
+`, "DIR", dir),
+	}, "-p=6")
+	put(t, dir, "stale")
+	h.expect("nothing was there", "program m", "m TestMakes", "m TestLooks", "m TestOnce", "m TestAgain", "m TestOwn", "m TestCleans")
+	ran := h.run()
+	for _, one := range []string{"TestLooks", "TestOnce", "TestAgain", "TestCleans"} {
+		if !runs(ran, one) {
+			t.Errorf("after no edit %s did not run, but only %q", one, ran)
+		}
+	}
+	ran = append(ran, h.run()...)
+	if runs(ran, "TestOwn") {
+		t.Errorf("TestOwn, which found only what it had made itself, ran again: %q", ran)
+	}
+	if last := h.run(); runs(last, "TestCleans") {
+		t.Errorf("TestCleans ran again when nothing was left to clean: %q", last)
 	}
 }

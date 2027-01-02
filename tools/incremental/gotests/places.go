@@ -38,6 +38,8 @@ type places struct {
 	// names fit a pattern.
 	absent, made map[string]bool
 	fitted       []fitted
+	// found are the names at which it found what it had not made, and again those that it made and took away, and found all the same.
+	found, again map[string]bool
 }
 
 // fitted are the names in the directory at that did fit a pattern when a process asked that.
@@ -149,7 +151,7 @@ func takes(all []flags.Ask, verb string) taken {
 	for _, one := range all {
 		name := one.Name
 		switch one.Verb {
-		case "getenv", "times", "numbers", "hides", "fits":
+		case "getenv", "times", "numbers", "hides", "fits", "found", "again":
 			continue
 		case "given":
 			if _, is := t.of[filepath.Base(name)]; is {
@@ -178,7 +180,8 @@ func (t taken) from(name string) bool {
 
 // places reads where the processes went, what they asked for there, and what links they made.
 func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
-	s := &places{p: p, b: b, temp: temp, links: map[string][]string{}, seen: map[question]bool{}, absent: map[string]bool{}, made: map[string]bool{}}
+	s := &places{p: p, b: b, temp: temp, links: map[string][]string{}, seen: map[question]bool{}, absent: map[string]bool{}, made: map[string]bool{},
+		found: map[string]bool{}, again: map[string]bool{}}
 	// Of each whole name: how many lines named it, and by which process and name the first of them.
 	type look struct {
 		by   int
@@ -219,6 +222,11 @@ func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
 				s.absent[is] = true
 			}
 			s.made[is] = s.made[is] || one.Verb == "made" && s.absent[is]
+			continue
+		}
+		if one.Verb == "found" || one.Verb == "again" {
+			is, _, _ := straight(whole[0], nil)
+			s.found[is], s.again[is] = s.found[is] || one.Verb == "found", s.again[is] || one.Verb == "again"
 			continue
 		}
 		if one.Verb == "fits" {
@@ -433,6 +441,10 @@ func (s *places) place(one named, name string) {
 			q.kind = "dir"
 		}
 		_, there := os.Lstat(at)
+		if s.again[at] || s.found[at] && !s.made[at] && errors.Is(there, fs.ErrNotExist) {
+			// Somebody beside it put that there, or it took away itself what it had found. The next time it finds something else.
+			s.lost = fmt.Sprintf("it found %s, which it had not made itself and which did not stay", at)
+		}
 		switch {
 		case s.absent[at]:
 			// The first look of the process found nothing there, and that is the answer that the run got.

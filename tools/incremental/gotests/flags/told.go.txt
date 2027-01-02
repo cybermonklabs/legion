@@ -37,6 +37,8 @@ var (
 	legionSeen [1 << 19]uintptr
 	// legionAloud says that the process reads what package testing prints.
 	legionAloud bool
+	// legionMoved is not zero once the process went to another directory.
+	legionMoved uintptr
 )
 
 // legionBegin maps the file before the program can have used up what it needs for that.
@@ -187,6 +189,9 @@ func legionHeard(kind, name string, marks bool) (first uintptr) {
 			return
 		}
 	}
+	if kind == "C" {
+		atomic.Storeuintptr(&legionMoved, 1)
+	}
 	if kind == "V" {
 		legionAloud = true
 		return
@@ -282,10 +287,10 @@ func legionKnown(key uintptr, keep bool) bool {
 	return false
 }
 
-// legionFirst marks a look at a name that begins at the root. The first look of the process at it gets a number, which it hands to legionGot with
+// legionFirst marks a look at a name. The first look of the process at it gets a number, which it hands to legionGot with
 // what it found. Each later one says that the first was not alone, as another goroutine can have looked at the same time.
 func legionFirst(kind, name string) uintptr {
-	if name[0] != '/' || kind != "O" && kind != "S" && kind != "R" && kind != "C" {
+	if name[0] != '/' && atomic.Loaduintptr(&legionMoved) != 0 || kind != "O" && kind != "S" && kind != "R" && kind != "C" {
 		return 0
 	}
 	if first := legionKey('*', name, 0); legionClaim(first) {
@@ -295,19 +300,44 @@ func legionFirst(kind, name string) uintptr {
 	return 0
 }
 
-// legionGot hears what a look at a name found: nothing, or nothing until the process made it there. That nothing was there counts only of the first
-// look, which has a number, and where no other look came since. After it none can.
+// legionGot hears what a look at a name found: nothing, or nothing until the process made it there, or something. That nothing was there counts only
+// of the first look, which has a number, and where no other look came since. After it none can. That something was there is said once. A name that
+// does not begin at the root means the same file only until the process goes to another directory.
 //
 //go:linkname legionGot
 func legionGot(first uintptr, name string, absent, made bool) {
-	if legionAt == 0 || name == "" || name[0] != '/' {
+	if legionAt == 0 || name == "" || name[0] != '/' && atomic.Loaduintptr(&legionMoved) != 0 {
 		return
 	}
 	if first != 0 && legionClaim(legionKey('!', name, 0)) && (absent || made) {
 		legionSay("A", name, legionPid)
 	}
-	if made && legionClaim(legionKey('G', name, 0)) {
-		legionSay("G", name, legionPid)
+	switch {
+	case made:
+		if legionClaim(legionKey('G', name, 0)) {
+			legionSay("G", name, legionPid)
+		} else if legionKnown(legionKey('-', name, 0), false) {
+			legionKnown(legionKey('+', name, 0), true)
+		}
+	case absent:
+	case !legionMade(name):
+		if legionClaim(legionKey('B', name, 0)) {
+			legionSay("B", name, legionPid)
+		}
+	case legionKnown(legionKey('-', name, 0), false) && !legionKnown(legionKey('+', name, 0), false):
+		if legionClaim(legionKey('W', name, 0)) {
+			legionSay("W", name, legionPid)
+		}
+	}
+}
+
+// legionWent hears that the process took away what stood at a name. Where it had made that itself and does not make it again, whatever it finds there
+// from then on is somebody else's.
+//
+//go:linkname legionWent
+func legionWent(name string) {
+	if legionMade(name) {
+		legionKnown(legionKey('-', name, 0), true)
 	}
 }
 
