@@ -28,6 +28,7 @@ const (
 func byIDClaim(state ClaimState, generation uint64) Claim {
 	c := queuedClaim()
 	c.State, c.Generation, c.Session = state, generation, idSession
+	c.LastTurnStart, c.LastTurnEnd = epoch.Add(-time.Hour), epoch.Add(-time.Minute)
 	switch state {
 	case StateLaunching, StateShimConnected:
 		c.Locator = &runtime.Locator{
