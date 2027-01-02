@@ -210,6 +210,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 			return TryDutyLeaseForTransaction(in["lease"])
 		}
 		return LockDutyLease(in["lease"])
+	case &MeaningVectorsOwner:
+		return take(&MeaningVectorsOwner, Tried, Transaction, in["kind"]+"/"+in["id"], in["kind"], in["id"])
 	case &SearchCoverageCounts:
 		return LockSearchCoverageCounts().Embed(`set local statement_timeout = '5s'; ` + searchCoverageCountsSQL)
 	case &FilesBackfill:
@@ -369,8 +371,9 @@ func scopeName(s Scope) string {
 // TestEveryRowTakesItsKeyAtTheBase holds each row's key to the one the build before the registry
 // took, so a build with the registry and a build without it share every lock. Each row, in each
 // mode and scope it is taken in - each statement of its take, each mode of a row that a
-// migration's SQL reaches (ReachedBy), the change log's SQL take beside its Go take, and each SQL
-// mode's function (SQLModes) - takes the one advisory key that testdata/keys_at_base.txt records
+// migration's SQL reaches (ReachedBy), the change log's SQL take beside its Go take, the fill's SQL
+// try of meaning-vectors-owner beside its Go try, and each SQL mode's function (SQLModes) - takes
+// the one advisory key that testdata/keys_at_base.txt records
 // for it, read from pg_locks at the commit the file names for it (KeyCapturedAt, empty for the
 // registry's original base, or the statement's own StatementCaptures entry). A key the file records
 // that no take reaches fails too.
@@ -411,6 +414,9 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 		}
 		for _, m := range row.SQLModes {
 			cases = append(cases, baseCase{Statement{Mode: m.Mode, Scope: Transaction}, m.Function, m.KeyCapturedAt})
+		}
+		if row == &MeaningVectorsOwner {
+			cases = append(cases, baseCase{Statement{Mode: Tried, Scope: Transaction}, "meaning_vectors_fill_batch", row.KeyCapturedAt})
 		}
 		for _, c := range cases {
 			key := fixtureKey{row.Name, modeName(captureMode(c.statement)), scopeName(c.statement.Scope)}
@@ -541,6 +547,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		statement := triggerFunctionTake(t, pool, function, `perform (pg_advisory_xact_lock_shared\(1397052243, .*\));`, "(t.payload ->> 'session_id')")
 		_, err = q.Exec(ctx, statement, want.input["session"])
 		must(t, err)
+	case row == &MeaningVectorsOwner && function != "":
+		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, pool, statement.Mode), want.input["kind"], want.input["id"])
+		must(t, err)
 	case function != "":
 		_, err = q.Exec(ctx, `select public.`+function+`()`)
 		must(t, err)
@@ -549,9 +558,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		must(t, err)
 	case row == &PersonNodesSession || row == &PersonNodesPerson:
 		_, err = q.Exec(ctx, `select public.person_nodes_lock($1, array[$2])`, row.Name, want.input["value"])
-		must(t, err)
-	case row == &MeaningVectorsOwner:
-		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, pool, statement.Mode), want.input["kind"], want.input["id"])
 		must(t, err)
 	case row == &CommandBarItem:
 		_, err = q.Exec(ctx, `select public.going_copies_lock('a guard', $1::uuid)`, want.input["item"])

@@ -243,14 +243,14 @@ const meaningVectorInItsProject = `(select o.project_key from public.meaning_vec
 const meaningVectorRepairOwner = `case when v.kind = 'issue' then v.id else split_part(v.id, '#', 1) end`
 
 func tryMeaningVectorOwners(ctx context.Context, tx pgx.Tx, part meaningVectorPartition, rows string) (free, held string, err error) {
-	if err := tx.QueryRow(ctx, `with owners as materialized (
+	if err := advisorystore.TryMeaningVectorsOwners(`with owners as materialized (
 			select distinct kind, split_part(id, '#', 1) as owner from `+part.sql()+` where ctid = any($1::text::tid[])
 		), tried as materialized (
 			select kind, owner, `+advisorystore.MeaningVectorsOwnerTry("kind", "owner")+` as free from owners
 		)
 		select coalesce(array_agg(v.ctid) filter (where tried.free), '{}')::text, coalesce(array_agg(v.ctid) filter (where not tried.free), '{}')::text
 		from `+part.sql()+` v join tried on tried.kind = v.kind and tried.owner = split_part(v.id, '#', 1)
-		where v.ctid = any($1::text::tid[])`, rows).Scan(&free, &held); err != nil {
+		where v.ctid = any($1::text::tid[])`, rows).Scan(ctx, tx, &free, &held); err != nil {
 		return "", "", fmt.Errorf("try the keys of the vectors' owners: %w", err)
 	}
 	return free, held, nil

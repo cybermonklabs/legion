@@ -4,6 +4,7 @@ package advisorystore
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -156,6 +157,29 @@ func init() {
 			r.counts(&DutyLease, 2, 1)
 			if takes := recorded(); len(takes) != 1 || takes[0].Class != DutyLease.Name {
 				r.t.Errorf("the recorder took %v, want the one take of %s that a traced statement answered", takes, DutyLease.Name)
+			}
+		}},
+		{"a statement that tries several owners' keys is one take of meaning-vectors-owner", func(r timerTest) {
+			recorded := recordTakes(r.t)
+			holder, tx := r.tx(), r.tx()
+			r.sql(holder, `select `+MeaningVectorsOwnerTry("'issue'", "'ACME-2'"))
+			tries := func() []bool {
+				r.t.Helper()
+				var taken []bool
+				must(r.t, TryMeaningVectorsOwners(`select array_agg(`+MeaningVectorsOwnerTry("'issue'", "o.owner")+` order by o.place)
+					from unnest($1::text[]) with ordinality as o(owner, place)`, []string{"ACME-1", "ACME-2", "ACME-3"}).Scan(r.ctx, tx, &taken))
+				return taken
+			}
+			if taken := tries(); !slices.Equal(taken, []bool{true, false, true}) {
+				r.t.Fatalf("the statement took %v, want the keys of ACME-1 and ACME-3 and not ACME-2's, which another transaction holds", taken)
+			}
+			r.counts(&MeaningVectorsOwner, 1, 0)
+			tries()
+			r.counts(&MeaningVectorsOwner, 2, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&MeaningVectorsOwner, 2, 1)
+			if takes := recorded(); len(takes) != 1 || takes[0].Class != MeaningVectorsOwner.Name {
+				r.t.Errorf("the recorder took %v, want one take of %s for the transaction's statements", takes, MeaningVectorsOwner.Name)
 			}
 		}},
 	}

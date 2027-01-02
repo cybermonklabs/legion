@@ -145,7 +145,7 @@ func (a *attempt) unheld(state *connection) func(yield func(int, lockID) bool) {
 		for idx, id := range t.members {
 			id.mode = a.keys.mode(place, mode)
 			place++
-			if state != nil && t.statement.Scope == Transaction && state.holdsTransaction(id) {
+			if state != nil && t.statement.Scope == Transaction && !t.heldAsStatement && state.holdsTransaction(id) {
 				continue
 			}
 			if !yield(idx, id) {
@@ -195,7 +195,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 			observe(timers.wait, row, waitEnd.Sub(waitStart))
 			waits |= 1 << idx
 		}
-		if state == nil || !ok || !a.keys.grants(key, a.hasGrant(key)) {
+		if state == nil || !ok || !a.keys.grants(key, a.hasGrant(key)) || t.heldAsStatement && state.holdsTransaction(id) {
 			continue
 		}
 		if holds[idx] == nil {
@@ -223,7 +223,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 }
 
 func (a *attempt) hasGrant(key string) bool {
-	if a.take.statement.Mode != Tried || a.take.answersGrants {
+	if a.take.statement.Mode != Tried || a.take.answersGrants || a.take.heldAsStatement {
 		return true
 	}
 	if a.take.firstRefused {

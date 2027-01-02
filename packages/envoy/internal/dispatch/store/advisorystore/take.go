@@ -49,17 +49,18 @@ type Querier interface {
 // that needs the text, such as a tracked batch or a test's wait in pg_stat_activity, reads the
 // statement the take sends from the take (SQL), and an embed reads the row's statement (Fragment).
 type Take struct {
-	row            *Row
-	statement      Statement
-	args           []any
-	key            string
-	keys           []string
-	owners         ownerKeys
-	firstRefused   bool
-	answersGrants  bool
-	embedded       bool
-	embeddedHold   Mode
-	answersIfTaken bool
+	row             *Row
+	statement       Statement
+	args            []any
+	key             string
+	keys            []string
+	owners          ownerKeys
+	firstRefused    bool
+	answersGrants   bool
+	embedded        bool
+	embeddedHold    Mode
+	answersIfTaken  bool
+	heldAsStatement bool
 }
 
 func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
@@ -302,12 +303,24 @@ func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) strin
 	return "delivery_change_log(" + strings.Join([]string{kind, runKind, repo, ref, before, after}, ", ") + ")"
 }
 
-// MeaningVectorsOwnerTry is a try, untimed, of MeaningVectorsOwner's key of the owner that kind and
-// owner name, each an SQL expression: a statement that tries the owners of the rows it reads embeds
-// it once for each of them, as a move of a project's vectors, the owner repair, the repeat pass and
-// the stale sweep do.
+// MeaningVectorsOwnerTry is a try of MeaningVectorsOwner's key of the owner that kind and owner
+// name, each an SQL expression: a statement that tries the owners of the rows it reads embeds it once
+// for each of them, and goes out through TryMeaningVectorsOwners, as a move of a project's vectors,
+// the owner repair, the repeat pass and the stale sweep do.
 func MeaningVectorsOwnerTry(kind, owner string) string {
 	return "pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || " + kind + " || '/' || " + owner + ", 0))"
+}
+
+// TryMeaningVectorsOwners is the take of sql, bound to args, a statement that tries
+// MeaningVectorsOwner's key of one or more owners, each through MeaningVectorsOwnerTry. Read it
+// through Scan. Its answer alone says which keys it took, so the registry times the statement as
+// one take of the row, whatever it took: one wait, the statement's time, and on a connection with
+// the registry's tracer one hold and one take on the lock-order record, from its answer to the end
+// of its transaction. A later such statement of the same transaction records its wait alone.
+func TryMeaningVectorsOwners(sql string, args ...any) Take {
+	t := take(&MeaningVectorsOwner, Tried, Transaction, "").Embed(sql, args...)
+	t.heldAsStatement = true
+	return t
 }
 
 // MeaningVectorsSetRepeatsCall is a call of meaning_vectors_set_repeats, which takes, in SQL and
@@ -814,7 +827,7 @@ func (r *takeRows) Next() bool {
 	if timed {
 		column = 1
 	}
-	tried := a.traced && a.take.statement.Mode == Tried
+	tried := a.traced && a.take.statement.Mode == Tried && !a.take.heldAsStatement
 	scalar := tried && a.take.keys == nil
 	ranks := tried && a.take.firstRefused
 	if timed || scalar || ranks {

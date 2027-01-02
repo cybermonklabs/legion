@@ -236,9 +236,9 @@ func inMeaningVectorRepairTx(ctx context.Context, pool *Pool, do func(pgx.Tx) er
 
 func (repair *meaningVectorOwnerRepair) tryKey(ctx context.Context, tx pgx.Tx) (stands bool, err error) {
 	var free bool
-	if err := tx.QueryRow(ctx, `select exists (select from public.meaning_vectors_owner_repairs where id = any($1)),
+	if err := advisorystore.TryMeaningVectorsOwners(`select exists (select from public.meaning_vectors_owner_repairs where id = any($1)),
 		coalesce((select `+advisorystore.MeaningVectorsOwnerTry("kind", "owner_id")+`
-			from (select kind, owner_id from public.meaning_vectors_owner_repairs where id = any($1) order by id limit 1 for update skip locked) entry), false)`, repair.entries).Scan(&stands, &free); err != nil {
+			from (select kind, owner_id from public.meaning_vectors_owner_repairs where id = any($1) order by id limit 1 for update skip locked) entry), false)`, repair.entries).Scan(ctx, tx, &stands, &free); err != nil {
 		return false, err
 	}
 	if stands && !free {
@@ -451,7 +451,7 @@ func (repairs meaningVectorOwnerRepairs) claim(ctx context.Context, leftOut []*m
 		for repairs.clock.Now().Before(until) {
 			var free bool
 			repair := &meaningVectorOwnerRepair{}
-			err := tx.QueryRow(ctx, `with next as (
+			err := advisorystore.TryMeaningVectorsOwners(`with next as (
 				select id, kind, owner_id, seen_at from public.meaning_vectors_owner_repairs repairs
 				where seen_at < $1::timestamptz
 				  and not exists (select from unnest($2::text[], $3::text[]) left_out(kind, owner_id) where left_out.kind = repairs.kind and left_out.owner_id = repairs.owner_id)
@@ -464,7 +464,7 @@ func (repairs meaningVectorOwnerRepairs) claim(ctx context.Context, leftOut []*m
 			select next.kind, next.owner_id, array(select next.id union
 				select id from from_it_on where from_it_on.kind = next.kind and from_it_on.owner_id = next.owner_id),
 				`+advisorystore.MeaningVectorsOwnerTry("next.kind", "next.owner_id")+` from next`,
-				horizon, kinds, owners, meaningVectorRepairsLookedAt).Scan(&repair.kind, &repair.owner, &repair.entries, &free)
+				horizon, kinds, owners, meaningVectorRepairsLookedAt).Scan(ctx, tx, &repair.kind, &repair.owner, &repair.entries, &free)
 			switch {
 			case errors.Is(err, pgx.ErrNoRows) && oldest != nil:
 				return warnStalledMeaningVectorRepair(ctx, tx, oldest, oldestPID, nil)

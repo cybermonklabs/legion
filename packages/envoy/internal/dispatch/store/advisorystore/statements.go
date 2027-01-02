@@ -234,6 +234,8 @@ const (
 	storetestRunUnlock           = `select pg_advisory_unlock($1)`
 )
 
+var meaningVectorsOwnerTrySQL = "select " + MeaningVectorsOwnerTry("$1", "$2")
+
 const (
 	chance32 = "Distinct entity values can share a 32-bit hashtext key by chance."
 	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."

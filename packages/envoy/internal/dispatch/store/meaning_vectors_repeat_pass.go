@@ -106,8 +106,8 @@ func markOwnerRepeats(ctx context.Context, pool *Pool, queued queuedRepeatOwner)
 		keyed = "comment/" + queued.owner
 	}
 	var held bool
-	if err := tx.QueryRow(ctx, `select `+advisorystore.MeaningVectorsOwnerTry("$1", "$2"),
-		queued.kind, keyed).Scan(&held); err != nil {
+	if err := advisorystore.TryMeaningVectorsOwners(`select `+advisorystore.MeaningVectorsOwnerTry("$1", "$2"),
+		queued.kind, keyed).Scan(ctx, tx, &held); err != nil {
 		return false, fmt.Errorf("try the key of %s %s: %w", queued.kind, queued.owner, err)
 	}
 	if !held {
