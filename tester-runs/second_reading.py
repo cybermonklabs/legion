@@ -52,6 +52,17 @@ def judge(text):
     n = [int(x) for x in m.groups()]
     return (n[2], n[5], n[8]), m[0]
 
+def differs(numbers):
+    """Say in plain sentences what the numbers that are not 0 mean."""
+    apart, links, values = numbers
+    said = []
+    if apart: said.append(f"For {apart} decision{'s' * (apart > 1)}, the old table decision_keeps and the new table agreements do not say the same about who agreed.")
+    if links: said.append(f"{links} stored link{'s' * (links > 1)} kept_by in force {'have' if links > 1 else 'has'} no agreement in the table agreements.")
+    if values: said.append(f"{values} stored value{'s' * (values > 1)} kept_text_sum in force {'have' if values > 1 else 'has'} no agreement in the table agreements.")
+    if links or values: said.append('The next release would delete what has no agreement, and nothing else keeps it.')
+    else: said.append('The migration of the next release would stop at this and delete nothing, so that release could not go out.')
+    return ' '.join(said)
+
 async def second(merge=None, dry=False, text=None):
     began = now()
     commit, early = gate(merge)
@@ -62,12 +73,11 @@ async def second(merge=None, dry=False, text=None):
     if not any(numbers): return f'{began} {commit[:12]} ALL THREE ARE 0. {line}\n{text}'
     stop = f"""STOP. INFRA-10514's tester: block the next move of production now. Production at {commit[:12]}, read at {now()}, every server and worker on it.
 
-At least one of the three numbers is not 0:
-- decisions apart between decision_keeps and agreements: {numbers[0]}
-- links kept_by in force without an agreement: {numbers[1]}
-- values kept_text_sum in force without an agreement: {numbers[2]}
+WHAT DIFFERS, for the review: {differs(numbers)}
 
-The deletion of #22929 would stop at the first number, and would lose what the other two count. To stop the move: request changes on the open pull request of the branch renovate/dispatch-envoy in theorem-labs/agent-infra. I look for the cause now.
+THE NUMBERS: decisions apart {numbers[0]}, links without an agreement {numbers[1]}, values without an agreement {numbers[2]}.
+
+I look for the cause now, and write to you both when the reason is gone.
 
 The whole line: {line}"""
     if dry: return f'{began} WOULD SEND to both:\n{stop}'
