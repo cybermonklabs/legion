@@ -80,6 +80,8 @@ func TestLineLeave(t *testing.T) {
 		{name: "backlog", stands: "backlog", plan: owner},
 		{name: "backlogpaused", stands: "backlog", plan: owner},
 		{name: "todountaken", stands: "todountaken", plan: owner},
+		{name: "parkedicebox", stands: "verify", plan: owner},
+		{name: "parkedbacklog", stands: "verify", plan: owner},
 	} {
 		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.pushed, row.plan) })
 	}
@@ -106,7 +108,8 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	if stands == "linger" {
 		proof.cfg.Linger = 2 * time.Hour
 	}
-	paused := strings.HasSuffix(name, "paused")
+	parkedAs, parked := strings.CutPrefix(name, "parked")
+	paused := strings.HasSuffix(name, "paused") || parked
 	if paused {
 		proof.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
 			Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
@@ -480,6 +483,16 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	if paused {
 		pausesTheProject(t, r, name)
 	}
+	if parked {
+		stands = "parked"
+		status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
+		if status != http.StatusOK {
+			t.Fatalf("resume the project = %d %s", status, body)
+		}
+		fmt.Printf("OLD %s RESUMED: %s\n", name, body)
+		time.Sleep(5 * time.Second)
+		controllerMoves(r, name, parkedAs)
+	}
 	if two != nil {
 		r.claims = two.claims
 	}
@@ -639,4 +652,50 @@ func stoppedMerged(r *ownerStepsRig, name string) {
 		read(`select phase || ' ' || status || ' held from ' || coalesce(held_from, '-') || ' reason ' || coalesce(nullif(hold_reason, ''), '-') from issues where key = $1`, r.key),
 		read(`select kind || ' ' || coalesce(role, '') || ' ' || run from step_starts where issue = $1 order by started_at`, r.key),
 		read(`select merge_sha || ' closed ' || (closed_at is not null) from production_checks where issue = $1`, r.key))
+}
+
+// controllerMoves moves the issue as the project's controller does: with a grant of its own on the daemon's route.
+func controllerMoves(r *ownerStepsRig, name, status string) {
+	t := r.t
+	t.Helper()
+	ask := func(path string, body any, operator bool, into any) {
+		code, text := r.d.request(http.MethodPost, path, body, operator)
+		if code != http.StatusOK {
+			t.Fatalf("%s = %d %s", path, code, text)
+		}
+		if into != nil {
+			if err := json.Unmarshal(text, into); err != nil {
+				t.Fatalf("decode %s: %v", text, err)
+			}
+		}
+	}
+	var capability api.ControllerSecretResponse
+	ask("/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true, &capability)
+	var registration api.ControllerRegisterResponse
+	ask("/legion/v1/claims/register", claim.RegisterRequest{BootToken: capability.Secret, SessionID: "ses_controller", OmpSessionFile: "/sessions/ses_controller.jsonl",
+		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion()}, false, &registration)
+	var granted api.GrantResponse
+	ask("/legion/v1/grants", api.GrantRequest{SessionID: "ses_controller", Secret: registration.Secret}, false, &granted)
+	before := struct {
+		createdIssue
+		Status string `json:"status"`
+	}{}
+	if err := r.personRead("/api/v1/issues/"+r.key, &before); err != nil {
+		t.Fatal(err)
+	}
+	ask("/legion/v1/issues/status", api.IssueStatusRequest{GrantID: granted.GrantID, Issue: r.key, Status: status, ExpectedSequence: before.LastSeq}, false, nil)
+	after := before
+	if err := r.personRead("/api/v1/issues/"+r.key, &after); err != nil {
+		t.Fatal(err)
+	}
+	r.relayIssueEvent(r.key, status, "issue.updated", after.createdIssue)
+	testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the old daemon to hold the controller's "+status, func() bool {
+		return string(r.d.state().Issues[r.key].Status) == status
+	})
+	time.Sleep(10 * time.Second)
+	issue := r.d.state().Issues[r.key]
+	fmt.Printf("OLD %s PARKED by the controller from %s at sequence %d: Dispatch shows %s at sequence %d, the daemon holds status %s in phase %s\n", name, before.Status, before.LastSeq, after.Status, after.LastSeq, issue.Status, issue.Phase)
+	if issue.Phase != phase.Verifying {
+		t.Fatalf("the controller's move left %s in %s, want verifying", r.key, issue.Phase)
+	}
 }
