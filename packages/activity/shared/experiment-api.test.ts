@@ -1888,7 +1888,7 @@ describe("the comparison's answer", () => {
     );
 
     test("the shipped four-hour before-and-after part_share:work cell: false alarms 4/19, detection 17/64", () => {
-      // T3Lead6's registered Pair 3: the cell's held-out false alarms exceed the 0.05 limit.
+      // The comparison study's registered Pair 3: the cell's held-out false alarms exceed the 0.05 limit.
       const pair = {
         ...measure("part_share:work"),
         verdict: "not_verifiable",

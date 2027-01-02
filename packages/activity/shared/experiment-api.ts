@@ -884,7 +884,7 @@ const measureSchema = z
  * A rate is a count of eligible rows over a positive denominator that already counts those rows,
  * so a value outside [0, 1] is not a rate the module can compute. Only a design that replaces the
  * shipped calibration records can give such counts, and the server refuses that answer rather than
- * serve a rate nobody measured (T3Lead6, 29 December).
+ * serve a rate nobody measured.
  */
 const rate = z.number().min(0).max(1);
 
