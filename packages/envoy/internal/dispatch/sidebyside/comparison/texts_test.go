@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -60,4 +61,66 @@ func TestABlocksPlaceIsHeldToItsTextOnceTheTimesInItAreMatched(t *testing.T) {
 	namedOnly(t, answered(t, run, 0, onBase, blocks(0, 4, 6, 46, 48, 52)))
 	namedOnly(t, answered(t, run, 0, onBase, blocks(0, 4, 6, 46, 48, 53)), "body /1/to", "body /2/from")
 	namedOnly(t, answered(t, run, 0, onBase, blocks(0, 3, 5, 46, 48, 52)), "body /0/to", "body /1/from", "body /1/to", "body /2/from", "body /2/to")
+}
+
+// A refusal can repeat the path value it was asked for. Each side was asked for its own id, and in a form
+// that reads as an id no more the two texts are held to the two values that the sides were sent.
+func TestAnAnswerMayRepeatThePathValueItsOwnSideWasSent(t *testing.T) {
+	t.Parallel()
+	const left, right = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	said := func(text string) Answer {
+		body, err := json.Marshal(map[string]string{"error": "no comment is " + text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return jsonAnswer(http.StatusNotFound, string(body))
+	}
+	shapes := map[string]Table{"lookups": {Name: "lookups", Key: []string{"number"}}}
+	looked := func(text string) []Change {
+		return []Change{{Table: "lookups", Op: "INSERT", New: row("number", "1", "asked", text)}}
+	}
+	for name, sent := range map[string][2]string{
+		"one character short": {"5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c0", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4"},
+		"with a slash":        {"5b0e1c2a-8f00-4d8e/-9a64-0f6a3e7d1c01", "0a1b2c3d-4e5f-4a6b/-8c7d-9e0f1a2b3c4d"},
+		"with a NUL":          {"5b0e1c2a-8f00-4d8e\x00-9a64-0f6a3e7d1c01", "0a1b2c3d-4e5f-4a6b\x00-8c7d-9e0f1a2b3c4d"},
+		"with no UTF-8":       {"5b0e1c2a-8f00-4d8e\xff-9a64-0f6a3e7d1c01", "0a1b2c3d-4e5f-4a6b\xff-8c7d-9e0f1a2b3c4d"},
+		"in upper case":       {"5B0E1C2A-8F00-4D8E-9A64-0F6A3E7D1C01", "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"},
+		"one longer":          {left + "0", right + "0"},
+	} {
+		for how, written := range map[string]func(string) string{
+			"as it is": func(value string) string { return value },
+			"quoted":   func(value string) string { return fmt.Sprintf("%q", value) },
+			"escaped":  url.PathEscape,
+			"beside the id itself": func(value string) string {
+				if strings.HasPrefix(value, "5") {
+					return value + ", near " + left
+				}
+				return value + ", near " + right
+			},
+		} {
+			run := onePlainRequest()
+			run.SetRequest("GET /comments/{id}", 0)
+			run.SetPathValues(sent[0], sent[1])
+			t.Log(name, how)
+			found, err := run.Answers(said(written(sent[0])), said(written(sent[1])))
+			if err != nil {
+				t.Fatal(err)
+			}
+			namedOnly(t, found)
+			namedOnly(t, run.Rows(shapes, looked(strings.ToValidUTF8(written(sent[0]), "?")), looked(strings.ToValidUTF8(written(sent[1]), "?"))))
+		}
+	}
+	short := [2]string{"5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c0", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4"}
+	run := onePlainRequest()
+	run.SetPathValues(short[0], short[1])
+	for of, head := range map[string]string{"the whole id": right, "another text": short[1] + ", ever", "another id": "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f90"} {
+		t.Log("the head says", of)
+		found, err := run.Answers(said(short[0]), said(head))
+		if err != nil {
+			t.Fatal(err)
+		}
+		namedOnly(t, found, "body /error")
+	}
+	t.Log("at the next request")
+	namedOnly(t, answered(t, run, 0, said(short[0]), said(short[1])), "body /error")
 }

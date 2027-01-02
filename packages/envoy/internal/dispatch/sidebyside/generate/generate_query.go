@@ -4,7 +4,9 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
@@ -48,6 +50,7 @@ func (g *generator) query() {
 	if !sorts {
 		g.cannot(sidebyside.KindSort, "", "it declares no sort")
 	}
+	g.wrongValues()
 	g.repeatedKeys(held)
 	g.noItem()
 	switch {
@@ -55,6 +58,59 @@ func (g *generator) query() {
 		g.cannot(sidebyside.KindPastTime, "", "it answers no as_of")
 	default:
 		g.add(sidebyside.KindPastTime, "", setKey("as_of", g.sample(QueryKey{Name: "as_of", Type: "time"})))
+	}
+}
+
+var (
+	wrongIntegers = []string{"x", "-1", "0", "1.5", "+1", "01", " 1", "1e2", "0x1", "99999999999999999999", "201"}
+	wrongBooleans = []string{"TRUE", "1", "0", "yes", "x"}
+	wrongTimes    = []string{"x", "2026-12-01", "2026-12-01 00:00:00", "2026-12-01T00:00:00", "2026-12-01T01:00:00+01:00", "2026-02-30T00:00:00Z"}
+	longValue     = strings.Repeat("x", sidebyside.LongText)
+	wrongTexts    = []string{"\x00", "\xff", longValue}
+)
+
+func (g *generator) wrongValuesOf(key QueryKey) []string {
+	if len(key.Enum) > 0 {
+		return []string{missingName, strings.ToUpper(key.Enum[0]), key.Enum[0] + " "}
+	}
+	switch key.Type {
+	case "integer":
+		return wrongIntegers
+	case "boolean":
+		return wrongBooleans
+	case "time":
+		return wrongTimes
+	}
+	if g.textIsReadAsATime(key) {
+		return slices.Concat(wrongTimes, wrongTexts)
+	}
+	return wrongTexts
+}
+
+func (g *generator) textIsReadAsATime(key QueryKey) bool {
+	_, err := time.Parse(time.RFC3339, g.of.Samples[key.Name])
+	return err == nil
+}
+
+func (g *generator) wrongValues() {
+	const kind = sidebyside.KindWrongValue
+	send := func(name, value string) {
+		said := strconv.Quote(value)
+		if value == longValue {
+			said = "of " + strconv.Itoa(len(value)) + " characters"
+		}
+		g.add(kind, name+" "+said, setKey(name, value))
+	}
+	for _, key := range g.of.Query {
+		for _, value := range g.wrongValuesOf(key) {
+			send(key.Name, value)
+		}
+	}
+	switch {
+	case g.of.Session:
+		send("session", longValue)
+	case len(g.of.Query) == 0:
+		g.cannot(kind, "", "it declares no query key")
 	}
 }
 
@@ -195,6 +251,26 @@ func (g *generator) path() {
 	}
 	if len(named) == 0 {
 		g.cannot(sidebyside.KindMissingRecord, "", "its path names no record")
+		g.cannot(sidebyside.KindPathForm, "", "its path names no record")
+	}
+	for _, name := range named {
+		g.pathForms(name)
+	}
+}
+
+func (g *generator) pathForms(name string) {
+	path, _, _ := strings.Cut(g.valid.Target, "?")
+	segments, of := strings.Split(path, "/"), strings.Split(g.of.Pattern, "/")
+	at := slices.Index(of, "{"+name+"}")
+	if at < 0 {
+		at = len(segments) - 1
+	}
+	value, _ := url.PathUnescape(segments[at])
+	for _, form := range sidebyside.PathForms(uuidShape.MatchString(value)) {
+		g.add(sidebyside.KindPathForm, "{"+name+"} "+form, func(valid Template) Template {
+			valid.Form = &sidebyside.PathForm{Segment: at, Form: form}
+			return valid
+		})
 	}
 }
 
