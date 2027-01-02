@@ -49,6 +49,11 @@ export function isIssueStatus(value: string): value is IssueStatus {
   return (ISSUE_STATUSES as readonly string[]).includes(value);
 }
 
+/** The place of a status in Dispatch's lists, where one that this build does not know is last. */
+export function issueStatusPlace(status: string): number {
+  return isIssueStatus(status) ? ISSUE_STATUSES.indexOf(status) : ISSUE_STATUSES.length;
+}
+
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 
 export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;

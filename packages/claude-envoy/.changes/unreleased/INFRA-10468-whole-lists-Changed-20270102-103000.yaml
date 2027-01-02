@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A command that needs a whole list of issues, such as `dispatch issues --all`, no longer ends with an
+  error when the list changes while it is read. It reads the issues by the time of their creation,
+  which never changes, so an issue that moves in the meantime comes exactly once. The order in which
+  the command prints them stays the same.
+
+  Where another list, such as the one of the projects, changes during each of three readings, the
+  error now names that list.
+time: 2027-01-02T10:30:00Z
+custom:
+  Issue: INFRA-10468

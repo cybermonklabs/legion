@@ -5633,14 +5633,14 @@ describe("executeDispatchTool", () => {
       last_seq: 1,
       open_asks: 0,
     }));
-    const served: Array<{ limit: string | null; offset: string | null; status: string | null }> =
-      [];
+    const served: Record<"limit" | "page_token" | "sort" | "status", string | null>[] = [];
     const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
       const url = new URL(String(input));
       const query = url.searchParams;
       served.push({
         limit: query.get("limit"),
-        offset: query.get("offset"),
+        page_token: query.get("page_token"),
+        sort: query.get("sort"),
         status: query.get("status"),
       });
       return response(pageAt(issues, url));
@@ -5658,8 +5658,8 @@ describe("executeDispatchTool", () => {
     });
 
     expect(served).toEqual([
-      { limit: "200", offset: "0", status: "needs_review" },
-      { limit: "200", offset: "199", status: "needs_review" },
+      { limit: "200", page_token: null, sort: "created", status: "needs_review" },
+      { limit: "200", page_token: "200", sort: "created", status: "needs_review" },
     ]);
     expect(result.details["issues"]).toHaveLength(251);
     expect(result.details).toMatchObject({ total: 251, offset: 0 });

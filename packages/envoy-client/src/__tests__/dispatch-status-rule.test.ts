@@ -559,7 +559,7 @@ describe("dispatch issue-update with an option of the status change", () => {
       "GET /api/v2/issues",
       "PATCH /api/v2/issues/ACME-4",
     ]);
-    expect(sent("GET", "/api/v2/issues").search).toBe("?project=ACME&limit=200&offset=0");
+    expect(sent("GET", "/api/v2/issues").search).toBe("?project=ACME&sort=created&limit=200");
     const body = sent("PATCH", "/api/v2/issues/ACME-4").body as Record<string, unknown>;
     expect(Object.keys(body).sort()).toEqual(["actor", "include_children", "status"]);
     expect(body).toMatchObject({ status: "backlog", include_children: true });

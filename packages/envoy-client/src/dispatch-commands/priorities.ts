@@ -1,16 +1,12 @@
-import { actorLabel, ISSUE_STATUSES } from "@legion/contracts";
+import { actorLabel, issueStatusPlace } from "@legion/contracts";
 import type { PrioritiesV2, PriorityIssue, PriorityWork } from "@legion/contracts/dispatch-api-v2";
 import { type CommandContext, type DispatchToolResult, optionalStringArray } from "./context";
 import { advanceText, claimText, type LiveAgents, liveAgents, sessionsOf } from "./render-issue";
 
 function priorityWorkLine(work: PriorityWork): string {
-  const place = (status: string): number => {
-    const at = (ISSUE_STATUSES as readonly string[]).indexOf(status);
-    return at === -1 ? ISSUE_STATUSES.length : at;
-  };
   const standing = Object.entries(work.by_status ?? {})
     .filter(([, count]) => count > 0)
-    .sort(([a], [b]) => place(a) - place(b) || a.localeCompare(b));
+    .sort(([a], [b]) => issueStatusPlace(a) - issueStatusPlace(b) || a.localeCompare(b));
   const open = standing.reduce((total, [, count]) => total + count, 0);
   return [
     open === 0

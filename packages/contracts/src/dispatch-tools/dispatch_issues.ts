@@ -13,7 +13,7 @@ export function dispatch_issues() {
       "Text rows show a route only if it has no live holder or its status is unknown. Use --json for all routes. " +
       "Use dispatch search to find issues by keyword or phrase. " +
       "For a paged read, use the total and offsets to continue. Changes between pages can skip or repeat issues. " +
-      "Use --all for every matching issue. It reads pages and refuses the list if it changes during each of three readings.",
+      "Use --all for every matching issue. An issue that changes its place during the read still comes exactly once.",
     arguments: (z) => ({
       project: z
         .string()

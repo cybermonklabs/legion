@@ -54,6 +54,12 @@ function listed(key: string, held: Partial<ListedIssue> = {}): ListedIssue {
   return { key, eligible: true, blocked_by: [], open_asks: 0, ...held };
 }
 
+const numberOf = ({ key }: ListedIssue) => Number(key.split("-")[1]);
+
+function inOrderOfCreation(rows: readonly ListedIssue[]): ListedIssue[] {
+  return [...rows].sort((left, right) => numberOf(left) - numberOf(right));
+}
+
 function openAsk(key: string): OpenAsk {
   return {
     id: UUID,
@@ -117,7 +123,10 @@ beforeEach(() => {
       const failure = failures.get(target.pathname);
       if (failure !== undefined) return Response.json(failure.body, { status: failure.status });
       if (request.method === "GET" && target.pathname === LIST) {
-        const page = pageOf(issues, target);
+        const page = pageOf(
+          target.searchParams.get("sort") === "created" ? inOrderOfCreation(issues) : issues,
+          target
+        );
         afterListPage?.();
         return Response.json(page);
       }
@@ -225,7 +234,7 @@ describe("dispatch next-issue through the real CLI", () => {
         .filter((request) => request.method === "GET")
         .map(({ path, query }) => ({ path, query }))
     ).toEqual([
-      { path: LIST, query: { project: "CORE", status: "todo", limit: "200", offset: "0" } },
+      { path: LIST, query: { project: "CORE", status: "todo", sort: "created", limit: "200" } },
       { path: "/api/v1/asks/open", query: { project: "CORE" } },
     ]);
   });
@@ -333,7 +342,7 @@ describe("dispatch next-issue through the real CLI", () => {
     expect(rankRequests()).toEqual([]);
   });
 
-  test("reads the list again when two issues change places between its pages", async () => {
+  test("finds an issue that changes places with another between the pages of the list", async () => {
     issues = Array.from({ length: 201 }, (_, at) =>
       listed(`CORE-${at + 1}`, { eligible: at === 200 })
     );
@@ -345,6 +354,7 @@ describe("dispatch next-issue through the real CLI", () => {
     const result = await run(["--project", "CORE"]);
     expect(result.code).toBe(0);
     expectRankRequest(["CORE-201"]);
+    expect(requests.filter(({ path }) => path === LIST)).toHaveLength(2);
   });
 
   test("a rank 503 stays a read refusal with no write advice or extra POST", async () => {

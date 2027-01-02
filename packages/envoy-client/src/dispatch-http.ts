@@ -114,6 +114,7 @@ import {
   IDEMPOTENCY_RUN_LIMIT_MS,
   type IdempotencyLandedCode,
   isIssueCloseRefusal,
+  issueStatusPlace,
   jitteredDelay,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
@@ -681,6 +682,10 @@ export function listMoved(path: readonly string[]): string {
     `The list /${path.join("/")} changed during each of ${LIST_READINGS} readings, ` +
     "so this command did not read all of it. Run the command again."
   );
+}
+
+export function byText(left: string, right: string): number {
+  return left < right ? -1 : Number(left > right);
 }
 
 function queryOf(next: string): Record<string, string[]> {
@@ -1923,17 +1928,26 @@ export class DispatchClient {
     ]);
   }
 
+  /**
+   * Reads the issues by creation time and key, which never change, and then puts them in the order
+   * that `options` asks for. Dispatch breaks ties by creation time and key as well, so the sort
+   * leaves issues of one place as they were read.
+   */
   async listAllIssues(options: ListIssuesOptions, read: AsOfRead = {}): Promise<IssueListItemV2[]> {
     const path = ["api", "v2", "issues"];
-    return everyLinkedRow<IssueListItemV2>(
+    const issues = await everyLinkedRow<IssueListItemV2>(
       (next) =>
         this.#listPage<LinkedListPage<IssueListItemV2>>(
           path,
-          next === undefined ? { ...options, limit: LIST_PAGE } : queryOf(next),
+          next === undefined ? { ...options, sort: "created", limit: LIST_PAGE } : queryOf(next),
           read
         ),
-      ({ key }) => key,
-      listMoved(path)
+      `The list /${path.join("/")} names a page as the one after itself, so its end was not read.`
+    );
+    const statusPlace = ({ status }: IssueListItemV2) =>
+      options.sort === "rank" ? 0 : issueStatusPlace(status);
+    return issues.sort(
+      (left, right) => statusPlace(left) - statusPlace(right) || byText(left.rank, right.rank)
     );
   }
 

@@ -48,47 +48,33 @@ async function readOnce<Row>(
   }
 }
 
-async function followOnce<Row>(
-  readPage: ReadLinkedPage<Row>,
-  keyOf: (row: Row) => string
-): Promise<Row[] | undefined> {
-  const first = await readPage(undefined);
-  const rows = [...(first.items ?? [])];
-  for (let { next } = first; next; ) {
-    const page = await readPage(next);
-    const items = page.items ?? [];
-    rows.push(...items);
-    if (page.total !== first.total || items.length === 0 || rows.length > page.total) {
-      return undefined;
-    }
-    next = page.next;
-  }
-  return new Set(rows.map(keyOf)).size === first.total ? rows : undefined;
-}
-
-async function wholeReading<Row>(
-  readOnceMore: () => Promise<Row[] | undefined>,
+export async function everyRow<Row>(
+  readPage: ReadPage<Row>,
+  keyOf: (row: Row) => string,
   keptChanging: string
 ): Promise<Row[]> {
   for (let reading = 0; reading < WHOLE_LIST_READINGS; reading += 1) {
-    const rows = await readOnceMore();
+    const rows = await readOnce(readPage, keyOf);
     if (rows !== undefined) return rows;
   }
   throw new WholeListUnread(keptChanging);
 }
 
-export function everyRow<Row>(
-  readPage: ReadPage<Row>,
-  keyOf: (row: Row) => string,
-  keptChanging: string
-): Promise<Row[]> {
-  return wholeReading(() => readOnce(readPage, keyOf), keptChanging);
-}
-
-export function everyLinkedRow<Row>(
+/**
+ * Reads a list once, each page from the address that the one before names. Ask for it in an order
+ * that no write changes: in another, a row that moves between two pages comes twice or not at all.
+ */
+export async function everyLinkedRow<Row>(
   readPage: ReadLinkedPage<Row>,
-  keyOf: (row: Row) => string,
-  keptChanging: string
+  unending: string
 ): Promise<Row[]> {
-  return wholeReading(() => followOnce(readPage, keyOf), keptChanging);
+  const rows: Row[] = [];
+  let address: string | undefined;
+  for (;;) {
+    const { items, next } = await readPage(address);
+    rows.push(...(items ?? []));
+    if (!next) return rows;
+    if (next === address) throw new WholeListUnread(unending);
+    address = next;
+  }
 }

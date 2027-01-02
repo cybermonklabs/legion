@@ -10,6 +10,7 @@ const named = (from: number, count: number): Row[] =>
 
 const idOf = (row: Row) => row.id;
 const KEPT_CHANGING = "The rows kept changing. Read them again.";
+const UNENDING = "The rows have no end.";
 
 function served(...lists: readonly (readonly Row[])[]) {
   const offsets: number[] = [];
@@ -131,24 +132,23 @@ test("a linked list is read to its end, each page from the address that the one 
   const rows = [at("a", 1), at("b", 2), at("c", 3), at("d", 4), at("e", 5)];
   const { asked, readPage } = linked(rows);
 
-  expect(await everyLinkedRow(readPage, idOf, KEPT_CHANGING)).toEqual(rows);
+  expect(await everyLinkedRow(readPage, UNENDING)).toEqual(rows);
   expect(asked).toEqual([undefined, "2", "4"]);
 });
 
 const linkedBefore = [at("a", 1), at("b", 2), at("c", 3)];
 
 test.each([
-  ["a row joins the part that was read", [at("d", 0), ...linkedBefore]],
-  ["a row that was read moves to the end", [at("b", 2), at("c", 3), at("a", 4)]],
-  ["an unread row moves to the part that was read", [at("c", 0), at("a", 1), at("b", 2)]],
-  ["a row that was read and an unread one change places", [at("c", 1), at("b", 2), at("a", 3)]],
-] as [string, Placed[]][])(
-  "the reading of a linked list starts again when, between two pages, %s",
-  async (_change, after) => {
+  ["a row joins behind the others", [...linkedBefore, at("d", 4)], ["a", "b", "c", "d"]],
+  ["a row that was read leaves", linkedBefore.slice(1), ["a", "b", "c"]],
+  ["an unread row leaves", linkedBefore.slice(0, 2), ["a", "b"]],
+] as [string, Placed[], string[]][])(
+  "a linked list is read once when, between two pages, %s",
+  async (_change, after, listed) => {
     const { asked, readPage } = linked(linkedBefore, after);
 
-    expect(await everyLinkedRow(readPage, idOf, KEPT_CHANGING)).toEqual(after);
-    expect(asked.slice(0, 3)).toEqual([undefined, "2", undefined]);
+    expect((await everyLinkedRow(readPage, UNENDING)).map(idOf)).toEqual(listed);
+    expect(asked).toEqual([undefined, "2"]);
   }
 );
 
@@ -156,7 +156,7 @@ test.each([
   ["repeats its rows on each page", ["a", "b"]],
   ["names a next page that holds nothing", []],
 ] as [string, string[]][])(
-  "a linked list that %s is an error in the caller's words after three readings",
+  "a linked list that %s is an error in the caller's words at the second page",
   async (_what, ids) => {
     let pages = 0;
     const readPage = async () => {
@@ -164,7 +164,7 @@ test.each([
       return { items: ids.map((id) => ({ id })), total: ids.length, next: "more" };
     };
 
-    await expect(everyLinkedRow<Row>(readPage, idOf, KEPT_CHANGING)).rejects.toThrow(KEPT_CHANGING);
-    expect(pages).toBe(6);
+    await expect(everyLinkedRow<Row>(readPage, UNENDING)).rejects.toThrow(UNENDING);
+    expect(pages).toBe(2);
   }
 );

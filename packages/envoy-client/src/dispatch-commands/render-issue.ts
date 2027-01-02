@@ -35,6 +35,7 @@ import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
 import { commandLine } from "../dispatch-command";
 import {
+  byText,
   DispatchCheckInsUnsupportedError,
   type DispatchClient,
   type IssueCheckIn,
@@ -364,10 +365,6 @@ export function outgoingLine(row: ReferenceRow): string {
 interface ReferenceRows {
   readonly rows: readonly ReferenceRow[];
   readonly cut: string | undefined;
-}
-
-function byText(left: string, right: string): number {
-  return left < right ? -1 : Number(left > right);
 }
 
 export function mentionsCommand(

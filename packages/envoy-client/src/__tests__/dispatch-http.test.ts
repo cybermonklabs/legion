@@ -7,6 +7,7 @@ import {
   type DispatchApiMethod,
   type GraphEdge,
   type GraphNode,
+  ISSUE_STATUSES,
   type ItemBlocks,
   type Sleep,
   sleep,
@@ -40,6 +41,7 @@ import {
   DispatchWriteLandedError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
+  type ListIssuesOptions,
   type SearchOptions,
   writeOutcomeUnknown,
 } from "../dispatch-http";
@@ -396,7 +398,10 @@ describe("DispatchClient", () => {
   });
 
   test("reads a whole listing at a past time a page at a time, each page at that time", async () => {
-    const rows = Array.from({ length: 201 }, (_, at) => issue(`DSP-${at + 1}`));
+    const rows = Array.from({ length: 201 }, (_, at) => ({
+      ...issue(`DSP-${at + 1}`),
+      rank: at === 200 ? "a" : "b",
+    }));
     const urls: string[] = [];
     const fetchImpl = (async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
@@ -417,12 +422,92 @@ describe("DispatchClient", () => {
       { asOf: "2026-11-10T12:00:00Z", answeredAt: (cut) => cuts.push(cut) }
     );
 
-    expect(read.map(({ key }) => key)).toEqual(rows.map(({ key }) => key));
+    expect(read.map(({ key }) => key)).toEqual([
+      "DSP-201",
+      ...rows.slice(0, 200).map(({ key }) => key),
+    ]);
     const first =
-      "/api/v2/issues?project=DSP&status=needs_review&limit=200&as_of=2026-11-10T12%3A00%3A00Z";
+      "/api/v2/issues?project=DSP&status=needs_review&sort=created&limit=200" +
+      "&as_of=2026-11-10T12%3A00%3A00Z";
     expect(urls).toEqual([first, `${first}&page_token=200`]);
     expect(cuts).toEqual(["2026-11-10T12:00:00Z", "2026-11-10T12:00:00Z"]);
   });
+
+  const PLACED = [
+    { key: "DSP-1", status: "todo", rank: "b", created_at: "2026-11-01T00:00:00.5Z" },
+    { key: "DSP-10", status: "todo", rank: "b", created_at: "2026-11-01T00:00:02Z" },
+    { key: "DSP-2", status: "todo", rank: "b", created_at: "2026-11-01T00:00:02Z" },
+    { key: "DSP-3", status: "done", rank: "a", created_at: "2026-11-01T00:00:03Z" },
+    { key: "DSP-4", status: "todo", rank: "Z", created_at: "2026-11-01T00:00:04Z" },
+    { key: "DSP-5", status: "triage", rank: "c", created_at: "2026-11-01T00:00:05Z" },
+  ];
+  type PlacedRow = (typeof PLACED)[number];
+  const createdPlace = ({ created_at, key }: PlacedRow) => `${created_at.slice(0, -1)} ${key}`;
+  const rankPlace = (row: PlacedRow) => `${row.rank} ${createdPlace(row)}`;
+  const statusPlace = (row: PlacedRow) =>
+    `${(ISSUE_STATUSES as readonly string[]).indexOf(row.status)} ${rankPlace(row)}`;
+
+  type BeforePage = (rows: PlacedRow[], token: string | null) => void;
+
+  function servedTwoRowsAPage(before: BeforePage = () => {}) {
+    const rows = PLACED.map((row) => ({ ...row }));
+    const sorts: (string | null)[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      const sort = url.searchParams.get("sort");
+      const token = url.searchParams.get("page_token");
+      sorts.push(sort);
+      before(rows, token);
+      const place = sort === "created" ? createdPlace : sort === "rank" ? rankPlace : statusPlace;
+      const behind = rows
+        .map((row) => ({ row, at: place(row) }))
+        .filter(({ at }) => token === null || at > token)
+        .sort((left, right) => (left.at < right.at ? -1 : 1));
+      const page = behind.slice(0, 2);
+      url.searchParams.set("page_token", page.at(-1)?.at ?? "");
+      return jsonResponse({
+        items: page.map(({ row }) => row),
+        total: rows.length,
+        limit: 2,
+        offset: 0,
+        next: behind.length > page.length ? `${url.pathname}${url.search}` : null,
+      });
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    return { client, sorts };
+  }
+
+  test.each([
+    [{ project: "DSP" }, ["DSP-5", "DSP-4", "DSP-1", "DSP-10", "DSP-2", "DSP-3"]],
+    [{ sort: "rank" }, ["DSP-4", "DSP-3", "DSP-1", "DSP-10", "DSP-2", "DSP-5"]],
+  ] as [ListIssuesOptions, string[]][])(
+    "a whole list of %o stands in the order of a single page, its ties by creation time and key",
+    async (options, keys) => {
+      const { client, sorts } = servedTwoRowsAPage();
+
+      expect((await client.listAllIssues(options)).map(({ key }) => key)).toEqual(keys);
+      expect(sorts).toEqual(["created", "created", "created"]);
+    }
+  );
+
+  test.each([{ project: "DSP" }, { sort: "rank" }] as ListIssuesOptions[])(
+    "a whole list of %o holds an issue once that moves from the last page to the first meanwhile",
+    async (options) => {
+      const { client, sorts } = servedTwoRowsAPage((rows, token) => {
+        const [status, rank] = token === null ? ["done", "z"] : ["triage", "A"];
+        for (const row of rows) if (row.key === "DSP-3") Object.assign(row, { status, rank });
+      });
+
+      const keys = (await client.listAllIssues(options)).map(({ key }) => key);
+
+      expect(keys.sort()).toEqual(PLACED.map(({ key }) => key));
+      expect(sorts).toHaveLength(3);
+    }
+  );
 
   test("search encodes q, project, limit, and offset and returns the response body", async () => {
     const body = fakeSearchResponse(
@@ -1754,7 +1839,7 @@ describe("DispatchClient", () => {
     expect(requests.map((request) => request.url)).toEqual([
       `${configured}/api/v2/issues/DSP-1?exclude=artifacts`,
       `${configured}/api/v2/issues?limit=2&offset=0`,
-      `${configured}/api/v2/issues?limit=200`,
+      `${configured}/api/v2/issues?sort=created&limit=200`,
       `${configured}/api/v2/issues/DSP-1/messages`,
       `${configured}/api/v2/artifacts/a-1/reviews`,
     ]);
