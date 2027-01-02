@@ -447,7 +447,7 @@ func TestAStoredCopyNamesItsRoleAndItsCopy(t *testing.T) {
 		require.Empty(t, refusal)
 		copied, ours := roleCopyOf(bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data}, frame)
 		require.True(t, ours)
-		require.Equal(t, roleCopy{held: held, id: message.Copy.Copy}, copied)
+		require.Equal(t, roleCopy{held: held, id: message.Copy.Copy, place: 1}, copied)
 
 		message.Held.HolderEpoch++
 		require.NoError(t, host.Store(testwait.Context(t), message))

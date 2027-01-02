@@ -108,7 +108,7 @@ func roleCopyMsgID(sessionID string, epoch uint64, copyID string) string {
 
 func (h roleMailHost) Store(ctx context.Context, m holdermail.Message) error {
 	forward := roleForward{item: m.Item, sessionID: m.Session, holderEpoch: m.Held.HolderEpoch}
-	keep := bus.ForwardKeep(m.Copy.OriginSubject, bus.Keep{RoleCopy: m.Copy.Copy})
+	keep := bus.ForwardKeep(m.Copy.OriginSubject, bus.Keep{RoleCopy: m.Copy.Copy + roleCopyPlaceMark + strconv.FormatUint(m.Copy.Seq, 10)})
 	_, err := publishPastInProcess(ctx, h.cfg.clk(), func() (bus.StoredAck, error) {
 		return h.cfg.keepPublish(ctx, contracts.LegacyAgentSubject(m.Session), forward.forwarded(), roleCopyMsgID(m.Session, m.Held.HolderEpoch, m.Copy.Copy), keep)
 	})
@@ -165,18 +165,23 @@ func (h roleMailHost) Refusal(sessionID string, item contracts.Envelope) string 
 }
 
 type roleCopy struct {
-	held native.HeldRole
-	id   string
+	held  native.HeldRole
+	id    string
+	place uint64
 }
+
+const roleCopyPlaceMark = "@"
 
 func roleCopyOf(msg bus.SessionMessage, checked copyrules.StoredFrame) (roleCopy, bool) {
 	keep := bus.KeepOf(msg.Subject, msg.Header)
 	if keep.RoleCopy == "" {
 		return roleCopy{}, false
 	}
-	copied := roleCopy{id: keep.RoleCopy}
+	id, place, _ := strings.Cut(keep.RoleCopy, roleCopyPlaceMark)
+	copied := roleCopy{id: id}
+	copied.place, _ = strconv.ParseUint(place, 10, 64)
 	copied.held.Project, copied.held.Role = contracts.ParseRoleClaimKey(checked.Role())
-	if epoch := checked.Envelope().HolderEpoch; epoch != nil && *epoch > 0 {
+	if epoch := checked.Envelope().HolderEpoch; epoch != nil && *epoch > 0 && *epoch <= native.JSONSequenceMax {
 		copied.held.HolderEpoch = uint64(*epoch)
 	}
 	return copied, true
@@ -190,7 +195,7 @@ func (m *holderMail) judge(ctx context.Context, sessionID string, copied roleCop
 }
 
 func (m *holderMail) done(ctx context.Context, sessionID string, copied roleCopy) bool {
-	return m != nil && m.reader.Done(ctx, sessionID, copied.held, copied.id)
+	return m != nil && m.reader.Done(ctx, sessionID, copied.held, copied.id, copied.place)
 }
 
 func (m *holderMail) claimed(claim landedClaim) {

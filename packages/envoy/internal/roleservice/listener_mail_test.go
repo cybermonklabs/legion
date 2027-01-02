@@ -38,7 +38,10 @@ func (c listenerCalls) Refuse(ctx context.Context, by native.VerifiedDelegatedCa
 	return c.engine.Refuse(ctx, throughListener(by), ask), nil
 }
 
-type listenerLog struct{ copies []string }
+type listenerLog struct {
+	copies []string
+	places map[string]uint64
+}
 
 func (l *listenerLog) Caller(session string) (native.VerifiedDelegatedCaller, bool) {
 	return native.VerifiedDelegatedCaller{Session: session, Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"ACME"}}}, true
@@ -46,6 +49,10 @@ func (l *listenerLog) Caller(session string) (native.VerifiedDelegatedCaller, bo
 
 func (l *listenerLog) Store(_ context.Context, m holdermail.Message) error {
 	l.copies = append(l.copies, m.Copy.Copy)
+	if l.places == nil {
+		l.places = map[string]uint64{}
+	}
+	l.places[m.Copy.Copy] = m.Copy.Seq
 	return nil
 }
 
@@ -94,7 +101,7 @@ func TestAListenerKeepsEachMessageWhileNobodyCanJudgeACopy(t *testing.T) {
 				if got := r.Judge(t.Context(), a.Session, held, asked); got != holdermail.Wait {
 					t.Errorf("while nobody can judge it the verdict is %d, want that the message waits", got)
 				}
-				if row.restarted && r.Done(t.Context(), a.Session, held, asked) {
+				if row.restarted && r.Done(t.Context(), a.Session, held, asked, log.places[asked]) {
 					t.Error("the receipt counts as taken, and the service never got it")
 				}
 				s.world.Private("SECRET", rolelease.Yes)
@@ -102,7 +109,7 @@ func TestAListenerKeepsEachMessageWhileNobodyCanJudgeACopy(t *testing.T) {
 					t.Fatalf("the mailbox holds %+v, want %s among them", s.copies, asked)
 				}
 				if row.restarted {
-					if !r.Done(t.Context(), a.Session, held, asked) {
+					if !r.Done(t.Context(), a.Session, held, asked, log.places[asked]) {
 						t.Error("once everything can be judged the receipt is not taken")
 					}
 				} else if got := r.Judge(t.Context(), a.Session, held, asked); got != holdermail.Give {

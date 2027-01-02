@@ -316,17 +316,17 @@ func TestAReceiptIsRepeatedAndTheMessageIsNot(t *testing.T) {
 		r.Push(push(7))
 		synctest.Wait()
 		service.Does(func() { service.Unsettled = true })
-		require.False(t, r.Done(t.Context(), holder, reviewer, "a"))
+		require.False(t, r.Done(t.Context(), holder, reviewer, "a", 0))
 		require.Equal(t, Wait, r.Judge(t.Context(), holder, reviewer, "a"))
 		service.Does(func() { service.Unsettled = false })
 		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a"), "a message that the client has acknowledged is given out again")
 		require.Equal(t, []string{"a"}, service.Receipts())
 
 		keep(service, 2, "b", bodyOf("b", ""))
-		require.True(t, startReader(t, service, h).Done(t.Context(), holder, reviewer, "b"), "a listener that was started anew finds the copy's number")
+		require.True(t, startReader(t, service, h).Done(t.Context(), holder, reviewer, "b", 0), "a listener that was started anew finds the copy's number")
 		require.Equal(t, []string{"a", "b"}, service.Receipts())
 		service.Does(func() { service.Session = other })
-		require.True(t, r.Done(t.Context(), holder, reviewer, "c"), "the role has another holder, so nobody waits for this receipt")
+		require.True(t, r.Done(t.Context(), holder, reviewer, "c", 0), "the role has another holder, so nobody waits for this receipt")
 	})
 }
 
@@ -339,7 +339,7 @@ func TestAReceiptWithoutAnAnswerGoesOutAtTheNextWord(t *testing.T) {
 		r.Push(push(7))
 		synctest.Wait()
 		service.Does(func() { service.Unsettled = true })
-		require.False(t, r.Done(t.Context(), holder, reviewer, "a"))
+		require.False(t, r.Done(t.Context(), holder, reviewer, "a", 0))
 		service.Does(func() { service.Unsettled = false })
 		require.Empty(t, service.Receipts())
 		r.Push(push(7))
@@ -382,7 +382,7 @@ func owing(t *testing.T, service *holdermailtest.Service, ids ...string) *Reader
 	synctest.Wait()
 	service.Does(func() { service.Unsettled = true })
 	for _, id := range ids {
-		require.False(t, r.Done(t.Context(), holder, reviewer, id))
+		require.False(t, r.Done(t.Context(), holder, reviewer, id, 0))
 	}
 	service.Does(func() { service.Unsettled = false })
 	require.Empty(t, service.Receipts())
@@ -433,7 +433,7 @@ func TestARepeatOfAReceiptByTheListenerLooksTheCopyUpAgain(t *testing.T) {
 		service := newService()
 		r := owing(t, service, "a")
 		service.Does(func() { service.Copies[0].Seq = 8 })
-		require.True(t, r.Done(t.Context(), holder, reviewer, "a"))
+		require.True(t, r.Done(t.Context(), holder, reviewer, "a", 0))
 		require.Empty(t, service.Copies, "a receipt for the old place ends nothing")
 	})
 }
@@ -448,7 +448,7 @@ func TestAnEndThatStopsHalfwayIsRepeated(t *testing.T) {
 		r := startReader(t, service, h)
 		r.Push(push(7))
 		synctest.Wait()
-		require.False(t, r.Done(t.Context(), holder, reviewer, "read"))
+		require.False(t, r.Done(t.Context(), holder, reviewer, "read", 0))
 		require.Equal(t, stored(7, "read", "a"), h.heard(), "a refusal that is not done holds a later message back")
 		service.Does(func() { service.Halfway = false })
 		time.Sleep(mostPause)
