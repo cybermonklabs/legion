@@ -74,6 +74,12 @@ func SeedProjectAccessBesideRequests(t *testing.T, vault bool) ProjectAccessFixt
 		BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, app.MountForTest))
 }
 
+// SeedProjectAccessBesideRolesOf is SeedProjectAccess with the keyword settings of searching, on a server with a request
+// pool beside its store whose role each request takes from roles.
+func SeedProjectAccessBesideRolesOf(t *testing.T, vault bool, searching apitest.SearchTestOptions, roles func() *storetest.RequestRoles) ProjectAccessFixture {
+	return seedProjectAccess(t, vault, nil, searching, BesideRequests(t, roles, storetest.RequestAsReleased, api.RegisterForTest))
+}
+
 func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answerer) ProjectAccessFixture {
 	return seedProjectAccess(t, vault, custom, apitest.SearchTestOptions{}, nil)
 }

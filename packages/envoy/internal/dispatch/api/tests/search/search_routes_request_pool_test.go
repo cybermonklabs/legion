@@ -78,7 +78,7 @@ func newSearchRoutesWorld(t *testing.T, searching apitest.SearchTestOptions) *se
 	t.Helper()
 	w := &searchRoutesWorld{}
 	w.roles.Store(&storetest.RequestRoles{})
-	w.f = testserver.SeedProjectAccessBesideRequests(t, true, searching, w.roles.Load)
+	w.f = testserver.SeedProjectAccessBesideRolesOf(t, true, searching, w.roles.Load)
 	w.deps = *api.ServerDepsForTest(w.f.Served)
 	owner := w.f.Served.Deps
 	owner.Requests = owner.Store
