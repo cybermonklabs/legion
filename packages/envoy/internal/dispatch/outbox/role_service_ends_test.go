@@ -305,6 +305,7 @@ const (
 	mayBeThere   = "Dispatch does not know whether "
 	noReadSeen   = "No read of "
 	sendAgain    = "send it the work again"
+	tellHolder   = "If the role needs to know of it, tell the session that should hold the role."
 	lookFirst    = rolesend.MayHaveArrivedAdvice
 
 	inTheServersLog = "The details are in the server's log"
@@ -332,7 +333,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		event := rig.event(t)
 		rig.told.tell(refuse("key_taken"))
 		rig.pass(t)
-		rig.requireEventTold(t, event, rig.now(), notDelivered, "(`key_taken`)", sendAgain)
+		rig.requireEventTold(t, event, rig.now(), notDelivered, "(`key_taken`)", tellHolder)
 
 		for eventType, payload := range map[string]any{
 			contracts.DispatchChildStatus: model.ChildStatusEventPayload{ChildKey: "KID-7", From: "todo", To: "done"},
@@ -442,7 +443,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 			asked[2].PublicationID != envoybustest.KeptAttemptMsgID(asked[2].Envelope.DedupeKey, rig.route, 3) {
 			t.Errorf("the event was kept by the requests %+v, want one for each keep, each keep again under an id of its own", asked)
 		}
-		rig.requireEventTold(t, event, rig.now(), notDelivered, sendAgain)
+		rig.requireEventTold(t, event, rig.now(), notDelivered, tellHolder)
 	})
 
 	t.Run("no-answer, an event waits on", func(t *testing.T) {
@@ -566,12 +567,12 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 	})
 
 	for _, row := range []struct {
-		word, opens, says, advice string
+		word, opens, says, ofPost, ofEvent string
 	}{
-		{"expired", noReadSeen, "was recorded", lookFirst},
-		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain},
-		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst},
-		{"a_later_word", mayBeThere, inTheServersLog, lookFirst},
+		{"expired", noReadSeen, "was recorded", lookFirst, lookFirst},
+		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain, tellHolder},
+		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst, lookFirst},
+		{"a_later_word", mayBeThere, inTheServersLog, lookFirst, lookFirst},
 	} {
 		t.Run("ended, "+row.word, func(t *testing.T) {
 			t.Parallel()
@@ -581,12 +582,12 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 			post := rig.comment(t)
 			rig.pass(t)
 			rig.pass(t)
-			rig.requirePostTold(t, post, row.opens, row.says, row.advice)
+			rig.requirePostTold(t, post, row.opens, row.says, row.ofPost)
 			event := rig.event(t)
 			rig.told.tell(ended, unavailable)
 			rig.pass(t)
 			rig.pass(t)
-			rig.requireEventTold(t, event, rig.now(), row.opens, row.says, row.advice)
+			rig.requireEventTold(t, event, rig.now(), row.opens, row.says, row.ofEvent)
 			if sends := len(rig.asked(fmt.Sprint(event.ID))); sends != 2 {
 				t.Errorf("the event was sent %d times, want no send after the final answer to the second", sends)
 			}
@@ -1021,7 +1022,7 @@ func TestABatchIsRecordedWhenTheEndsOfItsCopiesUseUpTheirTime(t *testing.T) {
 	setSendEndsTime(t, &rig.outbox.deps, 0)
 	rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
 	rig.pass(t)
-	rig.requireEventTold(t, refusedCopy, rig.now(), notDelivered, "(`key_taken`)", sendAgain)
+	rig.requireEventTold(t, refusedCopy, rig.now(), notDelivered, "(`key_taken`)", tellHolder)
 }
 
 func TestAnUnsentPostsWindowIsNotAWaitForTheRoleService(t *testing.T) {

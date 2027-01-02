@@ -118,7 +118,7 @@ func TestEachUndeliveredEndWaitsForTheOwnerOfItsCommentHoldingNoTransactionID(t 
 				},
 				ended: func(t *testing.T) {
 					t.Helper()
-					rig.requireEventTold(t, event, rig.now(), notDelivered, "(`key_taken`)", sendAgain)
+					rig.requireEventTold(t, event, rig.now(), notDelivered, "(`key_taken`)", tellHolder)
 				},
 			}
 		}},

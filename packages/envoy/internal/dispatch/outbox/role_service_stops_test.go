@@ -49,7 +49,7 @@ func TestAnEventRemembersThatATryMayHaveArrived(t *testing.T) {
 		{"refused after a lost answer", maybeStored, false, rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"}, 1, lost},
 		{"refused by its session after a lost answer", maybeStored, false, rolesend.Answer{Outcome: rolesend.EndedByEnvoy, Reason: "recipient_refused"}, 1, []string{notDelivered}},
 		{"kept after a stop while it was on its way", maybeStored, true, stored, 1, lost},
-		{"kept after a stop before it left", unavailable, true, stored, 0, []string{notDelivered, sendAgain}},
+		{"kept after a stop before it left", unavailable, true, stored, 0, []string{notDelivered, tellHolder}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

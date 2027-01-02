@@ -30,8 +30,9 @@ const (
 	// MayHaveArrivedAdvice is what a comment advises about a send that may have arrived.
 	MayHaveArrivedAdvice = "An agent that held this role may have received it and acted on it. " + lookFirst
 
-	lookFirst = "Check whether the work is done before you ask for it again."
-	sendAgain = "To deliver it, find the session that should hold this role, and send it the work again."
+	lookFirst  = "Check whether the work is done before you ask for it again."
+	sendAgain  = "To deliver it, find the session that should hold this role, and send it the work again."
+	tellHolder = "If the role needs to know of it, tell the session that should hold the role."
 )
 
 // UndeliveredSend is a send to a role that ended with no session known to have taken it, as the
@@ -85,6 +86,8 @@ func (s UndeliveredSend) Comment() string {
 		comment += " " + MayHaveArrivedAdvice
 	case s.Arrival != NotDelivered:
 		comment += " An agent may have received it and acted on it. " + lookFirst
+	case s.Role != "" && s.EventID != 0:
+		comment += " " + tellHolder
 	case s.Role != "":
 		comment += " " + sendAgain
 	}
