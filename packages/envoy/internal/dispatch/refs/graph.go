@@ -301,8 +301,9 @@ const EdgesTag = "/* refs.Edges */"
 // node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
 // the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
 // anchored document, and it grew with every block link of that kind in the database. The arm over
-// the node itself (nodeEdges) reads the links that the tables of comments, asks, documents and
-// components hold from those tables, by their keys, and the other links from graph_edges by
+// the node itself (nodeEdges) reads what a comment replies to and answers, and the links that the
+// tables of documents and components hold, from those tables, by their keys, where a comment or an
+// ask stands and who follows an ask from graph_tuples, and the other links from graph_edges by
 // to_kind and to_id, which reach each arm's index.
 //
 // Every arm carries the visibility predicate of the end it answers, bound from the registry

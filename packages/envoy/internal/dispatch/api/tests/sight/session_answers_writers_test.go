@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1611,10 +1612,7 @@ func otherWriterRows() []answersWriterRow {
 		{name: "an edit that adds a first mention to a comment older than the window", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
 			comment := rig.personComment(t, rig.Issue, "The pool needs a resize.")
-			if _, err := rig.Database.Pool.Exec(context.Background(),
-				`update comments set created_at = now() - interval '30 days' where id = $1`, comment.id); err != nil {
-				t.Fatalf("age comment %s past the window: %v", comment.id, err)
-			}
+			facts.ExecItems(t, rig.Database.Pool, `update comments set created_at = now() - interval '30 days' where id = $1`, comment.id)
 			rig.rebase(t)
 			rig.listener.answerSends(rig.session, sendRefused)
 			rig.Write(t, http.MethodPatch, "/api/v1/comments/"+comment.id, map[string]any{
@@ -1663,7 +1661,7 @@ func otherWriterRows() []answersWriterRow {
 			reader, widened := answersReader{session: apitest.AnswersSession}, answersReader{session: apitest.AnswersSession, sinceAgo: 5 * 24 * time.Hour}
 			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{reader, widened}})
 			comment := rig.personComment(t, rig.Issue, "The pool needs a resize.")
-			apitest.SeedExec(t, rig.Database, "age the comment by four days", `update comments set created_at = now() - interval '4 days' where id = $1`, comment.id)
+			facts.ExecItems(t, rig.Database.Pool, `update comments set created_at = now() - interval '4 days' where id = $1`, comment.id)
 			rig.rebase(t)
 			rig.Write(t, http.MethodPatch, "/api/v1/comments/"+comment.id, map[string]any{
 				"body": "The pool needs a resize, [session](dispatch://agent/" + rig.session + ").",
@@ -1685,7 +1683,7 @@ func otherWriterRows() []answersWriterRow {
 			message := rig.IssueMessage(t)
 			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
-			apitest.SeedExec(t, rig.Database, "age the message to an hour inside the oldest start", `update comments set created_at = $2 where id = $1`,
+			facts.ExecItems(t, rig.Database.Pool, `update comments set created_at = $2 where id = $1`,
 				message.id, fake.Now().Add(-conversations.SessionAnswersOldestForTest+time.Hour))
 			rig.rebase(t)
 			rig.requireListedBy(t, oldest, message, true)
@@ -1703,13 +1701,10 @@ func otherWriterRows() []answersWriterRow {
 			rig.editDocument(t, "alice", map[string]string{"op": "delete", "block": "decision"})
 			apitest.SettleDocument(t, rig.Handler, rig.document, rig.Issue, "after-delete")
 			rig.checkListing(t, "the removal of the answered block, which keeps its answer", answer, true)
-			apitest.SeedExec(t, rig.Database, "retract the answer as a settlement before 5858c165d5 did", `
-				update asks
-				set state = 'resolved', answer = null,
-				    resolution = jsonb_build_object(
-				      'kind', 'retracted', 'reason', 'removed from the document in version 3',
-				      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'), 'at', now())
-				where id = $1`, askID)
+			facts.Settle(t, rig.Database.Pool, askID, "resolved", nil, map[string]any{
+				"kind": "retracted", "reason": "removed from the document in version 3",
+				"actor": map[string]string{"kind": "system", "id": "document-settlement"}, "at": time.Now().UTC(),
+			})
 			after := answersReader{session: apitest.AnswersSession, sinceAt: answered.Answer.At.Add(time.Microsecond).UTC().Format(time.RFC3339Nano)}
 			rig.readers = []answersReader{after}
 			rig.rebase(t)
@@ -1750,7 +1745,7 @@ func otherWriterRows() []answersWriterRow {
 			message := rig.IssueMessage(t)
 			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
-			apitest.SeedExec(t, rig.Database, "age the message by four days", `update comments set created_at = $2 where id = $1`,
+			facts.ExecItems(t, rig.Database.Pool, `update comments set created_at = $2 where id = $1`,
 				message.id, fake.Now().Add(-4*24*time.Hour))
 			rig.rebase(t)
 			rig.requireListedBy(t, reader, message, false)
@@ -1771,7 +1766,7 @@ func otherWriterRows() []answersWriterRow {
 			message := rig.IssueMessage(t)
 			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
-			apitest.SeedExec(t, rig.Database, "age the message to an hour inside the oldest start", `update comments set created_at = $2 where id = $1`,
+			facts.ExecItems(t, rig.Database.Pool, `update comments set created_at = $2 where id = $1`,
 				message.id, fake.Now().Add(-conversations.SessionAnswersOldestForTest+time.Hour))
 			rig.rebase(t)
 			rig.requireListedBy(t, oldest, message, true)

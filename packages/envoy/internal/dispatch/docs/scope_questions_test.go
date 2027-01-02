@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -342,9 +343,9 @@ func TestAQuestionThatLeftAfterItsAskCameIsNoLongerNamed(t *testing.T) {
 	}
 }
 
-// TestAThreadOfAMovedAskIsReadInItsNewScope moves an ask of another document into the spec, as
-// issueRestore.moveRows does. Its thread names a question of each document. Where the spec holds a copy
-// of the ask, the ask's name leads to it before and after, so no question of the spec changes.
+// TestAThreadOfAMovedAskIsReadInItsNewScope moves an ask of another document into the spec. Its
+// thread names a question of each document. Where the spec holds a copy of the ask, the ask's name
+// leads to it before and after, so no question of the spec changes.
 func TestAThreadOfAMovedAskIsReadInItsNewScope(t *testing.T) {
 	t.Parallel()
 	for _, copied := range []bool{false, true} {
@@ -370,10 +371,7 @@ func TestAThreadOfAMovedAskIsReadInItsNewScope(t *testing.T) {
 			rig.wantAsk(thread, other, "while the ask is in the other document")
 			rig.wantAsk(reply, other, "while the ask is in the other document")
 
-			if _, err := rig.database.Pool.Exec(ctx, `update asks set block_id = 'moved', block_artifact_id = $2::uuid where id = $1::uuid`,
-				moved, rig.spec); err != nil {
-				t.Fatalf("move the ask into the spec: %v", err)
-			}
+			facts.ExecItems(t, rig.database.Pool, `update asks set block_id = 'moved', block_artifact_id = $2::uuid where id = $1::uuid`, moved, rig.spec)
 			rig.writeVersion(specWith("moved", "q1"))
 			rig.takeEveryMark()
 

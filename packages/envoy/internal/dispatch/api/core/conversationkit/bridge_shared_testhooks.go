@@ -2,18 +2,12 @@
 
 package conversationkit
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-)
-
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
 type CommentReadForTest = CommentRead
 
 const CommentRowQueryForTest = CommentRowQuery
-
-func CommentStoreWriteWrittenForTest(v *CommentStoreWrite) graphstore.Uncaused { return v.Written }
 
 var CommentStoredForTest = CommentStored
 

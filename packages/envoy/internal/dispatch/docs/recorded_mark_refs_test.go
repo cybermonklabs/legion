@@ -75,6 +75,7 @@ func TestRecordedMarkRefsSkipsAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 
 	askID := insertAnchoredAsk(t, service, documentA, "brown")
 	facts.ExecItems(t, database.Pool, `update asks set block_artifact_id = $2 where id = $1`, askID, documentB)
+	facts.LetRowsDiffer(t, database.Pool)
 	insertRecordedMarkRow(t, service, `
 		insert into asks (id, issue_key, author, question, anchor, block_artifact_id)
 		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Ask whose anchor names no document',

@@ -470,6 +470,7 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LetRowsDiffer(t, store.Pool)
 	seedSearchItemsProject(t, store)
 	seedSearchItemsIssue(t, store, 1, "The messages' issue")
 	drainSearchItems(t, store)

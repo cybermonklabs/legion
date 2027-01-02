@@ -199,7 +199,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			}
 			var authored string
 			if err := database.Pool.QueryRow(t.Context(), `select f.found_text,
-				jsonb_build_object('question', k.question, 'options', k.options, 'answer', `+askrows.NodeAnswerJSONOf("k")+`)::text
+				jsonb_build_object('question', k.question, 'options', k.options, 'answer', `+askrows.AnswerOf("k")+`)::text
 				from asks k join `+askrows.Judged(askrows.ID, askrows.FoundText)+` f on f.id = k.id
 				where k.id = $1`, id).Scan(&record.RawSource, &authored); err != nil {
 				t.Fatal(err)

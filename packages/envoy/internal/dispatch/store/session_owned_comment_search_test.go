@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // A comment with no issue and no document, a post of a direct conversation, is in no search source
@@ -23,6 +25,7 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	seedSearchItemsProject(t, store)
 	issue := seedSearchItemsIssue(t, store, 1, "The comments' issue")
 	drainSearchItems(t, store)

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // TestMain makes Production's seeded template before the tests where
@@ -961,5 +962,27 @@ func TestASeedInBatchesLandsOnASchemaWithoutTheFeedTriggers(t *testing.T) {
 	}
 	if resolved := number(t, database, "the resolved issues", `select count(*) from issue_resolved`); resolved == 0 || resolved != corpus.Issues {
 		t.Errorf("%d issues are resolved, the corpus says %d", resolved, corpus.Issues)
+	}
+}
+
+func TestEveryQuestionOfTheBoardFollowsTheGraph(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	facts.DropHandWrittenRows(t, database.Pool)
+	corpus, err := Seed(t.Context(), database.Pool, Scale(1200))
+	if err != nil {
+		t.Fatalf("seed Scale(1200): %v", err)
+	}
+	started := time.Now()
+	if corpus, err = WriteBoard(t.Context(), database.Pool, corpus); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("wrote the board's %d asks and %d read marks in %s", corpus.OpenAsks, corpus.ReadMarks, time.Since(started).Round(time.Millisecond))
+	storetest.RequireItemsFollowTheGraph(t, database)
+	if left := number(t, database, "the schemas by_hand", `select count(*) from pg_namespace where nspname = 'by_hand'`); left != 0 {
+		t.Error("the board left the facts of hand-written rows in a database that had none")
+	}
+	if asked := number(t, database, "the board's asks", `select count(*) from asks where state = 'open' and issue_key is not null`); asked == 0 || asked != corpus.OpenAsks {
+		t.Errorf("the database holds %d asks, the corpus says %d, so the comparison says nothing of them", asked, corpus.OpenAsks)
 	}
 }

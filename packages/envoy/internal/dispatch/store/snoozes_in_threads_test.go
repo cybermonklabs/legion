@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -63,6 +64,7 @@ func bobsThreadRows(t *testing.T, database *store.Store) map[string]map[string]a
 func TestSnoozesMoveIntoThreads(t *testing.T) {
 	t.Parallel()
 	database := store.OpenMigratedTestStoreForTest(t, storetest.MigrationBefore(t, snoozesInThreadsVersion))
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedSnoozedQuestions(t, database)
 	until := map[string]string{
 		snoozedWithPart: "2031-02-03T04:05:06.789+00:00", snoozedAlone: "2032-02-03T04:05:06+00:00",
@@ -172,6 +174,7 @@ func TestEachWriteOfASnoozeReachesTheOtherSide(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			database := store.OpenLatestMigratedTestStore(t)
+			facts.LoadHandWrittenRows(t, database.Pool)
 			seedSnoozedQuestions(t, database)
 			part := bobsThreadRows(t, database)[question]
 			for step, write := range writes {
@@ -223,6 +226,7 @@ func TestSnoozesApartNamesTheQuestionOfAWriteThatATriggerMissed(t *testing.T) {
 		t.Run(missed.trigger, func(t *testing.T) {
 			t.Parallel()
 			database := store.OpenLatestMigratedTestStore(t)
+			facts.LoadHandWrittenRows(t, database.Pool)
 			seedSnoozedQuestions(t, database)
 			if missed.held {
 				newerSnoozeSet.run(t, database, snoozedWithPart, time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -239,6 +243,7 @@ func TestSnoozesApartNamesTheQuestionOfAWriteThatATriggerMissed(t *testing.T) {
 func TestARowWithoutAPartHoldsASnoozeOfAQuestionAlone(t *testing.T) {
 	t.Parallel()
 	database := store.OpenLatestMigratedTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedSnoozedQuestions(t, database)
 	for name, row := range map[string]struct{ values, constraint string }{
 		"nothing":                         {`'ask', null, null, null`, "user_threads_snooze_alone"},

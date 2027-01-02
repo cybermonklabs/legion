@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -407,16 +408,10 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 					t.Fatalf("delete the answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 				}
 				apitest.SettleDocument(t, rig.Handler, rig.Spec, rig.Key, "after-delete")
-				if _, err := rig.Database.Pool.Exec(context.Background(), `
-					update asks
-					set state = 'resolved', answer = null,
-						resolution = jsonb_build_object('kind', 'retracted',
-							'reason', 'removed from the document in version 3',
-							'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'), 'at', now())
-					where id = $1
-				`, askID); err != nil {
-					t.Fatalf("seed the legacy settlement retraction: %v", err)
-				}
+				facts.Settle(t, rig.Database.Pool, askID, "resolved", nil, map[string]any{
+					"kind": "retracted", "reason": "removed from the document in version 3",
+					"actor": map[string]string{"kind": "system", "id": "document-settlement"}, "at": time.Now().UTC(),
+				})
 				after := apitest.LastEventID(t, rig.Database)
 				restoreAskBlock(t, rig.Handler, rig.Spec)
 				apitest.SettleDocument(t, rig.Handler, rig.Spec, rig.Key, "after-restore")

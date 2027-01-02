@@ -22,27 +22,29 @@ import (
 // alone. The facts of the answer name change.Event as their cause. Where change.Held is set, it
 // takes those facts instead, for a caller that appends the event (graphstore.Caused).
 func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change asks.Change) (asks.Ask, error) {
-	var answer *model.AskAnswer
-	var resolution *model.AskResolution
-	var node []struct {
-		Kind   string `json:"kind"`
-		ToKind string `json:"to_kind"`
-		ToID   string `json:"to_id"`
-	}
+	var encoded []byte
 	err := tx.QueryRow(ctx, `
-		select k.answer, k.resolution, `+rows.NodeAnswerColumn("k")+`
+		select `+rows.NodeAnswerColumn("k")+`
 		from asks k where k.id = $1::uuid for no key update of k
-	`, askID).Scan(&answer, &resolution, &node)
+	`, askID).Scan(&encoded)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return asks.Ask{}, fmt.Errorf("settle ask %s: no such ask", askID)
 	}
 	if err != nil {
 		return asks.Ask{}, fmt.Errorf("read what ask %s holds of its answer: %w", askID, err)
 	}
+	held, err := asks.ReadAnswer(askID, change.State, encoded)
+	if err != nil {
+		return asks.Ask{}, err
+	}
 
 	var stated graphstore.Uncaused
 	// The column is null where the ask's row names no node.
-	if node != nil {
+	if encoded != nil {
+		var node []asks.NodeFact
+		if err := json.Unmarshal(encoded, &node); err != nil {
+			return asks.Ask{}, fmt.Errorf("read the facts of ask %s: %w", askID, err)
+		}
 		values, relations := map[string]string{}, map[string][]string{}
 		for _, fact := range node {
 			if fact.ToKind == graphstore.KindValue {
@@ -66,10 +68,10 @@ func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change asks.Chan
 
 	settled := asks.Ask{ID: askID, State: change.State, Answer: change.Answer, Resolution: change.Resolution}
 	if change.KeepAnswer {
-		settled.Answer = answer
+		settled.Answer = held.Answer
 	}
 	if change.KeepResolution {
-		settled.Resolution = resolution
+		settled.Resolution = held.Resolution
 	}
 	newAnswer, err := encodedAnswer(change.Answer)
 	if err != nil {

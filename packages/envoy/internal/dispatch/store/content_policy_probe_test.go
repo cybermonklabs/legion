@@ -153,6 +153,9 @@ func seedContentPolicyProbes(t *testing.T, database *Store, required map[string]
 		}
 		table := *tables[name]
 		table.columns = slices.Clone(table.columns)
+		if name == "asks" || name == "comments" || name == "ask_followers" {
+			table.columns = slices.DeleteFunc(table.columns, func(column seedColumn) bool { return column.name == "node_kind" || column.name == "node_address" })
+		}
 		needed[name] = &table
 		for _, key := range table.keys {
 			add(key.parent)
@@ -377,6 +380,7 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 func TestContentPolicyProofDetectsHiddenRowsFromBroadenedPolicy(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	probes := seedContentPolicyProbes(t, database, map[string]bool{"messages": true})
 	probe := probes[0]
 	ctx := t.Context()

@@ -362,7 +362,7 @@ two_builds_prerequisites \
 pass
 
 begin build
-two_builds_build dispatch-references-two-builds "$head_sha"
+two_builds_build dispatch-references-two-builds
 pass
 
 if [ -z "$sample_file" ]; then

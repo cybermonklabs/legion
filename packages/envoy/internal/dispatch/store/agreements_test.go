@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -31,6 +32,7 @@ func agreementQuestion(n int) string { return fmt.Sprintf("a8000000-0000-4000-80
 
 func seedAgreementQuestions(t *testing.T, database *Store) {
 	t.Helper()
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1, 'SEEDA', 'agreed', 'agreed', 'doc', '{"kind":"user","id":"carol"}')`, agreementDocument)

@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // TestAConversationMovesAndTheKeyFillEndsWithNoTableOfDismissals gives both tables of dismissed conversations other names, so
@@ -14,6 +16,7 @@ import (
 func TestAConversationMovesAndTheKeyFillEndsWithNoTableOfDismissals(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
+	facts.LoadHandWrittenRows(t, db.Pool)
 	seedContentProjects(t, db)
 	changeRow(t, db, messageBridgeOffForTest)
 	changeRow(t, db, `insert into agent_sessions (id, project_key, placed_by_broker) values ('s1', 'SEEDA', true), ('s2', 'SEEDB', true)`)

@@ -233,15 +233,6 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			write: takeOut(alice), removed: "removed_by alice",
 		},
 		{
-			name: "an edit that puts back the block that a browser took out", spec: withBlock, ask: block, state: "open", status: http.StatusOK, events: []string{"artifact.version", "ask.opened of the ask"},
-			decide: func(t *testing.T, issue apitest.OutsideIssue, _ string) {
-				t.Helper()
-				apitest.RemoveBlockAsABrowserDoes(t, rig.documents, issue.Spec, "way")
-				rig.Settle(t, issue.Spec)
-			},
-			write: send(alice, http.MethodPost, "/api/v2/artifacts/{spec}/edits", apitest.OutsideInsert(apitest.OutsideAskBlock("way", "Which way?"))),
-		},
-		{
 			name: "a copy of the question's block in its first wording", spec: withBlock, events: []string{"artifact.created", "artifact.version"},
 			ask: func(t *testing.T, issue apitest.OutsideIssue) string {
 				t.Helper()
@@ -255,11 +246,6 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 				rig.Settle(t, apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact.ID)
 				return nil
 			},
-		},
-		{
-			name: "a reopening of the issue whose close withdrew it", ask: question, state: "open", status: http.StatusOK, events: []string{"ask.opened of the ask", "issue.updated"},
-			decide: func(t *testing.T, issue apitest.OutsideIssue, _ string) { t.Helper(); move(t, issue, "done") },
-			write:  send(alice, http.MethodPatch, "/api/v2/issues/{issue}", map[string]any{"status": "todo"}),
 		},
 		{
 			name: "a close of the issue and its reopening", ask: question, answer: "none", state: "open", status: http.StatusOK,

@@ -410,11 +410,10 @@ func TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName(t *testing.T
 func TestTheLookupPathNamesASessionItLeavesOutOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedIssue(t, database, "T-1", nil)
+	long := strings.Repeat("f", native.NativeSessionIDMaxBytes+1)
+	seedIssue(t, database, "T-1", new("session:"+long))
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	ask := seedAsk(t, database, "T-1", alice, "Ship it?")
-	long := strings.Repeat("f", native.NativeSessionIDMaxBytes+1)
-	seedFollower(t, database, ask, long)
 	seedFollower(t, database, ask, "session-refused")
 	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
 		Payload: map[string]any{"id": ask}})
@@ -428,7 +427,7 @@ func TestTheLookupPathNamesASessionItLeavesOutOnce(t *testing.T) {
 	})
 	stop()
 	lines := slices.Collect(strings.Lines(logs.Lines("past Envoy's bound")))
-	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf("event_id=%d reason=follower bytes=%d", event.ID, len(long))) ||
+	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf("event_id=%d reason=route bytes=%d", event.ID, len(long))) ||
 		strings.Contains(lines[0], long[:64]) {
 		t.Errorf("the log names the left-out session in %.600q, want one line with the event, the reason and the length", lines)
 	}

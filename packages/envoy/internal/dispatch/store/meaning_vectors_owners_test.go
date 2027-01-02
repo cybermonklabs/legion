@@ -69,7 +69,7 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 	if n := count(`select count(*) from meaning_vectors where kind = 'comment_block' and owner_id = $1 and author_kind = 'session'`, comment); n != 1 {
 		t.Fatalf("comment author change produced %d session rows", n)
 	}
-	exec(`update artifacts set project_key = 'MVTO' where id = $1::uuid`, artifact)
+	facts.ExecItems(t, db.Pool, `update artifacts set project_key = 'MVTO' where id = $1::uuid`, artifact)
 	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 		t.Fatal(err)
 	}

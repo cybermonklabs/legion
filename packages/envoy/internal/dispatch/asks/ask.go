@@ -83,6 +83,8 @@ func IDOf(named string) (string, bool) {
 // Columns are the columns of the ask aliased a that Scan reads.
 var Columns, _ = rows.OfTable(rows.Bare)
 
+var columnsBesideFacts, _ = rows.OfTable(rows.BesideFacts)
+
 // placedColumns are Columns and the documents that hold the ask's block, its anchor and its approval
 // request, which scanPlaced reads. A statement that selects them reads from placedFrom.
 var (
@@ -105,23 +107,17 @@ func (e *UndecodableError) Unwrap() error { return e.Err }
 // Scan reads Columns, and into extra the columns that follow them.
 func Scan(row pgx.Row, extra ...any) (Ask, error) {
 	var ask Ask
-	var author, options, anchor, answer, resolution, approval []byte
+	var author, options, anchor, held, approval []byte
 	var editedAt *time.Time
 	targets := append([]any{
 		&ask.ID, &ask.IssueKey, &ask.ArtifactID, &ask.BlockID, &ask.BlockArtifactID, &author, &ask.Question, &options, &ask.Multiple, &ask.Urgency,
-		&anchor, &ask.State, &answer, &resolution, &ask.CreatedAt, &editedAt, &ask.Kind, &approval, &ask.AskedOf, &ask.AskedOfBy, &ask.AskedOfAt,
+		&anchor, &ask.State, &held, &ask.CreatedAt, &editedAt, &ask.Kind, &approval, &ask.AskedOf, &ask.AskedOfBy, &ask.AskedOfAt,
 	}, extra...)
 	if err := row.Scan(targets...); err != nil {
 		return Ask{}, err
 	}
 	if len(anchor) > 0 {
 		ask.Anchor = new(model.Anchor)
-	}
-	if len(answer) > 0 {
-		ask.Answer = new(model.AskAnswer)
-	}
-	if len(resolution) > 0 {
-		ask.Resolution = new(model.AskResolution)
 	}
 	if len(approval) > 0 {
 		ask.Approval = new(model.AskApproval)
@@ -134,8 +130,15 @@ func Scan(row pgx.Row, extra ...any) (Ask, error) {
 		{"author", author, func(stored []byte) error { return json.Unmarshal(stored, &ask.Author) }},
 		{"options", options, func(stored []byte) error { return json.Unmarshal(stored, &ask.Options) }},
 		{"anchor", anchor, func(stored []byte) error { return model.DecodeAnchor(stored, ask.Anchor) }},
-		{"answer", answer, func(stored []byte) error { return json.Unmarshal(stored, ask.Answer) }},
-		{"resolution", resolution, func(stored []byte) error { return json.Unmarshal(stored, ask.Resolution) }},
+		{"answer or resolution", held, func(stored []byte) error {
+			var said struct {
+				Answer     *model.AskAnswer
+				Resolution *model.AskResolution
+			}
+			err := json.Unmarshal(stored, &said)
+			ask.Answer, ask.Resolution = said.Answer, said.Resolution
+			return err
+		}},
 		{"approval", approval, func(stored []byte) error { return json.Unmarshal(stored, ask.Approval) }},
 	} {
 		if len(value.stored) == 0 && value.name != "author" && value.name != "options" {

@@ -89,13 +89,13 @@ func NodeStateOf(ask string) string {
 }
 
 func nodeAnswerTextOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer->>'text' when ` +
+	return `case when ` +
 		nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then ` +
 		nodeValueOf(ask, graphstore.TupleAnswer) + ` end`
 }
 
 func nodeAnswererOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer->>'user' when ` +
+	return `case when ` +
 		nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then ` +
 		nodeRelationOf(ask, graphstore.TupleAnsweredBy) + ` end`
 }
@@ -105,7 +105,7 @@ func nodeAnsweredAtOf(ask string) string {
 }
 
 func nodeAnsweredAtTextOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer->>'at' when ` +
+	return `case when ` +
 		nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then ` +
 		nodeValueOf(ask, graphstore.TupleAnsweredAt) + ` end`
 }
@@ -115,8 +115,7 @@ func firstAnsweredAtTextOf(ask string) string {
 		return alias + `.from_kind = '` + graphstore.KindAsk + `' and ` + alias + `.from_id = ` + ask + `.id::text and ` +
 			alias + `.kind = '` + graphstore.TupleAnsweredAt + `' and ` + alias + `.to_kind = '` + graphstore.KindValue + `'`
 	}
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer->>'at' when ` +
-		nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then (
+	return `case when ` + nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then (
 		select f.to_id from graph_tuples f
 		where ` + answeredAt("f") + ` and f.asserted
 			and f.seq > coalesce((select max(r.seq) from graph_tuples r where ` + answeredAt("r") + ` and not r.asserted), 0)
@@ -124,23 +123,40 @@ func firstAnsweredAtTextOf(ask string) string {
 }
 
 func NodeResolutionOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.resolution when ` +
+	return `case when ` +
 		nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateResolved + `' then (` +
 		nodeValueOf(ask, graphstore.TupleResolution) + `)::jsonb end`
 }
 
-func NodeAnswerJSONOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer when ` +
-		nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then jsonb_build_object(
-			'user', ` + nodeRelationOf(ask, graphstore.TupleAnsweredBy) + `,
-			'selected', coalesce((` + nodeValueOf(ask, graphstore.TupleSelected) + `)::jsonb, '[]'::jsonb),
-			'text', ` + nodeValueOf(ask, graphstore.TupleAnswer) + `,
-			'at', ` + nodeValueOf(ask, graphstore.TupleAnsweredAt) + `) end`
+func heldOf(ask, value string) string {
+	return `(select ` + value + ` from ask_answers held where held.ask_id = ` + ask + `.id)`
+}
+
+// AnswerOf is the answer that the graph holds of the ask, as one JSON object, and null for an ask
+// that is not answered.
+func AnswerOf(ask string) string { return heldOf(ask, `held.answer`) }
+
+func heldPairOf(ask string) string {
+	return heldOf(ask, `jsonb_build_object('answer', held.answer, 'resolution', held.resolution)`)
+}
+
+func answerWordsOf(ask string) string {
+	return `case when ` + ask + `.state = '` + StateAnswered + `' then (
+		select jsonb_build_object('text', max(f.to_id) filter (where f.kind = '` + graphstore.TupleAnswer + `'),
+			'selected', (max(f.to_id) filter (where f.kind = '` + graphstore.TupleSelected + `'))::jsonb)
+		from (` + graphstore.CurrentTupleRead(`t.kind`, `t.kind, t.to_id, t.asserted`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind in ('`+graphstore.TupleAnswer+`', '`+graphstore.TupleSelected+
+			`') and t.to_kind = '`+graphstore.KindValue+`'`) + `) f
+		where f.asserted) end`
+}
+
+func pastHeldPairOf(ask string) string {
+	return `case when ` + ask + `.node_kind is null then ` + heldPairOf(ask) + ` end`
 }
 
 // withdrawnOf is the test that the close of its issue closed the ask.
 func withdrawnOf(ask string) string {
-	return ask + `.state = '` + StateResolved + `' and ` + ask + `.resolution->>'kind' = '` + model.AskResolutionWithdrawn + `'`
+	return ask + `.state = '` + StateResolved + `' and (` + NodeResolutionOf(ask) + `)->>'kind' = '` + model.AskResolutionWithdrawn + `'`
 }
 
 // RestorableOf is the test that a reopen of its issue opens the ask again: a withdrawn one whose

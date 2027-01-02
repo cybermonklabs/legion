@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -152,6 +153,7 @@ func TestBM25CountsBackfillResumesCommittedBatches(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, db.Pool)
 	seedSearchItemsProject(t, db)
 	seedSearchItemsIssue(t, db, 1, "The comments' issue")
 	for _, body := range []string{"First orchard", "Second orchard"} {

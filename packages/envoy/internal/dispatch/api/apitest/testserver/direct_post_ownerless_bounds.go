@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func (rig *DirectPostRig) PrivateProject(t *testing.T, key string) string {
@@ -68,6 +69,7 @@ func (rig *DirectPostRig) BaseShapedPost(t *testing.T) (post, text, reply, reply
 	t.Helper()
 	ctx := context.Background()
 	text, replyText = apitest.DirectText("A base direct message to S"), apitest.DirectText("S's answer the base wrote")
+	facts.LetRowsDiffer(t, rig.Database.Pool)
 	if err := rig.Database.Pool.QueryRow(ctx, `
 		insert into comments (direct_session_id, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', $2, true) returning id::text`,
 		apitest.DirectSession, text).Scan(&post); err != nil {

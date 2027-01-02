@@ -509,7 +509,7 @@ func TestAnAgentReadsNoRunOnceItsPersonLeftAProjectOnItsList(t *testing.T) {
 		w.answer(t, id)
 		if !asker.starts {
 			apitest.SeedExec(t, w.rig.Database, asker.name+" asked the run", `
-				update going_runs set asked_by = (select asked_by from going_requests where id = $2::uuid) where id = $1::uuid`,
+				update going_runs set asked_by = 'session ' || (select author ->> 'id' from going_request_facts where id = $2) where id = $1::uuid`,
 				id, w.ask(t, asker.goingCaller, ""))
 		}
 		return id

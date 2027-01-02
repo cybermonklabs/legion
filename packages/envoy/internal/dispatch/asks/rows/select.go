@@ -43,31 +43,36 @@ const (
 	NodeOpen Column = "node_open"
 	Open     Column = "open"
 
-	// State and Answer are the graph's answer, or the row's for an ask with no node. AnswerText is
-	// the words of Answer.
+	// State, Answer and AnswerText are the ask's state, its answer and the words of its answer as the
+	// graph holds them.
 	State      Column = "state"
 	Answer     Column = "answer"
 	AnswerText Column = "answer_text"
 	// AnsweredBy and AnsweredAt are who gave the graph's answer and when, and null where it has none.
 	AnsweredBy Column = "answered_by"
 	AnsweredAt Column = "answered_at"
-	// RowState, RowAnswer and RowResolution are what the ask's row says, and NodeAnswer every fact
-	// that its node holds of its answer. asks.ReadAnswer reads the row's and the node's together.
-	RowState      Column = "row_state"
-	RowAnswer     Column = "row_answer"
-	RowResolution Column = "row_resolution"
-	NodeAnswer    Column = "node_answer"
+	// RowState is the state that the ask's row says, and NodeAnswer every fact that its node holds of
+	// its answer. asks.ReadAnswer reads the two together.
+	RowState   Column = "row_state"
+	NodeAnswer Column = "node_answer"
+	// Held is the ask's answer and its resolution as the graph holds them, in one JSON object with a
+	// null for what the ask does not have. PastHeld is Held in a read at a past time and null in a
+	// read of the present, for a statement that takes NodeAnswer, which gives no fact at a past time.
+	Held     Column = "held"
+	PastHeld Column = "past_held"
 	// FoundText is the text that Search indexes, with the graph's answer in it, and FoundPieces the
 	// pieces that it is joined from.
 	FoundText   Column = "found_text"
 	FoundPieces Column = "found_pieces"
+	// PresentText is FoundText for a read at a past time that compares each of many asks with its text
+	// of the present. It stands under Now alone: the graph has no fact at a past time.
+	PresentText Column = "present_text"
 
 	// Resolution is the ask's resolution as the graph holds it.
 	Resolution Column = "resolution"
 	// AnsweredAtText is AnsweredAt as it was written, and FirstAnsweredAtText the same of the first
 	// answer that the ask holds since it last held none: a change of the answer leaves it, and an
-	// ask that opens again and takes another answer starts it again. An ask whose row names no node
-	// writes its row's AnsweredAtText.
+	// ask that opens again and takes another answer starts it again.
 	AnsweredAtText      Column = "answered_at_text"
 	FirstAnsweredAtText Column = "first_answered_at_text"
 	// Named is set for an ask whose row names its node.
@@ -117,21 +122,30 @@ const (
 	RequestDocumentPrimary Column = "request_document_primary"
 )
 
-// Bare are the columns of an ask's own row that asks.Scan reads, in its order.
-var Bare = []Column{
-	ID, IssueKey, ArtifactID, BlockID, BlockArtifactID, Author, Question, Options, Multiple, Urgency,
-	Anchor, RowState, RowAnswer, RowResolution, CreatedAt, EditedAt, Kind, Approval, AskedOf, AskedOfBy, AskedOfAt,
+// Bare are the columns of an ask that asks.Scan reads, in its order.
+var Bare = bare(Held)
+
+// BesideFacts are Bare for a statement that takes NodeAnswer too.
+var BesideFacts = bare(PastHeld)
+
+func bare(held Column) []Column {
+	return []Column{
+		ID, IssueKey, ArtifactID, BlockID, BlockArtifactID, Author, Question, Options, Multiple, Urgency,
+		Anchor, RowState, held, CreatedAt, EditedAt, Kind, Approval, AskedOf, AskedOfBy, AskedOfAt,
+	}
 }
 
-// Placed are Bare and the documents that hold the ask's block, its anchor and its approval request.
-var Placed = append(slices.Clone(Bare),
+var documents = []Column{
 	BlockDocument, BlockDocumentSlug, BlockDocumentPrimary,
 	AnchorDocumentProject, AnchorDocumentSlug, AnchorDocumentName, AnchorDocumentPrimary,
 	RequestDocumentProject, RequestDocumentSlug, RequestDocumentName, RequestDocumentPrimary,
-)
+}
+
+// Placed are Bare and the documents that hold the ask's block, its anchor and its approval request.
+var Placed = slices.Concat(Bare, documents)
 
 // Whole are the columns of an ask with all that asks.ScanShown reads of it, in its order.
-var Whole = append(slices.Clone(Placed),
+var Whole = append(slices.Concat(BesideFacts, documents),
 	LastReplyAuthor, LastReplyAt, Turn, Person, NodeAnswer,
 	IssueTitle, IssueStatus, IssueAssignee, IssuePriority, DocumentProject, DocumentSlug, DocumentName,
 )
@@ -269,16 +283,17 @@ var definitions = map[Column]definition{
 	EditedAt:            {sql: `a.edited_at`},
 	Search:              {sql: `a.search`},
 	State:               {sql: NodeStateOf(`a`)},
-	Answer:              {sql: NodeAnswerJSONOf(`a`)},
+	Answer:              {sql: AnswerOf(`a`)},
+	Held:                {sql: heldPairOf(`a`)},
+	PastHeld:            {sql: pastHeldPairOf(`a`)},
 	AnswerText:          {sql: nodeAnswerTextOf(`a`)},
 	Resolution:          {sql: NodeResolutionOf(`a`)},
 	RowState:            {sql: `a.state`},
-	RowAnswer:           {sql: `a.answer`},
-	RowResolution:       {sql: `a.resolution`},
 	NodeAnswer:          {sql: NodeAnswerColumn(`a`)},
 	Named:               {sql: `a.node_kind is not null and a.node_address is not null`},
 	FoundText:           {sql: foundText},
 	FoundPieces:         {sql: foundPieces},
+	PresentText:         {sql: presentText},
 	Restorable:          {sql: RestorableOf(`a`)},
 	RowOpen:             {sql: RowOpenOf(`a`)},
 	NodeOpen:            {sql: nodeOpenOf(`a`)},
@@ -352,7 +367,7 @@ func Seen(viewer string, columns ...Column) string {
 		where `+access.OwnedRowClause(ownerProject, documentSession, viewer), columns)
 }
 
-var presentTables = regexp.MustCompile(`\bfrom (asks|issues|artifacts|projects|comments|graph_tuples|artifact_deletions) `)
+var presentTables = regexp.MustCompile(`\bfrom (asks|ask_answers|ask_follows|issues|artifacts|projects|comments|graph_tuples|artifact_deletions) `)
 
 // Now makes a select of this package read the present tables while the request reads a past time.
 func Now(selected string) string {
@@ -408,7 +423,7 @@ const (
 func FollowersOfUnchecked(ids string) string {
 	return `
 		select f.ask_id::text, f.session_id, f.since
-		from ask_followers f
+		from ask_follows f
 		where f.ask_id = any(` + ids + `)
 		order by f.ask_id, f.since, f.session_id`
 }

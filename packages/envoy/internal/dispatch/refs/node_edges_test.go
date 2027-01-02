@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type nodeEdgesRead struct {
@@ -95,21 +96,28 @@ func TestNodeEdgesReadsTheLinksThatTheViewHolds(t *testing.T) {
 	written := storetest.Open(t)
 	SeedStoreThroughItsWriters(t, context.Background(), written)
 	stated := newBacklinkFixture(t).database
-	for _, statement := range []string{
-		`insert into comments (id, issue_key, author, body) select id, issue_key, author, body from messages on conflict (id) do nothing`,
-		`insert into comments (issue_key, author, body, reply_to) select issue_key, author, 'a reply', id from messages where in_reply_to is null`,
-		`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('comment', '` + ownedStoredComment + `', 'comment', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`,
-		`insert into comments (id, issue_key, author, body, node_kind, node_address)
-			values ('` + ownedStoredComment + `', 'CORE-1', '{"kind":"user","id":"alice"}', 'owned', 'comment', '` + ownedStoredComment + `')`,
-		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select distinct on (t.kind) 'comment', '` + ownedStoredComment + `', t.kind, t.to_kind, t.to_id, now(), t.who, 0, true
-			from graph_tuples t where t.from_kind = 'comment' and t.kind in ('anchored_to', 'owned_by')`,
-	} {
-		if _, err := stated.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("write %s: %v", statement, err)
+	write := func(statements ...string) {
+		t.Helper()
+		for _, statement := range statements {
+			if _, err := stated.Pool.Exec(context.Background(), statement); err != nil {
+				t.Fatalf("write %s: %v", statement, err)
+			}
 		}
 	}
+	write(
+		`insert into comments (id, issue_key, author, body) select id, issue_key, author, body from messages on conflict (id) do nothing`,
+		`insert into comments (issue_key, author, body, reply_to) select issue_key, author, 'a reply', id from messages where in_reply_to is null`,
+	)
+	facts.LoadHandWrittenRows(t, stated.Pool)
+	write(
+		`insert into comments (id, artifact_id, author, body, anchor)
+			select '`+ownedStoredComment+`', id, '{"kind":"user","id":"alice"}', 'owned', jsonb_build_object('artifact_id', id::text)
+			from artifacts where slug = 'notes'`,
+		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+			('comment', '`+ownedStoredComment+`', 'anchored_to', 'artifact', (select ref_key from artifacts where slug = 'spec'), now(), '{"kind":"user","id":"alice"}', 0, true),
+			('comment', '`+ownedStoredComment+`', 'anchored_to', 'artifact', (select ref_key from artifacts where slug = 'spec'), now(), '{"kind":"user","id":"alice"}', 0, false)`,
+		`select public.comment_guard('`+ownedStoredComment+`')`,
+	)
 	if standing := texts(t, context.Background(), stated.Pool, `
 		select g.from_kind || ' ' || g.kind from graph_edges g join graph_tuples t on t.from_kind = g.from_kind and t.from_id = g.from_id and t.kind = g.kind
 		where g.from_kind in ('ask', 'comment') and g.kind in ('anchored_to', 'owned_by', 'followed_by') group by 1 order by 1`); !slices.Equal(standing,

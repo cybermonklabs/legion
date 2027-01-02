@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -138,8 +139,9 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 const stampFileParts = 4
 
 // TestTheReleaseBeforeWritesAfterEachFileOfTheStampsPart1 to Part4: its servers write while the files are applied, and they
-// name no key. A new row and a changed older one get the project of their issue. The parts divide the files, since each landing
-// adds some and a test has 60 s.
+// name no key. A new row and a changed older one get the project of their issue. The guards of a comment wait for the
+// copy of the older messages, which the release before makes, so the test records that copy as done. The parts divide the
+// files, since each landing adds some and a test has 60 s.
 func TestTheReleaseBeforeWritesAfterEachFileOfTheStampsPart1(t *testing.T) {
 	writeAfterEachFileOfTheStamps(t, 0)
 }
@@ -161,6 +163,7 @@ func writeAfterEachFileOfTheStamps(t *testing.T, part int) {
 	const first, want = 20261229080204, "SEEDA SEEDB"
 	last := migrationBefore(t, first)
 	database := openMigratedTestStore(t, last)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	write := func(body string) {
 		changeRow(t, database, `insert into messages (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', $1)`, body)
@@ -178,11 +181,21 @@ func writeAfterEachFileOfTheStamps(t *testing.T, part int) {
 	write("older")
 	files := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(file pgmigrate.Migration) bool { return file.Version < first })
 	from, to := part*len(files)/stampFileParts, (part+1)*len(files)/stampFileParts
+	copied := func(through int) {
+		if last < itemsFactsCorrected && through >= itemsFactsCorrected {
+			before := migrationBefore(t, itemsFactsCorrected)
+			migrateAbove(t, database, last, before)
+			last = before
+			changeRow(t, database, `update moved_posts_copy set done = true`)
+		}
+	}
 	if from > 0 {
+		copied(files[from-1].Version)
 		migrateAbove(t, database, last, files[from-1].Version)
 		last = files[from-1].Version
 	}
 	for _, migration := range files[from:to] {
+		copied(migration.Version)
 		migrateAbove(t, database, last, migration.Version)
 		last = migration.Version
 		write(migration.Name)

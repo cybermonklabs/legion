@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -104,6 +105,7 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, classes := openTestStore(t), contentNewestRegistry()
+			facts.LetRowsDiffer(t, database.Pool)
 			comments := classes["comments"]
 			comments.FixedKeys = fixed.reason
 			classes["comments"] = comments

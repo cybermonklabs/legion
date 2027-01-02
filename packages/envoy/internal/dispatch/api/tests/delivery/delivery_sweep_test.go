@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -560,7 +561,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 
 	goneMentions := rig.StrandMentions(open, unsendable, "10 minutes", false)
 	documentMentions := rig.StrandDocumentMentions(document, unsendable, "9 minutes")
-	rig.Exec(`update artifacts set issue_key = $2 where id = $1::uuid`, document, open)
+	facts.ExecItems(t, database.Pool, `update artifacts set issue_key = $2 where id = $1::uuid`, document, open)
 	closedMessage := apitest.CreateIssueMessage(t, handler, closed, map[string]any{
 		"body": "Status?", "target": "session:s1", "delivery": "steer",
 	}, "alice").ID

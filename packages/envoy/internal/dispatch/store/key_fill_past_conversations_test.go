@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -24,6 +25,7 @@ func TestTheFillOfTheReleaseBeforeEndsPastConversations(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openMigratedTestStore(t, migrationBefore(t, conversationsVersion))
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	changeRow(t, database, messageBridgeOffForTest)
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ('s1', 'SEEDA', true)`)

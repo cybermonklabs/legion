@@ -275,19 +275,13 @@ var PostWriters = []postWriter{
 		}
 	}},
 	{"", "the Ask Rewrite side question", func(t *testing.T, rig *ReleaseOneRig) {
-		ask := rig.writerAsk(t, apitest.RewriteQuestion)
-		rig.Answered(t, "alice's Rewrite", rig.Alice(t, http.MethodPost, "/api/v2/asks/"+ask+"/rewrites", nil))
-		question := rig.waitFrameTo(t, apitest.AskWriter, "/ask/"+ask)
-		rig.Answered(t, "the writer's answer", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/comments/"+question.Post()+"/direct-replies", apitest.SessionAnswer(apitest.AskWriter, apitest.AgentAnswer)))
+		ask, question := rig.RewriteQuestion(t)
+		rig.Answered(t, "the writer's answer", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/comments/"+question+"/direct-replies", apitest.SessionAnswer(apitest.AskWriter, apitest.AgentAnswer)))
 		apitest.WaitAskRewrite(t, rig.Database, ask, model.RewriteRewritten)
-		rig.keep(apitest.FrameRewriteQuestion, question.Post())
+		rig.keep(apitest.FrameRewriteQuestion, question)
 	}},
 	{"", "the Define side question", func(t *testing.T, rig *ReleaseOneRig) {
-		ask := rig.writerAsk(t, apitest.RewriteQuestion+" The store holds it.")
-		defined := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, rig.Answered(t, "alice's Define", rig.Alice(t, http.MethodPost, "/api/v2/definitions",
-			map[string]any{"ask_id": ask, "words": []string{"store"}})))
-		rig.waitFrameOf(t, defined.ID)
-		rig.keep(apitest.FrameDefineQuestion, defined.ID)
+		rig.keep(apitest.FrameDefineQuestion, rig.DefineQuestion(t))
 	}},
 	{"", "the session reply of a delivery callback", func(t *testing.T, rig *ReleaseOneRig) {
 		message := rig.Direct(t, "s-alpha", "btw")
@@ -496,6 +490,22 @@ func (rig *ReleaseOneRig) writerAsk(t *testing.T, question string) string {
 		"question": question, "actor": apitest.SessionActorOf(apitest.AskWriter),
 		"options": []map[string]string{{"label": "Ship it", "description": "Release it today."}, {"label": "Do not file", "description": "Wait."}},
 	}))
+}
+
+func (rig *ReleaseOneRig) RewriteQuestion(t *testing.T) (ask, question string) {
+	t.Helper()
+	ask = rig.writerAsk(t, apitest.RewriteQuestion)
+	rig.Answered(t, "alice's Rewrite", rig.Alice(t, http.MethodPost, "/api/v2/asks/"+ask+"/rewrites", nil))
+	return ask, rig.waitFrameTo(t, apitest.AskWriter, "/ask/"+ask).Post()
+}
+
+func (rig *ReleaseOneRig) DefineQuestion(t *testing.T) string {
+	t.Helper()
+	ask := rig.writerAsk(t, apitest.RewriteQuestion+" The store holds it.")
+	defined := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, rig.Answered(t, "alice's Define", rig.Alice(t, http.MethodPost, "/api/v2/definitions",
+		map[string]any{"ask_id": ask, "words": []string{"store"}})))
+	rig.waitFrameOf(t, defined.ID)
+	return defined.ID
 }
 
 func (rig *ReleaseOneRig) waitFrameTo(t *testing.T, session, words string) apitest.CapturedFrame {

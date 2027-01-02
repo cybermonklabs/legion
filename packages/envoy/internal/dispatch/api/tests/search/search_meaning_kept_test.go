@@ -215,7 +215,9 @@ func writeKeptBase(t testing.TB, handler http.Handler, database *store.Store, de
 	apitest.ProcessAllPending(t, database, filteredEmbedder{})
 	for kind, update := range map[string]string{
 		"issue": `update issues set created_at = $3, updated_at = w.at, title = title from unnest($1::text[], $2::timestamptz[]) as w(id, at) where key = w.id`,
-		"ask":   `update asks set created_at = greatest($3, w.at), edited_at = null from unnest($1::text[], $2::timestamptz[]) as w(id, at) where asks.id = w.id::uuid`,
+		"ask": `with dated as (select w.id, greatest($3, w.at) as at from unnest($1::text[], $2::timestamptz[]) as w(id, at)),
+			made as (update graph_nodes node set made_at = dated.at from dated where node.kind = 'ask' and node.id = dated.id)
+			update asks set created_at = dated.at, edited_at = null from dated where asks.id = dated.id::uuid`,
 	} {
 		var ids []string
 		var at []time.Time

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type keptRecord struct {
@@ -61,6 +62,7 @@ func TestReleaseOnesPruneKeepsAQueuedAttemptsKeptRecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := store.OpenLatestMigratedTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	keptIssue(t, database)
 	const role = "kept-prune"
 	var comment string

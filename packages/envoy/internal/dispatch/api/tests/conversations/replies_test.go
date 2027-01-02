@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
@@ -533,11 +534,7 @@ func TestDirectMessagesNameTheThreadRootsAuthor(t *testing.T) {
 	}
 	apitest.RequireThreadLogins(t, database, "comment.answered", apitest.DecodeBody[model.Message](t, direct).ID, "alice")
 
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comments set author = jsonb_build_object('kind', 'session', 'id', 's0') where id = $1
-	`, root.ID); err != nil {
-		t.Fatalf("rewrite the thread root's author: %v", err)
-	}
+	facts.ExecItems(t, database.Pool, `update comments set author = jsonb_build_object('kind', 'session', 'id', 's0') where id = $1`, root.ID)
 	followUp := reply("And the logs are clean.")
 	if followUp.Code != http.StatusCreated {
 		t.Fatalf("follow-up reply: status=%d body=%s", followUp.Code, followUp.Body.String())

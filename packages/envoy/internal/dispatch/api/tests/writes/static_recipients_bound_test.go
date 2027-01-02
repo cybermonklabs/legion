@@ -24,9 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -99,11 +101,9 @@ func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t
 	}
 	requireNoSessionPastTheBound(t, database)
 
-	follower, longFollower := apitest.RandText(native.NativeSessionIDMaxBytes), apitest.RandText(native.NativeSessionIDMaxBytes+1)
+	follower := apitest.RandText(graphstore.MaxAddressBytes)
 	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
-	for _, session := range []string{follower, longFollower} {
-		apitest.SeedExec(t, database, "a stored follower past the bound of a new one", `insert into ask_followers (ask_id, session_id) values ($1, $2)`, ask.ID, session)
-	}
+	apitest.SeedExec(t, database, "a follower at the bound of a fact's id", `insert into ask_followers (ask_id, session_id) values ($1, $2)`, ask.ID, follower)
 	routeTo("session:" + apitest.RandText(32))
 	reply := comment(map[string]any{"body": "Which pool size do you need?", "ask_id": ask.ID})
 	replied := boundEventOf(t, database, "comment.created", reply)
@@ -111,7 +111,6 @@ func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t
 		t.Errorf("the reply's event records the follower of %d bytes with the reason %q, want %q", len(follower), reason, model.RecipientReasonFollower)
 	}
 	requireNoSessionPastTheBound(t, database)
-	requireOneLeftOutWarning(t, logs, replied, model.RecipientReasonFollower, longFollower)
 	testwait.Until(t, "the outbox to publish the reply's event", func() (published, done bool) {
 		if err := database.Pool.QueryRow(t.Context(), `select published_at is not null from event_delivery where id = $1`, replied).Scan(&published); err != nil {
 			t.Fatalf("read whether event %d is published: %v", replied, err)
@@ -465,7 +464,7 @@ func TestAnAnswerInADirectConversationRecordsNoRecipient(t *testing.T) {
 			_, database, asked, reply, _ := testserver.DirectConversationOn(t, "alice", testserver.TestServerOptions{
 				OutboxPublisher: &apitest.RecordingOutboxPublisher{}, Relay: true,
 			})
-			apitest.SeedExec(t, database, "name who asked", `update comments set author = $2::text::jsonb where id = $1`, asked.ID, asker)
+			facts.SetAuthor(t, database.Pool, "comment", asked.ID, asker)
 			answered := reply("It is on the wiki.")
 			if answered.Code != http.StatusCreated {
 				t.Fatalf("the session answers: status=%d body=%s", answered.Code, answered.Body.String())

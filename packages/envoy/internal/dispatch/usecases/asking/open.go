@@ -103,7 +103,7 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		opening.Beside = func(opened asks.Ask) error {
 			return a.Server.Mention(ctx, tx, ledger, threads.Write{
 				ThreadID: opened.ID, Kind: "ask", ItemKind: "ask", IssueKey: opened.IssueKey, ArtifactID: opened.ArtifactID,
-				ID: opened.ID, At: opened.CreatedAt, Author: who, Question: true,
+				ID: opened.ID, Author: who, Question: true,
 			}, named, &written.People)
 		}
 		opened, event, err := asks.Open(joined, ledger.Asks, lock, opening)

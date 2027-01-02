@@ -206,9 +206,10 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		select k.id::text, coalesce(i.project_key, a.project_key), k.issue_key, k.author::text,
 		       coalesce(k.edited_at, k.created_at), 'ask', k.id::text,
 		       '', '',
-		       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
-		       search_vector('', search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)))::text
+		       search_text(k.question || ' ' || ask_search_suffix(k.options, held.answer)),
+		       search_vector('', search_text(k.question || ' ' || ask_search_suffix(k.options, held.answer)))::text
 		  from asks k
+		  left join lateral (select given.answer from ask_answers given where given.ask_id = k.id limit 1) held on true
 		  left join issues i on i.key = k.issue_key
 		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
 			key: "k.id", keyType: "uuid",

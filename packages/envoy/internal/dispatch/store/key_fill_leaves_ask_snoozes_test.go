@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,6 +37,7 @@ func seedMarksToFill(t *testing.T, db *Store) {
 func TestAQuestionMovesAndTheKeyFillEndsWithNoTableOfSnoozes(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
+	facts.LoadHandWrittenRows(t, db.Pool)
 	seedMarksToFill(t, db)
 	changeRow(t, db, `alter table user_ask_snooze rename to user_ask_snooze_gone`)
 	for what, statement := range map[string]string{
@@ -81,6 +83,7 @@ func TestTheFillOfTheReleaseBeforeEndsPastTheMarks(t *testing.T) {
 	ctx := testwait.Context(t)
 	before := migrationBefore(t, marksMoveVersion)
 	db := openMigratedTestStore(t, before)
+	facts.LoadHandWrittenRows(t, db.Pool)
 	seedMarksToFill(t, db)
 	keyOf := map[string]string{askSnoozes: "project_key", "user_issue_state": "project_key", "user_threads": "subject_project"}
 	tables := slices.Sorted(maps.Keys(keyOf))

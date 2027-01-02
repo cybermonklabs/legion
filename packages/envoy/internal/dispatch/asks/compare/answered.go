@@ -63,9 +63,9 @@ type answered struct {
 
 var answeredByID = `
 	select a.id::text, a.created_at, a.issue_key, a.project_key, coalesce(a.document_slug, ''), a.question, a.options,
-		a.row_state, a.row_answer, a.node_answer
+		a.row_state, a.node_answer
 	from ` + rows.Seen(`$2`, rows.ID, rows.CreatedAt, rows.IssueKey, rows.ProjectKey, rows.DocumentSlug, rows.Question, rows.Options,
-	rows.RowState, rows.RowAnswer, rows.NodeAnswer) + ` a
+	rows.RowState, rows.NodeAnswer) + ` a
 	join projects p on p.key = a.project_key and p.visibility = 'public'
 	where a.id = any($1::uuid[])`
 
@@ -77,20 +77,17 @@ func readAnswered(ctx context.Context, q store.Queryer, viewer model.Viewer, ids
 	held := make(map[string]answered, len(ids))
 	var a answered
 	var project, slug, state string
-	var rowAnswer, nodeAnswer []byte
-	if _, err := pgx.ForEachRow(found, []any{&a.id, &a.asked, &a.issue, &project, &slug, &a.question, &a.options, &state, &rowAnswer, &nodeAnswer}, func() error {
-		ask, err := asks.ReadAnswer(a.id, state, rowAnswer, nodeAnswer)
+	var nodeAnswer []byte
+	if _, err := pgx.ForEachRow(found, []any{&a.id, &a.asked, &a.issue, &project, &slug, &a.question, &a.options, &state, &nodeAnswer}, func() error {
+		ask, err := asks.ReadAnswer(a.id, state, nodeAnswer)
 		if err != nil || ask.State != asks.StateAnswered {
-			return err
-		}
-		if a.own, err = asks.PersonsOwn(a.id, state, rowAnswer, nodeAnswer); err != nil {
 			return err
 		}
 		ref := text.Ref{ID: a.id, Project: project, Document: slug}
 		if a.issue != nil {
 			ref.IssueKey = *a.issue
 		}
-		a.address, a.answer = refs.AskRef(ref), *ask.Answer
+		a.address, a.answer, a.own = refs.AskRef(ref), *ask.Answer, ask.Answer.Act == nil
 		held[a.id] = a
 		return nil
 	}); err != nil {

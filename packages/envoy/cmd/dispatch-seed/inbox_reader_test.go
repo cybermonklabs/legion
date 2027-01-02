@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // TestInboxReaderSeedsTheReadersInbox seeds the expert-press profile with a small Inbox reader,
@@ -39,11 +40,13 @@ func TestInboxReaderSeedsTheReadersInbox(t *testing.T) {
 	}
 	ctx := t.Context()
 	database := storetest.Open(t)
+	facts.DropHandWrittenRows(t, database.Pool)
 	output := seedOutputFile(t, 1)
 	var report bytes.Buffer
 	if _, err := seed(ctx, database, small, io.MultiWriter(&report, output)); err != nil {
 		t.Fatalf("seed: %v\n%s", err, report.String())
 	}
+	storetest.RequireItemsFollowTheGraph(t, database)
 	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full')`, reader); err != nil {
 		t.Fatalf("register the Inbox reader: %v", err)
 	}

@@ -163,32 +163,32 @@ func runWhileTheNewerBuildIsAway(t *testing.T, steps []oneSourceStep, copied ...
 
 func TestTwoBuildsWriteCommentsInTurnAsTheOlderAlone(t *testing.T) {
 	t.Parallel()
-	runInTurn(t, commentSteps(), "comments")
+	runInTurn(t, commentSteps(), "comments", "user_threads")
 }
 
 func TestTwoBuildsWriteCommentsAtOnceAsTheOlderAlone(t *testing.T) {
 	t.Parallel()
-	runAtOnce(t, commentSteps(), "comments")
+	runAtOnce(t, commentSteps(), "comments", "user_threads")
 }
 
 func TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone(t *testing.T) {
 	t.Parallel()
-	runWhileTheNewerBuildIsAway(t, commentSteps(), "comments")
+	runWhileTheNewerBuildIsAway(t, commentSteps(), "comments", "user_threads")
 }
 
 func TestTwoBuildsAnswerQuestionsInTurnAsTheOlderAlone(t *testing.T) {
 	t.Parallel()
-	runInTurn(t, questionSteps(), "asks")
+	runInTurn(t, questionSteps(), "asks", "user_threads")
 }
 
 func TestTwoBuildsAnswerQuestionsAtOnceAsTheOlderAlone(t *testing.T) {
 	t.Parallel()
-	runAtOnce(t, questionSteps(), "asks")
+	runAtOnce(t, questionSteps(), "asks", "user_threads")
 }
 
 func TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone(t *testing.T) {
 	t.Parallel()
-	runWhileTheNewerBuildIsAway(t, questionSteps(), "asks")
+	runWhileTheNewerBuildIsAway(t, questionSteps(), "asks", "user_threads")
 }
 
 func TestTwoBuildsServeTheCommandBarInTurnAsTheOlderAlone(t *testing.T) {

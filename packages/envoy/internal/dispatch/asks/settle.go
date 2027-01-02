@@ -213,7 +213,7 @@ func readHeldAnswer(ctx context.Context, q store.Queryer, askID string) (heldAns
 
 func heldAnswerStatement() string {
 	return `
-		select k.node_kind is not null, k.answer, k.resolution,
+		select k.node_kind is not null,
 		       coalesce((select jsonb_object_agg(v.kind, v.to_id) from (
 		           select distinct on (t.kind) t.kind, t.to_id, t.asserted
 		           from graph_tuples t
@@ -235,25 +235,13 @@ func heldAnswerArguments(askID string) []any {
 
 func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
 	held := heldAnswer{values: map[string]string{}, relations: map[string][]string{}}
-	var values, relations, storedAnswer, storedResolution []byte
-	err := row.Scan(&held.marked, &storedAnswer, &storedResolution, &values, &relations)
+	var values, relations []byte
+	err := row.Scan(&held.marked, &values, &relations)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return heldAnswer{}, fmt.Errorf("settle ask %s: no such ask", askID)
 	}
 	if err != nil {
 		return heldAnswer{}, fmt.Errorf("read what ask %s holds of its answer: %w", askID, err)
-	}
-	if len(storedAnswer) > 0 {
-		held.answer = &model.AskAnswer{}
-		if err := json.Unmarshal(storedAnswer, held.answer); err != nil {
-			return heldAnswer{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
-		}
-	}
-	if len(storedResolution) > 0 {
-		held.resolution = &model.AskResolution{}
-		if err := json.Unmarshal(storedResolution, held.resolution); err != nil {
-			return heldAnswer{}, fmt.Errorf("decode the resolution of ask %s: %w", askID, err)
-		}
 	}
 	if err := json.Unmarshal(values, &held.values); err != nil {
 		return heldAnswer{}, fmt.Errorf("read the answer values of ask %s: %w", askID, err)
@@ -262,9 +250,21 @@ func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
 	if err := json.Unmarshal(relations, &pairs); err != nil {
 		return heldAnswer{}, fmt.Errorf("read the answer relations of ask %s: %w", askID, err)
 	}
+	node := NodeAnswer{Named: true}
+	for kind, value := range held.values {
+		if err := node.Read(kind, value); err != nil {
+			return heldAnswer{}, fmt.Errorf("read what ask %s holds of its answer: %w", askID, err)
+		}
+	}
 	for _, pair := range pairs {
 		held.relations[pair[0]] = append(held.relations[pair[0]], pair[1])
+		if err := node.Read(pair[0], pair[1]); err != nil {
+			return heldAnswer{}, fmt.Errorf("read what ask %s holds of its answer: %w", askID, err)
+		}
 	}
+	var ask Ask
+	node.ApplyTo(&ask)
+	held.answer, held.resolution = ask.Answer, ask.Resolution
 	return held, nil
 }
 
@@ -433,26 +433,18 @@ func (n NodeAnswer) ApplyTo(ask *Ask) {
 	if !n.Named {
 		return
 	}
-	row := ask.Answer
 	ask.State, ask.Answer, ask.Resolution = StateOpen, nil, nil
 	if n.State != "" {
 		ask.State = n.State
 	}
 	switch ask.State {
 	case StateAnswered:
-		answer := &model.AskAnswer{Selected: append([]string{}, n.Selected...), Text: n.Answer, User: n.AnsweredBy}
+		answer := &model.AskAnswer{Selected: append([]string{}, n.Selected...), Text: n.Answer, User: n.AnsweredBy, Act: n.Act}
 		if n.AnsweredAt != nil {
 			answer.At = *n.AnsweredAt
-		}
-		if row != nil && n.Gave(*row) {
-			answer.Act = row.Act
 		}
 		ask.Answer = answer
 	case StateResolved:
 		ask.Resolution = n.Resolution
 	}
-}
-
-func (n NodeAnswer) Gave(answer model.AskAnswer) bool {
-	return n.AnsweredAt != nil && n.AnsweredAt.Equal(answer.At) && n.AnsweredBy == AnswererOf(answer)
 }

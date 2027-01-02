@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -64,6 +66,7 @@ func requireFollowLinks(t *testing.T, db *Store, when, session string, want ...f
 
 func seedFollowedComments(t *testing.T, db *Store) {
 	t.Helper()
+	facts.LoadHandWrittenRows(t, db.Pool)
 	ctx := t.Context()
 	execFixture(t, ctx, db, "the project", `insert into projects (key, name, default_assignee) values ('FLW', 'Follows', 'alice@example.com')`)
 	execFixture(t, ctx, db, "the issue", `

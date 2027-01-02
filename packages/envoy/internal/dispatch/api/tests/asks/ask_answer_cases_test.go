@@ -3,7 +3,6 @@
 package asks_test
 
 import (
-	"context"
 	"net/http"
 	"testing"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/answercases"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
@@ -53,14 +53,11 @@ func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 			requireLine(c.Name, ask.ID, "as the ask's node holds it", want)
 		}
 
-		taken, err := database.Pool.Exec(context.Background(), `
-			update asks set node_kind = null, node_address = null,
-			       answer = answer || jsonb_build_object('selected', $2::text::jsonb, 'text', $3::text::jsonb)
-			 where id = $1::uuid and node_kind is not null
-		`, ask.ID, string(c.Selected), string(c.Text))
-		if err != nil || taken.RowsAffected() != 1 {
-			t.Fatalf("%s: hold the answer on the ask's row alone: %d rows (%v), want the one row, which named its node", c.Name, taken.RowsAffected(), err)
+		if stored := facts.ExecItems(t, database.Pool, `
+			update asks set answer = answer || jsonb_build_object('selected', $2::text::jsonb, 'text', $3::text::jsonb) where id = $1::uuid
+		`, ask.ID, string(c.Selected), string(c.Text)); stored.RowsAffected() != 1 {
+			t.Fatalf("%s: store the answer as the case writes it: %d rows, want one", c.Name, stored.RowsAffected())
 		}
-		requireLine(c.Name, ask.ID, "as the ask's row alone holds it", want)
+		requireLine(c.Name, ask.ID, "as the case stores it", want)
 	}
 }

@@ -22,8 +22,8 @@ type Unsent struct {
 	origins text.Origins
 	known   map[string]known
 	// added is the asks that this transaction opens, whose rows and ask.opened events no table
-	// holds before the queue goes, each with whether its node is marked.
-	added       map[string]bool
+	// holds before the queue goes.
+	added       map[string]struct{}
 	settled     map[string]settlement
 	settleReads map[string]*heldAnswerRead
 	parts       map[string]refs.ItemIndex
@@ -90,11 +90,11 @@ func (u *Unsent) remember(ask known) {
 	u.known[ask.ask.ID] = ask
 }
 
-func (u *Unsent) open(ask Ask, scope, project string, marked bool) {
+func (u *Unsent) open(ask Ask, scope, project string) {
 	if u.added == nil {
-		u.added = make(map[string]bool, 1)
+		u.added = make(map[string]struct{}, 1)
 	}
-	u.added[ask.ID] = marked
+	u.added[ask.ID] = struct{}{}
 	u.change(known{ask: ask, scope: scope, project: project})
 }
 
@@ -127,8 +127,8 @@ func (u *Unsent) planSettle(ctx context.Context, askID string, change Change) (s
 	var err error
 	if earlier, planned := u.settled[askID]; planned {
 		settled, err = planSettleAfter(earlier, change)
-	} else if marked, opening := u.added[askID]; opening {
-		settled, err = planSettle(askID, change, heldAnswer{marked: marked})
+	} else if u.isOpening(askID) {
+		settled, err = planSettle(askID, change, heldAnswer{marked: true})
 	} else if read, ahead := u.settleReads[askID]; ahead {
 		delete(u.settleReads, askID)
 		settled, err = read.planSettle(change)

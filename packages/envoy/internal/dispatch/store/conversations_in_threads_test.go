@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -46,6 +47,7 @@ func TestDismissedConversationsMoveIntoThreads(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := store.OpenMigratedTestStoreForTest(t, storetest.MigrationBefore(t, conversationsVersion))
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedConversationAgent(t, database)
 	writeConversation(t, database, `insert into issues (key, project_key, number, title, created_by, rank)
 		values ('TALKS-1', 'TALKS', 1, 'One', '{"kind":"user","id":"alice"}', 'U')`)
@@ -89,6 +91,7 @@ func TestDismissedConversationsMoveIntoThreads(t *testing.T) {
 func TestACopyThatChangesADismissalStopsTheMigration(t *testing.T) {
 	t.Parallel()
 	database := store.OpenMigratedTestStoreForTest(t, storetest.MigrationBefore(t, conversationsVersion))
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedConversationAgent(t, database)
 	writeConversation(t, database, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ('alice', $1, '2026-12-02Z')`,
 		firstPostOf(t, database, "alice"))
@@ -164,6 +167,7 @@ func conversationHeld(t *testing.T, database *store.Store, root string) string {
 func TestEachWriteOfAConversationReachesTheOtherSide(t *testing.T) {
 	t.Parallel()
 	database := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedConversationAgent(t, database)
 	conversation := func() string {
 		root := firstPostOf(t, database, "alice")
@@ -255,6 +259,7 @@ func TestAReadReplyOfASecondAgentStaysReadOnBothBuilds(t *testing.T) {
 			  and m.created_at <= (select read_through from user_agent_read where login = 'alice' and session_id = 's2')`
 	)
 	database := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedConversationAgent(t, database)
 	writeConversation(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ('s2', 'TALKS', true)`)
 	root := firstPostOf(t, database, "alice")
@@ -292,6 +297,7 @@ func TestALateReplyMovesTheTimeBack(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			database := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+			facts.LoadHandWrittenRows(t, database.Pool)
 			seedConversationAgent(t, database)
 			root := firstPostOf(t, database, "alice")
 			for _, hour := range []string{"10", "11", "12"} {

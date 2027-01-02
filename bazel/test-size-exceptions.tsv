@@ -741,7 +741,7 @@
 //packages/envoy/internal/dispatch/architecture/notes:notes_test_shard_1	medium	long	600	//packages/envoy/internal/dispatch/architecture/notes:notes_test
 //packages/envoy/internal/dispatch/architecture:architecture_alone_test	medium	long	600
 //packages/envoy/internal/dispatch/architecture:architecture_test_shard_1	medium	moderate	-	//packages/envoy/internal/dispatch/architecture:architecture_test
-//packages/envoy/internal/dispatch/asof:asof_test	medium	moderate	-
+//packages/envoy/internal/dispatch/asof:asof_test_shard_1	medium	moderate	-	//packages/envoy/internal/dispatch/asof:asof_test
 //packages/envoy/internal/dispatch/boardrank:boardrank_test	medium	moderate	-
 //packages/envoy/internal/dispatch/brokertokens:brokertokens_test	medium	moderate	-
 //packages/envoy/internal/dispatch/bytelru:bytelru_test	medium	moderate	-

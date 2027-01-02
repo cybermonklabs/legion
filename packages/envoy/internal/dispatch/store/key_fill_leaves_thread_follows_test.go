@@ -62,6 +62,7 @@ func requireProjectsOfFollowedThread(t *testing.T, db *Store, when string, want 
 func TestAThreadMovesAndTheKeyFillEndsWithNoTableOfFollows(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
+	facts.LetRowsDiffer(t, db.Pool)
 	seedFollowedThreadToMove(t, db)
 	requireProjectsOfFollowedThread(t, db, "at first", map[string]string{threadFollows: "FLW", "comment_mentions": "FLW"})
 	changeRow(t, db, `alter table comment_thread_follows rename to comment_thread_follows_gone`)

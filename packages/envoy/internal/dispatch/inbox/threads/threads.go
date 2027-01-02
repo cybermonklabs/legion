@@ -3,8 +3,6 @@
 package threads
 
 import (
-	"time"
-
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/marks"
@@ -22,16 +20,17 @@ type Write struct {
 	IssueKey   *string
 	ArtifactID *string
 	ID         string
-	At         time.Time
 	Author     model.Actor
 	Question   bool
 	BodyPeople []string
 }
 
 // Record queues enrollment after the triggering write and before the event reads the
-// thread's participants. A row that gives its person a part in the thread keeps its marks and version, which the
-// participation trigger moves. A row without a read_through takes the read_through, replied_at and last_reply_id of a
-// new row, and keeps the rest. The database works out unread again.
+// thread's participants. A new row states -infinity for its times, and a trigger puts those of the
+// stored item in their place, so the item has to be written first. A row that gives its person a
+// part in the thread keeps its marks and version, which the participation trigger moves. A row
+// without a read_through takes the read_through, replied_at and last_reply_id of a new row, and
+// keeps the rest.
 // result receives the eligible people in request order and the first unknown explicit target, if any.
 func Record(b *store.WriteBatch, write Write, people, explicit []string, result func([]string, *string) error) {
 	if len(people) == 0 {
@@ -51,7 +50,7 @@ func Record(b *store.WriteBatch, write Write, people, explicit []string, result 
 		bodyPeople = people
 	}
 	b.Queue("record person mentions", recordSQL, people, explicit, writer, write.ThreadID,
-		write.Kind, write.IssueKey, write.ArtifactID, write.At, id, write.ItemKind, write.ID, actor, bodyPeople).QueryRow(func(row pgx.Row) error {
+		write.Kind, write.IssueKey, write.ArtifactID, id, write.ItemKind, write.ID, actor, bodyPeople).QueryRow(func(row pgx.Row) error {
 		var reached []string
 		var unknown *string
 		if err := row.Scan(&reached, &unknown); err != nil {
@@ -74,7 +73,7 @@ const mentionCandidatesSQL = `
 
 var enrolReachedSQL = marks.EnrolSQL("(select login, project_key from reached where not exists (select from unknown)) reached", marks.Enrolment{
 	Thread: "$4::uuid", Kind: "$5::text", IssueKey: "$6::text",
-	ArtifactID: "case when $6::text is null then $7::uuid end", At: "$8::timestamptz", Write: "$9::uuid",
+	ArtifactID: "case when $6::text is null then $7::uuid end", At: "'-infinity'::timestamptz", Write: "$8::uuid",
 })
 
 var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
@@ -90,12 +89,12 @@ var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
 	), enrolled as (` + enrolReachedSQL + `
 	), named_people as (
 		insert into item_person_mentions (comment_id, ask_id, login, writer)
-		select case when $10::text = 'comment' then $11::uuid end,
-		       case when $10::text = 'ask' then $11::uuid end,
-		       login, $12::jsonb
+		select case when $9::text = 'comment' then $10::uuid end,
+		       case when $9::text = 'ask' then $10::uuid end,
+		       login, $11::jsonb
 		from candidates
 		where email is not null and login <> $3::text
-		  and (login = any($13::text[]) or login in (select login from reached))
+		  and (login = any($12::text[]) or login in (select login from reached))
 		  and exists (select from project) and not exists (select from unknown)
 		on conflict do nothing
 	)

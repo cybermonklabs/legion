@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // seedOwnerlessEventItems makes one item of each kind that an event without an owner can be about, in SEEDA and in SEEDB.
@@ -78,6 +80,7 @@ func changeEventsStamp(t *testing.T, database *Store, change func(events *RowSec
 func TestAnEventWithoutAnOwnerIsReadWithItsItem(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	seedOwnerlessEventItems(t, database)
 	aboutNoProject := []string{"access_group.changed", "github_repository.invalidated", "priority.updated"}
 	write := func(t *testing.T, eventType string, side int) {
@@ -146,6 +149,7 @@ func TestAnEventWithoutAnOwnerIsReadWithItsItem(t *testing.T) {
 func TestAnEventOfAnUndeclaredTypeIsReadByWhoeverSeesEveryProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	seedOwnerlessEventItems(t, database)
 	const write = `insert into events (type, actor, payload, notify, seq)
 		select 'nobody.declared', actor, '{"issue": "KEYCASE-2", "title": "other source control"}', false, 0
@@ -195,6 +199,7 @@ func TestAnEventOfAnUndeclaredTypeIsReadByWhoeverSeesEveryProject(t *testing.T) 
 func TestANoticeIsReadByWhoeverSeesEveryProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	seedOwnerlessEventItems(t, database)
 	named := func(first int) string {
 		return fmt.Sprintf(`insert into events (id, type, issue_key, actor, payload, notify, seq) overriding system value values

@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -451,6 +452,7 @@ func openKeyFillProof(t *testing.T, fills []keyFill) keyFillProof {
 		stored = append(stored, clone.relation)
 	}
 	slices.Sort(stored)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	seedContentCatalog(t, database, slices.Compact(stored))
 	ctx := testwait.Context(t)

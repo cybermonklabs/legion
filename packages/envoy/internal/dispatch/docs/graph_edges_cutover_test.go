@@ -15,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -34,13 +33,10 @@ type graphEdgesArm struct {
 	relation string
 	fate     string
 	projects string
-	renders  string
 	text     string
 }
 
 const movedArmsDeletedBy = "the child that moves issues and their documents"
-
-const askArmsDeletedBy = "the root's own pull request"
 
 const membershipArmFate = "a block's part_of its document for a row that carries its node, which the row itself states; it stays"
 
@@ -49,15 +45,10 @@ var graphEdgesArms = []graphEdgesArm{
 	{relation: "issues", fate: "child_of; the change that makes an issue's relations typed edges takes it"},
 	{relation: "issue_links", fate: "blocked_by; the change that makes an issue's relations typed edges takes it"},
 	{relation: "artifacts", fate: "attached_to; no child has moved it"},
-	{relation: "asks", projects: "ask", renders: "anchored_to", fate: "an ask's anchored_to; the store answers it for a row that carries its node, and " + askArmsDeletedBy + " deletes this arm"},
-	{relation: "comments", projects: "comment", renders: "anchored_to", fate: "a comment's anchored_to; the store answers it for a row that carries its node, and " + movedArmsDeletedBy + " deletes this arm"},
-	{relation: "asks", projects: "ask", renders: "owned_by", fate: "an ask's owned_by; the store answers it for a row that carries its node, and " + askArmsDeletedBy + " deletes this arm"},
-	{relation: "comments", projects: "comment", renders: "owned_by", fate: "a comment's owned_by; the store answers it for a row that carries its node, and " + movedArmsDeletedBy + " deletes this arm"},
 	{relation: "comments", fate: "a reply's replies_to its thread; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "comments", fate: "a reply's answers; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "comments", fate: "a reply's replies_to an ask; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "messages", fate: "a message's replies_to; the child that moves the inbox, the messages and the read state writes it"},
-	{relation: "ask_followers", projects: "ask_follower", renders: "followed_by", fate: "followed_by; the store answers it for a row that carries its ask's node, and " + askArmsDeletedBy + " deletes this arm"},
 	{relation: "components", fate: "a component's part_of; no child has moved it"},
 	{relation: "component_depends", fate: "depends_on; no child has moved it"},
 	{relation: "issue_component_members", fate: "affects; no child has moved it"},
@@ -73,7 +64,7 @@ var graphEdgesArms = []graphEdgesArm{
 	{relation: "comments", fate: "a reply's replies_to a comment's block; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "comments", fate: "a reply's replies_to an ask's part; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "messages", fate: "a message's replies_to a message's block; the child that moves the inbox, the messages and the read state writes it"},
-	{relation: "graph_tuples", fate: "the store itself, which answers an edge of a moved kind while the row that names it carries its node, and the store's own relations, which no row projects; it stays"},
+	{relation: "graph_tuples", fate: "the store itself, which answers a block's edge while the row that names it carries its node, and every edge of a comment or an ask that it holds, and the store's own relations, which no row projects; it stays"},
 	{relation: "graph_tuples", fate: "the store's own relations out of a finding of a lens, answered as a lens_block; it stays"},
 }
 
@@ -111,34 +102,35 @@ const projectedCountedEdges = "projected_counted_graph_edges"
 // The arm list is read back out of the catalogue, split on its top-level UNION ALL and compared
 // with the one declared above, so no arm over a source column can be added anywhere in this branch
 // without this test naming it, and the list is printed with the child that deletes each arm that
-// remains. Each of the four arms over a moved kind is held to its `node_kind is null` test and to
+// remains. Each of the two arms over a moved kind is held to its `node_kind is null` test and to
 // the child that deletes it, and the tuple arm to its join to each projection table it reads;
 // no arm may read a table that decides the switch by kind.
 //
 // Every reading reads the whole view, projectedGraphEdges over the same rows, which is the view's
-// own arms over the projection tables with their `node_kind is null` tests taken out, and each of
-// the four arms, the arm over the document_blocks rows that carry their node and the tuple arm on
-// their own. The whole view must equal projectedGraphEdges, row for row with each row's time and
-// causing write. Each row of a moved kind goes to exactly one arm, decided by its own projection
-// row: the four arms answer exactly the rows whose row carries no node. Of those whose row carries
-// it, the arm over document_blocks answers exactly a block's part_of its document, and the tuple
-// arm exactly the rest, so neither answers an edge whose row is gone or names no node. Beside them the
-// tuple arm answers its class `store`, the relations the store holds with no projection row behind
+// own arms over the projection tables with their `node_kind is null` tests taken out and, beside
+// them, each document that a comments row quotes or belongs to, which no arm over comments reads,
+// and each of the two arms, the arm over the document_blocks rows that carry their node and the
+// tuple arm on their own. The whole view must equal projectedGraphEdges, row for row with each row's
+// time and causing write. Each row of a moved kind goes to exactly one arm, decided by its own
+// projection row: the two arms answer exactly the rows whose row carries no node. Of those whose row
+// carries it, the arm over document_blocks answers exactly a block's part_of its document, and the
+// tuple arm exactly the rest, so neither answers an edge whose row is gone or names no node. Beside
+// them the tuple arm answers each document that a comment quotes or belongs to, since each comment
+// has its node, and its class `store`, the relations the store holds with no projection row behind
 // them: one tuple of each such kind, and a part_of out of a lens, which the fixture states, and in
 // every reading exactly those, from the tuple arm alone. Every reading counts as well: for every
 // node kind its arm table declares, refs.BacklinkCounts must answer what a count over
 // projectedGraphEdges and the rows of the class `store` beside it answers, at every id of the kind
 // an edge of that view, a tuple or a block reference points at and at one id nothing points at.
 //
-// The readings, in order. Before the backfill, one document's rows and the comments name no node
-// beside documents the index wrote, and each of the four arms answers rows of its own. After the
-// backfill every row is stamped, the four arms answer nothing and the two other arms answer every
-// row, and the whole view is the reading before it. A comment and a block reference then written as
-// the previous release writes them, naming no node, come from their old arms. Then the rollback:
-// a stamped block row, a stamped block reference and a stamped comment deleted with no
-// retraction, as a build of the previous release deletes them, answer from no arm; a second
-// stamped block row and block reference deleted and written again naming no node answer once
-// each, from the old arm. The store census then reports a difference for each of the three
+// The readings, in order. Before the backfill, one document's rows name no node beside documents
+// the index wrote, and each of the two arms answers rows of its own. After the backfill every row
+// is stamped, the two arms answer nothing and the two other arms answer every row, and the whole
+// view is the reading before it. A block reference then written as the previous release writes it,
+// naming no node, comes from its old arm. Then the rollback: a stamped block row and a stamped block
+// reference deleted with no retraction, as a build of the previous release deletes them, answer from
+// no arm; a second stamped block row and block reference deleted and written again naming no node
+// answer once each, from the old arm. The store census then reports a difference for each of the two
 // deleted rows, which is what the release that deletes an old arm reads first.
 //
 // Last, the announcement: a build of the previous release announced itself naming only its
@@ -158,7 +150,7 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 			"write the kind's tuples and let the store's own arm answer it, or declare the new arm here with the child that takes it.",
 			armRelations(read), want)
 	}
-	moved := movedArms(t, read, movedArmsDeletedBy, 4)
+	moved := movedArms(t, read, 2)
 	membership, tuple := membershipArm(t, read), tupleArm(t, read)
 	createProjectedGraphEdges(t, database, read)
 
@@ -219,11 +211,11 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 		requireAnsweredOnceByItsOldArm(t, "a row the previous release wrote", beside, moved, edge)
 	}
 
-	deleted, rewritten := rollBackAsThePreviousRelease(t, database, fixture)
+	deleted, rewritten := rollBackAsThePreviousRelease(t, database)
 	rolledBack := readEachArm(t, database, "after the rollback", moved, membership, tuple, fixture.stored)
 	for _, edge := range deleted {
 		if view, arms, marked := rolledBack.answering(edge); view != 0 || marked != 0 || slices.ContainsFunc(arms, func(n int) bool { return n != 0 }) {
-			t.Errorf("after the rollback the view answers the deleted row %s %d times (the four arms %v, the arms of a row that carries its node %d), want no arm: a build of the previous release deleted it",
+			t.Errorf("after the rollback the view answers the deleted row %s %d times (the two arms %v, the arms of a row that carries its node %d), want no arm: a build of the previous release deleted it",
 				edge, view, arms, marked)
 		}
 	}
@@ -244,7 +236,7 @@ var nodelessRowTest = regexp.MustCompile(`(?:([a-z_]+)\.)?node_kind IS NULL`)
 
 var switchedByKind = regexp.MustCompile(`graph_store_cutover`)
 
-func movedArms(t *testing.T, read []graphEdgesArm, deletedBy string, want int) []movedArm {
+func movedArms(t *testing.T, read []graphEdgesArm, want int) []movedArm {
 	t.Helper()
 	for index, arm := range read {
 		if switchedByKind.MatchString(arm.text) {
@@ -258,22 +250,19 @@ func movedArms(t *testing.T, read []graphEdgesArm, deletedBy string, want int) [
 			continue
 		}
 		arm := read[index]
-		arm.fate, arm.projects, arm.renders = declared.fate, declared.projects, declared.renders
+		arm.fate, arm.projects = declared.fate, declared.projects
 		if !nodelessRowTest.MatchString(arm.text) {
 			t.Errorf("arm %d (%s) over the moved kind %s carries no `node_kind is null` test, so it answers rows the store answers too:\n%s",
 				index+1, arm.relation, declared.projects, arm.text)
 		}
-		if !strings.Contains(declared.fate, movedArmsDeletedBy) && !strings.Contains(declared.fate, askArmsDeletedBy) {
-			t.Errorf("arm %d (%s) over the moved kind %s is declared with the fate %q, which names neither %s nor %s, the children that delete the moved arms",
-				index+1, arm.relation, declared.projects, declared.fate, movedArmsDeletedBy, askArmsDeletedBy)
-		}
-		if !strings.Contains(declared.fate, deletedBy) {
-			continue
+		if !strings.Contains(declared.fate, movedArmsDeletedBy) {
+			t.Errorf("arm %d (%s) over the moved kind %s is declared with the fate %q, which does not name %s, which deletes the moved arms",
+				index+1, arm.relation, declared.projects, declared.fate, movedArmsDeletedBy)
 		}
 		moved = append(moved, movedArm{place: index + 1, graphEdgesArm: arm})
 	}
 	if len(moved) != want {
-		t.Fatalf("this test declares %d arms over a moved kind that %s deletes, want %d", len(moved), deletedBy, want)
+		t.Fatalf("this test declares %d arms over a moved kind, want %d", len(moved), want)
 	}
 	return moved
 }
@@ -284,8 +273,6 @@ var tupleJoins = map[string]*regexp.Regexp{
 		` WHERE (\w+)\.kind = edge\.stated AND (\w+)\.to_kind = edge\.to_kind AND (\w+)\.to_id = edge\.to_id`),
 	"comments": regexp.MustCompile(`FROM comments (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"asks":     regexp.MustCompile(`FROM asks (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
-	"ask_followers": regexp.MustCompile(`FROM ask_followers (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id` +
-		` AND (\w+)\.session_id = edge\.to_id`),
 }
 
 func membershipArm(t *testing.T, read []graphEdgesArm) movedArm {
@@ -315,7 +302,12 @@ func tupleArm(t *testing.T, read []graphEdgesArm) movedArm {
 
 func createProjectedGraphEdges(t *testing.T, database *store.Store, read []graphEdgesArm) {
 	t.Helper()
-	var arms []string
+	arms := []string{
+		`select 'comment'::text, c.id::text, 'anchored_to'::text, 'artifact'::text, a.ref_key, c.created_at, null::bigint, null::text
+			from comments c join artifacts a on a.id = (c.anchor ->> 'artifact_id')::uuid`,
+		`select 'comment'::text, c.id::text, 'owned_by'::text, 'artifact'::text, a.ref_key, c.created_at, null::bigint, null::text
+			from comments c join artifacts a on a.id = c.artifact_id`,
+	}
 	for index, arm := range read {
 		if arm.relation != "graph_tuples" && graphEdgesArms[index].fate != membershipArmFate {
 			arms = append(arms, nodelessRowTest.ReplaceAllString(arm.text, "true"))
@@ -380,6 +372,9 @@ func readEachArm(t *testing.T, database *store.Store, stage string, moved []move
 	for _, row := range reading.projected {
 		index, ok := movedArmOf(moved, row)
 		if !ok {
+			if row.fromKind == graphstore.KindComment && (row.kind == graphstore.TupleAnchoredTo || row.kind == graphstore.TupleOwnedBy) {
+				marked = append(marked, row)
+			}
 			continue
 		}
 		switch {
@@ -436,10 +431,7 @@ func movedArmOf(moved []movedArm, row graphEdgeRow) (int, bool) {
 	for index, arm := range moved {
 		switch {
 		case arm.projects == "block" && row.fromKind == refs.BlockNodeKind && membership,
-			arm.projects == "block_ref" && row.fromKind == refs.BlockNodeKind && !membership,
-			arm.projects == "comment" && row.fromKind == "comment" && row.kind == arm.renders,
-			arm.projects == "ask" && row.fromKind == graphstore.KindAsk && row.kind == arm.renders,
-			arm.projects == "ask_follower" && row.fromKind == graphstore.KindAsk && row.kind == arm.renders:
+			arm.projects == "block_ref" && row.fromKind == refs.BlockNodeKind && !membership:
 			return index, true
 		}
 	}
@@ -456,13 +448,6 @@ func carriesItsNode(t *testing.T, database *store.Store, arm movedArm, row graph
 	case "block_ref":
 		statement = `select node_kind is not null from block_refs where from_node = $1 and kind = $2 and to_kind = $3 and to_id = $4`
 		args = append(args, row.kind, row.toKind, row.toID)
-	case "comment":
-		statement = `select node_kind is not null from comments where id = $1::uuid`
-	case "ask":
-		statement = `select node_kind is not null from asks where id = $1::uuid`
-	case "ask_follower":
-		statement = `select node_kind is not null from ask_followers where ask_id = $1::uuid and session_id = $2`
-		args = append(args, row.toID)
 	}
 	var marked bool
 	if err := database.Pool.QueryRow(context.Background(), statement, args...).Scan(&marked); err != nil {
@@ -729,12 +714,10 @@ func requireTheCensusReportsEachDeletedRow(t *testing.T, census *graphcensus.Sto
 	for _, edge := range deleted {
 		var at, cause string
 		switch {
-		case edge.kind == "part_of" && edge.fromKind == refs.BlockNodeKind:
+		case edge.kind == "part_of":
 			at, cause = refs.BlockNodeKind+": block "+edge.fromID, "a live node no row projects"
-		case edge.fromKind == refs.BlockNodeKind:
-			at, cause = "block_ref: block_ref "+edge.fromID+" ", "the row and its node disagree"
 		default:
-			at, cause = "comment: comment "+edge.fromID, "a live node no row projects"
+			at, cause = "block_ref: block_ref "+edge.fromID+" ", "the row and its node disagree"
 		}
 		if !slices.ContainsFunc(found, func(line string) bool {
 			return strings.HasPrefix(line, at) && strings.Contains(line, cause)
@@ -872,25 +855,18 @@ func requireTheIndexStampedTheOtherDocuments(t *testing.T, database *store.Store
 
 func writeAsThePreviousRelease(t *testing.T, database *store.Store, fixture graphEdgeFixture) []graphEdge {
 	t.Helper()
-	ctx := context.Background()
-	comment := scanGraphEdgeFixture(t, database, "the previous release's comment", `
-		insert into comments (artifact_id, author, body)
-		values ($1::uuid, '{"kind":"user","id":"alice"}', 'written by the previous release')
-		returning id::text
-	`, fixture.plan)
-	if _, err := database.Pool.Exec(ctx, `
+	if _, err := database.Pool.Exec(context.Background(), `
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
 		values ($1::uuid, 'r1', 'CORE-1/target#r1', 'issue', 'CORE-2', 'mentions', 2)
 	`, fixture.target); err != nil {
 		t.Fatalf("write the previous release's block reference: %v", err)
 	}
 	return []graphEdge{
-		{"comment", comment, "owned_by", "artifact", "CORE-1/plan"},
 		{refs.BlockNodeKind, "CORE-1/target#r1", "mentions", "issue", "CORE-2"},
 	}
 }
 
-func rollBackAsThePreviousRelease(t *testing.T, database *store.Store, fixture graphEdgeFixture) (deleted, rewritten []graphEdge) {
+func rollBackAsThePreviousRelease(t *testing.T, database *store.Store) (deleted, rewritten []graphEdge) {
 	t.Helper()
 	ctx := context.Background()
 	var paragraphs []string
@@ -913,16 +889,12 @@ func rollBackAsThePreviousRelease(t *testing.T, database *store.Store, fixture g
 	`, cites); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("delete the mention of CORE-2 out of t1's paragraph: %d rows, %v", tag.RowsAffected(), err)
 	}
-	if tag, err := database.Pool.Exec(ctx, `delete from comments where id = $1::uuid and node_kind is not null`, fixture.anchored); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("delete the anchored comment: %d rows, %v", tag.RowsAffected(), err)
-	}
 	rewriteAsThePreviousRelease(t, database, "the plan's outer block", "document_blocks", `node_id = $1`, "CORE-1/plan#outer")
 	rewriteAsThePreviousRelease(t, database, "the mention out of the inner block's paragraph", "block_refs",
 		`from_node = $1 and kind = 'mentions' and to_kind = 'issue' and to_id = 'CORE-2'`, inner)
 	deleted = []graphEdge{
 		{refs.BlockNodeKind, paragraphs[0], "part_of", "artifact", "CORE-1/target"},
 		{refs.BlockNodeKind, cites, "mentions", "issue", "CORE-2"},
-		{"comment", fixture.anchored, "anchored_to", "artifact", "CORE-1/plan"},
 	}
 	rewritten = []graphEdge{
 		{refs.BlockNodeKind, "CORE-1/plan#outer", "part_of", "artifact", "CORE-1/plan"},
@@ -1008,8 +980,8 @@ const (
 const graphEdgeLegacyRefKey = "CORE-1/legacy"
 
 type graphEdgeFixture struct {
-	target, plan, anchored string
-	stored                 []graphEdgeRow
+	target string
+	stored []graphEdgeRow
 }
 
 func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service) graphEdgeFixture {
@@ -1067,12 +1039,13 @@ func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service)
 		t.Fatalf("the fixture stored %d pointers with targets; want the two plan_task serves rows", pointers)
 	}
 
+	facts.LoadHandWrittenRows(t, database.Pool)
 	owner := scanGraphEdgeFixture(t, database, "the owned comment", `
 		insert into comments (artifact_id, author, body)
 		values ($1::uuid, '{"kind":"user","id":"alice"}', 'owned by the plan')
 		returning id::text
 	`, plan)
-	anchored := scanGraphEdgeFixture(t, database, "the anchored comment", `
+	scanGraphEdgeFixture(t, database, "the anchored comment", `
 		insert into comments (issue_key, author, body, anchor)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'anchored on the plan', jsonb_build_object('artifact_id', $1::text))
 		returning id::text
@@ -1084,7 +1057,7 @@ func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service)
 		t.Fatalf("write the reply: %v", err)
 	}
 	stored := writeTheStoreClass(t, database)
-	return graphEdgeFixture{target: target, plan: plan, anchored: anchored, stored: stored}
+	return graphEdgeFixture{target: target, stored: stored}
 }
 
 var graphEdgeStoredAt = time.Date(2026, time.November, 16, 9, 0, 0, 0, time.UTC)
@@ -1226,210 +1199,6 @@ func scanGraphEdgeFixture(t *testing.T, database *store.Store, what, statement s
 		t.Fatalf("%s: %v", what, err)
 	}
 	return id
-}
-
-// The three arms over an ask's relations answer each row once, from the arm the row itself
-// decides: the asks arms of anchored_to and owned_by and the
-// ask_followers arm of followed_by answer only the rows whose node_kind is null, and the tuple arm
-// answers those relations from an ask's node only while the asks row, or the ask_followers row of
-// that ask and that session, carries the node.
-//
-// It is TestGraphEdgesLosesEveryArmOverAMovedKind's reading over the asks and their followers:
-// every reading reads the whole view, projectedGraphEdges over the same rows, each of the seven
-// moved arms and the tuple arm on their own, and holds the whole view to projectedGraphEdges row
-// for row, each row of a moved kind to exactly one arm, decided by its own projection row, the rows
-// of the class `store` to the lens catalogue's seeded sources, which are the only ones this fixture
-// holds (seededStoreClass), and refs.BacklinkCounts, for every node kind, to what the count
-// statement answers over the same rows (requireBacklinkCountsOfTheProjectionRows).
-//
-// The readings, in order. Three asks and two followers written as a build of an earlier release
-// wrote them, naming no node, come from the three old arms, each of which answers rows of its own,
-// while the two asks this release opens (asks.Open), whose rows and whose authors' follower rows
-// it marks, come from the tuple arm alone. An ask and a follower then written naming no node come
-// from their old arms alone. Then the rollback, as a build of the previous release does it,
-// retracting nothing in the store: a marked ask (with its follower row) deleted answers from no
-// arm, and a marked follower row deleted and written again naming no node answers once, from the
-// old arm.
-//
-// Each case fails when its arm's marker test is taken out of the view: an old arm without its
-// `node_kind is null` answers a marked row beside the tuple arm, and a tuple arm without its join
-// to asks or ask_followers answers a deleted row.
-// If this test fails because it is brittle, delete it.
-func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
-	t.Parallel()
-	database, service := blockIndexService(t)
-	facts.LetRowsDiffer(t, database.Pool)
-
-	read := readGraphEdgesArms(t, database)
-	if want := armRelations(graphEdgesArms); !slices.Equal(armRelations(read), want) {
-		t.Fatalf("graph_edges reads %v; this test declares %v", armRelations(read), want)
-	}
-	asked := movedArms(t, read, askArmsDeletedBy, 3)
-	moved := append(movedArms(t, read, movedArmsDeletedBy, 4), asked...)
-	firstAsked := len(moved) - len(asked)
-	membership, tuple := membershipArm(t, read), tupleArm(t, read)
-	createProjectedGraphEdges(t, database, read)
-
-	fixture := seedAskArmsFixture(t, database, service)
-	stored := seededStoreClass(t, database)
-	before := readEachArm(t, database, "beside marked rows", moved, membership, tuple, stored)
-	for index, arm := range asked {
-		if len(before.arms[firstAsked+index]) == 0 {
-			t.Errorf("arm %d (%s, %s) answers no row, want the rows that name no node", arm.place, arm.relation, arm.renders)
-		}
-	}
-	for _, edge := range fixture.made {
-		if view, arms, tupled := before.answering(edge); view != 1 || tupled != 1 || slices.ContainsFunc(arms, func(n int) bool { return n != 0 }) {
-			t.Errorf("the view answers %s, which this release's writer marked, %d times (the moved arms %v, the tuple arm %d); want once, from the tuple arm",
-				edge, view, arms, tupled)
-		}
-	}
-	for _, kind := range []string{"artifact", graphstore.KindSession} {
-		if len(before.counts[kind]) == 0 {
-			t.Errorf("the %s backlink counts are empty, so their comparison with the projection rows proves nothing", kind)
-		}
-	}
-
-	written := writeAsksAsThePreviousRelease(t, database, fixture)
-	beside := readEachArm(t, database, "beside rows the previous release wrote", moved, membership, tuple, stored)
-	for _, edge := range written {
-		requireAnsweredOnceByItsOldArm(t, "a row the previous release wrote", beside, moved, edge)
-	}
-
-	deleted, rewritten := rollBackAsksAsThePreviousRelease(t, database, fixture)
-	rolledBack := readEachArm(t, database, "after the rollback", moved, membership, tuple, stored)
-	for _, edge := range deleted {
-		if view, arms, tupled := rolledBack.answering(edge); view != 0 || tupled != 0 || slices.ContainsFunc(arms, func(n int) bool { return n != 0 }) {
-			t.Errorf("after the rollback the view answers the deleted row %s %d times (the moved arms %v, the tuple arm %d), want no arm: a build of the previous release deleted it",
-				edge, view, arms, tupled)
-		}
-	}
-	for _, edge := range rewritten {
-		requireAnsweredOnceByItsOldArm(t, "a row the previous release deleted and wrote again", rolledBack, moved, edge)
-	}
-}
-
-type askArmsFixture struct {
-	document, runbook                         string
-	anchored, owned, block, created, runbooks string
-	made                                      []graphEdge
-}
-
-const (
-	askArmsSession    = "session-legacy"
-	createdAskSession = "session-made"
-)
-
-func seedAskArmsFixture(t *testing.T, database *store.Store, service *Service) askArmsFixture {
-	t.Helper()
-	ctx := context.Background()
-	var fixture askArmsFixture
-	fixture.document = createOwedDocument(t, database, service, "CORE-1", "", "choices", "Choices.\n", "")
-	settle(t, database, fixture.document)
-	fixture.runbook = scanGraphEdgeFixture(t, database, "the project's document", `
-		insert into artifacts (project_key, slug, name, kind, is_primary, created_by)
-		values ('CORE', 'runbook', 'runbook.md', 'doc', false, '{"kind":"user","id":"alice"}')
-		returning id::text
-	`)
-	fixture.anchored = scanGraphEdgeFixture(t, database, "the anchored ask", `
-		insert into asks (issue_key, author, question, anchor)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Anchored on the document?', jsonb_build_object('artifact_id', $1::text))
-		returning id::text
-	`, fixture.document)
-	fixture.owned = scanGraphEdgeFixture(t, database, "the owned ask", `
-		insert into asks (artifact_id, author, question)
-		values ($1::uuid, '{"kind":"user","id":"alice"}', 'Owned by the runbook?')
-		returning id::text
-	`, fixture.runbook)
-	fixture.block = scanGraphEdgeFixture(t, database, "the block ask", `
-		insert into asks (issue_key, author, question, block_id, block_artifact_id)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Held by the document?', 'legacy-block', $1::uuid)
-		returning id::text
-	`, fixture.document)
-	for _, ask := range []string{fixture.anchored, fixture.owned} {
-		if _, err := database.Pool.Exec(ctx, `insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)`, ask, askArmsSession); err != nil {
-			t.Fatalf("follow ask %s as the release before follows it: %v", ask, err)
-		}
-	}
-
-	issue := "CORE-1"
-	author := model.Actor{Kind: "session", ID: createdAskSession}
-	fixture.created = openGraphAsk(t, service, fixture.document, asks.New{
-		IssueKey: &issue, Author: author, Kind: "question", Question: "Opened by this release?", Options: []model.AskOption{}, Urgency: "med",
-		Block: &asks.Block{ID: "made", Document: model.AskBlockArtifact{ID: fixture.document, Slug: "choices"}}, Project: "CORE",
-	})
-	fixture.runbooks = openGraphAsk(t, service, fixture.runbook, asks.New{
-		ArtifactID: &fixture.runbook, Author: author, Kind: "question", Question: "Owned by the runbook too?", Options: []model.AskOption{}, Urgency: "med", Project: "CORE",
-	})
-	documentKey := scanGraphEdgeFixture(t, database, "the document's address", `select ref_key from artifacts where id = $1::uuid`, fixture.document)
-	fixture.made = []graphEdge{
-		{graphstore.KindAsk, fixture.created, graphstore.TupleAnchoredTo, graphstore.KindArtifact, documentKey},
-		{graphstore.KindAsk, fixture.created, graphstore.TupleFollowedBy, graphstore.KindSession, createdAskSession},
-		{graphstore.KindAsk, fixture.runbooks, graphstore.TupleOwnedBy, graphstore.KindArtifact, "CORE/runbook"},
-		{graphstore.KindAsk, fixture.runbooks, graphstore.TupleFollowedBy, graphstore.KindSession, createdAskSession},
-	}
-	return fixture
-}
-
-func openGraphAsk(t *testing.T, service *Service, document string, new asks.New) string {
-	t.Helper()
-	var id string
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		tx, _ := txFromContext(ctx)
-		unsent, lock, err := lockedAsks(ctx, tx, document)
-		if err != nil {
-			return err
-		}
-		ask, event, err := asks.Open(ctx, unsent, lock, new)
-		if err != nil {
-			return err
-		}
-		id = ask.ID
-		return appendAskEvent(ctx, tx, service.events, event)
-	}); err != nil {
-		t.Fatalf("open the ask %q: %v", new.Question, err)
-	}
-	return id
-}
-
-func writeAsksAsThePreviousRelease(t *testing.T, database *store.Store, fixture askArmsFixture) []graphEdge {
-	t.Helper()
-	later := scanGraphEdgeFixture(t, database, "the previous release's ask", `
-		insert into asks (artifact_id, author, question)
-		values ($1::uuid, '{"kind":"user","id":"alice"}', 'Written by the previous release?')
-		returning id::text
-	`, fixture.runbook)
-	if _, err := database.Pool.Exec(context.Background(), `insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)`, later, askArmsSession); err != nil {
-		t.Fatalf("follow the previous release's ask: %v", err)
-	}
-	return []graphEdge{
-		{graphstore.KindAsk, later, graphstore.TupleOwnedBy, graphstore.KindArtifact, "CORE/runbook"},
-		{graphstore.KindAsk, later, graphstore.TupleFollowedBy, graphstore.KindSession, askArmsSession},
-	}
-}
-
-func rollBackAsksAsThePreviousRelease(t *testing.T, database *store.Store, fixture askArmsFixture) (deleted, rewritten []graphEdge) {
-	t.Helper()
-	ctx := context.Background()
-	if tag, err := database.Pool.Exec(ctx, `delete from asks where id = $1::uuid and node_kind is not null`, fixture.runbooks); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("delete the owned ask: %d rows, %v", tag.RowsAffected(), err)
-	}
-	if tag, err := database.Pool.Exec(ctx, `delete from ask_followers where ask_id = $1::uuid and session_id = $2 and node_kind is not null`,
-		fixture.created, createdAskSession); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("delete the ask block's follower as the previous release deletes it: %d rows, %v", tag.RowsAffected(), err)
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into ask_followers (ask_id, session_id, since) values ($1::uuid, $2, clock_timestamp())`,
-		fixture.created, createdAskSession); err != nil {
-		t.Fatalf("write the ask block's follower again as the previous release writes it: %v", err)
-	}
-	deleted = []graphEdge{
-		{graphstore.KindAsk, fixture.runbooks, graphstore.TupleOwnedBy, graphstore.KindArtifact, "CORE/runbook"},
-		{graphstore.KindAsk, fixture.runbooks, graphstore.TupleFollowedBy, graphstore.KindSession, createdAskSession},
-	}
-	rewritten = []graphEdge{
-		{graphstore.KindAsk, fixture.created, graphstore.TupleFollowedBy, graphstore.KindSession, createdAskSession},
-	}
-	return deleted, rewritten
 }
 
 func requireTheRestoredBlockIsLive(t *testing.T, database *store.Store, refKey, blockID string) {

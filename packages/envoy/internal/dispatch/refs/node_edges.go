@@ -42,17 +42,12 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 	}
 	switch end + " " + kind {
 	case "from ask":
-		// kept for one release: asks-arms
 		return `g.kind in ('anchored_to', 'owned_by', 'followed_by')`, []string{
-			placedEdges("ask", "asks", `coalesce(x.block_artifact_id, (x.anchor->>'artifact_id')::uuid)`, key),
-			`select 'ask', f.ask_id::text, 'followed_by', 'session', f.session_id, f.since, null, null
-			from ask_followers f where ` + rowNamesNoNode(`f.node_kind`) + ` and f.ask_id = ` + key,
 			projectedEdges("asks", "ask", `t.from_id = `+address+` and t.kind in ('anchored_to', 'owned_by')`),
-			projectedEdges("ask_followers", "ask", `t.from_id = `+address+` and t.kind = 'followed_by'`),
+			factEdges("ask", `t.from_id = `+address+` and t.kind = 'followed_by'`),
 		}
 	case "from comment":
 		return `g.kind in ('anchored_to', 'owned_by', 'replies_to', 'answers')`, []string{
-			placedEdges("comment", "comments", `(x.anchor->>'artifact_id')::uuid`, key),
 			projectedEdges("comments", "comment", `t.from_id = `+address+` and t.kind in ('anchored_to', 'owned_by')`),
 			`select 'comment', x.id::text, named.kind, named.to_kind, named.to_id, x.created_at, null, null
 			from comments x cross join lateral (values
@@ -82,10 +77,7 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 	case "to artifact":
 		into := `t.to_kind = 'artifact' and t.to_id = ` + address + ` and t.kind = 'anchored_to'`
 		return `g.kind = 'anchored_to' and g.from_kind in ('ask', 'comment')`, []string{
-			// kept for one release: asks-arms
-			anchoredEdges("ask", "asks", "dispatch_ask_anchor_keys", address),
 			projectedEdges("asks", "ask", into),
-			anchoredEdges("comment", "comments", "dispatch_comment_anchor_keys", address),
 			projectedEdges("comments", "comment", into),
 		}
 	case "to ask":
@@ -119,28 +111,18 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 	return "", nil
 }
 
-func placedEdges(kind, table, anchored, key string) string {
-	return `select '` + kind + `', x.id::text, place.kind, 'artifact', a.ref_key, x.created_at, null, null
-			from (
-				select x.id, x.created_at, x.artifact_id, ` + anchored + ` as anchored_id
-				from ` + table + ` x where ` + rowNamesNoNode(`x.node_kind`) + ` and x.id = ` + key + ` offset 0
-			) x
-			cross join lateral (values ('anchored_to', x.anchored_id), ('owned_by', x.artifact_id)) place (kind, artifact_id)
-			join artifacts a on a.id = place.artifact_id`
-}
-
-func anchoredEdges(kind, table, keys, address string) string {
-	return `select '` + kind + `', x.id::text, 'anchored_to', 'artifact', ` + address + `, x.created_at, null, null
-			from ` + table + ` x where ` + rowNamesNoNode(`x.node_kind`) + ` and x.id = any(array(select found.id
-				from public.` + keys + `(array(select a.id from artifacts a where a.ref_key = ` + address + `)) found))`
-}
-
 func projectedEdges(table, fromKind, narrow string) string {
+	return factEdges(fromKind, narrow) + `
+				and exists (select 1 from ` + table + ` projected
+					where projected.node_kind = '` + fromKind + `' and projected.node_address = newest.from_id)`
+}
+
+func factEdges(fromKind, narrow string) string {
 	return `select newest.from_kind, newest.from_id, newest.kind, newest.to_kind, newest.to_id, newest.at, newest.legacy_source_seq, null
 			from (` + graphstore.CurrentTupleRead(blockRefTupleRelation, blockRefTupleRelation+`, t.at, t.legacy_source_seq, t.asserted`,
 		`t.from_kind = '`+fromKind+`' and t.to_kind <> '`+graphstore.KindValue+`' and `+narrow) + `
 			) newest
-			where newest.asserted and ` + projectionCarries(table, fromKind, "newest") + `
+			where newest.asserted
 				and exists (select 1 from graph_nodes live
 					where live.kind = newest.from_kind and live.id = newest.from_id and live.state <> '` + graphstore.StateGone + `')`
 }

@@ -10,11 +10,14 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestWriterPlacementDistinguishesCredentialRecipientAndUnknownProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	for _, key := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": key})

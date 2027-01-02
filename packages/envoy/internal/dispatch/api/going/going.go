@@ -74,8 +74,8 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into going_requests (id, author, project, words, created_at, ends_at, card_person, asked_by)
-		values ($1::uuid, null, null, $2::text, $3, $4, $5, nullif($6, ''))
-	`, run.ID, words, run.At, run.EndsAt, shortCardPerson(run.Author), access.WriterMark(author)); err != nil {
+		values ($1::uuid, null, null, $2::text, $3, $4, $5, $6)
+	`, run.ID, words, run.At, run.EndsAt, shortCardPerson(run.Author), access.TokenMark(author)); err != nil {
 		return GoingRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

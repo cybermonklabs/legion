@@ -10,11 +10,14 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func openOldCatalog(t *testing.T) oldCatalog {
 	t.Helper()
 	catalog := oldCatalog{database: openTestStore(t), unkey: map[string]string{}}
+	facts.LoadHandWrittenRows(t, catalog.database.Pool)
 	seedContentProjects(t, catalog.database)
 	stamped := stampedTables()
 	seedContentCatalog(t, catalog.database, stamped)

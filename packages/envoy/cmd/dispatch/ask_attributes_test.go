@@ -139,14 +139,17 @@ func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what
 		t.Errorf("%s: the ask %s of the block %s is on no node, and this build puts each ask that it opens on one", what, kept.ask, kept.block)
 	}
 	if onNode {
-		held := askNodeHolds(t, ctx, database, kept.ask)
+		held, onRow := askNodeHolds(t, ctx, database, kept.ask), state
 		state, answeredBy, answeredAt = held[graphstore.TupleAnswerState].ToID, strings.TrimSpace(held[graphstore.TupleAnsweredBy].ToID), held[graphstore.TupleAnsweredAt].ToID
 		if state == "" {
-			t.Errorf("%s: the node of ask %s holds no answer_state, so no form of the block %s can be read from it: %v", what, kept.ask, kept.block, held)
+			state = asks.StateOpen
+		}
+		if state != onRow {
+			t.Errorf("%s: the node of ask %s reads %s and its row %s, so no form of the block %s can be read from it: %v", what, kept.ask, state, onRow, kept.block, held)
 		}
 	}
 	want := map[string]string{}
-	if state != "" && state != asks.StateOpen {
+	if state != asks.StateOpen {
 		want["state"] = state
 	}
 	if state == asks.StateAnswered {

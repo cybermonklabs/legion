@@ -29,10 +29,6 @@ type AskPlaces struct {
 	Anchor, Owner, Document string
 }
 
-func (p AskPlaces) Fit() bool {
-	return AddressFits(p.Anchor) && AddressFits(p.Owner) && AddressFits(p.Document)
-}
-
 func ReadAskPlaces(ctx context.Context, q store.Queryer, anchor, owner, block *string) (AskPlaces, error) {
 	var places AskPlaces
 	if anchor == nil && owner == nil && block == nil {
@@ -48,27 +44,25 @@ func ReadAskPlaces(ctx context.Context, q store.Queryer, anchor, owner, block *s
 	return places, nil
 }
 
-func AskFacts(id, project string, parties []string, author model.Actor, at time.Time, event int64, places AskPlaces) (nodes []Node, tuples []Tuple, marked bool) {
+func AskFacts(id, project string, parties []string, author model.Actor, at time.Time, event int64, places AskPlaces) (nodes []Node, tuples []Tuple) {
 	node := AskNode(id, project, parties, author, at)
 	node.SourceEvent = event
 	nodes = []Node{node}
-	if marked = places.Fit(); marked {
-		for _, relation := range askRelations(places) {
-			if relation.address == "" {
-				continue
-			}
-			tuples = append(tuples, Tuple{
-				FromKind: KindAsk, FromID: id, Kind: relation.kind,
-				ToKind: KindArtifact, ToID: relation.address,
-				At: at, Who: author, SourceEvent: event, Asserted: true,
-			})
+	for _, relation := range askRelations(places) {
+		if relation.address == "" {
+			continue
 		}
+		tuples = append(tuples, Tuple{
+			FromKind: KindAsk, FromID: id, Kind: relation.kind,
+			ToKind: KindArtifact, ToID: relation.address,
+			At: at, Who: author, SourceEvent: event, Asserted: true,
+		})
 	}
 	if authors, facts, named := AuthorFacts(KindAsk, id, author, at, event); named {
 		nodes = append(nodes, authors...)
 		tuples = append(tuples, facts...)
 	}
-	return nodes, tuples, marked
+	return nodes, tuples
 }
 
 type askRelation struct {
@@ -80,14 +74,6 @@ func askRelations(places AskPlaces) [3]askRelation {
 	return [3]askRelation{
 		{LinkAnchoredTo, places.Anchor}, {LinkOwnedBy, places.Owner}, {LinkPartOf, places.Document},
 	}
-}
-
-func AskRowNode(id string, marked bool) (nodeKind, nodeAddress *string) {
-	if !marked {
-		return nil, nil
-	}
-	kind := KindAsk
-	return &kind, &id
 }
 
 // PlacedUnder is the part_of tuple that stands an ask or a comment under the node of its issue's
