@@ -124,6 +124,8 @@ export const TIMELINE_WORDS = {
     `, ${count} ${count === 1 ? "task" : "tasks"} without an estimate`,
   milestone_range: (early: string, last: string) => `Expected between ${early} and ${last}.`,
   milestone_set_by: (who: string, day: string) => `Due day set by ${who} on ${day}.`,
+  milestone_waits_for: (names: readonly string[]) =>
+    `Waits for ${names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}.`,
   milestone_diamond: (name: string, due: string) => `${name}: due ${due}`,
   milestone_phone_due: (due: string) => `Due ${due}`,
   milestone_due_key: "Milestone due day",

@@ -131,7 +131,7 @@ export const DOCUMENT_LOOK = pageTimelineDocument;
 
 export const CLOSED_LOOK = pageTimelineClosed;
 
-const RINGS: Readonly<Record<TaskState, readonly [string, string]>> = {
+export const RINGS: Readonly<Record<TaskState, readonly [string, string]>> = {
   done: ["done", "text-issue-ring-done"],
   not_started: ["backlog", "text-issue-ring-idle"],
   under_way: ["testing", "text-issue-ring-active"],

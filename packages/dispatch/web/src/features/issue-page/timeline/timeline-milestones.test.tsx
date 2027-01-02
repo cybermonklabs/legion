@@ -11,7 +11,13 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
 import { Timeline } from "./Timeline";
-import { TIMELINE_KEY, TIMELINE_NOW, timelineRead, timelineTask } from "./timeline-fixture";
+import {
+  TIMELINE_KEY,
+  TIMELINE_NOW,
+  timelineRead,
+  timelineRun,
+  timelineTask,
+} from "./timeline-fixture";
 
 const HOUR = 3_600_000;
 
@@ -139,5 +145,125 @@ test("a milestone with no due day draws no diamond and says so first, and a page
   } finally {
     plain.unmount();
     read.mockRestore();
+  }
+});
+
+function parts(view: RenderResult, id: string): Record<string, [string | null, string | null]> {
+  const row = view.container.querySelector(`[data-timeline-task="milestone:${id}"]`);
+  return Object.fromEntries(
+    [...(row?.querySelectorAll("[data-timeline-milestone-part]") ?? [])].map((part) => [
+      part.getAttribute("data-timeline-milestone-part") ?? "",
+      [part.getAttribute("data-from"), part.getAttribute("data-to")],
+    ])
+  );
+}
+
+const iso = (hours: number) => new Date(TIMELINE_NOW + hours * HOUR).toISOString();
+
+test("a milestone past its due day is red after it, solid up to now and outlined up to its end; one marked done ends on its done day and is not red; tasks in no milestone follow under a heading", () => {
+  const due = new Date(TIMELINE_NOW - 36 * HOUR);
+  const dueDate = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-${String(due.getDate()).padStart(2, "0")}`;
+  const dueAt = new Date(due.getFullYear(), due.getMonth(), due.getDate() + 1).toISOString();
+  const tasks = [
+    timelineTask("a", { estimate_minutes: 60 * 60, runs: [timelineRun("implement", -40, null)] }),
+    timelineTask("d", {
+      done_at: new Date(TIMELINE_NOW - 30 * HOUR).toISOString(),
+      runs: [timelineRun("implement", -50, -30)],
+    }),
+    timelineTask("x", { estimate_minutes: 60 }),
+  ];
+  const view = renderWith(timelineRead(tasks), [
+    milestone({ due_date: dueDate, id: "late", order: 1, tasks: ["a"] }),
+    milestone({
+      done_at: new Date(TIMELINE_NOW - 20 * HOUR).toISOString(),
+      due_date: "2026-11-01",
+      id: "done",
+      order: 0,
+      tasks: ["d"],
+    }),
+  ]);
+  try {
+    expect(parts(view, "late")).toEqual({
+      "expected-late": [iso(0), iso(20)],
+      worked: [iso(-40), dueAt],
+      "worked-late": [dueAt, iso(0)],
+    });
+    expect(parts(view, "done")).toEqual({ worked: [iso(-50), iso(-20)] });
+    expect(
+      view.container
+        .querySelector('[data-timeline-task="milestone:done"] [data-timeline-milestone-state]')
+        ?.getAttribute("data-timeline-milestone-state")
+    ).toBe("done");
+    expect(rowKeys(view).slice(0, 2)).toEqual(["milestone:done", "milestone:late"]);
+    expect(rowKeys(view)).toContain("milestone-none");
+    expect(rowKeys(view).indexOf("x")).toBeGreaterThan(rowKeys(view).indexOf("milestone-none"));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a milestone heads its tasks: a band with the sign a task has, an ink bar with no range line under it, and its tasks a step in under it that a phone draws in one card with it", async () => {
+  const user = userEvent.setup();
+  const tasks = [
+    timelineTask("a", { estimate_minutes: 10 * 60, runs: [timelineRun("implement", -2, null)] }),
+    timelineTask("b", { estimate_minutes: 10 * 60, needs: ["a"] }),
+    timelineTask("x", { estimate_minutes: 60 }),
+  ];
+  const view = renderWith(
+    timelineRead(tasks, {
+      estimate_ratio: { median: 1, project: "CORE", q25: 0.5, q75: 2, tasks: 18 },
+    }),
+    [milestone({ tasks: ["a", "b"] })]
+  );
+  try {
+    const row = view.container.querySelector<HTMLElement>('[data-timeline-task="milestone:m1"]');
+    expect(view.container.querySelector("[data-timeline-milestone-range]")).toBeNull();
+    expect(row?.getAttribute("data-plan-summary")).toBe("open");
+    expect(row?.className).toContain("bg-page-mark");
+    expect(
+      row
+        ?.querySelector("[data-timeline-milestone-state]")
+        ?.getAttribute("data-timeline-milestone-state")
+    ).toBe("under_way");
+    expect(row?.querySelector(".sr-only")?.textContent).toBe("Under way: ");
+    expect(row?.querySelector('[data-timeline-milestone-part="worked"]')?.className).toContain(
+      "bg-page-ink"
+    );
+    const member = (key: string) => view.container.querySelector(`[data-timeline-task="${key}"]`);
+    expect(
+      ["a", "b", "x"].map((key) => member(key)?.getAttribute("data-plan-member") ?? null)
+    ).toEqual(["inside", "last", null]);
+    expect(["a", "x"].map((key) => member(key)?.getAttribute("aria-level"))).toEqual(["2", "1"]);
+    const button = row?.querySelector<HTMLElement>("[data-timeline-milestone-name] button");
+    if (button === null || button === undefined) throw new Error("no disclosure button");
+    await user.click(button);
+    await waitFor(() => expect(row?.getAttribute("data-plan-summary")).toBe("closed"));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a milestone's opened details name the milestones it waits for", async () => {
+  const user = userEvent.setup();
+  const tasks = [
+    timelineTask("a", { estimate_minutes: 60 }),
+    timelineTask("b", { estimate_minutes: 60, needs: ["a"] }),
+  ];
+  const view = renderWith(timelineRead(tasks), [
+    milestone({ id: "m1", name: "First part", order: 0, tasks: ["a"] }),
+    milestone({ id: "m2", name: "Second part", order: 1, tasks: ["b"] }),
+  ]);
+  try {
+    const row = view.container.querySelector<HTMLElement>('[data-timeline-task="milestone:m2"]');
+    const button = row?.querySelector<HTMLElement>("[data-timeline-milestone-name] button");
+    if (button === null || button === undefined) throw new Error("no disclosure button");
+    await user.click(button);
+    await waitFor(() =>
+      expect(row?.querySelector("[data-timeline-milestone-details]")?.textContent).toContain(
+        "Waits for First part."
+      )
+    );
+  } finally {
+    view.unmount();
   }
 });

@@ -6,7 +6,14 @@ import type {
 
 import type { WallClock } from "../plan-filter/gantt-time";
 import { type MilestoneStanding, milestoneStanding } from "./milestone-standing";
-import { instant, isDone, runSpan, type Span, taskState } from "./timeline-arithmetic";
+import {
+  instant,
+  isDone,
+  runSpan,
+  type Span,
+  type TaskState,
+  taskState,
+} from "./timeline-arithmetic";
 
 export interface MilestoneSpans {
   readonly expected: Span | undefined;
@@ -16,10 +23,16 @@ export interface MilestoneSpans {
 export interface MilestoneItem {
   readonly key: string;
   readonly milestone: MilestoneRead;
+  readonly sign: TaskState;
   readonly spans: MilestoneSpans;
   readonly standing: MilestoneStanding;
   readonly tasks: readonly TimelineTask[];
+  readonly waitsFor: readonly string[];
 }
+
+export type MilestoneRank =
+  | { readonly summary: "closed" | "open" }
+  | { readonly member: "inside" | "last" };
 
 export interface MilestoneHeading {
   readonly bare: true;
@@ -43,6 +56,39 @@ export function milestoneRowKey(id: string): string {
 
 function finished(standing: MilestoneStanding): boolean {
   return standing.state.kind === "done" || standing.state.kind === "finished";
+}
+
+function signOf(standing: MilestoneStanding, now: number): TaskState {
+  if (finished(standing)) return "done";
+  return standing.found.some((task) => taskState(task, now) !== "not_started")
+    ? "under_way"
+    : "not_started";
+}
+
+interface Waiting {
+  readonly key: string;
+  readonly standing: MilestoneStanding;
+}
+
+function waitPairs<T extends Waiting>(items: readonly T[]): readonly (readonly [T, T])[] {
+  const owner = new Map<string, T>();
+  for (const item of items) {
+    for (const task of item.standing.found) owner.set(task.key, item);
+  }
+  const pairs = new Map<string, readonly [T, T]>();
+  for (const item of items) {
+    for (const task of item.standing.found) {
+      if (isDone(task)) continue;
+      for (const need of task.needs) {
+        const from = owner.get(need);
+        if (from === undefined || from === item) continue;
+        const needed = from.standing.found.find((one) => one.key === need);
+        if (needed === undefined || isDone(needed)) continue;
+        pairs.set(`${from.key} ${item.key}`, [from, item]);
+      }
+    }
+  }
+  return [...pairs.values()];
 }
 
 export function milestoneSpans(
@@ -83,24 +129,50 @@ export function milestoneItems(
   clock: WallClock,
   ratio: TimelineEstimateRatio | null
 ): readonly MilestoneItem[] {
-  const items = milestones.map((milestone) => {
-    const standing = milestoneStanding(milestone, all, planned, now, clock, ratio);
-    const found = new Set(standing.found.map((task) => task.key));
-    return {
-      key: milestoneRowKey(milestone.id),
-      milestone,
-      spans: milestoneSpans(standing, planned, now),
-      standing,
-      tasks: own.filter((task) => found.has(task.key)),
-    };
-  });
-  return items.sort(
-    (one, other) =>
-      Number(finished(other.standing)) - Number(finished(one.standing)) ||
-      one.milestone.order - other.milestone.order ||
-      one.milestone.name.localeCompare(other.milestone.name) ||
-      one.milestone.id.localeCompare(other.milestone.id)
-  );
+  const items = milestones
+    .map((milestone) => {
+      const standing = milestoneStanding(milestone, all, planned, now, clock, ratio);
+      const found = new Set(standing.found.map((task) => task.key));
+      return {
+        key: milestoneRowKey(milestone.id),
+        milestone,
+        sign: signOf(standing, now),
+        spans: milestoneSpans(standing, planned, now),
+        standing,
+        tasks: own.filter((task) => found.has(task.key)),
+      };
+    })
+    .sort(
+      (one, other) =>
+        Number(finished(other.standing)) - Number(finished(one.standing)) ||
+        one.milestone.order - other.milestone.order ||
+        one.milestone.name.localeCompare(other.milestone.name) ||
+        one.milestone.id.localeCompare(other.milestone.id)
+    );
+  const pairs = waitPairs(items);
+  return items.map((item) => ({
+    ...item,
+    waitsFor: items
+      .filter((from) => pairs.some(([one, to]) => one === from && to === item))
+      .map((from) => from.milestone.name),
+  }));
+}
+
+export function milestoneRanks(
+  keys: readonly string[],
+  items: readonly MilestoneItem[]
+): ReadonlyMap<string, MilestoneRank> {
+  const ranks = new Map<string, MilestoneRank>();
+  for (const item of items) {
+    const last = item.tasks.at(-1);
+    const open = last !== undefined && keys[keys.indexOf(item.key) + 1] === item.tasks[0]?.key;
+    ranks.set(item.key, { summary: open ? "open" : "closed" });
+    if (!open) continue;
+    for (const task of item.tasks) {
+      ranks.set(task.key, { member: task === last ? "last" : "inside" });
+    }
+  }
+  return ranks;
 }
 
 export function outsideMilestones(
@@ -124,31 +196,13 @@ export function firstOpenMilestone(
 }
 
 export function milestoneArrows(items: readonly MilestoneItem[]): readonly MilestoneArrow[] {
-  const owner = new Map<string, MilestoneItem>();
-  for (const item of items) {
-    for (const task of item.standing.found) owner.set(task.key, item);
-  }
-  const arrows = new Map<string, MilestoneArrow>();
-  for (const item of items) {
-    const toAt = item.spans.expected?.from;
-    if (toAt === undefined) continue;
-    for (const task of item.standing.found) {
-      if (isDone(task)) continue;
-      for (const need of task.needs) {
-        const from = owner.get(need);
-        const fromAt = from?.spans.expected?.to;
-        const needed = from?.standing.found.find((one) => one.key === need);
-        if (from === undefined || from === item || fromAt === undefined) continue;
-        if (needed === undefined || isDone(needed)) continue;
-        arrows.set(`${from.key} ${item.key}`, {
-          from: from.key,
-          fromAt,
-          rest: true,
-          to: item.key,
-          toAt,
-        });
-      }
-    }
-  }
-  return [...arrows.values()];
+  const pairs = waitPairs(items);
+  const waits = new Set(pairs.map(([from, to]) => `${from.key} ${to.key}`));
+  return pairs.flatMap(([from, to]): MilestoneArrow[] => {
+    const fromAt = from.spans.expected?.to;
+    const toAt = to.spans.expected?.from;
+    if (fromAt === undefined || toAt === undefined) return [];
+    if (to.sign !== "not_started" || waits.has(`${to.key} ${from.key}`)) return [];
+    return [{ from: from.key, fromAt, rest: true, to: to.key, toAt }];
+  });
 }

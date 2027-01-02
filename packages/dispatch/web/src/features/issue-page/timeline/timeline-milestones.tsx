@@ -2,27 +2,23 @@ import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { issueRing } from "@legion/design/forms";
 import { DisclosureButton } from "@legion/design/ui";
 
-import {
-  pageGanttPlanned,
-  pageMarkBg,
-  pageTimelineLate,
-  pageTimelineUsed,
-} from "../../../theme/classes";
+import { pageMarkBg, pageTimelineLate } from "../../../theme/classes";
 import { actorLabelText } from "../../refs/AgentName";
 import { pageChrome } from "../page-marks";
 import { iso } from "../plan-filter/GanttTimeMarks";
 import { MINUTE } from "../plan-filter/gantt-time";
 import type { MilestoneStanding } from "./milestone-standing";
-import { type Frame, type RowParts, share } from "./TimelineRows";
+import { type Frame, RINGS, type RowParts, share } from "./TimelineRows";
 import { hoursWords, instant, type Span } from "./timeline-arithmetic";
 import type { MilestoneItem } from "./timeline-milestone-rows";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 const FACTS = "block text-xs text-page-muted";
 const INK = "text-page-ink";
-const BAR = "absolute top-[14px] block h-2.5 rounded-xs max-[761px]:top-1";
-export const MILESTONE_WORKED_LOOK = pageTimelineUsed;
-export const MILESTONE_EXPECTED_LOOK = `border-[1.5px] border-solid ${pageGanttPlanned}`;
+const BAR = "absolute top-[13px] block h-3 rounded-xs max-[761px]:top-[3px]";
+export const MILESTONE_WORKED_LOOK = "bg-page-ink forced-colors:bg-[CanvasText]";
+export const MILESTONE_EXPECTED_LOOK =
+  "border-[1.5px] border-solid border-page-ink bg-page-paper forced-colors:border-[CanvasText]";
 export const MILESTONE_LATE_WORKED_LOOK = pageTimelineLate;
 export const MILESTONE_LATE_EXPECTED_LOOK =
   "border-[1.5px] border-solid border-page-failed bg-page-paper forced-colors:border-[Highlight]";
@@ -96,10 +92,12 @@ function Details({
   frame,
   milestone,
   standing,
+  waitsFor,
 }: {
   frame: Frame;
   milestone: MilestoneRead;
   standing: MilestoneStanding;
+  waitsFor: readonly string[];
 }) {
   const state = standing.state;
   const setAt = instant(milestone.due_date_set_at);
@@ -130,6 +128,9 @@ function Details({
           )}
         </span>
       ) : null}
+      {waitsFor.length === 0 ? null : (
+        <span className="block">{TIMELINE_WORDS.milestone_waits_for(waitsFor)}</span>
+      )}
       {milestone.due_date_by === null || setAt === undefined ? null : (
         <span className="block">
           {TIMELINE_WORDS.milestone_set_by(actorLabelText(milestone.due_date_by), frame.day(setAt))}
@@ -188,19 +189,11 @@ function Piece({
   );
 }
 
-function Bar({ frame, item, open }: { frame: Frame; item: MilestoneItem; open: boolean }) {
+function Bar({ frame, item }: { frame: Frame; item: MilestoneItem }) {
   const { standing, spans } = item;
   const due = lateAfterDue(standing) ? standing.due : undefined;
   const [worked, workedLate] = parts(spans.worked, due);
   const [expected, expectedLate] = parts(spans.expected, due);
-  const state = standing.state;
-  const range =
-    open &&
-    state.kind === "open" &&
-    state.finish !== undefined &&
-    state.finish.early < state.finish.last
-      ? spanPlace(frame, { from: state.finish.early, to: state.finish.last })
-      : undefined;
   return (
     <>
       <Piece frame={frame} look={MILESTONE_WORKED_LOOK} mark="worked" span={worked} />
@@ -212,14 +205,6 @@ function Bar({ frame, item, open }: { frame: Frame; item: MilestoneItem; open: b
         mark="expected-late"
         span={expectedLate}
       />
-      {range === undefined ? null : (
-        <span
-          aria-hidden="true"
-          className="absolute top-[29px] block h-px bg-page-ink max-[761px]:top-[19px]"
-          data-timeline-milestone-range=""
-          style={range}
-        />
-      )}
     </>
   );
 }
@@ -245,7 +230,7 @@ function Diamond({ frame, item }: { frame: Frame; item: MilestoneItem }) {
         />
       </span>
       <span
-        className="relative hidden pt-6 text-xs text-page-ink max-[761px]:grid"
+        className="relative z-[1] hidden pt-6 text-xs text-page-ink max-[761px]:grid"
         style={{ gridTemplateColumns: `${place}% minmax(0, 1fr)` }}
       >
         <span
@@ -272,30 +257,36 @@ export function milestoneParts({
   onToggle: () => void;
   open: boolean;
 }): RowParts {
-  const { milestone, standing } = item;
+  const { milestone, sign, standing, waitsFor } = item;
+  const [ring, tone] = RINGS[sign];
   return {
-    details: open ? <Details frame={frame} milestone={milestone} standing={standing} /> : null,
+    details: open ? (
+      <Details frame={frame} milestone={milestone} standing={standing} waitsFor={waitsFor} />
+    ) : null,
     facts: <Facts frame={frame} standing={standing} />,
     label: (
-      <span className="min-w-0 font-semibold" data-timeline-milestone-name="" {...pageChrome}>
+      <span
+        className="min-w-0 text-base font-semibold"
+        data-timeline-milestone-name=""
+        {...pageChrome}
+      >
         <DisclosureButton dense onClick={onToggle} open={open} tabIndex={-1}>
-          {standing.state.kind === "done" ? (
-            <svg
-              aria-hidden="true"
-              className="mr-2 inline-block size-[15px] align-[-3px] text-issue-ring-done"
-              data-timeline-milestone-done=""
-              viewBox="0 0 16 16"
-            >
-              {issueRing("done")}
-            </svg>
-          ) : null}
+          <svg
+            aria-hidden="true"
+            className={`mr-2 inline-block size-[15px] align-[-2px] ${tone}`}
+            data-timeline-milestone-state={sign}
+            viewBox="0 0 16 16"
+          >
+            {issueRing(ring)}
+          </svg>
+          <span className="sr-only">{`${TIMELINE_WORDS.states[sign]}: `}</span>
           {milestone.name}
         </DisclosureButton>
       </span>
     ),
     track: (
       <span className="absolute inset-0 block max-[761px]:relative max-[761px]:inset-auto">
-        <Bar frame={frame} item={item} open={open} />
+        <Bar frame={frame} item={item} />
         <Diamond frame={frame} item={item} />
       </span>
     ),
@@ -344,8 +335,4 @@ export function milestoneKeyEntries(
       words: TIMELINE_WORDS.milestone_after_due_key,
     },
   ];
-}
-
-export function milestonesExpect(items: readonly MilestoneItem[]): boolean {
-  return items.some((item) => item.spans.expected !== undefined);
 }

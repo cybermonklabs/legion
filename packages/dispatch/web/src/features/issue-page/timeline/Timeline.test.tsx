@@ -2487,6 +2487,32 @@ test("an arrow that would turn down within 5 pixels of the due, finish or now li
   }
 });
 
+test("an arrow leaves its bar at the bar's right end and goes down, and does not run back along the bar to a start before that end", () => {
+  const rects = trackRects(["a", "b"]);
+  let view: RenderResult | undefined;
+  try {
+    view = renderTimeline(
+      timelineRead([
+        timelineTask("a", {
+          estimate_minutes: 20 * 60,
+          runs: [timelineRun("implement", -2, null)],
+        }),
+        timelineTask("b", {
+          estimate_minutes: 10 * 60,
+          needs: ["a"],
+          runs: [timelineRun("implement", -1, null)],
+        }),
+      ])
+    );
+    const path = /^M(\d+) (\d+)H(\d+)V/.exec(linkPaths(view));
+    expect(path, linkPaths(view)).not.toBeNull();
+    expect(Number(path?.[3])).toBeGreaterThan(Number(path?.[1]));
+  } finally {
+    view?.unmount();
+    rects.mockRestore();
+  }
+});
+
 test("a zoom that leaves the finish or the due date outside names each at that edge, and pressing a name opens All", async () => {
   const user = userEvent.setup();
   const view = renderTimeline(

@@ -110,15 +110,11 @@ import {
   type MilestoneItem,
   milestoneArrows,
   milestoneItems,
+  milestoneRanks,
   OUTSIDE_MILESTONES,
   outsideMilestones,
 } from "./timeline-milestone-rows";
-import {
-  headingParts,
-  milestoneKeyEntries,
-  milestoneParts,
-  milestonesExpect,
-} from "./timeline-milestones";
+import { headingParts, milestoneKeyEntries, milestoneParts } from "./timeline-milestones";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 export interface TimelineProps {
@@ -828,26 +824,29 @@ function TimelineChart({
     },
     [onLand]
   );
-  const layoutRows = useMemo(
-    () =>
-      rows.map((row): GanttBars => {
-        const task =
-          "child" in row || "children" in row || "tasks" in row || "bare" in row ? undefined : row;
-        const bar = task === undefined ? undefined : planned.get(task.key);
-        const shows =
-          task !== undefined &&
-          bar !== undefined &&
-          instant(task.done_at) === undefined &&
-          bar.to > bar.from;
-        return {
-          kind: "row",
-          row: { dependsOn: [], key: row.key, label: "" },
-          ...("heading" in row ? { heading: true } : {}),
-          ...(shows ? { late: late.has(row.key), planned: bar } : {}),
-        };
-      }),
-    [late, planned, rows]
-  );
+  const layoutRows = useMemo(() => {
+    const ranks = milestoneRanks(
+      rows.map((row) => row.key),
+      milestoneRows
+    );
+    return rows.map((row): GanttBars => {
+      const task =
+        "child" in row || "children" in row || "tasks" in row || "bare" in row ? undefined : row;
+      const bar = task === undefined ? undefined : planned.get(task.key);
+      const shows =
+        task !== undefined &&
+        bar !== undefined &&
+        instant(task.done_at) === undefined &&
+        bar.to > bar.from;
+      return {
+        kind: "row",
+        row: { dependsOn: [], key: row.key, label: "" },
+        ...("heading" in row ? { heading: true } : {}),
+        ...ranks.get(row.key),
+        ...(shows ? { late: late.has(row.key), planned: bar } : {}),
+      };
+    });
+  }, [late, milestoneRows, planned, rows]);
   const arrows = useMemo(
     () => [
       ...needArrows(own, planned).map((arrow) => ({
@@ -991,7 +990,7 @@ function TimelineChart({
     stripTasks,
     outputs,
     columns,
-    own.some((task) => planned.has(task.key)) || milestonesExpect(milestoneRows),
+    own.some((task) => planned.has(task.key)),
     own.some((task) => late.has(task.key)),
     now,
     closes.length > 0,

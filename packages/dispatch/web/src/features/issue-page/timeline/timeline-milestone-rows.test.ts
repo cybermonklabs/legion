@@ -125,3 +125,60 @@ test("one arrow joins two milestones where a task of one waits for an unfinished
     },
   ]);
 });
+
+test("no arrow joins two milestones where the waiting one has started or where tasks wait both ways, and each milestone keeps the names of the ones it waits for", () => {
+  const tasks = [
+    timelineTask("a1", { estimate_minutes: 60 }),
+    timelineTask("b1", { estimate_minutes: 60, runs: [timelineRun("implement", -1, null)] }),
+    timelineTask("b2", { estimate_minutes: 60, needs: ["a1"] }),
+    timelineTask("c1", { estimate_minutes: 60 }),
+    timelineTask("c2", { estimate_minutes: 60, needs: ["d1"] }),
+    timelineTask("d1", { estimate_minutes: 60 }),
+    timelineTask("d2", { estimate_minutes: 60, needs: ["c1"] }),
+    timelineTask("e1", { estimate_minutes: 60 }),
+    timelineTask("f1", { estimate_minutes: 60, needs: ["e1"] }),
+  ];
+  const items = itemsOf(tasks, [
+    milestone("A", 0, ["a1"]),
+    milestone("B", 1, ["b1", "b2"]),
+    milestone("C", 2, ["c1", "c2"]),
+    milestone("D", 3, ["d1", "d2"]),
+    milestone("E", 4, ["e1"]),
+    milestone("F", 5, ["f1"]),
+  ]);
+  expect(milestoneArrows(items).map((arrow) => `${arrow.from} ${arrow.to}`)).toEqual([
+    "milestone:E milestone:F",
+  ]);
+  expect(Object.fromEntries(items.map((item) => [item.milestone.id, item.waitsFor]))).toEqual({
+    A: [],
+    B: ["A"],
+    C: ["D"],
+    D: ["C"],
+    E: [],
+    F: ["E"],
+  });
+});
+
+test("a milestone's sign is a task's: done when it is marked done or every task is finished, under way when a task has started or finished, else not started", () => {
+  const tasks = [
+    timelineTask("a", { estimate_minutes: 60 }),
+    timelineTask("b", { estimate_minutes: 60, runs: [timelineRun("implement", -1, null)] }),
+    timelineTask("c", { done_at: hoursFromNow(-1), runs: [timelineRun("implement", -2, -1)] }),
+    timelineTask("d", { done_at: hoursFromNow(-1), runs: [timelineRun("implement", -2, -1)] }),
+    timelineTask("e", { estimate_minutes: 60 }),
+  ];
+  const items = itemsOf(tasks, [
+    milestone("waiting", 0, ["a"]),
+    milestone("started", 1, ["b"]),
+    milestone("partly", 2, ["c", "e"]),
+    milestone("finished", 3, ["d"]),
+    milestone("marked", 4, [], { done_at: hoursFromNow(-1) }),
+  ]);
+  expect(Object.fromEntries(items.map((item) => [item.milestone.id, item.sign]))).toEqual({
+    finished: "done",
+    marked: "done",
+    partly: "under_way",
+    started: "under_way",
+    waiting: "not_started",
+  });
+});
