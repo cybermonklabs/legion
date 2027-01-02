@@ -213,7 +213,7 @@ func installDDLWitness(t *testing.T, db *store.Store) func() {
 	return func() {
 		t.Helper()
 		if migrateRead[bool](t, db, `select is_called or exists (select from public.boot_ddl_commands) from public.boot_ddl_witness`) {
-			t.Error("the DDL event trigger recorded a command")
+			t.Errorf("the DDL event trigger recorded a command, of those that stand %q", migrateRead[[]string](t, db, `select coalesce(array_agg(tag), '{}') from public.boot_ddl_commands`))
 		}
 	}
 }

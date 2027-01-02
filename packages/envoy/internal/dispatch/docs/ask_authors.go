@@ -174,6 +174,10 @@ func (state *roomState) askSources() askBlockSources {
 }
 
 func (state *roomState) unstoredAskAuthors() map[string]model.Actor {
+	return state.unstoredAskAuthorsOf(func(*inflightCredit) bool { return true })
+}
+
+func (state *roomState) unstoredAskAuthorsOf(read func(*inflightCredit) bool) map[string]model.Actor {
 	unstored := make(map[string]model.Actor)
 	for _, held := range []map[string]model.Actor{state.askAuthors, state.pendingAskAuthors} {
 		for id, author := range held {
@@ -183,7 +187,9 @@ func (state *roomState) unstoredAskAuthors() map[string]model.Actor {
 		}
 	}
 	for _, seq := range slices.Sorted(maps.Keys(state.inflight)) {
-		maps.Copy(unstored, state.inflight[seq].askAuthors)
+		if record := state.inflight[seq]; read(record) {
+			maps.Copy(unstored, record.askAuthors)
+		}
 	}
 	return unstored
 }

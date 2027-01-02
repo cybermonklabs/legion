@@ -32,13 +32,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		WritesContent: true,
 		IDs:           documentkit.V2DocumentIDs(),
-		Refusals: core.RetiredWriteRefusals(core.MarkdownWriteRefusals(core.PlanDocumentWriteRefusals(
+		Refusals: core.RetiredWriteRefusals(core.MarkdownWriteRefusals(core.PlanDocumentWriteRefusals(core.StaleContentRefusals(
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal, core.OwnerBusyRefusal,
-			core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal,
+			core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal,
 			core.PointerIndexOwedRefusal,
 			apicode.Refusal{Condition: apicode.DocumentOpenInRoom, Code: apicode.DocumentLive},
 			apicode.Refusal{Condition: apicode.DocumentHistoryLoads, Code: apicode.DocumentLoads},
-		)...)...),
-		RefusalForm: routing.RefusalProblem,
+		)...)...)...),
 	}
 })

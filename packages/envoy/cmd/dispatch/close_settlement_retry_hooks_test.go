@@ -198,7 +198,6 @@ func startDispatchThatSettlesOnlyForAClose(t *testing.T, database *store.Store) 
 	t.Helper()
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		SettleDelay: time.Hour,
-		Env:         map[string]string{"DISPATCH_TEST_HOOKS": "1"},
 	})
 	process.waitHealthy(t)
 	t.Cleanup(func() {

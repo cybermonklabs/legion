@@ -36,6 +36,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.SourceInputRefusal,
 			sourceMissingRefusal, projectHasNoSourceRefusal},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

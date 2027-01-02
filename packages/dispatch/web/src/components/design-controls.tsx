@@ -81,11 +81,11 @@ export function AssignIcon({ className }: { className?: string }) {
   );
 }
 
-export function DeclineIcon({ className }: { className?: string }) {
+export function PeopleIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>
-      <circle cx={8} cy={8} r={5.5} />
-      <path d="m4.25 11.75 7.5-7.5" />
+      <circle cx={6} cy={5.5} r={2.25} />
+      <path d="M2 13c.5-2.1 2-3.25 4-3.25S9.5 10.9 10 13M10.5 3.5a2.25 2.25 0 0 1 0 4M12 9.9c1 .5 1.7 1.5 2 3.1" />
     </StrokeIcon>
   );
 }

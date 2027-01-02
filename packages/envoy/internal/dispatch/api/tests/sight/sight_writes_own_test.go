@@ -91,7 +91,13 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 				body: map[string]any{"state": "stopped"}, headers: trees, sent: []string{cited}, again: true})
 		}
 	}
-	stop(unlisted, send(unlisted, "a run that cites a hidden issue", post, runs, runs, map[string]any{"words": "Look at dispatch://" + cited + ".", "context": about(visible, apitest.SightSeen)}, false), "")
+	citing := map[string]any{"words": "Look at dispatch://" + cited + ".", "context": about(visible, apitest.SightSeen)}
+	cites := send(unlisted, "a run that cites a hidden issue", post, runs, runs, citing, false)
+	if writer.agent != nil {
+		byToken := sightCaller{who: writer.who, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, person, model.ScopePerson)}
+		cites = w.made(byToken, sightWrite{step: "a run of the agent's person", method: post, path: runs, headers: trees, body: citing})
+	}
+	stop(unlisted, cites, "")
 	const nobodysPage = "a run from the page of an issue that nobody made"
 	nobodys, twin := w.send(bar, sightWrite{step: nobodysPage, method: post, path: runs, headers: trees, body: map[string]any{"words": "Look at it.", "context": about("ZNOPE-1", "ZNOPE")}}), ""
 	if elsewhere := sightMadeID(nobodys); elsewhere != "" {
@@ -110,10 +116,18 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 			send(reader, "an own run about a hidden issue read"+how, http.MethodGet, runs+"/{id}", at, nil, false)
 			send(reader, "the plan of an own run about a hidden issue read"+how, http.MethodGet, runs+"/{id}/plan", at+"/plan", nil, false)
 		}
-		ask("the plan of an own run about a hidden issue approved", put, runs+"/{id}/plan-review", at+"/plan-review", map[string]any{"decision": "approve", "plan": 1, "version": "v1", "rows": []map[string]any{{"row": 0, "tick": true}}})
-		ask("the plan of an own run about a hidden issue refused", put, runs+"/{id}/plan-review", at+"/plan-review", map[string]any{"decision": "reject", "plan": 1, "version": "v1"})
-		ask("the plan of an own run about a hidden issue undone", put, runs+"/{id}/reversal", at+"/reversal", nil)
 	}
+	judged := func(whose, run string) {
+		if run == "" {
+			return
+		}
+		at := runs + "/" + run
+		ask("the plan of "+whose+" approved", put, runs+"/{id}/plan-review", at+"/plan-review", map[string]any{"decision": "approve", "plan": 1, "version": "v1", "rows": []map[string]any{{"row": 0, "tick": true}}})
+		ask("the plan of "+whose+" refused", put, runs+"/{id}/plan-review", at+"/plan-review", map[string]any{"decision": "reject", "plan": 1, "version": "v1"})
+		ask("the plan of "+whose+" undone", put, runs+"/{id}/reversal", at+"/reversal", nil)
+	}
+	judged("an own run that cites a hidden issue", sightMadeID(cites))
+	judged("an own run about a hidden issue", past.run)
 
 	box := testserver.NewBrokerCaller(w.t)
 	boxSession, boxToken := uuid.NewString(), "a-box-token-of-"+writer.who
@@ -137,11 +151,22 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	for at, v := range []string{"/api/v1", "/api/v2"} {
 		tokens := v + "/me/agent-tokens"
 		pair("a token that lists the hidden project", post, tokens, tokens, map[string]any{"name": "a new token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightHidden}})
-		ask("a token that lists a visible project", post, tokens, tokens, map[string]any{"name": "a visible token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}})
-		if at < len(past.tokens) && past.tokens[at] != "" {
-			ask("an own earlier token that lists HIDDEN changed", patch, tokens+"/{id}", tokens+"/"+past.tokens[at], map[string]any{"scopes": []string{model.ScopePerson}})
-			ask("an own earlier token that lists HIDDEN deleted", remove, tokens+"/{id}", tokens+"/"+past.tokens[at], nil)
-			ask("an own earlier token that lists HIDDEN revoked", remove, "/api/v2/tokens/{id}", "/api/v2/tokens/"+past.tokens[at], nil)
+		listing := map[string]any{"name": "a visible token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}}
+		made := ask("a token that lists a visible project", post, tokens, tokens, listing)
+		if writer.agent != nil {
+			made = w.made(sightCaller{who: writer.who, login: person}, sightWrite{step: "a token of the agent's person", method: post, path: tokens, body: listing})
+		}
+		ends := func(whose, token string) {
+			if token == "" {
+				return
+			}
+			ask(whose+" changed", patch, tokens+"/{id}", tokens+"/"+token, map[string]any{"scopes": []string{model.ScopePerson}})
+			ask(whose+" deleted", remove, tokens+"/{id}", tokens+"/"+token, nil)
+			ask(whose+" revoked", remove, "/api/v2/tokens/{id}", "/api/v2/tokens/"+token, nil)
+		}
+		ends("an own new token", sightMadeID(made))
+		if at < len(past.tokens) {
+			ends("an own earlier token that lists HIDDEN", past.tokens[at])
 		}
 	}
 	ask("an own GitHub account removed", remove, "/api/v2/me/github-account", "/api/v2/me/github-account", nil)
@@ -150,6 +175,15 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	ask("the own push address removed", remove, push+"/{id}", push+"/"+apitest.PushTestEndpointID, nil)
 	ask("an own sign-in ended", remove, "/api/v2/me/signins/{id}", "/api/v2/me/signins/"+uuid.NewString(), nil)
 	ask("an own machine login ended", remove, "/api/v2/machine-logins/{id}", "/api/v2/machine-logins/"+uuid.NewString(), nil)
+}
+
+func (w *sightWalk) made(maker sightCaller, write sightWrite) *httptest.ResponseRecorder {
+	w.t.Helper()
+	response := w.send(maker, write)
+	if sightMadeID(response) == "" {
+		w.t.Errorf("%s, for %s: %d %.300s, want it made", write.step, maker.who, response.Code, response.Body.String())
+	}
+	return response
 }
 
 func sightHeldBy(path string, body map[string]any, ids []string) []string {
@@ -169,20 +203,22 @@ func sightHeldBy(path string, body map[string]any, ids []string) []string {
 func (w *sightWalk) walkOwn() {
 	w.t.Helper()
 	w.reset()
-	for _, writer := range []sightCaller{w.member, w.outsider, w.restricted, w.agent, w.noList} {
+	for _, writer := range w.some(w.member, w.outsider, w.restricted, w.agent, w.noList) {
 		person, past := writer.login, w.routed.past[writer.who]
 		if person == "" {
-			person = apitest.SightControl
+			person = w.world.agentsPerson()
 		}
 		if past == nil {
 			past = &sightPast{}
 		}
 		w.own(writer, person, past)
 	}
-	verified := sightCaller{who: "outsider-verified", login: apitest.TourPrincipalLogin}
-	if signedIn := w.send(verified, sightWrite{step: "a verified sign-in", method: http.MethodGet, path: "/api/v2/me"}); signedIn.Code != http.StatusOK {
-		w.t.Errorf("seed a verified sign-in: %d %.300s", signedIn.Code, signedIn.Body.String())
+	if w.world == sightWhilePrivate {
+		verified := sightCaller{who: "outsider-verified", login: apitest.TourPrincipalLogin}
+		if signedIn := w.send(verified, sightWrite{step: "a verified sign-in", method: http.MethodGet, path: "/api/v2/me"}); signedIn.Code != http.StatusOK {
+			w.t.Errorf("seed a verified sign-in: %d %.300s", signedIn.Code, signedIn.Body.String())
+		}
+		w.try(verified, "", sightWrite{step: "a verified person's GitHub account removed", method: http.MethodDelete, pattern: "/api/v2/me/github-account", path: "/api/v2/me/github-account"})
 	}
-	w.try(verified, "", sightWrite{step: "a verified person's GitHub account removed", method: http.MethodDelete, pattern: "/api/v2/me/github-account", path: "/api/v2/me/github-account"})
 	w.reset()
 }

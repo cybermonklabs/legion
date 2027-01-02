@@ -238,11 +238,12 @@ function renderComposer(options: ComposerOptions = {}) {
         }
       />
     );
+    const drawn = props.outline === undefined ? field : <NoTooltips>{field}</NoTooltips>;
     return (
       <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
         <QueryClientProvider client={queryClient}>
           {props.beside}
-          {props.inMain ? <main>{field}</main> : field}
+          {props.inMain ? <main>{drawn}</main> : drawn}
         </QueryClientProvider>
       </MemoryRouter>
     );

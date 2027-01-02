@@ -2,6 +2,8 @@ import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
 import {
   buttonControlLook,
   buttonLook,
+  COMPACT_SECONDARY,
+  HELD,
   hasSharedLook,
   type SharedLook,
   type StandardButtonVariant,
@@ -19,11 +21,6 @@ type OwnLookVariant = "secondary-compact" | "secondary-small" | LinkVariant;
 export type ButtonVariant = SharedLook | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
 export type TextCorner = "lg" | "full";
-
-const HELD =
-  "aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled";
-
-const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent ${HELD}`;
 
 const SMALL_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-6 items-center justify-center gap-1.5 rounded-[7px] border text-xs leading-5 font-medium md:min-h-0 md:py-px border-border bg-surface text-text-muted ${HELD}`;
 
@@ -83,7 +80,7 @@ function pressLook(
   return OWN_LOOK[variant];
 }
 
-export { buttonLook, COMPACT_SECONDARY };
+export { buttonLook };
 
 interface ShownReason {
   readonly id: string;
@@ -259,30 +256,45 @@ function CountWords({ count, label }: { readonly count: ButtonCount; readonly la
   );
 }
 
+type PhoneForm = { readonly icon: IconName } | { readonly hides: string };
+
+function PhoneWords({ children, form }: { readonly children: string; readonly form: PhoneForm }) {
+  return "icon" in form ? (
+    <>
+      <span className="md:hidden">
+        <Icon name={form.icon} />
+      </span>
+      <span className="max-md:sr-only">{children}</span>
+    </>
+  ) : (
+    <span>
+      {children}
+      <span className="max-md:sr-only">{form.hides}</span>
+    </span>
+  );
+}
+
 export type ButtonProps = PressProps &
   (
-    | {
+    | ({
         readonly children: string;
-        readonly count?: ButtonCount;
-        readonly variant?: StandardButtonVariant;
-        readonly size?: "compact";
         readonly icon?: IconName;
         readonly wrap?: boolean;
-      }
-    | {
-        readonly children: string;
-        readonly count?: ButtonCount;
-        readonly variant: "plain";
-        readonly size?: never;
-        readonly icon?: IconName;
-        readonly wrap?: boolean;
-      }
+      } & (
+        | { readonly variant?: StandardButtonVariant; readonly size?: "compact" }
+        | { readonly variant: "plain"; readonly size?: never }
+      ) &
+        (
+          | { readonly count?: ButtonCount; readonly phone?: never }
+          | { readonly count?: never; readonly phone: PhoneForm | undefined }
+        ))
     | {
         readonly children: string;
         readonly count?: ButtonCount;
         readonly variant: "secondary-compact";
         readonly size?: never;
         readonly icon?: never;
+        readonly phone?: never;
       }
     | {
         readonly children: string;
@@ -290,12 +302,14 @@ export type ButtonProps = PressProps &
         readonly variant: LinkVariant | "secondary-small";
         readonly size?: never;
         readonly icon?: never;
+        readonly phone?: never;
         readonly wrap?: boolean;
       }
     | {
         readonly "aria-label": string;
         readonly children?: never;
         readonly count?: never;
+        readonly phone?: never;
         readonly variant: OwnLookVariant;
         readonly size?: never;
         readonly icon: IconName;
@@ -306,6 +320,7 @@ export type InlineButtonProps = Omit<PressProps, "type"> &
   InlinePresentation & {
     readonly children: ReactNode;
     readonly icon?: never;
+    readonly phone?: never;
     readonly size?: never;
     readonly type?: "button";
     readonly variant: "inline";
@@ -313,14 +328,16 @@ export type InlineButtonProps = Omit<PressProps, "type"> &
 
 export function Button(props: ButtonProps | InlineButtonProps) {
   if (props.variant === "inline") return <PressButton {...props} square={false} />;
-  const { children, count, icon, ...press } = props;
+  const { children, count, icon, phone, ...press } = props;
   return (
     <PressButton {...press} square={false}>
       {icon === undefined ? null : <Icon name={icon} />}
-      {count === undefined || children === undefined ? (
-        children
-      ) : (
+      {children === undefined ? null : count !== undefined ? (
         <CountWords count={count} label={children} />
+      ) : phone !== undefined ? (
+        <PhoneWords form={phone}>{children}</PhoneWords>
+      ) : (
+        children
       )}
     </PressButton>
   );

@@ -18,7 +18,6 @@ import { createPortal } from "react-dom";
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRewriteAnswer } from "../../api/types";
-import { DeclineIcon, dsGhostControl } from "../../components/design-controls";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { armHeldClick, pressState } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -100,7 +99,7 @@ import {
 import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
 import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
-import { HeldFoot, ReplySent, useReplySent } from "./held-foot";
+import { HeldFoot, HeldFootBox, ReplySent, useReplySent } from "./held-foot";
 import { useQuestionHeading } from "./question-heading";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
@@ -688,19 +687,16 @@ export function AskBody({
       >
         <AskReaches ask={displayedAsk} thread={threadQuery.data} />
         {approvalFoot !== undefined || menu.openDecline === undefined ? null : (
-          // biome-ignore lint/plugin/native-control: Decline carries an icon below 768 px and its word above it; the design Button takes no className and only a string child, so it cannot draw this control unchanged
-          <button
-            aria-label={ASK_MENU_WORDS.decline}
-            className={`${dsGhostControl} ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+          <Button
             data-ask-decline=""
             onClick={menu.openDecline}
-            title={tooltips ? ASK_MENU_WORDS.decline : undefined}
-            type="button"
+            phone={{ icon: "decline" }}
+            title={ASK_MENU_WORDS.decline}
+            variant="plain"
             {...marks?.pageChrome}
           >
-            <DeclineIcon className="hidden max-md:block" />
-            <span className="max-md:hidden">{ASK_MENU_WORDS.decline}</span>
-          </button>
+            {ASK_MENU_WORDS.decline}
+          </Button>
         )}
         {replySent ? (
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
@@ -724,6 +720,9 @@ export function AskBody({
               <Button
                 onClick={armHeldClick}
                 onRefusedPress={refusedPress.answer}
+                phone={
+                  inFoot && !answering ? { hides: ASK_APPROVAL_WORDS.send_changes_rest } : undefined
+                }
                 type="submit"
                 variant="primary"
                 {...pressState({
@@ -734,7 +733,11 @@ export function AskBody({
                 })}
                 {...marks?.pageChrome}
               >
-                {answering ? ASK_FORM_WORDS.sending : ASK_APPROVAL_WORDS.send_changes}
+                {answering
+                  ? ASK_FORM_WORDS.sending
+                  : inFoot
+                    ? ASK_APPROVAL_WORDS.send_changes_short
+                    : ASK_APPROVAL_WORDS.send_changes}
               </Button>
               <AskMenuButton look="card" menu={menu} menuOnly />
             </>
@@ -746,6 +749,7 @@ export function AskBody({
                   sendClarification();
                 }}
                 onRefusedPress={refusedPress.askBack}
+                phone={inFoot ? { icon: "reply" } : undefined}
                 {...pressState({
                   busy: questionBackOut || uploading,
                   held: refusing,
@@ -1108,15 +1112,17 @@ export function AskBody({
       )}
     </form>
   );
+  const footThread = inFoot ? thread : undefined;
   const heldForm = framed ? (
-    <HeldFoot held={holdsFoot} key="answer">
-      {answerForm}
+    <HeldFoot held={holdsFoot} key="answer" replySent={replySent}>
+      {footThread}
+      <HeldFootBox>{answerForm}</HeldFootBox>
     </HeldFoot>
   ) : (
     answerForm
   );
   const threadBlock =
-    thread === undefined ? null : (
+    thread === undefined || footThread !== undefined ? null : (
       <div
         className={`${outline ? "mt-1" : "mt-3"} [&:not(:has(:not(:empty)))]:hidden`}
         data-ask-answer-thread=""

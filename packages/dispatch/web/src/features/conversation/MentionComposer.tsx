@@ -66,7 +66,7 @@ import {
   namesTheVersionThatStands,
   uploadFailureNote,
 } from "../artifacts/ArtifactUpload";
-import { useInHeldFoot, useReplySent } from "../ask-body/held-foot";
+import { useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/send-form-landing";
 import { useComposerRegistry } from "../margin/margin-context";
@@ -93,6 +93,7 @@ import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
+import { useInHeldFoot } from "../threads/held-foot-context";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import { endedWithoutVerdict, retryEffect, SendInterruptedError } from "../writes/keyed-write";
 import { KEY_HOURS, lastAnswerText, type SEND_KIND_WORDS } from "../writes/write-words";
@@ -490,7 +491,6 @@ const ISSUE_COMMENT_ACTION = {
 };
 
 function ComposerRefusal({
-  apart = false,
   message,
   onRetry,
   outline,
@@ -498,7 +498,6 @@ function ComposerRefusal({
   retryLabel = outline?.retry,
   retrying = false,
 }: {
-  readonly apart?: boolean;
   readonly message: string;
   readonly onRetry?: () => void;
   readonly outline: OutlineLook | undefined;
@@ -513,7 +512,7 @@ function ComposerRefusal({
   }
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${apart ? "any-pointer-coarse:mt-2" : ""} ${pageFailedText}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`}
       onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
       role="alert"
     >
@@ -604,7 +603,7 @@ export function MentionComposer({
   docked = false,
   finishing = false,
   focusOnReply = true,
-  frame,
+  frame: callerFrame,
   edit: hostEdit,
   heldSend = false,
   hostDraft,
@@ -727,6 +726,7 @@ export function MentionComposer({
     candidates.length > 0 || hostDraft?.prepareComment !== undefined
   );
   const inHeldFoot = useInHeldFoot();
+  const frame = inHeldFoot ? undefined : callerFrame;
   const replySent = useReplySent(body, reply.at, inHeldFoot);
   const unsentReply = useUnsentReply(reply.answer);
   const reportBody = useRef(hostDraft?.onChange);
@@ -1567,7 +1567,6 @@ function composerUploadStatus(
     >
       {outlineUploadError === undefined ? null : (
         <ComposerRefusal
-          apart
           message={outlineUploadError}
           onRetry={upload.retry}
           outline={outline}
@@ -1646,7 +1645,6 @@ function ComposerSendStateSection({
   const conflictReadRefusal =
     readFailureText === undefined ? null : (
       <ComposerRefusal
-        apart={outline !== undefined}
         message={readFailureText}
         onRetry={canReadAgain(readFailure?.error) ? rereadComment : undefined}
         outline={outline}
@@ -1656,7 +1654,6 @@ function ComposerSendStateSection({
   const keptCheckRefusal =
     keptEdit === "unchecked" && refusal !== undefined ? (
       <ComposerRefusal
-        apart={outline !== undefined}
         message={keptCheckLine(refusal)}
         onRetry={onCheckAgain}
         outline={outline}
@@ -1853,7 +1850,7 @@ function OutlineControls({
             onKindChange={onKindChange}
           />
           {}
-          <div className="ml-1 flex max-md:-my-1 max-[761px]:group-focus-within:my-0">
+          <div className="flex max-md:-my-1 max-[761px]:group-focus-within:my-0 md:ml-1">
             <SendButton
               busy={controls.sendBusy}
               onRefusedPress={refusedPress}
@@ -2029,6 +2026,9 @@ function renderComposerAskOptionRow(
   );
 }
 
+const HELD_FOOT_ROW =
+  "flex flex-wrap items-center justify-end gap-x-2 gap-y-1 [&>[role=status]]:order-first [&>p]:order-first [&>p]:mr-auto [&>p]:min-w-0";
+
 function ComposerControls({
   anchor,
   askFields,
@@ -2093,6 +2093,32 @@ function ComposerControls({
   } = controls;
   const { upload } = homes;
   const refusal = offered === undefined ? undefined : OFFER_REFUSAL;
+  const inHeldFoot = useInHeldFoot();
+  const foot = (
+    <ComposerFoot
+      compact={compact}
+      docked={docked}
+      footId={controls.footId}
+      held={controls.sending}
+      hint={
+        <ComposerSendHint
+          footId={controls.footId}
+          footTone={tones.foot}
+          submitReason={submitReason}
+        />
+      }
+      pills={pills}
+      pillsHold={pillsHold}
+      sendBusy={controls.sendBusy}
+      sendMark={controls.sendMark}
+      sentTone={controls.replySent ? tones.foot : undefined}
+      submitReason={submitReason}
+      title={title}
+      unsent={controls.unsentReply}
+    >
+      {controls.sendState}
+    </ComposerFoot>
+  );
   return (
     <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>
       {compact || anchor === undefined ? null : (
@@ -2105,7 +2131,7 @@ function ComposerControls({
         sending={controls.sending}
         standing={standing}
       >
-        {replyQuote}
+        {inHeldFoot && standing ? false : replyQuote}
       </ComposerReplyRow>
       {compact || anchor === undefined ? null : (
         <blockquote className={`border-l-2 pl-2 text-sm ${quoteAccentBorder} ${quoteBodyText}`}>
@@ -2149,6 +2175,7 @@ function ComposerControls({
         }
         onPaste={homes.paste}
         onPickerOpenChange={setPickerOpen}
+        placeholder={inHeldFoot && standing ? "Reply" : undefined}
         project={pickerProject}
         readOnly={changed !== undefined || offered !== undefined}
         start={inline ? "line" : "note"}
@@ -2178,29 +2205,13 @@ function ComposerControls({
           )}
         </ComposerAskSettings>
       ) : null}
-      <ComposerFoot
-        compact={compact}
-        docked={docked}
-        footId={controls.footId}
-        held={controls.sending}
-        hint={
-          <ComposerSendHint
-            footId={controls.footId}
-            footTone={tones.foot}
-            submitReason={submitReason}
-          />
-        }
-        pills={pills}
-        pillsHold={pillsHold}
-        sendBusy={controls.sendBusy}
-        sendMark={controls.sendMark}
-        sentTone={controls.replySent ? tones.foot : undefined}
-        unsent={controls.unsentReply}
-        submitReason={submitReason}
-        title={title}
-      >
-        {controls.sendState}
-      </ComposerFoot>
+      {inHeldFoot ? (
+        <div className={HELD_FOOT_ROW} data-held-foot-send-row="">
+          {foot}
+        </div>
+      ) : (
+        foot
+      )}
     </fieldset>
   );
 }

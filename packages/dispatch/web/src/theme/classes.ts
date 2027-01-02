@@ -497,18 +497,11 @@ export const connectionDotFailed = "bg-dot-danger";
 
 export const unreadDotBg = "bg-accent";
 
-export const PRIMARY_BUTTON_DISABLED_BG = THEME_COLORS["line-strong"];
-
 registerText("primary button text (resting)", THEME_COLORS["on-accent"], THEME_COLORS.primary);
 registerText(
   "primary button text (hover)",
   THEME_COLORS["on-accent"],
   THEME_COLORS["primary-hover"]
-);
-registerText(
-  "primary button text (disabled or refused)",
-  THEME_COLORS["ink-secondary"],
-  PRIMARY_BUTTON_DISABLED_BG
 );
 
 export const splitButtonLiveFrame = "border-primary";
@@ -625,8 +618,6 @@ export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
-export const pageField =
-  "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
 export const pageStatusProgressText = "text-page-in-progress";
 export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
@@ -708,7 +699,7 @@ export const pageComposer = {
   option:
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
-    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted max-md:not-any-pointer-coarse:mb-1 any-pointer-coarse:mb-3 md:any-pointer-coarse:mb-4",
+    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted max-md:mb-1 md:any-pointer-coarse:mb-2",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
 } as const;
 

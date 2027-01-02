@@ -65,6 +65,21 @@ test("the compact and the small look fade alike while held, and take the held co
   ]);
 });
 
+test("a button that draws less on a phone keeps its whole name at every width", () => {
+  render(
+    <>
+      <Button phone={{ icon: "reply" }}>Reply</Button>
+      <Button phone={{ hides: " request for changes" }}>Send</Button>
+    </>
+  );
+  const reply = screen.getByRole("button", { name: "Reply" });
+  expect(reply.querySelector("svg")?.parentElement?.className).toBe("md:hidden");
+  expect(screen.getByText("Reply").className).toBe("max-md:sr-only");
+  const send = screen.getByRole("button", { name: "Send request for changes" });
+  expect(send.querySelector("span > span")?.className).toBe("max-md:sr-only");
+  expect(send.textContent).toBe("Send request for changes");
+});
+
 test.each([
   ["success", ["not-aria-disabled:hover:text-success-hover"]],
   ["danger", []],
