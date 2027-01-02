@@ -1652,7 +1652,7 @@ export class DispatchApiClient {
     const init: RequestInit = {
       ...(form !== undefined ? { body: form } : json !== undefined ? { body: json } : {}),
       headers: {
-        ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: key } : {}),
+        ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: crypto.randomUUID() } : {}),
         ...(login === undefined ? {} : { [DISPATCH_LOGIN_HEADER]: login }),
         ...(json === undefined ? {} : { "Content-Type": "application/json" }),
         ...(request.ifMatch === undefined ? {} : { "If-Match": request.ifMatch }),
