@@ -183,6 +183,6 @@ func (r *Reader) lowestRead(ctx context.Context, log look.Identity) (uint64, err
 			})
 		}
 	}
-	err = gets.Wait()
+	err := gets.Wait()
 	return lowest, err
 }
