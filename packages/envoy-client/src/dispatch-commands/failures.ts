@@ -170,10 +170,7 @@ export function dispatchAnswered(error: unknown, status: number): error is Dispa
   return error instanceof DispatchServiceError && error.fromDispatch && error.status === status;
 }
 
-const OLDER_COMMENT_EDIT_ACTOR = 'invalid JSON body: json: unknown field "actor"';
-
 export async function throughPostCorrections<T>(
-  tool: string,
   url: string,
   call: Promise<T>,
   post?: { readonly kind: "comment" | "message"; readonly id: string }
@@ -181,19 +178,13 @@ export async function throughPostCorrections<T>(
   try {
     return await call;
   } catch (error) {
-    const commentEditIsAge =
-      tool === "dispatch_edit_comment" &&
-      ((dispatchAnswered(error, 403) && error.code === "OAUTH_SCOPE_REQUIRED") ||
-        (dispatchAnswered(error, 400) &&
-          error.code === "INVALID_JSON" &&
-          error.message === OLDER_COMMENT_EDIT_ACTOR));
-    if (!(error instanceof DispatchNoRouteError) && !commentEditIsAge) {
+    if (!(error instanceof DispatchNoRouteError)) {
       throw post === undefined ? error : refuseMissingPost(error, post);
     }
     throw new Error(
-      `This Dispatch (${url}) predates post corrections: it has no route by which an agent edits ` +
-        "or deletes a post or reads the bodies one replaced. Until it is deployed with this " +
-        "release's server, leave the post as it is."
+      `This Dispatch (${url}) is older than this dispatch command: it has no route by which the ` +
+        "command edits or deletes a post or reads the bodies one replaced. Until it is deployed " +
+        "with this release's server, leave the post as it is."
     );
   }
 }
@@ -233,7 +224,7 @@ export function closeAccount(
     error instanceof DispatchServiceError &&
     error.fromDispatch &&
     isIssueCloseRefusal(error.status, error.code);
-  const posted = `the reason already landed as message ${closingNote.id} (${closingNote.ref})`;
+  const posted = `the reason already landed as comment ${closingNote.id} (${closingNote.ref})`;
   const fix =
     error instanceof DispatchGatewayError && error.transient
       ? ""
@@ -242,11 +233,11 @@ export function closeAccount(
   let account: string;
   if (refusedClose) {
     const remedy = error.status === 409 ? "fix what refused the close, then " : "";
-    account = `the reason was posted; the issue stayed open. Retrying this call posts its reason again, so ${remedy}retry with a reason that points at message ${closingNote.id} (${closingNote.ref})`;
+    account = `the reason was posted; the issue stayed open. Retrying this call posts its reason again, so ${remedy}retry with a reason that points at comment ${closingNote.id} (${closingNote.ref})`;
   } else if (uncertain) {
-    account = `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at message ${closingNote.id}, since retrying this call posts its reason again`;
+    account = `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at comment ${closingNote.id}, since retrying this call posts its reason again`;
   } else {
-    account = `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at message ${closingNote.id}`;
+    account = `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at comment ${closingNote.id}`;
   }
   return withWriteRecipients({ text: account, details: {} }, closingNote.answer, {
     additional: uncertain || stepsFirst ? [undefined] : [],

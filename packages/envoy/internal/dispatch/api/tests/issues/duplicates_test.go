@@ -1210,7 +1210,7 @@ func outsideTheirIssuesProject(documents []primaryDocumentProject) []primaryDocu
 // artifact's project, where the issue's project is what decides, so the two read alike only while
 // every primary document's artifact is in its issue's project. The case runs each write that sets
 // an issue's project or an artifact's project, issue or primacy: the create, the one write of a
-// primary document's row (createIssueFrom), through /api/v1/issues with a spec, with none and under
+// primary document's row (issuekit.CreateIssue), through /api/v1/issues with a spec, with none and under
 // a parent of another project, and through /api/v2/issues as an import; an upload of a document
 // onto an issue and onto a project; and the spec's edit and its upload under its name, the writes
 // of a primary document after its create. No route moves an issue or an artifact to another

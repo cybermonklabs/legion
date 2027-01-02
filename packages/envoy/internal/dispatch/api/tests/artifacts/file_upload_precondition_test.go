@@ -169,7 +169,7 @@ func TestAFileVersionStoredWithNoHashCarriesNoToken(t *testing.T) {
 			`update artifact_versions set sha256 = null where artifact_id = $1`, artifactID); err != nil {
 			t.Fatalf("clear the version's hash: %v", err)
 		}
-		if versions := apitest.ReadVersions(t, c.Handler, artifactID); len(versions) != 1 || versions[0].Token != nil {
+		if versions := apitest.DocumentVersions(t, c.Handler, artifactID); len(versions) != 1 || versions[0].Token != nil {
 			t.Fatalf("the read states versions %+v, want version 1 carrying no token", versions)
 		}
 		refused := c.Upload(t, c.File.Second, token)
@@ -196,7 +196,7 @@ func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 		`update artifact_versions set sha256 = $2 where artifact_id = $1`, artifactID, strings.Repeat("a", 64)); err != nil {
 		t.Fatalf("give the document's version row a hash: %v", err)
 	}
-	for _, version := range apitest.ReadVersions(t, handler, artifactID) {
+	for _, version := range apitest.DocumentVersions(t, handler, artifactID) {
 		if version.Token != nil {
 			t.Fatalf("the document's version %d states token %s, want none", version.Number, *version.Token)
 		}

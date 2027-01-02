@@ -135,7 +135,7 @@ func (s *Store) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []sup
 		if freed, err = pgx.CollectRows(rows, scanHold); err != nil {
 			return err
 		}
-		over, err = s.putClaim(ctx, tx, c)
+		over, _, err = s.putClaimRow(ctx, tx, c, false)
 		return err
 	}); err != nil {
 		return nil, false, fmt.Errorf("release the names of %s: %w", c.Token, err)
