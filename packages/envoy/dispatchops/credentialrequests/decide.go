@@ -45,7 +45,8 @@ var Decide = routing.Declare(Operations, routing.Operation[DecideInput, DecideAn
 		ApproveStates:           []string{Approved, Denied},
 		KeptAnswer:              routing.KeptNoProject,
 		Refusals: brokercall.Refusals([]apicode.Refusal{
-			{Condition: apicode.ScopesWithoutApproval, Code: apicode.InvalidBody},
+			{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
+			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 		}, brokerCalls...),
 	},
 	Answers: routing.AnswerForm{Refusals: brokercall.RefusalAnswers(brokerCalls...)},
@@ -53,7 +54,20 @@ var Decide = routing.Declare(Operations, routing.Operation[DecideInput, DecideAn
 
 // A code that no record has is no refusal here: the broker then judges the decision itself.
 var brokerCalls = []brokercall.Call{
-	brokercall.Decision, brokercall.Dismissal, brokercall.MachineLookup.Without(apicode.NoSuchCode),
+	Relayed(brokercall.Decision), Relayed(brokercall.Dismissal), Relayed(brokercall.MachineLookup.Without(apicode.NoSuchCode)),
+}
+
+// Relayed is call without the refusals of what Dispatch alone puts into it: the approver, the form of
+// the body, and the scopes of a denial, which Dispatch refuses first. No next request of the caller's
+// can answer one of them.
+func Relayed(call brokercall.Call) brokercall.Call {
+	for _, own := range []apicode.Code{
+		apicode.ApproverAccountInput, apicode.ApproverIsGroup, apicode.ApproverRequired,
+		apicode.InvalidDecision, apicode.InvalidDismissal, apicode.InvalidLookup, apicode.ScopesOnDenial,
+	} {
+		call = call.Without(own)
+	}
+	return call
 }
 
 var state = routing.AuthorityWhere{In: routing.PartBody, Name: "state"}

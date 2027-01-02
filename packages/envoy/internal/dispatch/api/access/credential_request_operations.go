@@ -39,7 +39,7 @@ func (h credentialRequestHandlers) decide(ctx context.Context, in *credentialreq
 		return nil, apicode.Refuse(apicode.FeatureOff, brokerOffMessage)
 	}
 	if in.Body.State != credentialrequests.Approved && in.Body.Scopes != nil {
-		return nil, apicode.Refuse(apicode.InvalidBody, scopesWithoutApprovalMessage)
+		return nil, apicode.Refuse(apicode.InvalidInput, scopesWithoutApprovalMessage)
 	}
 	_, browser, err := in.Callers().Admitted()
 	if err != nil {
@@ -49,6 +49,9 @@ func (h credentialRequestHandlers) decide(ctx context.Context, in *credentialreq
 		Decision: cipher.Decision{Approver: model.CanonicalLogin(person.(model.Actor).ID), Code: in.Body.Code, Scopes: in.Body.Scopes},
 		RecordID: in.ID, State: in.Body.State, Browser: browser,
 	})
+	if failed, ok := errors.AsType[*brokerCallError](err); ok {
+		return nil, &brokerCallError{call: credentialrequests.Relayed(failed.call), err: failed.err}
+	}
 	if err != nil {
 		return nil, err
 	}
