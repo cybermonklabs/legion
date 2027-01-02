@@ -1,0 +1,224 @@
+package daemon
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+var rv2Leaves = map[string]func(*historyRig) intake.IssueHint{
+	"parked": func(h *historyRig) intake.IssueHint {
+		return h.storeLiveParent("issue.updated", "backlog", true, map[string]any{"changed": []string{"status"}})
+	},
+	"closed": func(h *historyRig) intake.IssueHint {
+		return h.storeLiveParent("issue.closed", record.DoneStatus, true, map[string]any{"closed_at": time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC),
+			"close": map[string]any{"disposition": "cancelled", "request_id": nil, "reason": "The work is not wanted."}})
+	},
+}
+
+func rv2Rig(t *testing.T) *historyRig {
+	return historyRigOf(t, rootEdit{name: "a rename", field: "title", before: liveParent, after: liveParent}, xpShape{unrecorded: true})
+}
+
+func (h *historyRig) rv2Notice() intake.IssueHint {
+	return h.board.store(xpRoot, intake.StopReachedEventType, gcPerson, map[string]any{"by": liveParent, "by_seq": h.board.revision(liveParent), "cause": "backlog"})
+}
+
+func (h *historyRig) rv2State() string {
+	got := readIssue(h.t, h.pool, xpRoot)
+	if got == nil {
+		return "no record"
+	}
+	return fmt.Sprintf("tree=%s stoppedBy=%q stopSeq=%d phase=%s status=%s gen=%d slot=%t cursor=%d readmitted=%d", got.Tree, got.StoppedBy, got.StopSeq, got.Phase, got.Status, got.Generation, h.slotted(), got.LastDispatchSeq, got.ReadmittedSeq)
+}
+
+func (h *historyRig) rv2Say(name string) {
+	fmt.Printf("RESULT %s | %s | owes=%t retry=%t | broken=%q failing=%q\n", name, h.rv2State(), h.w.owesIssueReconcile(), h.queue.owesRetry(), h.broken, h.failing)
+}
+
+func (h *historyRig) rv2List(times int) {
+	for range times {
+		h.list(false)
+		h.admit()
+		h.deliver()
+	}
+}
+
+func (h *historyRig) rv2Retro() string {
+	var rows, started, opened int
+	if err := h.pool.QueryRow(h.t.Context(), `select count(*), count(retro_started_at), count(opened_at) from run_retros where issue = $1`, xpRoot).Scan(&rows, &started, &opened); err != nil {
+		return err.Error()
+	}
+	var tasks int
+	if err := h.pool.QueryRow(h.t.Context(), `select count(*) from task_retros where issue = $1`, xpRoot).Scan(&tasks); err != nil {
+		return err.Error()
+	}
+	return fmt.Sprintf("retros rows=%d started=%d opened=%d taskRetros=%d", rows, started, opened, tasks)
+}
+
+func (h *historyRig) rv2End() string {
+	end := h.end()
+	return fmt.Sprintf("ENDS %s START %q phase=%s status=%s shown=%s stop=%s gen=%d slot=%t failing=%q", end.Ends, end.Start, end.Phase, end.Status, h.status, end.StoppedBy, end.Generation, end.Slotted, end.Failing)
+}
+
+// U: the three histories of the fresh reader.
+func TestRV2UKnownClose(t *testing.T) {
+	t.Parallel()
+	edits := map[string]rootEdit{"no parent": renameOfAFreeRoot, "linked": {name: "a rename", field: "title", before: liveParent, after: liveParent}}
+	stops := map[string][]rootStep{"stop from above": {stopFromAbove}, "a person's park": {parkRoot}, "label off and on": {unlabelled, relabelled}}
+	for shape, edit := range edits {
+		for known, first := range map[string]rootStep{"proven": provenClose, "ordinary": otherClose} {
+			for begun, todo := range map[string][]rootStep{"a person's todo": {todoRoot}, "a session's todo": {sessionTodo}, "a person's todo, in_progress": {todoRoot, begunByPerson}} {
+				for stopName, stop := range stops {
+					for second, closed := range map[string]rootStep{"proven": provenClose, "ordinary": otherClose} {
+						for lastName, last := range map[string]rootStep{"a session's todo": sessionTodo, "a person's todo": todoRoot} {
+							for _, order := range []string{"live", "late in order", "the close and the last todo first", "the last todo first", "only listings", "only a restart", "a listing after the close"} {
+								name := fmt.Sprintf("%s, known %s close, %s, %s, %s close, %s, %s", shape, known, begun, stopName, second, lastName, order)
+								t.Run(name, func(t *testing.T) {
+									t.Parallel()
+									h := newHistoryRig(t, edit)
+									h.deliver(h.store(editRoot))
+									h.deliver(h.store(first))
+									h.admit()
+									steps := append(append(append([]rootStep{}, todo...), stop...), closed, last)
+									var hints []intake.IssueHint
+									for i, step := range steps {
+										hint := h.store(step)
+										hints = append(hints, hint)
+										if order == "live" {
+											h.deliver(hint)
+											h.admit()
+										}
+										if order == "a listing after the close" && i == len(steps)-2 {
+											h.rv2List(1)
+										}
+									}
+									n := len(hints)
+									switch order {
+									case "the close and the last todo first":
+										hints = append(append([]intake.IssueHint{}, hints[n-2:]...), hints[:n-2]...)
+									case "the last todo first":
+										hints = append([]intake.IssueHint{hints[n-1]}, hints[:n-1]...)
+									case "only a restart":
+										h.restart()
+										h.admit()
+									}
+									if order != "live" && !strings.HasPrefix(order, "only") {
+										for _, hint := range hints {
+											h.deliver(hint)
+											h.admit()
+										}
+									}
+									h.rv2List(3)
+									fmt.Printf("RESULT U %s | %s\n", name, h.rv2End())
+								})
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// V: an issue with no record whose close also took its label.
+func TestRV2VCloseTakesTheLabel(t *testing.T) {
+	t.Parallel()
+	closesAndUnlabels := otherClose
+	closesAndUnlabels.unlabels = true
+	for _, order := range []string{"events in order", "the parent's stop, listing, then events", "listing, then events", "restart, then events", "only listings"} {
+		for who, todo := range map[string]rootStep{"a person": todoRoot, "a session": sessionTodo} {
+			name := fmt.Sprintf("close with the label, todo of %s, stop above, label on, %s", who, order)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				h := rv2Rig(t)
+				hints := []intake.IssueHint{h.store(closesAndUnlabels), h.store(todo)}
+				left := rv2Leaves["parked"](h)
+				hints = append(hints, left, h.rv2Notice(), h.store(relabelled))
+				switch order {
+				case "listing, then events", "only listings":
+					h.rv2List(1)
+				case "restart, then events":
+					h.restart()
+					h.admit()
+				case "the parent's stop, listing, then events":
+					h.deliver(left)
+					h.admit()
+					h.rv2List(1)
+				}
+				if order != "only listings" {
+					for _, hint := range hints {
+						h.deliver(hint)
+						h.admit()
+					}
+				}
+				h.rv2List(2)
+				h.rv2Say("V " + name)
+			})
+		}
+	}
+}
+
+// W: the parent is parked and set to todo again, both unread, with a child whose todo comes between or after.
+func TestRV2WParentComesBack(t *testing.T) {
+	t.Parallel()
+	back := func(h *historyRig) intake.IssueHint {
+		return h.storeLiveParent("issue.updated", "todo", true, map[string]any{"changed": []string{"status"}})
+	}
+	for who, todo := range map[string]rootStep{"a person": todoRoot, "a session": sessionTodo} {
+		for _, late := range []bool{true, false} {
+			for _, order := range []string{"live", "the child's todo first", "the child's todo and notice first", "the notice first", "a listing first", "restart, then events", "only listings", "the parent's events last, newest first"} {
+				name := fmt.Sprintf("parent parked and back, child's todo of %s, after the parent is back=%t, %s", who, late, order)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					h := rv2Rig(t)
+					give := func(hint intake.IssueHint) intake.IssueHint {
+						if order == "live" {
+							h.deliver(hint)
+							h.admit()
+						}
+						return hint
+					}
+					park := give(rv2Leaves["parked"](h))
+					notice := give(h.rv2Notice())
+					var resumed, child intake.IssueHint
+					if late {
+						resumed = give(back(h))
+						child = give(h.store(todo))
+					} else {
+						child = give(h.store(todo))
+						resumed = give(back(h))
+					}
+					var hints []intake.IssueHint
+					switch order {
+					case "the child's todo first":
+						hints = []intake.IssueHint{child, park, notice, resumed}
+					case "the child's todo and notice first":
+						hints = []intake.IssueHint{child, notice, park, resumed}
+					case "the notice first":
+						hints = []intake.IssueHint{notice, child, park, resumed}
+					case "the parent's events last, newest first":
+						hints = []intake.IssueHint{child, notice, resumed, park}
+					case "a listing first":
+						h.rv2List(1)
+						hints = []intake.IssueHint{child, notice, park, resumed}
+					case "restart, then events":
+						h.restart()
+						h.admit()
+						hints = []intake.IssueHint{child, notice, park, resumed}
+					}
+					for _, hint := range hints {
+						h.deliver(hint)
+						h.admit()
+					}
+					h.rv2List(3)
+					h.rv2Say("W " + name)
+				})
+			}
+		}
+	}
+}
