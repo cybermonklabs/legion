@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -44,11 +45,60 @@ type SessionRun struct {
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
+
+	OwedTurnGeneration uint64 `json:"owedTurnGeneration,omitempty"`
+	LastTurn           string `json:"lastTurn,omitempty"`
 }
+
+// OwesTurn says whether the agent owes a turn. OwedTurnGeneration is the generation of the process that asked
+// the model in it.
+func (s SessionRun) OwesTurn() bool { return s.OwedTurnGeneration != 0 }
 
 func (s *SessionRun) resetCodexHome(generation uint64) {
 	s.CodexFreshGeneration = generation
 	s.CodexHomeGeneration = 0
+}
+
+func (m *Machine) noteTurn(start StreamTurnStart) bool {
+	run := &m.claim.SessionRun
+	owed, turn := run.OwedTurnGeneration, cmp.Or(start.Turn, run.LastTurn)
+	switch {
+	case start.Stopped:
+		owed = 0
+	case !start.NoWork && m.agentRun():
+		owed = m.claim.Generation
+	}
+	changed := owed != run.OwedTurnGeneration || turn != run.LastTurn
+	run.OwedTurnGeneration, run.LastTurn = owed, turn
+	return changed
+}
+
+func (m *Machine) dropTurn() bool {
+	owed := m.claim.SessionRun.OwesTurn()
+	m.claim.SessionRun.OwedTurnGeneration = 0
+	return owed
+}
+
+// DropEndedTurn ends the turn that the agent owes from the process of generation, if the claim runs nothing.
+func (m *Machine) DropEndedTurn(ctx context.Context, generation uint64) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	drops := m.claim.RunsNothing() && m.claim.SessionRun.OwedTurnGeneration == generation && m.dropTurn()
+	if !drops && m.owedWrite == nil {
+		return nil
+	}
+	return m.persist(ctx)
+}
+
+func (m *Machine) savedEndSettles(end StreamTurnEnd) bool {
+	resting := m.claim.State == StateReady || m.claim.State == StateIdle
+	return end.Saved == m.claim.SessionRun.LastTurn || resting && end.Generation == m.claim.Generation
 }
 
 func (m *Machine) sessionBegins(session string) {

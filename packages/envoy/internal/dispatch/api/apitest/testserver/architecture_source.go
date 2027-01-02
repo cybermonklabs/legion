@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -49,13 +50,23 @@ func PutSource(t *testing.T, handler http.Handler, project, repo, branch string)
 
 func SyncSource(t *testing.T, handler http.Handler, project, repo string) apitest.ArchitectureSourceResponse {
 	t.Helper()
-	synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/"+project+"/architecture-syncs", map[string]any{"repos": []string{repo}}, "alice")
+	synced := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.ArchitectureSyncsPath(project), map[string]any{"repos": []string{repo}}, "alice")
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync %s source %s: status=%d body=%s", project, repo, synced.Code, synced.Body.String())
 	}
-	sources := apitest.DecodeStrict[architectureSyncWrite](t, synced).Items
+	return SyncedSource(t, synced)
+}
+
+func SyncedSources(t *testing.T, synced *httptest.ResponseRecorder) []apitest.ArchitectureSourceResponse {
+	t.Helper()
+	return apitest.DecodeStrict[architectureSyncWrite](t, synced).Items
+}
+
+func SyncedSource(t *testing.T, synced *httptest.ResponseRecorder) apitest.ArchitectureSourceResponse {
+	t.Helper()
+	sources := SyncedSources(t, synced)
 	if len(sources) != 1 {
-		t.Fatalf("sync %s source %s answered %q, want that source alone", project, repo, apitest.SourceStrings(sources))
+		t.Fatalf("the sync answered %q, want one source alone", apitest.SourceStrings(sources))
 	}
 	return sources[0]
 }

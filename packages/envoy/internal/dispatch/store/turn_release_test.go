@@ -53,7 +53,7 @@ func TestAWriteSentAgainHasWaitedAsLongAsItsRequestsTogether(t *testing.T) {
 	call := WithTurnClock(turnBackground(t))
 	first, stop := context.WithCancel(WithTurnRequest(call))
 	ended := process.start(first, "the first request", lockEach(free, stuck))
-	process.awaitCounts("the first request in line for the stuck issue", turnCounts{inLine: 1})
+	process.awaitAtLock("the first request", database)
 	stop()
 	if got := testwait.Receive(t, "the first request to end", ended); !errors.Is(got.err, context.Canceled) {
 		t.Fatalf("the first request ended with %v, want its context's end", got.err)

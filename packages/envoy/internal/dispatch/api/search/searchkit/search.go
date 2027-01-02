@@ -135,6 +135,9 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 	step := trace.start(searchStepKeys)
 	keys, _ := searchKeyForms(parameters.Text)
 	named, answered, err := s.searchIssueKey(ctx, parameters, keys)
+	if key := parameters.onlyKey(keys); key != "" {
+		named, answered, err = s.searchReferences(ctx, parameters, key, &step)
+	}
 	step.endWith(ctx, err)
 	if answered || err != nil {
 		return named, err
@@ -147,7 +150,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
 		parameters.lists, parameters.wideRows, parameters.lookedRows = s.searchKeywordLists(ctx, read), s.KeywordListWideRows, s.KeywordListLookedRows
-		parameters.liveMean = s.Deps.SearchLiveMean
+		parameters.liveMean, parameters.conditionStops = s.Deps.SearchLiveMean, s.Deps.SearchConditionStops
 		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}

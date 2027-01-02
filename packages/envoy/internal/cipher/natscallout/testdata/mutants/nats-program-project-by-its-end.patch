@@ -1,0 +1,14 @@
+# nats-program-project-by-its-end: a project whose name ends as one of ours does counts as ours.
+# package: ./internal/cipher/natscallout/
+# must fail: TestWhoeverIsNoProgramOfOursGetsNoProgramsName/a_project_whose_name_ends_as_ours_does
+--- a/packages/envoy/internal/cipher/natscallout/programs.go
++++ b/packages/envoy/internal/cipher/natscallout/programs.go
+@@ -139,7 +139,7 @@
+ 
+ func (p Programs) takesProjectOf(address string) bool {
+ 	return slices.ContainsFunc(p.GoogleProjects, func(project string) bool {
+-		return strings.HasSuffix(address, "@"+project+".iam.gserviceaccount.com")
++		return strings.HasSuffix(address, project+".iam.gserviceaccount.com")
+ 	})
+ }
+ 

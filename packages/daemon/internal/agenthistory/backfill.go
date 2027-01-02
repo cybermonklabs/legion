@@ -214,12 +214,12 @@ func (b Backfill) qualify(d ompsessions.Description) (role claim.Role, issue, wh
 }
 
 func (b Backfill) recordOMP(ctx context.Context, path string, d ompsessions.Description, role claim.Role, issue string) error {
-	if !agentTokenOfRole(claim.Token(d.RoleClaim), b.Project, issue, role) {
+	if !agentTokenFor(claim.Token(d.RoleClaim), b.Project, issue, role) {
 		claimed := "no role"
 		if d.RoleClaim != "" {
 			claimed = d.RoleClaim
 		}
-		b.skip(path, fmt.Sprintf("its envoy-role-claim %s names no agent of role %s on project %s and issue %s", claimed, role, b.Project, issue))
+		b.skip(path, fmt.Sprintf("its envoy-role-claim %s names no agent of project %s and issue %s for role %s", claimed, b.Project, issue, role))
 		return nil
 	}
 	started, err := time.Parse(time.RFC3339Nano, d.Timestamp)

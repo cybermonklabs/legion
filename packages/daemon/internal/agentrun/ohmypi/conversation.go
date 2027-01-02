@@ -34,6 +34,7 @@ type row struct {
 	Message   struct {
 		Role    string `json:"role"`
 		Writer  string `json:"attribution"`
+		Call    string `json:"toolCallId"`
 		Tag     string `json:"tag"`
 		Model   string `json:"model"`
 		Reason  string `json:"stopReason"`
@@ -44,8 +45,11 @@ type row struct {
 		} `json:"stopDetails"`
 		Error   string `json:"errorMessage"`
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type  string          `json:"type"`
+			Text  string          `json:"text"`
+			ID    string          `json:"id"`
+			Tool  string          `json:"name"`
+			Input json.RawMessage `json:"arguments"`
 		} `json:"content"`
 		Usage struct {
 			Cost struct {
