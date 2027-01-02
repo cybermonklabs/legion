@@ -20,3 +20,10 @@
 - FIRST to read and send: single blocks (tables first), 12 shapes, one job each, with both repairs: commit 507918e94b1e3d148048082a90114bea116887d1 on `infra-8402/engine-blocks`, workflow "Engine blocks", jobs "one block, shape 0" to "11", lines `TIME`. Answer to the architect's message def36a6231e2770ca53154dd18f2da30: fits at 128 MiB or not, least memory, processor time.
 - The red job "Larger package tests / ci" on #23404 (job 165032292457): `approval.e2e.ts:706` (caret in a numbered list) and `agent-list-refilling.e2e.ts:397`. Still to do: see whether both also fail without the change.
 - Ids of runs: `legion gh api "repos/cybermonklabs/legion/actions/runs?head_sha=<commit>"`.
+
+## Added at 14:09 UTC
+
+- #22439 stands at af64fe777c0d04a88e7123d308715474495bcb81. The repaired test missed the fault in 0 of 1,800 runs, the old one in 78 of 600 (run 53303560019; its last extra step was cut off).
+- Next for #22439: the failed targets of dispatch_test (Job legion-rt-4xggh; so far dispatch_full_margin_memory_headings_test, dispatch_twobuild_previous_test shard 16, and the tests TestADirectPostDrainedByBothBuildsKeepsItsReferences, TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds, TestASaveAfterEdits91To100OfALargeDocumentStoresNoSecondBody, TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound), each against main; c-engine-image at the new head from run 53303562979 (trial 57b2ae17c6, parent is the head); the body; `ci`; handoff.
+- Look whether legion/INFRA-10564 (now db029606832fc68119916024fa494a289c98a0cc) must be merged into #22439 first.
+- Large documents (53306567170) and single blocks (53307441633): read and sent. One paragraph (d51643f3ed): still to read; it also shows a call past the memory limit beside small calls.
