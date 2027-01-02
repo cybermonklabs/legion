@@ -1,15 +1,26 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+# keep
+LARGE = ["TestALargeDocumentsSmallEditsCostLittle"]
 
 go_test(
     name = "foldedwords_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "fold_hooks_test.go",
         "fold_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(LARGE),
+    ],  # keep
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     services = ["postgres_dispatch"],  # keep
+    shards = 1,  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
@@ -22,4 +33,18 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//errgroup",
     ],
+)
+
+# keep
+go_test_part(
+    name = "foldedwords_large_test",
+    size = "small",
+    timeout = "short",
+    of = "foldedwords_test",
+    args = [
+        "-test.run",
+        anchored(LARGE),
+    ],
+    deadline = 60,
+    shared = True,
 )
