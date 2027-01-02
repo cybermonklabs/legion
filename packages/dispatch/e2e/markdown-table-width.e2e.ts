@@ -785,7 +785,8 @@ test("a Markdown table with long text takes the width of the Inbox's reading pan
   await selectRow(page, replyRowId(first.root));
   const divider = page.getByRole("separator", { name: "Resize the list" });
   await expect(divider).toBeVisible();
-  const listWidth = async () => Number.parseFloat((await divider.getAttribute("aria-valuenow")) ?? "");
+  const listWidth = async () =>
+    Number.parseFloat((await divider.getAttribute("aria-valuenow")) ?? "");
   const originalListWidth = await listWidth();
   expect(originalListWidth).toBeGreaterThan(0);
   const originalPaneWidth = (await inboxPane(page).boundingBox())?.width;
