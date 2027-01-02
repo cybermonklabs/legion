@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -439,11 +440,11 @@ func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 		holdMessage bool
 		denyLookup  bool
 		wantStatus  int
-		wantCode    string
+		golden      string
 	}{
-		{"unanswered_lookup_is_not_sent", true, false, false, http.StatusServiceUnavailable, listenerwire.CodeNotSent},
+		{"unanswered_lookup_is_not_sent", true, false, false, http.StatusServiceUnavailable, "sent_nothing"},
 		{"denied_lookup_is_not_sent", false, false, true, http.StatusForbidden, ""},
-		{"control_unanswered_message_publish_may_be_stored", false, true, false, http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
+		{"control_unanswered_message_publish_may_be_stored", false, true, false, http.StatusServiceUnavailable, "maybe_stored"},
 		{"control_absent_id_allows_the_message_publish", false, false, false, http.StatusOK, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -486,17 +487,13 @@ func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 			if answer.Status != row.wantStatus {
 				t.Fatalf("send = %+v; want %d", answer, row.wantStatus)
 			}
-			if row.wantStatus != http.StatusOK {
-				if code, _ := answer.Body["code"].(string); code != row.wantCode {
-					t.Errorf("refusal = %+v; want code %q", answer, row.wantCode)
+			if row.golden != "" {
+				if want, held := heldSentAnswers(t)[row.golden]; !held || !reflect.DeepEqual(answer, want) {
+					t.Errorf("refusal = %+v; want %+v, the %q answer that Dispatch's tests read from %s", answer, want, row.golden, sendMaybeStoredAnswers)
 				}
-				if row.denyLookup {
-					if answer.RetryAfter != "" || answer.Body["error"] != listenerwire.PublishDeniedPrefix {
-						t.Errorf("denied lookup = %+v; want the unchanged grant refusal with no retry header", answer)
-					}
-				} else if (answer.Body["error"] == contracts.MessageNotSentPrefix) != (row.wantCode == listenerwire.CodeNotSent) || answer.RetryAfter != "1" {
-					t.Errorf("refusal = %+v; want Retry-After 1, and the error %q only where its code is %q", answer, contracts.MessageNotSentPrefix, listenerwire.CodeNotSent)
-				}
+			}
+			if code, coded := answer.Body["code"]; row.denyLookup && (coded || answer.RetryAfter != "" || answer.Body["error"] != listenerwire.PublishDeniedPrefix) {
+				t.Errorf("denied lookup = %+v; want the unchanged grant refusal with no code (%v) and no retry header", answer, code)
 			}
 			direct := client
 			if !row.denyLookup {

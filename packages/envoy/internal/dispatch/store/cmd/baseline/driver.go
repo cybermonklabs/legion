@@ -24,7 +24,7 @@ const migrationsPath = "packages/envoy/internal/dispatch/store/migrations"
 
 const mainRef = "refs/remotes/origin/main"
 
-const driverPath = "packages/envoy/internal/dispatch/store/cmd/baselinedriver"
+const driverPath = "packages/envoy/cmd/baselinedriver"
 
 //go:embed release-driver.go.txt
 var driverMain string
@@ -46,7 +46,11 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main string) (strin
 	driverBuildMu.Lock()
 	defer driverBuildMu.Unlock()
 	src := filepath.Join(dir, "src")
-	if err := extractArchive(ctx, repo, commit, []string{"packages/envoy"}, src); err != nil {
+	trees, err := moduleTrees(ctx, repo, commit)
+	if err != nil {
+		return "", err
+	}
+	if err := extractArchive(ctx, repo, commit, trees, src); err != nil {
 		return "", err
 	}
 	defer func() { _ = os.RemoveAll(src) }()
@@ -109,6 +113,22 @@ func archivedSet(ctx context.Context, repo, commit, dir string) (fs.FS, error) {
 		return nil, err
 	}
 	return os.DirFS(dir), nil
+}
+
+// moduleTrees names the directories a build of the store at commit reads: Envoy's module, and
+// Dispatch's where Envoy's go.mod replaces that module by its directory.
+func moduleTrees(ctx context.Context, repo, commit string) ([]string, error) {
+	trees := []string{"packages/envoy"}
+	grep := exec.CommandContext(ctx, "git", "-C", repo, "grep", "-q", "-F", "-e", "=> ../../dispatch/internal", commit, "--", "packages/envoy/go.mod")
+	out, err := grep.CombinedOutput()
+	var failed *exec.ExitError
+	if errors.As(err, &failed) && failed.ExitCode() == 1 {
+		return trees, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("git archive of %s: read packages/envoy/go.mod: %w: %s", commit, err, bytes.TrimSpace(out))
+	}
+	return append(trees, "dispatch/internal"), nil
 }
 
 func extractArchive(ctx context.Context, repo, treeish string, paths []string, dir string) error {
@@ -194,13 +214,15 @@ func resolveCommit(ctx context.Context, repo, flag, commit string) (string, erro
 	return strings.TrimSpace(out), nil
 }
 
-func onMain(ctx context.Context, repo, commit string) error {
+const fetchAgain = "fetch main (" + fetchOfMain + ") and run again, or name a commit of main"
+
+func onMain(ctx context.Context, repo, commit, remedy string) error {
 	ancestor, err := isAncestor(ctx, repo, commit, mainRef)
 	if err != nil {
-		return fmt.Errorf("read whether main holds %s: %w; fetch main (%s) and run again", commit, err, fetchOfMain)
+		return fmt.Errorf("read whether main holds %s: %w; %s", commit, err, remedy)
 	}
 	if !ancestor {
-		return fmt.Errorf("%s is not a commit of main: %s does not hold it; fetch main (%s) and run again, or name a commit of main", commit, mainRef, fetchOfMain)
+		return fmt.Errorf("%s is not a commit of main: %s does not hold it; %s", commit, mainRef, remedy)
 	}
 	return nil
 }

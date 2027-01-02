@@ -59,12 +59,12 @@ func TestEveryReadServesATreeAtTheDepthBound(t *testing.T) {
 				t.Fatalf("settlement left %d versions of a tree %d levels deep, want %d", versions, test.depth, test.versions)
 			}
 
-			text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice")
-			blocks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice")
+			text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", nil, "alice")
+			blocks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=blocks", nil, "alice")
 			for _, read := range []struct {
 				route    string
 				response *httptest.ResponseRecorder
-			}{{"GET /text", text}, {"GET /blocks", blocks}} {
+			}{{"GET with include=text", text}, {"GET with include=blocks", blocks}} {
 				if read.response.Code != test.status {
 					t.Fatalf("%s of a tree %d levels deep: status=%d body=%.300s, want %d", read.route, test.depth, read.response.Code, read.response.Body.String(), test.status)
 				}
@@ -81,11 +81,13 @@ func TestEveryReadServesATreeAtTheDepthBound(t *testing.T) {
 				Token    string `json:"token"`
 			}](t, text)
 			if !strings.Contains(document.Markdown, "deepest") || document.Version != test.versions || !strings.HasPrefix(document.Token, "sha256:") {
-				t.Fatalf("GET /text of a tree %d levels deep: version %d, token %q, markdown ends %q", test.depth, document.Version, document.Token, document.Markdown[max(0, len(document.Markdown)-80):])
+				t.Fatalf("GET with include=text of a tree %d levels deep: version %d, token %q, markdown ends %q", test.depth, document.Version, document.Token, document.Markdown[max(0, len(document.Markdown)-80):])
 			}
-			stamped := apitest.DecodeBody[[]model.ArtifactBlock](t, blocks)
+			stamped := apitest.DecodeBody[struct {
+				Blocks []model.ArtifactBlock `json:"blocks"`
+			}](t, blocks).Blocks
 			if len(stamped) != test.depth-1 {
-				t.Fatalf("GET /blocks of a tree %d levels deep lists %d blocks, want %d", test.depth, len(stamped), test.depth-1)
+				t.Fatalf("GET with include=blocks of a tree %d levels deep lists %d blocks, want %d", test.depth, len(stamped), test.depth-1)
 			}
 			for _, block := range stamped {
 				if !strings.HasPrefix(block.Token, "sha256:") {

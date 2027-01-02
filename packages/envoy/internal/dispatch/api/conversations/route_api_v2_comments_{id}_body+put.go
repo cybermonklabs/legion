@@ -32,8 +32,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/api/v2/comments/{id}/body answers once the edit is written, under its ETag; a body equal to the stored " +
 			"one, sent with no blocks or with the comment's current blocks where they start, answers the body as it " +
 			"stands and writes nothing. 400 INVALID_COMMENT for an empty body, or blocks naming an id the comment does " +
-			"not hold, naming one twice, or giving a from outside the body, inside a character or out of order, 400 " +
-			"CAP_EXCEEDED past a bound. 404 COMMENT_NOT_FOUND for an id no comment has and, before every rule above, " +
+			"not hold, naming one twice, or giving a from outside the body, inside a character or out of order, " +
+			editedMentionRefusalText + ", 400 CAP_EXCEEDED past a bound. 404 COMMENT_NOT_FOUND for an id no comment has and, before every rule above, " +
 			"for a comment the caller may not read: one of a project it does not read, or of an agent's conversation " +
 			"that the conversation's rule does not let it read. Otherwise this is the edit PATCH " +
 			"/api/v2/comments/{id} makes, with its projection of the thread's margin record. " +
@@ -45,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, HidesRow: missingCommentV2,
 		IDs: V2CommentIDs(),
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, CorrectionOfDirectRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, commentDocumentMissingRefusal, documentkit.RevisionMissingRefusal, core.NotAuthorRefusal, conversationkit.CommentInvalidRefusal,
+			core.UndeclaredKeyRefusal, CorrectionOfDirectRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, commentDocumentMissingRefusal, documentkit.RevisionMissingRefusal, core.NotAuthorRefusal, conversationkit.CommentInvalidRefusal, conversationkit.MentionInvalidRefusal,
 			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal, documentkit.DocumentPreconditionRefusal,
 			core.DocumentPastSizeBoundRefusal,
 		),

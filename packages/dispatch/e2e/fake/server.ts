@@ -328,6 +328,7 @@ function requestName(method: string, url: URL): string {
 
 const PERSON_WRITES = new Set([
   "/api/v2/rum/forward",
+  "/api/internal/rum/forward",
   "/auth/github/start",
   "/auth/github/complete",
 ]);

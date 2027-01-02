@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A session that claims a role of the role service through a listener gets it at once, also while nobody knows whether the holder runs or whether the session may see it. A listener answered `try again` to every claim then. So an agent that came back in a new process could wait minutes for its own role, for example after a stop of all listeners. A soft claim and a claim with a condition on the holder still hear `try again`.
+time: 2027-01-01T08:00:00Z
+custom:
+  Issue: INFRA-8535
