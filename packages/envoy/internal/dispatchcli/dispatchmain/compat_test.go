@@ -123,7 +123,7 @@ func TestCompatibilityDiffPartTwo(t *testing.T) {
 			if !tc.fails {
 				return
 			}
-			old := "dispatch " + path
+			old := "dispatch " + path + " --planted"
 			named := append(slices.Clone(table), compat.Row{Old: old, Class: compat.Retired, New: []string{old + " --json"}})
 			for _, change := range bare.Breaking {
 				named[len(named)-1].Names = append(named[len(named)-1].Names, change.Key)

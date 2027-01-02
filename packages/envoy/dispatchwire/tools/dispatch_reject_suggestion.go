@@ -32,15 +32,15 @@ func dispatchRejectSuggestion() Declaration {
 			{
 				Name:      "list-issue-comment",
 				Role:      Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/comments", Document: Public},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"issue"}}},
+				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/comments", Document: Public, QueryKeys: []string{"limit", "offset"}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"issue", "limit", "offset"}}},
 				Condition: "when a short ID occurs in a comment reference on an issue",
 			},
 			{
 				Name:      "list-document-comment",
 				Role:      Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}/comments", Document: Public},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"document"}}},
+				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}/comments", Document: Public, QueryKeys: []string{"limit", "offset"}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"document", "limit", "offset"}}},
 				Condition: "when a short ID occurs in a comment reference on a project document",
 			},
 			{
