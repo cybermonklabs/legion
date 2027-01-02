@@ -130,3 +130,41 @@ test("the words a host draws beside a requirement are no quote of the document, 
     expect(quotedBetween(editor, first, second)).toStartWith("The first requirement.");
   });
 });
+
+test("a selection is a quote exactly when its words hold more than white space", async () => {
+  await withDomWindow(() => {
+    const spaced = paragraph("  ");
+    const marked = document.createElement("p");
+    marked.append("  ", Object.assign(document.createElement("em"), { textContent: " a " }), " b");
+    const empty = document.createElement("p");
+    const last = paragraph(" c ");
+    const editor = editorHolding(spaced, marked, empty, paragraph("\n"), last);
+    const points: [Node, number][] = [];
+    const walk = (node: Node): void => {
+      const size = node.nodeType === 3 ? (node.nodeValue ?? "").length : node.childNodes.length;
+      for (let offset = 0; offset <= size; offset += 1) points.push([node, offset]);
+      for (const child of node.childNodes) walk(child);
+    };
+    walk(editor);
+    let quotes = 0;
+    let blanks = 0;
+    for (const [startNode, startOffset] of points) {
+      for (const [endNode, endOffset] of points) {
+        const range = document.createRange();
+        range.setStart(startNode, startOffset);
+        range.setEnd(endNode, endOffset);
+        if (range.collapsed) continue;
+        const selection = document.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        const words = range.toString().trim() !== "";
+        const quote = withDomGlobals(["Element"], () => documentQuoteRange(editor)) !== undefined;
+        expect(quote, `${range.toString()} from ${startOffset} to ${endOffset}`).toBe(words);
+        if (words) quotes += 1;
+        else blanks += 1;
+      }
+    }
+    expect(quotes).toBeGreaterThan(100);
+    expect(blanks).toBeGreaterThan(20);
+  });
+});
