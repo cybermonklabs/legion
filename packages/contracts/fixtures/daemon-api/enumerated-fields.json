@@ -342,10 +342,6 @@
         "since": 193
       },
       {
-        "value": "decisions",
-        "since": 193
-      },
-      {
         "value": "spec",
         "since": 193
       }
@@ -1511,10 +1507,6 @@
     "values": [
       {
         "value": "criteria",
-        "since": 193
-      },
-      {
-        "value": "decisions",
         "since": 193
       },
       {

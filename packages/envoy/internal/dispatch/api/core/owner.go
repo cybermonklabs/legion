@@ -66,8 +66,6 @@ func (s *Server) LoadProject(ctx context.Context, q Queryer, key string) (model.
 		}
 		return model.Project{}, err
 	}
-	// kept for one release: check-narrowings
-	project.GatedSteps = GatedStepsWithout(project.GatedSteps)
 	return project, nil
 }
 

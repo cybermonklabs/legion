@@ -92,7 +92,6 @@ func (startup *startupState) startStoreLoops() {
 	}
 	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsQueue) })
 	runner.startJob(jobFileTextExtractor, func() {
-		// kept for one release: file-search-roll-repair
 		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, startup.fillPause(database.Pool, fileTextPauseLines), wakes.fileText)
 	})
 	runner.startJob(jobSearchCounts, func() {

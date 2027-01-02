@@ -1061,18 +1061,18 @@ func eventuallyContext(t *testing.T) context.Context {
 	return ctx
 }
 
-func TestChangingLegacyDecisionsToSpecDoesNotOweCheckSettlement(t *testing.T) {
+func TestAChangeOfTheGatedStepsOwesCheckSettlementOnlyWhereNoStepIsLeft(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-	rig.Exec(t, `update projects set gated_steps = '{decisions}' where key = $1`, apitest.CiJobProject)
+	rig.Exec(t, `update projects set gated_steps = '{criteria}' where key = $1`, apitest.CiJobProject)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)
 
 	rig.Exec(t, `update projects set gated_steps = '{spec}' where key = $1`, apitest.CiJobProject)
 	if marks := apitest.MarksOf(t, rig.Database, rig.Issue); marks != 0 {
-		t.Errorf("normalizing decisions to spec left %d marks, want none: approval is still required", marks)
+		t.Errorf("the change from criteria to spec left %d marks, want none: approval is still required", marks)
 	}
-	rig.Exec(t, `update projects set gated_steps = '{decisions}' where key = $1`, apitest.CiJobProject)
+	rig.Exec(t, `update projects set gated_steps = '{criteria}' where key = $1`, apitest.CiJobProject)
 	testserver.SettleOwed(t, rig)
 	rig.Exec(t, `update projects set gated_steps = '{}' where key = $1`, apitest.CiJobProject)
 	if marks := apitest.MarksOf(t, rig.Database, rig.Issue); marks != 1 {

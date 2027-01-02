@@ -311,8 +311,7 @@ var mergeStates = valuesFrom(ServingFloor, mergeStateWords...)
 
 var mergeWaitStates = valuesFrom(ServingFloor, mergeStateWords...)
 
-var designSteps = valuesFrom(ServingFloor,
-	record.DesignStep("decisions"), record.DesignStepCriteria, record.DesignStepSpec)
+var designSteps = valuesFrom(ServingFloor, record.DesignStepCriteria, record.DesignStepSpec)
 var gatedStepStatuses = []EnumeratedValue{
 	{Value: string(GatedStepApproved), Since: ServingFloor},
 	{Value: string(GatedStepChangesRequested), Since: ServingFloor},

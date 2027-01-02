@@ -184,7 +184,7 @@ func (world *issueViewWorld) markPhase(t *testing.T, phase string) {
 	mark, now := world.hub.Mark(), world.hub.Clock.Now()
 	apitest.SeedLegionObservation(t, world.rig.Database, "LIVE", "LIVE-1", legion.FieldPhase, `"`+phase+`"`, now)
 	apitest.SeedLegionRead(t, world.rig.Database, "LIVE", now, "")
-	apitest.NotifyChannel(t, world.rig.Database, legion.StateChannel, "LIVE")
+	apitest.AnnounceLegionRead(t, world.rig.Database, "LIVE")
 	world.hub.WaitFor(t, mark, "the hub to route the notification of LIVE's state", notified(legion.StateChannel, "LIVE"))
 }
 

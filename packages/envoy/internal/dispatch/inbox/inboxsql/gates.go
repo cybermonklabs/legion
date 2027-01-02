@@ -8,13 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RetiredDecisionsStep is the design-gate step the release before gated, a root issue's
-// decisions document. This build stores it nowhere. The writes that admit and drop it and the
-// reads that take a stored list of it alone as [spec] (gatedStepsWithout, supersededApprovalGates)
-// name it, so it goes with the last of those.
+// RetiredDecisionsStep is a removed design-gate step, a root issue's decisions document. No row
+// holds it. The writes that admit and drop it name it, so it goes with the last of those.
 //
 // kept for one release: steps-write-admits
-// kept for one release: check-narrowings
 const RetiredDecisionsStep = "decisions"
 
 // DocumentRolePredicate holds the artifacts row of the table aliased `alias` to the issue's
@@ -55,14 +52,8 @@ var VerificationApprovalSQL = `
 const VerificationInputVersion = `coalesce(approved.version,
 	(select max(number) from artifact_versions where artifact_id = a.id), 0)`
 
-// gateStoredSteps is the project's stored list without the retired `decisions` step, as every
-// read of a stored list reads it (gatedStepsWithout): a list of that step alone is [spec].
-// kept for one release: check-narrowings
-const gateStoredSteps = `case when p.gated_steps = array['` + RetiredDecisionsStep + `']::text[] then array['` + model.GatedStepSpec + `']::text[] ` +
-	`else array_remove(p.gated_steps, '` + RetiredDecisionsStep + `') end`
-
-// IssueGateSteps is that list for a root and no steps for a child.
-const IssueGateSteps = `case when ` + IssueGateRoot + ` then ` + gateStoredSteps + ` else '{}'::text[] end`
+// IssueGateSteps is the project's stored list of steps for a root and no steps for a child.
+const IssueGateSteps = `case when ` + IssueGateRoot + ` then p.gated_steps else '{}'::text[] end`
 
 // GateArtifactsTerms resolves only the artifacts selected by the stored steps, using the
 // issue read's role predicates. All three statements in the batch take the same issue keys:

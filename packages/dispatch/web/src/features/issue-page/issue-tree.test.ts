@@ -1718,10 +1718,7 @@ test("a block whose text cites a document carries a chip that opens it", () => {
 
 test("a document chip names a part only where the issue read names that document for it", () => {
   const flagged = artifact("artifact-old-spec", "old-spec-md", "old-spec.md", true);
-  const made = {
-    ...artifact("artifact-decisions", "decisions-md", "decisions.md"),
-    role: "decisions",
-  };
+  const made = artifact("artifact-decisions", "decisions-md", "decisions.md");
   const plan = artifact("artifact-plan", "plan-md", "plan.md");
   const cited = ["old-spec-md", "decisions-md", "plan-md"].map(
     (slug) => `dispatch://${KEY}/artifact/${slug}`

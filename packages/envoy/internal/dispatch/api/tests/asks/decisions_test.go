@@ -280,31 +280,6 @@ func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing
 	}
 }
 
-func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-	ctx := context.Background()
-	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
-	const older, younger = "ffffffff-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
-	if _, err := database.Pool.Exec(ctx, `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, role, created_by, created_at)
-		select v.id::uuid, i.key, i.project_key, v.slug, v.name, 'doc', false, v.role,
-		       '{"kind":"session","id":"`+apitest.DecidingSession+`"}', v.at
-		from issues i, (values ($2, 'decided-md', 'decided.md', 'decisions', now() - interval '1 hour'),
-		                       ($3, 'decisions-md', 'decisions.md', null, now())) v (id, slug, name, role, at)
-		where i.key = $1
-	`, issue.Key, older, younger); err != nil {
-		t.Fatalf("store the issue's two decisions documents: %v", err)
-	}
-	if named := apitest.ReadIssueRoleDocuments(t, handler, issue.Key); named.DecisionsArtifactID != older {
-		t.Fatalf("the issue read names decisions_artifact_id %q, want %s, the older of its two decisions documents", named.DecisionsArtifactID, older)
-	}
-	if view := testserver.ReadIssueDecisions(t, handler, issue.Key); view.Document == nil || !strings.HasSuffix(*view.Document, "/artifact/decided-md") {
-		t.Fatalf("the Decisions read's document = %v, want the address of decided-md, the document decisions_artifact_id names", view.Document)
-	}
-}
-
 func TestAHeadingOfADecisionsDocumentIsNoDecisionAKeepActsOn(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
