@@ -170,6 +170,7 @@ With `DISPATCH_SEARCH_KEYWORD_BATCH=counted` the scan of 350 rows also says how 
 pg_textsearch looks for a number of best rows, passes over the postings that cannot be among them, and looks again for twice as many where the scan reads on past them.
 A search of every project looks for a quarter more rows than the scan reads, since it passes over few.
 A search that names projects asks the same kept counts how many of the best rows of all readable projects hold 350 rows of its own: first those that hold its rarest word, then those of the next one, and never fewer than the projects' share of the items asks for.
+It looks for a quarter more than that, and for twice as many where the search has three words or more, because a second look costs such a search the most.
 The number rests on counts of projects that the reader may read alone, and it changes how long the scan takes and no row that it gives.
 Both scans give the same list, and no row that the reader may not read chooses between them.
 They give the same total too, but for one case: the index cuts a text at 262,144 bytes that have no white space among them, and a word at that cut is in the counts and not in the index.
@@ -260,7 +261,7 @@ PostgreSQL does not inline a function with a `SET` clause, and restores the sett
 The BM25 expression indexes on `text || ''` and `name || ''` keep ordered scans of bare `text` and `name` from choosing the all-kind indexes.
 The Boolean name scan avoids walking many partial name matches to find the few names that contain every ranking word.
 It does so where at most 100 names hold every word; where more do, the scan of the names by their score ranks a name by any of the words and passes over each that lacks one.
-With `DISPATCH_SEARCH_KEYWORD_TITLES=listed` the one keyword list instead lists the names that hold every word, up to 5,000 of them (`SearchKeywordListTitlesListed`), and ranks those by the score of the own index of their kind.
+With `DISPATCH_SEARCH_KEYWORD_TITLES=listed` the one keyword list instead lists the names that hold every word, up to 2,000 of them (`SearchKeywordListTitlesListed`), and ranks those by the score of the own index of their kind.
 Where more names hold every word, it reads that index by score to the end of the score that the name at place 100 has.
 Both ways take the same names, and of those that have exactly the last score the newest, so names that the reader may not read can change which way a search goes and no name that it gives.
 Its operand bound is `searchBM25BooleanOperands`, which reflects pg_textsearch 1.5.1's Boolean-scan limit.

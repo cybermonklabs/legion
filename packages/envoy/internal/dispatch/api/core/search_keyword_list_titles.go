@@ -9,7 +9,7 @@ import (
 
 // SearchKeywordListTitlesListed is the number of titles that hold every word of a search up to which
 // DISPATCH_SEARCH_KEYWORD_TITLES=listed lists and ranks them one by one.
-const SearchKeywordListTitlesListed = 5000
+const SearchKeywordListTitlesListed = 2000
 
 const (
 	searchKeywordListTitlesCTE  = "title_names"

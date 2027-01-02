@@ -13,8 +13,10 @@ import (
 )
 
 const (
-	searchKeywordListBatchMargin = 1.25
-	searchKeywordListBatchMost   = 100000
+	searchKeywordListBatchMargin     = 1.25
+	searchKeywordListBatchLongMargin = 2
+	searchKeywordListBatchLong       = 3
+	searchKeywordListBatchMost       = 100000
 )
 
 var searchKeywordListRowsHeldSQL = `select counted.here, counted.everywhere
@@ -65,7 +67,10 @@ func (p SearchParameters) keywordListBatch(ctx context.Context, tx pgx.Tx, engin
 }
 
 func searchKeywordListBatchFor(wanted int, held []searchKeywordListRowsHeld) int {
-	rows, left := 0.0, float64(wanted)
+	rows, left, margin := 0.0, float64(wanted), searchKeywordListBatchMargin
+	if words := len(held) - 1; words >= searchKeywordListBatchLong {
+		margin = searchKeywordListBatchLongMargin
+	}
 	for _, word := range held {
 		if here := float64(word.here); here >= left {
 			rows, left = rows+left*float64(word.everywhere)/here, 0
@@ -78,5 +83,5 @@ func searchKeywordListBatchFor(wanted int, held []searchKeywordListRowsHeld) int
 	} else if all := held[len(held)-1]; all.here > 0 {
 		rows = max(rows, float64(wanted)*float64(all.everywhere)/float64(all.here))
 	}
-	return int(math.Ceil(min(rows*searchKeywordListBatchMargin, searchKeywordListBatchMost)))
+	return int(math.Ceil(min(rows*margin, searchKeywordListBatchMost)))
 }
