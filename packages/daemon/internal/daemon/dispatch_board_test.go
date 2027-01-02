@@ -127,7 +127,6 @@ func (b *liveDispatch) showsWorkflow(key string) bool {
 
 func (b *liveDispatch) serveWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
-	delete(b.historyRead, key)
 	if b.refusesWorkflow[key] {
 		b.mu.Unlock()
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -1980,7 +1979,6 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     holds that event; no approvals, asks, waits or notices, which the board holds none of. asks likewise.
 func (b *liveDispatch) answerWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
-	delete(b.historyRead, key)
 	if b.refusesWorkflow[key] {
 		b.mu.Unlock()
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)

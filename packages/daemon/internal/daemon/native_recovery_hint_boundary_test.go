@@ -290,7 +290,7 @@ func TestNativeChildRestoringItsParentReadsTheTodoEventOnce(t *testing.T) {
 		{name: "read the restoring edit once"},
 		{name: "a failed second fetch cannot interrupt the pass", secondError: errors.New("the second read of the restoring edit failed")},
 		{name: "a wrong snapshot source fails provenance", wrongSource: true, wantError: "does not match the current workflow"},
-		{name: "a stop hint cannot name a todo event", stopHint: true, wantError: "does not match the notification"},
+		{name: "the stored todo decides a notice that claims a stop", stopHint: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -343,7 +343,7 @@ func TestNativeChildRestoringItsParentReadsTheTodoEventOnce(t *testing.T) {
 	}
 }
 
-func TestNativeParentOnlyEditWakesQueuedRootWithoutReadingTheEventByID(t *testing.T) {
+func TestNativeParentOnlyEditWakesQueuedRootFromItsStoredEvent(t *testing.T) {
 	t.Parallel()
 	const queued, revision = "LEGION-214", 2
 	pool, records := isolatedOutboxPool(t), record.NewStore()
@@ -362,8 +362,8 @@ func TestNativeParentOnlyEditWakesQueuedRootWithoutReadingTheEventByID(t *testin
 		t.Fatalf("reconcile the parent-only edit: %v", err)
 	}
 	requireQueuedRootWake(t, queue, queued)
-	if board.reads != 0 {
-		t.Errorf("lookups by ID for the parent-only edit = %d, want 0", board.reads)
+	if board.reads != 1 {
+		t.Errorf("lookups by ID for the parent-only edit = %d, want 1", board.reads)
 	}
 }
 

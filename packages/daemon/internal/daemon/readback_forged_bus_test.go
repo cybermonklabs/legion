@@ -57,6 +57,24 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 			t.Fatalf("the fake's reads of event %d = %v, want one, under %s", delivered.ID, reads, delivered.Key)
 		}
 	}
+	kept := func(t *testing.T, delivered busEvent) {
+		t.Helper()
+		subject := dispatchSubject(delivered.Key, delivered.Type)
+		if r.processed(delivered.ID) {
+			t.Fatalf("processed_events holds dispatch-%d, which Dispatch does not store, want no record of it", delivered.ID)
+		}
+		if lines := r.notStoredLines(subject, delivered.ID); len(lines) != 0 {
+			t.Fatalf("the drop lines naming dispatch-%d = %v, want none: its claimed revision %d is ahead of %s's workflow", delivered.ID, lines, delivered.Seq, delivered.Key)
+		}
+		owed := r.lines(intake.DispatchNoticeOwedLine, map[string]any{"subject": subject, "event_id": intake.DispatchEventID(delivered.ID)})
+		if len(owed) != 1 || owed[0]["level"] != "WARN" {
+			t.Fatalf("lines %q naming subject %s and dispatch-%d = %v, want exactly one at WARN", intake.DispatchNoticeOwedLine, subject, delivered.ID, owed)
+		}
+		reads := r.board.idReadsOf(delivered.ID)
+		if len(reads) == 0 || slices.ContainsFunc(reads, func(read liveDispatchIDRead) bool { return read.Issue != delivered.Key }) {
+			t.Fatalf("the fake's reads of event %d = %v, want at least one, each under %s", delivered.ID, reads, delivered.Key)
+		}
+	}
 
 	t.Run("an artifact.approved naming a person", func(t *testing.T) {
 		delivered := r.approval(approved, "spec-"+approved, 1, 2, busPerson)
@@ -64,7 +82,7 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 		if gate := r.gate(approved); record.GateOpen(gate) {
 			t.Fatalf("the spec step of %s = %s, want it closed: Dispatch stores no approval of id %d", approved, gateShown(gate), delivered.ID)
 		}
-		dropped(t, delivered)
+		kept(t, delivered)
 	})
 
 	t.Run("an ask.answered naming a person", func(t *testing.T) {
@@ -73,7 +91,7 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 		if root := r.recorded(asked); root.Awaiting == nil || root.Awaiting.AnsweredAt != nil || root.Phase != phase.AwaitingPerson {
 			t.Fatalf("%s = %s, want it still waiting on ask-%s unanswered: Dispatch stores no answer of id %d", asked, waitShown(root), asked, delivered.ID)
 		}
-		dropped(t, delivered)
+		kept(t, delivered)
 	})
 
 	t.Run("an issue.updated with a sequence above Dispatch's", func(t *testing.T) {
@@ -82,7 +100,7 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 		if root := r.recorded(sequenced); root.LastDispatchSeq != 1 {
 			t.Fatalf("%s's recorded sequence = %d, want 1: Dispatch stores no event of id %d at sequence 50", sequenced, root.LastDispatchSeq, delivered.ID)
 		}
-		dropped(t, delivered)
+		kept(t, delivered)
 		next := r.issueUpdated(sequenced, "in_progress", 2)
 		r.store(next)
 		r.serveStoredHistory(sequenced)
@@ -129,15 +147,17 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 			t.Fatalf("%s = sequence %d status %q, want 1 and in_progress: Dispatch stores event %d for %s, not %s",
 				other, root.LastDispatchSeq, root.DispatchStatus, own.ID, stored, other)
 		}
-		dropped(t, onOther)
+		kept(t, onOther)
 		r.serveStoredHistory(stored)
 		r.handled(r.publish(own))
 		if root := r.recorded(stored); root.LastDispatchSeq > 2 {
 			t.Fatalf("%s's recorded sequence after its own envelope of dispatch-%d = %d, want at most 2", stored, own.ID, root.LastDispatchSeq)
 		}
-		if reads := r.board.idReadsOf(own.ID); len(reads) == 0 || reads[0].Issue != other ||
-			slices.ContainsFunc(reads[1:], func(read liveDispatchIDRead) bool { return read.Issue != stored }) {
-			t.Fatalf("the fake's reads of event %d = %v, want the other root's once and then only %s's", own.ID, reads, stored)
+		reads := r.board.idReadsOf(own.ID)
+		underOther := slices.DeleteFunc(slices.Clone(reads), func(read liveDispatchIDRead) bool { return read.Issue != other })
+		underStored := slices.DeleteFunc(slices.Clone(reads), func(read liveDispatchIDRead) bool { return read.Issue != stored })
+		if len(underOther) == 0 || len(underStored) == 0 || len(underOther)+len(underStored) != len(reads) {
+			t.Fatalf("the fake's reads of event %d = %v, want reads under the other root and under %s only", own.ID, reads, stored)
 		}
 		if lines := r.notStoredLines(dispatchSubject(stored, own.Type), own.ID); len(lines) != 0 {
 			t.Fatalf("the drop lines naming %s's own envelope = %v, want none", stored, lines)

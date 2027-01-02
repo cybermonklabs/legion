@@ -113,12 +113,17 @@ func (d *pacedLaunchDispatch) IssueEvent(ctx context.Context, issue string, id i
 }
 
 func (d *pacedLaunchDispatch) storeHinted(hint intake.IssueHint) {
+	d.storeEvent(hint.Event, issueEventWithID(hint.Event, hint.Issue, hint.Revision, hint.Kind,
+		dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession("LEGION")}, map[string]any{}))
+}
+
+func (d *pacedLaunchDispatch) storeEvent(id int64, raw json.RawMessage) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.stored == nil {
 		d.stored = make(map[int64]json.RawMessage)
 	}
-	d.stored[hint.Event] = issueEventWithID(hint.Event, hint.Issue, hint.Revision, hint.Kind, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession("LEGION")}, map[string]any{})
+	d.stored[id] = raw
 }
 
 func (d *pacedLaunchDispatch) IssueRow(ctx context.Context, issue string) (dispatch.Issue, error) {
@@ -213,19 +218,19 @@ func (d *pacedLaunchDispatch) asked() int {
 
 type pacedLaunchRig struct {
 	*issueRig
-	t         *testing.T
-	st        *store.Store
-	w         *workflowRuntime
-	dispatch  *pacedLaunchDispatch
-	logs      *syncBuffer
-	issue     string
-	task      string
-	applied   chan struct{}
-	fire      chan time.Time
-	mu        sync.Mutex
-	now       time.Time
-	wait      time.Duration
-	delivered int64
+	t        *testing.T
+	st       *store.Store
+	w        *workflowRuntime
+	dispatch *pacedLaunchDispatch
+	logs     *syncBuffer
+	issue    string
+	task     string
+	applied  chan struct{}
+	fire     chan time.Time
+	mu       sync.Mutex
+	now      time.Time
+	wait     time.Duration
+	notices  int64
 }
 
 func newPacedLaunchRig(t *testing.T, task dispatch.WorkflowTask, change func(*dispatch.WorkflowSnapshot)) *pacedLaunchRig {
@@ -298,12 +303,17 @@ func runPacedLaunchRig(t *testing.T, st *store.Store, snapshot *dispatch.Workflo
 	return p
 }
 
+func (p *pacedLaunchRig) storedNotice(kind string) intake.IssueHint {
+	p.notices++
+	hint := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Event: p.notices, Kind: kind}
+	p.dispatch.storeHinted(hint)
+	return hint
+}
+
 func (p *pacedLaunchRig) deliver() error {
 	p.t.Helper()
 	settled := make(chan error, 2)
-	p.delivered++
-	hint := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Event: p.delivered, Kind: report.TaskGitHubReadinessChangedEvent}
-	p.dispatch.storeHinted(hint)
+	hint := p.storedNotice(report.TaskGitHubReadinessChangedEvent)
 	if !p.w.taskIssues.offer(p.ctx, hint, func(err error) { settled <- err }) {
 		p.t.Fatal("the queue did not take the event")
 	}
