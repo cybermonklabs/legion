@@ -590,6 +590,9 @@ describe("EnvoyClient", () => {
       client.renewLiveness({
         sessionID: "ses_before_clear",
         clientInstanceID: "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a",
+        directory: "/work",
+        title: "Active session",
+        plugin: PLUGIN,
       })
     ).rejects.toBeInstanceOf(EnvoyApiError);
     expect(recorded.requests.map((request) => new URL(request.url).pathname)).toEqual([

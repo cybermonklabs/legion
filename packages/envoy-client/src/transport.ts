@@ -446,9 +446,9 @@ export type RenewLivenessInput = Pick<
 > & {
   readonly clientInstanceID: string;
   readonly holderEpochs?: Readonly<Record<string, number>>;
-  readonly directory?: string;
-  readonly title?: string;
-  readonly plugin?: SubscribeInput["plugin"];
+  readonly directory: string;
+  readonly title: string;
+  readonly plugin: SubscribeInput["plugin"];
 };
 
 export function newClientInstanceID(): string {
@@ -1207,8 +1207,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClientWithLiv
           host: machineID(),
           machine_label: machineLabel(),
           tmux_place: input.place,
-          plugin: input.plugin?.name,
-          plugin_version: input.plugin?.version,
+          plugin: input.plugin.name,
+          plugin_version: input.plugin.version,
         },
         {
           actingSession: input.sessionID,
