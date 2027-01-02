@@ -21,6 +21,14 @@ type PlanRecordInput struct {
 	report.PlanWrite
 }
 
+func SelectedPlan(selection report.PlanSelection) PlanRecordInput {
+	input := PlanRecordInput{PlanWrite: selection.PlanWrite}
+	if writer := selection.Actor; writer != nil {
+		input.Actor = &model.Actor{Kind: writer.Kind, ID: writer.ID}
+	}
+	return input
+}
+
 func planTaskDefinition(task report.PlanTaskInput) workflowstore.PlanTask {
 	return workflowstore.PlanTask{
 		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
@@ -48,7 +56,9 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 			return
 		}
 		var input PlanRecordInput
-		if route.Decoded() {
+		if route.HumaReads {
+			input = SelectedPlan(V2Body[report.PlanSelection](r))
+		} else if route.Decoded() {
 			input = V2Body[PlanRecordInput](r)
 		} else {
 			if refusal := JsonContentTypeRefusal(r); refusal != nil {

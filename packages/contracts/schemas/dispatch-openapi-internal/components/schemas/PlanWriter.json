@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

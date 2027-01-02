@@ -44,6 +44,33 @@ type TaskWaitEnd struct {
 	EndReason WaitEndReason `json:"end_reason,omitempty" enum:"deadline,matched,interrupted,agent_ended" description:"How the wait ended: its time was over, what it waited for came, a turn of the agent ended it early, or the agent ended while it waited for a background job of its own. Absent: not known."`
 }
 
+// WaitEnd ends a wait. A wait for an ask's answer ends by the event of that answer, or by the event of
+// the declaration whose deadline is over, each with a disposition. A wait of a task ends by TaskWait alone.
+type WaitEnd struct {
+	AnswerEvent   int64          `json:"answer_event_id,omitempty"`
+	DeadlineEvent int64          `json:"deadline_event_id,omitempty"`
+	Disposition   string         `json:"disposition,omitempty" enum:"received,superseded"`
+	TaskWait      *TaskWaitClose `json:"task_wait,omitempty"`
+}
+
+// TaskWaitClose is TaskWaitEnd for the address that ends each kind of wait. Its LaunchProof states no rule
+// of its own, since Dispatch answers a proof that fits no launch as what it is: missing, forbidden or a
+// conflict, and not a wrong input.
+type TaskWaitClose struct {
+	LaunchProof
+	EndReason WaitEndReason `json:"end_reason,omitempty" enum:"deadline,matched,interrupted,agent_ended" doc:"How the wait ended: its time was over, what it waited for came, a turn of the agent ended it early, or the agent ended while it waited for a background job of its own. Absent: not known."`
+}
+
+// LaunchProof has the members of TaskWaitProof, so that each converts to the other.
+type LaunchProof struct {
+	Task      string `json:"task_key"`
+	Attempt   string `json:"attempt"`
+	Launch    uint64 `json:"launch"`
+	Session   string `json:"session"`
+	TeamRun   string `json:"team_run"`
+	BindingID string `json:"binding_id"`
+}
+
 type TaskWait struct {
 	ID         string        `json:"id"`
 	Task       string        `json:"task_key"`

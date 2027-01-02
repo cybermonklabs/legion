@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -43,17 +44,22 @@ func taskWorkflowTourSteps() []TourStep {
 			SeedAgentTask(t, tour, issue, session)
 			return TourRequest{Path: map[string]string{"session_id": session}, As: TaskWorkflowRig{RouteTour: tour, Issue: issue}.Worker(t, session)}
 		}})
-	for _, operation := range []struct{ method, path string }{
-		{http.MethodPost, task + "/take"}, {http.MethodPost, task + "/release/close"},
-		{http.MethodPost, task + "/release/open"}, {http.MethodGet, launch},
-		{http.MethodPut, launch + "/execution"},
+	for _, operation := range []struct {
+		method, path string
+		internal     bool
+	}{
+		{http.MethodPost, task + "/take", false}, {http.MethodPost, task + "/release/close", false},
+		{http.MethodPost, task + "/release/open", false}, {http.MethodGet, launch, false},
+		{http.MethodPut, launch + "/execution", false},
+		{http.MethodPost, task + "/release", true}, {http.MethodPost, task + "/hand-back", true},
+		{http.MethodGet, launch, true}, {http.MethodPut, launch + "/execution", true},
 	} {
 		missing := TourMissing{Param: "task", Value: "unwritten", Code: apicode.RunReportMissing}
 		onLaunch := strings.HasPrefix(operation.path, launch)
 		if onLaunch {
 			missing = TourMissing{Param: "run", Value: uuid.NewString(), Code: apicode.RunReportMissing}
 		}
-		steps = append(steps, TourStep{Method: operation.method, Pattern: operation.path, Status: http.StatusOK,
+		steps = append(steps, TourStep{Method: operation.method, Pattern: operation.path, Internal: operation.internal, Status: http.StatusOK,
 			Missing: []TourMissing{missing}, Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
 				rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
@@ -79,8 +85,16 @@ func taskWorkflowTourSteps() []TourStep {
 					return request
 				}
 				body := map[string]string{"team_run": team, "attempt": attempt}
-				if operation.path == task+"/release/close" {
+				switch operation.path {
+				case task + "/release/close":
 					request.Body = body
+					return request
+				case task + "/release":
+					request.Body = map[string]any{"state": report.TaskClosed, "team_run": team, "attempt": attempt}
+					return request
+				case task + "/hand-back":
+					request.Body = map[string]any{"team_run": team, "attempt": attempt, "launch": 1,
+						"binding_id": uuid.NewString(), "release_id": uuid.NewString()}
 					return request
 				}
 				closed := apitest.DecodeBody[struct {
@@ -227,6 +241,16 @@ func workflowWaitTourSteps() []TourStep {
 				answer := PeopleAskEvent(t, tour, f.Issue.Key, ask.ID, "ask.answered")
 				return TourRequest{Path: map[string]string{"key": f.Issue.Key, "id": declared}, As: f.Architect,
 					Body: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.WorkflowWaitMissing}}},
+		{Method: http.MethodPost, Pattern: "/issues/{key}/waits/{id}/end", Internal: true, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				f := reviewFixture(t, tour)
+				ask, declared := f.Wait(t)
+				f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
+				answer := PeopleAskEvent(t, tour, f.Issue.Key, ask.ID, "ask.answered")
+				return TourRequest{Path: map[string]string{"key": f.Issue.Key, "id": declared}, As: f.Architect,
+					Body: report.WaitEnd{AnswerEvent: answer.ID, Disposition: "received"}}
 			},
 			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.WorkflowWaitMissing}}},
 	}

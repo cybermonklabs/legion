@@ -281,9 +281,14 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
 			case core.CallerIssuePlanForTest:
-				const positional = `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":1,"source":"default","tasks":[{"id":"legacy","steps":["tester"]}]}`
-				const task = `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":2,"source":"default","tasks":[{"id":"review","role":"reviewer"}]}`
-				const taskWithoutRole = `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":2,"source":"default","tasks":[{"id":"review","attests":[]}]}`
+				positional := `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":1,"source":"default","tasks":[{"id":"legacy","steps":["tester"]}]}`
+				task := `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":2,"source":"default","tasks":[{"id":"review","role":"reviewer"}]}`
+				taskWithoutRole := `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":2,"source":"default","tasks":[{"id":"review","attests":[]}]}`
+				if !strings.Contains(route.Pattern, "/plans/{id}") {
+					for _, body := range []*string{&positional, &task, &taskWithoutRole} {
+						*body = `{"id":"00000000-0000-0000-0000-000000000008",` + strings.TrimPrefix(*body, "{")
+					}
+				}
 				for _, body := range []string{positional, task, taskWithoutRole} {
 					expectPolicyAnswer(t, route, anonymous, body, http.StatusUnauthorized, apicode.NoIdentity)
 					for _, caller := range []authProbe{cookie, personal, personOnly, withP0} {
@@ -327,11 +332,18 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectPolicyAnswer(t, route, provenDaemon, malformed, http.StatusBadRequest, apicode.CloseInput)
 			case core.CallerTaskReleaseForTest:
 				var body string
+				personAllowed := true
 				switch route.Pattern {
 				case "/api/v2/issues/{key}/tasks/{task}/release/close":
 					body = `{"team_run":"00000000-0000-0000-0000-000000000004","attempt":"00000000-0000-0000-0000-000000000005"}`
 				case "/api/v2/issues/{key}/tasks/{task}/release/open":
 					body = `{"team_run":"00000000-0000-0000-0000-000000000004","release_id":"00000000-0000-0000-0000-000000000005","ended":[]}`
+				case "/api/internal/issues/{key}/tasks/{task}/release":
+					body = `{"state":"closed","team_run":"00000000-0000-0000-0000-000000000004","attempt":"00000000-0000-0000-0000-000000000005"}`
+				case "/api/internal/issues/{key}/tasks/{task}/hand-back":
+					personAllowed = false
+					body = `{"team_run":"00000000-0000-0000-0000-000000000004","attempt":"00000000-0000-0000-0000-000000000005","launch":1,` +
+						`"binding_id":"00000000-0000-0000-0000-000000000006","release_id":"00000000-0000-0000-0000-000000000007"}`
 				default:
 					t.Fatalf("no release request fixture for %s %s", route.Method, route.Pattern)
 				}
@@ -339,9 +351,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{personal, personOnly, withP0, bearer, provenWorker} {
 					expectPolicyAnswer(t, route, caller, body, http.StatusForbidden, apicode.RunReportForbidden)
 				}
-				expectPolicyAnswer(t, route, cookie, body, http.StatusNotFound, apicode.RunReportMissing)
 				expectPolicyAnswer(t, route, provenDaemon, body, http.StatusNotFound, apicode.RunReportMissing)
-				expectAdmitted(t, route, cookie)
+				if personAllowed {
+					expectPolicyAnswer(t, route, cookie, body, http.StatusNotFound, apicode.RunReportMissing)
+					expectAdmitted(t, route, cookie)
+				} else {
+					expectPolicyAnswer(t, route, cookie, body, http.StatusForbidden, apicode.RunReportForbidden)
+				}
 				for _, caller := range []authProbe{bearer, daemon, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}

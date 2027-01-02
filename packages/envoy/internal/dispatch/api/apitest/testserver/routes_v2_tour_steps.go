@@ -96,6 +96,16 @@ func stepsTourSteps() []TourStep {
 			Missing: []TourMissing{issueMissing},
 		},
 		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/plan", Internal: true, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				id := uuid.NewString()
+				request := StepWriteOf(tour.Issue(t), id, apitest.WithFields(apitest.TourDefaultPlan(), map[string]any{"id": id}))
+				delete(request.Path, "id")
+				return request
+			},
+			Missing: []TourMissing{issueMissing},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/plans", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
