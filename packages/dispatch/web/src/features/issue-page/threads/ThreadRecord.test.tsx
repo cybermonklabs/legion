@@ -31,6 +31,7 @@ import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
+import { keptTab } from "../../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerRequests } from "../../../__tests__/network";
 import { statesOf } from "../../../__tests__/registry-states";
@@ -60,6 +61,7 @@ import {
   refusedMention,
 } from "../../conversation/mention-attempt-fixture";
 import { saveCommentEdit } from "../../conversation/send-request";
+import { unsentDraftsOf } from "../../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { settleRefPickerSearch } from "../../refs/ref-picker-fixture";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
@@ -306,6 +308,39 @@ describe("the read mark (R9)", () => {
 });
 
 const KEY_OF_REMARK = REMARK.comment.issue_key;
+
+function switchTabStorage(storage: Storage): void {
+  Object.defineProperty(window, "sessionStorage", { configurable: true, value: storage });
+}
+
+function afterAnOlderPageKept(bodies: Readonly<Record<string, string>>): Storage {
+  const olderPage = keptTab().storage;
+  const freshPage = keptTab().storage;
+  switchTabStorage(olderPage);
+  const drafts = unsentDraftsOf(signedInAsReader(newQueryClient()));
+  for (const [name, body] of Object.entries(bodies)) {
+    drafts.keepAway(JSON.stringify([name, REMARK.comment.id]), {
+      base: REMARK.comment.body,
+      draft: { body, replacement: "" },
+      kind: "comment",
+      owner: { issueKey: KEY, kind: "issue" },
+      replyTo: null,
+    });
+  }
+  for (let index = 0; index < olderPage.length; index += 1) {
+    const name = olderPage.key(index) ?? "";
+    if (name.startsWith("dispatch.draft:")) freshPage.setItem(name, olderPage.getItem(name) ?? "");
+  }
+  switchTabStorage(freshPage);
+  return freshPage;
+}
+
+async function openTheRemarkEditor(user: ReturnType<typeof userEvent.setup>) {
+  await waitFor(() => expect(entry(REMARK.comment.id)).toBeDefined());
+  const post = entry(REMARK.comment.id) as HTMLElement;
+  await user.click(within(post).getByRole("button", { name: CONTROL_LABELS.edit }));
+  return within(post).findByRole<HTMLTextAreaElement>("textbox", { name: "Edit comment" });
+}
 
 describe("the boxes and the send (R9, R11)", () => {
   test("a reply control pressed while another reply box is open closes the first, whose draft comes back with it", async () => {
@@ -652,6 +687,91 @@ describe("the boxes and the send (R9, R11)", () => {
       }
     }
   );
+
+  test.each([
+    [
+      "an older outline kept its own draft of the comment",
+      { "threads-comment-edit": "The words I wrote only in the outline" },
+      "The words I wrote only in the outline",
+    ],
+    [
+      "an older outline and the card beside the document each kept other words for the comment",
+      {
+        "comment-edit": "Different words I wrote beside the document",
+        "threads-comment-edit": "The words I wrote only in the outline",
+      },
+      "Different words I wrote beside the document\n\nThe words I wrote only in the outline",
+    ],
+  ] as const)("after %s, Edit on a fresh page opens all of them", async (_kept, bodies, opened) => {
+    const viewport = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const formerName = `dispatch.draft:away:${JSON.stringify(["threads-comment-edit", REMARK.comment.id])}`;
+    const tabStorage = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+    let drawn: ReturnType<typeof drawThreads> | undefined;
+    try {
+      const freshPage = afterAnOlderPageKept(bodies);
+      expect(freshPage.getItem(formerName)).toContain("The words I wrote only in the outline");
+
+      drawn = drawThreads(threadsAt(REMARK.comment.id), {
+        client: signedInAsReader(newQueryClient()),
+      });
+      expect((await openTheRemarkEditor(user)).value).toBe(opened);
+      expect(freshPage.getItem(formerName), "the draft under the former name").toBeNull();
+    } finally {
+      drawn?.done();
+      if (tabStorage === undefined) Reflect.deleteProperty(window, "sessionStorage");
+      else Object.defineProperty(window, "sessionStorage", tabStorage);
+      viewport.restore();
+    }
+  });
+
+  test("a stopped save opens before the draft an older outline kept of the comment, and once it is discarded the next Edit opens the draft", async () => {
+    const viewport = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const id = REMARK.comment.id;
+    const saveCommentBody = spyOn(api, "saveCommentBody");
+    const tabStorage = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+    let drawn: ReturnType<typeof drawThreads> | undefined;
+    try {
+      await stopSend(
+        signedInAsReader(newQueryClient()),
+        ["comment-edit", id],
+        sentRequest("The stopped save's words", null, {
+          edit: {
+            base: REMARK.comment.body,
+            blocks: undefined,
+            id,
+            ifMatch: '"0"',
+            save: saveCommentEdit,
+          },
+          owner: { issueKey: KEY, kind: "issue" },
+          sendKey: "stopped-send-0",
+        }),
+        [saveCommentBody]
+      );
+      afterAnOlderPageKept({ "threads-comment-edit": "The words I wrote only in the outline" });
+
+      drawn = drawThreads(threadsAt(id), { client: signedInAsReader(newQueryClient()) });
+      expect((await openTheRemarkEditor(user)).value).toBe("The stopped save's words");
+      await user.click(
+        await within(entry(id) as HTMLElement).findByRole("button", { name: "Discard draft" })
+      );
+      await waitFor(() =>
+        expect(
+          within(entry(id) as HTMLElement).queryByRole("textbox", { name: "Edit comment" })
+        ).toBeNull()
+      );
+      expect((await openTheRemarkEditor(user)).value).toBe("The words I wrote only in the outline");
+    } finally {
+      drawn?.done();
+      if (tabStorage === undefined) Reflect.deleteProperty(window, "sessionStorage");
+      else Object.defineProperty(window, "sessionStorage", tabStorage);
+      viewport.restore();
+      saveCommentBody.mockRestore();
+    }
+  });
 
   test("the edit box closed by Escape and Discard from the keyboard once its issue closed in another session hands the focus to the entry's Reply", async () => {
     const window = stubWindow(1440);

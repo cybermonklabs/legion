@@ -247,6 +247,105 @@ test("the first load gives a comment's editor the unsent and the away draft an o
   }).toEqual({ away: "Words kept away", former: null, unsent: "Words not saved" });
 });
 
+const commentAt = (name: string) => JSON.stringify([name, "comment-1"]);
+const commentEntry = (store: string, name: string) => `dispatch.draft:${store}:${commentAt(name)}`;
+const keptAs = (login: string, text: unknown) =>
+  JSON.stringify({ login, text: JSON.stringify(text), version: 1 });
+const typed = (body: string) => ({ body, replacement: "" });
+const keptAway = (body: string, replyTo: { readonly id: string } | null = null) => ({
+  base: "The comment",
+  draft: typed(body),
+  owner: { issueKey: "INFRA-1", kind: "issue" },
+  replyTo,
+});
+
+function firstLoad(storage: Storage, login = "alice") {
+  const unsent = createDraftStore("unsent", storage);
+  unsent.signedIn(login);
+  const away = createDraftStore("away", storage);
+  away.signedIn(login);
+  const read = (store: typeof unsent, name: string) => {
+    const text = store.read(commentAt(name));
+    return text === "" ? "" : JSON.parse(text);
+  };
+  return {
+    away: read(away, "comment-edit"),
+    former: ["unsent", "away"].map((store) =>
+      storage.getItem(commentEntry(store, "threads-comment-edit"))
+    ),
+    unsent: read(unsent, "comment-edit"),
+  };
+}
+
+test("the first load joins into one draft the other words that an older outline and the card kept for one comment, the card's first", () => {
+  const { storage } = keptTab();
+  storage.setItem(
+    commentEntry("unsent", "threads-comment-edit"),
+    keptAs("alice", typed("Outline words"))
+  );
+  storage.setItem(commentEntry("unsent", "comment-edit"), keptAs("alice", typed("Card words")));
+  storage.setItem(
+    commentEntry("away", "threads-comment-edit"),
+    keptAs("alice", [keptAway("Outline words kept"), keptAway("A reply", { id: "comment-2" })])
+  );
+  storage.setItem(
+    commentEntry("away", "comment-edit"),
+    keptAs("alice", [keptAway("Card words kept")])
+  );
+  expect(firstLoad(storage)).toEqual({
+    away: [
+      keptAway("Card words kept\n\nOutline words kept"),
+      keptAway("A reply", { id: "comment-2" }),
+    ],
+    former: [null, null],
+    unsent: typed("Card words\n\nOutline words"),
+  });
+});
+
+test("the first load keeps one of the same words that an older outline and the card kept for one comment", () => {
+  const { storage } = keptTab();
+  for (const name of ["threads-comment-edit", "comment-edit"]) {
+    storage.setItem(commentEntry("unsent", name), keptAs("alice", typed("The same words")));
+    storage.setItem(commentEntry("away", name), keptAs("alice", [keptAway("The same kept")]));
+  }
+  expect(firstLoad(storage)).toEqual({
+    away: [keptAway("The same kept")],
+    former: [null, null],
+    unsent: typed("The same words"),
+  });
+});
+
+test.each([
+  ["away", "unsent"],
+  ["unsent", "away"],
+] as const)(
+  "the first load gives an older outline's %s draft the present name beside the card's %s one",
+  (outline, card) => {
+    const { storage } = keptTab();
+    const words = { away: [keptAway("Kept away")], unsent: typed("Not saved") };
+    storage.setItem(commentEntry(outline, "threads-comment-edit"), keptAs("alice", words[outline]));
+    storage.setItem(commentEntry(card, "comment-edit"), keptAs("alice", words[card]));
+    expect(firstLoad(storage)).toEqual({ ...words, former: [null, null] });
+  }
+);
+
+test("the first load joins no words of another person to the reader's draft of a comment", () => {
+  const { storage } = keptTab();
+  storage.setItem(
+    commentEntry("away", "threads-comment-edit"),
+    keptAs("bob", [keptAway("Bob's words")])
+  );
+  storage.setItem(
+    commentEntry("away", "comment-edit"),
+    keptAs("alice", [keptAway("Alice's words")])
+  );
+  expect(firstLoad(storage)).toEqual({
+    away: [keptAway("Alice's words")],
+    former: [null, keptAs("bob", [keptAway("Bob's words")])],
+    unsent: "",
+  });
+});
+
 test("the first load keeps the draft under a Threads reply box's former name in a tab with no room left", () => {
   const { storage } = keptTab();
   const at = (box: string) => JSON.stringify([box, "thread-1", "foot"]);
