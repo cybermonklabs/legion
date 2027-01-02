@@ -66,6 +66,8 @@ type IntentWriteForTest struct {
 	Run  func(ctx context.Context) error
 }
 
+var TesterFence model.Fence
+
 // IntentWritesForTest is each write by which the relay changes the row of intent, whose first try is over, in a
 // transaction of its own.
 func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWriteForTest {
@@ -81,20 +83,20 @@ func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWr
 	}
 	settle := func(settle RelaySettle) func(ctx context.Context) error {
 		return relay(func(ctx context.Context, relay *CommentRelay) error {
-			_, err := server.SettleRelayIntent(ctx, intent, relay, settle, model.Fence{})
+			_, err := server.SettleRelayIntent(ctx, intent, relay, settle, TesterFence)
 			return err
 		})
 	}
 	return []IntentWriteForTest{
 		{"the stamp of a try", relay(func(ctx context.Context, relay *CommentRelay) error {
-			_, err := relay.stampTry(ctx, SendOutcome{failure: failure}, model.Fence{})
+			_, err := relay.stampTry(ctx, SendOutcome{failure: failure}, TesterFence)
 			return err
 		})},
 		{"the undo of a stamp", relay(func(ctx context.Context, relay *CommentRelay) error {
-			return relay.undoStamp(ctx, attempts.Try{FirstTriedAt: *intent.FirstTriedAt, Changed: true}, model.Fence{})
+			return relay.undoStamp(ctx, attempts.Try{FirstTriedAt: *intent.FirstTriedAt, Changed: true}, TesterFence)
 		})},
 		{"the record of a retry", relay(func(ctx context.Context, relay *CommentRelay) error {
-			_, err := server.recordIntentRetry(ctx, intent, relay, SendOutcome{failure: failure}, model.Fence{})
+			_, err := server.recordIntentRetry(ctx, intent, relay, SendOutcome{failure: failure}, TesterFence)
 			return err
 		})},
 		{"the end of an attempt and its intent", settle(RelaySettle{
@@ -102,7 +104,7 @@ func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWr
 		})},
 		{"the end of an intent alone", settle(RelaySettle{intentState: model.IntentRefused, failure: &failure})},
 		{"the end of an attempt that cannot be read", func(ctx context.Context) error {
-			_, err := server.endUnreadableIntent(ctx, intent, failure, model.Fence{})
+			_, err := server.endUnreadableIntent(ctx, intent, failure, TesterFence)
 			return err
 		}},
 	}
