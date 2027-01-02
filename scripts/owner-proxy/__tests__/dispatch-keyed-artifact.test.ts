@@ -204,13 +204,17 @@ test("the saved login, key, document bytes and replacement token survive a repla
     artifact: { id: "artifact-7", name: "note.md", latest_version: 2 },
     version: { number: 2, token: "sha256:replacement-version" },
   };
+  let completedStarts = 0;
+  const completedAtPost: number[] = [];
   await fixture(
     {
-      reply: (count) =>
-        Response.json(receipt, {
+      reply(count) {
+        completedAtPost.push(completedStarts);
+        return Response.json(receipt, {
           status: 201,
           headers: count === 2 ? { "Idempotency-Replayed": "?1" } : {},
-        }),
+        });
+      },
     },
     async (options, calls, trace) => {
       const login = await readDispatchArtifactLogin(options);
@@ -220,8 +224,18 @@ test("the saved login, key, document bytes and replacement token survive a repla
         ...options,
         beforeSpawn: () => appendFile(trace, "factory\n"),
       });
+      let starts = 0;
       const send = () =>
-        post({ ...request, login, beforeSpawn: () => appendFile(trace, "request\n") });
+        post({
+          ...request,
+          login,
+          async beforeSpawn() {
+            expect(calls.at(-1)).toEqual(identityGet);
+            expect(calls.filter(({ method }) => method === "POST")).toHaveLength(starts++);
+            await appendFile(trace, "request\n");
+            completedStarts++;
+          },
+        });
       const first = await send();
       const repeated = await send();
       expect(first).toMatchObject({ status: 201, body: receipt });
@@ -233,8 +247,9 @@ test("the saved login, key, document bytes and replacement token survive a repla
       expect(classifyDispatchKeyedPost(repeated)).toMatchObject({ kind: "receipt", receipt });
       const write = { method: "POST", path: issue, key, body: raw };
       expect(calls).toEqual([identityGet, identityGet, write, identityGet, write]);
+      expect(completedAtPost).toEqual([1, 2]);
       expect(await readFile(trace, "utf8")).toBe(
-        `login\nfactory\nrequest\n${issue} visible ${fingerprint}\nfactory\nrequest\n${issue} visible ${fingerprint}\n`
+        `login\nfactory\n${issue} visible ${fingerprint}\nrequest\nfactory\n${issue} visible ${fingerprint}\nrequest\n`
       );
     }
   );
@@ -265,7 +280,17 @@ test("a different person or broker session cannot reuse the saved fingerprint", 
     },
     async (options, calls) => {
       const login = await readDispatchArtifactLogin(options);
-      await expect(brokerDispatchArtifactPost(options)({ ...request, login })).rejects.toThrow();
+      let starts = 0;
+      await expect(
+        brokerDispatchArtifactPost(options)({
+          ...request,
+          login,
+          async beforeSpawn() {
+            starts++;
+          },
+        })
+      ).rejects.toThrow();
+      expect(starts).toBe(0);
       expect(calls).toEqual([identityGet, identityGet]);
     }
   );
@@ -352,8 +377,9 @@ test("unattested HTTP and a foreign target both fail before the broker starts", 
   });
 });
 
-test("an expired wake after the durable hook never starts the broker", async () => {
+test("a wake that expires during the durable hook stops a verified artifact before POST", async () => {
   await fixture({}, async (options, calls, trace) => {
+    const deadlineMs = 30_000;
     let elapsed = 0;
     let calledCollector = false;
     const post = brokerDispatchArtifactPost({
@@ -364,18 +390,35 @@ test("an expired wake after the durable hook never starts the broker", async () 
       }),
     });
     await expect(
-      withIndependentWakeDeadline({ deadlineMs: 1_000, monotonicNow: () => elapsed }, () =>
+      withIndependentWakeDeadline({ deadlineMs, monotonicNow: () => elapsed }, () =>
         post({
           ...request,
           async beforeSpawn() {
-            elapsed = 1_000;
+            elapsed = deadlineMs;
           },
         })
       )
     ).rejects.toBeInstanceOf(WakeDeadlineExceeded);
-    expect(calledCollector).toBe(false);
-    expect(calls).toEqual([]);
-    expect(await readFile(trace, "utf8")).toBe("");
+    expect(calledCollector).toBe(true);
+    expect(calls).toEqual([identityGet]);
+    expect(await readFile(trace, "utf8")).toBe(`${issue} visible ${fingerprint}\n`);
+  });
+});
+
+test("a failed durable hook stops a verified artifact before POST", async () => {
+  await fixture({}, async (options, calls) => {
+    let starts = 0;
+    await expect(
+      brokerDispatchArtifactPost(options)({
+        ...request,
+        async beforeSpawn() {
+          starts++;
+          throw new Error("Fixture journal write refused");
+        },
+      })
+    ).rejects.toThrow();
+    expect(starts).toBe(1);
+    expect(calls).toEqual([identityGet]);
   });
 });
 
@@ -385,7 +428,16 @@ test("a loopback attestation cannot admit a visible write to a different HTTPS o
       ...options,
       origin: "https://dispatch.example.test",
     });
-    await expect(post(request)).rejects.toBeInstanceOf(DispatchDestinationRefused);
+    let starts = 0;
+    await expect(
+      post({
+        ...request,
+        async beforeSpawn() {
+          starts++;
+        },
+      })
+    ).rejects.toBeInstanceOf(DispatchDestinationRefused);
+    expect(starts).toBe(0);
     expect(calls).toEqual([]);
     expect(await readFile(trace, "utf8")).toBe("");
   });

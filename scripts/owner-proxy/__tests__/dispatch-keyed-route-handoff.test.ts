@@ -592,7 +592,7 @@ test("a lookup only returns the requested logical key and selects its held route
   );
   const scope = { logicalKey: key, previousPaths: [previousPath] };
   const before = await savedDispatchCreateAttempts(finalPath, scope, store);
-  expect([...before!.keys()]).toEqual([key]);
+  expect([...(before?.keys() ?? [])]).toEqual([key]);
   expect(before?.get(key)).toMatchObject({ path: previousPath, request: { body: previousBody } });
 
   const transport = watchPosts((attempt) =>
@@ -603,7 +603,7 @@ test("a lookup only returns the requested logical key and selects its held route
     readReceipt: async (attempt) => (attempt.endpoint === finalPath ? null : ""),
   });
   const after = await savedDispatchCreateAttempts(finalPath, scope, store);
-  expect([...after!.keys()]).toEqual([key]);
+  expect([...(after?.keys() ?? [])]).toEqual([key]);
   expect(after?.get(key)).toMatchObject({
     path: finalPath,
     endpoint: finalPath,
@@ -1282,4 +1282,252 @@ test("a notice successor cannot reuse the original notice's next replacement ide
     )
   ).rejects.toThrow(/supersession/);
   expect(await Bun.file(journal).text()).toBe(before);
+});
+
+const sessionEditPath = "/api/v2/artifacts/00000000-0000-4000-8000-000000000009/edits";
+const savedEdit = {
+  ops: [{ op: "replace", quote: "old", with: "new" }],
+  precondition: { document: `sha256:${"a".repeat(64)}` },
+  summary: "Fix the ledger.",
+};
+
+function sessionArtifactFixture() {
+  const events: string[] = [];
+  const receipts = new Map<string, string | null>();
+  function run(
+    session: string,
+    code: number | null,
+    {
+      path = sessionEditPath,
+      body = savedEdit,
+      proposed = body,
+      beforeSpawn,
+      afterSpawn,
+    }: {
+      path?: string;
+      body?: Parameters<typeof recoverDispatchCreate>[2];
+      proposed?: Parameters<typeof recoverDispatchCreate>[2];
+      beforeSpawn?(): void;
+      afterSpawn?(): void;
+    } = {}
+  ) {
+    const credential = JSON.stringify({
+      kind: "agent",
+      person: "fixture-person",
+      session,
+      service: null,
+    });
+    const request = { ...proposed, actor: { kind: "session", id: session } };
+    return recoverDispatchCreate(
+      path,
+      key,
+      request,
+      {
+        keyed: false,
+        login: credential,
+        async verifySession(writer) {
+          requireDispatchKeySession(credential, writer);
+        },
+        async readReceipt(attempt) {
+          expect(attempt.body).toEqual({ ...body, actor: attempt.actor });
+          events.push(`read:${attempt.actor.id}`);
+          return receipts.has(attempt.actor.id) ? (receipts.get(attempt.actor.id) ?? null) : "";
+        },
+        async postUnkeyedArtifact(attempt) {
+          expect(attempt).not.toHaveProperty("key");
+          expect(attempt.body).toEqual({ ...body, actor: { kind: "session", id: session } });
+          expect(attempt.login).toBe(credential);
+          beforeSpawn?.();
+          await attempt.beforeSpawn();
+          events.push(`send:${attempt.actor.id}`);
+          afterSpawn?.();
+          return {
+            kind: "readback_required",
+            command: {
+              code,
+              stdout: "",
+              stderr: code === 1 ? "HTTP 409 PRECONDITION_FAILED" : "",
+              timedOut: code === null,
+            },
+          };
+        },
+      },
+      store
+    );
+  }
+  return { events, receipts, run };
+}
+
+test.each([originalActor, currentActor])(
+  "session edit retries after authoritative absence with writer %s",
+  async (writer) => {
+    const { events, receipts, run } = sessionArtifactFixture();
+    expect(await run(originalActor, null)).toMatchObject({ status: "pending" });
+    expect(
+      await run(writer, 0, {
+        proposed: { ...savedEdit, precondition: { document: "newer-token" }, summary: "Changed" },
+        afterSpawn: () => {
+          receipts.set(writer, "edited-version");
+        },
+      })
+    ).toMatchObject({ status: "sent", receipt: "edited-version" });
+    expect(events).toEqual([
+      `send:${originalActor}`,
+      `read:${originalActor}`,
+      `read:${originalActor}`,
+      `send:${writer}`,
+      `read:${writer}`,
+    ]);
+  }
+);
+
+test.each([
+  { suffix: "?project=LAB", body: { name: "ledger.md", content: "# Ledger\n" } },
+  {
+    suffix: "?project=LAB",
+    body: {
+      name: "ledger.md",
+      content: "# Ledger\n",
+      precondition: { document: "initial-token" },
+      summary: "Update ledger.",
+    },
+  },
+  {
+    suffix: "/00000000-0000-4000-8000-000000000009/approval-requests",
+    body: { summary: "Approve this version." },
+  },
+])("session artifact writer rotates on $suffix with the saved body", async ({ suffix, body }) => {
+  const { events, receipts, run } = sessionArtifactFixture();
+  const path = `/api/v2/artifacts${suffix}`;
+  expect(await run(originalActor, null, { path, body })).toMatchObject({ status: "pending" });
+  expect(
+    await run(currentActor, 0, {
+      path,
+      body,
+      proposed: "summary" in body ? { ...body, summary: "Changed" } : body,
+      afterSpawn: () => {
+        receipts.set(currentActor, "recorded-write");
+      },
+    })
+  ).toMatchObject({ status: "sent", receipt: "recorded-write" });
+  expect(events).toEqual([
+    `send:${originalActor}`,
+    `read:${originalActor}`,
+    `read:${originalActor}`,
+    `send:${currentActor}`,
+    `read:${currentActor}`,
+  ]);
+});
+
+test("session edit conflict reconciles a late original success without assigning it to the replacement", async () => {
+  const { events, receipts, run } = sessionArtifactFixture();
+  await run(originalActor, null);
+  const outcome = await run(currentActor, 1, {
+    afterSpawn() {
+      receipts.set(currentActor, null);
+      receipts.set(originalActor, "original-version");
+    },
+  });
+  expect(outcome).toMatchObject({ status: "sent", receipt: "original-version" });
+  expect(events).toEqual([
+    `send:${originalActor}`,
+    `read:${originalActor}`,
+    `read:${originalActor}`,
+    `send:${currentActor}`,
+    `read:${currentActor}`,
+    `read:${originalActor}`,
+  ]);
+  const attempts = await savedDispatchCreateAttempts(sessionEditPath, undefined, store);
+  expect(attempts?.get(key)?.confirmed).toBe(true);
+  expect(
+    attempts?.get(replacementDispatchCreateKey(sessionEditPath, key))?.confirmed
+  ).toBeUndefined();
+  expect(await run(currentActor, 0)).toMatchObject({ status: "confirmed" });
+  expect(events.filter((event) => event.startsWith("send:"))).toHaveLength(2);
+});
+
+test("unavailable original edit history prevents a replacement session from sending", async () => {
+  const { events, receipts, run } = sessionArtifactFixture();
+  await run(originalActor, null);
+  receipts.set(originalActor, null);
+  expect(await run(currentActor, 0)).toMatchObject({ status: "unknown", committed: false });
+  expect(events).toEqual([
+    `send:${originalActor}`,
+    `read:${originalActor}`,
+    `read:${originalActor}`,
+  ]);
+});
+
+test("a prepared replacement can change writer before its first send", async () => {
+  const { events, receipts, run } = sessionArtifactFixture();
+  const laterActor = "00000000-0000-4000-8000-000000000003";
+  await run(originalActor, null);
+  await expect(
+    run(currentActor, 0, {
+      beforeSpawn() {
+        throw new Error("stopped before the POST");
+      },
+    })
+  ).rejects.toThrow("stopped before the POST");
+  const replacement = replacementDispatchCreateKey(sessionEditPath, key);
+  const paused = (await savedDispatchCreateAttempts(sessionEditPath, undefined, store))?.get(
+    replacement
+  );
+  expect(paused?.request?.session).toBe(currentActor);
+  expect(paused?.firstPostAt).toBeUndefined();
+  expect(
+    await run(laterActor, 0, {
+      afterSpawn() {
+        receipts.set(laterActor, "later-version");
+      },
+    })
+  ).toMatchObject({ status: "sent", receipt: "later-version" });
+  expect(events).toEqual([
+    `send:${originalActor}`,
+    `read:${originalActor}`,
+    `read:${originalActor}`,
+    `read:${originalActor}`,
+    `send:${laterActor}`,
+    `read:${laterActor}`,
+  ]);
+  const finished = (await savedDispatchCreateAttempts(sessionEditPath, undefined, store))?.get(
+    replacement
+  );
+  expect(finished).toMatchObject({
+    confirmed: true,
+    request: { session: laterActor, keyed: false },
+  });
+  expect(finished?.request?.requestKey).toBeUndefined();
+});
+
+test("read-only reconciliation finds the old receipt behind an unstarted replacement", async () => {
+  const { events, run } = sessionArtifactFixture();
+  await run(originalActor, null);
+  await expect(
+    run(currentActor, 0, {
+      beforeSpawn() {
+        throw new Error("stopped before the POST");
+      },
+    })
+  ).rejects.toThrow("stopped before the POST");
+  expect(
+    await recoverDispatchCreate(
+      sessionEditPath,
+      key,
+      savedEdit,
+      {
+        keyed: false,
+        async readReceipt(attempt) {
+          expect(attempt.actor.id).toBe(originalActor);
+          expect(attempt.body).toEqual({
+            ...savedEdit,
+            actor: { kind: "session", id: originalActor },
+          });
+          return "original-version";
+        },
+      },
+      store
+    )
+  ).toMatchObject({ status: "sent", receipt: "original-version" });
+  expect(events.filter((event) => event.startsWith("send:"))).toEqual([`send:${originalActor}`]);
 });

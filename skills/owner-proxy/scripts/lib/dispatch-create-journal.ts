@@ -43,6 +43,10 @@ export function createBodyKind(body: Readonly<Record<string, unknown>>) {
   }
 }
 
+export function bindSessionArtifactActor(body: Record<string, unknown>, session: string) {
+  return body.actor === undefined ? body : { ...body, actor: { kind: "session", id: session } };
+}
+
 interface AttemptIdentity {
   origin: string;
   path: string;
@@ -269,10 +273,7 @@ async function readAttempts(file: FileHandle, store: DispatchCreateStore): Promi
         body &&
         createBodyKind(body) &&
         (keyed === undefined ||
-          (keyed === false &&
-            requestKey === undefined &&
-            type === "dispatch_create_attempt" &&
-            isFinalArtifactWritePath(path))) &&
+          (keyed === false && requestKey === undefined && isFinalArtifactWritePath(path))) &&
         (requestKey === undefined ||
           (typeof requestKey === "string" && idempotencyKey.test(requestKey)))
       ) {
@@ -489,7 +490,7 @@ function attemptsByPath(rows: readonly AttemptRow[], origin: string) {
           row.keyed !== state.request.keyed ||
           (state.login !== undefined && row.login !== state.login))) ||
         (row.type === "dispatch_create_attempt" && state.request) ||
-        row.type === "dispatch_create_replanned")
+        (row.type === "dispatch_create_replanned" && row.keyed !== false))
     ) {
       throw new Error("Invalid saved Dispatch create history for the final route");
     }
@@ -528,14 +529,18 @@ function attemptsByPath(rows: readonly AttemptRow[], origin: string) {
     }
     if (row.type === "dispatch_create_attempt") state.request ??= row;
     if (row.type === "dispatch_create_replanned") {
-      if (
-        state.firstPostAt !== undefined ||
-        !state.request ||
-        state.request.session !== row.session ||
-        createBodyKind(state.request.body) !== "comment" ||
-        createBodyKind(row.body) !== "comment"
-      )
-        throw new Error("Invalid replanned Dispatch comment");
+      const request = state.request;
+      const allowed =
+        row.keyed === false
+          ? request?.keyed === false &&
+            JSON.stringify(bindSessionArtifactActor(request.body, row.session)) ===
+              JSON.stringify(row.body)
+          : request?.keyed === undefined &&
+            request?.session === row.session &&
+            createBodyKind(request.body) === "comment" &&
+            createBodyKind(row.body) === "comment";
+      if (state.firstPostAt !== undefined || state.confirmed || !allowed)
+        throw new Error("Invalid replanned Dispatch create");
       state.request = row;
     }
     if (row.type === "dispatch_create_started" && state.firstPostAt === undefined) {

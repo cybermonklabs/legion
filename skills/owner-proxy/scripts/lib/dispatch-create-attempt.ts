@@ -5,11 +5,12 @@ import {
   appendDispatchCreateSupersession,
   assertHandoffScope,
   attemptsByKey,
+  bindSessionArtifactActor,
   type CreateBody,
   type CreateObservation,
+  createBodyKind,
   type DispatchCreateStore,
   type DispatchCreateSuccessor,
-  createBodyKind,
   finalCreateScope,
   isDispatchCreateLogin,
   isDispatchCreatePath,
@@ -34,6 +35,7 @@ import {
 import { DispatchDestinationRefused, type KeyedCommandResult } from "./dispatch-keyed-command.ts";
 import type { DispatchKeyedPostAnswer } from "./dispatch-keyed-post.ts";
 import { asObject, stringField } from "./json.ts";
+
 export type { DispatchCreateStore } from "./dispatch-create-journal.ts";
 
 // Dispatch retains request keys for at least 24 hours. Stop replays one hour earlier.
@@ -207,7 +209,7 @@ export async function dispatchCreateAttempt(
   proposed: CreateBody,
   endpoint = path,
   _refreshUnstartedComment = false,
-  credential: string | { login: string | undefined; keyed: false } | undefined,
+  credential: string | { login: string | undefined; keyed: false; session?: string } | undefined,
   store: DispatchCreateStore
 ): Promise<DispatchCreateAttempt> {
   if (!isDispatchCreatePath(path) || !key) throw new Error("Invalid Dispatch create path or key");
@@ -243,14 +245,25 @@ export async function dispatchCreateAttempt(
           throw new Error("A new Dispatch create requires its final path");
         if (state?.request && (state.request.keyed === false) !== unkeyed)
           throw new Error("The Dispatch create changed its request key mode");
-        const body: Record<string, unknown> = state?.request?.body ?? proposed;
-        const actor = asObject(body.actor);
+        const request = state?.request;
+        const savedBody: Record<string, unknown> = request?.body ?? proposed;
+        const actor = asObject(savedBody.actor);
         const namedSession = actor?.kind === "session" ? stringField(actor, "id") : "";
-        const session = state?.request?.session ?? (namedSession || proxySession());
-        if (actor?.kind === "session" && namedSession !== session)
+        const savedSession = request?.session ?? (namedSession || proxySession());
+        if (
+          (actor?.kind === "session" && namedSession !== savedSession) ||
+          (unkeyed && savedBody.actor !== undefined && !namedSession)
+        ) {
           throw new Error("The Dispatch create body names a different writer session");
-        const requestKey = state?.request
-          ? state.request.requestKey
+        }
+        const session =
+          unkeyed && state?.firstPostAt === undefined && !state?.confirmed
+            ? (credential.session ?? savedSession)
+            : savedSession;
+        const body =
+          session === savedSession ? savedBody : bindSessionArtifactActor(savedBody, session);
+        const requestKey = request
+          ? request.requestKey
           : final && !unkeyed
             ? randomUUID()
             : undefined;
@@ -265,9 +278,9 @@ export async function dispatchCreateAttempt(
         ) {
           throw new Error("The Dispatch create destination differs from the saved request");
         }
-        if (!state?.request) {
+        if (!request || session !== savedSession) {
           const record = {
-            type: "dispatch_create_attempt",
+            type: request ? "dispatch_create_replanned" : "dispatch_create_attempt",
             ...identity,
             session,
             requestKey,
@@ -548,7 +561,6 @@ export async function recoverDispatchCreate(
   if ((unkeyed && post) || (!unkeyed && postUnkeyedArtifact)) {
     throw new Error("The Dispatch create transport does not match its request key mode");
   }
-  const credential = unkeyed ? { login, keyed: false as const } : login;
   const hasTransport = post !== undefined || postUnkeyedArtifact !== undefined;
   const final = isFinalCreatePath(path);
   if (final && hasTransport && !isDispatchCreateLogin(login))
@@ -566,7 +578,8 @@ export async function recoverDispatchCreate(
     request = body,
     endpoint?: string,
     refreshUnstartedComment = false,
-    requestPath = path
+    requestPath = path,
+    session?: string
   ) {
     const attempt = await dispatchCreateAttempt(
       requestPath,
@@ -574,7 +587,7 @@ export async function recoverDispatchCreate(
       request,
       endpoint,
       refreshUnstartedComment,
-      credential,
+      unkeyed ? { login, keyed: false, session } : login,
       store
     );
     if (
@@ -606,6 +619,73 @@ export async function recoverDispatchCreate(
     return { status: "missing" } as const;
   }
 
+  async function readSessionHistory(attempts: readonly DispatchCreateAttempt[], detail?: string) {
+    let unknown: Extract<RecoveredCreate, { status: "unknown" }> | undefined;
+    for (const attempt of attempts) {
+      if (attempt.confirmed && !recovery.readConfirmed) return { status: "confirmed" } as const;
+      const found = await readReceipt(attempt, detail);
+      if (found.status === "sent") return found;
+      if (found.status === "unknown" && (!unknown || found.committed)) unknown = found;
+    }
+    return unknown;
+  }
+
+  async function runSessionArtifact(
+    saved: Awaited<ReturnType<typeof savedDispatchCreateAttempts>>
+  ): Promise<RecoveredCreate> {
+    const keys = savedDispatchCreateKeys(path, logicalKey, saved);
+    const latest = keys.at(-1) ?? logicalKey;
+    const state = saved?.get(latest);
+    const started = new Map<string, DispatchCreateAttempt>();
+    for (const key of keys) {
+      const previous = saved?.get(key);
+      if (previous?.firstPostAt !== undefined || previous?.confirmed) {
+        started.set(key, await load(key, body, undefined, false, previous.path));
+      }
+    }
+    const found = await readSessionHistory([...started.values()]);
+    if (found) return found;
+    if (!postUnkeyedArtifact || recovery.reconcileOnly) {
+      return {
+        status: "pending",
+        detail: started.size ? "The saved create is absent" : "The saved create has not started",
+      };
+    }
+
+    const proposed: Record<string, unknown> = body;
+    const actor = asObject(proposed.actor);
+    const writer = (actor?.kind === "session" && stringField(actor, "id")) || proxySession();
+    const previous = started.get(latest);
+    const attemptId =
+      previous && (previous.actor.id !== writer || previous.login !== login)
+        ? replacementDispatchCreateKey(path, latest)
+        : latest;
+    if (
+      attemptId !== logicalKey &&
+      !started.has(attemptId) &&
+      recovery.reserveReplacement?.() === false
+    )
+      return { status: "pending", detail: "The report resend is queued for a later wake" };
+
+    await verifySession?.(writer);
+    const request = (state?.request?.body as CreateBody | undefined) ?? body;
+    const attempt = await load(attemptId, request, undefined, false, path, writer);
+    const { key: _key, ...artifact } = attempt;
+    const { command } = await postUnkeyedArtifact(artifact);
+    if (command.dispatchRefusal) throw new DispatchDestinationRefused(command.dispatchRefusal);
+    const committedUpload = kind === "artifact" && !command.timedOut && command.code === 0;
+    if (committedUpload) await attempt.recordCommitted();
+
+    const current = await load(attemptId, request, undefined, false, path);
+    started.delete(attemptId);
+    // A precondition conflict can mean that a previous writer committed after the first read.
+    const candidates: DispatchCreateAttempt[] = [];
+    if (current.started || current.confirmed) candidates.push(current);
+    if (!committedUpload) candidates.push(...started.values());
+    const detail = "The session artifact command requires history";
+    return (await readSessionHistory(candidates, detail)) ?? { status: "pending", detail };
+  }
+
   async function run(): Promise<RecoveredCreate> {
     const saved = await savedDispatchCreateAttempts(
       path,
@@ -616,6 +696,7 @@ export async function recoverDispatchCreate(
     const state = saved?.get(resumeKey);
     const supersededBy = saved?.get(logicalKey)?.supersededBy ?? state?.supersededBy;
     if (supersededBy) return { status: "superseded", next: supersededBy };
+    if (unkeyed) return runSessionArtifact(saved);
     let requestPath = state?.path ?? path;
     let routeHandedOff = state?.handoffFrom !== undefined;
     const initial = state?.firstPostAt === undefined && !state?.confirmed;
@@ -629,7 +710,6 @@ export async function recoverDispatchCreate(
         const allowSameKeyReplay =
           final &&
           hasTransport &&
-          !unkeyed &&
           kind !== "approval" &&
           !attempt.keyHeld &&
           attempt.replayable &&
@@ -637,11 +717,9 @@ export async function recoverDispatchCreate(
           attempt.login === login;
         const found = await readReceipt(attempt, undefined, allowSameKeyReplay);
         if (found.status !== "missing" && found.status !== "unreadable") return found;
-        if (!hasTransport || (unkeyed && recovery.reconcileOnly))
-          return { status: "pending", detail: "The saved create is absent" };
+        if (!hasTransport) return { status: "pending", detail: "The saved create is absent" };
         if (
           found.status === "missing" &&
-          !unkeyed &&
           (attempt.expired || (attempt.keyHeld && routeHandedOff && attempt.login === login))
         ) {
           if (!final || recovery.reconcileOnly) {
@@ -679,7 +757,7 @@ export async function recoverDispatchCreate(
                 : "The Dispatch create login differs from the saved login",
             endpoint: attempt.endpoint,
           };
-        } else if (!unkeyed && !attempt.replayable) {
+        } else if (!attempt.replayable) {
           return {
             status: "pending",
             detail: "The Dispatch key is still within its retention period",
@@ -698,18 +776,6 @@ export async function recoverDispatchCreate(
 
       const send = async (current: DispatchCreateAttempt) => {
         await verifySession?.(current.actor.id);
-        if (postUnkeyedArtifact) {
-          const { key: _key, ...artifact } = current;
-          const { command } = await postUnkeyedArtifact(artifact);
-          if (command.dispatchRefusal)
-            throw new DispatchDestinationRefused(command.dispatchRefusal);
-          if (kind === "artifact" && !command.timedOut && command.code === 0)
-            return { status: "committed_no_receipt" } as const;
-          return {
-            status: "uncertain",
-            detail: "The session artifact command requires history",
-          } as const;
-        }
         if (!post) throw new Error("Missing Dispatch create transport");
         const result = await post(current);
         if ("dispatchRefusal" in result && result.dispatchRefusal)

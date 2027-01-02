@@ -1,5 +1,8 @@
-import { lstatSync, readFileSync } from "node:fs";
-import { basename, dirname, isAbsolute } from "node:path";
+import { AsyncResource } from "node:async_hooks";
+import { chmodSync, lstatSync, readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { artifactPostDestination } from "./dispatch-artifact-route.ts";
 import { dispatchOwnSessionEnv } from "./dispatch-key-credential.ts";
@@ -42,6 +45,7 @@ export interface KeyedRuntimeDependencies {
 
 interface KeyedLaunchOptions extends KeyedProcessOptions {
   beforeSpawn?(): Promise<void>;
+  recordStart?(): Promise<void>;
 }
 
 export interface KeyedCommandRuntime
@@ -58,6 +62,8 @@ const objectId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const commentTargets = ["issue", "artifact", "agent", "reply_to", "ask"] as const;
 const proxyWorker = fileURLToPath(new URL("./dispatch-keyed-post.ts", import.meta.url));
 const artifactWorker = fileURLToPath(new URL("./dispatch-keyed-artifact.ts", import.meta.url));
+const startSocketEnv = "OWNER_PROXY_KEYED_START_SOCKET";
+const startEndpoint = "http://localhost/start";
 
 export function finalDispatchCommentDestination(
   path: string | undefined,
@@ -88,7 +94,7 @@ export function legacyDispatchCommentDestination(path: string) {
     return `dispatch://artifact/${match[2]}`;
 }
 
-type Admission = { destination?: string };
+type Admission = { destination?: string; requiresVerifiedStart?: true };
 
 function proxyAdmission(cmd: readonly string[], stdin?: string): Admission | undefined {
   const [
@@ -124,7 +130,7 @@ function proxyAdmission(cmd: readonly string[], stdin?: string): Admission | und
     return;
   const destination =
     finalDispatchCommentDestination(path, stdin) ?? legacyDispatchCommentDestination(path);
-  if (destination) return { destination };
+  if (destination) return { destination, requiresVerifiedStart: true };
 }
 
 function artifactAdmission(
@@ -177,7 +183,8 @@ function artifactAdmission(
   const legacy = mode === "legacy" || mode === "legacy-ledger";
   if (!ledger && !legacy && mode !== "visible") return;
   const destination = artifactPostDestination(path, stdin, ledger, legacy);
-  if (destination) return ledger ? {} : { destination };
+  if (destination)
+    return { destination: ledger ? undefined : destination, requiresVerifiedStart: true };
 }
 
 function validArtifactOwner(flag: string | undefined, target: string | undefined): boolean {
@@ -275,8 +282,7 @@ function sessionArtifactMutationAdmission(
       stdin === undefined &&
       args.length === 2 &&
       summaryFlag === "--summary" &&
-      summary &&
-      summary.trim() &&
+      summary?.trim() &&
       summary.length <= 1_000
     )
       return { destination };
@@ -308,6 +314,78 @@ function sessionArtifactMutationAdmission(
   if (artifactPostDestination(`/api/v2/artifacts/${id}/edits`, body)) return { destination };
 }
 
+export function verifyPrivateDispatchSocket(socket: string): void {
+  if (!isAbsolute(socket)) throw new Error("Dispatch keyed POST requires a private socket");
+  const parent = lstatSync(dirname(socket));
+  const file = lstatSync(socket);
+  const uid = process.getuid?.();
+  if (
+    !parent.isDirectory() ||
+    parent.uid !== uid ||
+    (parent.mode & 0o777) !== 0o700 ||
+    !file.isSocket() ||
+    file.uid !== uid ||
+    (file.mode & 0o777) !== 0o600
+  ) {
+    throw new Error("Dispatch keyed POST requires a private socket");
+  }
+}
+
+export async function recordVerifiedDispatchStart(signal?: AbortSignal): Promise<void> {
+  const socket = process.env[startSocketEnv];
+  if (!socket) throw new Error("Dispatch keyed POST requires a start callback");
+  verifyPrivateDispatchSocket(socket);
+  const response = await fetch(startEndpoint, {
+    unix: socket,
+    method: "POST",
+    redirect: "error",
+    signal,
+  });
+  if (response.status !== 204) throw new Error("Dispatch keyed POST start was refused");
+}
+
+async function withDispatchStartSocket(
+  checkDeadline: () => void,
+  recordStart: (() => Promise<void>) | undefined,
+  launch: (socket: string) => Promise<KeyedCommandResult>
+): Promise<KeyedCommandResult> {
+  const directory = await mkdtemp(join(tmpdir(), "op-start-"));
+  try {
+    const socket = join(directory, "start.sock");
+    if (Buffer.byteLength(socket) > 107)
+      throw new Error("Dispatch start socket path exceeds 107 bytes");
+    const acknowledge = AsyncResource.bind(async () => {
+      try {
+        checkDeadline();
+        await recordStart?.();
+        checkDeadline();
+        return new Response(null, { status: 204 });
+      } catch {
+        return new Response(null, { status: 403 });
+      }
+    });
+    let pending: Promise<Response> | undefined;
+    const server = Bun.serve({
+      unix: socket,
+      fetch(request) {
+        if (pending || request.method !== "POST" || request.url !== startEndpoint)
+          return new Response(null, { status: 403 });
+        pending = acknowledge();
+        return pending;
+      },
+    });
+    try {
+      chmodSync(socket, 0o600);
+      return await launch(socket);
+    } finally {
+      await server.stop(true);
+      await pending;
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
 export function createDispatchKeyedRuntime({
   collectProcess,
   withVisibleWrite,
@@ -317,12 +395,13 @@ export function createDispatchKeyedRuntime({
   return {
     checkDeadline,
     remainingMs,
-    async capture(cmd, { beforeSpawn, ...configured }) {
+    async capture(cmd, { beforeSpawn, recordStart, ...configured }) {
       checkDeadline();
       const env =
         cmd[0] === "dispatch"
           ? dispatchOwnSessionEnv(configured.env)
           : { ...(configured.env ?? process.env) };
+      delete env[startSocketEnv];
       try {
         const admission =
           proxyAdmission(cmd, configured.stdin) ??
@@ -330,14 +409,23 @@ export function createDispatchKeyedRuntime({
           sessionArtifactAdmission(cmd, env, configured.stdin) ??
           sessionArtifactMutationAdmission(cmd, env, configured.stdin);
         if (!admission) throw new Error("Unsupported Dispatch keyed command");
+        if (recordStart && !admission.requiresVerifiedStart)
+          throw new Error("Unexpected Dispatch keyed start callback");
         const spawn = async () => {
           checkDeadline();
           await beforeSpawn?.();
-          checkDeadline();
-          const timeoutMs = Math.ceil(Math.min(configured.timeoutMs, remainingMs()));
-          if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
-            throw new Error("Invalid Dispatch keyed command timeout");
-          return collectProcess(cmd, { ...configured, env, timeoutMs });
+          const collect = (childEnv: Record<string, string | undefined>) => {
+            checkDeadline();
+            const timeoutMs = Math.ceil(Math.min(configured.timeoutMs, remainingMs()));
+            if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
+              throw new Error("Invalid Dispatch keyed command timeout");
+            return collectProcess(cmd, { ...configured, env: childEnv, timeoutMs });
+          };
+          return admission.requiresVerifiedStart
+            ? withDispatchStartSocket(checkDeadline, recordStart, (socket) =>
+                collect({ ...env, [startSocketEnv]: socket })
+              )
+            : collect(env);
         };
         const result = admission.destination
           ? await withVisibleWrite(admission.destination, spawn, env)

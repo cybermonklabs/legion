@@ -17,12 +17,13 @@ import {
   captureCommand,
   DispatchDestinationRefused,
   type KeyedCommandResult,
+  recordVerifiedDispatchStart,
 } from "./dispatch-keyed-command.ts";
 import {
-  decodeDispatchKeyedPostAnswer,
   type DispatchKeyedPost,
   type DispatchKeyedPostAnswer,
   type DispatchKeyedPostRequest,
+  decodeDispatchKeyedPostAnswer,
   readDispatchProxyLogin,
   validateDispatchIdempotencyKey,
 } from "./dispatch-keyed-post.ts";
@@ -91,10 +92,11 @@ async function runBroker(
     cwd,
     timeoutMs,
     runtime,
+    beforeSpawn,
   }: BrokerDispatchArtifactOptions,
   args: ["login"] | [path: string, key: string, mode: PostMode, login: string],
   stdin?: string,
-  beforeSpawn?: () => Promise<void>
+  recordStart?: () => Promise<void>
 ): Promise<string> {
   const env = { ...(configuredEnv ?? process.env) };
   delete env.DISPATCH_TOKEN;
@@ -119,7 +121,7 @@ async function runBroker(
       expectedOwner,
       ...args,
     ],
-    { cwd, timeoutMs, runtime, stdin, beforeSpawn, env }
+    { cwd, timeoutMs, runtime, stdin, beforeSpawn, recordStart, env }
   );
   if (result.dispatchRefusal) throw new DispatchDestinationRefused(result.dispatchRefusal);
   if (result.timedOut) throw new Error("Dispatch artifact broker worker timed out without a reply");
@@ -136,7 +138,7 @@ export async function readDispatchArtifactLogin(
     env.DISPATCH_URL = artifactOrigin(options.origin, env);
     return readDispatchProxyLogin({ ...options, env });
   }
-  const stdout = await runBroker(options, ["login"], undefined, options.beforeSpawn);
+  const stdout = await runBroker(options, ["login"]);
   const login: unknown = JSON.parse(stdout);
   if (typeof login !== "string" || !login)
     throw new Error("Dispatch artifact broker did not attest a login");
@@ -156,21 +158,15 @@ export function brokerDispatchArtifactPost(
   options: BrokerDispatchArtifactOptions
 ): DispatchKeyedPost {
   const allowedLegacy = new Set(options.legacyPaths);
-  const { beforeSpawn, ledgerOnly } = options;
+  const { ledgerOnly } = options;
   return async ({ path, key, body, login, beforeSpawn: recordStart }) => {
     if (!login) throw new Error("Dispatch artifact POST requires the saved credential identity");
     const stdin = typeof body === "string" ? body : JSON.stringify(body);
     const legacy = allowedLegacy.has(path);
     const mode = ledgerOnly ? (legacy ? "legacy-ledger" : "ledger") : legacy ? "legacy" : "visible";
     validatePost(path, key, stdin, mode);
-    const prepare = recordStart
-      ? async () => {
-          await beforeSpawn?.();
-          await recordStart();
-        }
-      : beforeSpawn;
     const answer = decodeDispatchKeyedPostAnswer(
-      await runBroker(options, [path, key, mode, login], stdin, prepare)
+      await runBroker(options, [path, key, mode, login], stdin, recordStart)
     );
     if (!answer) throw new Error("Dispatch artifact broker worker returned an invalid HTTP reply");
     return answer;
@@ -328,6 +324,7 @@ async function worker([inputOrigin, owner, path, key, mode, login, ...extra]: st
   if ((await verifyCredential(origin, owner, headers)) !== login) {
     throw new Error("Dispatch artifact worker credential no longer matches the saved identity");
   }
+  await recordVerifiedDispatchStart();
   return postArtifact(origin, path, key, body, headers);
 }
 

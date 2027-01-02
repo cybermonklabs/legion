@@ -162,7 +162,11 @@ test("a keyed comment sends the exact saved JSON and key once after both hooks",
         key,
         body: raw,
         login,
-        beforeSpawn: () => appendFile(hooks, "request\n"),
+        async beforeSpawn() {
+          const sent = (await readFile(requests, "utf8")).trimEnd().split("\n");
+          expect(sent.map((line) => JSON.parse(line).method)).toEqual(["GET", "GET"]);
+          await appendFile(hooks, "request\n");
+        },
       })
     ).toEqual({ status: 201, body: { id: "saved-comment" } });
     const sent = (await readFile(requests, "utf8"))
@@ -177,7 +181,7 @@ test("a keyed comment sends the exact saved JSON and key once after both hooks",
         key: null,
         body: "",
         authorization: null,
-        hooks: "factory\nrequest\n",
+        hooks: "factory\n",
       },
       {
         method: "POST",
@@ -265,12 +269,22 @@ test("invalid or unselected targets, keys and saved bodies never start the proxy
 });
 
 test("the visible-write gate refuses an unattested proxy before running the durable hook", async () => {
-  await fixture({ attested: false }, async ({ post, hooks, socketLog }) => {
-    await expect(post({ path: comments, key, body: raw })).rejects.toBeInstanceOf(
-      DispatchDestinationRefused
-    );
+  await fixture({ attested: false }, async ({ post, hooks, socketLog, requests }) => {
+    let starts = 0;
+    await expect(
+      post({
+        path: comments,
+        key,
+        body: raw,
+        async beforeSpawn() {
+          starts++;
+        },
+      })
+    ).rejects.toBeInstanceOf(DispatchDestinationRefused);
+    expect(starts).toBe(0);
     expect(existsSync(hooks)).toBe(false);
     expect(existsSync(socketLog)).toBe(false);
+    expect(existsSync(requests)).toBe(false);
   });
 });
 
@@ -293,8 +307,8 @@ test("the admitted HTTPS proxy forwards a keyed comment through its private sock
   });
 });
 
-test("a failed durable hook prevents the proxy from opening its socket", async () => {
-  await fixture({}, async ({ post, hooks, socketLog }) => {
+test("a failed durable hook stops a verified comment before the POST", async () => {
+  await fixture({}, async ({ post, hooks, socketLog, requests }) => {
     await expect(
       post({
         path: comments,
@@ -306,7 +320,9 @@ test("a failed durable hook prevents the proxy from opening its socket", async (
       })
     ).rejects.toThrow("no HTTP reply");
     expect(await readFile(hooks, "utf8")).toBe("factory\n");
-    expect(existsSync(socketLog)).toBe(false);
+    const sent = (await readFile(requests, "utf8")).trimEnd().split("\n");
+    expect(sent.map((line) => JSON.parse(line).method)).toEqual(["GET"]);
+    await expectCleanSocket(socketLog);
   });
 });
 
@@ -317,11 +333,23 @@ test.each(["lost", "stall"] as const)("a %s socket throws and is cleaned up", as
   });
 });
 
-test("the comment proxy checks the saved credential before sending the key", async () => {
+test("a different comment credential cannot record the start or send the key", async () => {
   await fixture({}, async ({ post, requests }) => {
     const login =
       '{"kind":"agent","person":"owner@example.test","session":"different-session","service":null}';
-    await expect(post({ path: comments, key, body: raw, login })).rejects.toThrow();
+    let starts = 0;
+    await expect(
+      post({
+        path: comments,
+        key,
+        body: raw,
+        login,
+        async beforeSpawn() {
+          starts++;
+        },
+      })
+    ).rejects.toThrow();
+    expect(starts).toBe(0);
     const sent = (await readFile(requests, "utf8")).trimEnd().split("\n");
     expect(sent.map((line) => JSON.parse(line).path)).toEqual(["/api/v2/me"]);
   });

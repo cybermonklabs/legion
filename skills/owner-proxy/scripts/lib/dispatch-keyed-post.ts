@@ -1,6 +1,6 @@
-import { lstat, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   dispatchKeyCredentialFingerprint,
@@ -14,6 +14,8 @@ import {
   finalDispatchCommentDestination,
   type KeyedCaptureOptions,
   legacyDispatchCommentDestination,
+  recordVerifiedDispatchStart,
+  verifyPrivateDispatchSocket,
 } from "./dispatch-keyed-command.ts";
 import { asObject, stringField } from "./json.ts";
 
@@ -220,14 +222,8 @@ export function proxyDispatchKeyedPost({
     const stdin = typeof body === "string" ? body : JSON.stringify(body);
     const legacy = allowedLegacy.has(path);
     validatePost(path, key, stdin, legacy);
-    const prepare = recordStart
-      ? async () => {
-          await beforeSpawn?.();
-          await recordStart();
-        }
-      : beforeSpawn;
     const result = await runProxy(
-      { ...options, stdin, beforeSpawn: prepare },
+      { ...options, stdin, beforeSpawn, recordStart },
       ["post", path, key, login],
       legacy ? path : undefined
     );
@@ -237,20 +233,10 @@ export function proxyDispatchKeyedPost({
   };
 }
 
-async function verifySocket(socket: string) {
-  if (!isAbsolute(socket) || socket !== process.env.DISPATCH_PROXY_SOCKET)
+function verifySocket(socket: string) {
+  if (socket !== process.env.DISPATCH_PROXY_SOCKET)
     throw new Error("Dispatch keyed process requires its own proxy socket");
-  const [parent, file] = await Promise.all([lstat(dirname(socket)), lstat(socket)]);
-  const uid = process.getuid?.();
-  if (
-    !parent.isDirectory() ||
-    parent.uid !== uid ||
-    (parent.mode & 0o777) !== 0o700 ||
-    !file.isSocket() ||
-    file.uid !== uid ||
-    (file.mode & 0o777) !== 0o600
-  )
-    throw new Error("Dispatch keyed POST requires a private proxy socket");
+  verifyPrivateDispatchSocket(socket);
 }
 
 async function socketLogin(socket: string, signal: AbortSignal): Promise<string> {
@@ -283,6 +269,7 @@ async function socketPost(
   );
   if ((await socketLogin(socket, signal)) !== login)
     throw new Error("Dispatch proxy credential differs from the saved identity");
+  await recordVerifiedDispatchStart(signal);
   const response = await fetch(target, {
     unix: socket,
     method: "POST",
@@ -314,7 +301,7 @@ if (import.meta.main) {
     const timeout = Number(timeoutArgument);
     if (!socket || extra.length || !Number.isSafeInteger(timeout) || timeout <= 0)
       throw new Error("Invalid Dispatch keyed proxy worker arguments");
-    await verifySocket(socket);
+    verifySocket(socket);
     const signal = AbortSignal.timeout(timeout);
     if (mode === "login" && path === undefined) {
       process.stdout.write(`${JSON.stringify(await socketLogin(socket, signal))}\n`);
