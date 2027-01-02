@@ -259,6 +259,7 @@ export async function seedDetailsIssue(): Promise<DetailsSeed> {
   await createAsk(one.key, { question: QUESTION }, asPlanner);
   const pinned = await createComment(one.key, {
     body: "**The pinned** comment's first line.\nIts second line, which Pinned does not draw.",
+    under: `dispatch://${one.key}`,
   });
   const events = await getIssueEvents(one.key);
   const event = events[0];
