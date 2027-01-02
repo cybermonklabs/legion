@@ -263,12 +263,12 @@ func main() {
 	fatal(err)
 	defer login.Close()
 	holdPool := login.Database.Pool
-	fatal(login.Database.Start(ctx))
 	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
 		holdPool, err = login.Database.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Database.Schema}.PrepareRead)
 		fatal(err)
 		defer holdPool.Close()
 	}
+	fatal(login.Database.Start(ctx))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
 	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example
