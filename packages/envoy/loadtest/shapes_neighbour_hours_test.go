@@ -108,3 +108,83 @@ func TestShapesReportPostsBothReadingsAndTheCPUWithTheBusiestHour(t *testing.T) 
 		}
 	}
 }
+
+// The hour taken again has 0.7 times the calibrated hour's work, so the run carried the heavier load.
+func TestShapesReportLeavesAMissUnderTheHeavierLoadToTheArchitect(t *testing.T) {
+	t.Parallel()
+	every := func(v float64) (m neighbourMinutes) {
+		for i := range m {
+			m[i] = v
+		}
+		return m
+	}
+	oneHigh := every(2)
+	oneHigh[30] = 20
+	const decides = "undecided: INFRA-7170's architect decides"
+	for name, c := range map[string]struct {
+		lines  []measure
+		again  *neighbourMinutes
+		noCPU  bool
+		says   []string
+		silent string
+	}{
+		"a pass counts": {lines: passingLines(), again: new(every(2))},
+		"a pass that the hour's p95 minute would miss":    {lines: passingLines(), again: new(every(16)), says: []string{"it passed, but", "0.875 in its p95 minute"}},
+		"a pass that its highest minute alone would miss": {lines: passingLines(), again: &oneHigh, says: []string{"it passed, but", "0.438 in its p95 minute and 1.000 in its highest"}},
+		"a pass with no reading of that hour's CPU":       {lines: passingLines(), says: []string{"it passed, but", "an example fault", "neighbour-hours -at"}},
+		"a pass with no reading of its own CPU":           {lines: passingLines(), again: new(every(2)), noCPU: true, says: []string{"it passed, but", neighbourCPUFileName, "6 weeks"}},
+		"a CPU miss": {lines: withLine(passingLines(), gatedLine(measureDBCPUP95, measureFail)), again: new(every(2)),
+			says: []string{"it missed a limit (" + measureDBCPUP95, "0.438 in its p95 minute"}, silent: "no arithmetic decides"},
+		"a miss on a time": {lines: withLine(passingLines(), gatedLine("family.search.read.p95", measureFail)), again: new(every(2)),
+			says: []string{"it missed a limit (family.search.read.p95", "no arithmetic decides a miss on a time"}, silent: "p95 minute and"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := shared("prod-32", 4000, c.lines)
+			if !c.noCPU {
+				r.files = map[string]any{neighbourCPUFileName: neighbourCPUFile{VCPUs: 32, Minutes: 60, CPUSecondsPerSecond: every(16), Load: neighbourCPUGroup{Name: neighbourLoadName, CPU: every(4)}}}
+			}
+			r.hours = func(_, record *neighbourHoursFile) {
+				record.Hours[0].WorkS, record.Hours[1].WorkS = 600, 700
+				record.Ratio, record.Heavier, record.AgainCPUWhy = 0.7, true, "an example fault"
+				if c.again != nil {
+					record.AgainCPU, record.AgainCPUWhy = &neighbourHoursCPU{Hour: *record.Busiest, Multiple: 10, Target: *c.again}, ""
+				}
+			}
+			root := t.TempDir()
+			sum, _ := runShapesReportIn(t, root, nil, r)
+			shape := shapeNamed(t, sum, "prod-32")
+			run := shape.Runs[0]
+			if len(c.says) == 0 {
+				if run.Undecided != "" || !run.Counted || !run.Passes || shape.CountedPasses != 1 || shape.Held {
+					t.Fatalf("the run is undecided %q, counts %t, passes %t and its shape is held %t, want a pass that counts", run.Undecided, run.Counted, run.Passes, shape.Held)
+				}
+				return
+			}
+			for _, want := range append(c.says, decides, "(700.0 s)", "(1000.0 s)") {
+				if !strings.Contains(run.Undecided, want) {
+					t.Errorf("the run is undecided for %q, want %q in it", run.Undecided, want)
+				}
+			}
+			if c.silent != "" && strings.Contains(run.Undecided, c.silent) {
+				t.Errorf("the run is undecided for %q, want nothing of %q", run.Undecided, c.silent)
+			}
+			if run.Void || run.Counted || shape.CountedPasses+shape.CountedFails != 0 || shape.State != shapeStateHeld || !strings.Contains(shape.Stopped, decides) || shape.StopResolution != "" ||
+				len(sum.NextDump) != 0 || sum.Named != nil || caseOf(t, sum, shapeShared).Blocked == nil {
+				t.Errorf("void %t, counted %t, %d passes and %d fails, state %s for %q (resolved %q), next dump %+v, named %v; want a held shape whose case waits, with no verdict and no run owed",
+					run.Void, run.Counted, shape.CountedPasses, shape.CountedFails, shape.State, shape.Stopped, shape.StopResolution, sum.NextDump, sum.Named)
+			}
+			b, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+			if err != nil || !strings.Contains(string(b), "| "+run.Undecided) || !strings.Contains(string(b), "yes, as the heavier load") {
+				t.Errorf("SHAPES.md (%v) does not say that the run is undecided and carried the heavier load:\n%s", err, b)
+			}
+			if got := (campaignResultRun{Passes: run.Passes, Undecided: run.Undecided, Reasons: run.Reasons}).verdict(); got != run.Undecided {
+				t.Errorf("the campaign's result gives the verdict %q, want %q", got, run.Undecided)
+			}
+			sum, _ = runShapesReportIn(t, t.TempDir(), []string{"-held-ruling", "prod-32=stop:ruling-stop"}, r)
+			if s := shapeNamed(t, sum, "prod-32"); !strings.Contains(s.StopResolution, "ruling-stop") || caseOf(t, sum, shapeShared).Blocked != nil {
+				t.Errorf("after the ruling the shape is resolved by %q, want the ruling, and its case free", s.StopResolution)
+			}
+		})
+	}
+}

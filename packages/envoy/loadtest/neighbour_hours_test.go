@@ -162,6 +162,7 @@ func TestNeighbourHoursHoldsTheCalibratedHourAgainstTheBusiest(t *testing.T) {
 		name       string
 		run        hoursRun
 		holds      bool
+		heavier    bool
 		ratio      float64
 		whole      int
 		why        string
@@ -170,7 +171,8 @@ func TestNeighbourHoursHoldsTheCalibratedHourAgainstTheBusiest(t *testing.T) {
 		{name: "19.9% more", run: hoursRun{fake: busiest(1199)}, holds: true, ratio: 1.199, whole: 167},
 		{name: "19.9% less", run: hoursRun{fake: busiest(801)}, holds: true, ratio: 0.801, whole: 167},
 		{name: "a fifth more", run: hoursRun{fake: busiest(1200)}, ratio: 1.2, whole: 167, why: "a fifth or more apart"},
-		{name: "a fifth less", run: hoursRun{fake: busiest(800)}, ratio: 0.8, whole: 167, why: "a fifth or more apart"},
+		{name: "a fifth less", run: hoursRun{fake: busiest(800)}, holds: true, heavier: true, ratio: 0.8, whole: 167, why: "the calibrated load is the heavier one"},
+		{name: "a fifth less, over 7 days old", run: hoursRun{fake: busiest(800), newerAge: 7*24*time.Hour + time.Second}, heavier: true, ratio: 0.8, whole: 167, why: "more than 7 days"},
 		{name: "7 days old", run: hoursRun{fake: busiest(1000), newerAge: 7 * 24 * time.Hour}, holds: true, ratio: 1, whole: 167},
 		{name: "over 7 days old", run: hoursRun{fake: busiest(1000), newerAge: 7*24*time.Hour + time.Second}, ratio: 1, whole: 167, why: "more than 7 days"},
 		{name: "a calibration on seed sizes", run: hoursRun{fake: busiest(1000), profile: func(p *neighbourProfile) { p.Sizes.Newer = nil }}, ratio: 1, whole: 167, why: "no pair of catalog snapshots"},
@@ -200,8 +202,11 @@ func TestNeighbourHoursHoldsTheCalibratedHourAgainstTheBusiest(t *testing.T) {
 			if c.holds != (err == nil) || !c.holds && (!errors.As(err, &exit) || exit.status != neighbourHoursNotHeld || !strings.Contains(err.Error(), c.why)) {
 				t.Errorf("the reading ended with %v, want holds %t for %q", err, c.holds, c.why)
 			}
-			if f.Holds != c.holds || math.Abs(f.Ratio-c.ratio) > 1e-6 || f.WholeHours != c.whole || !strings.Contains(f.Why, c.why) || len(f.Hours) != 167 {
-				t.Errorf("the reading gives holds %t, ratio %g, %d whole of %d hours and %q, want %t, %g, %d of 167 and %q", f.Holds, f.Ratio, f.WholeHours, len(f.Hours), f.Why, c.holds, c.ratio, c.whole, c.why)
+			if f.Holds != c.holds || f.Heavier != c.heavier || math.Abs(f.Ratio-c.ratio) > 1e-6 || f.WholeHours != c.whole || !strings.Contains(f.Why, c.why) || len(f.Hours) != 167 {
+				t.Errorf("the reading gives holds %t, heavier %t, ratio %g, %d whole of %d hours and %q, want %t, %t, %g, %d of 167 and %q", f.Holds, f.Heavier, f.Ratio, f.WholeHours, len(f.Hours), f.Why, c.holds, c.heavier, c.ratio, c.whole, c.why)
+			}
+			if i := busiestOfTheWeek(f.Hours); i < 0 || !strings.Contains(f.Why, "the busiest hour of the 7 days is "+f.Hours[i].String()) {
+				t.Errorf("the reading does not name the busiest hour of the 7 days beside the two others: %q", f.Why)
 			}
 			var named []string
 			for _, h := range f.Hours {
@@ -270,6 +275,9 @@ func TestNeighbourHoursGivesTheCPUOfTheWeeksBusiestHour(t *testing.T) {
 				math.Abs(got.Target[59]-c.cpu) > 0.001 || got.FewestVCPUs != c.vcpus || got.TierVCPUs != 32 || got.TierHolds == nil || *got.TierHolds != c.holds ||
 				got.CalibratedPeak != 30 || got.CalibratedFewestVCPUs != 48 {
 				t.Errorf("the CPU with the busiest hour is %+v, want %.3f s/s in each minute of %s, outside the window, %d vCPUs the fewest and the tier holding it %t", got, c.cpu, hoursTestBusiest, c.vcpus, c.holds)
+			}
+			if got := f.AgainCPU; got == nil || f.Busiest == nil || got.Hour != *f.Busiest || !got.Hour.InWindow || got.Peak <= 0 {
+				t.Errorf("the CPU with the hour taken again is %+v, want that of the window's busiest hour, %v (%s)", got, f.Busiest, f.AgainCPUWhy)
 			}
 		})
 	}
