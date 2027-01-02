@@ -71,7 +71,6 @@ import * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
-import { autolinkHandlers } from "./autolink-address";
 import { findBlock } from "./block-pointers";
 import {
   assertCreatable,
@@ -109,7 +108,6 @@ import {
 } from "./dispatch-link-open";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-import { dispatchMarkHandler } from "./dispatch-marks";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { type DocumentLoadOptions, loadDocument } from "./document-load";
@@ -129,7 +127,6 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
-import { nonInterruptingSublistJoin } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
   fileIntakePlugin,
@@ -143,18 +140,20 @@ import {
 import { firstTextTimingPlugin } from "./first-text-timing";
 import { saveInputBeforeTeardown } from "./flush-input";
 import { foldAnchor, openSourceAround, scrollAnchorIntoView } from "./fold-anchor";
-import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
+import { lineFeedText } from "./line-feeds";
 import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
 import { closeLinkBox, linkBoxPlugin } from "./link-box";
 import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
+import { markdownWriterSettings } from "./markdown-writer";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
 import {
   blockSchemaPlugins,
   codeBlockSchemaExt,
   configureDispatchLinks,
+  coveredCellsWrittenSchema,
   dispatchMarkPlugins,
   frontmatterSchema,
   linkedImagePastePlugin,
@@ -174,7 +173,6 @@ import {
   type ProsemirrorMapping,
   readThePage,
 } from "./progressive-build";
-import { proofMarkHandler } from "./proof-mark-writer";
 import { quotePosition } from "./quote-anchor";
 import { copiedText, recordMarkCopiesPlugin } from "./record-mark-copies";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
@@ -215,8 +213,10 @@ import {
   withNullAlignmentsAsNone,
 } from "./table-cell-alignment";
 import { proofTableEditingPlugin } from "./table-editing";
+import { type TableFrameOptions, tableFramesPlugin } from "./table-frames";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
+import { revealTableRowsAt, shownTableAnchor } from "./table-rows";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { transfersPlugin } from "./transfers";
@@ -293,6 +293,7 @@ export type {
   ReferenceTarget,
 } from "./reference-titles";
 export type { ScrollerLabels } from "./scroller-names";
+export type { EditorTableFrame, TableFrameOptions } from "./table-frames";
 export type {
   TypedBlockAttributes,
   TypedBlockAttributeValue,
@@ -347,6 +348,7 @@ export interface CreateProofEditorOptions {
   betweenBatches?: (batchesDone: number) => Promise<void>;
   proofMarks?: boolean;
   scrollerLabels?: ScrollerLabels;
+  tableFrames?: TableFrameOptions;
   firstTextTiming?: string;
   onFirstText?: (hasWords: boolean) => void;
 }
@@ -467,7 +469,7 @@ function installSelfHealingParser(ctx: Ctx): void {
   ctx.set(parserCtx, (markdown) => {
     let parsed: ProseMirrorNode;
     try {
-      parsed = parse(markdown);
+      parsed = parse(lineFeedText(markdown).text);
     } catch (error) {
       parse = ParserState.create(schema, remark);
       throw error;
@@ -573,6 +575,11 @@ async function theConstruction(
     .use(linkSchema)
     .use(commonmarkPreset)
     .use(linkedImageSchemas(opts.nativeLinkPath))
+    .use(
+      opts.tableFrames === undefined
+        ? []
+        : tableFramesPlugin(opts.tableFrames, opts.scrollerLabels?.table)
+    )
     .use(clipboardPastePlugin)
     .use(
       gfmPreset.map((plugin) =>
@@ -606,6 +613,7 @@ async function theConstruction(
     .use(transfersPlugin)
     .use(blockIdPlugins)
     .use(sublistOnMarkerLineSchema)
+    .use(coveredCellsWrittenSchema)
     .use(liveTableCellSchemas)
     .use(noneInHeaderCells)
     .use(history)
@@ -647,7 +655,7 @@ async function theConstruction(
     .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
     .use(codeHighlightingPlugin(opts.highlightCode))
     .use(copySelectionPlugin)
-    .use(scrollerNamesPlugin(opts.scrollerLabels))
+    .use(opts.tableFrames === undefined ? scrollerNamesPlugin(opts.scrollerLabels) : [])
     .use(firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText))
     .use(linkPreviewsPlugin(opts.drawLinkPreview))
     .use(marksPlugins)
@@ -685,17 +693,7 @@ async function theConstruction(
     .use(fileIntakePlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
-      ctx.update(remarkStringifyOptionsCtx, (prev) => ({
-        ...prev,
-        handlers: {
-          ...(prev.handlers ?? {}),
-          proofMark: proofMarkHandler,
-          dispatchMark: dispatchMarkHandler,
-          ...hardBreakHandlers,
-          ...autolinkHandlers,
-        },
-        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
-      }));
+      ctx.set(remarkStringifyOptionsCtx, markdownWriterSettings);
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
       // The view's own, read before Milkdown's clipboard plugin's: a copy's plain text writes the
       // id each typed block of the copy holds and no record mark (./record-mark-copies.ts).
@@ -797,7 +795,9 @@ async function theConstruction(
       // This parser is its own, so the shared parserCtx's rules are applied here too: no inline
       // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts), and it holds
       // no mark Go's reader refuses (./editor/schema/refused-marks.ts).
-      const parsed = withoutLeafMarks(withoutRefusedMarks(importParser(markdown)));
+      const parsed = withoutLeafMarks(
+        withoutRefusedMarks(importParser(lineFeedText(markdown).text))
+      );
       if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
       loadDocument(editor.ctx, view, parsed.content, options);
@@ -813,8 +813,10 @@ async function theConstruction(
       const rootTop = root.getBoundingClientRect().top;
       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
         const id = span.dataset.id;
-        if (id && !offsets.has(id))
-          offsets.set(id, foldAnchor(span).getBoundingClientRect().top - rootTop);
+        if (id && !offsets.has(id)) {
+          const anchor = shownTableAnchor(foldAnchor(span));
+          offsets.set(id, anchor.getBoundingClientRect().top - rootTop);
+        }
       }
       return offsets;
     },
@@ -890,9 +892,10 @@ async function theConstruction(
       if (reveal) {
         revealFoldsAt(view, elements[0]);
         openSourceAround(elements[0]);
+        revealTableRowsAt(elements[0]);
       }
       // `features/doc/refocus-when-settled.ts`).
-      scrollAnchorIntoView(elements[0]);
+      scrollAnchorIntoView(shownTableAnchor(elements[0]));
       pulseHighlight(view, "mark", markId);
       return true;
     },
@@ -900,9 +903,12 @@ async function theConstruction(
       if (view.isDestroyed) return false;
       const element = drawnBlock(view, blockId);
       if (element === null) return false;
-      if (reveal) revealFoldsAt(view, element);
+      if (reveal) {
+        revealFoldsAt(view, element);
+        revealTableRowsAt(element);
+      }
       // The editor's own focus scroll again, for a block, at its fold where one still hides it.
-      scrollAnchorIntoView(element);
+      scrollAnchorIntoView(shownTableAnchor(element));
       pulseHighlight(view, "block", blockId);
       return true;
     },

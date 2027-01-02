@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch's page reads `**Done!**🎉` as bold, as the server does. Before, the asterisks of bold
+  or italic words, or the tildes of struck ones, stayed in the text where an emoji stood beside
+  them. Struck words between quotation marks, as in `a~~"b"~~`, stay struck, and a backslash before
+  a letter beside bold words, a carriage return and a byte order mark are kept too.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-10563

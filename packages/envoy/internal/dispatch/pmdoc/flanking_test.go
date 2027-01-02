@@ -12,6 +12,7 @@ func FuzzReadBackSkips(f *testing.F) {
 		`~a~ *b*`, `a~~*b*~~`, `\~~a~~`, `[^a] *b*`, `**a** b`,
 		`~~a ~b~~ c~`, `~a~~b~`, `a\~~~b~~`, `x ~\~~ y ~\~~`, `[~\~~](u)`, `&#126;~a~`,
 		`a*_*`, `*_*a`, `a*~*`, `~a~~`,
+		"a\ufeff**!b**", "**b!**\ufeffa",
 	}
 	for _, seed := range seeds {
 		f.Add(seed, false)
@@ -22,12 +23,16 @@ func FuzzReadBackSkips(f *testing.F) {
 		if withLabel {
 			labels = []string{"a"}
 		}
-		editorNodes, editorDiverged, editorErr := parseInlineWithDefinitions(markdown, labels, inlineMarkdown)
+		editor, name := inlineMarkdown, "inlineMarkdown"
+		if strings.ContainsRune(markdown, byteOrderMark) {
+			editor, name = letterMarkMarkdown, "letterMarkMarkdown"
+		}
+		editorNodes, editorDiverged, editorErr := parseInlineWithDefinitions(markdown, labels, editor)
 		if !strings.Contains(markdown, "~") {
 			storedNodes, storedDiverged, storedErr := parseInlineWithDefinitions(markdown, labels, storedMarkdown)
-			sameRead(t, markdown, labels, "inlineMarkdown", editorNodes, editorErr, "storedMarkdown", storedNodes, storedErr)
+			sameRead(t, markdown, labels, name, editorNodes, editorErr, "storedMarkdown", storedNodes, storedErr)
 			if storedDiverged != editorDiverged {
-				t.Fatalf("%q with labels %q: storedMarkdown reports divergence %v, inlineMarkdown %v", markdown, labels, storedDiverged, editorDiverged)
+				t.Fatalf("%q with labels %q: storedMarkdown reports divergence %v, %s %v", markdown, labels, storedDiverged, name, editorDiverged)
 			}
 		}
 		storedNodes, storedDiverged, storedErr := parseInlineWithDefinitions(markdown, labels, storedMarkdown)
@@ -72,7 +77,7 @@ func TestFlankingDivergenceIsReportedOnlyWhereTheRulesDiffer(t *testing.T) {
 	for _, reader := range []struct {
 		name   string
 		reader inlineReader
-	}{{"inlineMarkdown", inlineMarkdown}, {"storedMarkdown", storedMarkdown}} {
+	}{{"inlineMarkdown", inlineMarkdown}, {"letterMarkMarkdown", letterMarkMarkdown}, {"storedMarkdown", storedMarkdown}} {
 		for _, labels := range [][]string{nil, {"a"}} {
 			for _, test := range tests {
 				if _, diverged, err := parseInlineWithDefinitions(test.markdown, labels, reader.reader); err != nil || diverged != test.diverged {

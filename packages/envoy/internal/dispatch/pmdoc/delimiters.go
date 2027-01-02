@@ -74,7 +74,7 @@ func (l *delimiterList) push(d *parser.Delimiter, rules delimiterRules) {
 		run.kind = starRun
 	case d.Char == '_':
 		run.kind = underscoreRun
-	case rules != editorRules:
+	case !rules.readsAsEditor():
 		run.kind = tildeRun
 	case d.OriginalLength == 2:
 		run.group, run.kind = tildeRuns, doubleTildeRun

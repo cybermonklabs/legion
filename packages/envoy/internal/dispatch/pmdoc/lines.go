@@ -46,9 +46,7 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if err != nil {
 		return nil, err
 	}
-	made := budget.elements.made
 	count.weigh(root, source)
-	sent := budget.elements.made
 	if refusal := count.refusal(source, at.line); refusal != nil {
 		return nil, refusal
 	}
@@ -61,9 +59,7 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if *reader.definitions, err = readLinkDefinitions(root, source, pc, budget, at); err != nil || !reader.definitions.found {
 		return root, err
 	}
-	budget.elements.made = made
-	count.weigh(root, source)
-	budget.elements.made = max(budget.elements.made, sent)
+	count.weighAgain(root, source)
 	return root, count.refusal(source, at.line)
 }
 
@@ -380,7 +376,7 @@ func tabExpandedLine(line gmtext.Segment, source []byte) gmtext.Segment {
 	return line
 }
 
-func columnOf(text []byte) int {
+func columnOf[unit byte | uint16](text []unit) int {
 	column := 0
 	for _, char := range text {
 		if char == '\t' {
@@ -402,41 +398,72 @@ type taskMarkerParser struct{}
 
 func (taskMarkerParser) Trigger() []byte { return []byte{'['} }
 
-func (taskMarkerParser) Parse(parent ast.Node, block gmtext.Reader, _ parser.Context) ast.Node {
+func (taskMarkerParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
 	if kind := parent.Kind(); kind != ast.KindParagraph && kind != ast.KindTextBlock {
 		return nil
 	}
-	if _, ok := parent.Parent().(*ast.ListItem); !ok || parent.Parent().FirstChild() != parent || parent.HasChildren() {
+	item, ok := parent.Parent().(*ast.ListItem)
+	if !ok || item.FirstChild() != parent || parent.HasChildren() {
 		return nil
 	}
-	line, _ := block.PeekLine()
-	if len(line) < 4 || !strings.ContainsRune(" \txX", rune(line[1])) || line[2] != ']' {
+	row, start := block.Position()
+	line, segment := block.PeekLine()
+	if len(line) < 2 || !strings.ContainsRune(" \t\nxX", rune(line[1])) || opensIndented(segment, pc) ||
+		opensBelowMarkerAndBlank(item, block.Source(), segment.Start) {
 		return nil
 	}
-	rest := line[3:]
-	blank := len(rest) - len(bytes.TrimLeft(rest, " \t"))
-	width := 4
-	switch {
-	case blank > 0 && !util.IsBlank(rest):
-	case blank == len(rest):
+	mark, closed := line[1], 2
+	if mark == '\t' && !checkboxTab(string(block.Source()[lineStart(block.Source(), segment.Start):segment.Start+1])) {
 		return nil
-	case rest[blank] == '\n':
-		row, segment := block.Position()
+	}
+	if mark == '\n' {
 		block.AdvanceLine()
-		next, _ := block.PeekLine()
-		block.SetPosition(row, segment)
-		if next == nil {
-			return nil
-		}
-		width = len(line)
-		if spaces := len(rest) - len(bytes.TrimLeft(rest, " ")); spaces >= 2 {
-			width = 3
-		}
-	default:
+		line, segment = block.PeekLine()
+		closed = 0
+	}
+	width := 0
+	if len(line) > closed && line[closed] == ']' && !opensIndented(segment, pc) {
+		width = taskMarkerWidth(line, closed+1, block)
+	}
+	if width == 0 {
+		block.SetPosition(row, start)
 		return nil
 	}
 	block.Advance(width)
-	return extensionast.NewTaskCheckBox(line[1] == 'x' || line[1] == 'X')
+	return extensionast.NewTaskCheckBox(mark == 'x' || mark == 'X')
+}
+
+func opensIndented(line gmtext.Segment, pc parser.Context) bool {
+	read, _ := pc.Get(untrimmedLinesKey).(map[int]gmtext.Segment)
+	untrimmed, recorded := read[line.Start]
+	return recorded && (untrimmed.Start < line.Start || untrimmed.Padding > 0)
+}
+
+func opensBelowMarkerAndBlank(item *ast.ListItem, source []byte, start int) bool {
+	marker, _, below := bytes.Cut(source[max(item.Pos(), 0):start], []byte("\n"))
+	return below && len(bytes.TrimRight(marker, " \t")) < len(marker)
+}
+
+func taskMarkerWidth(line []byte, end int, block gmtext.Reader) int {
+	rest := line[end:]
+	blank := len(rest) - len(bytes.TrimLeft(rest, " \t"))
+	switch {
+	case blank == len(rest) || blank == 0 && rest[0] != '\n':
+		return 0
+	case rest[blank] != '\n':
+		return end + 1
+	}
+	row, segment := block.Position()
+	block.AdvanceLine()
+	next, _ := block.PeekLine()
+	block.SetPosition(row, segment)
+	if next == nil {
+		return 0
+	}
+	if spaces := len(rest) - len(bytes.TrimLeft(rest, " ")); spaces >= 2 {
+		return end
+	}
+	return len(line)
 }
 
 type lineRecordingParagraph struct{ parser.BlockParser }
