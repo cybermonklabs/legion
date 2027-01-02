@@ -173,10 +173,10 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 	parent := apitest.CreateAtCutIssue(t, tour.Handler, project, "Parent waiting for its child", nil)
 	child := apitest.CreateAtCutIssue(t, tour.Handler, project, "Child with work", map[string]any{"parent": parent})
 	direct := apitest.CreateAtCutIssue(t, tour.Handler, foreign, "Issue blocked by the child and parent", map[string]any{
-		"blocked_by": []string{child, parent},
+		"needs": []string{child, parent},
 	})
 	throughParent := apitest.CreateAtCutIssue(t, tour.Handler, project, "Issue blocked only by the parent", map[string]any{
-		"blocked_by": []string{parent},
+		"needs": []string{parent},
 	})
 	unrelated := apitest.CreateAtCutIssue(t, tour.Handler, project, "Issue with no dependency", nil)
 	unrelatedTopic := contracts.DispatchIssueSubject(project, unrelated, "issue.created")
@@ -324,7 +324,7 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 	parentRig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: parent}, Daemon: source.Daemon}
 	parentRig.SetPlan(t, delegate)
 	blocker := apitest.CreateAtCutIssue(t, tour.Handler, foreign, "Issue blocked by the child and parent", map[string]any{
-		"blocked_by": []string{source.Issue.Key, parent},
+		"needs": []string{source.Issue.Key, parent},
 	})
 	apitest.WantStatus(t, "select the older consumer", tour.Serve(historical.Selection(t, uuid.NewString(), 2,
 		apitest.GraphTask("wait", source.Need("work")))), http.StatusOK)

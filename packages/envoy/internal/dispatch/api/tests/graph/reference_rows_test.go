@@ -331,7 +331,7 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	for index := range 3 {
 		apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index+1), "parent": issue}, "alice")
 	}
-	apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Waits on it", "blocked_by": []string{issue}}, "alice")
+	apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Waits on it", "needs": []string{issue}}, "alice")
 	own := apitest.CreateReferenceAPIComment(t, handler, issue, "This issue, "+reference+", holds the plan.")
 	apitest.CreateReferenceAPIComment(t, handler, issue, "And "+reference+" holds the risk.")
 	apitest.CreateReferenceAPIAsk(t, handler, issue, "Should "+reference+" land first?")

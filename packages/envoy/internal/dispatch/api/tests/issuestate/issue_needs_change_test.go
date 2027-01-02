@@ -213,13 +213,13 @@ func TestAWriteWithoutANeedsChangeAnswersNoNeedsChange(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	keys := apitest.CreateListedIssues(t, handler, "CORE", 2)
-	for _, version := range []string{"v1", "v2"} {
+	for version, waits := range map[string]string{"v1": "blocked_by", "v2": "needs"} {
 		for _, row := range []struct {
 			name string
 			body map[string]any
 		}{
 			{name: "a retitle", body: map[string]any{"title": "Retitled on " + version}},
-			{name: "a blocked_by write", body: map[string]any{"blocked_by": []string{keys[1]}}},
+			{name: "a " + waits + " write", body: map[string]any{waits: []string{keys[1]}}},
 		} {
 			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/"+version+"/issues/"+keys[0], row.body, "alice")
 			if response.Code != http.StatusOK {

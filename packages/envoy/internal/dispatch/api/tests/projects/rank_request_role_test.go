@@ -356,7 +356,7 @@ func TestAWriteOfARequestPublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 	rig := newRankRig(t)
 	first := rig.Issue(t, apitest.PrivateTestProject, "Hidden and blocks the public issue", nil)
 	second := rig.Issue(t, apitest.PrivateTestProject, "Hidden and ranked before it", nil)
-	waiting := rig.Issue(t, apitest.BrokerTestProject, "Waits for a hidden issue", map[string]any{"blocked_by": []string{first}})
+	waiting := rig.Issue(t, apitest.BrokerTestProject, "Waits for a hidden issue", map[string]any{"needs": []string{first}})
 	for key, rank := range map[string]string{waiting: "a", second: "b", first: "c"} {
 		apitest.SetBoardRank(t, rig.Database, key, rank)
 	}

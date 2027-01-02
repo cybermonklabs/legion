@@ -220,7 +220,7 @@ func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
 	rig.MakePrivate(t)
 	head := apitest.EventHead(t, rig.Database)
 	issue := rig.Issue(t, apitest.BrokerTestProject, "Visible issue with relationships", map[string]any{
-		"parent": parent, "blocked_by": []string{blocker, public},
+		"parent": parent, "needs": []string{blocker, public},
 		"spec": fmt.Sprintf("See %s and %s.\n", cited, public),
 	})
 	awaitEventsPublished(t, rig.Database, head)
@@ -491,7 +491,7 @@ func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 	cited := rig.Issue(t, apitest.PrivateTestProject, "Private citation", map[string]any{"spec": "A private document.\n"})
 	public := rig.Issue(t, apitest.BrokerTestProject, "Public citation and dependency", map[string]any{"spec": "A public document.\n"})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "Issue with relationships", map[string]any{
-		"parent": parent, "blocked_by": []string{blocker, public},
+		"parent": parent, "needs": []string{blocker, public},
 		"spec": fmt.Sprintf("See %s and %s. Read dispatch://%s/spec and dispatch://%s/spec.\n", cited, public, cited, public),
 	})
 	rig.MakePrivate(t)

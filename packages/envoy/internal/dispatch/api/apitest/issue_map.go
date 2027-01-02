@@ -36,5 +36,5 @@ func (f IssueMapFixture) Patch(t *testing.T, name string, body map[string]any) {
 
 func (f IssueMapFixture) WaitOn(t *testing.T, name, target string) {
 	t.Helper()
-	f.Patch(t, name, map[string]any{"blocked_by": []string{f.Keys[target]}})
+	f.Patch(t, name, map[string]any{"needs": []string{f.Keys[target]}})
 }

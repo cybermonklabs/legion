@@ -107,7 +107,7 @@ func TestTheV2IssueReadsAtACutAnswerWhatTheOldReadsAnswerThere(t *testing.T) {
 		"priority": 1, "labels": []string{"kept"}, "spec": "# Spec\n\n- [x] Written\n- [ ] Read\n",
 	})
 	blocker := apitest.CreateAtCutIssue(t, handler, project, "A blocker", nil)
-	child := apitest.CreateAtCutIssue(t, handler, project, "A child", map[string]any{"parent": parent, "blocked_by": []string{blocker}})
+	child := apitest.CreateAtCutIssue(t, handler, project, "A child", map[string]any{"parent": parent, "needs": []string{blocker}})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Before the cut."}, "alice")
 	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+parent+"/asks", map[string]any{"question": "Open at the cut?"}, "alice")).ID
 	cut := apitest.CutAfterSettling(t, database, settle)

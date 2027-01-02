@@ -44,7 +44,7 @@ func miscTourSteps() []TourStep {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
 			query := url.Values{
 				"to": {"dispatch://" + tour.Issue(t).Key}, "surface": {surface},
-				"kind": {"mentions,attached_to"}, "node_kind": {"artifact,block"},
+				"kind": {"mentions,part_of"}, "node_kind": {"artifact,block"},
 			}
 			maps.Copy(query, page)
 			return TourRequest{Query: query, As: alice}

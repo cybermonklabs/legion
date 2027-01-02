@@ -99,7 +99,7 @@ func createNamedLinks(t *testing.T, handler http.Handler, database *store.Store)
 		return apitest.CreateIssue(t, handler, fields, "alice")
 	}
 	links := namedLinks{parent: issue(map[string]any{"title": "Harbour plan"}), blocker: issue(map[string]any{"title": "Dredge survey"})}
-	links.child = issue(map[string]any{"title": "Crew rota", "parent": links.parent.Key, "blocked_by": []string{links.blocker.Key}})
+	links.child = issue(map[string]any{"title": "Crew rota", "parent": links.parent.Key, "needs": []string{links.blocker.Key}})
 	comment := func(input map[string]any) model.Comment {
 		return apitest.CreateThreadComment(t, handler, links.parent.Key, input, "alice")
 	}

@@ -328,7 +328,7 @@ func TestIssueMapLoops(t *testing.T) {
 				f.Create(t, node[0], node[1], "")
 			}
 			f.WaitOn(t, "p1", "q1")
-			f.Patch(t, "q2", map[string]any{"blocked_by": []string{f.Keys["s1"], f.Keys["p1"]}})
+			f.Patch(t, "q2", map[string]any{"needs": []string{f.Keys["s1"], f.Keys["p1"]}})
 			f.WaitOn(t, "s2", "p2")
 			if withT {
 				f.Create(t, "T", "L", "")

@@ -60,9 +60,9 @@ func TestDeliveryRankOrderExplainsLinkRemovalAndDoneReopening(t *testing.T) {
 				deliveryrank.OrderEntry{Issue: u},
 			)
 			read(inherited)
-			patch(map[string]any{"blocked_by": []string{}})
+			patch(map[string]any{"needs": []string{}})
 			read(wantRankOrder(inherited[0], inherited[1], deliveryrank.OrderEntry{Issue: u}, deliveryrank.OrderEntry{Issue: n}))
-			patch(map[string]any{"blocked_by": []string{n}})
+			patch(map[string]any{"needs": []string{n}})
 			read(inherited)
 			patch(map[string]any{"status": "done"})
 			read(wantRankOrder(deliveryrank.OrderEntry{Issue: h}, deliveryrank.OrderEntry{Issue: u}, deliveryrank.OrderEntry{Issue: m},

@@ -153,7 +153,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		child = apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Child work", "parent": target}, "alice").Key
 	})
 	write("the issue it blocks", func() {
-		blocked = apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Work that waits on the issue", "blocked_by": []string{target}}, "alice").Key
+		blocked = apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Work that waits on the issue", "needs": []string{target}}, "alice").Key
 	})
 	var design model.Artifact
 	write("the design notes", func() {
