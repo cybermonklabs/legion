@@ -185,6 +185,9 @@ func (o *OhMyPi) Withholds() map[string]string {
 	return map[string]string{"plan": legionacp.ReasonPlanMode}
 }
 
+// PlanSetting names the mode, which has the plan mode as one of its values.
+func (o *OhMyPi) PlanSetting() acp.SessionConfigId { return "mode" }
+
 // Asks is false: Oh My Pi does not say when it asks the model, so each of its turns counts as asking it.
 func (o *OhMyPi) Asks() bool { return false }
 
