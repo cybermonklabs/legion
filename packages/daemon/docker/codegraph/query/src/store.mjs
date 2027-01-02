@@ -320,9 +320,11 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
   // Leftovers of a process that ended: staging trees, tmp and trash are this service's own, removed whole, and so is a
   // tree with no ready record of this version's format (moved into place before a crash, or installed by an earlier
   // version). Each is renamed into trash at once (one staging checkout of legion is 64,773 files, about 2 s of rmSync)
-  // and removed in the background; resolves { entries, ms } when all are gone. Eviction waits until then.
+  // and removed in the background; resolves { entries, ms } when all are gone. Eviction waits until then. Before such a
+  // tree goes, onLegacy({ id, commit, ready }) gets its record when the record names a bucket base's generation: an
+  // earlier version kept the link between that generation and the commit nowhere else.
   let clearing = 0;
-  function cleanWork() {
+  function cleanWork({ onLegacy = () => {} } = {}) {
     const started = Date.now();
     const toTrash = (from, name) =>
       fs.renameSync(
@@ -332,8 +334,13 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     for (const dir of [dirs.staging, dirs.tmp])
       for (const name of fs.readdirSync(dir)) toTrash(path.join(dir, name), name);
     for (const id of repositoryIds())
-      for (const name of fs.readdirSync(path.join(dirs.trees, String(id))))
-        if (COMMIT.test(name) && !readReady(id, name)) toTrash(treeBase(id, name), name);
+      for (const name of fs.readdirSync(path.join(dirs.trees, String(id)))) {
+        if (!COMMIT.test(name) || readReady(id, name)) continue;
+        const ready = readJson(readyFile(id, name));
+        if (ready?.commit === name && typeof ready.base?.generation === "string")
+          onLegacy({ id, commit: name, ready });
+        toTrash(treeBase(id, name), name);
+      }
     const names = fs.readdirSync(dirs.trash);
     clearing += 1;
     return Promise.all(

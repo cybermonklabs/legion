@@ -7,9 +7,10 @@
 //   { "<chain key>": { "buckets": { "<bucket>": { "readAt": <ms>, "withdrawn": [<generation>...], "failedAt": <ms>? } },
 //                      "seen": { "<generation>": "<commit>" },
 //                      "commits": { "<generation>": "<commit>" } } }
-// where seen names the commit of each generation that an index entry of the chain named, so a restart keeps it after
-// the index drops the entry; and commits names the commit of each withdrawn generation that an index entry, an
-// installed tree or a prefetched copy named: the service builds those commits itself.
+// where seen names the commit of each generation that an index entry of the chain, or a tree an earlier version
+// installed, named, so a restart keeps it after the index drops the entry and the tree is removed; and commits names the
+// commit of each withdrawn generation that an index entry, an installed tree or a prefetched copy named: the service
+// builds those commits itself.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -107,6 +108,17 @@ export function createMarks({ file, now = Date.now }) {
     save();
   }
 
+  // A commit that a generation of the chain named outside an index (a tree an earlier version installed, which this
+  // version removes): kept as if an index entry had named it, so a withdrawal read now or later makes the commit one the
+  // service builds itself. Anything but a 40-hex commit ID is ignored.
+  function noteSeen(key, generation, commit) {
+    if (typeof generation !== "string" || !COMMIT.test(commit ?? "")) return;
+    const c = chain(key);
+    c.seen[generation] = commit;
+    if (withdrawn(key).has(generation)) c.commits[generation] = commit;
+    save();
+  }
+
   // Whether the chain's marks are older than maxAgeMs in any bucket (or were never read), and no read of that bucket
   // failed in the last RETRY_MS.
   function stale(key, buckets, maxAgeMs = MAX_AGE_MS) {
@@ -129,6 +141,7 @@ export function createMarks({ file, now = Date.now }) {
   return {
     record,
     noteCommit,
+    noteSeen,
     stale,
     readAt,
     withdrawn,

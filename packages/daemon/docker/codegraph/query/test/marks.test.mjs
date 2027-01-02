@@ -155,3 +155,20 @@ test("noteCommit keeps only a 40-hex commit ID", () => {
   marks.noteCommit(KEY, "g2", C2);
   assert.deepEqual([...marks.commits(KEY)], [C2]);
 });
+
+test("noteSeen keeps a generation's commit as an index entry would: build-only at once when already withdrawn, else on the withdrawal's read, also after a restart", () => {
+  const file = path.join(tmpdir("cgq-marks."), "marks.json");
+  const marks = createMarks({ file, now: () => 1_000 });
+  marks.record(KEY, "a", { withdrawn: ["g1"], entries: [] });
+  marks.noteSeen(KEY, "g1", C1); // already withdrawn: its commit is build-only now
+  marks.noteSeen(KEY, "g2", C2); // not withdrawn: its commit is not build-only yet
+  marks.noteSeen(KEY, "g3", "not-a-commit");
+  assert.deepEqual([...marks.commits(KEY)], [C1]);
+  const again = createMarks({ file, now: () => 2_000 });
+  again.record(KEY, "b", { withdrawn: ["g2", "g3"], entries: [] });
+  assert.deepEqual(
+    [...again.commits(KEY)].sort(),
+    [C1, C2],
+    "g2's commit, kept across the restart"
+  );
+});

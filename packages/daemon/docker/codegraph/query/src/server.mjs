@@ -164,10 +164,6 @@ export function createService(settings, deps = {}) {
     freeRatio: deps.freeRatio,
     minFreeRatio: settings.minFreeRatio,
   });
-  // The leftovers of an earlier process are removed in the background, so the server listens at once.
-  void store
-    .cleanWork()
-    .then(({ entries, ms }) => log({ event: "startup", state: "cleaned", entries, ms }));
   const trees = createTrees({ store, gitBase: settings.gitBase, gitBinary: settings.gitBinary });
   const access = createAccess({
     gitBase: settings.gitBase,
@@ -633,6 +629,20 @@ export function createService(settings, deps = {}) {
   // ---- withdrawal marks (c-r20) ----
 
   const chainOf = (info) => chainKey(info.repo, info.repositoryId, engine.hash);
+
+  // The leftovers of an earlier process are removed in the background, so the server listens at once. A tree an earlier
+  // version installed from a bucket base first leaves the link between its generation and its commit in the marks
+  // (review finding F04): that version kept the link nowhere else, and a withdrawal of the generation, read now or after
+  // the index drops its entry, must still make the commit one the service builds itself.
+  const servedById = new Map([...repos.values()].map((info) => [info.repositoryId, info]));
+  void store
+    .cleanWork({
+      onLegacy: ({ id, commit, ready }) => {
+        const info = servedById.get(id);
+        if (info) marks.noteSeen(chainOf(info), ready.base.generation, commit);
+      },
+    })
+    .then(({ entries, ms }) => log({ event: "startup", state: "cleaned", entries, ms }));
 
   // Every index read of the bucket reader lands here: its marks are merged, each withdrawal this bucket had not shown
   // is logged by generation and field (never the index's content), and trees and copies of withdrawn generations go.
