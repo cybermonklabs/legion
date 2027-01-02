@@ -326,8 +326,8 @@ func TestRecordedStartLookup(t *testing.T) {
 				if fd, ok := probe.flag(shimwire.LaunchReportFlag); !ok || fd != "4" {
 					t.Fatalf("role-init's report descriptor flag = %q, %t", fd, ok)
 				}
-				if len(probe.sockets()) != 1 || probe.sockets()[0].FD != 4 {
-					t.Fatalf("role-init holds the sockets %+v, want the report end at 4", probe.sockets())
+				if held := probe.sockets(); len(held) != 2 || held[0].FD != roleStatusFD || held[1].FD != 4 {
+					t.Fatalf("role-init holds the sockets %+v, want its status line at %d and the report end at 4", held, roleStatusFD)
 				}
 				shim := probe.vector()
 				wantFlags := []string{
