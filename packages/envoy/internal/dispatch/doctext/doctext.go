@@ -1,5 +1,6 @@
-// Package doctext reads and writes the Markdown of documents, with one of two copies of the code
-// that does it: the Go copy, or the editor's own.
+// Package doctext is the one way from Markdown to the blocks of a document and back. A process reads
+// and writes with one Codec: the server's Go code, or the document editor's own code. A caller is
+// given the Codec and never chooses one.
 package doctext
 
 import (
@@ -10,7 +11,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// Codec is one copy of the code that reads and writes Markdown.
+// EditorWriter is the Writer of the document editor's own code.
+const EditorWriter = 1001
+
+// The errors of a Codec's method. The method then answers for no piece and no run, so a caller stores
+// nothing and passes the error on. ErrNoAnswer holds for both others. A call that ends in ErrLimit
+// ends in it again. A call that ends in ErrUnavailable can be made again later.
+var (
+	ErrNoAnswer    = errors.New("the code that reads and writes Markdown gave no answer")
+	ErrLimit       = fmt.Errorf("%w: the call passed its limit of time or memory", ErrNoAnswer)
+	ErrUnavailable = fmt.Errorf("%w: it is not available now", ErrNoAnswer)
+)
+
+// ErrRequest refuses a piece or a run that a caller put together wrongly, such as one without a
+// Place. It says nothing about the text.
+var ErrRequest = errors.New("doctext: the caller's request cannot be read")
+
+// Codec is one copy of the code that reads, writes and edits Markdown. Answer i of Read and Write
+// belongs to piece or run i. A refusal of one text stands in the Refused of its answer, and the other
+// answers stay good. The error of a method is ErrLimit, ErrUnavailable or the error of ctx.
+//
+// Writer is the number that a stored version keeps of the code that wrote it. Two copies never share
+// one: compare it by equality alone. Editor answers false for a copy that has no rules for an
+// agent's edit.
 type Codec interface {
 	Writer() int
 	Read(ctx context.Context, pieces []Piece) ([]Reading, error)
@@ -18,34 +41,36 @@ type Codec interface {
 	Editor() (Editor, bool)
 }
 
-// Editor answers requests that only the editor's own code has an answer for.
+// Editor is the document editor's rules for an agent's edit. The request and the answer are JSON that
+// the caller and the editor's code agree on.
 type Editor interface {
 	Edit(ctx context.Context, request []byte) ([]byte, error)
 }
 
-// Source says who made a text. The zero value is refused.
-type Source int
+// Source says where a text comes from. Its zero value is refused.
+type Source uint8
 
+// A Sent text is one that somebody sends now: the rules for new text apply. A Stored text is one that
+// Dispatch stored before.
 const (
-	// Sent is a text that somebody sends now: the rules for new text apply.
 	Sent Source = iota + 1
-	// Stored is a text that Dispatch stored before: only the rules for stored text apply.
 	Stored
 )
 
-// Place says where a piece stands in its document. The zero value is refused.
-type Place int
+// Place says where in a document a piece or a run stands. Its zero value is refused.
+type Place uint8
 
+// Whole is a whole document. Opening is a piece that starts at the document's first byte, where `---`
+// can open front matter. Inside is every other piece.
 const (
-	// Whole is a whole document.
 	Whole Place = iota + 1
-	// Opening is a piece that starts at the first byte of its document.
 	Opening
-	// Inside is every other piece.
 	Inside
 )
 
-// Piece is a text to read.
+// Piece is one text to read. Parent is the type of the block that the piece stands in, or empty for
+// the document. Footnotes are the labels that the document defines outside the piece. WriteBack asks
+// for the blocks' Markdown too, in the same call.
 type Piece struct {
 	Markdown  string
 	Source    Source
@@ -55,30 +80,41 @@ type Piece struct {
 	WriteBack bool
 }
 
-// Counts is what the limits on the size of a document count.
-type Counts struct{ Elements, Nodes, Cells int }
-
-// Reading is what a piece reads as, or its refusal.
+// Reading is what a Codec reads in a piece.
+//
+// A block of Blocks has an id only where its Markdown carries one: the caller gives the others. The
+// checks that need the live document are the caller's too, pmdoc.RepeatedBlockID and
+// pmdoc.RefuseUncreatable. Starts holds the byte of Piece.Markdown where each of Blocks starts, or -1
+// for a block that no byte stands for. Open says that a code block, a typed block or front matter at
+// the end of the piece is not closed in it, so that the caller hands over more. It is never set for a
+// whole document. Links says that the piece held a link definition. Source lists each block of the
+// piece, nested ones too, and where each typed block stands, with its attributes as written.
+//
+// Written is the answer for WriteBack. It is nil where the piece is refused, and where a typed block
+// has no id: its Markdown holds the id, so the caller gives the ids and calls Write.
+//
+// A refused Stored piece keeps its Counts and Source, and in Blocks what can be read without the
+// refused blocks.
 type Reading struct {
 	Blocks  []*pmdoc.Node
 	Starts  []int
 	Open    bool
 	Links   bool
-	Counts  Counts
-	Broken  []BrokenBlock
 	Written *Writing
 	Refused error
+	Counts  Counts
+	Source  []pmdoc.SourceBlock
 }
 
-// BrokenBlock is a typed block whose content breaks the rule of its type.
-type BrokenBlock struct {
-	Type, ID string
-	Line     int
-	Rule     string
-	Broke    string
-}
+// Counts is what the limits on a document's size count. A difference of two can be negative. Counts
+// of two Codecs do not add up.
+type Counts struct{ Elements, Nodes, Cells int }
 
-// Run is the blocks to write next to each other.
+// Run is blocks to write that stand one after the other. Before holds the lists right before Blocks,
+// which decide the marker of a list that Blocks starts with. They are not written.
+//
+// How a rule at the start of a document is written depends on all that follows it, so a document that
+// starts with one is written as a Whole run.
 type Run struct {
 	Blocks    []*pmdoc.Node
 	Place     Place
@@ -87,7 +123,12 @@ type Run struct {
 	Before    []*pmdoc.Node
 }
 
-// Writing is the Markdown of a run, or its refusal.
+// Writing is the Markdown of a run. Starts holds the byte of Markdown where each of the run's blocks
+// starts, and Offsets each block with an id, nested ones too.
+//
+// Same says that Markdown reads back as the same blocks. Where it does not, Refused is
+// pmdoc.ErrMisreadRendering or pmdoc.ErrRenderingRefused, and the text stands beside it. A Writing
+// with any other refusal holds no text.
 type Writing struct {
 	Markdown string
 	Starts   []int
@@ -96,20 +137,29 @@ type Writing struct {
 	Refused  error
 }
 
-// Within is the bytes of a block's stored text that a change replaces.
-type Within struct{ From, To int }
-
-// Change is the blocks that stand in place of stored ones.
-type Change struct {
-	From, To int
-	Blocks   []*pmdoc.Node
-	Written  Writing
-	Inside   *Within
-	Grew     Counts
+// Check refuses a piece that a caller put together wrongly (ErrRequest). Each Codec makes it before
+// it reads.
+func (p Piece) Check() error {
+	if p.Source != Sent && p.Source != Stored {
+		return fmt.Errorf("%w: a piece names its Source, Sent or Stored", ErrRequest)
+	}
+	return checkPlace(p.Place, p.Parent, p.Footnotes, nil)
 }
 
-// ErrNoAnswer is every error of a Codec's methods: no piece and no run has an answer.
-var ErrNoAnswer = errors.New("the code that reads and writes documents gave no answer")
+// Check refuses a run that a caller put together wrongly (ErrRequest). Each Codec makes it before it
+// writes.
+func (r Run) Check() error { return checkPlace(r.Place, r.Parent, r.Footnotes, r.Before) }
 
-// ErrUnplaced refuses a piece or a run that does not say where it stands or who made it.
-var ErrUnplaced = fmt.Errorf("%w: a piece says neither where it stands nor who made it", pmdoc.ErrSchema)
+func checkPlace(place Place, parent string, footnotes []string, before []*pmdoc.Node) error {
+	switch {
+	case place != Whole && place != Opening && place != Inside:
+		return fmt.Errorf("%w: a piece or a run names its Place: Whole, Opening or Inside", ErrRequest)
+	case place != Inside && parent != "":
+		return fmt.Errorf("%w: what stands in a %s block does not start the document", ErrRequest, parent)
+	case place != Inside && len(before) > 0:
+		return fmt.Errorf("%w: no block stands before the start of the document", ErrRequest)
+	case place == Whole && len(footnotes) > 0:
+		return fmt.Errorf("%w: a whole document has no footnotes outside it", ErrRequest)
+	}
+	return nil
+}

@@ -72,6 +72,7 @@ go_library(
         "carry_fallback.go",
         "changed_reading.go",
         "code_text.go",
+        "codec.go",
         "decision_card.go",
         "delimiters.go",
         "directive.go",
@@ -936,10 +937,18 @@ filegroup(
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/doctext:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
         "//packages/envoy/internal/dispatch/text:__pkg__",
         "//packages/envoy/internal/dispatch/textparts:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "files_testdata_corpus_errors_any_md",
+    srcs = glob(["testdata/corpus-errors/*.md"]),
+    visibility = ["//packages/envoy/internal/dispatch/doctext:__pkg__"],
 )
 
 # keep

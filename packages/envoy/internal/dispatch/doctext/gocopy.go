@@ -2,126 +2,74 @@ package doctext
 
 import (
 	"context"
-	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// Go is the Go copy.
-func Go() Codec { return goCopy{} }
-
 type goCopy struct{}
 
-func (goCopy) Writer() int { return 0 }
+// Go is the server's Go code.
+func Go() Codec { return goCopy{} }
+
+func (goCopy) Writer() int { return pmdoc.RendererVersion }
 
 func (goCopy) Editor() (Editor, bool) { return nil, false }
 
-func (c goCopy) Read(ctx context.Context, pieces []Piece) ([]Reading, error) {
-	readings := make([]Reading, len(pieces))
-	for index, piece := range pieces {
+func (goCopy) Read(ctx context.Context, pieces []Piece) ([]Reading, error) {
+	return answers(ctx, pieces, readPiece)
+}
+
+func (goCopy) Write(ctx context.Context, runs []Run) ([]Writing, error) {
+	return answers(ctx, runs, writeRun)
+}
+
+func answers[Question, Answer any](ctx context.Context, questions []Question, answer func(Question) Answer) ([]Answer, error) {
+	given := make([]Answer, len(questions))
+	for index, question := range questions {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		readings[index] = c.read(piece)
+		given[index] = answer(question)
 	}
-	return readings, nil
+	return given, nil
 }
 
-func (c goCopy) Write(ctx context.Context, runs []Run) ([]Writing, error) {
-	writings := make([]Writing, len(runs))
-	for index, run := range runs {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		writings[index] = c.write(run)
-	}
-	return writings, nil
-}
-
-func (c goCopy) read(piece Piece) Reading {
-	if piece.Source == 0 || piece.Place == 0 {
-		return Reading{Refused: ErrUnplaced}
-	}
-	tree, err := parse(piece)
-	if err != nil {
+func readPiece(piece Piece) Reading {
+	if err := piece.Check(); err != nil {
 		return Reading{Refused: err}
 	}
-	reading := Reading{Blocks: tree.Children}
-	if err := pmdoc.AskWrittenContentError(tree); err != nil {
-		reading.Broken = []BrokenBlock{{Type: "ask", Broke: err.Error()}}
+	form := formOf(piece.Place, piece.Parent, piece.Footnotes)
+	form.Stored = piece.Source == Stored
+	read := pmdoc.ReadPiece(piece.Markdown, form)
+	reading := Reading{
+		Blocks: read.Blocks, Starts: read.Starts, Open: read.Open, Links: read.Links, Refused: read.Refused,
+		Counts: Counts{Elements: read.Elements, Nodes: read.Nodes, Cells: read.Cells}, Source: read.Source,
 	}
-	if !piece.WriteBack {
-		return reading
+	if piece.WriteBack && read.Refused == nil && !lacksTypedID(read.Blocks) {
+		written := writeRun(Run{Blocks: read.Blocks, Place: piece.Place, Parent: piece.Parent, Footnotes: piece.Footnotes})
+		reading.Written = &written
 	}
-	written := c.write(Run{Blocks: tree.Children, Place: piece.Place, Parent: piece.Parent, Footnotes: piece.Footnotes})
-	if written.Refused == nil {
-		back := piece
-		back.Markdown, back.Source = written.Markdown, Stored
-		again, err := parse(back)
-		written.Same = err == nil && sameBlocks(again.Children, tree.Children)
-	}
-	if written.Refused == nil && !written.Same {
-		written.Refused = pmdoc.ErrMisreadRendering
-	}
-	if written.Refused != nil {
-		return Reading{Refused: written.Refused}
-	}
-	reading.Written = &written
 	return reading
 }
 
-func parse(piece Piece) (*pmdoc.Node, error) {
-	budget := pmdoc.NewWriteBudget()
-	if piece.Parent != "" {
-		return pmdoc.ParseFragmentIntoReferring(piece.Markdown, piece.Parent, piece.Footnotes, budget, nil)
-	}
-	return pmdoc.ParseFragmentReferring(piece.Markdown, piece.Place != Inside, piece.Footnotes, budget, nil)
-}
-
-func sameBlocks(a, b []*pmdoc.Node) bool {
-	return slices.EqualFunc(a, b, func(a, b *pmdoc.Node) bool { return a.Equal(b) })
-}
-
-func (goCopy) write(run Run) Writing {
-	if run.Place == 0 {
-		return Writing{Refused: ErrUnplaced}
-	}
-	document := &pmdoc.Node{Type: "doc"}
-	lead := ""
-	if run.Place == Inside {
-		lead = "z\n\n"
-		document.Children = append(document.Children, letter())
-	}
-	document.Children = append(document.Children, run.Blocks...)
-	for _, label := range run.Footnotes {
-		defined, err := pmdoc.Parse(strings.TrimLeft(pmdoc.WithStandInDefinitions("", []string{label}), "\n"))
-		if err != nil {
-			return Writing{Refused: err}
-		}
-		document.Children = append(document.Children, defined.Children...)
-	}
-	text, offsets, err := pmdoc.RenderWithBlockOffsets(document)
-	if err != nil {
+func writeRun(run Run) Writing {
+	if err := run.Check(); err != nil {
 		return Writing{Refused: err}
 	}
-	out := Writing{}
-	end := len(lead)
-	at := 0
-	for _, block := range run.Blocks {
-		for at < len(offsets) && offsets[at].ID != block.ID() {
-			at++
-		}
-		if at == len(offsets) {
-			return Writing{Refused: pmdoc.ErrMisreadRendering}
-		}
-		out.Starts = append(out.Starts, offsets[at].From-len(lead))
-		end = offsets[at].To
-	}
-	out.Markdown = text[len(lead):end]
-	return out
+	return Writing(pmdoc.WritePiece(run.Blocks, run.Before, formOf(run.Place, run.Parent, run.Footnotes)))
 }
 
-func letter() *pmdoc.Node {
-	return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "z"}}}
+func formOf(place Place, parent string, footnotes []string) pmdoc.PieceForm {
+	return pmdoc.PieceForm{Whole: place == Whole, Opens: place == Opening, Parent: parent, Footnotes: footnotes}
+}
+
+func lacksTypedID(blocks []*pmdoc.Node) bool {
+	lacks := false
+	for _, block := range blocks {
+		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+			lacks = lacks || pmdoc.IsTypedBlock(node.Type) && node.ID() == ""
+			return !lacks
+		})
+	}
+	return lacks
 }
