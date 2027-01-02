@@ -1,9 +1,10 @@
 // Package envoytoolstest gives tests of the Envoy tool catalogue sources other than the
-// catalogue's own declarations: the tools of today's TypeScript tool contract, read from the
-// checkout, and the names of the tools that envoy mcp serve adds to them.
+// catalogue's own declarations: the tools of today's TypeScript tool contract, read from a fixed
+// copy of it, and the names of the tools that envoy mcp serve adds to them.
 package envoytoolstest
 
 import (
+	_ "embed"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -13,9 +14,17 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
+
+//go:embed testdata/tool-contract.ts.golden
+var toolContract string
+
+//go:embed testdata/contract-constants.json
+var contractConstantsJSON []byte
+
+const toolContractPath = "packages/envoy-client/src/tool-contract.ts"
+
+const toolContractCopy = "envoytoolstest/testdata/tool-contract.ts.golden"
 
 // Tool is one of today's tools: its name, each of its arguments with true when the tool requires
 // it, the JSON Schema that today's server advertises for each argument, without its description,
@@ -51,19 +60,23 @@ const zodSafeInteger = 1<<53 - 1
 
 const zodDraft = "https://json-schema.org/draft/2020-12/schema"
 
-// Today reads today's tools from packages/envoy-client/src/tool-contract.ts: each tool of
-// envoyToolSpecs, with the arguments that ToolArgumentsByOperation gives its operation and the
-// JSON Schema of each argument as z.toJSONSchema renders the zod schema that the tool's arguments
-// function builds, with the constants it names read from packages/contracts/src.
+// Today reads today's tools from the fixed copy of packages/envoy-client/src/tool-contract.ts,
+// with the constants of packages/contracts/src that it names: each tool of envoyToolSpecs, with
+// the arguments that ToolArgumentsByOperation gives its operation and the JSON Schema of each
+// argument as z.toJSONSchema renders the zod schema that the tool's arguments function builds.
+// TestTheFixedCopyReadsAsTodaysTypeScriptContract holds the copy to the checkout's files while
+// they exist.
 func Today(t testing.TB) []Tool {
 	t.Helper()
-	root := testcheckout.RepositoryRoot(t)
-	path := filepath.Join(root, "packages", "envoy-client", "src", "tool-contract.ts")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read today's tool contract: %v", err)
+	var constants map[string][]string
+	if err := json.Unmarshal(contractConstantsJSON, &constants); err != nil || len(constants) == 0 {
+		t.Fatalf("read testdata/contract-constants.json: %v, %d constants: UNKNOWN", err, len(constants))
 	}
-	source := string(data)
+	return read(t, toolContractCopy, toolContract, constants)
+}
+
+func read(t testing.TB, path, source string, constants map[string][]string) []Tool {
+	t.Helper()
 	specs := between(t, path, source, "export const envoyToolSpecs = [", "] as const satisfies readonly ToolSpec[]")
 	operations := between(t, path, source, "export interface ToolArgumentsByOperation {", "\n}\n")
 	metadata := arguments(between(t, path, source, "export type MessageMetadataArguments = {", "\n};\n"))
@@ -86,7 +99,7 @@ func Today(t testing.TB) []Tool {
 		}
 		byOperation[operations[entry[2]:entry[3]]] = args
 	}
-	reader := &schemaReader{t: t, path: path, source: source, constants: contractConstants(t, filepath.Join(root, "packages", "contracts", "src"))}
+	reader := &schemaReader{t: t, path: path, source: source, constants: constants}
 	var tools []Tool
 	for _, match := range specPattern.FindAllStringSubmatch(specs, -1) {
 		args, ok := byOperation[match[3]]
