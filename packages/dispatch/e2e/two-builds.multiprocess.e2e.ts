@@ -21,7 +21,6 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createPriority,
   createProject,
   createProjectDocument,
@@ -172,6 +171,13 @@ const shown = {
   treeRequirement: "Every row of the outline loads from either build.",
 };
 
+const handbookTable = [
+  "| Step | Build |",
+  "| --- | --- |",
+  "| Serve the assets | B |",
+  "| Draw the page | A |",
+].join("\n");
+
 const longListItems = 300;
 const longList = "- a rollout step\n".repeat(longListItems);
 
@@ -196,6 +202,7 @@ interface Seeded {
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
+  readonly longComment: string;
   readonly issueTone: string;
   readonly priority: string;
   readonly treeIssue: string;
@@ -276,7 +283,7 @@ async function seedEveryRoute(dist: Dist, answerAgent: AnswerAgentStream): Promi
     messageAuthor
   );
   await createComment(issue.key, { body: shown.comment });
-  await createMessage(
+  const longComment = await createComment(
     issue.key,
     {
       body: [
@@ -302,7 +309,7 @@ async function seedEveryRoute(dist: Dist, answerAgent: AnswerAgentStream): Promi
     name: "rollout.wav",
   });
   const document = await createProjectDocument("CORE", {
-    content: `# Handbook\n\n${shown.document}\n\ndispatch://issues?project=CORE\n`,
+    content: `# Handbook\n\n${shown.document}\n\n${handbookTable}\n\ndispatch://issues?project=CORE\n`,
     name: "handbook.md",
   });
   const priority = await createPriority({
@@ -401,6 +408,7 @@ async function seedEveryRoute(dist: Dist, answerAgent: AnswerAgentStream): Promi
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
+    longComment: longComment.id,
     issueTone: issueTone.artifact.slug,
     priority: priority.id,
     ...(await seedTree()),
@@ -587,6 +595,7 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
   const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
   const drawsDatePicker = [...dist.files.keys()].some((file) => datePickerChunk.test(file));
   const drawsIssueQueries = [...dist.files.keys()].some((file) => issueQueryTableChunk.test(file));
+  const drawsTableControls = hasChunk(dist, "MarkdownTableFrame");
   return [
     {
       after: async (page) => {
@@ -785,6 +794,10 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
         await field.clear();
       },
       loads: ["code-highlighting", "mermaid"],
+      press: (page) =>
+        page
+          .locator(`[data-turn="comment:${seed.longComment}"]`)
+          .getByRole("button", { exact: true, name: "Expand thread" }),
       route: "/issues/:key/*",
       shows: (page) => [
         page.locator("#issue-conversation-panel").getByText(shown.comment),
@@ -994,7 +1007,15 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       url: "/projects/CORE/pipeline",
     },
     {
-      loads: ["editor", "issue-query-table"],
+      after: async (page) => {
+        if (!drawsTableControls) return;
+        const frame = documentEditor(page).locator("[data-markdown-table-frame]");
+        await frame.getByRole("button", { exact: true, name: "Sort by Step" }).click();
+        await expect(
+          frame.getByRole("button", { exact: true, name: "Sorted by Step, A to Z" })
+        ).toBeVisible();
+      },
+      loads: ["editor", "issue-query-table", "table-controls"],
       route: "/projects/:key/documents/:slug",
       shows: (page) => {
         const content = openDocument(page, shown.document);

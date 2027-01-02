@@ -32,7 +32,9 @@ func IsDispatchResultEvent(kind string) bool {
 // DispatchReceiptEventTypes names the events that tell what became of one delivery. The payload of each names the delivery's target and
 // the session that it reached.
 func DispatchReceiptEventTypes() []string {
-	return []string{"comment.delivery", "message.delivery", "message.accepted", "message.withdrawn"}
+	return []string{
+		"comment.delivery", "comment.accepted", "comment.withdrawn", "message.delivery", "message.accepted", "message.withdrawn",
+	}
 }
 
 func IsDispatchReceiptEvent(kind string) bool {

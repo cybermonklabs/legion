@@ -1,9 +1,9 @@
-import { MD_CLEARANCE_FOR_28, TabPanel, Tabs, ToolbarButton } from "@legion/design/ui";
+import { Button, MD_CLEARANCE_FOR_28, TabPanel, Tabs, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
-
+import { projectDocumentHolding } from "../../api/project-documents";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
@@ -11,6 +11,7 @@ import {
 } from "../../api/queries";
 import { useReadAfterGap } from "../../api/read-after-gap";
 import { armAcceptedPress } from "../../components/focus-place";
+import { armHeldClick } from "../../components/held-press";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
@@ -29,6 +30,7 @@ import {
 } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
+import { DocumentForm, useNewDocument } from "../artifacts/CreateDocument";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
@@ -122,6 +124,57 @@ function ProjectIssues({
         </Suspense>
       </TabPanel>
     </Tabs>
+  );
+}
+
+function HeadEnd({
+  blockedOnYou,
+  children,
+}: {
+  blockedOnYou: number | undefined;
+  children?: ReactNode;
+}): ReactNode {
+  return (
+    <div
+      className={`contents md:ml-auto md:flex md:flex-wrap md:items-center md:justify-end md:gap-2 md:empty:hidden ${MD_CLEARANCE_FOR_28}`}
+    >
+      {children}
+      <BlockedOnYou className="shrink-0 max-md:-order-1" count={blockedOnYou} />
+    </div>
+  );
+}
+
+export function DocumentsHeadEnd({
+  blockedOnYou,
+  project,
+}: {
+  blockedOnYou: number | undefined;
+  project: string;
+}): ReactNode {
+  const opener = useRef<HTMLButtonElement>(null);
+  const { action, form } = useNewDocument({
+    check: (title) => projectDocumentHolding(project, title),
+    owner: { project },
+  });
+  return (
+    <>
+      <HeadEnd blockedOnYou={blockedOnYou}>
+        <div className="flex max-md:w-full">
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              action.onPress();
+            }}
+            pending={action.pending}
+            ref={opener}
+            variant="secondary-compact"
+          >
+            {action.label}
+          </Button>
+        </div>
+      </HeadEnd>
+      <DocumentForm {...form} opener={() => opener.current} />
+    </>
   );
 }
 
@@ -293,9 +346,9 @@ function ProjectPageContent(): ReactNode {
   return (
     <Tabs onValueChange={selectTab} value={activeTab}>
       <header
-        className={`flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 ${MD_CLEARANCE_FOR_28}`}
+        className={`flex flex-wrap items-center gap-2 md:any-pointer-coarse:mb-1 ${MD_CLEARANCE_FOR_28}`}
       >
-        <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
+        <div className="flex min-w-0 max-w-full items-center gap-2 max-md:-order-2 md:min-h-12 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
             title={named ? project.name : route.project}
@@ -309,8 +362,6 @@ function ProjectPageContent(): ReactNode {
             {route.project}
           </Link>
         </div>
-        {}
-        <BlockedOnYou className="shrink-0 md:order-last" count={blockedOnYou} />
         <div aria-hidden className="basis-full md:hidden" />
         <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
           <TabRow
@@ -332,35 +383,45 @@ function ProjectPageContent(): ReactNode {
             </span>
           )}
         </div>
-        {activeTab === "issues" ? (
-          <div className="flex flex-wrap items-center gap-2 md:ml-auto">
-            <SegmentedControl
-              label="Issue view"
-              onChange={pickView}
-              parts={ISSUE_VIEWS}
-              size="page"
-              value={shownView}
-            />
-            {shownView === "board" ? (
-              <ToolbarButton
-                aria-pressed={showEdges}
-                label={showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
-                onClick={() => setShowEdges(!showEdges)}
-                size="compact"
-                tone={showEdges ? "pressed" : "quiet"}
-              />
+        {activeTab === "documents" ? (
+          <DocumentsHeadEnd
+            blockedOnYou={blockedOnYou}
+            key={route.project}
+            project={route.project}
+          />
+        ) : (
+          <HeadEnd blockedOnYou={blockedOnYou}>
+            {activeTab === "issues" ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <SegmentedControl
+                  label="Issue view"
+                  onChange={pickView}
+                  parts={ISSUE_VIEWS}
+                  size="page"
+                  value={shownView}
+                />
+                {shownView === "board" ? (
+                  <ToolbarButton
+                    aria-pressed={showEdges}
+                    label={showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
+                    onClick={() => setShowEdges(!showEdges)}
+                    size="compact"
+                    tone={showEdges ? "pressed" : "quiet"}
+                  />
+                ) : null}
+                {shownView === "board" ? (
+                  <ToolbarButton
+                    aria-pressed={lanes}
+                    label={lanes ? "Hide lanes" : "Show lanes"}
+                    onClick={() => setLanes(!lanes)}
+                    size="compact"
+                    tone={lanes ? "pressed" : "quiet"}
+                  />
+                ) : null}
+              </div>
             ) : null}
-            {shownView === "board" ? (
-              <ToolbarButton
-                aria-pressed={lanes}
-                label={lanes ? "Hide lanes" : "Show lanes"}
-                onClick={() => setLanes(!lanes)}
-                size="compact"
-                tone={lanes ? "pressed" : "quiet"}
-              />
-            ) : null}
-          </div>
-        ) : null}
+          </HeadEnd>
+        )}
       </header>
       <TabPanel className="mt-3" value="architecture">
         <ArchitecturePage project={route.project} />
@@ -384,7 +445,7 @@ function ProjectPageContent(): ReactNode {
           />
         )}
       </TabPanel>
-      <TabPanel id="project-documents-panel" value="documents">
+      <TabPanel className="mt-3" id="project-documents-panel" value="documents">
         <DocumentList key={route.project} project={route.project} />
       </TabPanel>
       <TabPanel className="mt-3" value="access">
