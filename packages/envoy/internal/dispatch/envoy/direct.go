@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package envoy
 
 import (
@@ -7,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -15,6 +14,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -29,36 +29,48 @@ type SessionsClient interface {
 	Follows(ctx context.Context, subject string) ([]listenerwire.InterestRow, error)
 	Unfollow(ctx context.Context, sessionID string, topics []string, asker listenerwire.UnfollowAsker) ([]string, error)
 	Read(ctx context.Context, request listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error)
+	Resolve(ctx context.Context, request listenerwire.SendsResolveRequest, limitPassed func() bool) (listenerwire.SendsResolveAnswer, error)
 	Successors(ctx context.Context, sessionID string) (listenerwire.SessionSuccessors, error)
 	Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error)
 	Present(ctx context.Context, ids []string) (map[string]presence.SessionPresence, error)
 	EverySession(ctx context.Context) ([]presence.SessionPresence, error)
 }
 
-// Direct is the Directory that reads sessions and ends follows over Envoy's public interfaces: the
-// presence records and the endpoints for Dispatch. What it does not name is its Client's.
+type roleRoutes interface {
+	Send(ctx context.Context, input SendInput) (SendResult, error)
+	Role(ctx context.Context, role string) (Session, error)
+	PublishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error)
+}
+
+// Direct is the Directory that reads sessions, ends follows and sends to sessions over Envoy's public
+// interfaces: the presence records, the endpoints for Dispatch and the stream. Who holds a role, and what
+// goes to one, stay its Client's.
 //
 // Its failures are the Client's for every caller. One with no answer is ErrUnreachable and
 // ErrUnavailable both, so that a delivery tries again, also where a missing right or an answer past the
-// largest NATS message keeps it away, which an ERROR line says. An endpoint that refuses a request is
-// ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
+// largest NATS message keeps it away. An ERROR line says so, but for the two rights that the client keeps
+// a state of (PresenceState and ReplyState), since the process names those. An endpoint that refuses a
+// request is ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
 type Direct struct {
-	*Client
-	sessions SessionsClient
+	roleRoutes
+	sessions  SessionsClient
+	publisher PublisherClient
+	clock     clock.Clock
+	logger    *slog.Logger
 }
 
-func NewDirect(client *Client, sessions SessionsClient) *Direct {
-	return &Direct{Client: client, sessions: sessions}
+func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient) *Direct {
+	return &Direct{roleRoutes: client, sessions: sessions, publisher: publisher, clock: client.clock, logger: client.logger}
 }
 
 var _ Directory = (*Direct)(nil)
 
 func (d *Direct) failure(asked string, err error) error {
 	var unavailable *envoybus.ErrUnavailable
-	var refused *presence.Refused
 	outage := errors.As(err, &unavailable)
 	_, denied := envoybus.ServerRefusal(err)
-	if !outage || denied || errors.As(err, &refused) || unavailable.Reason == listenerwire.DispatchUnavailableTooLarge {
+	denied = denied && !errors.Is(err, envoybus.ErrRepliesRefused)
+	if !outage || denied || unavailable.Reason == listenerwire.DispatchUnavailableTooLarge {
 		d.logger.Error("dispatch: Envoy gave a request of Dispatch's no answer that Dispatch can use, and its repeat would get none either", "asked", asked, "error", err)
 	}
 	failure := fmt.Errorf("%w: %s: %v", ErrUnavailable, asked, err)
@@ -84,15 +96,15 @@ func (d *Direct) listFailure(asked string, err error) error {
 func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 	var listed []presence.SessionPresence
 	var held listenerwire.SessionsRolesAnswer
-	reads, readCtx := errgroup.WithContext(ctx)
+	var reads errgroup.Group
 	reads.Go(func() (err error) {
-		if listed, err = d.sessions.EverySession(readCtx); err != nil {
+		if listed, err = d.sessions.EverySession(ctx); err != nil {
 			return fmt.Errorf("the presence of every session: %w", err)
 		}
 		return nil
 	})
 	reads.Go(func() (err error) {
-		if held, err = d.sessions.Roles(readCtx); err != nil {
+		if held, err = d.sessions.Roles(ctx); err != nil {
 			return fmt.Errorf("the roles of every session: %w", err)
 		}
 		return nil
@@ -268,6 +280,25 @@ func (d *Direct) readSend(ctx context.Context, sessionID string) (listenerwire.R
 		return listenerwire.ResolvedSession{}, fmt.Errorf("the endpoint answered %q, and not of session %s", answer.Outcome, sessionID)
 	}
 	return *answer.Session, nil
+}
+
+// PrivateCopyRefusal is why a copy of something of the private project may not go to the session, in the
+// endpoint's word, or "" where it may.
+func PrivateCopyRefusal(ctx context.Context, sessions SessionsClient, sessionID, project string) (string, error) {
+	answer, err := sessions.Read(ctx, listenerwire.SendsResolveReadRequest{
+		ReadOnly: listenerwire.ResolveReadSend, SessionID: sessionID, Project: &project,
+	})
+	switch {
+	case err != nil:
+		return "", err
+	case answer.Outcome == listenerwire.DispatchOutcomeOutsideProjects:
+		return answer.Outcome, nil
+	case answer.Session == nil || answer.Session.SessionID != sessionID:
+		return "", fmt.Errorf("the endpoint answered %q, and not of this session", answer.Outcome)
+	case answer.Session.State == listenerwire.ResolvedGone, answer.Session.State == listenerwire.ResolvedUnknown:
+		return answer.Session.State, nil
+	}
+	return "", nil
 }
 
 func resolvedSession(read listenerwire.ResolvedSession) Session {
