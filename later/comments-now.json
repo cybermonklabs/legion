@@ -1,0 +1,1 @@
+INVALID_QUERY: limit must be absent without order=activity; with it, one integer from 1 to 100
