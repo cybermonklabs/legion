@@ -4,12 +4,12 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 import { collectRepository } from "../lib/podstore.mjs";
-import { containers, cowEnv, readerRecords, storedGenerations, storeElsewhere } from "./cow.mjs";
+import { containers, pathEnv, readerRecords, storedGenerations } from "./cow.mjs";
 import { ENGINE, HISTORY, ID, publish, REPO } from "./flow-helpers.mjs";
 import { checkoutAt, repo, run } from "./helpers.mjs";
 
 test("after a second prepare of one checkout, gc leaves one record and deletes the base of the container it replaced", async () => {
-  const e = cowEnv({ CODEGRAPH_BASES_STORE: storeElsewhere() });
+  const e = pathEnv();
   const { dir, commits } = repo(HISTORY);
   assert.equal(publish(e, dir, commits[0]).code, 0);
   const checkout = checkoutAt(dir, commits[3]);

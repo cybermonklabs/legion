@@ -11,11 +11,11 @@ import {
   cowEnv,
   head,
   POINTER_MAGIC,
+  pathEnv,
   query,
   readerRecords,
   repositoryStore,
   sha256,
-  storeElsewhere,
 } from "./cow.mjs";
 import { ENGINE, HISTORY, ID, publish } from "./flow-helpers.mjs";
 import { checkoutAt, repo, run, TOOL, tmpdir, write } from "./helpers.mjs";
@@ -111,7 +111,7 @@ function assertCowIndex(e, { checkout, log, r }) {
 }
 
 test("cow, base_ref path: the stored base is attached in staging, synced through the layer and published", async () => {
-  const e = cowEnv({ CODEGRAPH_BASES_STORE: storeElsewhere() });
+  const e = pathEnv();
   const got = await prepareCow(e);
   assert.equal(got.r.baseRef, "path");
   const { indexDir, stored } = assertCowIndex(e, got);

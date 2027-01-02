@@ -4,13 +4,13 @@
 // record. A pod step that counts such a base takes an older stored copy and fails both arms.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cowEnv, readerRecords, seedNewest, storedGenerations, storeElsewhere } from "./cow.mjs";
+import { pathEnv, readerRecords, seedNewest, storedGenerations } from "./cow.mjs";
 import { ENGINE, HISTORY, ID, publish } from "./flow-helpers.mjs";
 import { checkoutAt, repo, run } from "./helpers.mjs";
 
 // A checkout whose index reads base A (commits[0]) through the store path, with A read only by its reader record.
 function readerOfA() {
-  const e = cowEnv({ CODEGRAPH_BASES_STORE: storeElsewhere() });
+  const e = pathEnv();
   const { dir, commits } = repo(HISTORY);
   assert.equal(publish(e, dir, commits[0]).code, 0);
   const reader = checkoutAt(dir, commits[3]);

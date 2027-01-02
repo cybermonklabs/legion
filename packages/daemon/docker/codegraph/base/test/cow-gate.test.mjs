@@ -6,15 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import {
-  containers,
-  cowEnv,
-  head,
-  POINTER_MAGIC,
-  query,
-  readerRecords,
-  storeElsewhere,
-} from "./cow.mjs";
+import { containers, head, POINTER_MAGIC, pathEnv, query, readerRecords } from "./cow.mjs";
 import { ENGINE, HISTORY, ID, publish } from "./flow-helpers.mjs";
 import { checkoutAt, repo, run, tmpdir, write } from "./helpers.mjs";
 
@@ -35,7 +27,7 @@ function syncs(log) {
 }
 
 test("a stale row after the cow sync fails the check; prepare re-indexes the named file, syncs again and passes", () => {
-  const e = cowEnv({ CODEGRAPH_BASES_STORE: storeElsewhere() });
+  const e = pathEnv();
   const { checkout, log } = setup(e);
   const once = path.join(tmpdir(), "corrupted");
   const result = run(["prepare", checkout], {
@@ -57,7 +49,7 @@ test("a stale row after the cow sync fails the check; prepare re-indexes the nam
 });
 
 test("when the re-index leaves a stale row, prepare falls back to a full copy with the named files forced", () => {
-  const e = cowEnv({ CODEGRAPH_BASES_STORE: storeElsewhere() });
+  const e = pathEnv();
   const { checkout, log } = setup(e);
   const result = run(["prepare", checkout], {
     ...e,
@@ -82,6 +74,7 @@ test("when the re-index leaves a stale row, prepare falls back to a full copy wi
     "extraRows",
     "duplicateRows",
     "unreadable",
+    "integrityErrors",
   ];
   assert.deepEqual(Object.keys(r.fallback.contentCheck).sort(), [...counts].sort());
   assert.deepEqual(Object.keys(r.contentCheck).sort(), [...counts].sort());

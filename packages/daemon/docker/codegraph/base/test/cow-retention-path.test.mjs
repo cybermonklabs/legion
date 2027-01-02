@@ -1,22 +1,23 @@
 // Store gc with shared pages, path mode: the container names the store path, and prepare records that reference in the
-// store; gc keeps a base a live container names, however old it is.
+// store; gc keeps a base a live container names, however old it is, and a base whose container went for the grace
+// period (a moved checkout), then not.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { collectRepository } from "../lib/podstore.mjs";
 import {
-  cowEnv,
+  expireReaders,
+  pathEnv,
   readerRecords,
   retentionWorld,
   storedGenerations,
-  storeElsewhere,
 } from "./cow.mjs";
 import { ENGINE, ID, REPO } from "./flow-helpers.mjs";
 import { run } from "./helpers.mjs";
 
 test("gc keeps a base a live container names by path, and drops the record with the container", async () => {
-  const e = cowEnv({ CODEGRAPH_BASES_STORE: storeElsewhere() });
+  const e = pathEnv();
   const { generations, checkouts } = retentionWorld(e);
   assert.equal(readerRecords(e, ENGINE, ID).length, 3);
   await collectRepository(e.CODEGRAPH_BASES_STORE, REPO, ID);
@@ -31,8 +32,15 @@ test("gc keeps a base a live container names by path, and drops the record with 
   await collectRepository(e.CODEGRAPH_BASES_STORE, REPO, ID);
   assert.deepEqual(
     storedGenerations(e, ENGINE, ID).sort(),
+    [...generations].sort(),
+    "within the grace period, the record of a container that went keeps its base"
+  );
+  expireReaders(e);
+  await collectRepository(e.CODEGRAPH_BASES_STORE, REPO, ID);
+  assert.deepEqual(
+    storedGenerations(e, ENGINE, ID).sort(),
     generations.slice(1).sort(),
-    "CONTROL: the record of a container that is gone keeps nothing"
+    "CONTROL: past the grace period, the record of a container that went keeps nothing"
   );
   assert.equal(readerRecords(e, ENGINE, ID).length, 2);
 });

@@ -15,13 +15,16 @@
 // size of its largest base; a pod step reserves the bytes of a download under the store lock before it stages, and a
 // pod step with no usable base may download one above the limit. Holds are taken and tested only under the store lock.
 // A shared-page container that names its base by the store path (base_ref "path") has a reader record, which keeps
-// that base as a hold does while the container is in place; a base that only records read counts with those checkout
-// indexes, not toward the limit (spec v48 R19). A container with a .base hard link needs none.
+// that base as a hold does while the pointer in the container's index directory names the container, and for
+// READER_GRACE_MS after the container's path went (the checkout may have moved); a base that only records read counts
+// with those checkout indexes, not toward the limit (spec v48 R19). A container with a .base hard link needs no record:
+// its base counts with the checkout too, and deleting its store name frees no blocks.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isHeld, lockFile, processAlive, procStat, withLockFile } from "./holds.mjs";
+import { pointerNames } from "./pointer.mjs";
 import { errorReason } from "./reason.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
@@ -68,22 +71,62 @@ export function readersDir(repoDir) {
   return path.join(repoDir, "readers");
 }
 
+// How long a reader record keeps its base after its container's path is gone. The checkout may have moved: the next
+// codegraph read in it rewrites the record at the new path (codegraph-launcher.sh runs refreshReader). The time counts
+// from the record's mtime, which prepare, that rewrite and each gc pass that finds the container in use set. After it,
+// the index of a moved checkout that no read touched fails with "cgcow: base missing", and its next prepare installs
+// it again (README.md).
+export const READER_GRACE_MS = 24 * 60 * 60 * 1000;
+
+function recordFile(repoDir, container) {
+  return path.join(
+    readersDir(repoDir),
+    `${crypto.createHash("sha256").update(container).digest("hex")}.json`
+  );
+}
+
 // Records that container (its path once published) names the stored base of generation by the base's store path, as a
-// container does when the checkout and the store are on two filesystems (cgcow_attach's base_ref "path"). The record
-// keeps that base while the container exists. Called while the pod step holds that generation.
+// container does when the checkout and the store are on two filesystems (cgcow_attach's base_ref "path"). Called while
+// the pod step holds that generation.
 export function recordReader(repoDir, { generation, container }) {
-  const dir = readersDir(repoDir);
-  fs.mkdirSync(dir, { recursive: true });
-  const name = `${crypto.createHash("sha256").update(container).digest("hex")}.json`;
-  const tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
+  const file = recordFile(repoDir, container);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
   fs.writeFileSync(tmp, `${JSON.stringify({ generation, container })}\n`);
-  fs.renameSync(tmp, path.join(dir, name));
+  fs.renameSync(tmp, file);
 }
 
 // Deletes the record of container: prepare's shared-page install fell back, so the container never moved into place.
 export function forgetReader(repoDir, container) {
-  const name = `${crypto.createHash("sha256").update(container).digest("hex")}.json`;
-  fs.rmSync(path.join(readersDir(repoDir), name), { force: true });
+  fs.rmSync(recordFile(repoDir, container), { force: true });
+}
+
+// Rewrites the record of container at its current path after its checkout moved. A container's file name holds the
+// layer's random id for it, so a record of that name at another path is this container's older record, and goes.
+export function refreshReader(repoDir, { generation, container }) {
+  for (const { file, record } of readerRecords(repoDir))
+    if (
+      typeof record?.container === "string" &&
+      record.container !== container &&
+      path.basename(record.container) === path.basename(container)
+    )
+      fs.rmSync(file, { force: true });
+  recordReader(repoDir, { generation, container });
+}
+
+// Deletes the records, under every engine of the repository, of the containers in indexDir other than keep: prepare
+// published an index there that replaced them, or a prepare died before it published them.
+export function forgetReadersIn(root, repo, repositoryId, indexDir, keep = null) {
+  for (const engineHash of engineHashes(root))
+    for (const { file, record } of readerRecords(
+      repositoryDir(root, engineHash, repo, repositoryId)
+    ))
+      if (
+        typeof record?.container === "string" &&
+        path.dirname(record.container) === indexDir &&
+        record.container !== keep
+      )
+        fs.rmSync(file, { force: true });
 }
 
 // The reader records of a repository and engine: [{ file, record }], record null where the file does not parse.
@@ -104,22 +147,41 @@ function readerRecords(repoDir) {
     });
 }
 
-// Whether a reader record names generation for a container that is in place. The store serves the checkouts of one pod
-// (or one host), so each container path means the same file to gc as to the pod step that recorded it.
+// What a record's container does with its base: "live" while the pointer in its directory names it; "moved" while its
+// path is gone and the record was written or seen live less than READER_GRACE_MS ago; else null, also for a container
+// in place that no pointer names (an index replaced it, or a prepare died before it moved the pointer). The store
+// serves the checkouts of one pod (or one host), so each container path means the same file to gc as to the pod step.
+function readerState({ file, record }, now = Date.now()) {
+  if (typeof record?.container !== "string") return null;
+  if (fs.existsSync(record.container)) return pointerNames(record.container) ? "live" : null;
+  try {
+    return now - fs.statSync(file).mtimeMs < READER_GRACE_MS ? "moved" : null;
+  } catch {
+    return null;
+  }
+}
+
+// Whether a reader record names generation for a container that reads it (readerState).
 function isRead(repoDir, generation) {
   return readerRecords(repoDir).some(
-    ({ record }) => record?.generation === generation && fs.existsSync(record.container)
+    (entry) => entry.record?.generation === generation && readerState(entry) !== null
   );
 }
 
-// Deletes the reader records whose container is not in place and whose generation nobody holds; the caller holds the
-// store lock. A pod step writes its record before it moves the container into place, and holds the generation until
-// then, so a record is not deleted in that interval.
+// Deletes the reader records that keep nothing, and sets the mtime of each live one; the caller holds the store lock.
+// The hold is read first: a pod step holds the generation while it writes its record and publishes the pointer that
+// names its container, and ends the hold after that, so a record whose generation gc finds not held is one that a
+// pointer named before gc read its container, or one that no pointer will name.
 function dropReaders(repoDir) {
-  for (const { file, record } of readerRecords(repoDir)) {
-    if (record && (fs.existsSync(record.container) || isHeld(holdPath(repoDir, record.generation))))
-      continue;
-    fs.rmSync(file, { force: true });
+  const now = new Date();
+  for (const entry of readerRecords(repoDir)) {
+    if (entry.record && isHeld(holdPath(repoDir, entry.record.generation))) continue;
+    const state = readerState(entry, now.getTime());
+    if (state === "live")
+      try {
+        fs.utimesSync(entry.file, now, now);
+      } catch {}
+    if (state === null) fs.rmSync(entry.file, { force: true });
   }
 }
 
@@ -293,13 +355,15 @@ function stagingOf(repoDir) {
 // limit; the largest raw base. isWithdrawn(root, repo, repositoryId, engineHash, generation) reads the withdrawal marks
 // (R20). A base's reads: heldByCommand, a running command's hold; readByRecord(repoDir, base), a shared-page checkout
 // index that reads it through a reader record (recordReads). held, either read, is what R5 and its v46 exception
-// test. counted: spec v48 R19 counts a base that only reader records read as part of those checkout indexes, not
-// toward the store limit, also when it is its engine's newest base; bytes sums the counted bases and the staging.
+// test. readByLink(repoDir, base): a shared-page checkout index reads it through a hard link (linkReads); it holds
+// nothing, since gc may delete the store's name while the link keeps the blocks. counted: spec v48 R19 counts a base
+// that only checkout indexes read (by record or by link) as part of those indexes, not toward the store limit, also
+// when it is its engine's newest base; bytes sums the counted bases and the staging.
 export function repositoryState(
   root,
   repo,
   repositoryId,
-  { isWithdrawn = notWithdrawn, readByRecord = recordReads } = {}
+  { isWithdrawn = notWithdrawn, readByRecord = recordReads, readByLink = linkReads } = {}
 ) {
   const bases = [];
   const staging = [];
@@ -320,6 +384,7 @@ export function repositoryState(
       } catch {}
       const heldByCommand = isHeld(holdPath(repoDir, b.generation));
       const byRecord = readByRecord(repoDir, b);
+      const byLink = readByLink(repoDir, b);
       const isNewest = b.generation === newest;
       bases.push({
         ...b,
@@ -331,8 +396,9 @@ export function repositoryState(
         withdrawn: withdrawn.has(b.generation),
         heldByCommand,
         readByRecord: byRecord,
+        readByLink: byLink,
         held: heldByCommand || byRecord,
-        counted: !(byRecord && !heldByCommand),
+        counted: !((byRecord || byLink) && !heldByCommand),
       });
     }
     for (const s of stagingOf(repoDir)) {
@@ -353,9 +419,19 @@ function notWithdrawn() {
   return false;
 }
 
-// Whether a reader record in <repoDir>/readers names base for a shared-page container that is in place.
+// Whether a reader record in <repoDir>/readers names base for a shared-page container that reads it.
 function recordReads(repoDir, base) {
   return isRead(repoDir, base.generation);
+}
+
+// Whether a checkout's shared-page container reads base through a hard link of its database (the .base that
+// cgcow_attach makes for base_ref "link"). The store's bases are never linked otherwise.
+function linkReads(_repoDir, base) {
+  try {
+    return fs.statSync(base.db).nlink > 1;
+  } catch {
+    return false;
+  }
 }
 
 // One gc pass over a repository; the caller holds its store lock. Deletes each base that is neither the newest of its
@@ -393,7 +469,8 @@ export function collectLocked(
   }
   // Spec v46 R5's exception: while the store is over R19's limit, the bases of engines other than gc's own that no
   // checkout index or running command reads (held, the same test as above) go, oldest first, until the store is within
-  // the limit, twice the largest raw base left. Only other engines' bases go, so gc's own engine keeps its newest.
+  // the limit, twice the largest raw base left. Only other engines' bases go, so gc's own engine keeps its newest. A
+  // base that does not count (a checkout links it) stays: deleting its name frees no counted bytes.
   if (engineHash) {
     const over = repositoryState(root, repo, repositoryId, { isWithdrawn });
     const left = new Set(over.bases);
@@ -401,7 +478,7 @@ export function collectLocked(
       2 * Math.max(0, ...[...left].map((b) => Math.max(b.raw, b.entry?.raw?.size ?? 0)));
     let usage = over.bytes;
     const others = over.bases
-      .filter((b) => b.engineHash !== engineHash && !b.held)
+      .filter((b) => b.engineHash !== engineHash && !b.held && b.counted)
       .sort((x, y) => newerFirst(y.entry, x.entry));
     for (const base of others) {
       if (usage <= limit()) break;
@@ -489,6 +566,7 @@ export async function storeState(root, { isWithdrawn, waitSeconds } = {}) {
           held: b.held,
           heldByCommand: b.heldByCommand,
           readByRecord: b.readByRecord,
+          readByLink: b.readByLink,
           counted: b.counted,
           bytes: b.bytes,
         })),
@@ -567,12 +645,16 @@ export async function claimCandidate({
       let usage = state.bytes;
       // The bases c may evict, in the order it evicts them: first the bases of c's engine that are older than c, then the
       // bases of other engines (R19 counts every engine; R5 binds gc, not the pod step), each group oldest first. A base
-      // that a read holds, and a base of c's engine that is newer than c, stay.
+      // that a read holds, a base of c's engine that is newer than c, and a base that does not count (a checkout links
+      // it, so deleting its name frees no counted bytes and no blocks) stay.
       const other = (b) => (b.engineHash === engineHash ? 0 : 1);
       const evictable = state.bases
         .filter(
           (b) =>
-            !b.held && b.generation !== generation && (other(b) || newerFirst(c.entry, b.entry) < 0)
+            !b.held &&
+            b.counted &&
+            b.generation !== generation &&
+            (other(b) || newerFirst(c.entry, b.entry) < 0)
         )
         .sort((x, y) => other(x) - other(y) || newerFirst(y.entry, x.entry));
       let evict = [];

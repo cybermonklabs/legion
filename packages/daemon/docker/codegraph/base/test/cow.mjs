@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { READER_GRACE_MS } from "../lib/podstore.mjs";
 import { ENGINE, HISTORY, ID, publish } from "./flow-helpers.mjs";
 import { checkoutAt, env, FAKE_CLI, HERE, repo, run, tmpdir } from "./helpers.mjs";
 import { newest, seedDirect } from "./store-helpers.mjs";
@@ -53,6 +54,16 @@ export function storeElsewhere() {
 // A row's environment with the layer installed; the pod store is on the checkouts' filesystem unless extra says not.
 export function cowEnv(extra = {}) {
   return env({ CODEGRAPH_BASE_CGCOW_DIR: layerDir(), ...extra });
+}
+
+// A row's environment with the layer installed and the pod store elsewhere (base_ref "path"). /dev/shm is small in
+// some sandboxes (CI's), so the store keeps no free-space reserve there: the rows' bases are a few KiB.
+export function pathEnv(extra = {}) {
+  return cowEnv({
+    CODEGRAPH_BASES_STORE: storeElsewhere(),
+    CODEGRAPH_BASES_RESERVE_BYTES: "0",
+    ...extra,
+  });
 }
 
 // The fake CLI's query in checkout, with the layer loaded unless bare: { code, out }.
@@ -115,6 +126,14 @@ export function readerRecords(e, engine, id) {
         .filter((n) => n.endsWith(".json"))
         .map((n) => JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")))
     : [];
+}
+
+// Sets the mtime of every reader record of the repository to just past the grace period (READER_GRACE_MS), as if gc
+// last saw each live that long ago: a record whose container path is gone then keeps nothing.
+export function expireReaders(e, engine = ENGINE, id = ID) {
+  const dir = path.join(repositoryStore(e, engine, id), "readers");
+  const then = new Date(Date.now() - READER_GRACE_MS - 60_000);
+  for (const name of fs.readdirSync(dir)) fs.utimesSync(path.join(dir, name), then, then);
 }
 
 // Puts the newest published base into the store, as another pod step's download leaves it. Returns its generation.

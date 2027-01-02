@@ -152,10 +152,21 @@ intercept=$libexec/codegraph-base/intercept
 listed() {
 	[ -x "$base" ] && [ -x "$intercept" ] && "$base" classify --refresh "$1" > /dev/null 2>&1
 }
+# reader DIR: keeps the pod store's base of a shared-page index at DIR that names its base by the store's path, after
+# the checkout moved (INFRA-6812). Its base-reader file holds the path of DIR when codegraph-base wrote the reader
+# record that keeps the base; reading it is a shell builtin, and codegraph-base rewrites the record only when the
+# path differs. Its failure does not stop the read.
+reader() {
+	[ -f "$1/base-reader" ] && [ -x "$base" ] || return 0
+	recorded=
+	IFS= read -r recorded < "$1/base-reader" || :
+	[ "$recorded" = "$1" ] || "$base" reader "$1" > /dev/null 2>&1 || :
+}
 # prepare DIR: before a command that reads the index of the checkout at DIR, when its top level has no index and
 # codegraph-base lists it, runs intercept's init of the top level under the build lock, with
 # CODEGRAPH_BASE_INTERCEPT_READ: intercept decides again under the lock, and in a checkout that it then finds unlisted
-# runs nothing (10), since a read never builds. Returns intercept's status, or 0 when it did not run.
+# runs nothing (10), since a read never builds. Returns intercept's status, or 0 when it did not run. With an index, it
+# runs reader on it.
 prepare() {
 	if ! top=$(git -C "$1" rev-parse --show-toplevel 2> /dev/null) || [ -z "$top" ]; then
 		return 0
@@ -164,7 +175,11 @@ prepare() {
 	case $name in
 	. | *..* | */* | *\\*) name=.codegraph ;;
 	esac
-	if [ -e "$top/$name/codegraph.db" ] || ! command -v python3 > /dev/null || ! listed "$top"; then
+	if [ -e "$top/$name/codegraph.db" ]; then
+		reader "$top/$name"
+		return 0
+	fi
+	if ! command -v python3 > /dev/null || ! listed "$top"; then
 		return 0
 	fi
 	CODEGRAPH_BASE_INTERCEPT_READ=1 python3 -I "$libexec/codegraph-build-lock.py" "$intercept" init --yes "$top"
