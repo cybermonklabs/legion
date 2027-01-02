@@ -8,14 +8,42 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // Operations is the module's set.
 var Operations = routing.NewSet("tokens", routing.Policy{
 	Resource: "tokens", Key: "{id}", Versions: routing.OnlyV2,
+})
+
+// Pages orders the list: newest first, and by id where two tokens are of one moment.
+var Pages = resource.PagedBy(keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset.Column{
+	{SQL: "created_at", Type: keyset.Time, Descending: true},
+	{SQL: "id::uuid", Type: keyset.UUID, Descending: true},
+}})
+
+var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
+	Huma: huma.Operation{
+		Method: http.MethodGet,
+		Path:   "/tokens",
+		Description: "The caller's own personal tokens, newest first. A revoked token stays in the list, with its revoked_at. " +
+			"A request made with a token leaves out each other token that lists a project which the request may not see.",
+	},
+	Policy: routing.Policy{
+		Kind:       routing.KindCollection,
+		Caller:     routing.Caller{Kind: routing.CallerPerson},
+		Sight:      routing.SightOwn,
+		OwnerRules: []ownerrule.Rule{ownerrule.ManagesPersonalTokens},
+		Read:       routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+		List:       resource.Bounds,
+		Orders:     Pages.Orders(),
+		Refusals:   Pages.Refusals(),
+	},
 })
 
 var Create = routing.Declare(Operations, routing.Operation[CreateInput, CreateAnswer]{
@@ -71,6 +99,13 @@ var (
 	scopeNotHeld    = apicode.Refusal{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired}
 	projectsMissing = apicode.Refusal{Condition: apicode.TokenProjectsMissing, Code: apicode.ProjectsRequired}
 )
+
+type ListInput struct {
+	routing.Chain
+	resource.TokenPage
+}
+
+type ListAnswer struct{ Body dispatchwire.List[Token] }
 
 type CreateInput struct {
 	routing.Chain
