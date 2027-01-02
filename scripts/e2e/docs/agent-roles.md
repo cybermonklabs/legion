@@ -15,6 +15,7 @@ There, a line that begins with `go` needs Go and no copy of the system.
 
 [`agent-roles-client.ts`](../agent-roles-client.ts) runs in the agent's pod, on the socket that the launcher opens for more ACP clients.
 It reads the conversation, writes messages as a person, and reads the name that the program gives itself.
+An agent in a turn refuses a message of a person, so the client sends the message again when that turn is over.
 That name must be exactly the one of the program.
 For another program than `claude`, `codex` and `omp`, `AGENT_ROLES_AGENT_NAME` gives it.
 So the script needs no code for the files of one program.
@@ -29,12 +30,16 @@ In a longer script it counts only behind `cd`, `export`, `set`, `true` or `:`, w
 In a list with `;` or a pipe the text does not show whether an earlier command failed, so the script also judges the effect of each operation where the daemon, Dispatch or another agent recorded it.
 
 [`staging-run.ts`](staging-run.md) makes, starts and cleans up the issue of each case.
-The issue texts are in `scripts/e2e/agent-roles-texts/`: `whole-issue.md` for the case of that name, `talk.md` for every other case with an issue.
+The issue texts are in `scripts/e2e/agent-roles-texts/`: `whole-issue.md` for the case of that name, `waits.md` for `envoy`, `role-mail`, `same-conversation` and `model-errors`, and `talk.md` for every other case with an issue.
+With `waits.md` the implementer keeps its task open, because an agent whose task is done gets no new conversation, and does not start again when its operator stops and retries it.
 
 The script finds the daemon by its namespace and its Deployment.
 It finds the pod of the issue by the label `legion.dev/issue`, and the pod of the controller by `legion.dev/role=controller` and `legion.dev/project`.
 It needs exactly one running pod for each.
 The agents of the issue run in the container `roles`, the controller in the container `controller`, and both containers have Bun.
+An agent that starts while the pod runs takes a free place of it, and its directory has the name of that place.
+The script finds the place of a role in the daemon's claims, and stays with that agent when a second one of the role starts.
+It takes an implementer that has run for 90 seconds, because Legion stops one that started just before the architect registered the plan.
 
 The script finds out what the system can do, and keeps no list of it:
 
@@ -59,13 +64,13 @@ When a command gets another name, change it there.
 |Case|What the script does|What it judges|
 |---|---|---|
 |`whole-issue`|It asks the daemon about each role, and works one issue to its merge. By message, it asks the architect to accept, to change the plan and to stop one task, and the controller to pause, resume, compact and restart|Each role ran on the program. The agent whose session sent the report of a task has the task's whole text in its conversation, and ran `dispatch report` after that text and before the text of any other task. The pull request is merged, each operation has its effect, and the agent used the command for it|
-|`envoy`|It asks the implementer to find the architect, to write to it, to take a role, to read its inbox and to follow a topic. The architect writes to the role and to the topic|The architect's conversation has the message, as one of the implementer and not as a notice of Dispatch. The implementer has those to its role and its topic, and each command of the architect that sent one has that role or topic as its destination, which is the first word after the command's own name. If one went another way, the operation is `UNKNOWN`|
+|`envoy`|It asks the implementer to find the architect, to write to it, to claim its role, to read its inbox and to follow a topic. Its role is the one that Legion gave it, because Envoy refuses it any other. The architect writes to the role and to the topic|The architect's conversation has the message, as one of the implementer and not as a notice of Dispatch. The implementer has those to its role and its topic, and each command of the architect that sent one has that role or topic as its destination, which is the first word after the command's own name. If one went another way, the operation is `UNKNOWN`|
 |`questions`|It has the agent start a subagent, compacts it, and tries to turn the plan mode on|No model request before the compaction, after it or of the subagent has the question tool, the implementer itself asked in Dispatch, and the launcher refuses the plan mode with the answer that is for that alone|
 |`same-conversation`|It tells the agent a word, stops it and starts it again, and has the controller compact it|The conversation is the same, and the agent gives the word each time without a tool|
 |`model-errors`|The model answers 529 until the last try, three times: plainly, with the daemon down for one try, and with a new pod between two tries. Then it answers 429, and then 401|The gateway has an answer 529 to the same agent for each try, each try names that status as its reason, the number of tries is the same in the three runs, the architect is told once each time with the error (a second message that names neither the error nor the agent is not seen), and both refusals have their reason in the daemon's record: 429 from the provider, and the failed authentication from the adapter|
 |`model-and-cost`|It has the implementer end a few turns|The daemon has each completed turn of the implementer's conversation, with the model of the configuration and a cost, and the gateway has a request with that model in the time of the turn|
 |`missing-capability`|It takes one entry after another out of the program's configuration file|The program does not start, and the error names the entry. Without `session/load`, the architect does not start|
-|`role-mail`|`moved`: it gives the implementer a new conversation, while another session claims its role each second without force. The other runs are those of the test `TestRoleMail`|The implementer's newest session has the role at the end. The other session never got it, and at least one of its claims came after the old `envoy-agent` ended and before the new session had the role. Each test ran to its end and passed|
+|`role-mail`|`moved`: it gives the implementer a new conversation, while another session claims its role each second without force. `dead`: it ends the implementer's pod from outside, so that nobody stops its session at Envoy, has Legion give it a new conversation, and writes to its role as soon as that conversation is there. `moved` and `dead` share one issue when both run. The other runs are those of the test `TestRoleMail`|`moved`: the implementer's newest session has the role at the end. The other session never got it, and at least one of its claims came after the old `envoy-agent` ended and before the new session had the role. `dead`: the daemon saw the pod end from outside, the old session was still registered at Envoy when the message was sent, and the message is in the new conversation at most 120 seconds after it was sent. For up to 300 seconds Envoy takes the dead session for a live one, and a message that comes only after that does not count. Each test ran to its end and passed|
 |`fourth-program`|It asks the daemon about the program with its one new file and without it, and a person watches the agent, writes to it and stops a turn. It stops waiting for the implementer when the daemon ends the implementer's claim because the launcher refused its start|The daemon takes the program with the file and refuses it without, its configuration names a file with the same content, no file of ours names the program, the report counts, and the live view shows, writes and stops. A start that the launcher refused fails the case with the launcher's own words; an implementer that is only late stays unknown|
 
 A turn that fails its authentication is refused by the ACP adapter and not by the provider, so the status 401 stands for a refusal of the adapter.
