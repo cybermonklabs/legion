@@ -2,10 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -54,6 +60,89 @@ func holdServingRegistry(t *testing.T, db *store.Store) func() {
 	}
 }
 
+type lineOutput func([]byte) (int, error)
+
+func (o lineOutput) Write(line []byte) (int, error) { return o(line) }
+
+func lineOutcomeCounts(t *testing.T, registry *metrics.Registry) map[string]float64 {
+	t.Helper()
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	counts := map[string]float64{}
+	for line := range strings.Lines(response.Body.String()) {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), accesslog.LinesMetric+"{")
+		if !ok {
+			continue
+		}
+		labels, value, ok := strings.Cut(rest, "} ")
+		count, err := strconv.ParseFloat(value, 64)
+		if !ok || err != nil {
+			t.Fatalf("read the sample %q: %v", line, err)
+		}
+		counts["{"+labels+"}"] = count
+	}
+	return counts
+}
+
+func observedLineOutcomes(t *testing.T) []string {
+	t.Helper()
+	registry := metrics.New()
+	counter := registry.NewCounter(accesslog.LinesMetric, "lines offered in this test")
+	scenarios := []struct {
+		name string
+		run  func()
+	}{
+		{"a line its output takes", func() {
+			lines := accesslog.NewLines(io.Discard, slog.DiscardHandler, counter, 4, 1<<10)
+			_, _ = lines.Write([]byte("taken\n"))
+			lines.Close(time.Minute)
+		}},
+		{"a line its output refuses", func() {
+			refusing := lineOutput(func([]byte) (int, error) { return 0, errors.New("refused") })
+			lines := accesslog.NewLines(refusing, slog.DiscardHandler, counter, 4, 1<<10)
+			_, _ = lines.Write([]byte("refused\n"))
+			lines.Close(time.Minute)
+		}},
+		{"a line offered after Close", func() {
+			lines := accesslog.NewLines(io.Discard, slog.DiscardHandler, counter, 4, 1<<10)
+			lines.Close(time.Minute)
+			_, _ = lines.Write([]byte("late\n"))
+		}},
+		{"a line held in a Write past Close's bound", func() {
+			entered, release := make(chan struct{}), make(chan struct{})
+			blocking := lineOutput(func(line []byte) (int, error) {
+				close(entered)
+				<-release
+				return len(line), nil
+			})
+			lines := accesslog.NewLines(blocking, slog.DiscardHandler, counter, 4, 1<<10)
+			_, _ = lines.Write([]byte("held\n"))
+			<-entered
+			lines.Close(time.Millisecond)
+			close(release)
+		}},
+	}
+	var observed []string
+	for _, scenario := range scenarios {
+		before := lineOutcomeCounts(t, registry)
+		scenario.run()
+		moved := map[string]float64{}
+		for labels, count := range lineOutcomeCounts(t, registry) {
+			if by := count - before[labels]; by != 0 {
+				moved[labels] = by
+			}
+		}
+		if len(moved) != 1 || slices.Collect(maps.Values(moved))[0] != 1 {
+			t.Fatalf("%s moved %s by %v, want one label set by 1", scenario.name, accesslog.LinesMetric, moved)
+		}
+		observed = append(observed, slices.Collect(maps.Keys(moved))...)
+	}
+	if distinct := slices.Compact(slices.Sorted(slices.Values(observed))); len(distinct) != len(scenarios) {
+		t.Fatalf("the %d scenarios counted %v, want %d different label sets", len(scenarios), observed, len(scenarios))
+	}
+	return observed
+}
+
 func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -64,12 +153,8 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
 	scrape := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
-	outcomes := accesslog.Outcomes()
-	if len(outcomes) == 0 {
-		t.Fatalf("accesslog declares no outcome of %s", accesslog.LinesMetric)
-	}
-	for _, outcome := range outcomes {
-		sample := accesslog.LinesMetric + `{outcome="` + outcome + `"} 0`
+	for _, labels := range observedLineOutcomes(t) {
+		sample := accesslog.LinesMetric + labels + " 0"
 		if !strings.Contains(scrape, sample+"\n") {
 			t.Errorf("the first scrape while prerequisites are missing has no zero sample %s:\n%s", sample, scrape)
 		}

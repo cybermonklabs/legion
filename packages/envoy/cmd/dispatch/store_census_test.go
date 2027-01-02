@@ -112,6 +112,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	requireTheCensusWritesNothing(t, ctx, databaseURL, func(readOnly string) {
 		report := runStoreCensus(t, readOnly)
 		requireEveryKindCarriesAPopulation(t, report, declaredCensusKinds(t))
+		requireTheInventorysKindsAreCounted(t, report, inventory)
 		requireTheLongRoleIsCountedPastTheBound(t, report)
 		requireTheOlderAndThisBuildsRoles(t, report)
 	})
@@ -997,6 +998,25 @@ func requireEveryKindCarriesAPopulation(t *testing.T, report []kindCensus, decla
 	}
 	if populated == 0 {
 		t.Errorf("the census read no kind that every store holds rows of, so this run proves nothing")
+	}
+}
+
+func requireTheInventorysKindsAreCounted(t *testing.T, report []kindCensus, inventory []inventoryRow) {
+	t.Helper()
+	held := map[string]int{}
+	for _, row := range inventory {
+		held[row.Kind]++
+	}
+	requireADenominator(t, "the kinds the inventory holds rows of", len(held))
+	for kind, rows := range held {
+		at := slices.IndexFunc(report, func(read kindCensus) bool { return read.kind == kind })
+		switch {
+		case at < 0:
+			t.Errorf("the inventory holds %d row(s) of kind %s, and the census printed no line for it", rows, kind)
+		case report[at].rows == 0 || report[at].nodes == 0:
+			t.Errorf("the inventory holds %d row(s) of kind %s, and the census read %d row(s) and %d node(s) of it",
+				rows, kind, report[at].rows, report[at].nodes)
+		}
 	}
 }
 

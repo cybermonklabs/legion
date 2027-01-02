@@ -382,6 +382,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     ":dispatch_test_nats_down",
     ":dispatch_test_worker_alone",
     ":dispatch_test_plain",
+    "//docs/site:src/content/docs/dispatch/running-dispatch.md",
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/dispatchlog:testdata/json.stderr",
     "//packages/envoy/dispatchlog:testdata/text.stderr",

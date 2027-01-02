@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -93,19 +93,73 @@ func requireAuthSeriesStatus(t *testing.T, process *dispatchProcess, method, pat
 	}
 }
 
+var runningDispatchPage = filepath.Join("..", "..", "..", "..", "docs", "site", "src", "content", "docs", "dispatch", "running-dispatch.md")
+
+func authSeriesStatedBounds(t *testing.T) []float64 {
+	t.Helper()
+	page, err := os.ReadFile(runningDispatchPage)
+	if err != nil {
+		t.Fatalf("read the operator page: %v", err)
+	}
+	for paragraph := range strings.SplitSeq(string(page), "\n\n") {
+		if !strings.HasPrefix(paragraph, "`"+authSeriesMetric+"` is a histogram") {
+			continue
+		}
+		for line := range strings.Lines(paragraph) {
+			listed, ok := strings.CutPrefix(line, "The buckets are ")
+			if !ok {
+				continue
+			}
+			var bounds []float64
+			for i, part := range strings.Split(listed, "`") {
+				if i%2 == 0 {
+					continue
+				}
+				bound, err := strconv.ParseFloat(part, 64)
+				if err != nil {
+					t.Fatalf("read the bound %q in %q: %v", part, line, err)
+				}
+				bounds = append(bounds, bound)
+			}
+			if len(bounds) == 0 {
+				t.Fatalf("%s states no bound in %q", runningDispatchPage, line)
+			}
+			slices.Sort(bounds)
+			return bounds
+		}
+	}
+	t.Fatalf("%s states no buckets of %s", runningDispatchPage, authSeriesMetric)
+	return nil
+}
+
 func requireAuthSeriesBuckets(t *testing.T, process *dispatchProcess, name string) {
 	t.Helper()
+	stated := authSeriesStatedBounds(t)
 	read := readAuthSeries(t, process)
 	t.Logf("%s's GET /metrics, the lines of %s:\n%s", name, authSeriesMetric, strings.Join(read.lines, "\n"))
 	if len(read.counts) == 0 {
 		t.Errorf("%s's GET /metrics holds no %s count", name, authSeriesMetric)
 	}
 	for label := range read.counts {
-		for _, bound := range requestkit.AuthSecondsBuckets() {
-			bucket := fmt.Sprintf(`%s_bucket{credential=%q,le="%g"}`, authSeriesMetric, label, bound)
-			if !slices.ContainsFunc(read.lines, func(line string) bool { return strings.HasPrefix(line, bucket+" ") }) {
-				t.Errorf("%s's GET /metrics holds no line %s", name, bucket)
+		prefix := fmt.Sprintf(`%s_bucket{credential=%q,le="`, authSeriesMetric, label)
+		var served []float64
+		for _, line := range read.lines {
+			rest, ok := strings.CutPrefix(line, prefix)
+			if !ok {
+				continue
 			}
+			le, _, _ := strings.Cut(rest, `"`)
+			if le == "+Inf" {
+				continue
+			}
+			bound, err := strconv.ParseFloat(le, 64)
+			if err != nil {
+				t.Fatalf("read the bucket line %q: %v", line, err)
+			}
+			served = append(served, bound)
+		}
+		if slices.Sort(served); !slices.Equal(served, stated) {
+			t.Errorf("%s's %s{credential=%q} has the finite buckets %v, want the %v %s states", name, authSeriesMetric, label, served, stated, runningDispatchPage)
 		}
 	}
 }

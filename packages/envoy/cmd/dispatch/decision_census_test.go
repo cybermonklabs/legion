@@ -136,6 +136,12 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 			requireCensusLine(t, printed, kind.Kind, true)
 		}
 	}
+	for kind, table := range map[string]string{"comment": "comments", "block": "document_blocks", "block_ref": "block_refs"} {
+		if rows := migrateRead[int](t, database, `select count(*) from `+table); rows == 0 {
+			t.Errorf("the seeded database holds no row in %s, so the census line of %s proves nothing", table, kind)
+		}
+		requireCensusLine(t, printed, kind, true)
+	}
 	for _, line := range []string{
 		"census: store-only kind=copied_from tuples=1 unresolved=0 left_out=0\n",
 		"census: store-only kind=moved_to tuples=0 unresolved=0 left_out=0\n",
