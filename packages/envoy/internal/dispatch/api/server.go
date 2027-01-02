@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/acpview"
+	"github.com/sjawhar/envoy/internal/dispatch/activityexperiment"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apiaccess2 "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -181,6 +182,8 @@ type DepsInput struct {
 	Clock clock.Clock
 	// Telemetry reads the event store's views; nil reads none. See Deps.Telemetry.
 	Telemetry *telemetry.Reader
+	// ActivityExperiments turns GET /api/v2/activity with by=experiment on (DISPATCH_ACTIVITY_EXPERIMENTS).
+	ActivityExperiments bool
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
 	Logger *slog.Logger
@@ -311,7 +314,9 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		Clock:                    input.Clock,
 		CheckInClockHook:         core.CheckInClockOf(input.Clock),
 		Telemetry:                input.Telemetry,
-		Logger:                   input.Logger,
+		ActivityDeps: core.ActivityDeps{ActivityExperiments: input.ActivityExperiments,
+			ActivityExperimentReader: activityexperiment.Reader(activityexperiment.TelemetryStore(input.Telemetry))},
+		Logger: input.Logger,
 	}
 	deps.SetMergeBot(input.Store)
 	return deps, nil

@@ -112,6 +112,7 @@ type bootConfig struct {
 	invocationsBootConfig
 	pushBootConfig
 	ConversationTreeOff bool
+	ActivityExperiments bool
 	SessionCopyForm     subjectnames.SessionCopyForm
 	RecipientsByLookup  bool
 }
