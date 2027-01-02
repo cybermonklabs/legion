@@ -15,6 +15,10 @@ const writeTries = 5
 
 const laterUnreadable = time.Minute
 
+// laterBeforeLeases is the wait in the answer to a session's own claim of a role that a listener serves: its
+// lease is not live until the role's group has moved, which takes longer than a few seconds.
+const laterBeforeLeases = time.Minute
+
 var errContended = errors.New("another write of the lease came first each time")
 
 // Options are what an engine has beside its stores. The engines of one process share their Signals, since a

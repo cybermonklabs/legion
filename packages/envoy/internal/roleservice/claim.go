@@ -8,13 +8,18 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// Claim gives by the role, or says who holds it.
+// Claim gives by the role, or says who holds it. A session's own claim of a role that a listener serves waits
+// laterBeforeLeases; one that a listener passed on waits as every other unavailable answer.
 func (e *Engine) Claim(ctx context.Context, by rolelease.Caller, ask native.RoleClaimRequest) native.RoleClaimAnswer {
 	answer, err := e.claim(ctx, by, ask)
-	if err != nil {
-		return native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: e.later(ctx, native.RoleCallVerbClaim, ask.Role, err)}
+	if err == nil {
+		return answer
 	}
-	return answer
+	wait := e.later(ctx, native.RoleCallVerbClaim, ask.Role, err)
+	if errors.Is(err, ErrListenerServes) && by.Context != "" {
+		wait = uint64(laterBeforeLeases.Milliseconds())
+	}
+	return native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: wait}
 }
 
 func (e *Engine) claim(ctx context.Context, by rolelease.Caller, ask native.RoleClaimRequest) (native.RoleClaimAnswer, error) {

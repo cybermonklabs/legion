@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The role service answers a session's own claim of a role that a listener serves `unavailable`
+  with `retry_after_ms` 60000, and stores nothing. Before, the wait was 5 seconds, so a native
+  session claimed every few seconds until the role's group moved. A claim that a listener passed
+  on still waits 5 seconds.
+time: 2027-01-02T04:25:27Z
+custom:
+    Issue: INFRA-9380

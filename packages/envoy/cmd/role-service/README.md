@@ -183,6 +183,7 @@ The roles are in two groups, the small one, whose record lists its roles, and th
 Each group's record (`roles.Group`) names a side:
 
 - `listener`: this service passes a send and a `read` on to a listener, and every other call about a role hears `unavailable`.
+  A session's own claim hears `unavailable` with `retry_after_ms` 60000 and stores nothing: the role's lease is not live until its group has moved, and the native host claims again a minute later.
   What a listener passed on goes to no second listener: a send, a claim, a release or a `read` of one hears `unavailable`, and nothing is stored or changed.
 
 - `moving`, or no record that counts: neither side takes anything, and each send and each call about a role hears `unavailable`.
