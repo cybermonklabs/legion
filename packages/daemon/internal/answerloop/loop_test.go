@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
@@ -1113,6 +1114,99 @@ func (r *rig) rowConversation(session, location string) {
 		Harness: runtime.BackendOmp, Location: location, StartedAt: testNow, RecordedAt: testNow,
 	}); err != nil {
 		r.t.Fatal(err)
+	}
+}
+
+// Under runtime actors the daemon's config names the conversation store by the login it sends each
+// actor (runtime.actors.daemon_session_dsn_file), and the loop dials the database that file names:
+// the engine is handed the session's newest row, which only a read of that database can find. The
+// config is loaded from a legion.yaml whose daemon_session_dsn_file is the file of a real database.
+func TestUnderRuntimeActorsTheLoopReadsConversationsWhereTheActorsSessionLoginPoints(t *testing.T) {
+	const kept = "01a1f5de-4835-7667-b005-e99e3e17ed01"
+	const sessions = "/home/legion/.omp/profiles/legion/agent/sessions"
+	older := sessions + "/--workspace-legion-9--/2026-10-26T00-00-00-000Z_" + kept + ".jsonl"
+	newest := sessions + "/--workspace-legion-9-resumed--/2026-10-26T01-00-00-000Z_" + kept + ".jsonl"
+	_, dsnFile := sessionTable(t, "legion_answerloop_actors_test", map[string]time.Time{older: testNow, newest: testNow.Add(time.Hour)})
+
+	dir := t.TempDir()
+	routes := "providers:\n  anthropic:\n    baseUrl: https://gateway.internal.example/anthropic\n    api: anthropic-messages\n" +
+		"    models: [{id: claude-opus-5-5, name: Claude Opus 5.5}]\n"
+	if err := os.WriteFile(filepath.Join(dir, "models.yml"), []byte(routes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legion := `project: DEMO
+state_dir: /var/lib/legion
+postgres_dsn: postgres://legion@127.0.0.1:5432/legion
+dispatch_url: http://127.0.0.1:8080
+dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
+projects:
+  DEMO: {}
+gates:
+  design: root-issues
+github_apps:
+  implement: {app_id: "1", private_key: implement-test-key}
+  review: {app_id: "2", private_key: review-test-key}
+nats_urls: [nats://127.0.0.1:4222]
+daemon_url: https://legion.demo.internal
+tls_cert_file: /etc/legion/tls/tls.crt
+tls_key_file: /etc/legion/tls/tls.key
+runtime:
+  actors:
+    api_address: https://substrate.internal.example:8443
+    api_token_file: /var/run/secrets/substrate-api/token
+    issue_template: legion-issue
+    controller_template: legion-controller
+    worker_stream_host: stream.demo.legion.internal
+    worker_stream_ca_file: /etc/legion/worker-stream-ca.pem
+    session_dsn_file: /var/run/legion/session-store/dsn
+    daemon_session_dsn_file: ` + dsnFile + `
+    model_routes_file: /etc/legion/operator-route/models.yml
+    actor_token_issuers:
+      - url: https://issuer.prod.example
+    token_routes:
+      launcher: https://launcher-token.internal
+      model_gateway: https://model-token.internal
+      cipher: https://cipher-token.internal:8443
+    egress:
+      envoy_wss: envoy.internal
+      envoy_listener: envoy-http.internal:8080
+      dispatch: dispatch.internal
+      cipher_api: cipher.internal:8443
+      cipher_airlock: airlock.internal:9443
+      session_store: pooler.internal:6432
+answers:
+  routes_file: models.yml
+  providers:
+    anthropic: {base_url: "https://gateway.internal.example/anthropic/", api_key_file: keys/anthropic}
+  prices:
+    anthropic/claude-opus-5-5: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}
+`
+	path := filepath.Join(dir, "legion.yaml")
+	if err := os.WriteFile(path, []byte(legion), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadForValidation(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("LoadForValidation of the actors file: %v", err)
+	}
+	if cfg.Answers == nil {
+		t.Fatalf("Answers = nil with warnings %q; want the loop on", cfg.Warnings)
+	}
+	if got := cfg.Answers.ConversationStore; got != (config.ConversationStore{DSNFile: dsnFile}) {
+		t.Fatalf("ConversationStore = %+v; want the file runtime.actors.daemon_session_dsn_file names, %s", got, dsnFile)
+	}
+
+	r := newRig(t)
+	r.cfg.Answers.ConversationStore = cfg.Answers.ConversationStore
+	r.restart()
+	r.rowConversation(kept, older)
+	r.receive(messageHandoff(kept, "m-1", 1, "Why plum?"))
+	r.drain()
+	if r.answerCount() != 1 {
+		t.Fatalf("the engine was asked %d times; want once", r.answerCount())
+	}
+	if got, want := r.requests[0].Store, (answer.Store{DSNFile: dsnFile, SessionFile: newest}); got != want {
+		t.Fatalf("the engine was handed the store %+v; want %+v, the newest row of the database the actors' login names", got, want)
 	}
 }
 
