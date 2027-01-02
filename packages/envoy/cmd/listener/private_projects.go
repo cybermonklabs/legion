@@ -495,6 +495,11 @@ func (p *privateProjects) login() rolePassLifetime {
 	return rolePassLifetime{conn: conn, reconnects: conn.Stats().Reconnects}
 }
 
+func (p *privateProjects) cutOff() bool {
+	conn := p.conn()
+	return conn != nil && !conn.IsConnected()
+}
+
 func walkedPrivateProjects(cfg config.Service, private *privateProjects) func() (projects []string, readable bool) {
 	switch {
 	case private != nil:
@@ -565,10 +570,8 @@ func (p *privateProjects) listing() (private visible.PrivateList, switched map[s
 	}
 	view := p.view.Load()
 	switch {
-	case view == nil:
-		return visible.PrivateList{State: visible.ListUnread}, nil, false
-	case view.login != p.login():
-		return visible.PrivateList{State: visible.ListUnread}, view.switched, true
+	case view == nil, p.cutOff(), view.login != p.login():
+		return visible.PrivateList{State: visible.ListUnread}, nil, true
 	case !p.counts(view):
 		return visible.PrivateList{State: visible.ListUnread}, view.switched, false
 	case view.absent:
@@ -652,12 +655,12 @@ func (p *privateProjects) readList(ctx context.Context, unanswered func(error)) 
 }
 
 func (p *privateProjects) dropView(login rolePassLifetime) {
-	view := p.view.Load()
-	if view == nil {
-		return
+	dropped := &privateProjectsView{login: login}
+	if view := p.view.Load(); view != nil {
+		p.leftAbsent = p.leftAbsent || view.absent
+		dropped.switched = view.switched
 	}
-	p.leftAbsent = p.leftAbsent || view.absent
-	p.view.Store(&privateProjectsView{switched: view.switched, login: login})
+	p.view.Store(dropped)
 }
 
 func (p *privateProjects) failed(err error) {

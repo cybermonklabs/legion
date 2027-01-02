@@ -3949,8 +3949,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The entry's revision is that time in microseconds, so Dispatch must never write a plain counter there.
   An entry that names no switch counts from the time at which NATS stored it.
   A listener that can no longer read the list still goes by the switches it has read.
-  For mail, a list counts only on the connection it was read on, until that connection is lost: the messages that waited come as soon as the listener is connected again, and a project can have turned private in the meantime.
-  Each reconnect has the list read at once, and until then every frame waits that needs it or needs a project that the session's last check allowed.
+  For mail, a list counts only on the connection it was read on, and only while that connection is up: session mail comes over a connection of its own, the messages that waited come as soon as the listener is connected again, and a project can have turned private in the meantime.
+  Each reconnect has the list read at once, and until a read is answered every frame waits that needs the list or needs a project that the session's last check allowed.
+  The same holds from a start until its first read is answered.
+  A missing bucket, a list without its completion marker and a refused grant are answers: they end that wait, though not the wait of the frames that need the list.
   A request still goes by the list for its 30 seconds.
   An entry recorded without a broker token names no project and needs no check, so its private frames are dropped.
   A cache hit, heartbeat, preliminary role refresh or renewal starts no new project-check age, and a refusal keeps its own time.
