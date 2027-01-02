@@ -28,17 +28,8 @@ type buildStagingReads struct {
 	mainIntents []mergebot.BuildEvent
 }
 
-func (r *buildStagingReads) DayStagings(context.Context, string, time.Time) ([]mergebot.Staging, error) {
-	return r.stagings, nil
-}
-func (r *buildStagingReads) DayStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error) {
-	return nil, nil
-}
-func (r *buildStagingReads) DayEndedStagings(context.Context, string, time.Time) ([]mergebot.Staging, error) {
-	return r.stagings, nil
-}
-func (r *buildStagingReads) DayEndedStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error) {
-	return nil, nil
+func (r *buildStagingReads) DayStagingView(context.Context, string, time.Time, string) ([]mergebot.Staging, []mergebot.StagingLeftTold, error) {
+	return r.stagings, nil, nil
 }
 func (r *buildStagingReads) BuildEvents(_ context.Context, _ string, _ uuid.UUID, push int) ([]mergebot.BuildEvent, error) {
 	r.asked = append(r.asked, push)
@@ -78,7 +69,7 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 			},
 		},
 	}
-	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
+	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, "started")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +158,7 @@ func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
 			{Kind: mergebot.BuildEvidence, Cause: &cause},
 		}},
 	}
-	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
+	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, "started")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +362,7 @@ func TestMergeBotStagingDoesNotAcceptAnUnboundMainResult(t *testing.T) {
 				events:      map[int][]mergebot.BuildEvent{2: tc.journal},
 				mainIntents: []mergebot.BuildEvent{subject},
 			}
-			answer, err := delivery.MergeBotStagingDayForTest(t.Context(), nil, reads, model.Viewer{All: true}, repo, at, false)
+			answer, err := delivery.MergeBotStagingDayForTest(t.Context(), nil, reads, model.Viewer{All: true}, repo, at, "started")
 			if err != nil {
 				t.Fatal(err)
 			}

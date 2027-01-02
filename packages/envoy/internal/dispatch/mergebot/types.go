@@ -12,6 +12,8 @@ package mergebot
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -493,6 +495,21 @@ type StagingLeft struct {
 	Named        []int
 	Files        []string
 	FileCount    int
+}
+
+// Evidence is l's Test, or, where Test is empty because a build recorded l with no Dispatch issue
+// (StagingStore.RecordStagingBuild), the text that Test would hold: the Files joined with ", " for
+// a conflict departure and "#" with the layer below for a layer_below_left one.
+func (l StagingLeft) Evidence() string {
+	switch {
+	case l.Test != "":
+		return l.Test
+	case l.Reason == LeftConflict && l.Files != nil:
+		return strings.Join(l.Files, ", ")
+	case l.Reason == LeftLayerBelow && len(l.Named) == 1:
+		return fmt.Sprintf("#%d", l.Named[0])
+	}
+	return ""
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have

@@ -87,18 +87,18 @@ type conflictSkipLeft struct {
 
 func (r *conflictSkipRig) left(t *testing.T) []conflictSkipLeft {
 	t.Helper()
-	rows, err := r.p.Query(t.Context(), `select number,head,reason,test from merge_bot_staging_left where repo=$1 order by number`, conflictSkipRepo)
+	rows, err := r.p.Query(t.Context(), `select number,head,reason,test,files,named_pull_requests from merge_bot_staging_left where repo=$1 order by number`, conflictSkipRepo)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	var out []conflictSkipLeft
 	for rows.Next() {
-		var l conflictSkipLeft
-		if err := rows.Scan(&l.Number, &l.Head, &l.Reason, &l.Test); err != nil {
+		var l mergebot.StagingLeft
+		if err := rows.Scan(&l.Number, &l.Head, &l.Reason, &l.Test, &l.Files, &l.Named); err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, l)
+		out = append(out, conflictSkipLeft{Number: l.Number, Head: l.Head, Reason: l.Reason, Test: l.Evidence()})
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -130,7 +130,7 @@ func (r *conflictSkipRig) requireRest(t *testing.T, want []mergebot.Member, alon
 
 // Two members of one staging conflict with each other. The later one leaves with the conflict and
 // its files, the staging commit is built from the other members, and the staging goes on to its
-// push: one conflict no longer ends the staging of the whole group.
+// push and takes the run on its ref: one conflict no longer ends the staging of the whole group.
 func TestMergeBotStagingAConflictingMemberLeavesAndTheRestRun(t *testing.T) {
 	r := newConflictSkipRig(t)
 	first := r.member(t, 1, r.base, "first member", map[string]string{"a.txt": "ONE\ntwo\nthree\n"})
@@ -143,6 +143,14 @@ func TestMergeBotStagingAConflictingMemberLeavesAndTheRestRun(t *testing.T) {
 	r.requireRest(t, []mergebot.Member{first, third}, alone)
 	if got, want := r.left(t), []conflictSkipLeft{{2, clash.Head, mergebot.LeftConflict, "a.txt"}}; !slices.Equal(got, want) {
 		t.Fatalf("departures = %+v; want %+v", got, want)
+	}
+	ref := r.stagings(t)[0].Pushes[0].Ref
+	r.g.noRuns = false
+	r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1}, Branch: ref}}
+	r.step(t)
+	s := r.stagings(t)[0]
+	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || len(s.Members) != 2 || s.SHA != alone.SHA {
+		t.Fatalf("staging = %+v; want the run on %s taken for the commit of the rest; %s", s, ref, r.logs.String())
 	}
 }
 

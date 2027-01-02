@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -51,9 +52,6 @@ const stagingHistoryPushes = `,'Retry',p.retry,'BaseRuns',coalesce(
  'CancelWorks',(select jsonb_agg(jsonb_build_object('Work',c.work,'Run',c.run,'ObservedAt',c.observed_at) order by c.work)
  from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n)`
 
-// stagingHistorySelect also reads each push's retry pairs, its run's base runs, its stored cancel
-// reason as stored, and its lost work row by row, ordered by work: the work, the run it was lost
-// from and when the bot stored it.
 const stagingHistorySelect = stagingSelectPrefix + stagingHistoryPushes + stagingSelectSuffix
 
 const activeStagingSelect = stagingSelectHead + `case when s.started_members is not null and s.built_at > $2 then s.started_members else s.members end,` +
@@ -89,7 +87,11 @@ func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	return r, err
 }
 func (s *Store) stagings(ctx context.Context, query string, args ...any) ([]stagingRead, error) {
-	rows, err := s.pool.Query(ctx, query, args...)
+	return readStagings(ctx, s.pool, query, args...)
+}
+
+func readStagings(ctx context.Context, q store.Queryer, query string, args ...any) ([]stagingRead, error) {
+	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -303,9 +305,12 @@ func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int
 // RecordStagingBuild records the staging commit of staging id, which has none yet, with left, the
 // departures of the members that the build left out: in the same transaction each of them leaves
 // the staging's members and its departure is recorded, so the staging holds exactly the members of
-// its commit. The staging records when the build was recorded and, where left names a member, the
-// members it started with, and the merge window's journal records the end of each departed
-// member's group at that time. It returns false if another writer already recorded the build.
+// its commit. The staging records when the build was recorded, read under its lock, and, where left
+// names a member, the members it started with, and the merge window's journal records the end of
+// each departed member's group at that time. A departure that names no Dispatch issue is stored
+// with an empty Test: a server of the release before finds its member in no member of the staging
+// and would show its Test to every reader, and StagingLeft.Evidence gives the text from its Files
+// or Named. It returns false if another writer already recorded the build.
 func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string, left ...mergebot.StagingLeft) (bool, error) {
 	if sha == "" || tree == "" || len(commits) == 0 {
 		return false, errors.New("empty staging build")
@@ -344,20 +349,30 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 		if len(commits) != kept {
 			return false, fmt.Errorf("staging %s has %d build commits for %d kept members", id, len(commits), kept)
 		}
-		tag, err := tx.Exec(ctx, `update merge_bot_stagings set sha=$3,tree=$4,commits=$5,built_at=now(),
+		var built time.Time
+		err = tx.QueryRow(ctx, `update merge_bot_stagings set sha=$3,tree=$4,commits=$5,built_at=clock_timestamp(),
 			started_members=case when cardinality($6::int[]) > 0 then members end,
 			members=(select coalesce(jsonb_agg(m order by ord),'[]'::jsonb) from jsonb_array_elements(members) with ordinality x(m,ord)
 				where (m->>'number')::int <> all($6::int[]))
-			where repo=$1 and id=$2 and sha is null`, repo, id, sha, tree, commits, numbers)
-		if err != nil || tag.RowsAffected() != 1 {
+			where repo=$1 and id=$2 and sha is null returning built_at`, repo, id, sha, tree, commits, numbers).Scan(&built)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
 			return false, err
 		}
-		if err := insertStagingLeft(ctx, tx, repo, id, left); err != nil {
+		stored := slices.Clone(left)
+		for i := range stored {
+			if stored[i].IssueKey == "" {
+				stored[i].Test = ""
+			}
+		}
+		if err := insertStagingLeft(ctx, tx, repo, id, stored); err != nil {
 			return false, err
 		}
 		if _, err := tx.Exec(ctx, `insert into merge_window_events (repo,number,head,kind,source,source_id,event_at)
-			select $1,l.number,l.head,'group_ended','dispatch',$2::text,now() from unnest($3::int[],$4::text[]) l(number,head)
-			on conflict do nothing`, repo, id.String(), numbers, heads); err != nil {
+			select $1,l.number,l.head,'group_ended','dispatch',$2::text,$5 from unnest($3::int[],$4::text[]) l(number,head)
+			on conflict do nothing`, repo, id.String(), numbers, heads, built); err != nil {
 			return false, err
 		}
 		return true, nil

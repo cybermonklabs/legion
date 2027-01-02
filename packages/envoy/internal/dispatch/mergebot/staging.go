@@ -498,17 +498,18 @@ func (b *Bot) leaveStagingConflicts(ctx context.Context, s Staging, answer confl
 		departure.Files, departure.FileCount = c.Files, c.FileCount
 		left = append(left, departure)
 	}
+	valid = valid && !conflictAboveConflict(s, seen)
 	left = withLayersAbove(s, left, 0)
-	if legacy {
-		return b.endStaging(ctx, s, 0, 0, StagingConflict, left, nil)
-	}
 	kept := len(s.Members) - len(left)
-	if !valid || len(answer.Commits) != kept || kept > 0 && (answer.SHA == "" || answer.Tree == "") {
+	if legacy {
+		kept = slices.IndexFunc(s.Members, func(m Member) bool { return m.Number == answer.Conflict.Number })
+	}
+	if !valid || len(answer.Commits) != kept || legacy && answer.SHA != "" || !legacy && kept > 0 && (answer.SHA == "" || answer.Tree == "") {
 		b.log().ErrorContext(ctx, "dispatch: merge bot: the staging worker's answer does not match the staging members; the staging records nothing from it",
-			"repo", s.Repo, "staging", s.ID, "commits", len(answer.Commits), "members", kept, "conflicts_valid", valid)
+			"repo", s.Repo, "staging", s.ID, "commits", len(answer.Commits), "members", kept, "conflicts_valid", valid, "legacy", legacy)
 		return false, nil
 	}
-	if kept == 0 {
+	if legacy || kept == 0 {
 		return b.endStaging(ctx, s, 0, 0, StagingConflict, left, nil)
 	}
 	return stagingCAS(b.Stagings.RecordStagingBuild(ctx, s.Repo, s.ID, answer.SHA, answer.Tree, answer.Commits, b.departureIssues(s, left)...))
@@ -783,6 +784,19 @@ func (b *Bot) departureIssueChanges(s Staging) map[int]string {
 		}
 	}
 	return changes
+}
+
+func conflictAboveConflict(s Staging, named map[int]bool) bool {
+	departed := maps.Clone(named)
+	for _, m := range s.Members {
+		if m.Lower != 0 && departed[m.Lower] {
+			if named[m.Number] {
+				return true
+			}
+			departed[m.Number] = true
+		}
+	}
+	return false
 }
 
 func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {

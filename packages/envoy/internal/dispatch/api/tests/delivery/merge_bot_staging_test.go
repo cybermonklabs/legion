@@ -173,7 +173,9 @@ func TestMergeBotStagingRouteKeepsTheStagedReadersOfADepartureWithNoIssue(t *tes
 // A member that the build of its staging left out is no member of the staging, so the rank that the
 // staging recorded for it among the members it started with keeps the readers of its departure: a
 // reader who does not see the project of its staged issue reads no conflict files of it, also
-// where the departure names no issue and no group row holds it.
+// where the departure names no issue and no group row holds it. Such a departure is stored as the
+// build stores it, with its files in their own column and an empty test, which is all that a server
+// of the release before shows; the route gives the files as its test.
 func TestMergeBotStagingRouteKeepsTheStagedReadersOfAMemberTheBuildLeftOut(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
@@ -191,10 +193,10 @@ func TestMergeBotStagingRouteKeepsTheStagedReadersOfAMemberTheBuildLeftOut(t *te
 		t.Fatal(err)
 	}
 	apitest.SeedExec(t, db, "the members the staging started with", `update merge_bot_stagings set started_members=$2, built_at=started_at where id=$1`, id, members)
-	apitest.SeedExec(t, db, "the build's departure, which names no issue", `insert into merge_bot_staging_left values
-		('acme/widgets',$1,7,'head-seven','','conflict',0,'private/secret.go')`, id)
+	apitest.SeedExec(t, db, "the build's departure, which names no issue", `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,files)
+		values ('acme/widgets',$1,7,'head-seven','','conflict',0,'','{private/secret.go,"a, b.go"}')`, id)
 	for _, tc := range []struct{ login, files string }{
-		{"bob", "private/secret.go"},
+		{"bob", "private/secret.go, a, b.go"},
 		{"alice", ""},
 	} {
 		t.Run(tc.login, func(t *testing.T) {
@@ -597,6 +599,41 @@ func TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay(t *testing.T) {
 		t.Errorf("by=ended lost the overnight staging's departure: %+v", ended[0].Left)
 	}
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/staging?repo=acme/widgets&day=2026-12-07&by=bogus", nil, "alice"), http.StatusBadRequest, "INVALID_QUERY")
+}
+
+// by=built reads the stagings whose build was recorded on the day, whatever day they started and
+// whether or not they ended, each with its departures: a staging that started the day before and
+// left a member out at a build after midnight is there with that departure, and its layer above
+// gives the layer below as its test.
+func TestMergeBotStagingByBuiltReadsTheStagingsBuiltOnTheDay(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	members := []mergebot.Member{{Number: 9, Head: "head-nine"}}
+	overnight := stagingDayRow(t, db, "acme/widgets", day.Add(-time.Minute), members)
+	unbuilt := stagingDayRow(t, db, "acme/widgets", day.Add(time.Hour), members)
+	nextDay := stagingDayRow(t, db, "acme/widgets", day.Add(23*time.Hour+59*time.Minute), members)
+	apitest.SeedExec(t, db, "the builds", `update merge_bot_stagings set ended_at=null,verdict=null,
+		built_at=case id when $1 then $4::timestamptz + interval '30 seconds' when $3 then $4::timestamptz + interval '1 day 30 seconds' end
+		where id in ($1,$2,$3)`, overnight, unbuilt, nextDay, day)
+	apitest.SeedExec(t, db, "the build's departures", `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,named_pull_requests,files)
+		values ('acme/widgets',$1,7,'head-seven','','conflict',0,'','{}','{file.go}'),
+			('acme/widgets',$1,8,'head-eight','','layer_below_left',0,'','{7}',null)`, overnight)
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/staging?repo=acme/widgets&day=2026-12-07&by=built", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("by=built = %d %s", response.Code, response.Body.String())
+	}
+	var report delivery.MergeBotStagingsV2ForTest
+	if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Stagings) != 1 || report.Stagings[0].ID != overnight.String() {
+		t.Fatalf("by=built = %+v; want only the staging that started the day before and was built this day, %s", report.Stagings, overnight)
+	}
+	want := []delivery.MergeBotStagingLeftV2ForTest{{Number: 7, Head: "head-seven", Reason: "conflict", Test: "file.go"}, {Number: 8, Head: "head-eight", Reason: "layer_below_left", Test: "#7"}}
+	if !slices.Equal(report.Stagings[0].Left, want) {
+		t.Fatalf("by=built departures = %+v; want %+v", report.Stagings[0].Left, want)
+	}
 }
 
 func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {

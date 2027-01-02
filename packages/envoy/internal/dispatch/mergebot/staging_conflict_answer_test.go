@@ -25,7 +25,11 @@ func (w editedStageAnswer) Stage(ctx context.Context, req conflicts.StageRequest
 
 // A worker answer that names conflicts but does not match the staging's members is refused: the
 // bot records no departure and no end from it, and logs the refusal. The staging stays unbuilt, so
-// the next step asks the worker again, and the stall limit ends a staging whose answers stay wrong.
+// the next step asks the worker again and refuses again, and the stall limit ends a staging whose
+// answers stay wrong, with no departure. Here the third member is a stack layer on the second, so
+// the worker leaves it out with the second and names only the second: an answer that names the
+// layer as a conflict of its own, which would hold its head as a conflict, is refused too, and so
+// is an answer in the form of the release before that names no member.
 func TestMergeBotStagingRecordsNothingFromAConflictAnswerThatDoesNotMatchItsMembers(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -36,15 +40,23 @@ func TestMergeBotStagingRecordsNothingFromAConflictAnswerThatDoesNotMatchItsMemb
 			a.Conflicts = append(a.Conflicts, conflicts.StageConflict{Number: 9, Files: []string{"a.txt"}, FileCount: 1})
 		}},
 		{"no commit ID", func(a *conflicts.StageAnswer) { a.SHA = "" }},
+		{"a layer above a conflict named as a conflict", func(a *conflicts.StageAnswer) {
+			a.Conflicts = append(a.Conflicts, conflicts.StageConflict{Number: 3, Files: []string{"a.txt"}, FileCount: 1})
+		}},
+		{"an answer of the release before that names no member", func(a *conflicts.StageAnswer) {
+			a.Conflicts, a.Conflict, a.Commits, a.SHA, a.Tree = nil, &conflicts.StageConflict{Number: 9, Files: []string{"a.txt"}, FileCount: 1}, nil, "", ""
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newConflictSkipRig(t)
 			first := r.member(t, 1, r.base, "first member", map[string]string{"a.txt": "ONE\ntwo\nthree\n"})
 			clash := r.member(t, 2, r.base, "second member, in conflict with the first", map[string]string{"a.txt": "uno\ntwo\nthree\n"})
-			third := r.member(t, 3, r.base, "third member", map[string]string{"b.txt": "third\n"})
+			layer := r.member(t, 3, clash.Head, "a stack layer on the second member", map[string]string{"b.txt": "third\n"})
+			layer.Lower = clash.Number
 			r.b.Builder = editedStageAnswer{StagingBuilder: r.worker, edit: tc.edit}
 
-			r.stage(t, first, clash, third)
+			r.stage(t, first, clash, layer)
+			r.step(t)
 
 			all := r.stagings(t)
 			if len(all) != 1 || all[0].Verdict != "" || !all[0].EndedAt.IsZero() || all[0].SHA != "" || len(all[0].Members) != 3 {
@@ -53,10 +65,69 @@ func TestMergeBotStagingRecordsNothingFromAConflictAnswerThatDoesNotMatchItsMemb
 			if got := r.left(t); len(got) != 0 {
 				t.Fatalf("departures = %+v; want none from a refused answer", got)
 			}
-			if !strings.Contains(r.logs.String(), "does not match the staging members") {
-				t.Fatalf("log = %s; want the refusal", r.logs.String())
+			if got := strings.Count(r.logs.String(), "does not match the staging members"); got < 2 {
+				t.Fatalf("log = %s; want the refusal at each of the two steps", r.logs.String())
+			}
+			if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set started_at=now()-interval '31 minutes' where id=$1`, all[0].ID); err != nil {
+				t.Fatal(err)
+			}
+			r.step(t)
+			stalled, found, err := r.s.Staging(t.Context(), conflictSkipRepo, all[0].ID)
+			if err != nil || !found || stalled.Verdict != mergebot.StagingStalled || stalled.SHA != "" {
+				t.Fatalf("staging after the stall limit = %+v, %t, %v; want it ended stalled with no commit; %s", stalled, found, err, r.logs.String())
+			}
+			if got := r.left(t); len(got) != 0 {
+				t.Fatalf("departures after the stall = %+v; want none", got)
 			}
 		})
+	}
+}
+
+// After a refused answer the next step asks the worker again, and a right answer then records the
+// build: the members that merge run and the member that does not leaves.
+func TestMergeBotStagingBuildsFromTheNextAnswerAfterARefusedOne(t *testing.T) {
+	r := newConflictSkipRig(t)
+	first := r.member(t, 1, r.base, "first member", map[string]string{"a.txt": "ONE\ntwo\nthree\n"})
+	clash := r.member(t, 2, r.base, "second member, in conflict with the first", map[string]string{"a.txt": "uno\ntwo\nthree\n"})
+	third := r.member(t, 3, r.base, "third member", map[string]string{"b.txt": "third\n"})
+	alone := r.stageAlone(t, first, third)
+	r.b.Builder = editedStageAnswer{StagingBuilder: r.worker, edit: func(a *conflicts.StageAnswer) { a.SHA = "" }}
+
+	r.stage(t, first, clash, third)
+	if all := r.stagings(t); len(all) != 1 || all[0].SHA != "" || len(r.left(t)) != 0 {
+		t.Fatalf("control: stagings = %+v, departures %+v; want the first answer refused", all, r.left(t))
+	}
+	r.b.Builder = r.worker
+	r.step(t)
+
+	r.requireRest(t, []mergebot.Member{first, third}, alone)
+	if got, want := r.left(t), []conflictSkipLeft{{2, clash.Head, mergebot.LeftConflict, "a.txt"}}; !slices.Equal(got, want) {
+		t.Fatalf("departures = %+v; want %+v", got, want)
+	}
+}
+
+// The staging worker of the release before stops at the first member that does not merge and
+// answers with that member alone, the commits of the members before it and no staging commit. The
+// bot reads that answer as it did: the staging ends conflict with that member, and the next
+// staging takes the others.
+func TestMergeBotStagingEndsInConflictOnTheAnswerOfTheReleaseBefore(t *testing.T) {
+	r := newConflictSkipRig(t)
+	first := r.member(t, 1, r.base, "first member", map[string]string{"a.txt": "ONE\ntwo\nthree\n"})
+	clash := r.member(t, 2, r.base, "second member, in conflict with the first", map[string]string{"a.txt": "uno\ntwo\nthree\n"})
+	third := r.member(t, 3, r.base, "third member", map[string]string{"b.txt": "third\n"})
+	r.b.Builder = editedStageAnswer{StagingBuilder: r.worker, edit: func(a *conflicts.StageAnswer) {
+		named := a.Conflicts[0]
+		a.Conflicts, a.Conflict, a.Commits, a.SHA = nil, &named, a.Commits[:1], ""
+	}}
+
+	r.stage(t, first, clash, third)
+
+	all := r.stagings(t)
+	if len(all) == 0 || all[0].Verdict != mergebot.StagingConflict {
+		t.Fatalf("stagings = %+v; want the first ended conflict; %s", all, r.logs.String())
+	}
+	if got, want := r.left(t), []conflictSkipLeft{{2, clash.Head, mergebot.LeftConflict, "a.txt"}}; !slices.Equal(got, want) {
+		t.Fatalf("departures = %+v; want %+v", got, want)
 	}
 }
 

@@ -163,7 +163,7 @@ type mergeBotStagingLeftV2 struct {
 
 type mergeBotStagingQuery struct {
 	mergeBotDayQuery
-	By string `query:"by" enum:"started,ended" default:"started"`
+	By string `query:"by" enum:"started,ended,built" default:"started"`
 }
 
 func (s *Server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, viewer model.Viewer, ok bool) {
@@ -208,7 +208,7 @@ func (s *Server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer, err := mergeBotStagingDay(r.Context(), s.Deps.Store.Pool, s.Deps.MergeBot, viewer, repo, day, query.By == "ended")
+	answer, err := mergeBotStagingDay(r.Context(), s.Deps.Store.Pool, s.Deps.MergeBot, viewer, repo, day, query.By)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -216,16 +216,8 @@ func (s *Server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
-func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBotStagingReads, viewer model.Viewer, repo string, day time.Time, byEnd bool) (mergeBotStagingsV2, error) {
-	read, readLeft := reads.DayStagings, reads.DayStagingLeft
-	if byEnd {
-		read, readLeft = reads.DayEndedStagings, reads.DayEndedStagingLeft
-	}
-	stagings, err := read(ctx, repo, day)
-	if err != nil {
-		return mergeBotStagingsV2{}, err
-	}
-	left, err := readLeft(ctx, repo, day)
+func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBotStagingReads, viewer model.Viewer, repo string, day time.Time, by string) (mergeBotStagingsV2, error) {
+	stagings, left, err := reads.DayStagingView(ctx, repo, day, by)
 	if err != nil {
 		return mergeBotStagingsV2{}, err
 	}
@@ -320,7 +312,7 @@ func mergeBotStagingRows(ctx context.Context, q store.Queryer, reads core.MergeB
 		for _, l := range byStaging[staging.ID] {
 			entry := mergeBotStagingLeftV2{Number: l.Number, Head: l.Head, Reason: l.Reason, Run: l.Run, Told: l.Told}
 			if mergeBotDepartureVisible(viewer, l, staging.Members) {
-				entry.Test = l.Test
+				entry.Test = l.Evidence()
 				if l.IssueKey != "" && l.CommentID != "" {
 					entry.Comment = "dispatch://" + l.IssueKey + "/comment/" + l.CommentID
 				}

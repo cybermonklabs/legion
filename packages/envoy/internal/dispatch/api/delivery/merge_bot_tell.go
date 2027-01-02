@@ -149,7 +149,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
 	body := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\nReason: %s.\n", left.Number, left.Head, left.Staging, left.Repo, reason)
-	evidence := left.Test
+	evidence := left.Evidence()
 	var items []string
 	switch left.Reason {
 	case mergebot.LeftConflict:

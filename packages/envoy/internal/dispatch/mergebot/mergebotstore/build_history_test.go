@@ -128,3 +128,32 @@ func TestABuildDepartureKeepsTheRankItsStagingRecorded(t *testing.T) {
 		t.Fatalf("staged rank = %+v; want %+v", left[i].StagedRank, want)
 	}
 }
+
+// The first readiness history, which a repair of first readiness reads again after a newer
+// judgement displaces the group that first saw a pull request, sees each staging at its start with
+// the members it started with: a member that the staging's build left out, which no group saw,
+// keeps the staging's start as its first readiness.
+func TestTheFirstReadinessHistorySeesAMemberTheBuildLeftOutAtItsStagingsStart(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	st := mergebotstore.New(database.Pool)
+	staging := mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7()), BaseSHA: "base",
+		Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 20, Head: "head-20"}}, StartedMode: mergebot.ModeStage}
+	if ok, err := st.StartStaging(t.Context(), staging, nil); err != nil || !ok {
+		t.Fatalf("start = %t, %v", ok, err)
+	}
+	left := mergebot.StagingLeft{Repo: staging.Repo, Staging: staging.ID, Number: 20, Head: "head-20", Reason: mergebot.LeftConflict, Files: []string{"a.txt"}}
+	if ok, err := st.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "commit", "tree", []string{"commit"}, left); err != nil || !ok {
+		t.Fatalf("build = %t, %v", ok, err)
+	}
+	var started time.Time
+	var readyAt *time.Time
+	var readyStaging *uuid.UUID
+	if err := database.Pool.QueryRow(t.Context(), `select s.started_at,h.first_ready_at,h.first_ready_staging from merge_bot_stagings s
+		left join merge_bot_first_readiness_history(s.repo,array[20]) h on true where s.repo=$1 and s.id=$2`, staging.Repo, staging.ID).Scan(&started, &readyAt, &readyStaging); err != nil {
+		t.Fatal(err)
+	}
+	if readyAt == nil || !readyAt.Equal(started) || readyStaging == nil || *readyStaging != staging.ID {
+		t.Fatalf("history of #20 = ready at %v in staging %v; want the start of staging %s at %v", readyAt, readyStaging, staging.ID, started)
+	}
+}

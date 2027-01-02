@@ -46,7 +46,10 @@ func TestPassedStagingLookupFindsMembersAndTimesWrittenThroughTheStore(t *testin
 
 // A build that leaves members out takes them out of the staging's members, keeping each other
 // member as it was, and records each departure, in one transaction. A departure of a number that
-// is no member of the staging records nothing.
+// is no member of the staging records nothing. A departure that names no issue is stored with an
+// empty test: a server of the release before finds its member in no member of the staging and
+// shows its test to every reader. A conflict end after the build ends nothing, also where it
+// names a member that the staging still holds.
 func TestStagingBuildTakesOutTheMembersItLeavesOut(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -92,6 +95,10 @@ func TestStagingBuildTakesOutTheMembersItLeavesOut(t *testing.T) {
 	if ok, err := st.EndStaging(t.Context(), staging.Repo, staging.ID, 0, 0, mergebot.StagingConflict, left, nil, mergebot.ModeStage); err != nil || ok {
 		t.Fatalf("end after the build won = %t, %v; want a compare-and-swap miss", ok, err)
 	}
+	conflictOfKept := mergebot.StagingLeft{Repo: staging.Repo, Staging: staging.ID, Number: kept.Number, Head: kept.Head, IssueKey: "TEST-9", Reason: mergebot.LeftConflict, Test: "a.txt"}
+	if ok, err := st.EndStaging(t.Context(), staging.Repo, staging.ID, 0, 0, mergebot.StagingConflict, []mergebot.StagingLeft{conflictOfKept}, nil, mergebot.ModeStage); err != nil || ok {
+		t.Fatalf("conflict end of a kept member after the build = %t, %v; want a compare-and-swap miss", ok, err)
+	}
 	held := left[0]
 	held.Reason = mergebot.LeftNotReady
 	if ok, err := st.EndStaging(t.Context(), staging.Repo, staging.ID, 0, 0, mergebot.StagingNotReady, []mergebot.StagingLeft{held}, nil, mergebot.ModeStage); err != nil || ok {
@@ -124,7 +131,7 @@ func TestStagingBuildTakesOutTheMembersItLeavesOut(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if want := []row{{7, "first", "TEST-7", mergebot.LeftConflict, "a.txt"}, {8, "second", "", mergebot.LeftLayerBelow, "#7"}}; !slices.Equal(got, want) {
+	if want := []row{{7, "first", "TEST-7", mergebot.LeftConflict, "a.txt"}, {8, "second", "", mergebot.LeftLayerBelow, ""}}; !slices.Equal(got, want) {
 		t.Fatalf("departures = %+v; want %+v", got, want)
 	}
 }

@@ -11,10 +11,7 @@ import (
 )
 
 type MergeBotStagingReads interface {
-	DayStagings(context.Context, string, time.Time) ([]mergebot.Staging, error)
-	DayStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
-	DayEndedStagings(context.Context, string, time.Time) ([]mergebot.Staging, error)
-	DayEndedStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
+	DayStagingView(context.Context, string, time.Time, string) ([]mergebot.Staging, []mergebot.StagingLeftTold, error)
 	BuildEvents(context.Context, string, uuid.UUID, int) ([]mergebot.BuildEvent, error)
 	MainBuildIntents(context.Context, string, uuid.UUID) ([]mergebot.BuildEvent, error)
 }
