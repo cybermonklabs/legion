@@ -88,6 +88,8 @@ type outbox struct {
 	wakeTaskSlot          func(supervise.Claim)
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles
+	laneStream            *notify.Lanes
+	lanesTold             sync.Map
 	reportSender          func(context.Context, notify.Message) error
 	readNoticeSession     func(context.Context, string) (notify.SessionRegistration, error)
 	queueWorkerEvent      workerEventQueue
@@ -1416,11 +1418,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
 	case record.WorkerEvent:
-		if r.notices == nil {
-			return errors.New("worker event executor has no Envoy publisher")
-		}
-		_, err := r.notices.Publish(ctx, notify.WorkerTopic(r.project), value.Project+" worker event", value, record.OutboxPublishKey(row.ID, row.CreatedAt))
-		return err
+		return r.publishLane(ctx, row, "", notify.LaneMessage{Topic: notify.WorkerTopic(r.project), Message: value.Project + " worker event", Payload: value})
 	case record.GatewayClass:
 		return r.gatewayClass(ctx, row, value)
 	default:
@@ -3954,9 +3952,6 @@ func stateCarried(encoded []byte) int {
 }
 
 func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload record.OutboxPayload) error {
-	if r.notices == nil {
-		return errors.New("state event executor has no Envoy publisher")
-	}
 	var after []record.OutboxRow
 	var published record.StatePublication
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -4005,7 +4000,8 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 		message.Events, message.Seq, size = append(message.Events, event), row.StateSeq, grown
 	}
 	summary := fmt.Sprintf("%s state %d-%d", project, message.FirstSeq, message.Seq)
-	if _, err := r.notices.Publish(ctx, notify.StateTopic(r.project), summary, message, record.OutboxPublishKey(head.ID, head.CreatedAt)); err != nil {
+	through := fmt.Sprintf("-%d", message.Seq)
+	if err := r.publishLane(ctx, head, through, notify.LaneMessage{Topic: notify.StateTopic(r.project), Message: summary, Payload: message}); err != nil {
 		return fmt.Errorf("publish the state events %d-%d of %s: %w", message.FirstSeq, message.Seq, project, err)
 	}
 	finishCtx, cancel := settleContext(ctx)

@@ -539,6 +539,11 @@
       "name": "outbox_first_attempt",
       "sha256": "4c6f78a51e3acc4fa8ed50160f8fb5d82cb2621442822f44c5553afe1e2e4875",
       "effect": "adds"
+    },
+    {
+      "name": "outbox_publish_nonce",
+      "sha256": "5748e0bbb2e3e6a5db4b0e0170aabd3645a65e054ebb3a65eb95631365e11372",
+      "effect": "adds"
     }
   ],
   "maps": {

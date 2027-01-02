@@ -44,6 +44,7 @@ type acceptedTaskWaits struct {
 	held       outboxHold
 	now        func() time.Time
 	listener   *noticeListener
+	natsURL    string
 	sent       chan acceptedWaitDelivery
 	workers    map[string]waitWorker
 }
@@ -75,7 +76,7 @@ func newAcceptedTaskWaitsWithClock(t *testing.T, now func() time.Time, ids ...st
 	if err != nil {
 		t.Fatal(err)
 	}
-	walk := &acceptedTaskWaits{t: t, project: project, listener: newNoticeListener(), now: now, sent: make(chan acceptedWaitDelivery, 8),
+	walk := &acceptedTaskWaits{t: t, project: project, listener: newNoticeListener(), natsURL: natsURL, now: now, sent: make(chan acceptedWaitDelivery, 8),
 		workers: make(map[string]waitWorker)}
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
@@ -341,7 +342,7 @@ func TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce(t *testing.T) {
 	}
 	w.applyTimer(wait)
 	w.noDelivery()
-	requireNoReportHolds(t, w.pool, w.project, wait.WaitingOn, w.listener.acceptedOn)
+	requireNoReportHolds(t, w.pool, w.project, wait.WaitingOn, laneReader(t, workflowJetStream(t, w.natsURL)))
 }
 
 func TestADelayedTaskWaitCommitIsInterruptedBeforeItsDeadline(t *testing.T) {
