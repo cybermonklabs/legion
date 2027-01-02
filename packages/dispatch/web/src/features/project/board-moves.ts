@@ -3,6 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 import { ApiError, issuePatchRequest } from "../../api/client";
 import { boardMoveMutationKey } from "../../api/queries";
+import type { IssueSummary } from "../../api/types";
 import type { IssueStatus } from "../../lib/issue-status";
 import {
   cardClosesOverOpenChild,
@@ -14,7 +15,6 @@ import { doubtedNote } from "../writes/keyed-write";
 import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
-import type { IssueSummary } from "../../api/types";
 
 export const staleBoardMessage =
   "The board changed while you were moving this card - refreshed, try again.";

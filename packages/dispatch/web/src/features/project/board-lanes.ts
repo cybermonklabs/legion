@@ -6,8 +6,8 @@ import {
   moreCardsToLoad,
   withTotalChanged,
 } from "../../api/board-reads";
-import { issuePriority } from "../issue/issue-priority";
 import type { IssueSummary } from "../../api/types";
+import { issuePriority } from "../issue/issue-priority";
 
 const NO_CARDS: IssueSummary[] = [];
 

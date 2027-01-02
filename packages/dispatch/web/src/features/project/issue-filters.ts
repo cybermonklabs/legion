@@ -1,11 +1,11 @@
 import { useCallback } from "react";
+import type { IssueSummary } from "../../api/types";
 import {
   cappedTextParam,
   flagParam,
   repeatedParam,
   useAddressFields,
 } from "../../lib/page-address";
-import type { IssueSummary } from "../../api/types";
 
 export interface IssueFiltersState {
   readonly labels: readonly string[];

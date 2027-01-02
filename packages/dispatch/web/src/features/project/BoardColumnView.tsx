@@ -5,6 +5,7 @@ import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BoardReadScope } from "../../api/board-reads";
+import type { IssueSummary } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { IssueCard } from "../../components/list/IssueCard";
 import { StatusPill } from "../../components/list/status";
@@ -30,7 +31,6 @@ import {
   type PriorityLane,
 } from "./board-model";
 import { CollapsedColumn } from "./CollapsedColumn";
-import type { IssueSummary } from "../../api/types";
 
 const CARD_PX = 120;
 const CARD_GAP_PX = 12;
