@@ -542,6 +542,21 @@ fn cases() -> Vec<Case> {
         ),
         odd("the routes of the network", &["netlink"], gap("host: a question about the network")),
         odd("the same in a list of messages", &["netlink-list"], gap("host: a question about the network")),
+        odd(
+            "the machine gets a name",
+            &["machine", "sethostname"],
+            gap("host: the work sets how the machine is: its name"),
+        ),
+        odd(
+            "the machine gets a domain",
+            &["machine", "setdomainname"],
+            gap("host: the work sets how the machine is: its name"),
+        ),
+        odd(
+            "a setting of the kernel",
+            &["machine", "setting"],
+            gap("host: the work sets how the machine is: /proc/sys/"),
+        ),
         odd("news of the kernel about the network", &["netlink-news"], gap("host: what the kernel tells")),
         odd("a netlink socket of another kind", &["netlink-other"], gap("network: a socket of the family 16")),
         odd("hold of another process", &["attach", &me], gap("process: it takes hold")),
@@ -1008,7 +1023,7 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_sched_setscheduler SYS_seccomp SYS_sendmmsg SYS_sendmsg SYS_sendto SYS_setitimer SYS_setpriority SYS_setsockopt SYS_setxattr
     SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat SYS_sysinfo SYS_tgkill SYS_timer_settime
     SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat SYS_utime SYS_utimensat SYS_utimes SYS_vfork
-    SYS_fchdir SYS_unshare SYS_setfsgid SYS_setfsuid SYS_setgid SYS_setgroups SYS_setregid SYS_setresgid SYS_setresuid
+    SYS_fchdir SYS_unshare SYS_setfsgid SYS_setfsuid SYS_setgid SYS_setgroups SYS_sethostname SYS_setdomainname SYS_setregid SYS_setresgid SYS_setresuid
     SYS_setreuid SYS_setuid SYS_setns SYS_open_tree SYS_mount_setattr SYS_fspick
 };
 
@@ -1219,8 +1234,9 @@ fn who_took_the_place_of_the_units_own_server_is_a_stranger() {
 
 /// Something that the work made or opened before it changed its world, used after the change: a socket of the network before, or a
 /// handle or a path of the mounts and the root before. Or the name of the machine is another one after it. The recorder asks from
-/// outside. So the call that changes the world is a gap, and each unit has one that is open then or begins later. Where the kernel
-/// here refuses the change, the test says NOT CHECKED.
+/// outside. So the call that changes the world is a gap, and each unit has one that is open then or begins later, and so has what is used
+/// outside the units. A change of the machine itself is the same, also one that the kernel refuses: another unit can ask just before it
+/// is taken back. Where the kernel here refuses a world of its own, the test says NOT CHECKED.
 #[test]
 fn what_was_made_before_a_change_of_world_is_no_answer_after_it() {
     const MOVED: &str = "it went into a network of its own, with the sockets that it had";
@@ -1246,6 +1262,18 @@ fn what_was_made_before_a_change_of_world_is_no_answer_after_it() {
         ("units-socket", false, Some("two"), Some(CHANGED), "connect: No such file"),
         ("units-name", false, Some("two"), Some(CHANGED), "the name is other"),
         ("units-name-setns", true, Some("two"), Some(CHANGED), "the name is other"),
+        ("units-mounts", false, Some("two"), Some(CHANGED), "two"),
+        ("outside-root", false, Some(""), Some(CHANGED), "two"),
+        ("beside-sethostname", false, Some("two"), Some(CHANGED), "two"),
+        ("beside-setdomainname", false, Some("two"), Some(CHANGED), "two"),
+        ("beside-setting", false, Some("two"), Some(CHANGED), "two"),
+        ("beside-setting-by-link", false, Some("two"), Some(CHANGED), "two"),
+        ("beside-sent", false, Some("two"), Some("host: interfaces: it changed while the work ran"), "two: up true"),
+        ("beside-ioctl", false, Some("two"), Some(CHANGED), "two"),
+        ("beside-netlink", false, Some("two"), Some(CHANGED), "two"),
+        // Who only asks changes nothing.
+        ("beside-ioctl-asks", false, Some("two"), None, "two"),
+        ("beside-netlink-asks", false, Some("two"), None, "two"),
         ("units-plain", false, Some("two"), None, "two"),
     ];
     let runs: Vec<_> = ways().into_iter().flat_map(|way| all.iter().map(move |one| (way, one))).collect();
@@ -1287,6 +1315,12 @@ fn world_of(how: &str, is_root: bool, unit: Option<&str>, way: &str) -> Result<(
     let port = common::free().port().to_string();
     let at = d.to_str().unwrap();
     let mut words: Vec<String> = vec![];
+    if how == "beside-sent" {
+        // All of it in a network of its own, in which it may do what root may do in this one.
+        let root = forms::root().ok_or("no user namespace")?;
+        let once = "\"$0\" world interface-once 0 && exec \"$@\"";
+        words.extend(root.iter().chain(&["--net", "/bin/sh", "-c", once, *ODD]).map(|word| (*word).to_owned()));
+    }
     if is_root {
         let root = forms::root().ok_or("no user namespace")?;
         // Beside the work, in the same user namespace, a stranger with a network and a name of its own. The work starts once it has one.
@@ -1299,7 +1333,9 @@ fn world_of(how: &str, is_root: bool, unit: Option<&str>, way: &str) -> Result<(
         [*OBSERVE, "run", "--by", way, "--root", at, "-o", "record.json", "--variable", "PATH"].map(str::to_owned),
     );
     if let Some(unit) = unit {
-        words.extend(["--mark".to_owned(), format!("{at}/marks"), "--unit".to_owned(), unit.to_owned()]);
+        words.extend(["--mark".to_owned(), format!("{at}/marks")]);
+        // No name: what is used outside the units.
+        words.extend((!unit.is_empty()).then(|| ["--unit".to_owned(), unit.to_owned()]).into_iter().flatten());
     }
     words.extend(["--", *ODD, "world", how, &port].map(str::to_owned));
     let mut work = Command::new(&words[0])

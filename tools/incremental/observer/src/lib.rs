@@ -28,6 +28,7 @@ mod looks;
 mod mem;
 mod name;
 mod net;
+mod news;
 pub mod nobody;
 mod notify;
 mod opens;
