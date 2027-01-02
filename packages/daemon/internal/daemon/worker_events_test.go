@@ -238,7 +238,7 @@ func TestAClaimWriteAndItsOwedWorkerEventsCommitTogether(t *testing.T) {
 func taskThatHoldsADecision(t *testing.T, st *store.Store, issue string) (architect supervise.Claim, confirm func(context.Context) error, owed func() int) {
 	t.Helper()
 	ctx, at := context.Background(), time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
-	recorded := podIssueRecord()
+	recorded := pauseIssueRecord()
 	recorded.Key, recorded.Tree = issue, issue
 	putOutboxIssue(t, st.Pool(), record.NewStore(), recorded)
 	answer := record.DecisionMark{Issue: issue, Ref: "dispatch://" + issue + "/ask/1", At: at, Decision: record.DecisionAskAnswered, Actor: "user:alice"}

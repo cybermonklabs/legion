@@ -244,7 +244,7 @@ func TestTheMergeThatClosesTheRootStillTellsItsLastTask(t *testing.T) {
 	records := record.NewStore()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 
-	root := podIssueRecord()
+	root := pauseIssueRecord()
 	root.HandedOver = true
 	root.DispatchStatus = "in_progress"
 	root.LastDispatchSeq = mergeClosesRootRevision - 1

@@ -70,7 +70,7 @@ func recordReleaseBeforeBoot(t *testing.T, pool *store.Pool, project string, sta
 
 func deployIssue(t *testing.T, pool *store.Pool, records record.Store, key string) (record.Issue, func(dispatch.WorkflowSnapshot), func() []record.NoticeTaskFinished) {
 	t.Helper()
-	issue := podIssueRecord()
+	issue := pauseIssueRecord()
 	issue.Key, issue.Tree, issue.Rank, issue.HandedOver, issue.LastDispatchSeq = key, key, key, true, 12
 	putOutboxIssue(t, pool, records, issue)
 	read := func(view dispatch.WorkflowSnapshot) {

@@ -651,7 +651,7 @@ func testTaskNoticeObservationOrder(t *testing.T, active, cancelled dispatch.Wor
 	reconciler := func(t *testing.T, through int64) (*store.Pool, func(view dispatch.WorkflowSnapshot, at int64, want int) []record.Notice) {
 		t.Helper()
 		pool, records := isolatedOutboxPool(t), record.NewStore()
-		issue := podIssueRecord()
+		issue := pauseIssueRecord()
 		issue.Key, issue.Tree, issue.Project = active.Issue, active.Issue, active.Project
 		issue.LastDispatchSeq = through
 		issue.HandedOver = true
@@ -955,7 +955,7 @@ func TestASecondWriteOfAnEndTellsNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	issue := podIssueRecord()
+	issue := pauseIssueRecord()
 	issue.HandedOver = true
 	putOutboxIssue(t, pool, records, issue)
 	recordOutboxWrites(t, pool)
@@ -1025,7 +1025,7 @@ func TestASecondWriteOfAnEndTellsNothing(t *testing.T) {
 func TestADoneEndWaitsForDispatchToReadTheTaskDone(t *testing.T) {
 	t.Parallel()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
-	issue := podIssueRecord()
+	issue := pauseIssueRecord()
 	issue.HandedOver = true
 	issue.LastDispatchSeq = 12
 	putOutboxIssue(t, pool, records, issue)
@@ -1200,7 +1200,7 @@ func restoredSlotNoticeSpent(t *testing.T, pool *store.Pool, records record.Stor
 func TestASlotRestoredBeforeTheFirstReadTellsOnlyItsFinish(t *testing.T) {
 	t.Parallel()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
-	issue := podIssueRecord()
+	issue := pauseIssueRecord()
 	issue.HandedOver = true
 	removed := restoredSlotRead(issue, 11, restoredSlotCancelled)
 	restored := restoredSlotAfterRemoval(issue, 12, restoredSlotActive)
@@ -1371,7 +1371,7 @@ type architectDelivery struct {
 
 func newArchitectDelivery(t *testing.T, through int64) *architectDelivery {
 	t.Helper()
-	d := &architectDelivery{t: t, pool: isolatedOutboxPool(t), records: record.NewStore(), issue: podIssueRecord(),
+	d := &architectDelivery{t: t, pool: isolatedOutboxPool(t), records: record.NewStore(), issue: pauseIssueRecord(),
 		listener: newNoticeListener(), clock: time.Now().UTC()}
 	d.issue.HandedOver = true
 	d.issue.LastDispatchSeq = through
@@ -1724,7 +1724,7 @@ func TestACancellationFirstReadAfterALaterPlanEditCarriesTheWriteThatCancelledIt
 func TestACancellationByVersionZeroIsToldAndOneNamingNoPlanWriteIsWarnedOf(t *testing.T) {
 	t.Parallel()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
-	issue := podIssueRecord()
+	issue := pauseIssueRecord()
 	issue.HandedOver = true
 	putOutboxIssue(t, pool, records, issue)
 	recordOutboxWrites(t, pool)
@@ -1881,7 +1881,7 @@ func TestACancelledSlotRestoredAndFinishedTellsItsCompletionToo(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool, records := isolatedOutboxPool(t), record.NewStore()
-			issue := podIssueRecord()
+			issue := pauseIssueRecord()
 			issue.HandedOver = true
 			removed := restoredSlotRead(issue, 11, restoredSlotCancelled)
 			restored := restoredSlotRerun(issue, 12, false)
@@ -2266,7 +2266,7 @@ func restoredSlotClosed(issue record.Issue, revision int64, passed, withoutCommi
 func closedSlotRig(t *testing.T, through int64) (record.Issue, func(dispatch.WorkflowSnapshot), func() []record.NoticeTaskFinished) {
 	t.Helper()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
-	issue := podIssueRecord()
+	issue := pauseIssueRecord()
 	issue.HandedOver = true
 	issue.LastDispatchSeq = through
 	putOutboxIssue(t, pool, records, issue)
@@ -2397,7 +2397,7 @@ func TestAChildReopenedAndClosedAgainIsASecondEnd(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, records := isolatedOutboxPool(t), record.NewStore()
-			issue := podIssueRecord()
+			issue := pauseIssueRecord()
 			issue.HandedOver = true
 			issue.LastDispatchSeq = 14
 			putOutboxIssue(t, pool, records, issue)
