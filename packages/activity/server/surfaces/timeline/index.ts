@@ -15,13 +15,17 @@ import {
   workflowSkillSessionsSchema,
 } from "../../../shared/skills";
 import {
+  finishedIssueStatus,
   laneMarks,
+  markerFilterParam,
+  markerFilters,
   markersSchema,
   rolesSchema,
   sessionRowSchema,
   sessionsSchema,
   summarySchema,
   timelineCompactionsParam,
+  timelineFinishedParam,
   timelinePageSchema,
   transcriptSchema,
 } from "../../../shared/timeline";
@@ -60,6 +64,7 @@ const experimentPosition = z.tuple([z.int().nonnegative(), experimentIdSchema]);
 const rolePosition = z.tuple([z.int().nonnegative(), identifier]);
 const sessionPosition = z.tuple([z.int(), identifier, identifier]);
 const timePosition = z.tuple([z.int(), identifier]);
+const markerFilter = z.enum(markerFilters);
 const issueParameter = {
   name: "issue",
   description: "The issue key from the Timeline row. Use only with an issue scope.",
@@ -88,6 +93,10 @@ const markerParameters = [
   sessionParameter,
   cursorParameter,
   { name: "visibilityRevision", description: "Use 1 to include the marker visibility revision." },
+  {
+    name: markerFilterParam,
+    description: `One of ${markerFilters.join(", ")} (the default is all): comments lists comments by people, status lists issue creations, status changes and closings, and asks lists ask events.`,
+  },
 ];
 const sessionParameters: Parameter[] = [
   ...issueParameters,
@@ -671,7 +680,7 @@ export function routes({
       experiments: true,
       schema: timelinePageSchema,
       summary:
-        "Read activity in the selected window. Issues and experiments are ordered by active effort (model and tools) in the window, highest first, then by key. The first page has the totals and the density; a later page (with `cursor`) has only its rows.",
+        "Read activity in the selected window. Issues and experiments are ordered by active effort (model and tools) in the window, highest first, then by key. An issue scope lists issues that are not done; `finished=1` lists the done issues instead. The first page has the totals, the density and the number of done issues; a later page (with `cursor`), and every page of done issues, has only its rows.",
       parameters: [
         cursorParameter,
         { ...generationParameter, required: false },
@@ -679,11 +688,22 @@ export function routes({
           name: timelineCompactionsParam,
           description: "Use 1 to include recorded scope compactions on the first issue page.",
         },
+        {
+          name: timelineFinishedParam,
+          description: `Use 1 to list only the issues whose status is ${finishedIssueStatus}, or 0 (the default) to list only the others. Use only with an issue scope.`,
+        },
       ],
       handle(context) {
         const generation = param(context.url, "generation", identifier);
         const compactions = param(context.url, timelineCompactionsParam, z.literal("1")) === "1";
+        const finished = param(context.url, timelineFinishedParam, z.enum(["0", "1"])) === "1";
         if (context.selection.scope.kind === "experiments") {
+          if (finished)
+            throw new HttpError(
+              400,
+              "invalid_parameter",
+              `Use ${timelineFinishedParam}=1 only with an issue scope.`
+            );
           return withPage(
             model,
             context,
@@ -726,10 +746,10 @@ export function routes({
           model,
           context,
           issuePosition,
-          [],
+          finished ? [timelineFinishedParam] : [],
           (page) => {
             const read = new TimelineRead(model, page.read);
-            const issues = read.issues(page.after, pageSize + 1);
+            const issues = read.issues(page.after, pageSize + 1, finished);
             const keys = issues.slice(0, pageSize).map(({ key }) => key);
             const issueMeasures = read.issueMeasures(keys);
             const events = new Map<string, { bucket: number; kind: string }[]>();
@@ -756,7 +776,7 @@ export function routes({
               })
             );
             // The totals and the density do not change between pages: only the first has them.
-            if (page.after !== null) return { receipt: read.receipt, issues: rows };
+            if (page.after !== null || finished) return { receipt: read.receipt, issues: rows };
             const { totals, buckets: density } = read.totals(true);
             return {
               receipt: read.coverage(),
@@ -764,6 +784,7 @@ export function routes({
               density,
               bucketMs: read.bucketMs,
               issues: rows,
+              finishedIssues: read.finishedIssues(),
               ...(compactions && { recordedCompactions: read.recordedCompactions() }),
             };
           },
@@ -833,14 +854,20 @@ export function routes({
                 "role_not_in_scope",
                 "The role is not in this issue and window."
               );
-            const measures = read.sessionMeasures(issue, sessions.slice(0, pageSize));
+            const listed = sessions.slice(0, pageSize);
+            const measures = read.sessionMeasures(issue, listed);
+            const compactions =
+              context.selection.scope.kind === "experiments"
+                ? undefined
+                : read.sessionCompactions(issue, listed);
             return {
               receipt: read.coverage({ issue, role }),
               sessions: page.page(
                 sessions,
                 ({ startedAt, host, sessionId }) => [startedAt, host, sessionId],
                 (row) => {
-                  const metrics = measures.get(JSON.stringify([row.host, row.sessionId]));
+                  const key = JSON.stringify([row.host, row.sessionId]);
+                  const metrics = measures.get(key);
                   if (metrics === undefined)
                     throw new Error("Metrics missing for a selected session.");
                   const { buckets, timeByState, timeByPart, partialWorkSessions, activityThrough } =
@@ -854,6 +881,7 @@ export function routes({
                   return {
                     ...row,
                     ...(cutCoverage && { cutCoverage }),
+                    ...(compactions && { compactions: compactions.get(key) ?? [] }),
                     startedAt: iso(row.startedAt),
                     endedAt: iso(row.endedAt),
                     evidence: sessionRowSchema.shape.evidence.parse(JSON.parse(row.evidence)),
@@ -875,7 +903,8 @@ export function routes({
       path: "/api/timeline/markers",
       experiments: true,
       schema: markersSchema,
-      summary: "Read markers for an issue or one of its sessions.",
+      summary:
+        "Read the events of an issue or one of its sessions, newest first, each with its author when the record names one.",
       parameters: markerParameters,
       handle(context) {
         if (context.selection.scope.kind === "experiments")
@@ -888,13 +917,18 @@ export function routes({
         const host = param(context.url, "host", identifier);
         const session = param(context.url, "session", identifier);
         const includeVisibility = param(context.url, "visibilityRevision", z.literal("1")) === "1";
+        const filter = markerFilter.parse(
+          param(context.url, markerFilterParam, markerFilter) ?? "all"
+        );
         if ((host === undefined) !== (session === undefined))
           throw new HttpError(400, "invalid_session", "Supply host and session together.");
         return withPage(
           model,
           context,
           timePosition,
-          host === undefined || session === undefined ? [issue] : [issue, host, session],
+          host === undefined || session === undefined
+            ? [issue, filter]
+            : [issue, host, session, filter],
           (page) => {
             const read = new TimelineRead(model, page.read, issue);
             read.checkIssue(issue);
@@ -908,7 +942,14 @@ export function routes({
                   : { issue, host, sessionId: session }
               ),
               markers: page.page(
-                read.markers(issue, host ?? null, session ?? null, page.after, pageSize + 1),
+                read.markers(
+                  issue,
+                  host ?? null,
+                  session ?? null,
+                  page.after,
+                  pageSize + 1,
+                  filter
+                ),
                 ({ at, id }) => [at, id],
                 (row) => ({ ...row, at: iso(row.at) })
               ),

@@ -5,9 +5,16 @@ import {
   type Receipt,
 } from "../../../shared/contract";
 import { sessionMembershipGapReason } from "../../../shared/session-membership";
-import type { IssueHours, Summary, WorkStateDuration } from "../../../shared/timeline";
+import type {
+  IssueHours,
+  MarkerAuthor,
+  MarkerFilter,
+  Summary,
+  WorkStateDuration,
+} from "../../../shared/timeline";
 import {
   activityResolutionMs,
+  finishedIssueStatus,
   markerLabelCharacters,
   workTimeParts,
 } from "../../../shared/timeline";
@@ -116,7 +123,45 @@ export type Mark = {
   label: string;
   href: string | null;
   truncated?: true;
+  author: MarkerAuthor | null;
 };
+type MarkRow = Omit<Mark, "author"> & {
+  host: string | null;
+  sessionId: string | null;
+  actorKind: string | null;
+  actorId: string | null;
+  authorHost: string | null;
+  authorRole: string | null;
+};
+
+const personActor = "user";
+const sessionActor = "session";
+const markerFilterSql: Record<MarkerFilter, string> = {
+  all: "",
+  comments: `AND kind = 'comment.created' AND actor_kind = '${personActor}' AND actor_id <> ''`,
+  status: "AND kind IN ('issue.created', 'issue.updated', 'issue.closed')",
+  asks: "AND kind GLOB 'ask.*'",
+};
+
+function markAuthor(row: MarkRow): MarkerAuthor | null {
+  if (row.kind === "compaction" && row.host && row.sessionId)
+    return {
+      kind: "agent",
+      host: row.host,
+      sessionId: row.sessionId,
+      role: row.authorRole || null,
+    };
+  if (!row.actorId) return null;
+  if (row.actorKind === personActor) return { kind: "person", name: row.actorId };
+  if (row.actorKind === sessionActor)
+    return {
+      kind: "agent",
+      host: row.authorHost || null,
+      sessionId: row.actorId,
+      role: row.authorRole || null,
+    };
+  return null;
+}
 type Measures = Omit<Summary["totals"], "issues" | "experiments"> & { buckets: number[] };
 type CoverageCounts = {
   rowKey: string;
@@ -636,11 +681,22 @@ export class TimelineRead {
    * in the scope is listed: none waits for the Timeline step's own tables, which a failed write
    * leaves behind the generation.
    */
-  issues(after: readonly [number, string] | null, limit: number): Issue[] {
+  issues(after: readonly [number, string] | null, limit: number, finished = false): Issue[] {
     const all = this.all<Omit<Issue, "effort">>(
-      `WITH ${this.scoped} SELECT issue_key AS key, title, status FROM scoped`
+      `WITH ${this.scoped} SELECT issue_key AS key, title, status FROM scoped
+      WHERE status IS ${finished ? "" : "NOT "}$finishedStatus`,
+      { finishedStatus: finishedIssueStatus }
     );
     return afterPosition(this.byEffort(all), after, limit);
+  }
+
+  finishedIssues(): number {
+    return (
+      this.all<{ count: number }>(
+        `WITH ${this.scoped} SELECT count(*) AS count FROM scoped WHERE status = $finishedStatus`,
+        { finishedStatus: finishedIssueStatus }
+      )[0]?.count ?? 0
+    );
   }
 
   /** The scope's experiments by active effort in the window, highest first, after `after`. */
@@ -667,14 +723,17 @@ export class TimelineRead {
     );
   }
 
-  recordedCompactions(): number {
-    const periods = this.prepared
+  private compactionPeriods(): string {
+    return this.prepared
       ? `SELECT from_at, to_at FROM timeline_ties
           WHERE kind = 'issue' AND (target, host, session_id) =
             (marker.issue_key, marker.host, marker.session_id)`
       : this.members(
           "(issue_key, host, session_id) = (marker.issue_key, marker.host, marker.session_id)"
         );
+  }
+
+  recordedCompactions(): number {
     return (
       this.all<{ count: number }>(`WITH ${this.scoped}
         SELECT count(*) AS count FROM (
@@ -682,10 +741,39 @@ export class TimelineRead {
           FROM scoped s CROSS JOIN ${this.markerTable} marker ON marker.issue_key = s.issue_key
           WHERE marker.kind = 'compaction' AND marker.at >= $from AND marker.at < $to
             AND EXISTS (
-              SELECT 1 FROM (${periods}) p WHERE marker.at >= p.from_at AND marker.at < p.to_at
+              SELECT 1 FROM (${this.compactionPeriods()}) p
+              WHERE marker.at >= p.from_at AND marker.at < p.to_at
             )
         )`)[0]?.count ?? 0
     );
+  }
+
+  sessionCompactions(issue: string, rows: readonly Membership[]): Map<string, number[]> {
+    const result = new Map<string, number[]>();
+    for (const { host, sessionId, bucket } of this.all<{
+      host: string;
+      sessionId: string;
+      bucket: number;
+    }>(
+      `SELECT DISTINCT marker.host, marker.session_id AS sessionId,
+        (marker.at - $from) / $bucket AS bucket
+      FROM ${this.markerTable} marker
+      WHERE marker.issue_key = $issue AND marker.kind = 'compaction'
+        AND marker.at >= $from AND marker.at < $to
+        AND (marker.host, marker.session_id) IN (${sessionKeys})
+        AND EXISTS (
+          SELECT 1 FROM (${this.compactionPeriods()}) p
+          WHERE marker.at >= p.from_at AND marker.at < p.to_at
+        )
+      ORDER BY marker.host, marker.session_id, bucket`,
+      { issue, keys: JSON.stringify(rows.map(({ host, sessionId }) => [host, sessionId])) }
+    )) {
+      const key = JSON.stringify([host, sessionId]);
+      const buckets = result.get(key);
+      if (buckets) buckets.push(bucket);
+      else result.set(key, [bucket]);
+    }
+    return result;
   }
 
   emptyMeasures(density = true): Measures {
@@ -941,15 +1029,40 @@ export class TimelineRead {
     host: string | null,
     sessionId: string | null,
     after: [number, string] | null,
-    limit: number
+    limit: number,
+    filter: MarkerFilter = "all"
   ): Mark[] {
-    const [at, id] = after ?? [Number.MIN_SAFE_INTEGER, ""];
-    return this.all<Mark>(
-      `SELECT id, at, kind, label, href FROM ${this.markerTable} WHERE issue_key = $issue
-      AND at >= $from AND at < $to AND (at, id) > ($at, $id)
-      ${host === null ? "" : "AND host = $host AND session_id = $sessionId"} ORDER BY at, id LIMIT $limit`,
+    const [at, id] = after ?? [0, ""];
+    const members = "FROM memberships r WHERE r.issue_key = $issue AND r.session_id = p.actorId";
+    return this.all<MarkRow>(
+      `WITH page AS (
+        SELECT id, at, kind, label, href, host, session_id AS sessionId,
+          actor_kind AS actorKind, actor_id AS actorId
+        FROM ${this.markerTable} WHERE issue_key = $issue AND at >= $from AND at < $to
+        ${after === null ? "" : "AND (at, id) < ($at, $id)"}
+        ${host === null ? "" : "AND host = $host AND session_id = $sessionId"}
+        ${markerFilterSql[filter]}
+        ORDER BY at DESC, id DESC LIMIT $limit
+      )
+      SELECT p.*,
+        CASE WHEN p.actorKind = '${sessionActor}' AND p.actorId <> ''
+          THEN (SELECT CASE WHEN count(*) = 1 THEN max(r.host) END ${members}) END AS authorHost,
+        CASE WHEN p.kind = 'compaction'
+          THEN (SELECT r.role FROM memberships r
+            WHERE r.issue_key = $issue AND r.host = p.host AND r.session_id = p.sessionId)
+          WHEN p.actorKind = '${sessionActor}' AND p.actorId <> ''
+          THEN (SELECT CASE WHEN count(*) = 1 THEN max(r.role) END ${members}) END AS authorRole
+      FROM page p ORDER BY p.at DESC, p.id DESC`,
       { issue, host, sessionId, at, id, limit }
-    ).map((mark) => {
+    ).map((row) => {
+      const mark: Mark = {
+        id: row.id,
+        at: row.at,
+        kind: row.kind,
+        label: row.label,
+        href: row.href,
+        author: markAuthor(row),
+      };
       // The source reads one character past the limit so that a cut shows.
       const characters = [...mark.label];
       return characters.length > markerLabelCharacters

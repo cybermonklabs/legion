@@ -30,6 +30,12 @@ Use the receipt to check whether the relevant records are complete before treati
 Later pages do not repeat the count.
 An issue tree can omit descendants whose parents Activity could not establish.
 
+In an issue-tree, project or all-projects scope, `GET /api/timeline` lists only the issues whose status is not `done`.
+Its first page gives `finishedIssues`: the number of `done` issues in the selection.
+To list the `done` issues, send `finished=1`. Each page of that list, the first page too, has only `receipt` and `issues`.
+Both lists are in order of active effort, highest first, then by key. `totals.issues` counts all issues.
+An experiment scope refuses `finished=1` with 400.
+
 Other surfaces add their paths to OpenAPI. Read each surface's receipt to confirm that it covers the work you report.
 
 If a page has a `next` value, send it as `cursor` with the same selection. A 409 with code `stale_generation` means a newer snapshot replaced that generation: load the first page again. Do not mix results from different generations.
@@ -37,11 +43,20 @@ If a page has a `next` value, send it as `cursor` with the same selection. A 409
 For one issue's detail, call these with the issue key, the first response's `generation` and the window from its receipt:
 
 1. `GET /api/timeline/roles`: the roles that worked on the issue, by active effort in the window, highest first, page by page with `cursor`; `total` counts them all.
-2. `GET /api/timeline/sessions` with a `role` from step 1: that role's sessions.
+2. `GET /api/timeline/sessions` with a `role` from step 1: that role's sessions. In an issue scope, each row has `compactions`: the buckets, in ascending order, in which that session compacted its context while it worked on the issue.
 3. `GET /api/timeline/transcript` with a session's `host` and `session`: its entries, page by page with `cursor`.
 
 Send the same issue key, generation and window to `GET /api/timeline/markers`.
 Supply both `host` and `session` to read one session's events.
+The events come newest first.
+Send `filter=comments` for comments by people, `filter=status` for status changes (`issue.created`, `issue.updated` and `issue.closed`), or `filter=asks` for events whose kind starts with `ask.`.
+The default is `filter=all`. Another value returns 400. A cursor is good only for the filter that gave it.
+Each event has an `author`:
+
+- `{"kind":"person","name":...}`: a person.
+- `{"kind":"agent","host":...,"sessionId":...,"role":...}`: an agent session. `host` and `role` are null when Activity does not know exactly one host for that session on the issue.
+- `null`: the record names no author, for example a pull request step.
+
 Send `visibilityRevision=1` to receive the issue's opaque marker visibility revision.
 If a later page has a different revision, discard the earlier pages and start over at the same generation.
 

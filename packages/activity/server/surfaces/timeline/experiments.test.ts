@@ -165,6 +165,11 @@ test("isolates experiment rows, expands their roles and checks session membershi
     model.db.run("DELETE FROM timeline_index_generation");
     expect(model.hasTimelineIndexes(generation.id)).toBe(false);
     expect(await (await get("timeline", "experiment=case-one")).json()).toEqual(indexed);
+    expect(indexed).not.toHaveProperty("finishedIssues");
+    expect((await get("timeline", "experiment=case-one&finished=0")).status).toBe(200);
+    const finished = await get("timeline", "experiment=case-one&finished=1");
+    expect(finished.status).toBe(400);
+    expect(await finished.json()).toMatchObject({ error: { code: "invalid_parameter" } });
     const selected = `experiment=case-one&experimentId=case-one&generation=${generation.id}`;
     const roles = await get("timeline/roles", selected);
     expect(roles.status).toBe(200);
@@ -174,13 +179,15 @@ test("isolates experiment rows, expands their roles and checks session membershi
     });
     const sessions = await get("timeline/sessions", `${selected}&role=worker`);
     expect(sessions.status).toBe(200);
-    expect(await sessions.json()).toMatchObject({
+    const sessionPage = await sessions.json();
+    expect(sessionPage).toMatchObject({
       sessions: {
         rows: [
           { host: "experiment-host", sessionId: "same", evidence: ["experiment_path"], ...work },
         ],
       },
     });
+    expect(sessionPage.sessions.rows[0]).not.toHaveProperty("compactions");
     const transcript = await get(
       "timeline/transcript",
       `${selected}&host=experiment-host&session=same`
