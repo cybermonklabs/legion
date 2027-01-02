@@ -25,6 +25,8 @@ go_library(
 
 go_test(
     name = "hostedci_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "admission_test.go",
         "census_test.go",
