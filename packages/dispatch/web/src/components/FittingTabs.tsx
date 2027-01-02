@@ -60,7 +60,6 @@ export function FittingTabs<Id extends string>({
   const offRow = new Set(under.map((tab) => tab.id));
   const kept = useKeptCounts(tabs, subject);
   useFocusStaysOnTheRow(row);
-  useLostFocusFindsTheChosenView(row);
   return (
     <Tabs
       activeTab={activeTab}
