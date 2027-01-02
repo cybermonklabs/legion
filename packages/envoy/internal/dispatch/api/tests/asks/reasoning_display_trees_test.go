@@ -60,7 +60,7 @@ func aRisksTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apitest
 		{rig.Spec, []string{"lenses.0.risks.", "chains.0.lenses.0.risks."}},
 		{premortem.Address, []string{"lens.risks."}},
 	} {
-		target := "/api/v1/lenses?on=" + url.QueryEscape(read.on)
+		target := "/api/v2/lenses?on=" + url.QueryEscape(read.on)
 		carrying := apitest.TreesRequest(t, rig.Handler, target, true)
 		for _, at := range read.lists {
 			requireListTrees(t, "GET "+target, carrying, at, risks)
@@ -68,10 +68,10 @@ func aRisksTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apitest
 		apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 	}
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
 	document, _ := node.(map[string]any)
 	for _, text := range asked {
-		apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/lenses", "lenses.0.risks.0."+text.Field+"_tree")
+		apitest.RequireTreeInAnswerSchema(t, document, "/api/v2/lenses", "lenses.0.risks.0."+text.Field+"_tree")
 	}
 }
 
@@ -110,17 +110,17 @@ func aLensesTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apites
 		testserver.RequireStoredTree(t, rig.Database, "a lens's text", text)
 	}
 
-	target := "/api/v1/lenses?on=" + url.QueryEscape(rig.Spec)
+	target := "/api/v2/lenses?on=" + url.QueryEscape(rig.Spec)
 	read := apitest.TreesRequest(t, rig.Handler, target, true)
 	apitest.RequireTextTrees(t, "GET "+target, read, "lenses.0.", []apitest.WrittenText{{Field: "verdict", Markdown: verdict}}, nil)
 	apitest.RequireTextTrees(t, "GET "+target, read, "lenses.0.kind.", []apitest.WrittenText{{Field: "words", Markdown: testserver.LensKindWords(t, rig, "trade-off")}}, nil)
 	requireListTrees(t, "GET "+target, read, "lenses.0.findings.", findingTexts(slices.Concat(findings, added)...))
 	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
 	document, _ := node.(map[string]any)
 	for _, path := range []string{"lenses.0.verdict_tree", "lenses.0.kind.words_tree", "lenses.0.findings.0.text_tree"} {
-		apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/lenses", path)
+		apitest.RequireTreeInAnswerSchema(t, document, "/api/v2/lenses", path)
 	}
 }
 
@@ -175,7 +175,7 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 	if lens == nil {
 		t.Fatalf("the conversion names no lens: %s", converted.Body.String())
 	}
-	target := "/api/v1/lenses?on=" + url.QueryEscape(*lens)
+	target := "/api/v2/lenses?on=" + url.QueryEscape(*lens)
 	read := apitest.TreesRequest(t, rig.Handler, target, true)
 	apitest.RequireTextTrees(t, "GET "+target, read, "lens.", verdict, nil)
 	requireListTrees(t, "GET "+target, read, "lens.risks.", risks)

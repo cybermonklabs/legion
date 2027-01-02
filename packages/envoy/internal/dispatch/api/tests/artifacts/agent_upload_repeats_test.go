@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -1080,7 +1081,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 								{name: "expired-different-digest-422", body: valid.Bytes(), bodyType: validType, key: key, status: http.StatusUnprocessableEntity, code: contracts.IdempotencyKeyReused},
 							} {
 								signed := request(t, bytes.NewReader(send.body), len(send.body), send.bodyType, send.key, false)
-								outbound, err := http.NewRequestWithContext(t.Context(), http.MethodPost, surface.URL+target, bytes.NewReader(send.body))
+								outbound, err := testcall.NewRequestWithContext(t.Context(), http.MethodPost, surface.URL+target, bytes.NewReader(send.body))
 								if err != nil {
 									t.Fatal(err)
 								}

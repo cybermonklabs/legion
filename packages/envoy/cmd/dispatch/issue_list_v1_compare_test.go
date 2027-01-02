@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -197,7 +198,7 @@ func newV1Reader(t *testing.T, login string) *v1Reader {
 
 func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1Answer {
 	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url(read.path), nil)
+	request, err := testcall.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url(read.path), nil)
 	if err != nil {
 		t.Fatalf("%s: %v", read.name, err)
 	}

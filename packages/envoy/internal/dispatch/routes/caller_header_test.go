@@ -383,6 +383,7 @@ func (rig *callerRig) routeTable(t *testing.T) map[string]string {
 		t.Fatalf("the indexes list %d routes of /api/v1 and %d of /api/v2, want both versions' tables", len(v1.Routes), len(v2.Items))
 	}
 	maps.Copy(table, internalRows(t, rig.mux))
+	maps.Copy(table, endedRows())
 	return table
 }
 

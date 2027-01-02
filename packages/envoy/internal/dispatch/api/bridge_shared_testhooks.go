@@ -521,7 +521,13 @@ func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteI
 func ServerRouteIndexV2ForTest(v *server) []core.RouteIndexV2Entry { return v.RouteIndexV2 }
 
 func ServerMountedRoutesForTest(v *server) int {
-	return len(v.RouteIndex) + len(v.RouteIndexV2) + len(requestkit.ServedInternally(v.routes()))
+	return len(v.RouteIndex) + len(v.RouteIndexV2) + len(requestkit.ServedInternally(v.routes())) +
+		ServerEndedRoutesForTest(v, core.ApiV1) + ServerEndedRoutesForTest(v, core.ApiV2)
+}
+
+func ServerEndedRoutesForTest(v *server, version core.ApiVersion) int {
+	served := requestkit.ServedAt(version, v.routes())
+	return len(served) - len(requestkit.Announced(served))
 }
 
 var ServerRouteRowsForTest = (*server).routeRows

@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -310,7 +311,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 								setIssueStreamBeforeFetch(served, nil)
 							})
 
-							req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+target, nil)
+							req, err := testcall.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+target, nil)
 							if err != nil {
 								t.Fatalf("new request: %v", err)
 							}
@@ -955,7 +956,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		peak.Store(idle)
 		step()
 		largestStep.Store(0)
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tsURL+target, nil)
+		req, err := testcall.NewRequestWithContext(t.Context(), http.MethodGet, tsURL+target, nil)
 		if err != nil {
 			t.Fatalf("new request: %v", err)
 		}
@@ -2285,7 +2286,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 	}()
 	client := ts.Client()
 	target := "/api/v1/issues?project=FINAL"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+target, nil)
+	req, err := testcall.NewRequestWithContext(ctx, http.MethodGet, ts.URL+target, nil)
 	if err != nil {
 		t.Fatalf("new stream request: %v", err)
 	}

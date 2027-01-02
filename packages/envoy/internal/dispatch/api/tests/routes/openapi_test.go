@@ -125,7 +125,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 			contract := &testserver.TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}
 			checked := 0
 			for _, route := range routes {
-				if testserver.OpenAPIPathOf(route) != file.Path {
+				if route.HasEnded() || testserver.OpenAPIPathOf(route) != file.Path {
 					continue
 				}
 				for _, refusal := range core.ApiRouteRichRefusalsForTest(route, route.Shape) {

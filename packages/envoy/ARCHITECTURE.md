@@ -1663,9 +1663,9 @@ The six share one module, which pins their dependency versions, and one image; t
   The file of a route that goes moves to `ended/` beside it, and the route then answers `410 API_ROUTE_ENDED`, which names what took its place, or says that nothing did where the line is `none`.
   In `ended/` the line can also name `GET /assets/{chunk}.js.map`, the source map of a script and the only address outside `/api/` that a line can name.
   `internal/dispatch/routes/v2/going-allowed.txt` names each route that has had a file there or in `testdata/v1-routes/`.
-  Once such a route is served no more, a test asks for its file in `ended/` or `testdata/v1-ended/`.
+  Once such a route has ended or is deleted, a test asks for its file in `ended/` or `testdata/v1-ended/`.
   Without it, the callers of a route of `/api/v2` would get a bare `404`; the file of a route of `/api/v1` changes no answer, and only keeps the route from coming back unseen.
-  A test also refuses a route that is served and has a file in one of these two, and a new route of `/api/v1`, which is ending.
+  A test also refuses a route that is served and has a file in one of these two, an address there that another served route would answer, and a new route of `/api/v1`, which is ending.
   A route that goes leaves its line in that list.
   A route that is to stay after all leaves the list with its file.
   A case that many `/api/v2` routes meet, such as a question that is missing, has one condition and one code: `shared` declares the two together in `internal/dispatch/api/apicode`, beside the condition.
@@ -1830,8 +1830,15 @@ The six share one module, which pins their dependency versions, and one image; t
   A CI run's results token writes its results there (`HoldListed`, `internal/dispatch/api/core/sightkit/sight.go`).
   A token of no person sees the private projects it lists.
 
-- Remove a route only when nothing calls it, in the code and in what runs.
+- A route ends before its code goes: `Ended` on its declaration (`routing.EndedV1`, `EndedV2` or `EndedBoth`) says at which version.
+  Production's program then answers its address as that of a deleted route, `HEAD` included, and no index, OpenAPI document, refusal or successor of the API names it.
+  A row that has ended at one version still serves the other, and its address under `/api/internal`.
+  The row stays in the route table, because the server itself still reads through it: `GET /api/v2/reference-reads` answers the reads that it names, and the command bar calls its routes.
+  The tests still reach the old handler ("Dispatch's server has two builds", below), so a later change can move them and then delete the code.
+
+- End a route only when nothing calls it, in the code and in what runs.
   In the code, no program on the default branch of this repository, or of another repository of this project, calls it.
+  Search for the parts of the address too, such as its last words alone: a program can put an address together from parts, and a test of it that answers in the server's place never meets the `410`.
   The same pull request may move the web app off it.
   This search is also the proof for the calls that the server makes inside itself, because the access log does not show all of them.
   In what runs, no copy makes the call, and nothing starts or wakes a copy that does, such as a pinned image or the image of a stopped session.
@@ -6227,6 +6234,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where production code calls a hook, a twin file (`*nohooks*.go`) holds the same function, which answers as if no test had set the hook.
   The twin's build constraint excludes each tag that builds the hook: `//go:build !testhooks`, or `!testhooks && !envoy_observation_test` where the listener's observation binaries take the hook too (`internal/session/move_heard_nohooks.go`).
   No twin holds a decision of production, such as a default or a refusal: that code stands in a file which both builds compile, so the tests, which all build with the tag, run it.
+  The build with the tag also gives the old handler of an ended route to a request that a test wrote itself: one with the header of `internal/dispatch/testcall`, or one that no server took off a connection.
+  Every other request gets the answer of production there, so a program that still calls the route fails in a test.
+  That holds only while no client, transport or browser context that a program or a page shares carries the header.
+  Code that both builds compile keeps an ended route off the server's mux, the tagged file adds it again behind that check, and its twin adds nothing, so no setting brings an ended route back in production.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 
