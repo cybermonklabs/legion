@@ -106,6 +106,7 @@ import { expect, type Locator, type Page, type Request, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertWhole } from "./unclipped";
 import { asUser } from "./users";
+import { focusProbe, startFocusProbe } from "./focus-probe";
 
 test.use({ conversation: "rule" });
 
@@ -1466,10 +1467,11 @@ test("a blocked-by save that lands after a live update took away the control the
     const offsets = await scrollOffsets(page);
     const before = await offsets();
 
+    await startFocusProbe(page);
     issue.releaseWrite();
     await expect(box, "the save landed and its editor is still open").toHaveCount(0);
     await expect(row.getByRole("link", { exact: true, name: two })).toBeVisible();
-    await expectStillOnBody(page, offsets, before, "the save landed");
+    try { await expectStillOnBody(page, offsets, before, "the save landed"); } catch (error) { throw new Error(`${String(error)} PROBE ${await focusProbe(page)}`); }
   });
 });
 

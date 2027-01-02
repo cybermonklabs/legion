@@ -97,6 +97,7 @@ import { expect, type Locator, type Page, type Request, type Route, test } from 
 import { expectTintedShadow } from "./tinted-shadow";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
+import { focusProbe, startFocusProbe } from "./focus-probe";
 
 test.use({ conversation: "rule" });
 
@@ -2658,10 +2659,11 @@ test("Details closed after a write removed the parent link while the palette was
       await expect(palette, "Escape did not close the palette").toHaveCount(0);
       await expect(details(page), "Escape in the palette closed Details too").toBeVisible();
       await expectFocusInDetails(page, "the palette did not give the focus back into Details");
+      await startFocusProbe(page);
       await escapeDetails(page);
       expect(
         await focusNow(page),
-        "Details, closed after the palette and after its parent link went, left the focus off Pin"
+        `Details, closed after the palette and after its parent link went, left the focus off Pin PROBE ${await focusProbe(page)}`
       ).toEqual(ON_PIN);
     },
     { details: "shut" }
@@ -3301,6 +3303,7 @@ test("an approval that lands after a live update took away the control the reade
     const offsets = await scrollOffsets(page);
     const before = await offsets();
 
+    await startFocusProbe(page);
     review.release();
     await expect
       .poll(async () => (await getArtifact(seeded.specArtifactId)).approval?.state, {
@@ -3308,7 +3311,7 @@ test("an approval that lands after a live update took away the control the reade
       })
       .toBe("approved");
     await expect(reviewActions(group), "Details' Review still draws an action").toHaveCount(0);
-    await expectStillOnBody(page, offsets, before, "the approval landed");
+    try { await expectStillOnBody(page, offsets, before, "the approval landed"); } catch (error) { throw new Error(`${String(error)} PROBE ${await focusProbe(page)}`); }
   });
 });
 
