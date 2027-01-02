@@ -69,7 +69,6 @@ export function IssuePropertiesRow({
           keepActionsTogether
           layout="contents"
           showActions={requested.includes(documentArtifact.id)}
-          size="compact"
           variant="header"
         />
       )}
@@ -80,7 +79,6 @@ export function IssuePropertiesRow({
           layout="contents"
           primaryArtifactId={issue.primary_artifact_id}
           reasons={false}
-          size="compact"
         />
       )}
       {}

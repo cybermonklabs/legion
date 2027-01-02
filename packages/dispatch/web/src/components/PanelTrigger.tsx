@@ -1,4 +1,4 @@
-import { PaletteScope, ToolbarButton, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { PaletteScope, TextButton, ToolbarButton, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ComponentType, type KeyboardEvent, type ReactNode, useRef } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
@@ -29,11 +29,24 @@ export interface ItemAppearance {
   readonly kind: "item";
 }
 
-export type PanelTriggerAppearance = BarAppearance | ClassAppearance | ItemAppearance;
+interface TextAppearance {
+  readonly kind: "text";
+}
+
+export type PanelTriggerAppearance =
+  | BarAppearance
+  | ClassAppearance
+  | ItemAppearance
+  | TextAppearance;
 
 export type PanelTriggerFace =
   | { readonly appearance?: BarAppearance; readonly count?: number; readonly label: string }
-  | { readonly appearance: ClassAppearance | ItemAppearance; readonly count?: undefined };
+  | { readonly appearance: ClassAppearance | ItemAppearance; readonly count?: undefined }
+  | {
+      readonly appearance: TextAppearance;
+      readonly ariaDisabled?: never;
+      readonly count?: undefined;
+    };
 
 export interface PanelTriggerOptions {
   readonly actionName?: string;
@@ -135,6 +148,10 @@ export function PanelTrigger({
     <>
       {Item !== undefined ? (
         <Item {...shared}>{label}</Item>
+      ) : appearance?.kind === "text" ? (
+        <TextButton {...shared} title={tooltip ?? title} tone="inherit" wrap>
+          {label}
+        </TextButton>
       ) : bar === undefined ? (
         // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that passes a class of its own; the design package has no part with that look
         <button

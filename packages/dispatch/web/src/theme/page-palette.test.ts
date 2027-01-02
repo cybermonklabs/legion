@@ -16,6 +16,7 @@ const STAYS_THE_APPS = [
   "callout-success-line",
   "filter-active-ink",
   "focus",
+  "status-pill-ink",
   "success-hover",
 ];
 const BY_SURFACE = [
