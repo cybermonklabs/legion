@@ -373,13 +373,7 @@ func (r *Reader) deleteConsumer(ctx context.Context, name string) error {
 
 // Info reads the log's identity, bounds and settings at its leader.
 func (r *Reader) Info(ctx context.Context) (Info, error) {
-	return ask(ctx, r, func(ctx context.Context) (Info, error) {
-		stream, err := r.js.Stream(ctx, r.stream)
-		if err != nil {
-			return Info{}, err
-		}
-		return InfoOf(stream.CachedInfo(), r.stream)
-	}, bus.AskDefinitely, r.api("STREAM.INFO."+r.stream), nil, func(reply *nats.Msg) (Info, error) {
+	return askFor(ctx, r, r.api("STREAM.INFO."+r.stream), nil, func(reply *nats.Msg) (Info, error) {
 		var response struct {
 			Error *jetstream.APIError `json:"error"`
 			*jetstream.StreamInfo
