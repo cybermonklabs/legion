@@ -1,12 +1,12 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -55,7 +55,7 @@
+@@ -64,7 +64,7 @@
    pure val DELETE = "delete the ended copy"
  
    /// The order in which each act does its writes.
 -  pure val SEND_WRITES = [COPY, STORED]
 +  pure val SEND_WRITES = [STORED, COPY]
-   pure val REFUSAL_WRITES = [NOTICE, ENDED, DELETE]
-   pure val EXPIRY_WRITES = [NOTICE, ENDED, GAP, DELETE]
- 
+   /// A receipt, a refusal and the pass each decide the end of a copy. The writes after DECIDE finish the
+   /// end that stands, as far as it needs them.
+   pure val END_WRITES = [DECIDE, NOTICE, GAP, DELETE]

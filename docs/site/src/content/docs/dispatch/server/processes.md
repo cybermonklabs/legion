@@ -20,6 +20,7 @@ An earlier release can lack the room bus, the room state row or the owner fence,
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the deployment's rollback floor; fix forward instead.
+This version keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses an earlier build's record of a send ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 A build without cybermonklabs/legion#19070 reads and writes the tables and columns of the older search upkeep also after the switch, and this version removes them then ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
 Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
@@ -87,12 +88,19 @@ What several processes share, and what each keeps of its own:
   The listener's shorter waits stay: one hour for a role that nobody holds (`roleHolderWait`), and 12 seconds for no live session (`listenerTakeoverWindow`).
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
-  The same job writes the keyword indexes out of their memory under that lease, and then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
   A process that stops in order ends its step, whose join then starts again from the beginning.
   A process that is killed in a step before it has sent the join to PostgreSQL leaves nothing joined.
   If it is killed after that, PostgreSQL goes on with the join, which stands only if PostgreSQL finishes it within the step's 4 minutes.
   Otherwise the join starts again from the beginning.
+
+- With `DISPATCH_SEARCH_INDEX_JOINS=steps` one `worker` process at a time writes the keyword indexes out of their memory (`search index write-out`), under the lease `search-index-write-out`, which each index's write-out takes for its own transaction.
+  With `writes`, the default, this job ends at its start, and `search index compaction` writes them out between its steps.
+  It then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
+  It runs beside a step of `search index compaction` and does not wait for it.
+  A write-out that is cut off clears no note, and a later one writes the index out again.
+  With `steps`, the step after a large join gives the old pages back in many steps of a second each, also in a process that started after that join.
+  Where they do not end after 256 such steps, the process logs the warning `dispatch: a search index still has old pages of a large join after many short steps that give them back; its next step gives them back in one go, and searches and saves wait for it`.
 
 - With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads the pages of `search_items` into the memory of the database's machine after each start of the database (`search pages warm-up`), under the lease `search-pages-warm`.
   It holds one connection of the shared pool while it reads.

@@ -214,7 +214,7 @@ going_run_grants actor | the right of one run of the command bar to act for a pe
 going_run_steps text | the steps of a run of the command bar, in order: what the model said and called, and what the person decided on a plan
 going_runs node | each run of the command bar: the words, their author, and how it ended
 graph_backfill_horizon duty | for each rule of filling the graph, the place in the event log where the newest filling began | until every database has filled its graph, then INFRA-10507 deletes it
-graph_copies_run duty | how far the one run is that takes the stored project and the stored visibility out of the links of document blocks | until that run is done in every database, then INFRA-10507 deletes it
+graph_copies_run duty | how far the one run came that took the stored project and the stored visibility out of the links of document blocks | until production's key fill has ended, then INFRA-10507 deletes it
 graph_nodes node | every thing that has a name and a state in the graph, such as a comment, a question, a decision or a session
 graph_tuples link | every link from a thing of the graph to another, and every value that a thing was given, with who set it, when, and its history
 handoffs text | each version of what one phase of an issue's work hands to the next

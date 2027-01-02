@@ -1451,8 +1451,6 @@ func TestAnIssueListsLineNamesTheParametersItsQueryUsesAndNoTextOfTheCaller(t *t
 		{name: "a create on the list's path", route: v1List, method: http.MethodPost, target: "/api/v1/issues?project=text-one"},
 		{name: "a search with an unencoded &", route: "/api/v1/search", target: "/api/v1/search?q=text-one&text-two&project=P01"},
 		{name: "a bare search text", route: "/api/v1/search", target: "/api/v1/search?text-one"},
-		{name: "a related check with an unencoded &", route: "/api/v1/projects/{key}/related",
-			target: "/api/v1/projects/P01/related?title=text-one&text-two&text=text-three&text-four"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := capture(t)

@@ -889,7 +889,7 @@ func TestARestoredSnapshotHasEachCopy(t *testing.T) {
 			return c.Meta[header], nil
 		},
 	}
-	want := []rolemailbox.Mailbox{{Name: mailboxAB, Copies: []rolemailbox.Waits{
+	want := []rolemailbox.Mailbox{{Name: mailboxAB, Due: true, Copies: []rolemailbox.Waits{
 		{Ref: first.Ref, First: first.First, Note: "record of 1"}, {Ref: second.Ref, First: second.First, Note: "record of 2"},
 	}}}
 	if boxes, _, err := box.All(t.Context()); err != nil || !reflect.DeepEqual(boxes, want) {

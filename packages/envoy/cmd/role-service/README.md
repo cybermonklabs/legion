@@ -137,6 +137,8 @@ Go back in the other order:
 
 2. The role service: stop it.
    A release that does not know unnamed senders cannot read a message that one of them left for a role, and counts it in `envoy_role_service_unreadable_copies`.
+   A release that does not know the fields `words` and `event_id` of an outcome cannot read an outcome that has one of them, and holds its message back for up to 72 hours.
+   So once a group has moved to the role service, move the group back before you start such a release.
    Leave its stores where they are.
 
 3. The listeners.

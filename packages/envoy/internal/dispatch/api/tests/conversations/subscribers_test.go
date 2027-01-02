@@ -1963,7 +1963,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	count := func(t *testing.T, where string) int {
 		t.Helper()
 		var found int
-		if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from events where `+where).Scan(&found); err != nil {
+		if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from event_delivery where `+where).Scan(&found); err != nil {
 			t.Fatalf("count the events where %s: %v", where, err)
 		}
 		return found

@@ -1094,7 +1094,7 @@ Each has one beginning and one end, and none is worked out from another: one rec
 | The whole list: the remembered one, the host's, or an empty one | `no_list` | The next list that is taken in |
 | One question about another list number that a heartbeat names | The first such number, also with `replaces_wanted`, whose sign-in asks it; a later number takes its place and keeps its moment | The answer to a call that went out after that heartbeat, a list that has reached the newest number or belongs to another log, any list where the heartbeat named no number, or `no_list` |
 | The question to the host for its topics, with the list that waits for its answer | `no_list` to a call without a `base`, or one that names another stay than the list that the host has saved or has just given; or a `changed` that may lack a topic which only the host knows, unless the host gave the list that was just sent, in the stay of that `changed` | The host's answer, or the end of the mark where only the mark asked for it |
-| A `save` that holds the next list back | The mark, the empty list or the notice of a restored topic is queued | That `save` has succeeded. A mark that is only queued also goes when the end of an older one could not be saved, since that one still stands |
+| A `save` that holds the next list back | The mark, the empty list, `knewList` or the notice of a restored topic is queued | That `save` has succeeded. A mark that is only queued also goes when the end of an older one could not be saved, since that one still stands |
 | The mark of a recovery (`listWasAsked`) | Its `save` has succeeded | The `save` of its end has succeeded: `listAskIsOver`, or a list whose `gap` has `followsSlept` |
 
 An answer ends only what its own call stood for: rights that change while a list is out stay owed.
@@ -1442,6 +1442,7 @@ This is what a host does with the words about its list and the losses of it:
 | `list` | Saves it whole and gives it back unchanged as `savedList` at a start. Its `at` has four parts, `logId`, `listSeq`, `write` and, for a session that has moved, `cameBy`; a list that comes back without one of them is another list. Where it has `untold`, the agent has not heard of those topics yet: a later `takenOn` names them, though they are in the saved list |
 | `gap` | Saves it in the write of its list and always tells the agent. With `followsSlept` it names the topics of the `list` beside the gap, and the same write ends `listWasAsked`; no `listAskIsOver` comes for that recovery |
 | `listWasAsked`, `listAskIsOver` | Sets the mark, or ends it, and gives it back at a start |
+| `knewList` | Saves it in the same write. It says whether Envoy knew a list of the session, or the end of one, from before this start, so a host without any record can tell a lost record from a first start. It comes at most once in a run, and only where the host gave neither `savedList` nor `listWasAsked`. With `isNew` no word means `false`, so that no `save` holds the first list of a new session. A host that had a record at the start passes over it, since the run before can have stored that list |
 | `changes`, `answered` | Adds the changes that the library made, and strikes those that are answered; no `save` does both to one change |
 | `takenOn`, `takenOff`, `refused` | Tells the agent, and brings its record of the topics in line. `takenOn` with the reason `move` names topics that the saved list lacks, and those that it has in `untold` |
 | `followsGone` | Empties its record of the topics |
@@ -1449,6 +1450,7 @@ This is what a host does with the words about its list and the losses of it:
 | `leftOut` | Tells the agent once for each count and time that it has not told before, since a later run brings it again |
 
 A gap of a page comes as an item of its own, outside a `save`: the host knows it by `gap_id` alone and answers it once it has saved it.
+It never comes before the host has saved `knewList`, since the sign-in waits for that `save` and the first page for the sign-in.
 The act `whole` asks for the host's topics, and it can come a second time in one recovery, for another stay.
 
 The tests play the step without a connection, on answers that they write themselves (`test/native/session-bench.ts`).

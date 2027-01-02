@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -336,6 +337,64 @@ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowser
 			}
 		}
 	}
+}
+
+func TestALimitedMemberApprovesNoMachineLoginWithAnyCredential(t *testing.T) {
+	t.Parallel()
+	const guest, project = "guest@outside.example", "OPEN"
+	broker, rig := testserver.NewCredentialRelayRig(t)
+	id := strings.Repeat("a", 64)
+	broker.BodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"` + id + `","state":"pending"}`
+	apitest.RequireTaken(t, "create "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
+	byBearer := func(token string) apitest.Sender {
+		return func(method, path string, body any) *httptest.ResponseRecorder {
+			return rig.Serve(apitest.BrokerRequest(t, method, path, body, "Bearer "+token, ""))
+		}
+	}
+	caller := testserver.NewBrokerCaller(t)
+	byBroker := func(token string, answer ciphertoken.Introspection) apitest.Sender {
+		answer.Person = guest
+		rig.Broker.Says(token, answer)
+		return func(method, path string, body any) *httptest.ResponseRecorder {
+			return rig.Serve(caller.Presenting(t, method, path, token, body))
+		}
+	}
+	atBrowser := func(method, path string, body any) *httptest.ResponseRecorder {
+		return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, method, path, body, "", ""), guest))
+	}
+	credentials := map[string]apitest.Sender{
+		"the browser":           atBrowser,
+		"a personal token":      byBearer(testserver.PersonalTokenOwnedBy(t, rig.Database, guest, model.ScopePerson, model.ScopeApprove)),
+		"an approve-only token": byBroker("approve-only", apitest.ApproveOnlyAnswer(caller.Jkt)),
+	}
+	approve := func(whose string, wantStatus int, wantCode string, relays func(whole []string) []string) {
+		t.Helper()
+		for name, send := range credentials {
+			for _, row := range apitest.MachineCredentialRelays(id, "ABCD-2345", "approve") {
+				if !strings.Contains(row.Path, id) || strings.HasSuffix(row.Path, "/deny") {
+					continue
+				}
+				before := broker.Calls
+				response := send(row.Method, row.Path, row.Body)
+				var relayed []string
+				for _, relay := range broker.RelaysSince(before) {
+					relayed = append(relayed, relay.Route)
+				}
+				if response.Code != wantStatus || !strings.Contains(response.Body.String(), wantCode) || !slices.Equal(relayed, relays(row.Relays)) {
+					t.Errorf("%s %s with %s of %s = %d %s, and the broker was asked %q; want %d %s and %q",
+						row.Method, row.Path, name, whose, response.Code, response.Body.String(), relayed, wantStatus, wantCode, relays(row.Relays))
+				}
+			}
+		}
+	}
+	approve("a full member", http.StatusOK, "", func(whole []string) []string { return whole })
+
+	testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
+	minted := atBrowser(http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "approves", "scopes": []string{model.ScopePerson, model.ScopeApprove}, "projects": []string{project}})
+	apitest.RequireTaken(t, "a limited member makes a token that holds approve", minted, http.StatusCreated)
+	credentials["a token that they made as a limited member"] = byBearer(apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token)
+	approve("a limited member", http.StatusForbidden, apicode.RestrictedMember.V1Name(), func([]string) []string { return nil })
 }
 
 func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {

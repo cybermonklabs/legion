@@ -33,9 +33,10 @@ type Stores struct {
 // Bucket holds one record for each key. The leader of its stream answers each read.
 //
 // Read finds no record only if the leader's index names none: a record that is there and cannot be read is an
-// error. Write lands only if the key is still as a read saw it, and Delete only if this call deletes the record
-// and no newer one is there. Their error says nothing about whether they landed. Keys can name a key under which
-// Read finds no record.
+// error, and it is rolelease.ErrUnreadable while no value of the key that the store keeps can be read. Write
+// lands only if the key is still as a read saw it, and Delete only if this call deletes the record and no newer
+// one is there. Their error says nothing about whether they landed. Keys can name a key under which Read finds
+// no record.
 type Bucket interface {
 	Read(ctx context.Context, key string) (Record, error)
 	Write(ctx context.Context, key string, value []byte, read uint64) (bool, error)

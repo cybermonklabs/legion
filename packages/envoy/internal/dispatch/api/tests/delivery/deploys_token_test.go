@@ -117,7 +117,7 @@ func deploysLimitedToken() testserver.LimitedToken {
 func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
 	var declared []string
-	for _, route := range apptest.ReadOnlyTable() {
+	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
 		if route.DeploysScope {
 			declared = append(declared, route.Method+" "+route.Pattern)
 		}
@@ -430,7 +430,6 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 		{"an ask on /api/v2", http.MethodPost, "/api/v2/issues/" + issue.Key + "/asks", ask},
 		{"an approval", http.MethodPost, "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/reviews", map[string]any{"state": "approved"}},
 		{"an approval on /api/v2", http.MethodPost, "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/reviews", map[string]any{"state": "approved"}},
-		{"a broadcast", http.MethodPost, "/api/v1/broadcasts", send},
 		{"a broadcast on /api/v2", http.MethodPost, "/api/v2/broadcasts", send},
 		{"an issue read", http.MethodGet, "/api/v2/issues/" + issue.Key, nil},
 	} {

@@ -148,6 +148,7 @@ import {
   type DeployInput,
   type FinishedIssue,
   type IssueListItemV2,
+  type IssueReadV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -2990,6 +2991,13 @@ export class DispatchClient {
       if (CHECK_IN_RECORD_REFUSALS.has(error.code)) return { kind: "refused", code: error.code };
       throw error;
     }
+  }
+
+  async issueLegion(key: string): Promise<IssueReadV2> {
+    return this.#json("GET", ["api", "v2", "issues", await this.#resolveIssue(key)], undefined, {
+      include: "legion",
+      exclude: "artifacts",
+    });
   }
 
   async commentBlocks(id: string): Promise<ItemBlocks> {

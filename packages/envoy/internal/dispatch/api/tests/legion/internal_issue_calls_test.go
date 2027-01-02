@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -415,51 +416,123 @@ func TestAReportIsRefusedTheSameAtBothItsAddresses(t *testing.T) {
 	)
 }
 
-// TestAReportRefusedBetweenTheLookUpAndTheClaimOfItsRepeatKeepsThatRefusal sends one report twice under one
-// key. The repeat, at the other address, finds no decision, and Dispatch refuses the first before the repeat
-// claims the key. A trigger of this database alone holds the repeat's claim until then.
+// TestAReportRefusedBetweenTheLookUpAndTheClaimOfItsRepeatKeepsThatRefusal sends one report twice under one key. The
+// repeat finds no decision, and Dispatch refuses the first before the repeat has read the key that both
+// claim. Dispatch's own triggers look for the refusal in that claim, so a trigger of this database alone
+// holds the repeat right before them in one case and right after them in the other.
 func TestAReportRefusedBetweenTheLookUpAndTheClaimOfItsRepeatKeepsThatRefusal(t *testing.T) {
 	t.Parallel()
-	for _, order := range reportOrders {
+	for _, held := range []struct{ name, trigger string }{{"before the claim looks", "a_hold"}, {"after the claim looked", "z_hold"}} {
+		for _, order := range reportPairs {
+			t.Run(held.name+", "+order.name, func(t *testing.T) {
+				t.Parallel()
+				f := newReportedRun(t)
+				submit, reports := f.unfoundedCorrection(t)
+				claim := f.holdNextInsert(t, held.trigger, "request_keys")
+				repeated, repeat := make(chan *httptest.ResponseRecorder, 1), submit(order.other+reports)
+				go func() { repeated <- f.rig.Serve(repeat) }()
+				claim.wait(t)
+				refused := f.rig.Serve(submit(order.first + reports))
+				claim.release(t)
+				requireStoredRefusal(t, testwait.Receive(t, "the repeat's answer", repeated), refused)
+			})
+		}
+	}
+}
+
+// TestARepeatThatFindsItsReportRunningKeepsTheRefusalThatFollows is the same for a repeat that comes while
+// the first still runs, and the first ends right before the repeat reads the key.
+func TestARepeatThatFindsItsReportRunningKeepsTheRefusalThatFollows(t *testing.T) {
+	t.Parallel()
+	for _, order := range reportPairs {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
-			f := newReportedRun(t)
-			correction := f.submission
-			correction.AfterReceipt, correction.Facts.Summary = f.receipt.ID, "A correction of a report that nobody returned"
-			key, reports := uuid.NewString(), "/issues/"+f.rig.Issue.Key+"/runs/"+f.attempt+"/reports"
-			submit := f.callers.send(t, http.MethodPut, http.MethodPost, f.worker, correction, key)
-
-			holder, err := pgx.ConnectConfig(t.Context(), f.rig.Database.Pool.Config().ConnConfig.Copy())
-			if err != nil {
-				t.Fatalf("connect the holder of the claim: %v", err)
+			readsItsKey := &apitest.HoldConversationStatement{Prefix: "\n\t\twith released as (\n\t\t\tdelete from request_keys"}
+			tour := testserver.NewRouteTourTracing(t, readsItsKey)
+			issue := tour.Issue(t)
+			f := reportOn(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue,
+				Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As})
+			submit, reports := f.unfoundedCorrection(t)
+			decision := f.holdNextInsert(t, "a_hold", "workflow_run_report_refusals")
+			answered, sent := make(chan *httptest.ResponseRecorder, 1), submit(order.first+reports)
+			go func() { answered <- f.rig.Serve(sent) }()
+			decision.wait(t)
+			var refused *httptest.ResponseRecorder
+			endTheFirst := func() {
+				decision.release(t)
+				refused = testwait.Receive(t, "the first answer", answered)
 			}
-			defer func() { _ = holder.Close(context.WithoutCancel(t.Context())) }()
-			for _, statement := range []string{
-				`create function hold_report_claim() returns trigger language plpgsql as 'begin perform pg_advisory_xact_lock(1); return new; end'`,
-				`create trigger a_hold_report_claim before insert on request_keys for each row when (new.path like '` + order.other + `/%') execute function hold_report_claim()`,
-				`select pg_advisory_lock(1)`,
-			} {
-				if _, err := holder.Exec(t.Context(), statement); err != nil {
-					t.Fatalf("hold the claims at %s: %v", order.other, err)
-				}
+			readsItsKey.Before.Store(&endTheFirst)
+			repeat := f.rig.Serve(submit(order.other + reports))
+			if refused == nil {
+				t.Fatalf("the repeat answered %d %s and did not read its key", repeat.Code, repeat.Body.String())
 			}
-			repeated, repeat := make(chan *httptest.ResponseRecorder, 1), submit(order.other+reports)
-			go func() { repeated <- f.rig.Serve(repeat) }()
-			testwait.Eventually(t, "the repeat to claim the key", func() bool {
-				return apitest.CountRows(t, f.rig.Database, `select count(*) from pg_locks l join pg_database d on d.oid = l.database
-					where d.datname = current_database() and l.locktype = 'advisory' and not l.granted`) == 1
-			})
-			refused := f.rig.Serve(submit(order.first + reports))
-			apitest.RequireRefused(t, refused, http.StatusConflict, apicode.RunReportConflict.Name())
-			if _, err := holder.Exec(t.Context(), `select pg_advisory_unlock(1)`); err != nil {
-				t.Fatalf("let the repeat's claim go: %v", err)
-			}
-			answer := testwait.Receive(t, "the repeat's answer", repeated)
-			if answer.Code != refused.Code || !apitest.Replayed(answer) || answer.Body.String() != refused.Body.String() {
-				t.Errorf("the repeat answered %d %s (replayed: %t), want the stored refusal: %d %s",
-					answer.Code, answer.Body.String(), apitest.Replayed(answer), refused.Code, refused.Body.String())
-			}
+			requireStoredRefusal(t, repeat, refused)
 		})
+	}
+}
+
+var reportPairs = append([]struct{ name, first, other string }{
+	{"the public address twice", "/api/v2", "/api/v2"},
+	{"the internal address twice", core.InternalPrefix, core.InternalPrefix},
+}, reportOrders...)
+
+func (f reportedRun) unfoundedCorrection(t *testing.T) (submit func(string) *http.Request, reports string) {
+	t.Helper()
+	correction := f.submission
+	correction.AfterReceipt, correction.Facts.Summary = f.receipt.ID, "A correction of a report that nobody returned"
+	return f.callers.send(t, http.MethodPut, http.MethodPost, f.worker, correction, uuid.NewString()),
+		"/issues/" + f.rig.Issue.Key + "/runs/" + f.attempt + "/reports"
+}
+
+func requireStoredRefusal(t *testing.T, repeat, refused *httptest.ResponseRecorder) {
+	t.Helper()
+	apitest.RequireRefused(t, refused, http.StatusConflict, apicode.RunReportConflict.Name())
+	if repeat.Code != refused.Code || !apitest.Replayed(repeat) || repeat.Body.String() != refused.Body.String() {
+		t.Errorf("the repeat answered %d %s (replayed: %t), want the stored refusal: %d %s",
+			repeat.Code, repeat.Body.String(), apitest.Replayed(repeat), refused.Code, refused.Body.String())
+	}
+}
+
+type heldInsert struct {
+	database *store.Store
+	holder   *pgx.Conn
+}
+
+func (f reportedRun) holdNextInsert(t *testing.T, trigger, table string) heldInsert {
+	t.Helper()
+	holder, err := pgx.ConnectConfig(t.Context(), f.rig.Database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("connect the holder of the insert: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.WithoutCancel(t.Context())) })
+	for _, statement := range []string{
+		`create sequence inserts_held`,
+		`create function hold_an_insert() returns trigger language plpgsql as
+			'begin if nextval(''inserts_held'') = 1 then perform pg_advisory_xact_lock(1); end if; return new; end'`,
+		`grant usage on sequence inserts_held to public`,
+		`create trigger ` + trigger + ` before insert on ` + table + ` for each row execute function hold_an_insert()`,
+		`select pg_advisory_lock(1)`,
+	} {
+		if _, err := holder.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("hold the next insert into %s: %v", table, err)
+		}
+	}
+	return heldInsert{f.rig.Database, holder}
+}
+
+func (held heldInsert) wait(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the insert to wait", func() bool {
+		return apitest.CountRows(t, held.database, `select count(*) from pg_locks l join pg_database d on d.oid = l.database
+			where d.datname = current_database() and l.locktype = 'advisory' and not l.granted`) == 1
+	})
+}
+
+func (held heldInsert) release(t *testing.T) {
+	t.Helper()
+	if _, err := held.holder.Exec(t.Context(), `select pg_advisory_unlock(1)`); err != nil {
+		t.Fatalf("let the insert go: %v", err)
 	}
 }
 
@@ -580,7 +653,11 @@ type reportedRun struct {
 
 func newReportedRun(t *testing.T) reportedRun {
 	t.Helper()
-	rig := testserver.NewTaskWorkflowRig(t)
+	return reportOn(t, testserver.NewTaskWorkflowRig(t))
+}
+
+func reportOn(t *testing.T, rig testserver.TaskWorkflowRig) reportedRun {
+	t.Helper()
 	rig.SetPlan(t, map[string]any{"id": "one", "role": "implementer"}, map[string]any{"id": "two", "role": "implementer"})
 	team := uuid.NewString()
 	f := reportedRun{rig: rig, callers: newIssueCallers(t, rig.RouteTour, rig.Issue, rig.Daemon), worker: rig.Worker(t, "session-reporting-worker")}

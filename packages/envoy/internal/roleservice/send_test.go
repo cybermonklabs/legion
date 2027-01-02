@@ -526,11 +526,67 @@ func TestARepeatLeavesNoCopyOfAMessageThatEnded(t *testing.T) {
 	}
 }
 
-func TestASendWhoseCopyIsNotTakenBackCanBeStored(t *testing.T) {
+// The first text is stored and stops before its outcome. It ends after the second text has looked for an
+// outcome and before that one is stored.
+func TestTheSecondTextUnderAnIdHearsThatTheIdIsTakenAndReachesNobody(t *testing.T) {
+	a := agent(sessionA)
+	for _, row := range []struct {
+		first   string
+		waits   time.Duration
+		ends    func(s *scene)
+		notices int
+	}{
+		{"was confirmed", 0, func(s *scene) { s.holds(a); s.read(a); s.receipt(a) }, 0},
+		{"was refused", 0, func(s *scene) { s.holds(a); s.read(a); s.refuse(a) }, 1},
+		{"expired", 72 * time.Hour, func(s *scene) {
+			if err := s.world.Engine().Pass(t.Context()); err != nil {
+				t.Error(err)
+			}
+			s.holds(a)
+		}, 1},
+	} {
+		for what, unanswered := range map[string]bool{"its copy goes at once": false, "its copy stays until a pass": true} {
+			t.Run("the first "+row.first+", and "+what, func(t *testing.T) {
+				s := plainScene(t)
+				s.engine = s.once("Outcomes.Write", func(func() error) error { return errors.New("the process stops") })
+				s.send(sender, "m-1", inOtherWords)
+				s.sent = map[string]sent{}
+				s.world.Pass(row.waits)
+				left := 0
+				s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+					switch {
+					case call.Name == "Mail.Put":
+						s.engine = s.world.Engine()
+						if row.ends(s); waiting(t, s) != 0 {
+							t.Errorf("the end leaves %d copies, want none", waiting(t, s))
+						}
+					case call.Name == "Mail.End" && unanswered:
+						left = 1
+						return errors.New("the store does not answer")
+					}
+					return do()
+				}))
+				second := s.send(sender, "m-1", nil)
+				if second.Result != rolelease.SendRefused || second.Reason != rolelease.SendKeyTaken || waiting(t, s) != left || unanswered != (left == 1) {
+					t.Errorf("the second text = %+v with %d copies, want key_taken and %d", second, waiting(t, s), left)
+				}
+				if s.read(a); len(s.copies) != 0 {
+					t.Errorf("the holder gets %+v, want nothing", s.copies)
+				}
+				if err := s.world.Engine().Pass(t.Context()); err != nil || waiting(t, s) != 0 || len(notices(s)) != row.notices {
+					t.Errorf("a pass leaves %d copies and %d notices (%v), want no copy and %d", waiting(t, s), len(notices(s)), err, row.notices)
+				}
+			})
+		}
+	}
+}
+
+func TestACopyOfAnEndedMessageThatStaysReachesNobody(t *testing.T) {
 	s := plainScene(t)
 	a := agent(sessionA)
 	s.holds(a)
-	s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+	var unanswered *roleservice.Engine
+	unanswered = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
 		switch call.Name {
 		case "Mail.Put":
 			s.engine = s.world.Engine()
@@ -543,11 +599,18 @@ func TestASendWhoseCopyIsNotTakenBackCanBeStored(t *testing.T) {
 		}
 		return do()
 	}))
-	if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendUnavailable || got.Reason != native.RoleUnavailableMaybeStored || waiting(t, s) != 1 {
-		t.Errorf("a try whose copy of an ended message stays = %+v with %d copies, want unavailable for maybe_stored and one", got, waiting(t, s))
+	s.engine = unanswered
+	for range 2 {
+		if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendEnded || got.Reason != rolelease.EndRefused {
+			t.Errorf("a try of a message that the holder refused = %+v, want ended", got)
+		}
+		s.engine = unanswered
+		if s.read(a); len(s.copies) != 0 || waiting(t, s) != 1 {
+			t.Errorf("the holder gets %d of %d copies, want none of one", len(s.copies), waiting(t, s))
+		}
 	}
-	if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendEnded || got.Reason != rolelease.EndRefused || waiting(t, s) != 1 {
-		t.Errorf("the same send again = %+v with %d copies, want ended and no second copy", got, waiting(t, s))
+	if err := s.world.Engine().Pass(t.Context()); err != nil || waiting(t, s) != 0 || len(notices(s)) != 1 {
+		t.Errorf("a pass leaves %d copies and %d notices (%v), want no copy, and the one notice of the refusal", waiting(t, s), len(notices(s)), err)
 	}
 }
 
