@@ -272,7 +272,7 @@ func TestTheSenderIsToldWhicheverReleaseStoredTheText(t *testing.T) {
 			if err := s.world.Mail.End(t.Context(), subject, c.Sequence); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.world.Mail.Put(t.Context(), subject, c.Meta, []byte(row.text)); err != nil {
+			if err := s.world.Mail.Put(t.Context(), subject, c.Meta, []byte(row.text), rolemailbox.Cutoff{}); err != nil {
 				t.Fatal(err)
 			}
 			s.world.Pass(72 * time.Hour)
@@ -302,7 +302,7 @@ func TestACopyThatCannotBeDecodedFailsNoPass(t *testing.T) {
 	for id, bad := range map[string]rolemailbox.Copy{
 		"1": {Meta: map[string]string{"Envoy-Role-Record": `{"v":2}`}, Body: good.Body}, "2": {Body: good.Body}, "3": {Meta: good.Meta, Body: []byte("no JSON")},
 	} {
-		if err := s.world.Mail.Put(t.Context(), box+strings.Repeat(id, 64), bad.Meta, bad.Body); err != nil {
+		if err := s.world.Mail.Put(t.Context(), box+strings.Repeat(id, 64), bad.Meta, bad.Body, rolemailbox.Cutoff{}); err != nil {
 			t.Fatal(err)
 		}
 	}

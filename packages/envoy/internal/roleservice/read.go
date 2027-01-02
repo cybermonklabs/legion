@@ -173,12 +173,12 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 		return native.RoleCatchupAnswer{}, err
 	}
 	defer end()
-	f, _, err := e.read(ctx, group, role)
+	f, _, seen, err := e.read(ctx, rolelease.ActGiveOut, group, role)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}
 	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, page: map[rolemailbox.ID]native.RoleMailCopy{}}
-	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role, group.Side), ask.After)
+	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role, seen.group.leads()), ask.After)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}

@@ -5,7 +5,10 @@ go_library(
     srcs = ["rolemailbox.go"],
     importpath = "github.com/sjawhar/envoy/internal/rolemailbox",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["@org_golang_x_sync//errgroup"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "@org_golang_x_sync//errgroup",
+    ],
 )
 
 go_test(
@@ -15,6 +18,7 @@ go_test(
     race = "on",  # keep
     deps = [
         ":rolemailbox",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/rolemailbox/rolemailboxtest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/topology",
