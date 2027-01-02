@@ -69,6 +69,9 @@ type taskStart struct {
 	reuseRoleType   string
 	// session is the session that the launch holds, in the daemon's record or in Dispatch's.
 	session string
+	// otherReservation says that Dispatch bound the number of the launch to another reservation than the daemon's,
+	// so it will refuse to confirm this one.
+	otherReservation bool
 	// seen is the process of the live session that a confirmation names, read before Dispatch confirms it. An
 	// end that clears the claim's locator while Dispatch answers leaves the launch this process to end it by.
 	seen          *runtime.Locator
@@ -224,8 +227,8 @@ func (s *taskStart) readDispatchLaunch() {
 		}
 		reportRoute := prior.Placement != nil && prior.ReportWriteRoute == report.DurableWriteRoute
 		s.facts.Dispatch = taskgraph.DispatchLaunch{Session: prior.Session, Open: dispatchOpenTaskBinding(prior, s.launch),
-			ReportRoute: reportRoute, KeyBound: reportRoute && prior.WorkerKeyBound,
-			OtherBinding: prior.BindingID != "" && prior.BindingID != s.launch.BindingID}
+			ReportRoute: reportRoute, KeyBound: reportRoute && prior.WorkerKeyBound}
+		s.otherReservation = prior.BindingID != "" && prior.BindingID != s.launch.BindingID
 		s.session = cmp.Or(prior.Session, s.session)
 		return
 	}
@@ -471,7 +474,8 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 	case taskgraph.MissingCheckout:
 		w.deferTaskLaunch(launch, s.snapshot.Revision, "its working copy lacks the commit that it starts at", s.failed)
 	case taskgraph.MissingKey:
-		// Its registration asks for this task again.
+		// Its registration asks for this task again. The later look is for a registration that went unheard.
+		later()
 		w.log.Info("a task waits until the broker confirms the key of its agent", "issue", launch.Issue, "task", launch.Task,
 			"attempt", launch.Attempt, "launch", launch.Launch, "worker", s.c.Token, "generation", s.c.Generation)
 	case taskgraph.MissingMessageEnd:
@@ -570,7 +574,7 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 		s.w.readTaskIssueAgain(s.snapshot.Issue)
 		return true, nil
 	}
-	if err == nil && step.Keyed {
+	if err == nil && step.Keyed && !s.otherReservation {
 		if holds, err := s.holdKeyedProcess(ctx); !holds || err != nil {
 			return true, err
 		}

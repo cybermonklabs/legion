@@ -106,7 +106,6 @@ func TestNextStartNamesOneStep(t *testing.T) {
 			f.Launch.Generation, f.Launch.Process, f.Worker.OwnsLaunch = 3, true, true
 			f.Dispatch = DispatchLaunch{Session: "kept", ReportRoute: true, KeyBound: true}
 		}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
-		{"a number that Dispatch gave to another reservation starts nothing", func(f *StartFacts) { f.Dispatch.OtherBinding = true }, StartStep{Do: StartWaits, Missing: MissingSession}},
 		{"a launch bound to a key gets no second process", func(f *StartFacts) {
 			f.Worker, f.Dispatch = held, DispatchLaunch{Session: "kept", Open: true, ReportRoute: true, KeyBound: true}
 		}, StartStep{Do: StartWaits, Missing: MissingSession, Unbound: true}},
@@ -175,7 +174,6 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		func(f *StartFacts) { f.Dispatch.Open = true },
 		func(f *StartFacts) { f.Dispatch.ReportRoute = true },
 		func(f *StartFacts) { f.Dispatch.KeyBound = true },
-		func(f *StartFacts) { f.Dispatch.OtherBinding = true },
 		func(f *StartFacts) { f.Message = MessageOfLaunch },
 		func(f *StartFacts) { f.Message = MessageOfOtherLaunch },
 		func(f *StartFacts) { f.Message = MessageRelaunch },
@@ -230,7 +228,7 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		unbound := f.Launch.Session == "" && f.Launch.Generation == 0 && !f.Launch.Process && !f.Launch.Prepared
 		knownBySession := f.Dispatch.ReportRoute && f.Dispatch.Session == f.Worker.Session
 		byKey := f.Dispatch.KeyBound || f.RunsWithKey && !knownBySession
-		rightKey := !f.Dispatch.OtherBinding && step.Keyed == byKey && (!byKey || f.Worker.KeyRegistered)
+		rightKey := step.Keyed == byKey && (!byKey || f.Worker.KeyRegistered)
 		// A session that Dispatch already bound to the launch was found to fit before it was bound.
 		fits := f.Dispatch.Session == f.Worker.Session || f.Dispatch.Session == "" && f.Fit.Mismatch == "" && !f.NeedsNewProcess && !f.Worker.InPodRound
 		switch {

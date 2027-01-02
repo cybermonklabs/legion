@@ -103,8 +103,6 @@ type DispatchLaunch struct {
 	Open    bool
 	// ReportRoute says that the agent reports to Dispatch itself.
 	ReportRoute bool
-	// OtherBinding says that Dispatch bound the number of this launch to another reservation than the daemon's.
-	OtherBinding bool
 	// KeyBound says that only the process with the key that Dispatch bound may serve the launch.
 	KeyBound bool
 }
@@ -486,9 +484,6 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	w, l := f.Worker, f.Launch
 	runs := w.Process == ProcessRuns
 	waits := startWaits(MissingSession)
-	if f.Dispatch.OtherBinding {
-		return waits
-	}
 	held := l.Session
 	if f.Dispatch.Session != "" {
 		if held != "" && held != f.Dispatch.Session {
