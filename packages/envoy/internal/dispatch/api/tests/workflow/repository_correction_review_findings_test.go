@@ -97,7 +97,7 @@ func TestOutsideUnlaunchedGrantCanRetakeAfterRepositoryCorrection(t *testing.T) 
 	setIssueRepository(after)
 	current := apitest.TaskSlotIn(t, read(), task)
 	old := apitest.OutsideTaskTakeBody(taker.Issue.Key, run, current.ReadinessRevision, before, "implementer")
-	apitest.RequireRefused(t, source.Call(t, http.MethodPost, path, taker.Daemon, old), http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+	apitest.RequireRefused(t, source.Call(t, http.MethodPost, path, taker.Daemon, old), http.StatusConflict, "TASK_TAKE_SUPERSEDED")
 	corrected := apitest.OutsideTaskTakeBody(taker.Issue.Key, run, current.ReadinessRevision, after, "implementer")
 	accepted := apitest.DecodeBody[workflowstore.TaskGrant](t, apitest.WantStatus(t, "retake the unlaunched task with the corrected repository",
 		source.Call(t, http.MethodPost, path, taker.Daemon, corrected), http.StatusOK))

@@ -112,6 +112,59 @@ func TestTaskTakeAndConfirmRequireCurrentSourceApproval(t *testing.T) {
 	}
 }
 
+func TestOrdinaryOutsideTakeReplaysItsRepositoryRefusal(t *testing.T) {
+	t.Parallel()
+	source := testserver.NewTaskWorkflowRig(t)
+	setRepository := func(repository string) {
+		t.Helper()
+		apitest.WantStatus(t, "change the original issue's repository", source.Call(t, http.MethodPatch, "",
+			testserver.TourPerson("alice"), map[string]string{"repo": repository}), http.StatusOK)
+	}
+	setRepository("acme/first")
+	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
+	revision := source.Revision(t, "work")
+	body := apitest.OutsideTaskTakeBody(taker.Issue.Key, team, revision, "acme/first", "implementer")
+	const path = "/tasks/work/take"
+
+	setRepository("acme/second")
+	if got := source.Revision(t, "work"); got != revision {
+		t.Fatalf("the repository change advanced readiness from %d to %d", revision, got)
+	}
+	apitest.WantStatus(t, "the replaced architect cannot record a refusal", source.Call(t, http.MethodPost, path, taker.Daemon,
+		apitest.WithFields(body, map[string]any{"architect_session": "session-replaced"})), http.StatusForbidden)
+	apitest.RequireRefused(t, source.Call(t, http.MethodPost, path, taker.Daemon,
+		apitest.WithFields(body, map[string]any{"readiness_revision": revision + 1})), http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+	first := source.Call(t, http.MethodPost, path, taker.Daemon, body)
+
+	setRepository("acme/first")
+	if got := source.Revision(t, "work"); got != revision {
+		t.Fatalf("restoring the original repository advanced readiness from %d to %d", revision, got)
+	}
+	replayed := source.Call(t, http.MethodPost, path, taker.Daemon, body)
+	var refused, granted int
+	if err := source.Database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where refusal is not null), count(attempt)
+		from workflow_task_take_requests where issue_key = $1 and request_id = $2`,
+		source.Issue.Key, body["request_id"]).Scan(&refused, &granted); err != nil {
+		t.Fatal(err)
+	}
+	if first.Code != http.StatusConflict || replayed.Code != first.Code || refused != 1 || granted != 0 {
+		t.Fatalf("ordinary Take replay after restoring the repository: first %d, replay %d, refusals %d, grants %d",
+			first.Code, replayed.Code, refused, granted)
+	}
+	code, reason := testserver.RefusalOf(t, first)
+	again, againReason := testserver.RefusalOf(t, replayed)
+	if code != "TASK_TAKE_SUPERSEDED" || again != code || againReason != reason {
+		t.Fatalf("the ordinary Take changed its refusal: (%s, %s) then (%s, %s)", code, reason, again, againReason)
+	}
+	changed := apitest.WithFields(body, map[string]any{"capability": map[string]string{"repository": "acme/second", "role": "implementer"}})
+	changedReply := source.Call(t, http.MethodPost, path, taker.Daemon, changed)
+	if code, _ := testserver.RefusalOf(t, changedReply); changedReply.Code != http.StatusConflict || code != "RUN_REPORT_CONFLICT" {
+		t.Fatalf("a different body with the old request ID got %d %s, want 409 RUN_REPORT_CONFLICT", changedReply.Code, code)
+	}
+}
+
 func TestOutsideTaskTakeBindsExecutingTeamAndReleasesOnlyItsAttempt(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
@@ -133,9 +186,9 @@ func TestOutsideTaskTakeBindsExecutingTeamAndReleasesOnlyItsAttempt(t *testing.T
 	delete(missingCapability, "capability")
 	apitest.WantStatus(t, "a missing runtime capability does not authorize a take",
 		source.Call(t, http.MethodPost, path+"/take", taker.Daemon, missingCapability), http.StatusForbidden)
-	deny("access to a different repository does not authorize a take", taker.Daemon, map[string]any{"capability": map[string]string{
-		"repository": "acme/fork", "role": "implementer",
-	}})
+	apitest.RequireRefused(t, source.Call(t, http.MethodPost, path+"/take", taker.Daemon, apitest.WithFields(takeBody, map[string]any{
+		"request_id": uuid.NewString(), "capability": map[string]string{"repository": "acme/fork", "role": "implementer"},
+	})), http.StatusConflict, "TASK_TAKE_SUPERSEDED")
 	deny("a different runtime role does not authorize a take", taker.Daemon, map[string]any{"capability": map[string]string{
 		"repository": "acme/source", "role": "reviewer",
 	}})

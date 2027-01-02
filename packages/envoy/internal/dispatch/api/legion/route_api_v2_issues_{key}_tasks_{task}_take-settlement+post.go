@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: report.TaskTakeSettlement{}},
 		NoRequestKey: true, NoCommand: "program-only:task-workflow",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.ValueInvalidRefusal,
-			legionkit.RunReportForbiddenRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal, core.ProjectNotCoveredRefusal},
+			legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal, core.ProjectNotCoveredRefusal},
 	}
 })
 
@@ -58,7 +58,7 @@ func (s *Server) settleOutsideTake(w http.ResponseWriter, r *http.Request) {
 				return nil, false, err
 			}
 		}
-		answer, err := workflow.SettleOutsideTake(ctx, tx, task, project, plan, actor.ArchitectSession, take)
+		answer, err := workflow.SettleOutsideTake(ctx, tx, task, project, plan, actor.ArchitectSession, take, false)
 		return answer, false, err
 	})
 }

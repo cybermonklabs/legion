@@ -108,7 +108,7 @@ func (a taskTakeAnswer) matches(task, project string, take report.TaskTake) bool
 // SettleOutsideTake reads or refuses a request under the same owner lock as Take.
 // It never grants custody, even when the old repository is current again.
 func (w *TaskWorkflow) SettleOutsideTake(ctx context.Context, tx pgx.Tx, taskKey string,
-	project, plan, architect string, take report.TaskTake) (report.TaskTakeSettlement, error) {
+	project, plan, architect string, take report.TaskTake, requireReady bool) (report.TaskTakeSettlement, error) {
 	settlement := report.TaskTakeSettlement{RequestID: take.RequestID}
 	slot, task := w.MatchTask(taskKey)
 	if slot != nil {
@@ -141,6 +141,9 @@ func (w *TaskWorkflow) SettleOutsideTake(ctx context.Context, tx pgx.Tx, taskKey
 	repository := w.TaskTakeRepository(*task)
 	if repository == "" || take.Capability.Role != task.Role || !w.Open || slot.Cancelled || slot.ClosedAt != nil {
 		return settlement, ErrTaskStale
+	}
+	if requireReady && (!slot.Ready || slot.ReadinessRevision != take.ReadinessRevision || !slices.Equal(slot.DependencyInputs, take.DependencyInputs)) {
+		return settlement, nil
 	}
 	switch {
 	case !strings.EqualFold(repository, take.Capability.Repository):
