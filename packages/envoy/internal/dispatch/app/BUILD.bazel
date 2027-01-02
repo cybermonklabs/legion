@@ -10,6 +10,7 @@ go_library(
         "compose.go",
         "compose_testhooks.go",
         "credential_requests.go",
+        "grants.go",
         "huma.go",
         "modules.go",
         "modules_testhooks.go",

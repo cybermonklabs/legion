@@ -90,6 +90,7 @@ const (
 var routesWithNoCommitToRefuse = map[string]string{
 	"DELETE /api/v2/credential-grants/{id}":                  brokerWrites,
 	"DELETE /api/v2/machine-logins/{id}":                     brokerWrites,
+	"DELETE /api/v2/me/grants/{id}":                          brokerWrites,
 	"DELETE /api/v2/me/signins/{id}":                         brokerWrites,
 	"POST /api/v2/agents/{session_id}/interrupts":            stopsAnAgent,
 	"POST /api/v2/artifacts/{id}/restores":                   refusesRestore,

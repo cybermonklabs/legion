@@ -30,6 +30,9 @@ func TestAKeptBrokerDeleteReplaysNoContent(t *testing.T) {
 		call string
 	}{
 		{"/api/v2/credential-grants/grant1", "POST /v1/grants/grant1/revoke-by-approver"},
+		{"/api/v2/me/grants/credential.11111111-1111-4111-8111-111111111111", "POST /v1/grants/11111111-1111-4111-8111-111111111111/revoke-by-approver"},
+		{"/api/v2/me/grants/machine_login.22222222-2222-4222-8222-222222222222", "POST /v1/launcher-credentials/22222222-2222-4222-8222-222222222222/revoke-by-approver"},
+		{"/api/v2/me/grants/sign_in.33333333-3333-4333-8333-333333333333", "POST /v1/person-signins/33333333-3333-4333-8333-333333333333/revoke"},
 		{"/api/v2/machine-logins/cred1", "POST /v1/launcher-credentials/cred1/revoke-by-approver"},
 	} {
 		t.Run(row.path, func(t *testing.T) {
@@ -75,6 +78,9 @@ func TestAWriteToTheBrokerDoesNotRunAgain(t *testing.T) {
 		{"grant", http.MethodDelete, "/api/v2/credential-grants/%s", "/v1/grants/%s/revoke-by-approver", nil},
 		{"machine login", http.MethodDelete, "/api/v2/machine-logins/%s", "/v1/launcher-credentials/%s/revoke-by-approver", nil},
 		{"sign-in", http.MethodDelete, "/api/v2/me/signins/%s", "/v1/person-signins/%s/revoke", nil},
+		{"a person's grant of a secret", http.MethodDelete, "/api/v2/me/grants/credential.%s", "/v1/grants/%s/revoke-by-approver", nil},
+		{"a person's grant of a machine login", http.MethodDelete, "/api/v2/me/grants/machine_login.%s", "/v1/launcher-credentials/%s/revoke-by-approver", nil},
+		{"a person's grant of a sign-in", http.MethodDelete, "/api/v2/me/grants/sign_in.%s", "/v1/person-signins/%s/revoke", nil},
 		{"approval", http.MethodPut, "/api/v2/credential-requests/%s/state", "/v1/credential-requests/%s/approve", map[string]any{"state": "approved"}},
 		{"dismissal", http.MethodPut, "/api/v2/credential-requests/%s/state", "/v1/credential-requests/%s/dismiss", map[string]any{"state": "dismissed"}},
 		{"approval by PATCH", http.MethodPatch, "/api/v2/me/credential-requests/%s", "/v1/credential-requests/%s/approve", map[string]any{"state": "approved"}},
@@ -101,12 +107,18 @@ func TestAWriteToTheBrokerDoesNotRunAgain(t *testing.T) {
 
 func TestAKeptBrokerRefusalReplaysItsProblemAndRewritesAnOlderBrokersWords(t *testing.T) {
 	t.Parallel()
+	for _, path := range []string{"/api/v2/credential-grants/grant1", "/api/v2/me/grants/credential.11111111-1111-4111-8111-111111111111"} {
+		t.Run(path, func(t *testing.T) { assertKeptBrokerRefusalReplays(t, path) })
+	}
+}
+
+func assertKeptBrokerRefusalReplays(t *testing.T, path string) {
+	t.Helper()
 	canary := apitest.PlantedCanary()
 	brokerCanaryText := "upstream-only diagnostic: " + canary
 	broker := apitest.NewRefusingBroker(t)
 	broker.Refuse(http.StatusConflict, `{"code":"GRANT_MOVING","error":"`+brokerCanaryText+`","answer_id":"answer-replay"}`, "")
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentSecretsURL: broker.Server.URL})
-	const path = "/api/v2/credential-grants/grant1"
 	const key = "a-kept-broker-refusal"
 	first := apitest.KeyedRequest(t, handler, http.MethodDelete, path, nil, "alice", key)
 	const message = "the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again"

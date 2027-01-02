@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `GET /api/v2/me/grants` lists in one list what a person let others use: the grants of secrets, the machine logins and the person's own sign-ins, the newest first.
+  Each has an `id`, a `kind` and a `created_at`, and the member named as its kind holds the rest.
+  `DELETE /api/v2/me/grants/{id}` ends any of them by the `id` that the list gives, and answers `204`.
+  `GET` and `DELETE` of `/api/v2/credential-grants`, `/api/v2/machine-logins` and `/api/v2/me/signins` stay, and the same callers may use both.
+  Three answers differ at the new address.
+  An id that names no grant is `404 CREDENTIAL_GRANT_NOT_FOUND` for each kind.
+  The end of a sign-in does not say how many access tokens ended with it.
+  A list that the secrets broker refuses for one of the kinds is refused whole.
+time: 2027-01-02T05:45:00Z
+custom:
+  Issue: INFRA-10470

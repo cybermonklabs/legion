@@ -181,8 +181,8 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 			final: shapedRequest{target: "/api/v2/projects/" + repeatsOpen + "/sources/acme/one?kind=spec"}},
 		{method: http.MethodDelete, address: "/comments/{id}", cases: one("DELETE /comments/{id}"),
 			old: shapedRequest{target: "/api/v2/comments/" + first}, final: shapedRequest{target: "/api/v2/comments/" + second}, status: http.StatusOK},
-		{method: http.MethodDelete, address: "/me/grants/{id}", cases: one("DELETE /credential-grants/{id}"),
-			old: shapedRequest{target: "/api/v2/credential-grants/grant-1"}, final: shapedRequest{target: "/api/v2/me/grants/grant-1"}},
+		{method: http.MethodDelete, address: "/me/ended-grants/{id}", cases: one("DELETE /credential-grants/{id}"),
+			old: shapedRequest{target: "/api/v2/credential-grants/grant-1"}, final: shapedRequest{target: "/api/v2/me/ended-grants/grant-1"}},
 	}
 }
 

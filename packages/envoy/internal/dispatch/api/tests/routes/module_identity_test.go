@@ -64,6 +64,12 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"GET /api/v2/me/credential-requests": {
 		{Name: "a page_token no page answered", Change: brokerRefuses(http.MethodGet, "/v1/pending", "PAGE_INVALID", http.StatusBadRequest), Code: apicode.PageTokenInvalid},
 	},
+	"GET /api/v2/me/grants": {
+		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodGet, "/v1/grants", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
+	},
+	"DELETE /api/v2/me/grants/{id}": {
+		{Name: "a grant the broker saw move", Change: brokerRefuses(http.MethodPost, "/v1/grants/{grant}/revoke-by-approver", "GRANT_MOVING", http.StatusConflict), Code: apicode.GrantMoving},
+	},
 	"GET /api/v2/me/signins": {
 		{Name: "the broker's refusal of the person", Change: brokerRefuses(http.MethodGet, "/v1/person-signins", "PERSON_REQUIRED", http.StatusBadRequest), Code: apicode.PersonRequired},
 	},
