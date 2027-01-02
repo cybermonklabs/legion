@@ -1,0 +1,36 @@
+Fault: restores the parent-proxy start path: Dispatch again offers and grants the parent's take of a task bound to its child (as before 0fc72a0c added the child refusal to DependencyInputs), and the parent daemon again takes any slot Dispatch calls ready (as before the bound guard of 0a6b94a9), so the runtime starts a second execution of the child's work under the parent
+Expect: the runtime started \[[^]]+\] for the task bound to [A-Z]+-[0-9]+
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 0e6a7f21ca28..1181d3ef35ee 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4231,13 +4231,12 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
+ 			continue
+ 		}
+ 		task := definitions[slot.ID]
+-		bound := slot.Child != nil || task.ChildIssue != ""
+ 		legacyProduction := legacyProductionTask(slot.Key)
+ 		continuing := found && attempt.Current && attempt.Report == nil && attempt.TaskKey == slot.Key && attempt.TeamRun == slot.TeamRun
+ 		facts.Slots = append(facts.Slots, taskgraph.Slot{
+ 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role),
+-			Ready: !legacyProduction && slot.Ready && !bound, Cancelled: slot.Cancelled,
+-			LaunchReady: slot.LaunchReady && !bound && !waitingAttempts[slot.Attempt] &&
++			Ready: !legacyProduction && slot.Ready, Cancelled: slot.Cancelled,
++			LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt] &&
+ 				(!legacyProduction || continuing && (!closed || local.verifiedClose)),
+ 			Releasing:          slot.ClosedAt != nil || slot.ReleaseRequired,
+ 			ContinueAfterClose: legacyProduction && continuing,
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index 72f0b4f46761..700f7c873da1 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -252,9 +252,6 @@ func hasTaskDependencies(task PlanTask) bool {
+ 
+ // DependencyInputs returns the exact current input evidence that a task grant can bind.
+ func (w *TaskWorkflow) DependencyInputs(task PlanTask) ([]TaskDependencyResult, bool) {
+-	if task.ChildIssue != "" {
+-		return nil, false
+-	}
+ 	if result, ok := w.dependencies[task.TaskKey()]; ok {
+ 		return result.inputs, result.ready
+ 	}
