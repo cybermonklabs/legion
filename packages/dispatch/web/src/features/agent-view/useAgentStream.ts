@@ -16,7 +16,8 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { api, canReadAgain, isAgentHistoryNoAnswer } from "../../api/client";
+import { api, isAgentHistoryNoAnswer } from "../../api/client";
+import { pageFailure } from "../../api/continued-read";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
 import {
   backgroundRead,
@@ -534,8 +535,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       } catch (error) {
         if (current.request !== request) return;
         const noAnswer = isAgentHistoryNoAnswer(error);
-        const failed = canReadAgain(error) || "refused";
-        const failure = rejectHistoryPage(history, read, noAnswer, replays, failed);
+        const failure = rejectHistoryPage(history, read, noAnswer, replays, pageFailure(error));
         update((previous) => ({
           ...previous,
           history: anchorPendingGap(failure.history, previous.conversation),
