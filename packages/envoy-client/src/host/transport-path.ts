@@ -1,5 +1,5 @@
 import { PATH_ASK_EVERY_MS, sleep } from "@legion/cipher-client/token-client";
-import { PATH_ANOTHER_LIST } from "@legion/cipher-client/wire";
+import { PATH_ANOTHER_LIST, PATH_OLD_ENDED } from "@legion/cipher-client/wire";
 import type { DeliveryCapability } from "@legion/contracts";
 import { inboundTimestamp } from "../delivery";
 import type { PathServers, RelayAlone } from "../envoy-settings";
@@ -206,6 +206,7 @@ function choose(
 ): Choice {
   const { path, pathProblem, authority } = answer.token;
   if (path === "legacy" || (path === "" && pathProblem === "")) return relay;
+  if (path === "" && pathProblem === PATH_OLD_ENDED) return PATH_HAS_ENDED;
   if (path !== "native") return unusable("on which path this session is", pathProblem);
   if (authority === null) return unusable("what this session may see", pathProblem);
   if ("unavailable" in native) return { kind: "unavailable", reason: native.unavailable };
@@ -213,6 +214,11 @@ function choose(
     ? { kind: "waiting-modes", path: "native" }
     : { kind: "path", path: "native", servers: native };
 }
+
+const PATH_HAS_ENDED: Choice = {
+  kind: "unknown",
+  reason: `Envoy has ended the mail path of this session (${PATH_OLD_ENDED}), and only a new session gets messages`,
+};
 
 const ARRIVE_AGAIN = "Messages arrive again.";
 

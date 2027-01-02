@@ -594,6 +594,17 @@
       "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable"
     ],
+    "POST /v1/nats/sessions/{session}/end": [
+      "400 invalid",
+      "403 not_operator",
+      "403 service_ended",
+      "404 no_path",
+      "409 other_path",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 issuer_unavailable",
+      "503 try_again"
+    ],
     "POST /v1/oauth/device_authorization": [],
     "POST /v1/oauth/exchange/pane-sessions": [
       "400 INVALID_REQUEST",
@@ -907,6 +918,15 @@
       "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable"
     ],
+    "PUT /v1/nats/old-path": [
+      "400 invalid",
+      "403 not_operator",
+      "403 service_ended",
+      "409 setting_is_native",
+      "429 RATE_LIMITED",
+      "503 issuer_unavailable",
+      "503 try_again"
+    ],
     "PUT /v1/nats/sessions/{session}/path": [
       "400 invalid",
       "403 not_operator",
@@ -914,6 +934,7 @@
       "404 no_path",
       "409 change_open",
       "409 not_offered",
+      "409 old_path_ended",
       "409 other_path",
       "409 program_too_old",
       "409 transfer_used",
@@ -1369,6 +1390,66 @@
         "restore_gen"
       ]
     },
+    "POST /v1/nats/sessions/{session}/end": {
+      "invalid": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "no_path": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "not_operator": [
+        "change",
+        "current",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "hold_id",
+        "message",
+        "path",
+        "restore_gen"
+      ],
+      "other_path": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "service_ended": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "try_again": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ]
+    },
     "POST /v1/person-signins/{id}/revoke": {
       "service_ended": [
         "current",
@@ -1615,6 +1696,58 @@
         "restore_gen"
       ]
     },
+    "PUT /v1/nats/old-path": {
+      "invalid": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "not_operator": [
+        "change",
+        "current",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "hold_id",
+        "message",
+        "path",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "setting_is_native": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "try_again": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ]
+    },
     "PUT /v1/nats/sessions/{session}/path": {
       "change_open": [
         "change",
@@ -1665,6 +1798,14 @@
         "message",
         "path",
         "restore_gen"
+      ],
+      "old_path_ended": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
       ],
       "other_path": [
         "change",

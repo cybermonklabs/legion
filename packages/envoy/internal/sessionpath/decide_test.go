@@ -62,7 +62,10 @@ func decided(t *testing.T, read sessionpath.Read, seen sessionpath.Seen, want ma
 	for _, request := range everyRequest() {
 		named[request.name] = true
 		side, listed := want[request.name]
-		if !listed {
+		switch {
+		case request.name == "ended":
+			side = sessionpath.NotOld
+		case !listed:
 			side = otherwise
 		}
 		got, _ := sessionpath.Decide(read, request.told, seen)
@@ -83,16 +86,17 @@ func TestTheRecordComesBeforeTheStoredPath(t *testing.T) {
 		name string
 		read sessionpath.Read
 		side sessionpath.Side
+		told map[string]sessionpath.Side
 	}{
-		{"a record that says unknown", sessionpath.Read{Found: sessionpath.SaysUnknown}, sessionpath.NotKnown},
-		{"an open record of a first move", sessionpath.Read{Found: sessionpath.Recorded, Open: true}, sessionpath.NotOld},
-		{"an open record after the change", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Change: native.SideNative}, sessionpath.NotOld},
-		{"an open record whose way back has made its first step", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Change: native.SideLegacy}, sessionpath.NotOld},
-		{"an open record that permits the delete", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Delete: true, Change: native.SideNative}, sessionpath.NotOld},
-		{"a closed record on the new side", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideNative}, sessionpath.NotOld},
-		{"a closed record that went back", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideLegacy, Place: 3, Kept: true}, sessionpath.Old},
+		{"a record that says unknown", sessionpath.Read{Found: sessionpath.SaysUnknown}, sessionpath.NotKnown, nil},
+		{"an open record of a first move", sessionpath.Read{Found: sessionpath.Recorded, Open: true}, sessionpath.NotOld, nil},
+		{"an open record after the change", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Change: native.SideNative}, sessionpath.NotOld, nil},
+		{"an open record whose way back has made its first step", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Change: native.SideLegacy}, sessionpath.NotOld, nil},
+		{"an open record that permits the delete", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Delete: true, Change: native.SideNative}, sessionpath.NotOld, nil},
+		{"a closed record on the new side", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideNative}, sessionpath.NotOld, nil},
+		{"a closed record that went back", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideLegacy, Place: 3, Kept: true}, sessionpath.Old, nil},
 	} {
-		t.Run(row.name, func(t *testing.T) { decided(t, row.read, recorded, nil, row.side) })
+		t.Run(row.name, func(t *testing.T) { decided(t, row.read, recorded, row.told, row.side) })
 	}
 }
 
@@ -107,7 +111,6 @@ func TestWithoutARecordedChangeTheStoredPathDecides(t *testing.T) {
 		"native, moved once":                         sessionpath.NotOld,
 		"native, never moved":                        sessionpath.NotOld,
 		"native from an older sign-in":               sessionpath.NotOld,
-		"ended":                                      sessionpath.NotOld,
 		"unknown, no session can be on the new path": sessionpath.Old,
 	}
 	for _, row := range []struct {
@@ -200,7 +203,7 @@ func TestAnAnswerThatIsNotKnownNamesWhatIsMissing(t *testing.T) {
 	} {
 		answer := h.Ask(h.ctx, c.session, c.told)
 		answer.Back = sessionpath.Return{}
-		require.Equal(t, sessionpath.Answer{Lack: c.lacks, Moved: c.session == "ses_back"}, answer, "%s told %+v", c.session, *c.told)
+		require.Equal(t, sessionpath.Answer{Lack: c.lacks, Moved: c.session == "ses_back", CameBack: c.session == "ses_back"}, answer, "%s told %+v", c.session, *c.told)
 	}
 	h.fails(down)
 	require.Equal(t, sessionpath.Answer{Lack: sessionpath.LacksRead, Unanswered: true}, h.Ask(h.ctx, "ses_none", tryAgain(path("none"))))
@@ -224,6 +227,16 @@ func TestTheWordThatAnotherListenerHeardCountsHere(t *testing.T) {
 	require.Equal(t, elsewhere, h.Ask(h.ctx, session, moved("native", 1)), "its own program says so")
 	says(elsewhere, false, h.Hear(session, true))
 	says(old, true, h.Hear(session, false))
+
+	h.putRecord("ses_back", closed, went(native.SideLegacy, morning), startsOnTheOldSide)
+	back := h.Ask(h.ctx, "ses_back", nil)
+	require.Equal(t, sessionpath.Old, back.Side)
+	over := back
+	over.Side, over.Word = sessionpath.NotOld, true
+	require.Equal(t, over, h.Ask(h.ctx, "ses_back", moved("ended", 1)), "no move records the end of its path")
+	require.Equal(t, over, h.Ask(h.ctx, "ses_back", nil), "a repair and a relay go by the word")
+	require.Equal(t, over.Side, h.Last("ses_back", nil).Side)
+	require.Equal(t, back, h.Ask(h.ctx, "ses_back", moved("legacy", 1)), "the end was taken back")
 
 	h.putRecord(session)
 	open := sessionpath.Answer{Side: sessionpath.NotOld, Moved: true}

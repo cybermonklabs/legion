@@ -496,6 +496,10 @@ const staleInfo = "stale.info"
 func behind(t *testing.T, s *livetest.Hub) string {
 	t.Helper()
 	info := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + livetest.FixedName(t)
+	testwait.Eventually(t, "the consumer's server to count the last message", func() bool {
+		told, err := s.JS.ConsumerInfo(bus.Stream, livetest.FixedName(t))
+		return err == nil && told.NumPending == 1
+	})
 	_, err := s.Admin.Subscribe(staleInfo, func(asked *nats.Msg) {
 		answer, err := s.Admin.RequestWithContext(testwait.Context(t), info, nil)
 		var fields map[string]any

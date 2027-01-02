@@ -3,11 +3,11 @@
 # must fail: TestAListenersWordOverAPathThatIsGone/moved-to-native
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -218,6 +218,7 @@
+@@ -285,6 +285,7 @@
  		if err != nil {
  			return Standing{}, err
  		}
 +		now.newest = nil
- 		path, err := now.path()
+ 		h, _, err := now.held()
  		if err != nil {
  			return Standing{}, err

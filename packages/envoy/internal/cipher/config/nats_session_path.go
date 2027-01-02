@@ -27,10 +27,12 @@ const MaxNATSNativeSessions = 256
 const maxNATSNativeInstall = 512
 
 // NATSSessionPaths are a stack's settings of the sessions' mail paths. Install is the line that a
-// program which cannot run sessionpath.Native is told, "" for none.
+// program which cannot run sessionpath.Native is told, "" for none. EndsOldPath is a copy that ends
+// sessionpath.Legacy for the stack before it serves, or does not start.
 type NATSSessionPaths struct {
-	Rules   sessionpath.Rules
-	Install string
+	Rules       sessionpath.Rules
+	Install     string
+	EndsOldPath bool
 }
 
 func loadNATSSessionPaths(getenv func(string) string) (NATSSessionPaths, error) {
@@ -39,10 +41,12 @@ func loadNATSSessionPaths(getenv func(string) string) (NATSSessionPaths, error) 
 	case "", "legacy":
 	case "legacy,native":
 		paths.Rules.Offer = sessionpath.Offered
+	case "native":
+		paths.Rules.Offer, paths.EndsOldPath = sessionpath.Offered, true
 	case "restore":
 		paths.Rules.Offer = sessionpath.Restoring
 	default:
-		return NATSSessionPaths{}, fmt.Errorf("%s must be legacy, legacy,native or restore, got %q", NATSSessionProfilesVariable, profiles)
+		return NATSSessionPaths{}, fmt.Errorf("%s must be legacy, legacy,native, native or restore, got %q", NATSSessionProfilesVariable, profiles)
 	}
 	for _, session := range strings.Fields(getenv(NATSNativeSessionsVariable)) {
 		if !native.ValidNativeSessionID(session) || !exchange.ValidStoredSession(session) {

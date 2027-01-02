@@ -36,7 +36,10 @@ func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (c
 //
 // A change takes its time only when it holds the session's row and has its lock on the table of
 // changes. So each login that read the path before is older than that time, each login after it
-// waits, and ChangedSince waits for a change that has its time and is not written yet.
+// waits, and ChangedSince waits for a change that has its time and is not written yet. Before that it waits
+// for an end of the old path that is under way (EndOldPath), also where the session has a row: the row's lock
+// alone does not, and the change would then judge by what it read before the end. After that end no change
+// leads to Legacy.
 //
 // The same transaction writes the row that has the connections by the replaced path cut (ends.Store).
 func (s Store) Change(ctx context.Context, rules Rules, r ChangeRequest) (Changed, *ChangeRefused, error) {
@@ -93,8 +96,7 @@ func (s Store) decide(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReque
 		return verdict{refused: invalid(`"from": "any" without an "after" is taken only while the stack's setting says that a restore is not finished`)}, nil
 	}
 	if r.From == FromNone {
-		changed, stored, err := s.storeWhereNone(ctx, tx, r.Session)
-		return verdict{changed: changed, stores: stored}, err
+		return s.storeWhereNone(ctx, tx, r.Session)
 	}
 	if r.From != FromAny {
 		if code, err := s.refusedBefore(ctx, tx, r); code != "" || err != nil {
@@ -139,6 +141,12 @@ func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReques
 	if err != nil {
 		return verdict{}, err
 	}
+	backAfterTheEnd := false
+	if Path(r.To) == Legacy {
+		if backAfterTheEnd, err = s.hasOldPathEnded(ctx, tx); err != nil {
+			return verdict{}, err
+		}
+	}
 
 	to := Path(r.To)
 	next := Change{Place: 1, Link: logindb.NewID(), Transfer: r.Transfer, From: path, To: to, At: now, FromPathEnds: now.Add(fromPathLasts)}
@@ -149,7 +157,7 @@ func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReques
 		if r.From != FromAny && next.Place > native.JSONSequenceMax {
 			return verdict{refused: placesUsedUp()}, nil
 		}
-		code, why := refusedByState(rules, r, path, link, row, newest, transfer)
+		code, why := refusedByState(rules, r, path, link, row, newest, transfer, backAfterTheEnd)
 		if code != "" {
 			return verdict{refused: &ChangeRefused{Code: code, Why: why, Changed: stands}, ends: r.Transfer != "" && endsTheMove(code, transfer.here)}, nil
 		}
@@ -163,6 +171,8 @@ func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReques
 	switch {
 	case transfer.elsewhere:
 		return verdict{refused: &ChangeRefused{Code: RefusedTransferUsed, Changed: stands}}, nil
+	case backAfterTheEnd:
+		return verdict{refused: &ChangeRefused{Code: RefusedOldPathEnded, Changed: stands}}, nil
 	case r.Transfer == "" && to == Legacy && newest != nil && newest.To == Native:
 		return verdict{refused: invalid(`"from": "any" stores "legacy" without a "transfer" only where the session's newest change is not to native`)}, nil
 	case r.Transfer == "" && path == to && found:
@@ -279,7 +289,7 @@ type transferUses struct{ here, back, elsewhere bool }
 
 func endsTheMove(code string, moved bool) bool {
 	switch code {
-	case RefusedNoPath, RefusedOtherPath:
+	case RefusedNoPath, RefusedOtherPath, RefusedOldPathEnded:
 		return true
 	case RefusedProgramTooOld, RefusedNotOffered:
 		return !moved
@@ -305,7 +315,7 @@ func (s Store) keepRefusal(ctx context.Context, tx pgx.Tx, r ChangeRequest, code
 	return nil
 }
 
-func refusedByState(rules Rules, r ChangeRequest, path Path, link string, row storedPath, newest *RecordedChange, transfer transferUses) (code, why string) {
+func refusedByState(rules Rules, r ChangeRequest, path Path, link string, row storedPath, newest *RecordedChange, transfer transferUses, backAfterTheEnd bool) (code, why string) {
 	field, expected := "from", Path(r.From)
 	if r.From == FromAny {
 		field, expected = "to", Path(r.To)
@@ -323,6 +333,8 @@ func refusedByState(rules Rules, r ChangeRequest, path Path, link string, row st
 		return RefusedChangeOpen, ""
 	case transfer.elsewhere:
 		return RefusedTransferUsed, ""
+	case backAfterTheEnd:
+		return RefusedOldPathEnded, ""
 	case !slices.Contains(canRun(row.actor, row.programs), Path(r.To)):
 		return RefusedProgramTooOld, ""
 	case Path(r.To) == Native && !rules.Offers(r.Session) && !transfer.back:
@@ -332,6 +344,9 @@ func refusedByState(rules Rules, r ChangeRequest, path Path, link string, row st
 }
 
 func (s Store) lockAndTakeTheTime(ctx context.Context, tx pgx.Tx, session string) (time.Time, error) {
+	if _, err := tx.Exec(ctx, `lock table `+s.table("session_paths")+` in row exclusive mode`); err != nil {
+		return time.Time{}, fmt.Errorf("sessionpath: wait for the end of the old path: %w", err)
+	}
 	for {
 		tag, err := tx.Exec(ctx, `select 1 from `+s.table("session_paths")+` where session = $1 for update`, session)
 		if err != nil {
@@ -411,17 +426,31 @@ func (s Store) mendAnUnknownPath(ctx context.Context, tx pgx.Tx, r ChangeRequest
 		return false, err
 	}
 	newest, err := s.newestChange(ctx, tx, r.Session)
-	switch {
-	case err != nil:
+	if err != nil {
 		return false, err
-	case newest != nil && newest.To.Known():
-		return true, s.setPath(ctx, tx, r.Session, newest.To, newest.Link, now)
-	case made != nil:
-		return true, s.setPath(ctx, tx, r.Session, made.To, made.Link, now)
-	case r.From == FromNone:
-		return true, s.setPath(ctx, tx, r.Session, Legacy, logindb.NewID(), now)
 	}
-	return false, nil
+	var path Path
+	var link string
+	switch {
+	case newest != nil && newest.To.Known():
+		path, link = newest.To, newest.Link
+	case made != nil:
+		path, link = made.To, made.Link
+	case r.From == FromNone:
+		path, link = Legacy, logindb.NewID()
+	default:
+		return false, nil
+	}
+	if path == Legacy {
+		ended, err := s.hasOldPathEnded(ctx, tx)
+		if err != nil {
+			return false, err
+		}
+		if ended {
+			path = Ended
+		}
+	}
+	return true, s.setPath(ctx, tx, r.Session, path, link, now)
 }
 
 func (s Store) setLink(ctx context.Context, tx pgx.Tx, session, link string, found bool, newest *RecordedChange) error {
@@ -452,16 +481,24 @@ func (s Store) record(ctx context.Context, tx pgx.Tx, r ChangeRequest, c Change)
 	return answer(c.To, &made), nil
 }
 
-func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string) (Changed, bool, error) {
+func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string) (verdict, error) {
 	tag, err := tx.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at)
 		select $1, 'legacy', $2, clock_timestamp(), clock_timestamp()
-		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'`+
+		where not `+s.oldPathHasEnded()+` and coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'`+
 		overARowThatCountsAsNone, session, logindb.NewID())
 	if err != nil {
-		return Changed{}, false, fmt.Errorf("sessionpath: store the path of a session without one: %w", err)
+		return verdict{}, fmt.Errorf("sessionpath: store the path of a session without one: %w", err)
 	}
 	path, err := s.pathNow(ctx, tx, session)
-	return Changed{Path: word(path)}, tag.RowsAffected() == 1, err
+	if err != nil {
+		return verdict{}, err
+	}
+	ended, err := s.hasOldPathEnded(ctx, tx)
+	if err != nil || !ended {
+		return verdict{changed: Changed{Path: word(path)}, stores: tag.RowsAffected() == 1}, err
+	}
+	newest, err := s.newestChange(ctx, tx, session)
+	return verdict{refused: &ChangeRefused{Code: RefusedOldPathEnded, Changed: answer(path, newest)}}, err
 }
 
 // Read answers a session's stored path with its id, what its program can run, and each of its changes.
@@ -531,7 +568,7 @@ func (s Store) ChangedSince(ctx context.Context, since time.Time, after string, 
 		rows, err := tx.Query(ctx, `with changed as (
 				select distinct c.session from `+changes+` c where c.at >= $1 and c.session > $2 order by c.session limit $3
 			)
-			select changed.session, coalesce(p.path, ''), `+s.changeColumns()+`
+			select changed.session, coalesce(`+s.pathOfARow()+`, ''), `+s.changeColumns()+`
 			from changed
 			cross join lateral (select * from `+changes+` c where c.session = changed.session order by c.place desc limit 1) c
 			left join `+s.table("session_paths")+` p on p.session = changed.session and `+counts+`

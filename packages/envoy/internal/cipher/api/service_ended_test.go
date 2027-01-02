@@ -234,7 +234,7 @@ func TestAnEndedServiceIsRefusedOnEveryRoute(t *testing.T) {
 	}
 	for _, route := range routes {
 		want := unread
-		if strings.HasPrefix(route.Pattern, "/v1/nats/sessions") {
+		if strings.HasPrefix(route.Pattern, "/v1/nats/sessions") || route.Pattern == "/v1/nats/old-path" {
 			want = "503 try_again"
 		}
 		if got := ask(t, route, soundPod); got != want {

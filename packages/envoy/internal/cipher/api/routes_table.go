@@ -1126,8 +1126,8 @@ func routes() []apiRoute {
 		// one, and one that waits for from_path_ended sends it until that is true. Else the first of
 		// these that fits is the answer:
 		// 403 not_operator for the move tool's from any, 400 invalid for a field that is missing,
-		// unknown or senseless, 404 no_path, 409 other_path, change_open, transfer_used, program_too_old or
-		// not_offered, each with the session's path and its newest change. not_offered refuses no
+		// unknown or senseless, 404 no_path, 409 other_path, change_open, transfer_used, old_path_ended,
+		// program_too_old or not_offered, each with the session's path and its newest change. not_offered refuses no
 		// change to native under the transfer that made the session's change to legacy. from none with
 		// to legacy and no transfer stores a path only where the session has none and its newest change
 		// is not to native, records no change, and answers the path the session then has. from any is
@@ -1150,5 +1150,24 @@ func routes() []apiRoute {
 		// most 2 seconds, so none is missed; a wait that runs out and a store that cannot be read are
 		// 503 try_again with Retry-After, never an empty list.
 		{http.MethodGet, "/v1/nats/sessions", sessionMoveAuth((*server).readChangedSessions)},
+		// End one session on the old mail path, legacy, for good: its row says ended from then on, its
+		// connections by the old path are cut where the broker cuts connections, and no connection gives it
+		// legacy again. It is for a session that nobody moves and that keeps the old path from ending. At its
+		// next connection it gets native where a new session with its program would; else its program is told
+		// old_path_ended, or program_too_old, and gets no mail. What it had not read is gone with it. The
+		// operator's alone: any other caller, the move tool too, is 403 not_operator. The same request again
+		// answers the first end. A session on native is 409 other_path, one without a path 404 no_path, each
+		// with the session's path, and no reason is 400 invalid. While the broker's setting says that a restore
+		// of the paths is not finished, and where the store cannot be read, it is 503 try_again with
+		// Retry-After.
+		{http.MethodPost, "/v1/nats/sessions/{session}/end", sessionMoveAuth((*server).endSession)},
+		// Take back the end of the stack's old mail path, which a copy of the broker stores when it starts with
+		// BROKER_NATS_SESSION_PROFILES at native. From then on sessions go to legacy again as the settings of
+		// each copy say, a move back is possible, and a session that had ended only because the old path had is
+		// on legacy again. The body is {"ended": false}, and nothing else is taken, 400 invalid. The operator's
+		// alone, 403 not_operator for any other caller. The same request again changes nothing. A copy that is
+		// itself set to native answers 409 setting_is_native, since its next start would end the old path
+		// again. 503 try_again with Retry-After is as for the end of a session.
+		{http.MethodPut, "/v1/nats/old-path", sessionMoveAuth((*server).resumeOldPath)},
 	}
 }

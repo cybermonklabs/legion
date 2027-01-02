@@ -1,0 +1,14 @@
+# nats-session-path-back-to-the-old-path-after-its-end: a move leads to legacy after the old path has ended.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestNobodyGoesBackOnceTheOldPathHasEnded
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -333,8 +333,6 @@
+ 		return RefusedChangeOpen, ""
+ 	case transfer.elsewhere:
+ 		return RefusedTransferUsed, ""
+-	case backAfterTheEnd:
+-		return RefusedOldPathEnded, ""
+ 	case !slices.Contains(canRun(row.actor, row.programs), Path(r.To)):
+ 		return RefusedProgramTooOld, ""
+ 	case Path(r.To) == Native && !rules.Offers(r.Session) && !transfer.back:

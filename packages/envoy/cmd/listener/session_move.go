@@ -22,7 +22,8 @@ import (
 )
 
 const (
-	pathProblemTryAgain = "try_again"
+	pathProblemTryAgain     = "try_again"
+	pathProblemOldPathEnded = "old_path_ended"
 
 	handedOverCallBudget = 5 * time.Second
 	handedOverRetry      = 20 * time.Second
@@ -42,6 +43,7 @@ func (e *sideNotKnownError) Error() string { return e.lack.String() }
 type sessionAsked struct {
 	told        sessionpath.Told
 	install     string
+	ended       bool
 	knownBefore bool
 	tookStay    uint64
 	lastPass    *passPlace
@@ -78,6 +80,7 @@ func askedBy(caller ciphertoken.Caller, admitted bool, sessionID string) session
 			TryAgain: caller.PathProblem == pathProblemTryAgain, OldOnly: caller.OnlyPath == "legacy",
 		},
 		install: caller.PathInstall,
+		ended:   caller.PathProblem == pathProblemOldPathEnded,
 	}
 }
 
@@ -293,6 +296,12 @@ func (asked sessionAsked) refusal(sessionID string, err error) *deliveryRefusal 
 	switch {
 	case errors.Is(err, errServedElsewhere) && asked.install != "":
 		return &deliveryRefusal{status: http.StatusConflict, Error: asked.install, Reason: refusal.PathTooOld}
+	case errors.Is(err, errServedElsewhere) && asked.ended:
+		return &deliveryRefusal{
+			status: http.StatusConflict,
+			Error:  fmt.Sprintf("the mail path of %s has ended, and the session gets no other one: start a new session in its place", sessionID),
+			Reason: refusal.PathEnded,
+		}
 	case errors.Is(err, errServedElsewhere):
 		return &deliveryRefusal{
 			status: http.StatusServiceUnavailable,

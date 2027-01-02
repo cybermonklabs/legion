@@ -1,0 +1,15 @@
+# nats-session-path-moved-back-told-a-new-path: the token of a session that was moved back names native once the old path has ended.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestWhatASessionGetsThatHasNoPathAnyMore
+# must fail: TestAMovedBackSessionWithoutARowGetsNoNewPathByItself
+--- a/packages/envoy/internal/cipher/sessionpath/old_path.go
++++ b/packages/envoy/internal/cipher/sessionpath/old_path.go
+@@ -23,8 +23,6 @@
+ 
+ func (r Rules) pathWithoutTheOldOne(session string, actor bool, programs []Path, h held) (Path, Problem) {
+ 	switch {
+-	case h.movedBack:
+-		return "", OldPathEnded
+ 	case !slices.Contains(canRun(actor, programs), Native):
+ 		return Native, ProgramTooOld
+ 	case native.ValidNativeSessionID(session) && (h.oldPathEnded || r.Offers(session) && (actor || r.NewSessions == Native)):

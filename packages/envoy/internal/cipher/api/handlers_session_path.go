@@ -21,6 +21,8 @@ type SessionPathStore interface {
 	Change(ctx context.Context, rules sessionpath.Rules, r sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error)
 	Read(ctx context.Context, session string) (sessionpath.State, error)
 	ChangedSince(ctx context.Context, since time.Time, after string, limit int) (page []sessionpath.SessionChange, next string, err error)
+	EndSession(ctx context.Context, session string) (since time.Time, refused *sessionpath.ChangeRefused, err error)
+	ResumeOldPath(ctx context.Context, by string) (sessionpath.OldPath, error)
 }
 
 // SessionMover is a session-move entry of BROKER_NATS_SERVICES: the account of the tool that moves
@@ -32,12 +34,14 @@ type SessionMover struct {
 
 // SessionPaths is what the routes of a session's mail path need beside NATSHold, whose operator
 // entry they admit too. Token verifies a platform token for the NATS audiences, as
-// NATSHold.OperatorToken does; nil, a broker with no NATS audience, admits no caller.
+// NATSHold.OperatorToken does; nil, a broker with no NATS audience, admits no caller. EndsOldPath is a copy
+// whose setting ends the old path at each start, so that it takes back no end of it.
 type SessionPaths struct {
-	Store  SessionPathStore
-	Rules  sessionpath.Rules
-	Token  func(ctx context.Context, raw string) (identity.Caller, error)
-	Movers []SessionMover
+	Store       SessionPathStore
+	Rules       sessionpath.Rules
+	EndsOldPath bool
+	Token       func(ctx context.Context, raw string) (identity.Caller, error)
+	Movers      []SessionMover
 }
 
 type pathCaller struct {
@@ -96,8 +100,8 @@ type pathChange struct {
 
 // pathAnswer is PUT /v1/nats/sessions/{session}/path's answer.
 type pathAnswer struct {
-	// The session's path now: legacy, native, or none if its stored path has lapsed. Where it is not
-	// the change's to, the change no longer counts.
+	// The session's path now: legacy, native, ended where the old path has ended for the session, or none
+	// if its stored path has lapsed. Where it is not the change's to, the change no longer counts.
 	Path string `json:"path"`
 	// The path's new link, 64 lower-case hex characters, where the request asked for one; absent for
 	// every other request. A repeated request is answered with its change's own link alone, since a
@@ -117,12 +121,12 @@ type pathAnswer struct {
 // read it.
 type pathRefusal struct {
 	// The refusal's code: invalid, not_operator, service_ended, no_path, other_path, change_open,
-	// transfer_used, program_too_old, not_offered, try_again or issuer_unavailable.
+	// transfer_used, old_path_ended, program_too_old, not_offered, try_again or issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`
-	// The session's path now: legacy, native, none, or unknown for a stored word that this release does
-	// not know.
+	// The session's path now: legacy, native, ended, none, or unknown for a stored word that this release
+	// does not know.
 	Path string `json:"path,omitempty"`
 	// The session's newest change; absent where it has none.
 	Change *pathChange `json:"change,omitempty"`
@@ -145,8 +149,9 @@ type recordedPathChange struct {
 
 // pathState is GET /v1/nats/sessions/{session}/path's answer.
 type pathState struct {
-	// The session's stored path: legacy, native, none without one, or unknown for a word that this
-	// release does not know. A caller waits with such a session, as after a 503.
+	// The session's stored path: legacy, native, ended where the old path has ended for the session, none
+	// without one, or unknown for a word that this release does not know. A caller waits with a session that
+	// is unknown, as after a 503.
 	Path string `json:"path"`
 	// The random id of the stored path, 64 lower-case hex characters, which a request to move the
 	// session names in after; absent where no path is stored.
@@ -164,7 +169,7 @@ type pathState struct {
 type changedSession struct {
 	// The session's id.
 	Session string `json:"session"`
-	// The session's path now: legacy, native, none if its stored path has lapsed, or unknown for a
+	// The session's path now: legacy, native, ended, none if its stored path has lapsed, or unknown for a
 	// stored word that this release does not know.
 	Path string `json:"path"`
 	// The session's newest change.
@@ -332,6 +337,8 @@ func writeChangeRefused(w http.ResponseWriter, refused sessionpath.ChangeRefused
 		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedChangeOpen, "another move changed the session's path, and from_path_ended is still false: send the request again later", refused.Changed)
 	case sessionpath.RefusedTransferUsed:
 		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedTransferUsed, "the transfer is the id of another session's move", refused.Changed)
+	case sessionpath.RefusedOldPathEnded:
+		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOldPathEnded, "the old path has ended on this stack, so no session goes to legacy", refused.Changed)
 	case sessionpath.RefusedProgramTooOld:
 		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedProgramTooOld, why(`the session's last token request did not say that its program can run "to", or there was none: start or update the program`), refused.Changed)
 	case sessionpath.RefusedNotOffered:
