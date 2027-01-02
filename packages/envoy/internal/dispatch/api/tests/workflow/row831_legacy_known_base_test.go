@@ -412,6 +412,9 @@ func checkLegacyKnownBaseRestoration(t *testing.T, failure string) {
 		t.Fatalf("legacy observation unexpectedly proves its repository: %+v", h)
 	}
 
+	if err := delivery.RecordReconcileProgress(ctx, rig.Database.Pool, "repository-identities", "~", time.Now()); err != nil {
+		t.Fatalf("leave the first pass no repository name to ask GitHub for: %v", err)
+	}
 	stage.Store(1)
 	const interval = 200 * time.Millisecond
 	runBackground(interval)

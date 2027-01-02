@@ -75,6 +75,7 @@ func (startup *startupState) startStoreLoops() {
 		search.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.LeaseInterval)
 	})
 	runner.startJob(jobSessionTuples, func() { usecases.RunSessionTuples(ctx, database) })
+	runner.startJob(jobItemClaimMarks, func() { usecases.RunItemClaimMarks(ctx, database, wakes.itemClaimMarks) })
 	runner.startJob(jobMeaningVectorsFill, func() {
 		search.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})

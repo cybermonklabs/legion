@@ -58,6 +58,7 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 
 		{"a head row that was not stored", partPullRequest, context.DeadlineExceeded, handBack, keep},
 		{"a row that another writer's row refuses", partChecks, refusal(pgerrcode.UniqueViolation), handBack, keep},
+		{"a head row whose write PostgreSQL ended as a deadlock", partPullRequest, refusal(pgerrcode.DeadlockDetected), handBack, keep},
 		{"a push that no importer took", partPush, errors.New("refused"), handBack, keep},
 		{"a window write that did not commit", partMergeWindow, errWindowNotRecorded, handBack, keep},
 		{"a settlement whose older completion times were not read", partMergeWindow, fmt.Errorf("%w: %w", errWindowNotRecorded, errWindowLegacyUnread), handBack, handBack},

@@ -373,9 +373,9 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	w.As(t, alice, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{
 		"milestones": map[string]any{testserver.DriveMilestoneID: map[string]any{"name": "Evaluation available"}},
 	}, http.StatusOK)
-	w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
+	w.Values["child"] = apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "A child the drive issue holds", "parent": issue.Key,
-	}, http.StatusCreated)
+	}, http.StatusCreated)).Key
 	finished := apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "Finished work with a plan",
 	}, http.StatusCreated)).Key
@@ -465,9 +465,9 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		}
 	}
 
-	w.As(t, alice, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	w.Values["openAsk"] = testserver.IdOf(t, "open ask", w.As(t, alice, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which way does the drive go?", "options": []map[string]string{{"label": "North"}, {"label": "South"}},
-	}, http.StatusCreated)
+	}, http.StatusCreated))
 	answered := testserver.OpenAskAs(t, w.Rig.Handler, issue.Key, session, "Shall the session go on?")
 	w.Values["followedAsk"] = answered
 	w.As(t, ada, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK)
