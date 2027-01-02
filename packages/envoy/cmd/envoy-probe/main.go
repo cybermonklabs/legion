@@ -1,7 +1,8 @@
 // Command envoy-probe is the probe of Envoy's delivery: it holds a test session of its own on the
 // listener its settings name, sends that session a direct message and a role message every
-// interval as a second session of its own, and, where its settings name a third session, a direct
-// message to that one on whichever mail path it is. It serves on /metrics how long each took to arrive
+// interval as a second session of its own, and, where its settings name a third session, has that one send
+// itself a direct message on whichever mail path it is, and a message to a role that it holds at the role
+// service. The third session can also run without the first two. It serves on /metrics how long each took to arrive
 // and which never did, on its own clock. README.md has its settings, its standard output, its series
 // and the observation build's control; package probe is its logic.
 //

@@ -14,7 +14,7 @@ import (
 
 var (
 	nativeClientProgram = regexp.MustCompile(`^"//packages/envoy/([^:"]+):__pkg__",`)
-	roleMailPrograms    []string
+	roleMailPrograms    = []string{"cmd/envoy-probe/probe"}
 )
 
 func roleMailUses(directory string) (uses []string, err error) {

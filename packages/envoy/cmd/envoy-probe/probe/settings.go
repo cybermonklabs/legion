@@ -31,6 +31,9 @@ const (
 	// NativeNATSURLsSetting names the NATS servers that this session alone dials, on the native path;
 	// empty, it dials those of NATSURLsSetting there.
 	NativeNATSURLsSetting = "NATIVE_NATS_URLS"
+	// NativeRoleSetting is a role that this session claims at the role service once it is on the native path,
+	// and to which it then sends; unset, it claims none.
+	NativeRoleSetting = "ENVOY_PROBE_NATIVE_ROLE"
 	// ControlAddrSetting is the observation build's control server's loopback address; every
 	// other build refuses it at its start (cmd/envoy-probe).
 	ControlAddrSetting = "ENVOY_PROBE_CONTROL_ADDR"
@@ -57,6 +60,21 @@ type Settings struct {
 
 	NativeSessionID string
 	NativeNATSURLs  []string
+	NativeRole      string
+}
+
+func (s Settings) paths() []int {
+	var served []int
+	if s.SessionID != "" {
+		served = append(served, directPath, rolePath)
+	}
+	if s.NativeSessionID != "" {
+		served = append(served, nativeSessionPath)
+	}
+	if s.NativeRole != "" {
+		served = append(served, nativeRolePath)
+	}
+	return served
 }
 
 // LoadSettings reads the probe's settings from getenv, refusing each one that is missing or
@@ -77,25 +95,11 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 	if s.NATSURLs = natsURLs(value(NATSURLsSetting)); len(s.NATSURLs) == 0 {
 		return Settings{}, fmt.Errorf("%s is required: the hub's NATS URLs, comma separated", NATSURLsSetting)
 	}
-	for _, id := range []struct {
-		name   string
-		target *string
-	}{{SessionSetting, &s.SessionID}, {SenderSetting, &s.SenderID}} {
-		if *id.target, err = required(id.name); err != nil {
+	s.NativeSessionID = value(NativeSessionSetting)
+	if s.NativeSessionID == "" || value(SessionSetting)+value(SenderSetting)+value(RoleSetting) != "" {
+		if err := s.loadListenerSessions(required); err != nil {
 			return Settings{}, err
 		}
-		if _, ok := bus.SessionConsumerName(*id.target); !ok {
-			return Settings{}, fmt.Errorf(`%s names no session a consumer can be named for: it holds a ".", "*", ">", "/", "\" or whitespace`, id.name)
-		}
-	}
-	if s.SenderID == s.SessionID {
-		return Settings{}, fmt.Errorf("%s and %s name one session: a role message its holder sends is an echo the listener does not deliver, so the sender is a session of its own", SessionSetting, SenderSetting)
-	}
-	if s.Role, err = required(RoleSetting); err != nil {
-		return Settings{}, err
-	}
-	if claim, err := contracts.RoleClaimOf(s.Role); err != nil || !roles.Valid(claim.Role) {
-		return Settings{}, fmt.Errorf("%s must name a role a claim can take: %s, after its project and a dot when it names one", RoleSetting, roles.PatternString)
 	}
 	if s.Interval, err = duration(value(IntervalSetting), IntervalSetting, DefaultInterval); err != nil {
 		return Settings{}, err
@@ -107,7 +111,6 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 		return Settings{}, err
 	}
 	s.TokenFile = value(TokenFileSetting)
-	s.NativeSessionID = value(NativeSessionSetting)
 	nativeServers := value(NativeNATSURLsSetting)
 	s.NativeNATSURLs = natsURLs(nativeServers)
 	switch {
@@ -125,7 +128,50 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 	case s.TokenFile != "":
 		return Settings{}, fmt.Errorf("%s and %s are both set: the hub admits a session to the native path by a broker credential of its own, which a probe with a bearer file does not trade for, so unset one of them", NativeSessionSetting, TokenFileSetting)
 	}
+	if s.NativeRole = value(NativeRoleSetting); s.NativeRole == "" {
+		return s, nil
+	}
+	if s.NativeSessionID == "" {
+		return Settings{}, fmt.Errorf("%s is set and %s is not: only the session on the native path claims that role, so name that session or leave the role out", NativeRoleSetting, NativeSessionSetting)
+	}
+	key, err := roleKey(NativeRoleSetting, s.NativeRole)
+	if err != nil {
+		return Settings{}, err
+	}
+	if other, err := roleKey(RoleSetting, s.Role); err == nil && other == key {
+		return Settings{}, fmt.Errorf("%s names the role of %s: two sessions of the probe would take it from each other, so this one is a role of its own", NativeRoleSetting, RoleSetting)
+	}
 	return s, nil
+}
+
+func (s *Settings) loadListenerSessions(required func(name string) (string, error)) (err error) {
+	for _, id := range []struct {
+		name   string
+		target *string
+	}{{SessionSetting, &s.SessionID}, {SenderSetting, &s.SenderID}} {
+		if *id.target, err = required(id.name); err != nil {
+			return err
+		}
+		if _, ok := bus.SessionConsumerName(*id.target); !ok {
+			return fmt.Errorf(`%s names no session a consumer can be named for: it holds a ".", "*", ">", "/", "\" or whitespace`, id.name)
+		}
+	}
+	if s.SenderID == s.SessionID {
+		return fmt.Errorf("%s and %s name one session: a role message its holder sends is an echo the listener does not deliver, so the sender is a session of its own", SessionSetting, SenderSetting)
+	}
+	if s.Role, err = required(RoleSetting); err != nil {
+		return err
+	}
+	_, err = roleKey(RoleSetting, s.Role)
+	return err
+}
+
+func roleKey(setting, role string) (string, error) {
+	claim, err := contracts.RoleClaimOf(role)
+	if err != nil || !roles.Valid(claim.Role) {
+		return "", fmt.Errorf("%s must name a role a claim can take: %s, after its project and a dot when it names one", setting, roles.PatternString)
+	}
+	return claim.Key, nil
 }
 
 func natsURLs(raw string) []string {

@@ -577,7 +577,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.
   It reaches the role service and the read service by requests of the contracts in `listenerwire/native`, and imports no code of a server.
   To its host it is one interface, `Host`, which a session with mail of its own widens to `SessionMailHost`: the library says what came and what became of a role, and the host alone shows, records and decides.
-  Three programs contain it: the delivery probe (`cmd/envoy-probe`) and `envoy-follow`, each for a session with no role, and the load driver of the fan-out harness (`internal/fanout/fanouttest/cmd/driver`), for the sessions of a load run.
+  Three programs contain it: the delivery probe (`cmd/envoy-probe`), for a session that can hold one role, `envoy-follow`, for a session with no role, and the load driver of the fan-out harness (`internal/fanout/fanouttest/cmd/driver`), for the sessions of a load run.
   The library's Bazel target names each package that may contain it.
 
 - `envoy-follow` (`cmd/envoy-follow`) follows topics for a program that runs beside it, and hands the program each message by a POST on the same machine.
@@ -5737,6 +5737,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The same holds for an old or missing presence while the read service's own record does not show that the service was running (`presence.ServiceRecord.AbsenceKnown`), since every session at work has an old presence once that service has stopped.
   The shared consumer then wakes the session at once: a wait would send back each message for each session on the native path for as long as the service is away.
   A host's listener may not read presences, since its user is that of the host's sessions, so it always answers by these rules for a presence that cannot be read.
+
+- That last list entry also says which projects the holder of a role of the role service has, where the listener has no registration of that holder.
+  The answers that can name the holder are the lookup of the role, and the answers to a send and to a claim; all of them ask one function (`holderEntry`), so that they judge a holder by the same registration or list.
+  Before it asks for the list, it reads the registration from the leader of its bucket and then the record of the session's move, since the listener can remember an older state of both while the session has come back through another listener.
+  Where one of these reads fails, no caller from whom a project can be hidden is told the holder.
+  A list that a move back has ended counts as none, since it repeats the projects that the session had before it came back, and so does a list that cannot be read.
 
 - The role service's stores sit in `JETSTREAM` at the first hold and in `ROLELEASES`, `ROLESUCCESSION`, `MAILBOXES` and `STORE` at the containment cut, where `CLIENTS` imports of their requests only those that a listener's entry allows (`natsgrant.RoleListener`): the info of each, and the stored-message get of the two copies of the records that say who serves a role.
   The declaration makes these imports from that grant and keeps no list of its own, because a right without an import gets no answer, and a listener that cannot read who serves a role answers each call for one with "try again".

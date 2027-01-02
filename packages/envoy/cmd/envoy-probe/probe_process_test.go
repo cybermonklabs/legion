@@ -489,7 +489,7 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 	}
 	served := servedBy(probeOptions{
 		session: "ses_probe_series_all", sender: "ses_probe_series_all_sender", role: "probe-series-all",
-		env: append(tradesWith(t, ciphertokentest.NewTradeBroker(t, clock.Real()).Server.URL), probe.NativeSessionSetting+"=ses_probe_series_native"),
+		env: append(tradesWith(t, ciphertokentest.NewTradeBroker(t, clock.Real()).Server.URL), probe.NativeSessionSetting+"=ses_probe_series_native", probe.NativeRoleSetting+"=probe-series-native"),
 	})
 	if *update {
 		if err := os.WriteFile(servedSeriesFile, []byte(strings.Join(served, "\n")+"\n"), 0o644); err != nil {
@@ -511,18 +511,37 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 		t.Errorf("the /metrics of the probe with a session on the native path differs from %s (go test -run '^TestTheProbeServesEverySeriesOfItsList$' ./cmd/envoy-probe/ -update writes it again):\nlisted:\n%s\nserved:\n%s",
 			servedSeriesFile, strings.Join(listed, "\n"), strings.Join(served, "\n"))
 	}
-	less := slices.DeleteFunc(slices.Clone(listed), func(line string) bool {
-		return strings.HasPrefix(strings.TrimPrefix(line, "# TYPE "), "envoy_probe_native_") || strings.Contains(line, `path="`+probe.PathNativeSession+`"`)
-	})
-	if len(less) == len(listed) {
-		t.Errorf("%s lists no series of the session on the native path", servedSeriesFile)
+	traded := func(env ...string) []string {
+		return append(tradesWith(t, ciphertokentest.NewTradeBroker(t, clock.Real()).Server.URL), env...)
 	}
-	for credential, options := range map[string]probeOptions{
-		"a bearer file":      {session: "ses_probe_series", sender: "ses_probe_series_sender", role: "probe-series", tokenFile: writeToken(t)},
-		"broker credentials": {session: "ses_probe_series_traded", sender: "ses_probe_series_traded_sender", role: "probe-series-traded", env: tradesWith(t, ciphertokentest.NewTradeBroker(t, clock.Real()).Server.URL)},
+	const ofTheSession = "envoy_probe_native_"
+	for _, row := range []struct {
+		name    string
+		options probeOptions
+		without []string
+	}{
+		{"a bearer file", probeOptions{session: "ses_probe_series", sender: "ses_probe_series_sender", role: "probe-series", tokenFile: writeToken(t)},
+			[]string{ofTheSession, probe.PathNativeSession, probe.PathNativeRole}},
+		{"broker credentials", probeOptions{session: "ses_probe_series_traded", sender: "ses_probe_series_traded_sender", role: "probe-series-traded", env: traded()},
+			[]string{ofTheSession, probe.PathNativeSession, probe.PathNativeRole}},
+		{"the third session and its role alone", probeOptions{env: traded(probe.NativeSessionSetting+"=ses_probe_series_alone", probe.NativeRoleSetting+"=probe-series-alone")},
+			[]string{probe.PathDirect, probe.PathRole}},
 	} {
-		if without := servedBy(options); !slices.Equal(less, without) {
-			t.Errorf("the /metrics of the probe with %s and without that session serves\n%s\nwant the list less that session's series:\n%s", credential, strings.Join(without, "\n"), strings.Join(less, "\n"))
+		want := listed
+		for _, part := range row.without {
+			less := slices.DeleteFunc(slices.Clone(want), func(line string) bool {
+				if part == ofTheSession {
+					return strings.HasPrefix(strings.TrimPrefix(line, "# TYPE "), part)
+				}
+				return strings.Contains(line, `path="`+part+`"`)
+			})
+			if len(less) == len(want) {
+				t.Errorf("%s lists nothing of %s", servedSeriesFile, part)
+			}
+			want = less
+		}
+		if got := servedBy(row.options); !slices.Equal(got, want) {
+			t.Errorf("the /metrics of the probe with %s serves\n%s\nwant the list less %v:\n%s", row.name, strings.Join(got, "\n"), row.without, strings.Join(want, "\n"))
 		}
 	}
 }

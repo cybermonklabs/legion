@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,8 +23,11 @@ import (
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
@@ -28,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -138,11 +146,17 @@ func startBrokerHub(t *testing.T, machine string, admits natscallout.Deps, users
 	if err != nil {
 		t.Fatalf("build the protected-consumer inventory: %v", err)
 	}
+	var services []config.NATSService
+	if admits.ServiceToken != nil {
+		if services, err = config.ParseNATSServices("listener/"+machine+"/*="+passListenerAccount, boot.Settings{}); err != nil {
+			t.Fatalf("read the services that the hub lists: %v", err)
+		}
+	}
 	admits.Log = slog.New(slog.DiscardHandler)
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: []string{url}, SeedFile: writeFile(t, "service.seed", keys.ServiceSeed),
 		IssuerSeedFile: writeFile(t, "issuer.seed", keys.IssuerSeed), XKeySeedFile: writeFile(t, "xkey.seed", keys.XKeySeed),
-		Protected: protected,
+		Protected: protected, Services: services,
 	}, admits)
 	if err != nil {
 		t.Fatalf("start the auth service: %v", err)
@@ -159,15 +173,23 @@ type brokerStack struct {
 	listener *listenertest.Listener
 }
 
-func startBrokerStack(t *testing.T, machine string, broker *ciphertokentest.TradeBroker, admits natscallout.Deps) *brokerStack {
+func startBrokerStack(t *testing.T, machine string, broker *ciphertokentest.TradeBroker, admits natscallout.Deps, before ...func(hub brokerHub)) *brokerStack {
 	t.Helper()
 	listenerSeed, listenerKey := testnats.User(t)
 	grant := natsgrant.Listener(machine, natslayout.StoreAccountWords())
 	hub := startBrokerHub(t, machine, admits, testnats.StaticUser{NKey: listenerKey, Publish: grant.Publish, Subscribe: grant.Subscribe})
 	bustest.ProvisionURL(t, hub.natsURL, 1, bus.WithEnvironment(testnats.SeedOnly(hub.adminSeed)))
+	for _, prepare := range before {
+		prepare(hub)
+	}
+	signsIn, brokerURL := bus.NkeySeedEnvVar+"="+listenerSeed, broker.Server.URL
+	if admits.ServiceToken != nil {
+		signsIn = natscred.ServiceTokenFileEnvVar + "=" + serviceTokenFile(t, passListenerAccount)
+		brokerURL = introspectsAs(t, broker, admits.Introspect)
+	}
 	listener := listenertest.Start(t, listenertest.Options{NATSURL: hub.natsURL, MachineID: machine, Token: id.New(), PublicURL: true, Unprovisioned: true, Env: []string{
-		bus.NkeySeedEnvVar + "=" + listenerSeed,
-		"ENVOY_AGENT_SECRETS_URL=" + broker.Server.URL,
+		signsIn,
+		"ENVOY_AGENT_SECRETS_URL=" + brokerURL,
 		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + writeFile(t, "account-token", "the listener's own account token"),
 	}})
 	listener.WaitForOutput(t, listenerReady)
@@ -177,6 +199,33 @@ func startBrokerStack(t *testing.T, machine string, broker *ciphertokentest.Trad
 		}
 	})
 	return &brokerStack{brokerHub: hub, listener: listener}
+}
+
+func introspectsAs(t *testing.T, broker *ciphertokentest.TradeBroker, introspect func(context.Context, string) (ciphertoken.Introspection, error)) (address string) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, err := httputil.DumpRequest(r, true)
+		if err != nil {
+			t.Errorf("read the listener's request to the broker: %v", err)
+		}
+		recorded := httptest.NewRecorder()
+		broker.Server.Config.Handler.ServeHTTP(recorded, r)
+		if r.URL.Path != ciphertoken.IntrospectPath {
+			w.WriteHeader(recorded.Code)
+			_, _ = recorded.Body.WriteTo(w)
+			return
+		}
+		_, form, _ := strings.Cut(string(request), "\r\n\r\n")
+		asked, _ := url.ParseQuery(form)
+		answer, err := introspect(r.Context(), asked.Get("token"))
+		if err != nil {
+			t.Errorf("the introspection of the token that the listener was shown: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
 }
 
 func tradesWith(t *testing.T, brokerURL string) []string {

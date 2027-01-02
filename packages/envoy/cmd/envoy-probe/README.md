@@ -14,33 +14,38 @@ The probe starts with no command-line argument, and refuses any but its one comm
 | --- | --- |
 | `ENVOY_PROBE_LISTENER_URL` | Required. The target listener's base URL, `http` or `https`, which serves `/v1`. |
 | `NATS_URLS` | Required. The target hub's NATS URLs, comma separated. |
-| `ENVOY_PROBE_SESSION_ID` | Required. The probe's own session: it registers, holds `ENVOY_PROBE_ROLE`, receives the messages of the paths `direct` and `role`, and sends those of `native_session`. |
-| `ENVOY_PROBE_SENDER_ID` | Required, and not `ENVOY_PROBE_SESSION_ID`. The second session, as which the probe sends each message of the paths `direct` and `role`. |
-| `ENVOY_PROBE_ROLE` | Required. The role the session claims, a role a claim can take (`^[a-z0-9][a-z0-9_-]*$`, after its project and a dot when it names one). |
+| `ENVOY_PROBE_SESSION_ID` | The probe's first session: it registers, holds `ENVOY_PROBE_ROLE`, and receives the messages of the paths `direct` and `role`. |
+| `ENVOY_PROBE_SENDER_ID` | Not `ENVOY_PROBE_SESSION_ID`. The second session, as which the probe sends each message of the paths `direct` and `role`. |
+| `ENVOY_PROBE_ROLE` | The role the first session claims, a role a claim can take (`^[a-z0-9][a-z0-9_-]*$`, after its project and a dot when it names one). |
 | `ENVOY_PROBE_INTERVAL` | How often each path is sent, a Go duration. Default `15s`. |
 | `ENVOY_PROBE_RECEIPT_BOUND` | How long after its send a message with no receipt is overdue, a Go duration. Default `60s`. |
 | `ENVOY_PROBE_METRICS_ADDR` | Required. The address `/metrics` is served on, such as `:9090`; port 0 binds a port of the system's choosing, which the probe writes. |
-| `ENVOY_PROBE_TOKEN_FILE` | The file holding a bearer the listener admits (its `ENVOY_API_TOKEN`), presented by both sessions and read again for each request. Unset, each session presents a broker session credential instead. |
-| `ENVOY_PROBE_NATIVE_SESSION_ID` | The third session, which takes its mail on the path that the broker names: over the listener, or on the native path. Unset, the probe holds none, and serves, writes and logs nothing of it. It needs broker credentials, so it is refused beside `ENVOY_PROBE_TOKEN_FILE`. |
+| `ENVOY_PROBE_TOKEN_FILE` | The file holding a bearer the listener admits (its `ENVOY_API_TOKEN`), presented by the first two sessions and read again for each request. Unset, each session presents a broker session credential instead. |
+| `ENVOY_PROBE_NATIVE_SESSION_ID` | The third session, which takes its mail on the path that the broker names: over the listener, or on the native path, and sends itself the messages of the path `native_session`. Unset, the probe holds none, and serves, writes and logs nothing of it. It needs broker credentials, so it is refused beside `ENVOY_PROBE_TOKEN_FILE`. |
 | `NATIVE_NATS_URLS` | The NATS servers that the session of `ENVOY_PROBE_NATIVE_SESSION_ID` dials on the native path, in the form of `NATS_URLS`. Empty, that session dials `NATS_URLS` there too. Over the listener it dials `NATS_URLS`, as the other two sessions and `role-send` always do. Refused without `ENVOY_PROBE_NATIVE_SESSION_ID`, and where it is not empty and names no server. |
+| `ENVOY_PROBE_NATIVE_ROLE` | A role, written as `ENVOY_PROBE_ROLE` is and not the same one, that the third session claims at the role service once it is on the native path, and to which it then sends the messages of the path `native_role`. Unset, it claims none. Refused without `ENVOY_PROBE_NATIVE_SESSION_ID`. |
 | `ENVOY_MACHINE_ID`, `AGENTBOX_HOST`, `ENVOY_MACHINE_LABEL` | The machine and its label in that session's presence, as an agent's plugin reads them. The machine is `ENVOY_MACHINE_ID`, else `AGENTBOX_HOST`, else the host's name. The label is left out by default. |
 | `ENVOY_PROBE_CONTROL_ADDR` | The observation build's control server, a loopback address; every other build refuses it at the start. |
+
+`ENVOY_PROBE_SESSION_ID`, `ENVOY_PROBE_SENDER_ID` and `ENVOY_PROBE_ROLE` go together: set all three, or none where `ENVOY_PROBE_NATIVE_SESSION_ID` is set.
+Without them the probe holds the third session alone, and sends, serves and writes nothing of the paths `direct` and `role`.
 
 A session id must be one a session consumer can be named for: no `.`, `*`, `>`, `/`, `\` or white space.
 The third session has an id of letters, digits, `-`, `_` and `=`, which is neither of the other two.
 The broker admits an id of at most 200 characters.
 Settings parsing and refused observation settings end the probe at once, exit 2, with a line on standard error naming the setting.
-Runtime setup failures, including an unreadable token file, a socket that cannot bind or NATS setup that fails, exit 1.
+Runtime setup failures exit 1: an unreadable token file, a failed first trade of one of the first two sessions, a socket that cannot bind, a NATS server that the probe refuses, or a hub that the first session cannot connect to.
+A trade or a connection of the third session that fails ends nothing: the probe tries it again.
 
 ### The listener's credential
 
-With `ENVOY_PROBE_TOKEN_FILE`, both sessions present that bearer, as `Authorization: Bearer`.
+With `ENVOY_PROBE_TOKEN_FILE`, the first two sessions present that bearer, as `Authorization: Bearer`.
 
 Without it, each session presents a broker access token of its own, traded at the secrets broker as every Go client of the broker trades (`internal/cipherclient`): the broker `AGENT_SECRETS_URL` names, the machine identity `AGENT_SECRETS_MACHINE_IDENTITY` and its own variables name, and the projects of `AGENT_SECRETS_PROJECTS`.
 Each session trades under a key the probe makes for it at its start, for the session id its setting names, which wins over `AGENT_SECRETS_SESSION`, and presents its token with a DPoP proof of that key.
-The probe makes each session's first trade at its start and exits 1 when either fails.
+The probe makes the first trade of the first two sessions at its start and exits 1 when either fails.
 
-A broker token names one session, and the listener refuses a request that acts as another (`cmd/listener/brokerauth.go`, `sessionNotBound`), so the two sessions need two tokens.
+A broker token names one session, and the listener refuses a request that acts as another (`cmd/listener/brokerauth.go`, `sessionNotBound`), so each session needs a token of its own.
 Before a deployment runs the probe this way, its broker must admit both session ids for the machine identity the probe proves, each under a key the probe made at its own start: a pod whose broker binds a pod session to the one key its registration names (`AGENT_SECRETS_KEY_DIR`) admits neither, so such a pod registers both sessions with the broker as sessions whose keys their trade names, or gives the probe a token file instead.
 A pod of an account whose `BROKER_EXCHANGE_JOB_ACCOUNTS` entry fixes both ids, joined by `>`, registers neither and trades for each of them.
 The listener must take broker tokens itself: `ENVOY_AGENT_SECRETS_URL`, its own account and `ENVOY_PUBLIC_URL`, the origin the probe's URL names, since each proof is signed for the URL the probe calls.
@@ -51,24 +56,26 @@ The probe dials the hub with `bus.Dial` (`internal/bus`), so the hub's rules are
 
 - With `ENVOY_PROBE_TOKEN_FILE`, the probe connects as the NATS user its environment names, through the variables every bus client reads: `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, or a service token, `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`, one identity alone; none set connects with no credential.
 
-- Without it, the probe connects as its session, presenting the session's broker token and its proof (`natscred.Session`) to a hub whose auth service admits sessions, and renews it beside the connection; it reads none of those four variables then, set or not.
+- Without it, the probe connects as its first session, presenting the session's broker token and its proof (`natscred.Session`) to a hub whose auth service admits sessions, and renews it beside the connection; it reads none of those four variables then, set or not.
 
 - A hub that is not this machine's is refused unless `ENVOY_ALLOW_REMOTE_NATS=1`, which a probe in a cluster sets for its hub, and `ENVOY_NATS_SOCKS5_PROXY` sends the connection through a proxy, which also needs `ENVOY_ALLOW_REMOTE_NATS=1`.
 
 - A NATS URL the bus would read other than as written is refused before any dial; the connection reconnects for ever once it has connected.
 
-The rules on other machines, the proxy and the form of a URL hold for `NATIVE_NATS_URLS` too, and the probe checks them before it dials any server.
+The rules on other machines, the proxy and the form of a URL hold for `NATIVE_NATS_URLS` too.
+With the third session the probe checks both lists before it dials any server, and names the one that it refuses.
 
-A hub it cannot connect to within the bus's ten first tries ends the probe, exit 1.
+A hub that the first session cannot connect to within the bus's ten first tries ends the probe, exit 1.
 
 ### The third session and its path
 
-That session trades at the same broker as the other two, for the same machine identity and projects and under a key of its own, and each trade says that its program can run the paths `legacy` and `native`.
+That session trades at the broker of the other two, for the same machine identity and projects and under a key of its own, and each trade says that its program can run the paths `legacy` and `native`.
 The broker's answer names the session's path, and what the session may do.
-The probe makes the first of these trades once it has connected its first session and subscribed for it, and no refusal of it ends the probe.
+Where the probe holds a first session, it makes the first of these trades once it has connected that one and subscribed for it.
+No refusal of a trade ends the probe.
 
 Where the answer names `legacy`, or neither a path nor a problem, the session takes its mail over the listener.
-It registers there every 90 seconds and has its connection to `NATS_URLS`, as the session of `ENVOY_PROBE_SESSION_ID` has.
+It registers there every 90 seconds and has its connection to `NATS_URLS`, as the first session has.
 Where the answer names `native`, the session leaves the listener and runs on the library of the native path (`nativeclient`), which brings its mail from the live subject and from the mailbox.
 An answer that changes the path changes the side, and the probe ends its work on the one side before it begins on the other.
 Where the listener refuses a registration with `path_elsewhere`, the probe asks the broker at once which path counts.
@@ -93,7 +100,7 @@ The probe keeps nothing of this session on disk: after a restart the mailbox bri
 
 Before a deployment sets `ENVOY_PROBE_NATIVE_SESSION_ID`:
 
-- the broker admits that id for the machine identity of the probe, as it admits the other two;
+- the broker admits that id for the machine identity of the probe, as it must admit each of the other two;
 
 - the read service answers heartbeats at the servers that this session dials on the native path, unless the session is to stay on `legacy`.
 
@@ -116,14 +123,34 @@ There the session begins with the path `legacy` and gets `native` in this order 
 Until the last step the session is `not_offered`, which raises no alert.
 While a move is open nobody serves the session, so a move that takes longer than the receipt bound raises `envoy_probe_delivery_overdue` for `native_session`.
 
+### The role of the third session
+
+With `ENVOY_PROBE_NATIVE_ROLE`, that session claims the role at the role service each time it opens on the native path, and takes it from any other holder.
+The probe sends to the role through the listener, as an agent does, so the message goes over the listener, the role service and the role's mailbox to the live connection of the same session.
+
+Before each of these sends the probe asks the listener who holds the role (`GET /v1/roles/<role>`).
+It sends only where the answer names this session and this run of the probe as the holder at the role service.
+In every other case it sends nothing, and while the session is on the native path it claims the role once more.
+The event `role` says what the probe knows of the role, once for each change.
+It must not send while a listener serves the role: a listener gives a message to no session that sent it, and still answers `delivered`, so the probe would count a loss that no agent has.
+
+Set the role only once the session is on the native path and the role service serves the group of that role.
+Until then, and after the group has gone back to the listeners, the probe sends nothing on this path, and `envoy_probe_stopped` fires for `native_role`.
+For a planned way back, unset the role.
+A message that the probe sends just as the group goes back can stay without a receipt, and then `envoy_probe_delivery_overdue` fires once for `native_role`.
+
+The role service gives a role without a project only to a session whose rights say `"member":"full"`.
+The broker gives that word to a program that acts for no person, and to a person who sees every public project.
+Without it the claim is refused: the probe logs that the session's rights do not reach the role's project, writes `not_held`, and sends nothing to the role.
+
 ## Series
 
-Every series of the sends is by `path`: `direct`, a message to the probe's session, `role`, a message to its role, `native_session`, a message to the third session, or `other`, which the probe never writes.
-Every series of these lists is served from the start, at 0 unless the table says otherwise, and those of `native_session` only by a probe with a third session.
+Every series of the sends is by `path`: `direct`, a message to the probe's first session, `role`, a message to the role of that session, `native_session`, a message to the third session, `native_role`, a message to the role of the third session, or `other`, which the probe never writes.
+Every series of these lists is served from the start, at 0 unless the table says otherwise, and only for the paths that the settings name.
 
 | Series | Type | Meaning |
 | --- | --- | --- |
-| `envoy_probe_last_send_timestamp_seconds` | gauge | The probe-clock time of the path's last accepted send, Unix seconds. Before the first it is 0, and for `native_session` the time at which the probe started. |
+| `envoy_probe_last_send_timestamp_seconds` | gauge | The probe-clock time of the path's last accepted send, Unix seconds. Before the first it is 0, and for `native_session` and `native_role` the time at which the probe started. |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | gauge | The send time of the path's oldest accepted message with no receipt; 0 when none. |
 | `envoy_probe_overdue_messages_total` | counter | The path's accepted messages with no receipt the receipt bound after their send, each counted once. |
 | `envoy_probe_overdue_messages` | gauge | The path's accepted messages overdue now; a late receipt lowers it. |
@@ -142,7 +169,8 @@ A probe with a third session serves three more, with no `path`:
 
 A fleet reading adds each of the two counters.
 
-`testdata/served-series.txt` lists each series' `# TYPE` line and the name and labels of each sample that carries labels, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves from its start and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less the series of these three and of `native_session`.
+`testdata/served-series.txt` lists each series' `# TYPE` line and the name and labels of each sample that carries labels, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with all three sessions and both roles serves from its start and writes with `-update`.
+It also holds a probe without the third session, with a bearer file and with broker credentials, and one with the third session and its role alone, to the same list less the series of what each leaves out.
 The alert rules' check (`packages/envoy/alerts/check`) reads each label matcher of `packages/envoy/alerts/delivery.rules.yaml` against the file.
 
 ## Standard output
@@ -153,17 +181,18 @@ Each object has `event`; times are RFC 3339 on the probe's clock.
 | `event` | Fields | When |
 | --- | --- | --- |
 | `listening` | `server` (`metrics` or `control`), `addr` | a server is bound; `addr` is the bound address, so port 0 can be named |
-| `ready` | `session`, `sender`, `role` | both sessions registered and the role claim landed, once |
+| `ready` | `session`, `sender`, `role` | the first two sessions registered and the claim of `ENVOY_PROBE_ROLE` landed, once; a probe with the third session alone never writes it |
 | `send` | `path`, `id`, `result`, `status`, `sent_at`, `detail` | each send was answered; `detail` is the listener's answer or the failure, for a send not accepted |
 | `receipt` | `path`, `mail_path`, `id`, `sent_at`, `at`, `seconds`, `overdue`, `source_session` | an accepted message's receipt was recorded |
 | `overdue` | `path`, `id`, `sent_at`, `at` | an accepted message was counted overdue |
 | `duplicate` | `path`, `mail_path`, `id`, `source_session` | a copy of a received message arrived |
-| `held` | `path`, `id`, `sent_at`, `at`, `copies` | the observation build's control holds a message's first frame; `at` is the age's moment for a hold to an age |
+| `held` | `path`, `mail_path`, `id`, `sent_at`, `at`, `copies` | the observation build's control holds a message's first frame, or a copy that came over another mail path than the one it held; `at` is the age's moment for a hold to an age |
 | `foreign` | `topic`, `mail_path`, `source_session` | a frame of no message of this run was answered |
-| `gap` | `session`, `mail_path`, `code`, `project`, `since`, `until`, `at` | mail of the third session can be missing since `since`. `code` is the kind of the gap in the read service's word, or `project` for a time in which the session had no right to a project. Then `project` is that project, if anyone can name it, and `until` the end of that time, if it has ended |
-| `unreadable` | `session`, `mail_path`, `id`, `at` | the third session's library could not read a message |
+| `gap` | `session`, `role`, `mail_path`, `code`, `project`, `since`, `until`, `at` | mail of the third session can be missing since `since`. `code` is the kind of the gap in the read service's word, `role` for a gap in the mail of `ENVOY_PROBE_NATIVE_ROLE`, or `project` for a time in which the session had no right to a project. Then `project` is that project, if anyone can name it, and `until` the end of that time, if it has ended |
+| `unreadable` | `session`, `role`, `mail_path`, `id`, `at` | the third session's library could not read a message; `role` where it came by the role |
 | `topics` | `session`, `topic`, `topics`, `mail_path`, `result` (`followed`, `missing`, `refused`), `code`, `at` | the third session's topics on the side that it is on, after each change of its path and each change of the list; `topic` is its own, and `result` says whether the list has it. `refused` says that the read service does not let the session follow it, with its reason as `code` |
 | `native` | `session`, `result` (`stands`, `lost`, `refused`, `not_offered`), `code`, `since`, `at`, `detail` | the session on the native path changed, once for each change of `result` or `code`; `since` is the gauge's time, for `lost` and `refused` while the gauge has a sample |
+| `role` | `session`, `role`, `result` (`held`, `not_held`), `code`, `detail`, `at` | what the probe knows of `ENVOY_PROBE_NATIVE_ROLE` changed, once for each change of `result` or `code` |
 
 `mail_path` is the way that a message came: `legacy` over the listener, `native` on the native path.
 A `gap`, an `unreadable`, a heartbeat and a `foreign` message are never a receipt.
@@ -176,7 +205,11 @@ The `code` of `refused` is the broker's or the read service's own word, or `auth
 Where the hub refuses a token that the broker gave with a problem, the `code` is that problem, such as `another_list`.
 The `code` of `not_offered` is what the broker named instead, such as `legacy`, and is left out where it named nothing.
 A word of the broker's that is not 1 to 64 letters and underscores could hold a credential, so the `code` is `not_printed` in its place.
+The `code` of `not_held` is `off_path` where the session is not on the native path, `at_listener` where a listener serves the role, `held_by_other` where another session or another run of the probe holds it, and `unanswered` where no answer said who does.
+Otherwise it is the listener's own word for a role that no session holds now: `unclaimed` or `holder_lapsed`.
+After a group has gone back to the listeners it is mostly `unclaimed`, since the session holds no claim at a listener.
 The log on standard error has one line for each of these changes.
+Where the role service refuses the claim, or gives no answer for two minutes, the log also says so in the words of the native client: `not_allowed` with the reason where the session's rights do not reach the role's project, `no_rights`, or `still`.
 A login that the hub ends shows as `lost` with the code `connection` and `stands` right after it, every ten minutes or so.
 
 The probe exits 0 at SIGTERM or an interrupt.
@@ -246,7 +279,7 @@ The control routes, each taking and answering JSON:
 | `POST /test/holds` | `{"paths": ["direct", "role"]}` | holds each path's frames of awaited messages unanswered and unrecorded, the newest copy of each kept; 204 |
 | `POST /test/holds/release` | `{"paths": [...]}` | answers the newest held copy of each message held so, and records its receipt now; 204 |
 | `POST /test/holds/next` | `{"path": "direct", "age": "58s"}` | holds the path's next receipt, with each later copy of its message, until the message is that old, then answers the newest copy and records the receipt at that moment; 204 |
-| `POST /test/role` | `{"claim": false}` | releases the role claim through the listener (`POST /v1/interests/unsubscribe` of the role's topic as the claim's client instance), claiming it at no heartbeat after, or claims it again with `true`; 204, or 502 with the listener's answer |
+| `POST /test/role` | `{"claim": false}` | releases the role claim through the listener (`POST /v1/interests/unsubscribe` of the role's topic as the claim's client instance), claiming it at no heartbeat after, or claims it again with `true`; 204, or 502 with the listener's answer, or with the reason where the probe has no first session |
 
 A driver reads `armed` and moves the clock to a moment only once the timer it expects there is armed, and moves it on only once it has read the send, receipt or `held` line the last move made.
 Clock readings across maximum-gauge observations and reads must be nondecreasing for the gauge's lifetime; reads discard expired samples too.

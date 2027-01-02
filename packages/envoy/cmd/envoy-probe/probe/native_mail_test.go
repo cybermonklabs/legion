@@ -4,14 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 	"github.com/sjawhar/envoy/roundtrip"
@@ -492,6 +498,75 @@ func TestARegistrationOfTheThirdSessionThatWaitsHoldsUpNoOther(t *testing.T) {
 		}
 		<-ended
 	})
+}
+
+func newProbeOfTheThirdSessionAlone(t *testing.T, listener *stubListener) *Probe {
+	t.Helper()
+	broker := httptest.NewServer(&stubBroker{status: http.StatusOK, answer: legacyPath()})
+	t.Cleanup(broker.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("an identity the stub reads not\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	environment := map[string]string{
+		ListenerURLSetting: listener.server.URL, NATSURLsSetting: "nats://127.0.0.1:4222", MetricsAddrSetting: "127.0.0.1:0", NativeSessionSetting: nativeID,
+		cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar: token, cipherclient.BrokerURLVar: broker.URL,
+	}
+	getenv := func(name string) string { return environment[name] }
+	settings, err := LoadSettings(getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(settings, Deps{Clock: clocktest.New(stateStart), Getenv: getenv, Stdout: &logtest.Buffer{}, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A registration that does not land is made again 20 to 40 s later in a probe without the first two sessions
+// too, and the probe goes on whatever that retry brings.
+func TestARefusedRegistrationOfTheThirdSessionAloneIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		refusals int
+		landed   bool
+		retries  int
+	}{
+		{"and the listener refuses the retry", 2, false, 2},
+		{"and the listener takes the retry", 1, true, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := newStubListener(t)
+			p := newProbeOfTheThirdSessionAlone(t, listener)
+			var retries []func()
+			p.afterRetry = func(_ time.Duration, fire func()) { retries = append(retries, fire) }
+			listener.refuseRegistrations(row.refusals)
+			if p.registerSession(t.Context(), p.third) || len(retries) != 1 {
+				t.Fatalf("a refused registration landed or armed %d retries, want one", len(retries))
+			}
+			retries[0]()
+			if p.third.landed != row.landed || len(retries) != row.retries {
+				t.Errorf("after the retry the session has landed: %t, with %d retries armed in all; want %t and %d", p.third.landed, len(retries), row.landed, row.retries)
+			}
+		})
+	}
+}
+
+func TestAProbeOfTheThirdSessionAloneHasNoFirstRoleToMove(t *testing.T) {
+	t.Parallel()
+	listener := newStubListener(t)
+	p := newProbeOfTheThirdSessionAlone(t, listener)
+	for name, move := range map[string]func() error{"ReleaseRole": p.ReleaseRole, "ClaimRole": p.ClaimRole} {
+		if err := move(); err == nil || !strings.Contains(err.Error(), SessionSetting) {
+			t.Errorf("%s says %v, want an error that names %s", name, err, SessionSetting)
+		}
+	}
+	if asked := len(listener.released) + len(listener.claims); asked != 0 {
+		t.Errorf("the probe asked the listener %d times to move a role, want never", asked)
+	}
 }
 
 func TestADialOfTheListenersHubEndsWithItsContext(t *testing.T) {

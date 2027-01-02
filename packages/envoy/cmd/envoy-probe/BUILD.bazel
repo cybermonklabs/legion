@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
-# gazelle:build_tags envoy_observation_test
+# gazelle:build_tags envoy_observation_test,testhooks
 
 go_library(
     name = "envoy-probe_lib",
@@ -91,6 +91,7 @@ go_test(
     srcs = [
         "probe_live_test.go",
         "probe_native_live_test.go",
+        "probe_native_role_live_test.go",
         "probe_process_test.go",
         "rig_test.go",
         "role_send_test.go",
@@ -108,6 +109,11 @@ go_test(
         "//packages/envoy/cmd/envoy-probe/probe/mailtest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
@@ -123,7 +129,10 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/metrics/metricstest",
+        "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/rolestore",
+        "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
@@ -132,6 +141,7 @@ go_test(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
+        "//packages/envoy/presence",
         "//packages/envoy/testnatscallout",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//micro",

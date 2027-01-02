@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The delivery probe (`envoy-probe`) can run with its third session alone, and measures the mail of a
+  role on the native path. The third session sends itself the messages of the path `native_session`.
+  Before, the probe's first session sent them. `ENVOY_PROBE_SESSION_ID`, `ENVOY_PROBE_SENDER_ID` and
+  `ENVOY_PROBE_ROLE` are required together only where `ENVOY_PROBE_NATIVE_SESSION_ID` is not set.
+  With the new setting `ENVOY_PROBE_NATIVE_ROLE`, the third session claims that role at the role
+  service and sends it a message at each interval, for as long as the listener names this session as
+  the holder there. The series have a new value of `path`, `native_role`, and a line `role` says after
+  each change whether the session holds the role.
+  The alert rule `envoy_probe_stopped` watches `native_role` too, and a probe that has ended fires it
+  also where it served only the two native paths. When a deployment takes a path away, the rule fires
+  for that path for about 8 minutes. It also fires for `native_role` about 2 minutes after the role's
+  group has gone back to the listeners, so unset the role for a planned way back.
+time: 2027-01-02T07:15:00Z
+custom:
+  Issue: INFRA-8537

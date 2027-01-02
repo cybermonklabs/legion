@@ -149,7 +149,7 @@ func newStubListener(t *testing.T) *stubListener {
 			switch [2]string{body.SourceSession, body.TargetSession} {
 			case [2]string{stateSender, stateSession}:
 				path, text = directPath, body.Message
-			case [2]string{stateSession, nativeID}:
+			case [2]string{nativeID, nativeID}:
 				path, text = nativeSessionPath, body.Message
 			default:
 				http.Error(w, "not one of the probe's direct sends", http.StatusBadRequest)
@@ -259,10 +259,10 @@ func newStateRig(t *testing.T) *stateRig {
 	t.Helper()
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
-	return newStateRigOn(t, newStubListener(t), transport, "")
+	return newStateRigOn(t, newStubListener(t), transport, Settings{})
 }
 
-func newStateRigOn(t *testing.T, stub *stubListener, transport http.RoundTripper, third string) *stateRig {
+func newStateRigOn(t *testing.T, stub *stubListener, transport http.RoundTripper, third Settings) *stateRig {
 	t.Helper()
 	token := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(token, []byte("a bearer the stub reads not\n"), 0o600); err != nil {
@@ -272,11 +272,14 @@ func newStateRigOn(t *testing.T, stub *stubListener, transport http.RoundTripper
 	out := &logtest.Buffer{}
 	p, err := New(Settings{
 		ListenerURL: stub.server.URL, NATSURLs: []string{"nats://127.0.0.1:4222"}, SessionID: stateSession, SenderID: stateSender, Role: stateRole,
-		Interval: DefaultInterval, ReceiptBound: DefaultReceiptBound, MetricsAddr: "127.0.0.1:0", TokenFile: token, NativeSessionID: third,
+		Interval: DefaultInterval, ReceiptBound: DefaultReceiptBound, MetricsAddr: "127.0.0.1:0", TokenFile: token,
 	}, Deps{Clock: fake, Stdout: out, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	p.settings.NativeSessionID, p.settings.NativeRole = third.NativeSessionID, third.NativeRole
+	p.served, p.registry = p.settings.paths(), metrics.New()
+	p.series = newSeries(p.registry, fake, p.served)
 	presenting := p.holder.http.Transport.(bearer)
 	presenting.base = transport
 	p.holder.http.Transport = presenting
@@ -409,7 +412,7 @@ func TestTheProbeStateTable(t *testing.T) {
 
 	t.Run("P0: the third session's last send starts at the probe's start", func(t *testing.T) {
 		t.Parallel()
-		r := newStateRigOn(t, newStubListener(t), http.DefaultTransport, nativeID)
+		r := newStateRigOn(t, newStubListener(t), http.DefaultTransport, Settings{NativeSessionID: nativeID})
 		r.expect(t, map[string]float64{
 			on(LastSendMetric, PathDirect): 0, on(LastSendMetric, PathRole): 0, on(LastSendMetric, PathNativeSession): seconds(stateStart),
 			on(OldestUnreceivedMetric, PathNativeSession): 0,
@@ -973,7 +976,7 @@ func TestReceivedNumbersAreKeptAsJoinedRanges(t *testing.T) {
 func TestEveryProbeSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	newSeries(registry, clock.Real(), paths[:])
+	newSeries(registry, clock.Real(), []int{directPath, rolePath, nativeSessionPath, nativeRolePath})
 	newNativeSeries(registry, func() (int64, bool) { return 0, false })
 	names := []string{
 		LastSendMetric, OldestUnreceivedMetric, OverdueTotalMetric, OverdueMetric, SendToReceiptMetric, SendToReceiptMetric + "_max", SendsMetric, DuplicatesMetric,
@@ -999,7 +1002,7 @@ func TestEveryProbeSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 func TestEveryProbeHistogramHasItsMaxGauge(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	newSeries(registry, clock.Real(), paths[:])
+	newSeries(registry, clock.Real(), []int{directPath, rolePath, nativeSessionPath, nativeRolePath})
 	if err := metricstest.CheckMaxGauges(registry, SendToReceiptMetric); err != nil {
 		t.Fatal(err)
 	}

@@ -51,17 +51,23 @@ type nativeMail struct {
 	asksTopic bool
 }
 
+func (m *nativeMail) receives(body string, answer func(nativeclient.Answer) uint64) {
+	m.n.receives(frame{data: []byte(body), mailPath: MailPathNative, reply: func(word string) error {
+		if word == bus.RelayReplyDone {
+			answer(nativeclient.Handled)
+		}
+		return nil
+	}})
+}
+
 func (m *nativeMail) Give(_ context.Context, item nativeclient.Item, answer func(nativeclient.Answer) uint64) error {
 	switch mail := item.Mail; {
 	case item.RecordOnly:
 		answer(nativeclient.Never)
+	case mail == nil:
+		m.giveRoleItem(item, answer)
 	case mail.Message != nil:
-		m.n.receives(frame{data: []byte(mail.Message.Mail.Body), mailPath: MailPathNative, reply: func(word string) error {
-			if word == bus.RelayReplyDone {
-				answer(nativeclient.Handled)
-			}
-			return nil
-		}})
+		m.receives(mail.Message.Mail.Body, answer)
 	case mail.Gap != nil:
 		m.saysGap(mail.Gap.Gap)
 		answer(nativeclient.Handled)
@@ -99,7 +105,23 @@ func (m *nativeMail) Tell(word nativeclient.Word) {
 		m.n.log.Warn("envoy-probe: the third session gets no mail on the native path now", "session", m.n.id, "word", word.Kind, "reason", word.Reason)
 	case nativeclient.WordMailMoves:
 		m.n.log.Info("envoy-probe: the third session gets its mail on the native path again", "session", m.n.id)
+	case nativeclient.WordNotAllowed, nativeclient.WordNoRights, nativeclient.WordStill:
+		m.n.hearsTrouble(word)
+	case nativeclient.WordHeld, nativeclient.WordMoves:
+		m.n.hearsTrouble(nativeclient.Word{})
 	}
+}
+
+func (n *nativeSession) hearsTrouble(word nativeclient.Word) {
+	trouble := string(word.Kind) + word.Reason
+	n.mu.Lock()
+	said := n.trouble == trouble
+	n.trouble = trouble
+	n.mu.Unlock()
+	if said || trouble == "" {
+		return
+	}
+	n.log.Warn("envoy-probe: the native path does not serve the third session or its role now", "session", n.id, "role", n.roleName, "word", word.Kind, "reason", word.Reason)
 }
 
 func (m *nativeMail) Save(_ context.Context, news nativeclient.SessionNews, stored func(error)) {
@@ -200,6 +222,9 @@ func (n *nativeSession) start() {
 		return
 	}
 	n.session = session
+	if n.roleName != "" {
+		_ = session.Claim(n.role, true)
+	}
 }
 
 func (n *nativeSession) stop() {

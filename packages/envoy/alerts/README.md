@@ -54,7 +54,7 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_session_move_went_back` | `time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]) > ${none}) < ${seconds}` | `0s` | `none`: 0; `seconds`: 3600 | A move to the new path did not hold, so a person looks at why. A move to the old path that an operator ordered does not count. The hour counts from the time in the record, so the alert clears by itself and does not fire again when a listener starts. The gauge is 0 while no record names a move that went back |
 | `envoy_session_move_scan_stopped` | `time() - min((envoy_session_moves_last_complete_scan_timestamp_seconds > ${none} or envoy_session_moves_listener_start_timestamp_seconds) unless (envoy_session_moves_bucket_missing > ${present} unless on() max(max_over_time(envoy_session_moves_last_complete_scan_timestamp_seconds[7d])) > ${none})) > ${seconds}` | `0s` | `none`: 0; `present`: 0; `seconds`: 600 | A listener looks every 20 seconds, so 10 minutes are 30 looks without a complete one, and until the next one a listener that starts anew can serve a session that has moved. A listener without a complete look counts from its start. On a hub without a bucket for the records it is silent, unless some listener has shown a complete look within seven days |
 | `envoy_probe_delivery_overdue` | `sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}` | `0s` | `messages`: 0 | One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery; the counter keeps a message whose receipt came at 62 s, which the gauge `envoy_probe_overdue_messages` would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase |
-| `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role\|native_session"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too; a probe without a third session serves no `native_session` series, so that path neither fires nor counts as absent; with one, that path's gauge starts at the time at which the probe started, so the first deploy of the session does not fire |
+| `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role\|native_session\|native_role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role\|native_session\|native_role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too; a probe without a third session serves no `native_session` series, so that path neither fires nor counts as absent; with one, that path's gauge starts at the time at which the probe started, so the first deploy of the session does not fire |
 | `envoy_probe_native_heartbeat_unanswered` | `time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > ${standing}) > ${seconds}` | `0s` | `standing`: 0; `seconds`: 80 | The gauge is 0 while the session's last heartbeat stands, and otherwise the send time of its first heartbeat with no answer, or the moment from which it could send none; 80 s and one evaluation of 30 s end 110 s after that heartbeat, inside 2 minutes, and leave the read service about 70 s to answer one of the session's next tries, which are at most 40 s apart; the 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker |
 | `envoy_role_message_unplaced` | `sum(increase(envoy_role_service_unplaced_messages_total[10m])) > ${messages}` | `0s` | `messages`: 0 | Such a message is a fault of the program that wrote it or of the rule that reads it; without the alert its sender hears of it only when it ends, after 72 hours |
 | `envoy_role_group_stores_differ` | `max(envoy_role_service_group_stores_differ) > ${differ}` | `5m` | `differ`: 0 | The minute pass writes the record that counts into the other store, and the next scrape comes within a minute, so a difference that still stands after 5 minutes needs a person; the roles go on with one store meanwhile, and only the loss of both stops them |
@@ -102,17 +102,20 @@ The cluster deployment's alert policies link to these headings.
 
 ### envoy_probe_delivery_overdue
 
-The alert's `path` says what had no receipt: `direct`, a message to the probe's session, `role`, a message to its role, or `native_session`, a message to the session of `ENVOY_PROBE_NATIVE_SESSION_ID`.
+The alert's `path` says what had no receipt: `direct`, a message to the probe's session, `role`, a message to its role, `native_session`, a message to the session of `ENVOY_PROBE_NATIVE_SESSION_ID`, or `native_role`, a message to the role of `ENVOY_PROBE_NATIVE_ROLE`.
 The probe counts only a message the listener accepted, so a listener that is down or refuses the probe's sends fires `envoy_probe_stopped`.
 A listener that goes down with an accepted message undelivered can fire both rules.
 It can fire while other sessions get their messages: the probe takes its messages over one hub connection of its own, so a fault of that connection fires it on `direct` and `role`.
 `role` alone fires where the listener lost the probe's role claim: a role message then finds no holder until a heartbeat of the probe reads that the claim is lost and claims the role again.
 A heartbeat comes every 90 seconds, and one whose read the listener does not answer leaves the claim to the next.
-`native_session` has a connection of its own, on the mail path that the broker names for that session.
+`native_session` and `native_role` share a connection of their own, on the mail path that the broker names for that session.
+`native_role` alone means that the listener took a message to a role of the role service, and the session that holds the role did not get it.
 It can also fire while that session moves from one mail path to the other: a move that takes longer than 60 seconds holds the mail of the session for as long.
+It can fire once where the group of the role goes back to the listeners, for a message that the probe sent at that moment.
 A receipt that came late counts as one that never came, and the alert closes 2 minutes after the last such message.
 Look first at the probe's standard output: an `overdue` line names the message, and a later `receipt` line of the same `id` shows a delay and not a loss.
 For `native_session`, the last line with `"event":"native"` says whether that session is on the native path, and the one with `"event":"topics"` which topics it follows there.
+For `native_role`, the last line with `"event":"role"` says whether the session holds the role at the role service.
 Then look at the probe's log on standard error for `the listener lost the role claim`, for a registration that was refused or not answered, and for its hub connection.
 If the probe's log shows none of these, look at the listener's log at the message's `sent_at`.
 
@@ -120,15 +123,23 @@ If the probe's log shows none of these, look at the listener's log at the messag
 
 The alert's `path` is the one whose last accepted send is more than 2 minutes old; an alert with no `path` means that no scrape of the last 10 minutes holds the series.
 The rule also fires while the probe is deployed for the first time, and closes once the listener has accepted a send on each path.
-It does not fire for the first deploy of the third session, whose gauge starts at the time at which the probe started.
-Taking the third session away fires the rule for about 8 minutes, since the rule looks back 10 minutes and the series of `native_session` has ended.
+It does not fire for the first deploy of the third session or of its role, whose gauges start at the time at which the probe started.
+Taking a path away fires the rule for it for about 8 minutes, since the rule looks back 10 minutes and the series of that path has ended.
+That holds for `native_session` with the third session, for `native_role` with its role, and for `direct` and `role` with the first two sessions.
 Going back to an image whose probe sends that session no messages does the same.
 Only an accepted send moves the series, so a listener that is down or refuses the probe's sends fires it although the probe runs.
-A probe that cannot start fires it: the process exits 1 where a session's first trade at the broker fails, or where it cannot connect to the hub.
+A probe that cannot start fires it: the process exits 1 where the first trade of one of its first two sessions fails at the broker, or where the first session cannot connect to the hub.
+A failed trade or connection of the third session ends nothing, and the probe tries it again.
+A probe that starts again more often than every 2 minutes does not fire it for `native_session` or `native_role`, since each start sets their gauges to its own time; `direct` and `role` start at 0 and fire.
 A scrape that fails for 2 minutes fires it although the probe sends.
 Look first at whether the probe's pod runs; the last line of an ended probe on standard error names why it ended.
 If the pod runs, each `send` line on its standard output has the send's `result`, and one that was not accepted has the listener's answer or the failure in `detail`.
 If those sends are `accepted`, look at the scrape.
+
+For `native_role` the probe sends nothing while its session does not hold the role at the role service, and the last line with `"event":"role"` says why.
+So the rule fires about 2 minutes after the group of the role has gone back to the listeners, and for as long as it stays there.
+Then unset `ENVOY_PROBE_NATIVE_ROLE`.
+The paths `direct` and `role`, where the probe still has its first two sessions, go on measuring the mail at the listener.
 
 ### envoy_probe_native_heartbeat_unanswered
 
@@ -170,7 +181,7 @@ The rule's silence is no proof that the read service answers:
 - For a probe that has ended or that no scrape reaches, the gauge has no fresh sample; `envoy_probe_stopped` reports that.
 
 A heartbeat that stands says nothing of mail.
-`envoy_probe_delivery_overdue` with the `path` `native_session` watches the messages to this session.
+`envoy_probe_delivery_overdue` watches the messages to this session, with the `path` `native_session`, and those to its role, with `native_role`.
 
 ## The role service's rules
 
@@ -686,6 +697,7 @@ Each alert that fires is listed at the evaluation it fires at, and an empty aler
 For the probe it gives a message with no receipt 60 s after its send, on one path and on both, with the stop just after a receipt, which fires 104 s after the stop; receipts that come 62 s after each send, which fire, since the overdue counter keeps each such message while the overdue gauge reads 0 at every scrape; a probe that stops sending while it runs, with the stop just after a send, which fires 150 s after the stop; a probe whose series go stale, which fires in the same 150 s; a probe whose series end with no staleness marker, which the last-send clause fires for until the 10-minute range holds no sample of its paths, and only the absent clause after that, so a rule without the absent clause fails that case alone; and receipts that come 58 s after each send, which fire nothing.
 That last group also serves `other` at 0 beside the two healthy paths, and requires no stopped-probe alert.
 For the messages to the probe's third session it gives a listener that accepts none of them from the start, which fires the stopped-probe rule for `native_session` alone; messages that it accepts and that never arrive, which fire the overdue rule for that path alone; and healthy ones, which fire nothing; the groups above serve no such path, as a probe without a third session does.
+For a probe with the third session and its role alone it gives a role that the role service stops serving, which fires the stopped-probe rule for `native_role` alone, and 12 healthy minutes, in which the absent clause finds its paths although `direct` and `role` are missing.
 For the probe's session on the native path it gives heartbeats that get no answer from one on, at the phase that fires last, 110 s after the first of them, and a sign-in that never comes; and, each with no alert, heartbeats that are all answered with a scrape between a send and its answer, an answer that comes again after 68 s, a probe that serves no sample of the gauge, and samples that end without a staleness marker while a heartbeat has no answer.
 For the renewal of the lists it gives, from a `start_timestamp` on, since a time of 0 is an hour old only an hour after the epoch: passes that stop, 60 minutes old with no alert and firing ten and a half minutes later, beside a fresh run of the other duty; both replicas that end, which only the Deployment's series fires for once the range is empty; and a first pass that does not end, as on a hub without `envoy_session_records`.
 With no alert it gives scrapes that fail for 15 minutes after another replica has taken the duty, a start of all replicas whose first pass ends just before the 10 minutes are over, and stacks without the Deployment or with one that asks for no replica.

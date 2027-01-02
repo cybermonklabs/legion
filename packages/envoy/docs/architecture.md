@@ -1597,7 +1597,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_listener_role_question_subscribed` | listener | gauge | none | 1 while NATS has confirmed the subscription for the role service's questions who holds a role on the current receiving connection, 0 otherwise and once stopping begins; the log lines that begin with `role question` explain a missing confirmation or ended connection | maximum |
 | `envoy_listener_finished_body_refused_total` | listener | counter | none | send and publish requests refused by the opt-in finished-body limit, once per refusal; excludes server payload refusals | sum |
 | `envoy_listener_reports_dropped_total` | listener | counter | `kind`: `delivery_exception`, `refusal_exception`, `role_message`, `agent_message`, `listener_ready`; `cause`: `full`, `refused`, `stopped` | each of the listener's own reports that it gave up before NATS had it ("Kept reports", below) | sum |
-| `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role`, and `native_session` with a third session | the time of the path's last send the listener accepted; before the first 0, and for `native_session` the time at which the probe started | maximum |
+| `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct` and `role` with the first two sessions, `native_session` with a third session, `native_role` with a role of that session | the time of the path's last send the listener accepted; before the first 0, and for `native_session` and `native_role` the time at which the probe started | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |
 | `envoy_probe_overdue_messages` | probe | gauge | `path` | the messages overdue now: a late receipt lowers it, and not the counter | sum |
@@ -1610,9 +1610,10 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_probe_native_changes_total` | probe | counter | `state`: `stands`, `lost`, `refused`, `not_offered`, `other` | each change of what the probe says of that session | sum |
 
 The probe registers its own test session, holds its own role, and sends that session a direct message and a role message every 15 seconds each, both from a second session of its own; `cmd/envoy-probe/README.md` has its settings.
-With the setting `ENVOY_PROBE_NATIVE_SESSION_ID` it also holds a third session, to which the first one sends a direct message every 15 seconds.
+With the setting `ENVOY_PROBE_NATIVE_SESSION_ID` it also holds a third session, or that one alone, which sends itself a direct message every 15 seconds.
 That session is on the mail path that the sign-in service names for it: over the listener, or on the native path, where its presence and its mail come from the read service.
-Only a probe with that session serves `native_session` and the three `envoy_probe_native_` series.
+With `ENVOY_PROBE_NATIVE_ROLE` the third session also holds a role at the role service and sends a message to it every 15 seconds, for as long as the listener names this session as the holder there.
+Only a probe with that session serves `native_session`, `native_role` and the three `envoy_probe_native_` series.
 The rules of the alerts on these series are in `alerts/README.md`.
 
 ### Outcomes

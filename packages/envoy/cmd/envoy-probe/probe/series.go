@@ -9,14 +9,14 @@ import (
 
 // The series the probe serves on /metrics, each by path (pathLabel) and, for the sends, by result
 // (resultLabel). Every series of the fixed lists is written from the probe's start, at 0 but for
-// LastSendMetric of PathNativeSession, so the overdue counter is an increase from its first overdue
-// message on and the rules read a path that never sent as 0 rather than as absent. PathNativeSession,
-// and the three series of that session's heartbeats, which take no path, are served only by a probe
-// with that session.
+// LastSendMetric of PathNativeSession and PathNativeRole, so the overdue counter is an increase from its
+// first overdue message on and the rules read a path that never sent as 0 rather than as absent. A probe
+// serves only the paths that its settings name, and the three series of the heartbeats of the session of
+// NativeSessionSetting, which take no path, only with that session.
 const (
 	// LastSendMetric is the probe-clock time of the path's last send the listener accepted, in
-	// Unix seconds. Before the first it is 0, and for PathNativeSession the time at which the probe
-	// started, so that a probe that gets that session has time for its first send.
+	// Unix seconds. Before the first it is 0, and for PathNativeSession and PathNativeRole the time at
+	// which the probe started, so that a probe that gets that session or its role has time for the first send.
 	LastSendMetric = "envoy_probe_last_send_timestamp_seconds"
 	// OldestUnreceivedMetric is the send time of the path's oldest accepted message with no
 	// receipt, in Unix seconds, 0 when every accepted message has its receipt.
@@ -29,8 +29,8 @@ const (
 	// lowers it.
 	OverdueMetric = "envoy_probe_overdue_messages"
 	// SendToReceiptMetric is the time from each accepted message's send to its receipt on the
-	// probe's clock, beside its maximum gauge SendToReceiptMetric + "_max". For PathNativeSession it
-	// holds the messages alone that came over the native path.
+	// probe's clock, beside its maximum gauge SendToReceiptMetric + "_max". For PathNativeSession and
+	// PathNativeRole it holds the messages alone that came over the native path.
 	SendToReceiptMetric = "envoy_probe_send_to_receipt_seconds"
 	// SendsMetric counts each send by its path and what the listener answered (results).
 	SendsMetric = "envoy_probe_sends_total"
@@ -54,9 +54,10 @@ const (
 	PathDirect        = "direct"
 	PathRole          = "role"
 	PathNativeSession = "native_session"
+	PathNativeRole    = "native_role"
 )
 
-var paths = [...]string{PathDirect, PathRole, PathNativeSession}
+var paths = [...]string{PathDirect, PathRole, PathNativeSession, PathNativeRole}
 
 // The mail paths, as the broker names them and as the probe's standard output says over which one a
 // message came: the listener's, and the one of the read service.
@@ -104,8 +105,11 @@ type series struct {
 	duplicates       *metrics.FixedCounter
 }
 
-func newSeries(registry *metrics.Registry, clk clock.Clock, served []string) *series {
-	pathLabel := metrics.Label{Name: "path", Values: served}
+func newSeries(registry *metrics.Registry, clk clock.Clock, served []int) *series {
+	pathLabel := metrics.Label{Name: "path"}
+	for _, path := range served {
+		pathLabel.Values = append(pathLabel.Values, paths[path])
+	}
 	s := &series{
 		lastSend: registry.NewFixedGauge(LastSendMetric,
 			"The probe-clock time of the path's last send the listener accepted, in Unix seconds", pathLabel),
@@ -122,8 +126,10 @@ func newSeries(registry *metrics.Registry, clk clock.Clock, served []string) *se
 		duplicates: registry.NewFixedCounter(DuplicatesMetric,
 			"Copies of a message the probe had already received", pathLabel),
 	}
-	if slices.Contains(served, PathNativeSession) {
-		s.lastSend.Set(unixSeconds(clk.Now()), PathNativeSession)
+	for _, path := range []int{nativeSessionPath, nativeRolePath} {
+		if slices.Contains(served, path) {
+			s.lastSend.Set(unixSeconds(clk.Now()), paths[path])
+		}
 	}
 	return s
 }
