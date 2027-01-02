@@ -104,6 +104,14 @@
                   "value": "true"
                 },
                 {
+                  "name": "BROKER_K8S_OIDC_AUDIENCE",
+                  "value": "example-login"
+                },
+                {
+                  "name": "BROKER_K8S_OIDC_ISSUER",
+                  "value": "https://cluster.example.invalid"
+                },
+                {
                   "name": "BROKER_NATS_LEGION_PROJECTS",
                   "value": "EXAMPLE"
                 },

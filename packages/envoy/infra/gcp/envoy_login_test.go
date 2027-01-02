@@ -1,17 +1,23 @@
 package gcp_test
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 
 	p "github.com/pulumi/pulumi-go-provider"
+	"github.com/pulumi/pulumi-go-provider/integration/fake"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	pulumirpc "github.com/pulumi/pulumi/sdk/v3/proto/go"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/internal/logintest"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -37,9 +43,12 @@ func loginArgs() *gcp.EnvoyLoginArgs {
 		},
 		DatabaseId: loginDatabaseID, SecretName: "example-login-keys", RoutesNamespaces: []string{"envoy", "example-operator"},
 		Settings: map[string]pulumi.StringInput{
+			"BROKER_K8S_OIDC_AUDIENCE":         pulumi.String("example-login"),
+			"BROKER_K8S_OIDC_ISSUER":           pulumi.String("https://cluster.example.invalid"),
 			"BROKER_NATS_LEGION_PROJECTS":      pulumi.String("EXAMPLE"),
 			"BROKER_NATS_LISTENER_MACHINE_IDS": pulumi.String("example-listener"),
 			"BROKER_NATS_SERVER_NAMES":         pulumi.String("example-nats-0"),
+			"BROKER_NATS_SERVICES":             pulumi.String("connection-cut/-/*=system:serviceaccount:envoy:example-login"),
 		},
 		ProgramRecords: &gcp.EnvoyLoginProgramRecordsArgs{ConfigMapName: "example-program-records", Key: "records.json"},
 	}
@@ -50,6 +59,7 @@ func loginArgsWithoutCipher() *gcp.EnvoyLoginArgs {
 	args.Cipher, args.DatabaseId, args.RoutesNamespaces = nil, "", nil
 	args.SignInService = &gcp.EnvoyLoginSignInServiceArgs{Url: "https://sign-in.example.invalid", Audience: "example-sign-in"}
 	delete(args.Settings, "BROKER_NATS_SERVER_NAMES")
+	delete(args.Settings, "BROKER_NATS_SERVICES")
 	args.ProgramRecords = nil
 	return args
 }
@@ -85,6 +95,41 @@ func TestTheLoginsObjectsMatchTheGolden(t *testing.T) {
 			require.Equal(t, readGolden(t, golden), string(got)+"\n")
 		})
 	}
+}
+
+func TestTheLoginOfEachGoldenIsOneThatTheProgramReads(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string]*gcp.EnvoyLoginArgs{"with Cipher": loginArgs(), "without Cipher": loginArgsWithoutCipher()} {
+		t.Run(name, func(t *testing.T) {
+			m, err := runLogin(args)
+			require.NoError(t, err)
+			settings := map[string]string{}
+			for _, entry := range podContainer(t, deploymentPodTemplate(t, m, "example-login"), "login")["env"].([]any) {
+				variable := entry.(map[string]any)
+				value, plain := variable["value"].(string)
+				if !plain {
+					value = "postgres://example@example-login.example.invalid/example"
+				}
+				settings[variable["name"].(string)] = value
+			}
+			require.NoError(t, logintest.Refusal(t, settings))
+		})
+	}
+}
+
+type warnedEngine struct {
+	pulumitest.Engine
+	mu       sync.Mutex
+	warnings []string
+}
+
+func (e *warnedEngine) Log(_ context.Context, request *pulumirpc.LogRequest) (*emptypb.Empty, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if request.GetSeverity() == pulumirpc.LogSeverity_WARNING {
+		e.warnings = append(e.warnings, request.GetMessage())
+	}
+	return &emptypb.Empty{}, nil
 }
 
 func TestTheLoginTakesWhatTheOperatorNames(t *testing.T) {
@@ -190,6 +235,7 @@ func TestConstructTakesTheLoginsServersAndSettingsFromAnotherResource(t *testing
 	object := func(values map[string]property.Value) property.Value { return property.New(property.NewMap(values)) }
 	settings := func(projects property.Value) property.Value {
 		return object(map[string]property.Value{
+			"BROKER_K8S_OIDC_AUDIENCE": property.New("example-login"), "BROKER_K8S_OIDC_ISSUER": property.New("https://cluster.example.invalid"),
 			"BROKER_NATS_LEGION_PROJECTS": projects, "BROKER_NATS_LISTENER_MACHINE_IDS": property.New("example-listener"),
 		})
 	}
@@ -205,9 +251,10 @@ func TestConstructTakesTheLoginsServersAndSettingsFromAnotherResource(t *testing
 		"secretName":    property.New("example-login-keys"),
 		"settings":      settings(property.New("EXAMPLE").WithDependencies(deps)),
 	}
+	engine := &warnedEngine{Engine: pulumitest.NewEngine()}
 	build := func(inputs map[string]property.Value, dryRun bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
 		m := newMocks()
-		resp, err := pulumitest.Construct(t, m, loginType, "example-login", inputs, dryRun, nil)
+		resp, err := pulumitest.ConstructOn(t, engine, fake.NewResourceMonitorServer(m), loginType, "example-login", inputs, dryRun, nil)
 		return m, resp, err
 	}
 	m, resp, err := build(inputs, false)
@@ -221,8 +268,11 @@ func TestConstructTakesTheLoginsServersAndSettingsFromAnotherResource(t *testing
 
 	unknown := property.New(property.Computed).WithDependencies(deps)
 	inputs["natsUrls"], inputs["settings"] = unknown, settings(unknown)
+	engine.warnings = nil
 	_, _, err = build(inputs, true)
 	require.NoError(t, err)
+	require.Len(t, engine.warnings, 1, "the preview warns of a login that ends no connection")
+	require.Contains(t, engine.warnings[0], "settings.BROKER_NATS_SERVER_NAMES is not given")
 
 	inputs["settings"] = object(map[string]property.Value{"BROKER_DATABASE_URL": unknown})
 	_, _, err = build(inputs, true)

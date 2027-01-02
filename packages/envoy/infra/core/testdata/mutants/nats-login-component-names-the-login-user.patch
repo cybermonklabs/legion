@@ -3,7 +3,7 @@
 # must fail: TestEachLoginSetupGivesItsSettings
 --- a/packages/envoy/infra/core/envoy_login.go
 +++ b/packages/envoy/infra/core/envoy_login.go
-@@ -205,7 +205,7 @@
+@@ -207,7 +207,7 @@
  		{Name: "ENVOY_LOGIN_MODE", Value: "answer"},
  		{Name: "ENVOY_LOGIN_LISTEN_ADDR", Value: "0.0.0.0:" + strconv.Itoa(w.RoutesPort)},
  		{Name: "ENVOY_LOGIN_METRICS_LISTEN_ADDR", Value: "0.0.0.0:" + strconv.Itoa(w.HealthPort)},

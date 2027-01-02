@@ -23,8 +23,9 @@ const maxEnvoyLoginNameBytes = 52 - len(core.EnvoyLoginSuffix)
 // AuthCallout is the hub's own input of that name, and LoginUser the entry of the hub's users that its
 // serviceUser names: give both the same values as the hub. Exactly one of Cipher and SignInService is set.
 // SecretName is a Secret that the operator makes, and the component never reads what is in it. Settings
-// are the program's settings that no other input gives, each by its name. ProgramRecords is required where
-// they let in Dispatch.
+// are the program's settings that no other input gives, each by its name. They have to hold the projects, the
+// listeners, and the issuer and the audience by which the program checks the tokens of the cluster's accounts.
+// ProgramRecords is required where they let in Dispatch.
 type EnvoyLoginArgs struct {
 	Kubeconfig        pulumi.StringInput            `pulumi:"kubeconfig,optional" provider:"secret"`
 	GkeCluster        *ClusteredHubGkeClusterArgs   `pulumi:"gkeCluster,optional"`
@@ -208,6 +209,11 @@ func NewEnvoyLogin(ctx *pulumi.Context, name string, args *EnvoyLoginArgs, opts 
 	comp := &EnvoyLogin{}
 	if err := ctx.RegisterComponentResource(envoyLoginType, name, comp, opts...); err != nil {
 		return nil, err
+	}
+	if warning := s.CutWarning(slices.Collect(maps.Keys(args.Settings))); warning != "" {
+		if err := ctx.Log.Warn(warning, &pulumi.LogArgs{Resource: comp}); err != nil {
+			return nil, err
+		}
 	}
 	comp.ServiceAccount = pulumi.String("system:serviceaccount:" + s.namespace + ":" + s.Name).ToStringOutput()
 	return comp, newEnvoyLoginKubernetes(ctx, comp, name, args, s)

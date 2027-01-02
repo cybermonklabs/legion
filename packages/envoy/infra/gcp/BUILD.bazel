@@ -303,6 +303,7 @@ go_test(
         "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/accountgatetest",
         "//packages/envoy/infra/internal/kubeclient",
+        "//packages/envoy/infra/internal/logintest",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",

@@ -1,9 +1,12 @@
 package core
 
 import (
+	"cmp"
 	"maps"
+	"net"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +44,9 @@ const (
 	envoyLoginListeners     = "BROKER_NATS_LISTENER_MACHINE_IDS"
 	envoyLoginServerNames   = "BROKER_NATS_SERVER_NAMES"
 	envoyLoginServices      = "BROKER_NATS_SERVICES"
+	envoyLoginHoldRead      = "BROKER_NATS_HOLD_READ"
+	envoyLoginPodIssuer     = "BROKER_K8S_OIDC_ISSUER"
+	envoyLoginPodAudience   = "BROKER_K8S_OIDC_AUDIENCE"
 	envoyLoginCiphersOwn    = "BROKER_NATS_LOGIN_URL"
 	envoyLoginRecordsFile   = "BROKER_NATS_PROGRAM_RECORDS_FILE"
 	envoyLoginTokenSetting  = "ENVOY_LOGIN_CIPHER_TOKEN_FILE"
@@ -48,6 +54,8 @@ const (
 	envoyLoginFromTheSecret = "the Secret"
 	envoyLoginDatabaseEntry = "database-url"
 )
+
+var envoyLoginDatabaseID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 // EnvoyLoginConfig is what an operator says about envoy-login, the program that answers the sign-ins at
 // the NATS hub. A nil field takes its default.
@@ -105,14 +113,19 @@ type EnvoyLoginToken struct{ Setting, File, Audience string }
 // the operator's Secret.
 type EnvoyLoginSetting struct{ Name, Value, SecretEntry string }
 
-// EnvoyLoginFiles says where a setup puts the files of the seeds and of the tokens. ProgramRecords is the
-// whole path of the file that says what Dispatch and other programs may do at the hub, and it is empty where a
-// setup has none.
-type EnvoyLoginFiles struct{ SeedDir, TokenDir, ProgramRecords string }
+// EnvoyLoginFiles says where a setup puts the files. TokenPath gives the whole path of each token, since one
+// platform keeps them all in one directory and another gives each a directory of its own. ProgramRecords is
+// the whole path of the file that says what Dispatch and other programs may do at the hub, and it is empty
+// where a setup has none.
+type EnvoyLoginFiles struct {
+	SeedDir        string
+	TokenPath      func(EnvoyLoginToken) string
+	ProgramRecords string
+}
 
 // EnvoyLoginWorkload is the login as a setup runs it. CPU and Memory are both the request and the limit
-// of a copy. The ports, the times and the order of a rollout stand here and not in a setup, so that no two
-// setups can differ in them.
+// of a copy. The ports and the times stand here and not in a setup, so that no two setups can differ in them.
+// MaxUnavailable and MaxSurge are for a platform that replaces the copies one after another.
 type EnvoyLoginWorkload struct {
 	Name, Image                 string
 	Replicas                    int
@@ -178,26 +191,15 @@ func (w EnvoyLoginWorkload) Env(natsURLs, nativeURLs []string, settings map[stri
 	if err := checkLoginServers("nativeNatsUrls", "BROKER_NATIVE_NATS_URLS", nativeURLs); err != nil {
 		return nil, err
 	}
+	if err := checkLoginSets(natsURLs, nativeURLs); err != nil {
+		return nil, err
+	}
 	names := slices.Sorted(maps.Keys(settings))
 	if err := w.CheckSettings(names); err != nil {
 		return nil, err
 	}
-	for _, name := range names {
-		if bus.HoldsSeed(settings[name]) {
-			return nil, InputErrorf("settings", "%w", SeedRefusal("settings."+name))
-		}
-	}
-	for _, name := range []string{envoyLoginProjects, envoyLoginListeners} {
-		if strings.TrimSpace(settings[name]) == "" {
-			return nil, requiredLoginSetting(name)
-		}
-	}
-	if files.ProgramRecords == "" {
-		for _, entry := range strings.Fields(settings[envoyLoginServices]) {
-			if strings.HasPrefix(entry, natsgrant.KindDispatch+"/") {
-				return nil, InputErrorf("programRecords", "programRecords is required with the entry %q of settings.%s: Dispatch has the rights that the program records give it, and a copy does not start without them", entry, envoyLoginServices)
-			}
-		}
+	if err := w.checkValues(names, settings, files); err != nil {
+		return nil, err
 	}
 	c := w.config
 	seed := func(entry string) string { return path.Join(files.SeedDir, entry) }
@@ -221,7 +223,7 @@ func (w EnvoyLoginWorkload) Env(natsURLs, nativeURLs []string, settings map[stri
 		env = append(env, EnvoyLoginSetting{Name: envoyLoginRecordsFile, Value: files.ProgramRecords})
 	}
 	for _, token := range w.Tokens {
-		env = append(env, EnvoyLoginSetting{Name: token.Setting, Value: path.Join(files.TokenDir, token.File)})
+		env = append(env, EnvoyLoginSetting{Name: token.Setting, Value: files.TokenPath(token)})
 	}
 	if c.Cipher != nil {
 		env = append(env,
@@ -266,10 +268,57 @@ func (w EnvoyLoginWorkload) CheckSettings(names []string) error {
 			return InputErrorf("settings", "settings.%s is no setting of %s", name, envoyLoginProgram)
 		}
 	}
-	for _, name := range []string{envoyLoginProjects, envoyLoginListeners} {
-		if !slices.Contains(names, name) {
-			return requiredLoginSetting(name)
+	for _, needed := range w.config.HubTokens.required() {
+		if !slices.Contains(names, needed.name) {
+			return needed.refusal()
 		}
+	}
+	return nil
+}
+
+// CutWarning is what a setup tells the operator whose settings have these names. It is empty where they name
+// the hub's servers, which the program needs to end a connection.
+func (w EnvoyLoginWorkload) CutWarning(names []string) string {
+	if slices.Contains(names, envoyLoginServerNames) {
+		return ""
+	}
+	return "settings." + envoyLoginServerNames + " is not given, so this login ends no connection at the hub. " +
+		"It does not learn which accounts have ended either, and lets them in again. " +
+		"Name every server of the hub there to have both."
+}
+
+func (w EnvoyLoginWorkload) checkValues(names []string, settings map[string]string, files EnvoyLoginFiles) error {
+	for _, name := range names {
+		if bus.HoldsSeed(settings[name]) {
+			return InputErrorf("settings", "%w", SeedRefusal("settings."+name))
+		}
+	}
+	for _, needed := range w.config.HubTokens.required() {
+		if strings.TrimSpace(settings[needed.name]) == "" {
+			return needed.refusal()
+		}
+	}
+	first := func(kind string) string {
+		for _, entry := range strings.Fields(settings[envoyLoginServices]) {
+			if strings.HasPrefix(entry, kind+"/") {
+				return entry
+			}
+		}
+		return ""
+	}
+	if entry := first(natsgrant.KindDispatch); entry != "" && files.ProgramRecords == "" {
+		return InputErrorf("programRecords", "programRecords is required with the entry %q of settings.%s: Dispatch has the rights that the program records give it, and a copy does not start without them", entry, envoyLoginServices)
+	}
+	servers, cut := strings.TrimSpace(settings[envoyLoginServerNames]) != "", first(natsgrant.KindConnectionCut)
+	switch {
+	case servers && cut == "":
+		return InputErrorf("settings", "settings.%s needs an entry %s/-/*=<the login's own account> in settings.%s: the program ends connections by that entry, and a copy does not start without it", envoyLoginServerNames, natsgrant.KindConnectionCut, envoyLoginServices)
+	case !servers && cut != "":
+		return InputErrorf("settings", "settings.%s is required with the entry %q of settings.%s: a connection has ended only when each server of the hub has said so, and a copy does not start without their names", envoyLoginServerNames, cut, envoyLoginServices)
+	case strings.TrimSpace(settings[envoyLoginHoldRead]) == "true":
+		return InputErrorf("settings", "settings.%s is true, and a copy does not start with it: the program does not know whom the broker holds", envoyLoginHoldRead)
+	case w.config.HubTokens.Kubernetes != nil && slices.Contains(strings.Fields(settings[envoyLoginPodAudience]), w.config.HubTokens.audience()):
+		return InputErrorf("settings", "settings.%s lists natsAudience, and a copy does not start with it: a token for the program's routes could sign in to the hub too", envoyLoginPodAudience)
 	}
 	return nil
 }
@@ -297,8 +346,22 @@ var envoyLoginWritten = map[string]string{
 	EnvNATSServiceTokenFile:           "natsAudience",
 }
 
-func requiredLoginSetting(name string) error {
-	return InputErrorf("settings", "settings.%s is required: no other login of the hub may reach what it names", name)
+type requiredLoginSetting struct{ name, why string }
+
+func (r requiredLoginSetting) refusal() error {
+	return InputErrorf("settings", "settings.%s is required: %s", r.name, r.why)
+}
+
+func (t EnvoyLoginHubTokens) required() []requiredLoginSetting {
+	const (
+		reach = "no other login of the hub may reach what it names"
+		pods  = "the program checks the tokens of the cluster's accounts by it, and a copy does not start without it"
+	)
+	required := []requiredLoginSetting{{envoyLoginProjects, reach}, {envoyLoginListeners, reach}}
+	if t.Kubernetes != nil {
+		required = append(required, requiredLoginSetting{envoyLoginPodIssuer, pods}, requiredLoginSetting{envoyLoginPodAudience, pods})
+	}
+	return required
 }
 
 func (c EnvoyLoginConfig) database() EnvoyLoginSetting {
@@ -411,6 +474,9 @@ func (c EnvoyLoginConfig) check() error {
 	if err := checkLoginDatabase(c.DatabaseURL); err != nil {
 		return err
 	}
+	if c.DatabaseID != "" && !envoyLoginDatabaseID.MatchString(c.DatabaseID) {
+		return InputErrorf("databaseId", "databaseId %q must be the id of the login's database as Cipher or envoy-login migrate writes it: a UUID in lower case, with its four hyphens", c.DatabaseID)
+	}
 	switch {
 	case !isPublicKey(c.AuthCallout.Issuer, nkeys.PrefixByteAccount):
 		return InputErrorf("authCallout.issuer", "authCallout.issuer is not an account public key (A and 55 base32 characters with a valid checksum): give the authCallout that the hub has")
@@ -430,7 +496,7 @@ func (c EnvoyLoginConfig) check() error {
 		if err := checkLoginAddress("signInService.url", c.SignInService.URL); err != nil {
 			return err
 		}
-		return checkLoginAudience("signInService.audience", c.SignInService.Audience)
+		return c.checkOtherAudience("signInService.audience", c.SignInService.Audience)
 	}
 	return InputErrorf("cipher", "cipher or signInService is required: the program asks one of them about each token")
 }
@@ -443,10 +509,10 @@ func (c EnvoyLoginConfig) checkCipher() error {
 	if err := checkLoginAddress("cipher.publicUrl", s.PublicURL); err != nil {
 		return err
 	}
-	if err := checkLoginAudience("cipher.audience", s.Audience); err != nil {
+	if err := c.checkOtherAudience("cipher.audience", s.Audience); err != nil {
 		return err
 	}
-	if err := checkLoginAudience("cipher.exchangeAudience", s.ExchangeAudience); err != nil {
+	if err := c.checkOtherAudience("cipher.exchangeAudience", s.ExchangeAudience); err != nil {
 		return err
 	}
 	if s.ExchangeAudience == s.Audience {
@@ -483,6 +549,16 @@ func checkLoginAudience(input, audience string) error {
 	return nil
 }
 
+func (c EnvoyLoginConfig) checkOtherAudience(input, audience string) error {
+	if err := checkLoginAudience(input, audience); err != nil {
+		return err
+	}
+	if audience == c.HubTokens.audience() {
+		return InputErrorf(input, "%s is natsAudience too: whoever gets such a token from the program could sign in to the hub with it", input)
+	}
+	return nil
+}
+
 func checkLoginAddress(input, address string) error {
 	parsed, err := url.Parse(address)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil ||
@@ -503,6 +579,30 @@ func checkLoginDatabase(address string) error {
 	_, password := parsed.User.Password()
 	if query := parsed.Query(); password || query.Has("password") || query.Has("sslpassword") {
 		return InputErrorf("databaseUrl", "databaseUrl holds a password (not echoed): put such an address in the Secret's entry %s", envoyLoginDatabaseEntry)
+	}
+	if natsurl.UserinfoPastHost(parsed) {
+		return InputErrorf("databaseUrl", "databaseUrl has an @ behind its host (not echoed), as it does where a password holds a /, a ? or a #: put an address with a password in the Secret's entry %s, and write any other @ as %%40", envoyLoginDatabaseEntry)
+	}
+	return nil
+}
+
+func checkLoginSets(natsURLs, nativeURLs []string) error {
+	server := func(address string) string {
+		parsed, err := url.Parse(address)
+		if err != nil {
+			return address
+		}
+		port := cmp.Or(parsed.Port(), map[string]string{"ws": "80", "wss": "443"}[parsed.Scheme], "4222")
+		return net.JoinHostPort(strings.ToLower(parsed.Hostname()), port)
+	}
+	var first []string
+	for _, address := range natsurl.Named(natsURLs) {
+		first = append(first, server(address))
+	}
+	for i, address := range natsurl.Named(nativeURLs) {
+		if slices.Contains(first, server(address)) {
+			return InputErrorf("nativeNatsUrls", "nativeNatsUrls[%d] is a server of natsUrls too, and a copy does not start with it: name each server in the list of its own set alone", i)
+		}
 	}
 	return nil
 }

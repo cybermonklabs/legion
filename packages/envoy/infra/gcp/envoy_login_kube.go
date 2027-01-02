@@ -49,7 +49,10 @@ func envoyLoginEnv(name string, args *EnvoyLoginArgs, s envoyLoginSettings) core
 		natsURLs, _ := values[0].([]string)
 		nativeURLs, _ := values[1].([]string)
 		settings, _ := values[2].(map[string]string)
-		files := core.EnvoyLoginFiles{SeedDir: envoyLoginSeedDir, TokenDir: natsCredentialDir}
+		files := core.EnvoyLoginFiles{
+			SeedDir:   envoyLoginSeedDir,
+			TokenPath: func(token core.EnvoyLoginToken) string { return natsCredentialDir + "/" + token.File },
+		}
 		if s.programRecords != nil {
 			files.ProgramRecords = envoyLoginRecordsDir + "/" + envoyLoginRecordsFile
 		}

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/internal/logintest"
 	"github.com/sjawhar/envoy/internal/envoylogin/settingnames"
 )
 
@@ -17,12 +18,17 @@ const (
 	loginHubURL     = "nats://example-nats.envoy.svc.cluster.local:4222"
 	loginNativeURL  = "nats://example-mailboxes.envoy.svc.cluster.local:4222"
 	loginDatabaseID = "0f5e3c52-6a0b-4e0e-9a5e-2f1c6f0f7a11"
+	loginPodIssuer  = "https://cluster.example.invalid"
+	loginCut        = "connection-cut/-/*=system:serviceaccount:envoy:example-login"
 	loginAWSIssuer  = "https://0a1b2c3d-1111-4222-8333-444455556666.tokens.sts.global.api.aws"
 	loginAWSAddress = "postgres://example_login@example-login.example.invalid:5432/example?sslmode=verify-full"
 )
 
 func loginFiles() core.EnvoyLoginFiles {
-	return core.EnvoyLoginFiles{SeedDir: "/seeds", TokenDir: "/tokens", ProgramRecords: "/records/program-records.json"}
+	return core.EnvoyLoginFiles{
+		SeedDir: "/seeds", ProgramRecords: "/records/program-records.json",
+		TokenPath: func(token core.EnvoyLoginToken) string { return "/tokens/" + token.File + "/token" },
+	}
 }
 
 func loginWithCipher() core.EnvoyLoginConfig {
@@ -60,12 +66,26 @@ func loginWithCipherOnAWS() core.EnvoyLoginConfig {
 	return c
 }
 
-func loginSettings(more map[string]string) map[string]string {
+func loginSettingsOnAWS(more map[string]string) map[string]string {
 	settings := map[string]string{
 		"BROKER_NATS_LEGION_PROJECTS":      "EXAMPLE",
 		"BROKER_NATS_LISTENER_MACHINE_IDS": "example-listener",
 	}
 	maps.Copy(settings, more)
+	return settings
+}
+
+func loginSettings(more map[string]string) map[string]string {
+	settings := loginSettingsOnAWS(map[string]string{
+		"BROKER_K8S_OIDC_ISSUER": loginPodIssuer, "BROKER_K8S_OIDC_AUDIENCE": "example-login",
+	})
+	maps.Copy(settings, more)
+	return settings
+}
+
+func loginSettingsWithout(name string) map[string]string {
+	settings := loginSettings(nil)
+	delete(settings, name)
 	return settings
 }
 
@@ -93,21 +113,23 @@ func loginSetups() []loginSetup {
 	known := loginWithoutCipher()
 	known.DatabaseID = loginDatabaseID
 	return []loginSetup{
-		{name: "with Cipher on one set of servers", config: loginWithCipher()},
+		{name: "with Cipher on one set of servers", config: loginWithCipher(), settings: loginSettings(nil)},
 		{
 			name: "with Cipher on two sets of servers", config: loginWithCipher(), native: []string{loginNativeURL},
-			settings: map[string]string{"BROKER_NATS_SERVER_NAMES": "example-nats-0", "BROKER_NATIVE_NATS_SERVER_NAMES": "example-mailboxes-0"},
+			settings: loginSettings(map[string]string{
+				"BROKER_NATS_SERVER_NAMES": "example-nats-0", "BROKER_NATIVE_NATS_SERVER_NAMES": "example-mailboxes-0", "BROKER_NATS_SERVICES": loginCut,
+			}),
 		},
-		{name: "without Cipher", config: loginWithoutCipher()},
-		{name: "without Cipher and with the database's id", config: known},
-		{name: "without Cipher on AWS", config: loginOnAWS()},
+		{name: "without Cipher", config: loginWithoutCipher(), settings: loginSettings(nil)},
+		{name: "without Cipher and with the database's id", config: known, settings: loginSettings(nil)},
+		{name: "without Cipher on AWS", config: loginOnAWS(), settings: loginSettingsOnAWS(nil)},
 		{
 			name: "with Cipher, and the roles of AWS sign in too", config: loginWithCipher(),
-			settings: map[string]string{"BROKER_AWS_OIDC_ISSUER": loginAWSIssuer, "BROKER_NATS_AWS_AUDIENCE": "example-nats-on-aws"},
+			settings: loginSettings(map[string]string{"BROKER_AWS_OIDC_ISSUER": loginAWSIssuer, "BROKER_NATS_AWS_AUDIENCE": "example-nats-on-aws"}),
 		},
 		{
 			name: "without Cipher on AWS, and the accounts of a cluster sign in too", config: loginOnAWS(),
-			settings: map[string]string{"BROKER_K8S_OIDC_ISSUER": "https://cluster.example.invalid", "BROKER_NATS_K8S_AUDIENCE": "example-nats"},
+			settings: loginSettings(map[string]string{"BROKER_NATS_K8S_AUDIENCE": "example-nats"}),
 		},
 	}
 }
@@ -126,22 +148,23 @@ func TestEachLoginSetupGivesItsSettings(t *testing.T) {
 		"ENVOY_LOGIN_LISTEN_ADDR=0.0.0.0:13390",
 		"ENVOY_LOGIN_METRICS_LISTEN_ADDR=0.0.0.0:13392",
 		"ENVOY_LOGIN_MODE=answer",
-		"NATS_SERVICE_TOKEN_FILE=/tokens/nats-token",
+		"NATS_SERVICE_TOKEN_FILE=/tokens/nats-token/token",
 	}
-	cluster := []string{"BROKER_NATS_K8S_AUDIENCE=example-nats", "BROKER_NATS_LOGIN_DATABASE_URL from database-url"}
+	pods := []string{"BROKER_K8S_OIDC_AUDIENCE=example-login", "BROKER_K8S_OIDC_ISSUER=" + loginPodIssuer, "BROKER_NATS_K8S_AUDIENCE=example-nats"}
+	cluster := append([]string{"BROKER_NATS_LOGIN_DATABASE_URL from database-url"}, pods...)
 	aws := []string{
 		"BROKER_AWS_OIDC_ISSUER=" + loginAWSIssuer, "BROKER_NATS_AWS_AUDIENCE=example-nats-on-aws", "BROKER_NATS_LOGIN_DATABASE_URL=" + loginAWSAddress,
 	}
 	cipher := []string{
 		"ENVOY_LOGIN_CIPHER_ACCOUNTS=system:serviceaccount:envoy:example-cipher system:serviceaccount:other:example-cipher",
 		"ENVOY_LOGIN_CIPHER_PUBLIC_URL=https://cipher.example.invalid",
-		"ENVOY_LOGIN_CIPHER_TOKEN_FILE=/tokens/cipher-token",
+		"ENVOY_LOGIN_CIPHER_TOKEN_FILE=/tokens/cipher-token/token",
 		"ENVOY_LOGIN_CIPHER_URL=http://example-cipher.envoy.svc.cluster.local:13380",
 		"ENVOY_LOGIN_DATABASE_ID=" + loginDatabaseID,
-		"ENVOY_LOGIN_EXCHANGE_TOKEN_FILE=/tokens/exchange-token",
+		"ENVOY_LOGIN_EXCHANGE_TOKEN_FILE=/tokens/exchange-token/token",
 	}
 	signIn := []string{
-		"ENVOY_LOGIN_CIPHER_TOKEN_FILE=/tokens/sign-in-token",
+		"ENVOY_LOGIN_CIPHER_TOKEN_FILE=/tokens/sign-in-token/token",
 		"ENVOY_LOGIN_CIPHER_URL=https://sign-in.example.invalid",
 		"ENVOY_LOGIN_WITHOUT_CIPHER=true",
 	}
@@ -151,22 +174,51 @@ func TestEachLoginSetupGivesItsSettings(t *testing.T) {
 		slices.Concat(cluster, cipher, []string{withoutCut}),
 		slices.Concat(cluster, cipher, []string{
 			"BROKER_NATIVE_NATS_SERVER_NAMES=example-mailboxes-0", "BROKER_NATIVE_NATS_URLS=" + loginNativeURL, "BROKER_NATS_SERVER_NAMES=example-nats-0",
+			"BROKER_NATS_SERVICES=" + loginCut,
 		}),
 		slices.Concat(cluster, signIn, []string{withoutCut}),
 		slices.Concat(cluster, signIn, []string{withoutCut, "ENVOY_LOGIN_DATABASE_ID=" + loginDatabaseID}),
 		slices.Concat(aws, signIn, []string{withoutCut}),
 		slices.Concat(cluster, cipher, []string{withoutCut, "BROKER_AWS_OIDC_ISSUER=" + loginAWSIssuer, "BROKER_NATS_AWS_AUDIENCE=example-nats-on-aws"}),
-		slices.Concat(aws, signIn, []string{withoutCut, "BROKER_K8S_OIDC_ISSUER=https://cluster.example.invalid", "BROKER_NATS_K8S_AUDIENCE=example-nats"}),
+		slices.Concat(aws, signIn, pods, []string{withoutCut}),
 	} {
 		setup := setups[i]
 		t.Run(setup.name, func(t *testing.T) {
 			w, err := setup.config.Workload()
 			require.NoError(t, err)
-			env, err := w.Env([]string{loginHubURL}, setup.native, loginSettings(setup.settings), loginFiles())
+			env, err := w.Env([]string{loginHubURL}, setup.native, setup.settings, loginFiles())
 			require.NoError(t, err)
 			require.Equal(t, slices.Sorted(slices.Values(slices.Concat(always, more))), loginLines(env))
 		})
 	}
+}
+
+func TestEachLoginSetupIsOneThatTheProgramReads(t *testing.T) {
+	t.Parallel()
+	for _, setup := range loginSetups() {
+		t.Run(setup.name, func(t *testing.T) {
+			w, err := setup.config.Workload()
+			require.NoError(t, err)
+			env, err := w.Env([]string{loginHubURL}, setup.native, setup.settings, loginFiles())
+			require.NoError(t, err)
+			values := map[string]string{}
+			for _, setting := range env {
+				values[setting.Name] = setting.Value
+				if setting.SecretEntry != "" {
+					values[setting.Name] = loginAWSAddress
+				}
+			}
+			require.NoError(t, logintest.Refusal(t, values))
+		})
+	}
+}
+
+func TestALoginSetupSaysThatItEndsNoConnection(t *testing.T) {
+	t.Parallel()
+	w, err := loginWithCipher().Workload()
+	require.NoError(t, err)
+	require.Contains(t, w.CutWarning([]string{"BROKER_NATS_SERVICES"}), "settings.BROKER_NATS_SERVER_NAMES is not given, so this login ends no connection at the hub.")
+	require.Empty(t, w.CutWarning([]string{"BROKER_NATS_SERVER_NAMES"}))
 }
 
 func TestALoginSetupWritesAnAddressWithoutAPasswordAsASetting(t *testing.T) {
@@ -323,6 +375,11 @@ func TestALoginSetupRefusesAWrongInputByItsName(t *testing.T) {
 		{"a database of another kind", func(c *C) { c.DatabaseURL = "https://example.invalid/example" }, "databaseUrl", "databaseUrl must be a postgres:// address with a host"},
 		{"a database's address with a password", func(c *C) { c.DatabaseURL = "postgres://example:secret@example.invalid/example" }, "databaseUrl", "databaseUrl holds a password (not echoed)"},
 		{"a database's address with a password behind it", func(c *C) { c.DatabaseURL = "postgres://example@example.invalid/example?password=secret" }, "databaseUrl", "databaseUrl holds a password (not echoed)"},
+		{"a password with a slash", func(c *C) { c.DatabaseURL = "postgres://example:/secret@example.invalid/example" }, "databaseUrl", "databaseUrl has an @ behind its host (not echoed)"},
+		{"a password with a question mark", func(c *C) { c.DatabaseURL = "postgres://example:12?secret@example.invalid/example" }, "databaseUrl", "databaseUrl has an @ behind its host (not echoed)"},
+		{"a password with a hash", func(c *C) { c.DatabaseURL = "postgres://example:#secret@example.invalid/example" }, "databaseUrl", "databaseUrl has an @ behind its host (not echoed)"},
+		{"a database's id of another form", func(c *C) { c.DatabaseID = strings.ToUpper(loginDatabaseID) }, "databaseId", "must be the id of the login's database"},
+		{"a name as the database's id", func(c *C) { *c = loginWithoutCipher(); c.DatabaseID = "example" }, "databaseId", `databaseId "example" must be the id of the login's database`},
 		{"no issuer", func(c *C) { c.AuthCallout.Issuer = "" }, "authCallout.issuer", "authCallout.issuer is not an account public key"},
 		{"a user's key as the issuer", func(c *C) { c.AuthCallout.Issuer = readmePublicKey }, "authCallout.issuer", "authCallout.issuer is not an account public key"},
 		{"an account's key as the xkey", func(c *C) { c.AuthCallout.XKey = calloutIssuer }, "authCallout.xkey", "authCallout.xkey is not a curve public key"},
@@ -339,6 +396,9 @@ func TestALoginSetupRefusesAWrongInputByItsName(t *testing.T) {
 		{"Cipher without the audience for a question", func(c *C) { c.Cipher.Audience = "" }, "cipher.audience", "cipher.audience is required"},
 		{"Cipher without the audience for the trade", func(c *C) { c.Cipher.ExchangeAudience = "" }, "cipher.exchangeAudience", "cipher.exchangeAudience is required"},
 		{"one audience for both", func(c *C) { c.Cipher.ExchangeAudience = c.Cipher.Audience }, "cipher.exchangeAudience", "cipher.exchangeAudience is cipher.audience too"},
+		{"the hub's audience for a question to Cipher", func(c *C) { c.Cipher.Audience = "example-nats" }, "cipher.audience", "cipher.audience is natsAudience too"},
+		{"the hub's audience for the trade", func(c *C) { c.Cipher.ExchangeAudience = "example-nats" }, "cipher.exchangeAudience", "cipher.exchangeAudience is natsAudience too"},
+		{"the hub's audience for the sign-in service", func(c *C) { *c = loginWithoutCipher(); c.SignInService.Audience = "example-nats" }, "signInService.audience", "signInService.audience is natsAudience too"},
 		{"Cipher without an account", func(c *C) { c.Cipher.Accounts = nil }, "cipher.accounts", "cipher.accounts needs at least one account"},
 		{"two accounts in one", func(c *C) { c.Cipher.Accounts = []string{"example-one example-two"} }, "cipher.accounts", "cipher.accounts[0] must be one account"},
 		{"a seed as an account", func(c *C) { c.Cipher.Accounts = []string{readmeSeed} }, "cipher.accounts", "cipher.accounts holds an nkey seed (not echoed)"},
@@ -377,6 +437,13 @@ func TestALoginSetupRefusesAWrongSettingByItsName(t *testing.T) {
 		{"a seed as a name", loginSettings(map[string]string{readmeSeed: "example"}), "a name in settings holds an nkey seed (not echoed)"},
 		{"no projects", map[string]string{"BROKER_NATS_LISTENER_MACHINE_IDS": "example-listener"}, "settings.BROKER_NATS_LEGION_PROJECTS is required"},
 		{"no listeners", map[string]string{"BROKER_NATS_LEGION_PROJECTS": "EXAMPLE"}, "settings.BROKER_NATS_LISTENER_MACHINE_IDS is required"},
+		{"no issuer of the cluster", loginSettingsWithout("BROKER_K8S_OIDC_ISSUER"), "settings.BROKER_K8S_OIDC_ISSUER is required"},
+		{"no audience of the program's routes", loginSettingsWithout("BROKER_K8S_OIDC_AUDIENCE"), "settings.BROKER_K8S_OIDC_AUDIENCE is required"},
+		{"an empty issuer of the cluster", loginSettings(map[string]string{"BROKER_K8S_OIDC_ISSUER": " "}), "settings.BROKER_K8S_OIDC_ISSUER is required"},
+		{"the hub's audience for the program's routes", loginSettings(map[string]string{"BROKER_K8S_OIDC_AUDIENCE": "example-login example-nats"}), "settings.BROKER_K8S_OIDC_AUDIENCE lists natsAudience"},
+		{"the names of the servers without the right to end a connection", loginSettings(map[string]string{"BROKER_NATS_SERVER_NAMES": "example-nats-0"}), "settings.BROKER_NATS_SERVER_NAMES needs an entry connection-cut/-/*="},
+		{"the right to end a connection without the names of the servers", loginSettings(map[string]string{"BROKER_NATS_SERVICES": loginCut}), `settings.BROKER_NATS_SERVER_NAMES is required with the entry "connection-cut/-/*=`},
+		{"whom the broker holds", loginSettings(map[string]string{"BROKER_NATS_HOLD_READ": "true"}), "settings.BROKER_NATS_HOLD_READ is true"},
 		{"an empty list of projects", loginSettings(map[string]string{"BROKER_NATS_LEGION_PROJECTS": " "}), "settings.BROKER_NATS_LEGION_PROJECTS is required"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -393,6 +460,10 @@ func TestALoginSetupRefusesAWrongServerByItsInput(t *testing.T) {
 	require.NoError(t, err)
 	_, err = w.Env(nil, []string{loginNativeURL}, loginSettings(nil), loginFiles())
 	requireInputError(t, err, "natsUrls", "natsUrls needs at least one URL")
+	for _, same := range []string{loginHubURL, "EXAMPLE-nats.envoy.svc.cluster.local", "tls://example-nats.envoy.svc.cluster.local"} {
+		_, err = w.Env([]string{loginHubURL}, []string{loginNativeURL, same}, loginSettings(nil), loginFiles())
+		requireInputError(t, err, "nativeNatsUrls", "nativeNatsUrls[1] is a server of natsUrls too")
+	}
 	for _, row := range []struct{ name, url, says string }{
 		{"empty", "", "[1] is empty"},
 		{"a seed", "nats://" + readmeSeed + "@example.invalid:4222", "[1] holds an nkey seed (not echoed)"},
