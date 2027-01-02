@@ -893,6 +893,11 @@ func TestEveryTurnFollowsUpAPlanThatLeftItsPartOut(t *testing.T) {
 		switch {
 		case slices.ContainsFunc(tasks, func(other Task) bool { return other.ID == task.ID }):
 			t.Errorf("%s is also a task of tasks.json", task.ID)
+		case turn.Left == "" && turn.Ran != "":
+			t.Errorf("%s: the bar writes the step of what its plan left out, so the person asks the words as they are, not %q", task.ID, turn.Ran)
+		case turn.Left == "" && (task.Grade.Approve == nil || !*task.Grade.Approve):
+			t.Errorf("%s: the grade is to read the plan that the person approves", task.ID)
+		case turn.Left == "":
 		case part == nil:
 			t.Errorf("%s: the step %q does not quote what the plan left out as the bar says it", task.ID, turn.Left)
 		case !strings.Contains(turn.Words, part[1]) || strings.Contains(turn.Ran, part[1]):

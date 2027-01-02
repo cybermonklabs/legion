@@ -117,9 +117,11 @@ type Task struct {
 // until it is carried out; otherwise the plan waits for them. The run then keeps Words as what the
 // person asked and Left as a step that tells the person what its plan left out, as the bar saves one
 // (question.LeftOut): so every try follows up a plan that left the same part out, which Ran, the rest
-// of Words, does not ask for. The task's words then follow up the run as the bar sends them: on the
-// line "do" under a waiting plan, and on no line after a carried-out one. Tasks with an earlier turn
-// are in turns.json, apart from the set of tasks.json.
+// of Words, does not ask for. Where Ran and Left are empty, the person asks Words as they are and
+// the bar writes the step itself; a try whose plan left nothing out follows up no line and has no
+// result. The task's words then follow up the run as the bar sends them: on the line "do" under a
+// waiting plan, and on no line after a carried-out one. Tasks with an earlier turn are in
+// turns.json, apart from the set of tasks.json.
 type Earlier struct {
 	Words string `json:"words"`
 	Ran   string `json:"ran"`
