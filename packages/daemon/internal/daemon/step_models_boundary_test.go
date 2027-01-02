@@ -44,6 +44,11 @@ func TestAnAgentEndedStepPublishesItsDeferredModelCounts(t *testing.T) {
 	checkAgentEndedStepModelCounts(t, true, stepModelBoundaryCase{})
 }
 
+func TestAnEndedStepCountsTheFinalAfterAnExitedRefusal(t *testing.T) {
+	t.Parallel()
+	checkAgentEndedStepModelCounts(t, true, stepModelBoundaryCase{finalRoute: "exited"})
+}
+
 func TestAnEndedStepOnlyCountsAFinalThatCoversItsBoundary(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []stepModelBoundaryCase{
@@ -272,7 +277,7 @@ func checkAgentEndedStepModelCounts(t *testing.T, modelTotals bool, tc stepModel
 		return writes
 	}
 	receipt := writeModelCountPlan(t, client, issue.Key, "ses-model-counts", run, 2, writes())
-	holdDiscovery = !modelTotals || finalRoute != ""
+	holdDiscovery = !modelTotals || finalRoute != "" && finalRoute != "exited"
 	ended := make(chan error, 1)
 	go func() {
 		result, err := complete(t, ctx, pool, "complete-retained-planning", intake.HandoffComplete{Issue: issue.Key, Generation: 1,
@@ -313,15 +318,29 @@ func checkAgentEndedStepModelCounts(t *testing.T, modelTotals bool, tc stepModel
 	originalRows := len(before)
 	if finalRoute != "" {
 		key := record.LaunchKey{Claim: planner, Generation: 2}
-		var late record.LateCount
-		if err := pool.QueryRow(ctx, `select count from step_late_counts where issue = $1 and id = $2 and agent = $3`,
-			issue.Key, run.Kept.ID, string(planner)).Scan(&late); err != nil {
-			t.Fatalf("read exact ended step's deferred sample: %v", err)
+		readLate := func() record.LateCount {
+			t.Helper()
+			var late record.LateCount
+			if err := pool.QueryRow(ctx, `select count from step_late_counts where issue = $1 and id = $2 and agent = $3`,
+				issue.Key, run.Kept.ID, string(planner)).Scan(&late); err != nil {
+				t.Fatalf("read exact ended step's deferred sample: %v", err)
+			}
+			return late
 		}
+		late := readLate()
+		awaited := record.AwaitedEnd{Span: 0, Generation: 2}
 		if late.Record.Generation != 1 || late.Starts != run.Ref.Starts() || late.AwaitRead == nil ||
-			*late.AwaitRead != (record.AwaitedEnd{Span: 0, Generation: 2}) || len(late.Spans) != 1 ||
+			*late.AwaitRead != awaited || len(late.Spans) != 1 ||
 			late.Spans[0].Start == nil || !slices.Equal(late.Spans[0].Start.Counts, []shimwire.ModelCount{{Model: model, Calls: 1}}) {
 			t.Fatalf("deferred end of %s has the wrong run or start baseline: %+v", run.Kept.ID, late)
+		}
+		if finalRoute == "exited" {
+			peer.send(shimwire.ModelTotalsResult{ID: ending.ID, Error: shimwire.ModelTotalsExited})
+			testwait.ReceiveWithin(t, 2*time.Second, "the sampler to await the exiting launch's final", "the final has not been sent", walk.waits())
+			pending := readLate()
+			if pending.AwaitRead != nil || !slices.Equal(pending.Awaits, []record.AwaitedEnd{awaited}) {
+				t.Fatalf("the exited refusal left %+v, want only an awaited final from launch 2", pending)
+			}
 		}
 		if legacy {
 			late.Awaits = []record.AwaitedEnd{*late.AwaitRead}

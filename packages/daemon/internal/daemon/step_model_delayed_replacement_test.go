@@ -50,16 +50,32 @@ func (c delayedReplacementTotalsConn) ModelTotals(ctx context.Context) (runtime.
 
 func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 	t.Parallel()
+	checkDelayedReplyFromReplacedLaunch(t, nil)
+}
+
+func TestTheProvisionalEndPublishesTheOriginalLaunchsStepBoundariesAndCounts(t *testing.T) {
+	t.Parallel()
+	checkDelayedReplyFromReplacedLaunch(t, newHistoricalStepReader(t))
+}
+
+func checkDelayedReplyFromReplacedLaunch(t *testing.T, board *stepRecordsRig) {
+	t.Helper()
 	ctx := t.Context()
-	const project = "LEGION"
 	const model, replacementModel = "fixture/planner", "fixture/replacement"
-	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: project, Title: "Delayed end sample",
+	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "Delayed end sample",
 		Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1,
 		Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo}
+	if board != nil {
+		issue.Key, issue.Tree, issue.Project, issue.Title = board.key, board.key, board.cfg.Project, board.title
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
 	base := newOwnerBase(t)
 	pool, records := base.pool, base.records
-	pool.UseProject(project)
-	planner, err := claim.NewToken("legion", issue.Key, claim.RolePlanner)
+	pool.UseProject(issue.Project)
+	planner, err := claim.NewToken(project, issue.Key, claim.RolePlanner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +110,7 @@ func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 	walk.w.pool, walk.w.records, walk.w.totalsClock = pool, records, &heldClock{}
 	activate := func(key record.LaunchKey) {
 		t.Helper()
-		c := supervise.Claim{Token: key.Claim, Project: "legion", Issue: issue.Key, Tree: issue.Key,
+		c := supervise.Claim{Token: key.Claim, Project: project, Issue: issue.Key, Tree: issue.Key,
 			Role: claim.RolePlanner, State: supervise.StateWorking, Generation: key.Generation, ServingGeneration: 1,
 			Session: "ses-delayed-end", SessionFile: "/tmp/ses-delayed-end.jsonl", Locator: &runtime.Locator{
 				Runtime: runtime.RuntimeTmux, Claim: key.Claim, Incarnation: fmt.Sprintf("4242:%d", key.Generation),
@@ -161,7 +177,7 @@ func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 	endSampler := make(chan workflow.FactTotals, 1)
 	var subscriptions []record.LaunchKey
 	holdEnd := false
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories,
+	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), FinalWriteCovers: walk.w.finalWriteCovers,
 		ReadTotals: func(issue string, find workflow.FactAgents) *workflow.FactTotals {
 			sample := walk.w.collectFactTotals(issue, find)
@@ -230,16 +246,38 @@ func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 		!slices.Equal(run.StartTotals.Read.Totals.Counts, totals(1, 1, model).Counts) {
 		t.Fatalf("original run = %+v, error %v, want the open generation-2 run with its one-call start", run, err)
 	}
+	writes := func() []record.StepRecord {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select payload from outbox where issue = $1 and kind = 'step_record' and payload->>'id' = $2 order by id`, issue.Key, run.Kept.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[record.StepRecord])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	handoff := intake.HandoffComplete{
+		Issue: issue.Key, Generation: issue.Generation, Role: claim.RolePlanner, Claim: planner, Entry: run.Entry.Entry,
+		Summary: "Planned.", HandoffRecord: "planner-report", HandoffVersion: 1, Session: "ses-delayed-end",
+	}
+	runner := &outbox{}
+	if board != nil {
+		client := typedPlanDispatchClient(t, board.cfg)
+		runner.dispatch = client
+		receipt := writeModelCountPlan(t, client, issue.Key, handoff.Session, run, original.Generation, writes())
+		handoff.Summary, handoff.HandoffRecord, handoff.HandoffVersion, handoff.Report =
+			receipt.Summary, receipt.HandoffID, receipt.HandoffVersion, receipt.Body
+	}
 
 	answer(peer, original, "planner")
 	answer(peer, original, "planner")
 	holdEnd = true
 	ended := make(chan error, 1)
 	go func() {
-		ended <- checkFact(complete(t, ctx, pool, "end-delayed-replacement-step", intake.HandoffComplete{
-			Issue: issue.Key, Generation: issue.Generation, Role: claim.RolePlanner, Claim: planner, Entry: run.Entry.Entry,
-			Summary: "Planned.", HandoffRecord: "planner-report", HandoffVersion: 1, Session: "ses-delayed-end",
-		}, engine))
+		ended <- checkFact(complete(t, ctx, pool, "end-delayed-replacement-step", handoff, engine))
 	}()
 	sample := testwait.Receive(t, "the handoff to capture its model totals boundary before writing", endSampler)
 	respond(peer, requestOf(peer), totals(3, 3, model))
@@ -306,18 +344,6 @@ func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 	if err := testwait.Receive(t, "the original handoff to commit while its reply is still held", ended); err != nil {
 		t.Fatal(err)
 	}
-	writes := func() []record.StepRecord {
-		t.Helper()
-		rows, err := pool.Query(ctx, `select payload from outbox where issue = $1 and kind = 'step_record' and payload->>'id' = $2 order by id`, issue.Key, run.Kept.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := pgx.CollectRows(rows, pgx.RowTo[record.StepRecord])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got
-	}
 	before := writes()
 	if len(before) != 2 || before[0].StartedAt == nil || before[1].EndedAt == nil || before[1].Answers != nil ||
 		before[1].Agent != string(original.Claim) || before[1].Generation != issue.Generation {
@@ -325,6 +351,38 @@ func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 	}
 	if sampled, _ := sample.Snapshot(); len(sampled) != 0 {
 		t.Fatalf("the collector saw samples before the return gate opened: %+v", sampled)
+	}
+	var published stepRecordRead
+	var publish func(record.StepRecord) stepRecordRead
+	if board != nil {
+		var late record.LateCount
+		if err := pool.QueryRow(ctx, `select count from step_late_counts where issue = $1 and id = $2 and agent = $3`,
+			issue.Key, run.Kept.ID, string(planner)).Scan(&late); err != nil {
+			t.Fatal(err)
+		}
+		wantRead := record.AwaitedEnd{Generation: original.Generation, LiveReadOnly: true}
+		if late.AwaitRead == nil || *late.AwaitRead != wantRead || !late.EndBoundary.Equal(sample.Boundary) ||
+			!late.StartReadAt.Equal(run.StartTotals.Read.At) || len(late.Spans) != 1 || late.Spans[0].End != nil {
+			t.Fatalf("provisional end = %+v, want the original launch's live read at the step end boundary", late)
+		}
+		place := run.Ref.Place()
+		publish = func(write record.StepRecord) stepRecordRead {
+			t.Helper()
+			if err := runner.publishStepRecord(ctx, record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindStepRecord}, write); err != nil {
+				t.Fatal(err)
+			}
+			history, err := board.readSteps()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return history.find(place.Kind, place.Place, issue.Generation)
+		}
+		published = publish(before[1])
+		if published.ID != run.Kept.ID || published.StartedAt == nil || published.EndedAt == nil ||
+			!published.StartedAt.Equal(*before[0].StartedAt) || !published.EndedAt.Equal(*before[1].EndedAt) ||
+			published.Answers != nil {
+			t.Fatalf("Dispatch before the covering reply = %+v, want the original boundaries and unknown answers", published)
+		}
 	}
 
 	callback := make(chan *record.LaunchRead, 1)
@@ -343,6 +401,17 @@ func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 	if len(after) != 3 || after[2].EndedAt != nil || after[2].Agent != string(original.Claim) || after[2].Generation != issue.Generation ||
 		after[2].Answers == nil || !slices.Equal(*after[2].Answers, want) {
 		t.Fatalf("after the covering generation-2 callback, writes = %+v and workflow subscriptions = %v, want one amendment with %v", after, subscriptions, want)
+	}
+	if board != nil {
+		got := publish(after[2])
+		incumbentCalls := int64(read.Totals.Counts[0].Calls - run.StartTotals.Read.Totals.Counts[0].Calls)
+		want := []stepAnswerRead{{Model: model, Calls: incumbentCalls}}
+		if got.ID != published.ID || got.Agent != published.Agent || got.Generation != published.Generation ||
+			got.StartedAt == nil || !got.StartedAt.Equal(*published.StartedAt) ||
+			got.EndedAt == nil || !got.EndedAt.Equal(*published.EndedAt) ||
+			got.Result != published.Result || got.SetModel != model || got.Answers == nil || !slices.Equal(*got.Answers, want) {
+			t.Fatalf("Dispatch after the covering reply = %+v, want the same ended step with %v from the original launch's start and end reads", got, want)
+		}
 	}
 	if slices.Contains(subscriptions, replacement) {
 		t.Errorf("the original step subscribed to generation 3's observations: %v", subscriptions)

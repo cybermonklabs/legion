@@ -190,13 +190,35 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
 ] + _DAEMON_TEST_BINARIES
 
+_MODEL_TOTALS_EVENT_PROGRESS_TESTS = [
+    "TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay",
+    "TestAPromptReachesAnAgentWhileAModelTotalsReadOfAnotherFactIsHeld",
+    "TestAnAgentEndedStepPublishesItsDeferredModelCounts",
+    "TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch",
+    "TestAnEndedStepCountsTheFinalAfterAnExitedRefusal",
+    "TestAnEndedStepOnlyCountsAFinalThatCoversItsBoundary",
+    "TestAnEndedStepRecoversACoveringLiveReadAtBoot",
+    "TestAnotherIssueCommitsWhileTheCoveringTotalsWriterWaitsForItsLaunch",
+    "TestBootEventsCommitWhileTheLegacyProofWriterWaitsForItsCount",
+    "TestDeliveredEndRecoveryCommitsWhileAnotherReadConsumesTheWindow",
+    "TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence",
+    "TestDispatchEventsCommitWhileModelTotalsArePending",
+    "TestDispatchLifecycleEventsCommitWhileModelTotalsArePending",
+    "TestTheProvisionalEndPublishesTheOriginalLaunchsStepBoundariesAndCounts",
+]
+
+_DAEMON_TEST_SERVICES = [
+    "nats_jetstream_pool",
+    "postgres",
+]
+
 go_test(
     name = "daemon_test",
     size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(PART_TESTS + TASK_LIFECYCLE_TESTS),
+        anchored(PART_TESTS + TASK_LIFECYCLE_TESTS + _MODEL_TOTALS_EVENT_PROGRESS_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_test.tsv",
     data = _DAEMON_TEST_DATA,  # keep
@@ -204,10 +226,7 @@ go_test(
     embed = [":daemon"],
     env = _DAEMON_TEST_ENV,  # keep
     race = "on",  # keep
-    services = [
-        "nats_jetstream_pool",
-        "postgres",
-    ],
+    services = _DAEMON_TEST_SERVICES,  # keep
     shards = 112,  # keep
     shared_inner = True,  # keep
     tags = [
@@ -437,6 +456,23 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "daemon_model_totals_event_progress_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(_MODEL_TOTALS_EVENT_PROGRESS_TESTS),
+    ],
+    deadline = 120,
+    services = _DAEMON_TEST_SERVICES,
+    shared = True,
+    tools = [
+        "jj",
+        "tmux",
+    ],
 )
 
 # keep
