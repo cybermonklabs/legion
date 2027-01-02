@@ -270,7 +270,7 @@ func (m *mover) compare() difference {
 		switch {
 		case e.Record.Move == m.Number && waits[name]:
 			copies = append(copies, e)
-		case e.Record.Move == m.Number:
+		case e.Record.Move == m.Number && m.Number == 0:
 			if !slices.Contains(d.void, e.StoredID) {
 				d.void = append(d.void, e.StoredID)
 			}
