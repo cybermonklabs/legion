@@ -14,34 +14,20 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type editPreconditionCurrent struct {
-	Blocks   []model.EditBlockPrecondition `json:"blocks"`
-	Document string                        `json:"document"`
-	Version  *int                          `json:"version,omitempty"`
-}
-
-type EditPreconditionError struct {
-	Code            string                           `json:"code"`
-	Current         editPreconditionCurrent          `json:"current"`
-	Error           string                           `json:"error"`
-	Mismatches      []model.EditPreconditionMismatch `json:"mismatches"`
-	UnguardedBlocks []model.EditBlockPrecondition    `json:"unguarded_blocks,omitempty"`
-}
-
-func EditPreconditionBody(failed *docs.ErrPreconditionFailed) EditPreconditionError {
+func EditPreconditionBody(failed *docs.ErrPreconditionFailed) displaymodel.EditPreconditionError {
 	body := PreconditionBody(failed.CurrentDocument, failed.Mismatches, failed.Error())
 	body.UnguardedBlocks = failed.Unguarded
 	return body
 }
 
-func PreconditionBody(currentDocument string, mismatches []model.EditPreconditionMismatch, message string) EditPreconditionError {
+func PreconditionBody(currentDocument string, mismatches []model.EditPreconditionMismatch, message string) displaymodel.EditPreconditionError {
 	currentBlocks := make([]model.EditBlockPrecondition, 0)
 	for _, mismatch := range mismatches {
 		if mismatch.Scope == "block" && mismatch.Current != nil {
@@ -50,19 +36,11 @@ func PreconditionBody(currentDocument string, mismatches []model.EditPreconditio
 			})
 		}
 	}
-	return EditPreconditionError{
-		Current:    editPreconditionCurrent{Blocks: currentBlocks, Document: currentDocument},
+	return displaymodel.EditPreconditionError{
+		Current:    displaymodel.EditPreconditionCurrent{Blocks: currentBlocks, Document: currentDocument},
 		Error:      message,
 		Mismatches: mismatches,
 	}
-}
-
-type EditLostError struct {
-	Code         string        `json:"code"`
-	Error        string        `json:"error"`
-	LostOps      *[]int        `json:"lost_ops,omitempty"`
-	Participants []model.Actor `json:"participants"`
-	Suggestion   *string       `json:"suggestion,omitempty"`
 }
 
 func DeletedPostError(kind refs.ItemKind) *apicode.Refused {
@@ -144,12 +122,6 @@ func (a *ErrorAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
 }
 
 func (a *ErrorAnswer) Unwrap() http.ResponseWriter { return a.Outer }
-
-type AmbiguousTargetError struct {
-	Candidates []pmdoc.Candidate `json:"candidates"`
-	Code       string            `json:"code"`
-	Error      string            `json:"error"`
-}
 
 type AmbiguousIDError struct {
 	Candidates []refs.Candidate `json:"candidates"`

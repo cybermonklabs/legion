@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -11,7 +12,6 @@ var (
 	PostDeletedRefusal = apicode.Refusal{Condition: apicode.PostWithdrawn, Code: apicode.PostDeleted}
 
 	AnchorInvalidRefusal        = apicode.Refusal{Condition: apicode.AnchorInvalid, Code: apicode.InvalidAnchor}
-	EnvoyUnreachableRefusal     = apicode.Refusal{Condition: apicode.EnvoyUnreachable, Code: apicode.EnvoyUnavailable}
 	envoyRefillingRefusal       = apicode.Refusal{Condition: apicode.EnvoyListRefilling, Code: apicode.EnvoyRefilling}
 	BearerNamesNoSessionRefusal = apicode.Refusal{Condition: apicode.BearerNamesNoSession, Code: apicode.ActorKind}
 	AssigneeNotSignedInRefusal  = apicode.Refusal{Condition: apicode.AssigneeNotSignedIn, Code: apicode.AssigneeNotAllowed}
@@ -23,7 +23,7 @@ var (
 )
 
 func EnvoyListenerRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, EnvoyUnreachableRefusal, envoyRefillingRefusal)
+	return append(more, apicode.EnvoyUnreachableRefusal, envoyRefillingRefusal)
 }
 
 func UnsubscribeRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -36,61 +36,25 @@ func UnsubscribeRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 var FormNotServedAtACutRefusal = apicode.Refusal{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed}
 
-var (
-	RetiredDocumentWrittenRefusal  = apicode.Refusal{Condition: apicode.RetiredDocumentWritten, Code: apicode.DocumentRetired}
-	RetiredDecisionsWrittenRefusal = apicode.Refusal{Condition: apicode.RetiredDecisionsDocumentWritten, Code: apicode.DecisionsAreNodes}
-)
-
 func RetiredWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, RetiredDocumentWrittenRefusal, RetiredDecisionsWrittenRefusal)
-}
-
-func PlanDocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more,
-		apicode.Refusal{Condition: apicode.PlanDocumentWriterNotHolder, Code: apicode.RunReportForbidden},
-		apicode.Refusal{Condition: apicode.PlanDocumentGrantStale, Code: apicode.RunReportConflict},
-		apicode.ProjectNotCoveredRefusal,
-	)
+	return append(more, apicode.RetiredDocumentWrittenRefusal, apicode.RetiredDecisionsWrittenRefusal)
 }
 
 var (
-	markdownRefusedRefusal       = apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown}
-	AskBlockRefusedRefusal       = apicode.Refusal{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock}
 	AnsweredAskKeptRefusal       = apicode.Refusal{Condition: apicode.AnsweredAskBlockDropped, Code: apicode.AnsweredAskKept}
-	CiCheckRuleBrokenRefusal     = apicode.Refusal{Condition: apicode.CICheckRuleBroken, Code: apicode.InvalidCICheck}
-	CheckBranchesInvalidRefusal  = apicode.Refusal{Condition: apicode.CheckBranchesInvalid, Code: apicode.InvalidCheckBranches}
-	DocumentPastSizeBoundRefusal = apicode.Refusal{Condition: apicode.BodyTooLarge, Code: apicode.CapExceededTooLarge}
-
-	TargetMissingRefusal         = apicode.Refusal{Condition: apicode.TargetMissing, Code: apicode.TargetNotFound}
-	QuoteAmbiguousRefusal        = apicode.Refusal{Condition: apicode.QuoteAmbiguous, Code: apicode.TargetAmbiguous}
 	AnchorDocumentMissingRefusal = apicode.Refusal{Condition: apicode.DocumentMissing, Code: apicode.NotFound}
-	AnchorBlockChangedRefusal    = apicode.Refusal{Condition: apicode.AnchorBlockChanged, Code: apicode.AnchorOrphaned}
-	EditLostRefusal              = apicode.Refusal{Condition: apicode.EditLost, Code: apicode.EditLostToConcurrentChange}
 )
-
-func MarkdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, markdownRefusedRefusal, AskBlockRefusedRefusal, CiCheckRuleBrokenRefusal, CheckBranchesInvalidRefusal,
-		DocumentPastSizeBoundRefusal)
-}
-
-func DocumentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return apicode.DocumentRefusals(append(MarkdownWriteRefusals(more...), RetiredDocumentWrittenRefusal)...)
-}
 
 func AnchorRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return apicode.DocumentRefusals(append(more, RetiredDocumentWrittenRefusal, TargetMissingRefusal, QuoteAmbiguousRefusal, DocumentPastSizeBoundRefusal,
+	return apicode.DocumentRefusals(append(more, apicode.RetiredDocumentWrittenRefusal, apicode.TargetMissingRefusal, apicode.QuoteAmbiguousRefusal, apicode.DocumentPastSizeBoundRefusal,
 		apicode.Refusal{Condition: apicode.AnchorMarkMissing, Code: apicode.AnchorMissing}, apicode.DocumentDeletedRefusal)...)
 }
 
 func AnchorRefusalAnswers() []routing.StatusBody {
-	return []routing.StatusBody{{Status: http.StatusConflict, Body: AmbiguousTargetError{}}}
+	return []routing.StatusBody{{Status: http.StatusConflict, Body: displaymodel.AmbiguousTargetError{}}}
 }
 
-var (
-	SessionIDMalformedRefusal = apicode.Refusal{Condition: apicode.SessionIDMalformed, Code: apicode.InvalidSessionID}
-
-	PointerIndexOwedRefusal = apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed}
-)
+var SessionIDMalformedRefusal = apicode.Refusal{Condition: apicode.SessionIDMalformed, Code: apicode.InvalidSessionID}
 
 var (
 	documentOfIssueRefusal        = apicode.Refusal{Condition: apicode.DocumentOfIssue, Code: apicode.ArtifactLinked}

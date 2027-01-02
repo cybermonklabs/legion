@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
@@ -26,7 +27,7 @@ import (
 
 // These names go when their last user names them in core/wirekit.
 type (
-	AmbiguousTargetError    = wirekit.AmbiguousTargetError
+	AmbiguousTargetError    = displaymodel.AmbiguousTargetError
 	ApiVersion              = wirekit.ApiVersion
 	AsOfQuery               = wirekit.AsOfQuery
 	BodyReadFailure         = wirekit.BodyReadFailure
@@ -38,8 +39,8 @@ type (
 	CreateMessageInput      = wirekit.CreateMessageInput
 	DefinitionRecovery      = wirekit.DefinitionRecovery
 	DropKeyedAnswerKey      = wirekit.DropKeyedAnswerKey
-	EditLostError           = wirekit.EditLostError
-	EditPreconditionError   = wirekit.EditPreconditionError
+	EditLostError           = displaymodel.EditLostError
+	EditPreconditionError   = displaymodel.EditPreconditionError
 	ErrorAnswer             = wirekit.ErrorAnswer
 	EventListQuery          = wirekit.EventListQuery
 	FilePickerUpload        = wirekit.FilePickerUpload
@@ -169,24 +170,24 @@ const (
 
 var (
 	ActingSessionMismatchRefusal   = apicode.ActingSessionMismatchRefusal
-	AnchorBlockChangedRefusal      = wirekit.AnchorBlockChangedRefusal
+	AnchorBlockChangedRefusal      = apicode.AnchorBlockChangedRefusal
 	AnchorDocumentMissingRefusal   = wirekit.AnchorDocumentMissingRefusal
 	AnchorInvalidRefusal           = wirekit.AnchorInvalidRefusal
 	AnsweredAskKeptRefusal         = wirekit.AnsweredAskKeptRefusal
 	ArtifactNotDocumentRefusal     = apicode.ArtifactNotDocumentRefusal
-	AskBlockRefusedRefusal         = wirekit.AskBlockRefusedRefusal
+	AskBlockRefusedRefusal         = apicode.AskBlockRefusedRefusal
 	AssigneeNotSignedInRefusal     = wirekit.AssigneeNotSignedInRefusal
 	BearerNamesNoSessionRefusal    = wirekit.BearerNamesNoSessionRefusal
-	CheckBranchesInvalidRefusal    = wirekit.CheckBranchesInvalidRefusal
-	CiCheckRuleBrokenRefusal       = wirekit.CiCheckRuleBrokenRefusal
+	CheckBranchesInvalidRefusal    = apicode.CheckBranchesInvalidRefusal
+	CiCheckRuleBrokenRefusal       = apicode.CiCheckRuleBrokenRefusal
 	DocumentDeletedRefusal         = apicode.DocumentDeletedRefusal
 	DocumentMissingRefusal         = apicode.DocumentMissingRefusal
 	DocumentNewerContentRefusal    = apicode.DocumentNewerContentRefusal
-	DocumentPastSizeBoundRefusal   = wirekit.DocumentPastSizeBoundRefusal
+	DocumentPastSizeBoundRefusal   = apicode.DocumentPastSizeBoundRefusal
 	DocumentPointerBrokenRefusal   = apicode.DocumentPointerBrokenRefusal
 	DocumentServiceDownRefusal     = apicode.DocumentServiceDownRefusal
-	EditLostRefusal                = wirekit.EditLostRefusal
-	EnvoyUnreachableRefusal        = wirekit.EnvoyUnreachableRefusal
+	EditLostRefusal                = apicode.EditLostRefusal
+	EnvoyUnreachableRefusal        = apicode.EnvoyUnreachableRefusal
 	ErrJSONTooLarge                = wirekit.ErrJSONTooLarge
 	ErrRequestBodiesBusy           = wirekit.ErrRequestBodiesBusy
 	ErrRequestBodyStopped          = wirekit.ErrRequestBodyStopped
@@ -201,21 +202,21 @@ var (
 	JSONBodyInvalidRefusal         = apicode.JSONBodyInvalidRefusal
 	OwnerBusyRefusal               = apicode.OwnerBusyRefusal
 	PointerIndexOwedDescription    = wirekit.PointerIndexOwedDescription
-	PointerIndexOwedRefusal        = wirekit.PointerIndexOwedRefusal
+	PointerIndexOwedRefusal        = apicode.PointerIndexOwedRefusal
 	PostDeletedRefusal             = wirekit.PostDeletedRefusal
 	ProjectNotCoveredRefusal       = apicode.ProjectNotCoveredRefusal
 	QueryProjectMalformedRefusal   = wirekit.QueryProjectMalformedRefusal
-	QuoteAmbiguousRefusal          = wirekit.QuoteAmbiguousRefusal
+	QuoteAmbiguousRefusal          = apicode.QuoteAmbiguousRefusal
 	ReadNoHistory                  = wirekit.ReadNoHistory
 	ReasonMissingRefusal           = wirekit.ReasonMissingRefusal
 	RefPrefixAmbiguousRefusal      = wirekit.RefPrefixAmbiguousRefusal
 	RequestKeyPattern              = wirekit.RequestKeyPattern
-	RetiredDecisionsWrittenRefusal = wirekit.RetiredDecisionsWrittenRefusal
-	RetiredDocumentWrittenRefusal  = wirekit.RetiredDocumentWrittenRefusal
+	RetiredDecisionsWrittenRefusal = apicode.RetiredDecisionsWrittenRefusal
+	RetiredDocumentWrittenRefusal  = apicode.RetiredDocumentWrittenRefusal
 	RouteDescriptionNumbers        = wirekit.RouteDescriptionNumbers
 	SessionIDMalformedRefusal      = wirekit.SessionIDMalformedRefusal
 	SettingsScope                  = wirekit.SettingsScope
-	TargetMissingRefusal           = wirekit.TargetMissingRefusal
+	TargetMissingRefusal           = apicode.TargetMissingRefusal
 	UploadBodyLimit                = wirekit.UploadBodyLimit
 	V2PersonScope                  = wirekit.V2PersonScope
 	V2SettlesScope                 = wirekit.V2SettlesScope
@@ -322,7 +323,7 @@ func DependencyRefusal(ctx context.Context, err error, refusal *apicode.Refused,
 }
 
 func DocumentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return wirekit.DocumentContentRefusals(more...)
+	return apicode.DocumentContentRefusals(more...)
 }
 
 func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -337,7 +338,7 @@ func EachDeclaredMember(t reflect.Type, visit func(string, reflect.Type)) {
 	wirekit.EachDeclaredMember(t, visit)
 }
 
-func EditPreconditionBody(failed *docs.ErrPreconditionFailed) wirekit.EditPreconditionError {
+func EditPreconditionBody(failed *docs.ErrPreconditionFailed) displaymodel.EditPreconditionError {
 	return wirekit.EditPreconditionBody(failed)
 }
 
@@ -406,7 +407,7 @@ func MarkReadCheckPassed(ctx context.Context) {
 }
 
 func MarkdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return wirekit.MarkdownWriteRefusals(more...)
+	return apicode.MarkdownWriteRefusals(more...)
 }
 
 func MemberValue(raw json.RawMessage) string {
@@ -450,7 +451,7 @@ func ParseWindow(sinceBound wirekit.WindowBound, untilBound wirekit.WindowBound)
 }
 
 func PlanDocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return wirekit.PlanDocumentWriteRefusals(more...)
+	return apicode.PlanDocumentWriteRefusals(more...)
 }
 
 func PossibleDuplicateText(candidate model.DuplicateCandidate) string {
@@ -664,7 +665,7 @@ func planHeldReferences(ctx context.Context, tx pgx.Tx, held []refs.Target, from
 	return wirekit.PlanHeldReferences(ctx, tx, held, fromKind, fromID, found, moved)
 }
 
-func preconditionBody(currentDocument string, mismatches []model.EditPreconditionMismatch, message string) wirekit.EditPreconditionError {
+func preconditionBody(currentDocument string, mismatches []model.EditPreconditionMismatch, message string) displaymodel.EditPreconditionError {
 	return wirekit.PreconditionBody(currentDocument, mismatches, message)
 }
 

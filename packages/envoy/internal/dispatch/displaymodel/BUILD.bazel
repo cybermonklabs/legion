@@ -13,6 +13,7 @@ go_library(
         "decisions.go",
         "deploys.go",
         "display_tree.go",
+        "edit_refusals.go",
         "issue_tree.go",
         "issue_tree_history.go",
         "issues.go",
@@ -34,5 +35,8 @@ go_library(
         "//dispatch:__subpackages__",
         "//packages/envoy:__subpackages__",
     ],
-    deps = ["//packages/envoy/internal/dispatch/model"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
 )
