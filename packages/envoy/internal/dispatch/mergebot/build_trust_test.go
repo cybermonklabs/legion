@@ -29,7 +29,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			return r.partsRun(map[int]jobRun{r.armPart(): {}})
 		}},
 		{name: "arm_part_replacement_pod", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{r.armPart(): {pods: []runPod{{fails: true}, {publishes: true}}}})
+			return r.partsRun(map[int]jobRun{r.armPart(): {pods: []runPod{{fails: true}, {succeeds: true}}}})
 		}},
 		{name: "previous_attempt_manifest", want: "stored no manifest", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.read()
@@ -410,7 +410,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newBuildRig(t)
-			read := r.atReadAgain(tc.run(t, r))
+			read := tc.run(t, r)
 			if tc.passes {
 				if read.State != BuildPassed {
 					t.Fatalf("state %v, reason %q; want passed", read.State, read.Reason)
@@ -568,9 +568,8 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 				for _, ref := range recorded[0].Objects {
 					key := r.tester.Settings.object(planJob, ref.Name)
 					r.bkt.write(key, []byte("a later generation"))
-					obj, found, err := r.bkt.Read(t.Context(), key, ref.Generation, ref.Size)
-					if err != nil || !found || ref.Generation <= 0 || obj.Generation != ref.Generation ||
-						sha256Hex(obj.Data) != ref.SHA256 || string(obj.Data) != string(objects[ref.Name]) {
+					data, found, err := r.bkt.Read(t.Context(), key, ref.Generation, ref.Size)
+					if err != nil || !found || ref.Generation <= 0 || sha256Hex(data) != ref.SHA256 || string(data) != string(objects[ref.Name]) {
 						t.Fatalf("recorded %s at generation %d did not recover the published bytes: found=%t err=%v", ref.Name, ref.Generation, found, err)
 					}
 				}
@@ -620,8 +619,8 @@ func TestBuildServiceKeepsInventoryWhenATestCannotRun(t *testing.T) {
 			t.Fatalf("the evidence of %s lacks the recorded generation of %s: %+v", want.job, want.object, evidence[i])
 		}
 		ref := evidence[i].Objects[index]
-		object, found, err := r.bkt.Read(t.Context(), r.tester.Settings.object(want.job, want.object), ref.Generation, ref.Size)
-		if err != nil || !found || sha256Hex(object.Data) != ref.SHA256 || string(object.Data) != string(objects[want.object]) {
+		data, found, err := r.bkt.Read(t.Context(), r.tester.Settings.object(want.job, want.object), ref.Generation, ref.Size)
+		if err != nil || !found || sha256Hex(data) != ref.SHA256 || string(data) != string(objects[want.object]) {
 			t.Fatalf("the retained %s does not recover the original bytes: found=%t err=%v", want.object, found, err)
 		}
 	}

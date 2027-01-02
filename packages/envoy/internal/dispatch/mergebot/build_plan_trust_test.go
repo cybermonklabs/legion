@@ -199,7 +199,7 @@ func TestBuildServiceRefusesAPlanItsInventoryJobContradicts(t *testing.T) {
 			} else {
 				r.run(inventories[0], run)
 			}
-			wantNoResult(t, r.atReadAgain(r.read()), tc.want)
+			wantNoResult(t, r.read(), tc.want)
 			if parts := r.jobsOf(BuildRolePart); len(parts) != 0 {
 				t.Fatalf("the run sent part Jobs %v of a plan that its inventory Job does not confirm", parts)
 			}

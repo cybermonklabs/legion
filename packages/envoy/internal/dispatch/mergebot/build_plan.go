@@ -18,16 +18,16 @@ type buildPlanRead struct {
 	rejected          string
 }
 
-// readPlan reads the plan of the ended plan Job and the target inventory of the ended inventory
-// Job, and checks the plan against the inventory.
-func (t *BuildTester) readPlan(ctx context.Context, s Staging, plan, inventory *buildJobState, budget *int64) (buildPlanRead, error) {
+// readPlan reads, with read, the plan of the ended plan Job and the target inventory of the ended
+// inventory Job, and checks the plan against the inventory.
+func (t *BuildTester) readPlan(s Staging, plan, inventory *buildJobState, read func(*buildJobState, []string) (buildJobResult, string, error)) (buildPlanRead, error) {
 	var out buildPlanRead
 	var err error
-	if out.evidence, out.lost, err = t.readJobResult(ctx, s, plan, []string{BuildPlanObject}, budget); err != nil || out.lost != "" {
+	if out.evidence, out.lost, err = read(plan, []string{BuildPlanObject}); err != nil || out.lost != "" {
 		out.lostJob = plan
 		return out, err
 	}
-	if out.inventoryEvidence, out.lost, err = t.readJobResult(ctx, s, inventory, []string{BuildInventoryObject}, budget); err != nil || out.lost != "" {
+	if out.inventoryEvidence, out.lost, err = read(inventory, []string{BuildInventoryObject}); err != nil || out.lost != "" {
 		out.lostJob = inventory
 		return out, err
 	}
