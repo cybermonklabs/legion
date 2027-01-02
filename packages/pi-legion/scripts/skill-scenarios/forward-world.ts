@@ -208,7 +208,9 @@ export function readForwardWorld(dir: string): ForwardWorld {
   if (world.classification !== undefined) {
     if (world.role !== "merger" || world.moment !== "merging")
       throw new Error(`${dir}/world.json: classification cases need a merger in merging`);
-    if ([world.case.headCommit, world.case.baseCommit].includes(world.classification.acceptedCommit))
+    if (
+      [world.case.headCommit, world.case.baseCommit].includes(world.classification.acceptedCommit)
+    )
       throw new Error(`${dir}/world.json: the accepted commit must precede the base merge`);
   }
   return { ...world, anchors };
