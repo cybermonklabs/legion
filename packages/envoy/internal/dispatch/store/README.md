@@ -1822,6 +1822,7 @@ No search reads the table yet.
 - `words_no` and `words_version` have no index.
   `words_version` changes with each version, and `words_no` with the first rows of a document.
   An index would take each of these writes out of its page, and each would then write the document's whole word list into `document_search_vector` again.
+  An index on `words_no` would not help a search either: `dispatch_document_words` reads `document_search` once for each call, 7,000 blocks at 159,000 documents, and PostgreSQL takes the same plan with such an index.
 
 ## Event delivery state
 

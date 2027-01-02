@@ -234,7 +234,7 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "dispatch_search_condition_words", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_addressed_visible", reason: "finds whether the person of a limited reader sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
-	{table: "document_search", function: "dispatch_document_words", reason: "finds its documents by words_no, which has no index: with one, the first rows of each document would write its whole word list into document_search_vector again", sizeBound: "one row per document, and no request calls it yet"},
+	{table: "document_search", function: "dispatch_document_words", reason: "reads document_search once for each call to find its documents by words_no, 7,000 blocks at 159,000 documents, and with an index on words_no PostgreSQL takes the same plan", sizeBound: "one row per document, so this read grows with them"},
 	{table: "artifact_versions", function: "document_version_words_may_wait", reason: "reads every version that still lacks its search words, by the index of those alone, and each version of the check's database lacks them", sizeBound: "a save leaves its words out only while less than 3 MB of text waits"},
 }, eventKeyExceptions()...)
 
