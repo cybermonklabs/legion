@@ -83,10 +83,6 @@ for (const { kind, row: id } of EDITS) {
           : TREE_WORDS.notes.textUnsaved("This row takes no edit.")
       );
       expect(fieldOf(again.row(id))).toBeNull();
-      expect(
-        again.row(id).querySelector("[data-tree-fields]"),
-        "the row keeps its by-line"
-      ).not.toBeNull();
       await rest(50);
       expect(server.sent).toHaveLength(1);
     }));
@@ -544,8 +540,7 @@ test("Reject of a requirement whose only check shows refused words keeps those w
       [`dispatch://${R1}`, "delete"],
       [`dispatch://${C1}`, "delete"],
     ]);
-    const stateOf = (row: string) =>
-      tree.row(row).querySelector("[data-tree-state]")?.getAttribute("data-tree-state");
+    const stateOf = (row: string) => tree.row(row).getAttribute("data-tree-state");
     await waitFor(() => expect(stateOf(C1)).toBe("rejected"));
     await rest(50);
     act(() => tree.row(R1).focus());

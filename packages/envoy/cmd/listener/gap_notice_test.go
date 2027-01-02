@@ -854,6 +854,22 @@ func TestAProbeTellsARepositoryMarkItHasNotCarriedOnce(t *testing.T) {
 	})
 }
 
+// The relay of a session that is gone hands its frames over after the listener has dropped what it owed the
+// session, so a frame that carried a lost topic's gap owes nothing then. Control: owe the gap by the frame
+// alone.
+func TestASessionThatIsGoneIsOwedNoLostTopicsGap(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_gap_topic_gone"
+	notices, frame := &gapNotices{}, &relayFrame{}
+	notices.oweTopicGap(sessionID)
+	notices.topicGapGoesWith(sessionID, frame)
+	notices.notWanted(sessionID, relayCancelSessionGone, 1)
+	notices.topicGapLeaves(sessionID, frame, false)
+	if len(notices.sessions) != 0 {
+		t.Errorf("the listener still holds %+v for the session that is gone", notices.sessions)
+	}
+}
+
 // A probe's resend of a frame the session had leaves the pairing of an answered registration gap
 // (gapAnswered) to the frame after it. The relay's start after the rewind tells the gap the answer
 // told: the session's floor is below the stream's first sequence, since the acknowledged message

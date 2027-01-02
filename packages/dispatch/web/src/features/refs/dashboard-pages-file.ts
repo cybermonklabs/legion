@@ -1,4 +1,4 @@
-import type { Artifact, DocumentRole, IssueDetails } from "../../api/types";
+import type { Artifact, DocumentRole, IssueDetails } from "@legion/contracts";
 import { addressPath } from "../../lib/page-address";
 import { ROUTES } from "../../route-data";
 import { issueDocuments } from "../issue/issue-documents";

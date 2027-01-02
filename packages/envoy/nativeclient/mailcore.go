@@ -98,7 +98,7 @@ func (c *mailCore) beatGoes(now time.Time) {
 func (c *mailCore) settles() {
 	m := c.list.mail()
 	c.box.slept, c.box.answerGaps, c.box.listDue, c.box.waitsUntil = m.slept, m.answerGaps, m.listDue, m.ownWaitsUntil
-	c.box.ending = c.box.ending || m.isEnding
+	c.box.ending, c.box.isSignedIn = c.box.ending || m.isEnding, m.isSigned
 	if m.signedIn {
 		c.box.opens(m.sign, m.first)
 	} else {
@@ -109,7 +109,11 @@ func (c *mailCore) settles() {
 
 func (c *mailCore) listed(number uint64, a *native.SessionCallAnswer[native.SessionListResult], now time.Time) {
 	before := c.list.answers
+	isOurs := slices.ContainsFunc(c.list.tries, func(s followSent) bool { return s.number == number })
 	c.list.answered(number, a, now)
+	if isOurs && a != nil && a.Refusal != nil && a.Refusal.GapsFull {
+		c.box.needsRoom()
+	}
 	if c.list.answers != before && a.Result != nil {
 		switch r := a.Result; r.Status {
 		case native.SessionListStatusStored:

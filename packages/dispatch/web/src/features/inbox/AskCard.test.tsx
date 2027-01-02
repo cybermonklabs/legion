@@ -1965,7 +1965,9 @@ test("the answer box lists the session a pick names, and Answer sends the refere
   try {
     const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
     await pickPlanner(view, field, "Over to ");
-    expect(view.getByRole("list", { name: "Mention targets" }).textContent).toContain("session:A");
+    expect((await view.findByRole("list", { name: "Mention targets" })).textContent).toContain(
+      "session:A"
+    );
     await userEvent.setup().click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() =>
       expect(sent).toEqual([

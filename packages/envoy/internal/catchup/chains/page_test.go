@@ -3,12 +3,14 @@ package chains
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
@@ -96,9 +98,11 @@ func storedAgo(age time.Duration) func(*stored) {
 	return func(c *stored) { c.at = time.Now().Add(-age) }
 }
 
-func (b *box) unreadable(seq uint64) {
+func (b *box) unreadable(seq uint64) { b.hasHeader(seq, "NATS/1.0\r\n\r\n") }
+
+func (b *box) hasHeader(seq uint64, block string) {
 	value := b.values[seq]
-	value.Header = []byte("NATS/1.0\r\n\r\n")
+	value.Header = []byte(block)
 	b.values[seq] = value
 }
 
@@ -125,6 +129,9 @@ func (b *box) read(ctx context.Context, seq uint64) (bus.StreamValue, error) {
 	}
 	if !stands {
 		return bus.StreamValue{}, bus.ErrNoMessage
+	}
+	if _, err := nats.DecodeHeadersMsg(value.Header); err != nil {
+		return value, fmt.Errorf("%w: %w", bus.ErrBrokenHeader, err)
 	}
 	return value, nil
 }
@@ -341,13 +348,14 @@ func TestEachEntryThatIsReadIsNamedAlsoWhereThePageHasNoRoom(t *testing.T) {
 		slices.Sort(took)
 		require.Equal(t, []uint64{10, 20}, took)
 
-		took = nil
+		old := w.Old
+		took, w.Old = nil, &oldReader{}
 		for _, seq := range []uint64{30, 50, 60} {
 			w.one(t.Context(), from, reader, seq)
 		}
 		require.Equal(t, []uint64{30}, took, "one that cannot be read and one that is not there have no text")
 
-		took, from.at.Info.State.LastSeq = nil, lastOfAll
+		took, w.Old, from.at.Info.State.LastSeq = nil, old, lastOfAll
 		w.one(t.Context(), from, reader, 30)
 		w.ask(t.Context(), Question{Session: reader, Listed: []uint64{30}})
 		require.Equal(t, []uint64{7, 7}, took, "the old reader brings a single one and a run")

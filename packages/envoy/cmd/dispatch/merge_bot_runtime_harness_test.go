@@ -156,12 +156,6 @@ type runtimeScenario struct {
 	Overflowed                []int
 	NoRecordRow               []int
 	CompletedReadAgo          time.Duration
-	// WholeGroup holds the bot's staging step until the bot's latest group holds every visible pull
-	// request, so its first staging holds them all. The window stores each pull request's readiness
-	// in a write of its own, and a pass between two of those writes judges part of the queue: without
-	// the hold the bot can stage that part first. awaitStaging, which waits for a staging of every
-	// visible pull request, needs it.
-	WholeGroup bool
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
@@ -194,9 +188,7 @@ type mergeBotRuntime struct {
 	ready                                                            chan struct{}
 	commands                                                         []map[string]any
 	assertions                                                       []runtimeAssertion
-	// stagingArtifactRead is set once fake GitHub serves the artifact of a staging's push run: the
-	// stale scenario's pull request heads move only after that (merge_bot_runtime_github_test.go).
-	stagingArtifactRead bool
+	stagingArtifactRead                                              bool
 }
 type runtimeAssertion struct {
 	Name     string   `json:"name"`
@@ -502,11 +494,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	}
 	dispatchSlots.reserve(t, 1)
 	claimedAgo := time.Second
-	if scenario.WholeGroup {
-		// A claim an hour ahead: no staging step runs until releaseWholeGroup moves it back.
+	if mode == mergebot.ModeStage || mode == mergebot.ModeLand {
 		claimedAgo = -time.Hour
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, runtimeRepo, claimedAgo.Microseconds()); err != nil {
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()-$2::bigint*interval '1 microsecond') on conflict(repo,kind) do update set claimed_at=excluded.claimed_at`, runtimeRepo, claimedAgo.Microseconds()); err != nil {
 		t.Fatal(err)
 	}
 	h.startServer()
@@ -543,25 +534,27 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		return fmt.Sprintf("ack=%d want=%d", info.AckFloor.Stream, last), info.AckFloor.Stream >= last
 	})
 	close(h.ready)
-	if scenario.WholeGroup {
-		h.releaseWholeGroup()
-	}
 	return h
 }
 
-// releaseWholeGroup waits until the bot's latest group holds every visible pull request, then
-// lets the staging step that startMergeBotRuntime held run (WholeGroup).
-func (h *mergeBotRuntime) releaseWholeGroup() {
+func (h *mergeBotRuntime) releaseStaging(name string, ready func(mergebot.Group) bool) mergebot.Group {
 	h.t.Helper()
 	st := mergebotstore.New(h.database.Pool)
-	testwait.Until(h.t, "the bot's group to hold every visible pull request", func() (withOutput[string], bool) {
-		group, found, err := st.LastGroup(h.t.Context(), runtimeRepo)
-		return readWith(fmt.Sprintf("want %d members: found=%t err=%v group %+v", h.visible, found, err, group), h.process.Output),
-			err == nil && found && len(group.Members) == h.visible
+	var group mergebot.Group
+	testwait.Until(h.t, name, func() (withOutput[string], bool) {
+		g, found, err := st.LastGroup(h.t.Context(), runtimeRepo)
+		group = g
+		return readWith(fmt.Sprintf("found=%t err=%v group %+v", found, err, g), h.process.Output), err == nil && found && ready(g)
 	})
-	if _, err := h.database.Pool.Exec(h.t.Context(), `update merge_bot_staging_claims set claimed_at=now()-$2::bigint*interval '1 microsecond' where repo=$1`, runtimeRepo, time.Second.Microseconds()); err != nil {
+	if _, err := h.database.Pool.Exec(h.t.Context(), `update merge_bot_marks set claimed_at=now()-$2::bigint*interval '1 microsecond' where repo=$1 and kind='staging'`, runtimeRepo, time.Second.Microseconds()); err != nil {
 		h.t.Fatal(err)
 	}
+	return group
+}
+
+func (h *mergeBotRuntime) releaseWholeGroup() {
+	h.t.Helper()
+	h.releaseStaging("the bot's group to hold every visible pull request", func(g mergebot.Group) bool { return len(g.Members) == h.visible })
 }
 
 func (h *mergeBotRuntime) pullFile(number int) string {
@@ -747,13 +740,13 @@ func (h *mergeBotRuntime) publishApproval(p runtimePull) {
 func (h *mergeBotRuntime) awaitStagingClaims(n int) {
 	h.t.Helper()
 	var claim time.Time
-	if err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, runtimeRepo).Scan(&claim); err != nil {
+	if err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_marks where repo=$1 and kind='staging'`, runtimeRepo).Scan(&claim); err != nil {
 		h.t.Fatal(err)
 	}
 	for range n {
 		after := claim
 		testwait.Until(h.t, "the next staging decision opportunity", func() (withOutput[string], bool) {
-			err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, runtimeRepo).Scan(&claim)
+			err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_marks where repo=$1 and kind='staging'`, runtimeRepo).Scan(&claim)
 			return readWith(fmt.Sprintf("claim=%v after=%v err=%v", claim, after, err), h.process.Output), err == nil && claim.After(after)
 		})
 	}
@@ -847,16 +840,9 @@ func (h *mergeBotRuntime) stagings() []mergebot.Staging {
 	}
 	return rows
 }
-
-// awaitStaging waits until the day's first staging, which must hold every visible pull request,
-// satisfies ready. Its runtime must hold the bot's staging step until the group holds them all
-// (WholeGroup), or the bot can stage part of them first. A first staging of fewer ends the test at
-// once, rather than waiting for a later staging of all of them.
 func (h *mergeBotRuntime) awaitStaging(name string, ready func(mergebot.Staging) bool) mergebot.Staging {
 	h.t.Helper()
-	if !h.scenario.WholeGroup {
-		h.t.Fatalf("awaitStaging(%q) waits for a staging of all %d visible pull requests: start the runtime with runtimeScenario.WholeGroup", name, h.visible)
-	}
+	h.releaseWholeGroup()
 	var got mergebot.Staging
 	partial := false
 	testwait.Until(h.t, name, func() (withOutput[string], bool) {

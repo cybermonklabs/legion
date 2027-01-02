@@ -4,6 +4,7 @@ import {
   beforeEach,
   describe,
   expect,
+  jest,
   type Mock,
   spyOn,
   test,
@@ -13,15 +14,20 @@ import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { realClock, tick } from "../../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { pressHeld } from "../../../__tests__/held-press";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
+import { lateEndings, lostThenRefused } from "../../../__tests__/late-endings";
+import { refusedBeforeKey } from "../../../__tests__/refused-before-key";
 import { seedChunk, statesOf } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
+import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api } from "../../../api/client";
 import type { Agent, Message } from "../../../api/types";
 import { agentStatesQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { leftOpenBy, stoppedWriteNote } from "../../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { CONTROL_LABELS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
@@ -203,6 +209,79 @@ test.each([
     expect(composer.getByRole("button", { name: "Sending…" })).toBeInTheDocument();
   } finally {
     await act(async () => answer.resolve(CREATED));
+    drawn.done();
+    create.mockRestore();
+    window.restore();
+  }
+});
+
+test.each(
+  (
+    [
+      ["reply under the root", ROOT.id, "your reply", "posted"],
+      ["reply at the foot of the thread", "foot", "your reply", "posted"],
+    ] as const
+  ).flatMap(([sent, which, what, made]) =>
+    lateEndings.map(([ending, { stopped }]) => [sent, ending, which, what, made, stopped] as const)
+  )
+)(
+  "a %s %s says that it may be there and what its Retry does",
+  async (_sent, _ending, which, what, made, stopped) => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createMessage").mockRejectedValue(stopped);
+    const drawn = drawThreads(threadsAt(ROOT.id), { client: signedInAsReader(newQueryClient()) });
+    try {
+      await openBoxes(user);
+      const composer = within(box(which) as HTMLElement);
+      await user.type(composer.getByRole("textbox"), WORDS);
+      await user.keyboard("{Meta>}{Enter}{/Meta}");
+      expect((await composer.findByRole("alert")).textContent).toBe(
+        `${stoppedWriteNote(what, made, { method: "POST", stopped })}${CONTROL_LABELS.retry}`
+      );
+    } finally {
+      drawn.done();
+      create.mockRestore();
+      window.restore();
+    }
+  }
+);
+
+test("Send of the same words keeps the doubt of a reply that may be there, and other words start without it", async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const create = spyOn(api, "createMessage").mockImplementation(
+    lostThenRefused(`/api/v1/issues/${KEY}/messages`)
+  );
+  const drawn = drawThreads(threadsAt(ROOT.id), { client: signedInAsReader(newQueryClient()) });
+  try {
+    await openBoxes(userEvent.setup());
+    const composer = within(box("foot") as HTMLElement);
+    const field = composer.getByRole("textbox");
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const pressSend = async () => {
+      await user.click(composer.getByRole("button", { name: CONTROL_LABELS.send }));
+      await tick(2_000);
+      return composer.getByRole("alert").textContent;
+    };
+    const doubt = `${stoppedWriteNote("your reply", "posted", {
+      method: "POST",
+      stopped: leftOpenBy(refusedBeforeKey(), "under-key"),
+    })}${CONTROL_LABELS.retry}`;
+    await user.type(field, WORDS);
+    expect(await pressSend()).toBe(doubt);
+    expect(create).toHaveBeenCalledTimes(2);
+
+    expect(await pressSend()).toBe(doubt);
+    expect(create).toHaveBeenCalledTimes(3);
+
+    await user.type(field, " And more.");
+    expect(await pressSend()).toBe(`${refusedBeforeKey().message}${CONTROL_LABELS.retry}`);
+    expect(create).toHaveBeenCalledTimes(4);
+  } finally {
+    realClock();
     drawn.done();
     create.mockRestore();
     window.restore();

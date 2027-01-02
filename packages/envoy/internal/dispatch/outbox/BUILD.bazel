@@ -385,6 +385,7 @@ go_test(
         "lane_batch_state_test.go",
         "lane_copies_test.go",
         "lane_window_fixture_test.go",
+        "lane_window_hooks_test.go",
         "lane_window_live_test.go",
         "lane_window_test.go",
         "late_copies_test.go",

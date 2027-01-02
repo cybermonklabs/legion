@@ -389,3 +389,13 @@ rules:
       cases:
         value: 0
         reason: A server that starts again is back within 2 minutes. The service counts at each page, and a session whose page waits asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and the 90 seconds show it at each evaluation. After 10 minutes the copy counts as lost, and envoy_catchup_copy_damaged fires.
+
+  - name: envoy_catchup_reader_silent
+    owner: catchup
+    summary: For 2 minutes a question for old mail has had no answer, or the consumer catchup-old-mail is not there, so old mail waits.
+    expr: 'sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s])) > ${cases}'
+    for: 2m
+    params:
+      cases:
+        value: 0
+        reason: A NATS server that starts again, or a consumer whose lead moves, is back within 2 minutes. The replica that reads old mail counts each question that fails, and asks at least every 30 seconds whether the consumer is there, so a fault that lasts is counted anew in every scrape or in every second one, and the 90 seconds show it at each evaluation. A single count shows for 30 seconds only.

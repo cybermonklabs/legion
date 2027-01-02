@@ -62,6 +62,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
+import { lateEndings } from "../../__tests__/late-endings";
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -1273,42 +1274,42 @@ describe("Stop", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a stop the reader stopped may have been made, and Stop again sends a new one", async () => {
-    const interrupt = mockInterrupt().mockRejectedValue(
-      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-    );
-    const view = renderLiveView({
-      agentState: {},
-      messages: [],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
-      replay: [RUNNING_TURN],
-      responding: true,
-    });
-    await onFakeClock(async () => {
-      const user = userOnFakeClock();
-      await user.click(stopButton());
-      await jump(SEND_DEADLINE_MS);
-      const late = writesOf(view)
-        .rows()
-        .find((row) => row.label === "Stop turn");
-      expect(late?.status).toBe("late");
-      act(() => writesOf(view).stop(late?.id ?? 0));
-      await jump(30 * 60_000);
-      expect(screen.getByTestId("agent-stop-outcome").textContent).toBe(
-        "Dispatch has not confirmed the stop of this turn: it may have been made. Pressing Stop again sends a new stop."
+  test.each(lateEndings)(
+    "a stop %s may have been made, and Stop again sends a new one",
+    async (_ending, { end, stopped }) => {
+      const interrupt = mockInterrupt().mockRejectedValue(
+        new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
       );
-      const stopped = interrupt.mock.calls.length;
-      const next = Promise.withResolvers<AgentInterruptResponse>();
-      interrupt.mockReturnValueOnce(next.promise);
-      await user.click(stopButton());
-      await act(async () => next.resolve(STOPPED));
-      await tick(0);
-      expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
-      expect(interrupt).toHaveBeenCalledTimes(stopped + 1);
-      const keys = new Set(interrupt.mock.calls.map(([, , bounds]) => bounds.key));
-      expect(keys.size).toBe(2);
-    });
-  });
+      const view = renderLiveView({
+        agentState: {},
+        messages: [],
+        putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+        replay: [RUNNING_TURN],
+        responding: true,
+      });
+      await onFakeClock(async () => {
+        const user = userOnFakeClock();
+        await user.click(stopButton());
+        await end(view, interrupt);
+        expect(screen.getByTestId("agent-stop-outcome").textContent).toBe(
+          stoppedWriteNote("the stop of this turn", "made", {
+            anew: "Pressing Stop again sends a new stop.",
+            stopped,
+          })
+        );
+        const tried = interrupt.mock.calls.length;
+        const next = Promise.withResolvers<AgentInterruptResponse>();
+        interrupt.mockReturnValueOnce(next.promise);
+        await user.click(stopButton());
+        await act(async () => next.resolve(STOPPED));
+        await tick(0);
+        expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
+        expect(interrupt).toHaveBeenCalledTimes(tried + 1);
+        const keys = new Set(interrupt.mock.calls.map(([, , bounds]) => bounds.key));
+        expect(keys.size).toBe(2);
+      });
+    }
+  );
 
   test("18: an idle replay after a restart ends the pressed turn even at a lower sequence", async () => {
     mockInterrupt().mockRejectedValue(NO_STOP_ANSWER);
@@ -1472,11 +1473,17 @@ describe("Stop", () => {
       new ApiError(409, { cause: "timeout", code: "AGENT_NO_ANSWER", error: "no answer" }),
       "The session did not answer. The turn may still stop.",
     ],
-    [
-      "a stopped write",
-      new SendStoppedError(),
-      "Dispatch has not confirmed the stop of this turn: it may have been made. Pressing Stop again sends a new stop.",
-    ],
+    ...lateEndings.map(
+      ([ending, { stopped }]) =>
+        [
+          `a stop ${ending}`,
+          stopped,
+          stoppedWriteNote("the stop of this turn", "made", {
+            anew: "Pressing Stop again sends a new stop.",
+            stopped,
+          }),
+        ] as const
+    ),
   ] as const)(
     "a stop that may have been made (%s) hands the focus on once the turn ends",
     async (_answer, ending, outcome) => {
@@ -7095,9 +7102,11 @@ test("a pending switch shows a failed delivery even after the reply deadline", a
   );
 });
 
-const stoppedSwitch = stoppedWriteNote("the switch", "sent", {
-  anew: "Picking a model or thinking level again sends a new switch.",
-});
+const stoppedSwitch = (stopped: Error) =>
+  stoppedWriteNote("the switch", "sent", {
+    anew: "Picking a model or thinking level again sends a new switch.",
+    stopped,
+  });
 
 test("a switch whose key has run out says so, and frees the pickers", async () => {
   const createAgentMessage = answerAgentMessages().mockRejectedValue(
@@ -7112,37 +7121,36 @@ test("a switch whose key has run out says so, and frees the pickers", async () =
     expect(createAgentMessage).toHaveBeenCalledTimes(1);
 
     await jump(IDEMPOTENCY_KEY_TTL_MS);
-    expect(screen.getByTestId("agent-send-error").textContent).toBe(stoppedSwitch);
+    expect(screen.getByTestId("agent-send-error").textContent).toBe(
+      stoppedSwitch(new SendStoppedError())
+    );
     expect(held(picker("Model"))).toBe(false);
   });
 });
 
-test("a switch the reader stopped says picking again sends a new switch", async () => {
-  const createAgentMessage = answerAgentMessages().mockRejectedValue(
-    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-  );
-  spies.push(createAgentMessage);
-  const view = renderLiveView({
-    agentState: {},
-    messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
-    replay: [settingsFrame(1), commandsFrame(2, SWITCHES)],
-  });
-  await screen.findByRole("combobox", { name: "Model" });
+test.each(lateEndings)(
+  "a switch %s says picking again sends a new switch",
+  async (_ending, { end, stopped }) => {
+    const createAgentMessage = answerAgentMessages().mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    spies.push(createAgentMessage);
+    const view = renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [settingsFrame(1), commandsFrame(2, SWITCHES)],
+    });
+    await screen.findByRole("combobox", { name: "Model" });
 
-  await onFakeClock(async () => {
-    await pickModelOnFakeClock("anthropic/model-b");
-    await jump(SEND_DEADLINE_MS);
-    const late = writesOf(view)
-      .rows()
-      .find((row) => row.label.startsWith("Switch "));
-    expect(late?.status).toBe("late");
-    act(() => writesOf(view).stop(late?.id ?? 0));
-    await jump(30 * 60_000);
-    expect(screen.getByTestId("agent-send-error").textContent).toBe(stoppedSwitch);
-    expect(held(picker("Model"))).toBe(false);
-  });
-});
+    await onFakeClock(async () => {
+      await pickModelOnFakeClock("anthropic/model-b");
+      await end(view, createAgentMessage);
+      expect(screen.getByTestId("agent-send-error").textContent).toBe(stoppedSwitch(stopped));
+      expect(held(picker("Model"))).toBe(false);
+    });
+  }
+);
 
 const MID_TURN = [
   assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Working", undefined, true),

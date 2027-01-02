@@ -24,7 +24,7 @@ var threadLogLimitText = fmt.Sprintf("limit 1 to %d (default %d) and offset;", c
 type commentThreadsV2Query struct {
 	threadpage.LogQuery
 	Artifact string `query:"artifact"`
-	Person   string `query:"person" enum:"in"`
+	Person   string `query:"person" enum:"in,none"`
 }
 
 type commentThreadLogItemV2 struct {

@@ -106,7 +106,7 @@ func TestALegacyWaitForAnAgentStartsItsStepOnceTheAgentIsFreeAfterTheMigration(t
 			legacyAgentWaitStartsAfterTheMigration(t, tc.kept)
 		})
 	}
-	t.Run("a retro's wait starts the retro once its agent is free", func(t *testing.T) {
+	t.Run("the import keeps a retro's wait", func(t *testing.T) {
 		t.Parallel()
 		legacyRetroWaitStartsAfterTheMigration(t)
 	})
@@ -181,7 +181,8 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 		t.Fatalf("y's row waits for %q with mark %d after the boot, want its agent still with mark %d: x holds k", stepWait, after, mark)
 	}
 
-	applyCompletion(t, pool, "x-tested", intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: k, Task: "x",
+	agent := requireCapturedAgentWait(t, pool, key, "y", 1, key+"/y/1/tester/agent-wait", mark)
+	requirePositionalCompletionRefused(t, pool, "x-tested", intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: k, Task: "x",
 		Verdict: "pass", Summary: "tested", Commit: "head-x", HandoffRecord: "test-x", HandoffVersion: 1}, engine)
 
 	var starts int
@@ -189,9 +190,10 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 		key, string(record.OutboxKindSupervise)).Scan(&starts); err != nil {
 		t.Fatalf("count y's starts: %v", err)
 	}
-	if stepWait, _ := wait(); stepWait != "" || starts != 1 {
-		t.Fatalf("after x's pass y's row waits for %q with %d starts queued, want its step started once: k is free", stepWait, starts)
+	if stepWait, after := wait(); stepWait != string(record.StepWaitAgent) || after != mark || starts != 0 {
+		t.Fatalf("the positional report left y waiting for %q at %d with %d starts, want its agent wait at %d and no starts", stepWait, after, starts, mark)
 	}
+	checkTasksTakeTurnsOnAgent(t, agent)
 }
 
 func seedLegacyRetroWait(t *testing.T, pool *store.Pool, key string) {
@@ -273,7 +275,8 @@ func legacyRetroWaitStartsAfterTheMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	applyCompletion(t, pool, "x-implemented", intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer, Claim: k, Task: "x",
+	requireCapturedAgentWait(t, pool, key, "r", 1, key+"/r/2/implementer/agent-wait", mark)
+	requirePositionalCompletionRefused(t, pool, "x-implemented", intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer, Claim: k, Task: "x",
 		Summary: "implemented", Commit: "head-x", HandoffRecord: "impl-x", HandoffVersion: 1}, engine)
 
 	var starts int
@@ -281,8 +284,34 @@ func legacyRetroWaitStartsAfterTheMigration(t *testing.T) {
 		key, string(record.OutboxKindSupervise)).Scan(&starts); err != nil {
 		t.Fatalf("count r's starts: %v", err)
 	}
-	if stepWait, _ := wait(); stepWait != "" || starts != 1 {
-		t.Fatalf("after x's implementer passed r's retro waits for %q with %d starts queued, want its retro started once: k is free", stepWait, starts)
+	if stepWait, after := wait(); stepWait != string(record.StepWaitAgent) || after != mark || starts != 0 {
+		t.Fatalf("the positional report left r's retro waiting for %q at %d with %d starts, want its agent wait at %d and no starts", stepWait, after, starts, mark)
+	}
+	checkGeneratedRetroDelivery(t)
+}
+
+func requireCapturedAgentWait(t *testing.T, pool *store.Pool, issue, task string, place int, subject string, mark int64) string {
+	t.Helper()
+	var keptWait, keptStart bool
+	var agent string
+	err := pool.QueryRow(t.Context(), `select
+		legacy->'tasks' @> jsonb_build_array(jsonb_build_object('task', $2::text, 'generation', 1, 'step_wait', 'agent', 'agent_wait_effect', $4::bigint)),
+		legacy->'live_obligations' @> jsonb_build_array(jsonb_build_object('kind', 'start', 'subject', $3::text, 'episode', $4::bigint)),
+		coalesce((select step->>'agent' from jsonb_array_elements(tasks) step
+			where step->>'legacy_task' = $2 and (step->>'legacy_place')::int = $5), '')
+		from task_workflow_imports where issue = $1 and project = 'LEGION' and generation = 1`, issue, task, subject, mark, place).
+		Scan(&keptWait, &keptStart, &agent)
+	if err != nil || !keptWait || !keptStart || agent != "k" {
+		t.Fatalf("import of %s: captured %s's agent wait %t and start %t at episode %d with agent %q, want k: %v", issue, task, keptWait, keptStart, mark, agent, err)
+	}
+	return agent
+}
+
+func requirePositionalCompletionRefused(t *testing.T, pool *store.Pool, id string, fact intake.HandoffComplete, engine *workflow.Engine) {
+	t.Helper()
+	result, err := complete(t, t.Context(), pool, id, fact, engine)
+	if err != nil || result.Refusal == nil || result.Refusal.Code != "TASK_WORKFLOW_OWNED_BY_DISPATCH" {
+		t.Fatalf("positional report %s: refusal %+v, error %v, want Dispatch ownership refusal", id, result.Refusal, err)
 	}
 }
 

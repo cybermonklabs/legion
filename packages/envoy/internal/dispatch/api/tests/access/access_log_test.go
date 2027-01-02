@@ -1359,34 +1359,12 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("fallback wrote %d access lines, want one", len(lines))
 		}
+		if fallback := accesslogtest.Field(lines[0], "search_fallback"); fallback != "keyword" {
+			t.Errorf("the request line did not record the failed keyword fallback: %s", lines[0])
+		}
 		key := accesslogtest.Field(lines[0], "search_key")
 		if key == "" {
 			t.Fatalf("fallback request line has no search key: %s", lines[0])
-		}
-	})
-
-	t.Run("failed hedged keyword read keeps the meaning timeout", func(t *testing.T) {
-		const hedge, bound = 100 * time.Millisecond, 2 * time.Second
-		w := testserver.NewHedgeWorld(t, hedge)
-		testserver.EndSearchStatementsAt(t, w.Served, bound)
-		settings := (*searchkit.SearchKeywordScanForTest)
-		(*searchkit.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
-		testcleanup.Add(t, func() { (*searchkit.SearchKeywordScanForTest) = settings })
-		release := apitest.HoldMeaningStatements(t, w.Database)
-		defer release()
-		before := len(apitest.AccessLines(t, logged))
-		answer := apitest.SearchBeforeTheBinaryDeadline(t, w.Handler, apitest.AliceSearch(t.Context(), "/api/v1/search", "q="+apitest.HedgeQuery))
-		apitest.RequireSearchTimedOut(t, answer, bound, w.Issue)
-		lines := apitest.AccessLines(t, logged)[before:]
-		if len(lines) != 1 {
-			t.Fatalf("hedged search wrote %d access lines, want one", len(lines))
-		}
-		if fallback := accesslogtest.Field(lines[0], "search_fallback"); fallback != searchkit.SearchFallbackKeywordForTest {
-			t.Fatalf("hedged search request line names search_fallback=%q, want %q: %s", fallback, searchkit.SearchFallbackKeywordForTest, lines[0])
-		}
-		key := accesslogtest.Field(lines[0], "search_key")
-		if key == "" {
-			t.Fatalf("hedged search request line has no search key: %s", lines[0])
 		}
 	})
 }

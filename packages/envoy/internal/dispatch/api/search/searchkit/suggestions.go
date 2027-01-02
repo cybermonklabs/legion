@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -814,7 +813,7 @@ func (s *Server) runRelatedMeaningQueue(
 	bound, _ := s.SearchBounds(ctx)
 	clock := parameters.boundClock()
 	deadline := clock.Now().Add(bound)
-	queue := s.newMeaningQueue(parameters, arms, projects, deadline, identity, nil)
+	queue := s.newMeaningQueue(parameters, arms, projects, deadline, identity)
 	queue.fillUnread = fill == core.FillUnread
 	if err := queue.join(ctx, tx, vector); err != nil {
 		return nil, err
