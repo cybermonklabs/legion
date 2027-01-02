@@ -919,9 +919,9 @@ func unknownPlacedKinds(placements []natslayout.Placement, known []string) []nat
 }
 
 // Each placement of each step's declaration names a kind this auth service knows: a kind config
-// declares (config.NATSServiceKinds), ClickHouse's reader, a session, a program, a backup or a static user; a misspelt kind is caught. Each placement of a
-// kind config declares names a CONNECT user that asks for an entry of that kind, so the occupant
-// it places is one a client can present.
+// declares (config.NATSServiceKinds), ClickHouse's reader, a session, a program, a backup or a static
+// user; a misspelt kind is caught. Each placement of a kind config declares names a CONNECT user that
+// asks for an entry of that kind, so the occupant it places is one a client can present.
 func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	t.Parallel()
 	kinds := config.NATSServiceKinds()
