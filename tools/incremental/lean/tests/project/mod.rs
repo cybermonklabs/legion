@@ -39,7 +39,20 @@ impl Project {
 
     /// A project whose native library has `native` modules, so that the number of its native steps can be chosen.
     pub fn of(name: &str, fast: &str, count: usize, native: usize) -> Self {
-        let dir = std::env::temp_dir().join(format!("leanplug-cost-{name}-{}", std::process::id()));
+        Self::in_dir(&std::env::temp_dir(), name, fast, count, native)
+    }
+
+    /// A project in the memory of the machine (`/dev/shm`) where it has such a file system, so that the kernel never writes a
+    /// page of its files out to a disk. After such a write the page is clean, and the next write through a map moves the times
+    /// of the file: a test of a write that keeps them could only hope that none came in between.
+    pub fn in_memory(name: &str, fast: &str, count: usize) -> Self {
+        let memory = Path::new("/dev/shm");
+        let dir = if memory.is_dir() { memory.to_owned() } else { std::env::temp_dir() };
+        Self::in_dir(&dir, name, fast, count, 1)
+    }
+
+    fn in_dir(dir: &Path, name: &str, fast: &str, count: usize, native: usize) -> Self {
+        let dir = dir.join(format!("leanplug-cost-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("root/Use")).unwrap();
         fs::create_dir_all(dir.join("root/Fast")).unwrap();

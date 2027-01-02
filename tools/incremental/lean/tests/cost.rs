@@ -306,7 +306,7 @@ fn a_module_compiles_again_where_a_file_changed_after_its_compile_read_it() {
         ThroughMap,
     }
     let once = |change: Change, is_known: bool| {
-        let project = Project::new(&format!("read-{change:?}-{is_known}"), "-- one\n", 1);
+        let project = Project::in_memory(&format!("read-{change:?}-{is_known}"), "-- one\n", 1);
         let [item, other] = ["item", "other"].map(|name| project.0.join("root").join(name));
         let gate = project.0.join("gate");
         let source = format!("import Fast\n-- reads item and waits for {}\n", gate.display());
@@ -1261,15 +1261,24 @@ mod a_c_compiler_that_changes_while_a_build_runs {
             let is = fs::metadata(dir.join("it.h")).unwrap();
             (is.size(), is.mtime(), is.mtime_nsec(), is.ctime(), is.ctime_nsec())
         };
-        // Else their times tell the two apart, and this shows nothing of which file it is.
-        let is_tied = (0..1000).any(|_| {
-            for (dir, text) in [(&headers, "int one;\n"), (&spare, "int two;\n")] {
-                let _ = fs::remove_file(dir.join("it.h"));
-                fs::write(dir.join("it.h"), text).unwrap();
+        // Else their times tell the two apart, and this shows nothing of which file it is. Each file gets the tick of the clock
+        // as the time of its bytes and of its state, as a write does, and that comes again until both got the same tick.
+        for (dir, text) in [(&headers, "int one;\n"), (&spare, "int two;\n")] {
+            fs::write(dir.join("it.h"), text).unwrap();
+        }
+        let files = [&headers, &spare].map(|dir| fs::File::open(dir.join("it.h")).unwrap());
+        let now = [
+            libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
+            libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW },
+        ];
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while stamp(&headers) != stamp(&spare) {
+            assert!(std::time::Instant::now() < until, "{name}: the two files never got the same tick in 30 s");
+            for file in &files {
+                let fd = std::os::fd::AsRawFd::as_raw_fd(file);
+                assert_eq!(unsafe { libc::futimens(fd, now.as_ptr()) }, 0);
             }
-            stamp(&headers) == stamp(&spare)
-        });
-        assert!(is_tied, "{name}: no two new files got the same times in 1000 tries");
+        }
         let change = format!("-- trades {} with {}", headers.display(), spare.display());
         let undo = || {
             // A directory that is renamed leaves the times of the files in it as they were.
