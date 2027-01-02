@@ -71,9 +71,9 @@ func (tracer repairTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pg
 const (
 	readOfPreparedTransactions = "from pg_prepared_xacts"
 	readOfTheOwner             = "array_agg(v.project_key"
-	comparisonOfAPage          = "array_agg(page.id order by page.id)"
+	comparisonOfAPage          = "public.meaning_vectors_owner_differing("
 	questionForSources         = "cross join lateral (select from public.embeddings"
-	writeOfACopy               = "insert into public.meaning_vectors as v"
+	writeOfACopy               = "public.meaning_vectors_owner_copy("
 	endOfARepair               = "delete from public.meaning_vectors_owner_repairs where id"
 )
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -84,7 +83,7 @@ func queueWrites(t *testing.T, database *store.Store) map[string]map[string]int6
 			t.Fatalf("ProcessBatch = %d, %d, %v, %v, %v; want 2 done (one settled, one embedded)", succeeded, failed, blocked, throttled, err)
 		}
 	})
-	requireSettledWithNoVector(t, database, "issue", "WCNT-1", (&fakeEmbedder{}).Identity())
+	requireSettledWithNoVector(t, database, "issue", "WCNT-1")
 	return got
 }
 
@@ -107,34 +106,5 @@ func TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode(t *testing.
 		if !maps.Equal(got[step], want) {
 			t.Errorf("%s added %v to the write counts, want %v", step, got[step], want)
 		}
-	}
-}
-
-// TestTheQueueWritesCatchACountByEmbeddedAt is the control of
-// TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode: with a test of embedded_at put
-// in the place of the trigger function's test of a changed vector and its TOAST-value test, as a
-// wrong build of it would be, the batch's settle, which sets embedded_at and leaves the vector
-// null, counts as an update that changes the vector, and the batch's counts differ from those the
-// test wants.
-func TestTheQueueWritesCatchACountByEmbeddedAt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openWriteCountsStore(t)
-	var definition string
-	if err := database.Pool.QueryRow(ctx,
-		`select pg_get_functiondef('public.embeddings_write_counts_append()'::regprocedure)`).Scan(&definition); err != nil {
-		t.Fatalf("read the trigger function: %v", err)
-	}
-	const byVector = "when o.embedding is distinct from n.embedding then 'update_vector'"
-	const toastLine = "when pg_catalog.pg_column_toast_chunk_id(o.embedding) = pg_catalog.pg_column_toast_chunk_id(n.embedding) then 'update_keep'"
-	if strings.Count(definition, byVector) != 1 || strings.Count(definition, toastLine) != 1 {
-		t.Fatalf("the trigger function does not hold its tests of the vector once each:\n%s", definition)
-	}
-	wrong := strings.Replace(definition, toastLine, "when false then 'update_keep'", 1)
-	wrong = strings.Replace(wrong, byVector, "when o.embedded_at is distinct from n.embedded_at then 'update_vector'", 1)
-	mustExec(t, database.Pool, wrong)
-	got := queueWrites(t, database)
-	if want := map[string]int64{"update_vector": 1, "update_embed": 1}; !maps.Equal(got["batch"], want) || maps.Equal(got["batch"], wantQueueWrites["batch"]) {
-		t.Fatalf("under a count by embedded_at the batch added %v, want %v, which differs from the %v the test wants", got["batch"], want, wantQueueWrites["batch"])
 	}
 }

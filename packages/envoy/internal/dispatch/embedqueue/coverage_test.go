@@ -686,7 +686,7 @@ func TestCoverDropsAnotherIdentitysVectors(t *testing.T) {
 	read := func(id string) (hasVector bool, model, embeddedHash *string, attempts int, next, pending time.Time, dueNow, pendingSinceThePass bool) {
 		t.Helper()
 		if err := database.Pool.QueryRow(ctx, `
-			select e.embedding is not null, e.model, e.embedded_hash, q.attempt_count, q.next_attempt_at, q.pending_since,
+			select e.embedded_hash is not null, e.model, e.embedded_hash, q.attempt_count, q.next_attempt_at, q.pending_since,
 			       q.next_attempt_at <= now(), q.pending_since >= $2
 			from embeddings e join embedding_queue q using(kind,id) where e.kind = 'issue' and e.id = $1`, id, started,
 		).Scan(&hasVector, &model, &embeddedHash, &attempts, &next, &pending, &dueNow, &pendingSinceThePass); err != nil {
@@ -885,7 +885,7 @@ func TestCoverLeavesAnotherIdentitysRowsUntilTheEmbedderAnswers(t *testing.T) {
 	requireOneCanary("the first pass once the deployment answers")
 	var hasVector, dead bool
 	if err := database.Pool.QueryRow(context.Background(), `
-		select (select embedding is not null from embeddings where kind = 'issue' and id = 'MISN-1'),
+		select (select embedded_hash is not null from embeddings where kind = 'issue' and id = 'MISN-1'),
 		       (select dead from embedding_queue where kind = 'issue' and id = 'MISN-2')`).Scan(&hasVector, &dead); err != nil {
 		t.Fatalf("read the rows: %v", err)
 	}
@@ -917,7 +917,7 @@ func TestASuccessfulEmbedProvesTheEmbedderForThePass(t *testing.T) {
 	}
 	var hasVector, dead bool
 	if err := database.Pool.QueryRow(context.Background(), `
-		select (select embedding is not null from embeddings where kind = 'issue' and id = 'PRVN-1'),
+		select (select embedded_hash is not null from embeddings where kind = 'issue' and id = 'PRVN-1'),
 		       (select dead from embedding_queue where kind = 'issue' and id = 'PRVN-2')`).Scan(&hasVector, &dead); err != nil {
 		t.Fatalf("read the rows: %v", err)
 	}

@@ -120,7 +120,7 @@ func TestMaintenancePassTellsAFailedOwnerBesideUnavailableStatisticsAsAnError(t 
 			raise exception 'this vector cannot be copied';
 		end $$;
 		create trigger refuse_the_copy before insert on public.meaning_vectors for each row execute function public.refuse_the_copy()`)
-	refused := apitest.NewHeldStatement(t, "insert into public.meaning_vectors as v")
+	refused := apitest.NewHeldStatement(t, "public.meaning_vectors_owner_copy(")
 	refused.Armed.Store(true)
 	pool := storetest.Traced(t, database.Pool, refused, nil)
 	logs := &logtest.Buffer{}

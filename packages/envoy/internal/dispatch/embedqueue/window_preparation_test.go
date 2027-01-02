@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func seedPreparedWindowDocument(t *testing.T, database *store.Store, projectKey, projectName, slug, name, owner string) func(secondID, paragraph string) {
@@ -55,7 +54,7 @@ func TestPreparedRefsWindowEmbedsCurrentTextAfterAModelChange(t *testing.T) {
 		t.Run(fmt.Sprintf("legacy_probe=%t", legacy), func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			database := storetest.OpenThrough(t, 20261230225300)
+			database := openPreparedWindows(t)
 			write := seedPreparedWindowDocument(t, database, "MODW", "Model windows", "prepared-notes", "Prepared notes", owner)
 			write("old", "The stored current paragraph.")
 			activateTestQueue(t, database)
@@ -139,7 +138,7 @@ func TestPreparedRefsWindowEmbedsCurrentTextAfterAModelChange(t *testing.T) {
 func TestPreparedWaitingWindowKeepsIncomingCoversThroughActivation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := storetest.OpenThrough(t, 20261230225300)
+	database := openPreparedWindows(t)
 	const (
 		owner       = "710b2864-541b-42a2-9b25-874f1f1af52a"
 		windowID    = owner + "#first"

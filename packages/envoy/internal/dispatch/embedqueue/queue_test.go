@@ -107,6 +107,9 @@ func seedIssue(t *testing.T, database *store.Store, projectKey, issueKey, title 
 	`, issueKey, projectKey, title); err != nil {
 		t.Fatalf("seed issue %s: %v", issueKey, err)
 	}
+	if strings.TrimSpace(title) == "" {
+		enqueueIssueFixture(t, database.Pool, issueKey)
+	}
 }
 
 func queuedRow(t *testing.T, database *store.Store, kind, id string) pendingRow {
