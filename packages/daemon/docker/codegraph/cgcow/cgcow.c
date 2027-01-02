@@ -78,8 +78,10 @@ struct MappingFd {
 };
 
 typedef enum { MAIN, WAL, JOURNAL } FileKind;
+typedef enum { WAL_WRITE_UNLOCKED, WAL_WRITE_UNCHECKED, WAL_WRITE_VERIFIED } WalWriteState;
 
-typedef struct {
+typedef struct CowFile CowFile;
+struct CowFile {
     sqlite3_file file;
     sqlite3_file *real;
     FileKind kind;
@@ -90,6 +92,8 @@ typedef struct {
     uint8_t allocated_bitmap[BITMAP_BYTES / BLOCK / 8];
     bool readonly;
     char *mirror;
+    CowFile *wal_main;
+    WalWriteState wal_write_state;
     struct stat wal_owner;
     sqlite3_int64 mirror_bytes;
     time_t mirror_second;
@@ -98,7 +102,7 @@ typedef struct {
 #ifdef CGCOW_TEST_HOOKS
     char *checkpoint_wal;
 #endif
-} CowFile;
+};
 
 static sqlite3_vfs cow_vfs;
 static sqlite3_vfs *unix_vfs;
@@ -614,8 +618,14 @@ static int shm_map(sqlite3_file *file, int region, int size, int extend, void vo
 }
 
 static int shm_lock(sqlite3_file *file, int offset, int n, int flags) {
-    sqlite3_file *real = ((CowFile *)file)->real;
-    return real->pMethods->xShmLock(real, offset, n, flags);
+    CowFile *f = (CowFile *)file;
+    int rc = f->real->pMethods->xShmLock(f->real, offset, n, flags);
+    /* SQLite's WAL_WRITE_LOCK occupies shared-memory lock byte zero. */
+    if (offset == 0 && (flags & SQLITE_SHM_EXCLUSIVE)) {
+        f->wal_write_state = rc == SQLITE_OK && (flags & SQLITE_SHM_LOCK)
+            ? WAL_WRITE_UNCHECKED : WAL_WRITE_UNLOCKED;
+    }
+    return rc;
 }
 
 static void shm_barrier(sqlite3_file *file) {
@@ -624,8 +634,9 @@ static void shm_barrier(sqlite3_file *file) {
 }
 
 static int shm_unmap(sqlite3_file *file, int delete_flag) {
-    sqlite3_file *real = ((CowFile *)file)->real;
-    return real->pMethods->xShmUnmap(real, delete_flag);
+    CowFile *f = (CowFile *)file;
+    f->wal_write_state = WAL_WRITE_UNLOCKED;
+    return f->real->pMethods->xShmUnmap(f->real, delete_flag);
 }
 
 static int file_control(sqlite3_file *file, int op, void *arg) {
@@ -1007,7 +1018,7 @@ static bool wal_has_pointer(CowFile *f) {
     struct stat current, after;
     if (!pointer_path(container, pointer, sizeof(pointer)) || lstat(pointer, &current) ||
         !S_ISREG(current.st_mode) || current.st_size != BLOCK) return false;
-    /* Check the current name on every write, but reread only a changed pointer. */
+    /* Reread the pointer when its identity or change time differs. */
     if (same_wal_owner(&current, &f->wal_owner)) return true;
     if (!has_pointer(container, pointer, sizeof(pointer)) || lstat(pointer, &after) ||
         current.st_dev != after.st_dev || current.st_ino != after.st_ino) return false;
@@ -1015,9 +1026,19 @@ static bool wal_has_pointer(CowFile *f) {
     return true;
 }
 
+static bool wal_can_write(CowFile *f) {
+    CowFile *main = f->wal_main;
+    if (main && main->wal_write_state == WAL_WRITE_VERIFIED) return true;
+    if (!wal_has_pointer(f)) return false;
+    /* Exclusive locking mode bypasses xShmLock. Keep checking each write there. */
+    if (main && main->wal_write_state == WAL_WRITE_UNCHECKED)
+        main->wal_write_state = WAL_WRITE_VERIFIED;
+    return true;
+}
+
 static int sidecar_write(sqlite3_file *file, const void *buf, int count, sqlite3_int64 offset) {
     CowFile *f = (CowFile *)file;
-    if (f->kind == WAL && !wal_has_pointer(f)) return SQLITE_READONLY;
+    if (f->kind == WAL && !wal_can_write(f)) return SQLITE_READONLY;
     int rc = f->real->pMethods->xWrite(f->real, buf, count, offset);
 #ifdef CGCOW_TEST_HOOKS
     if (rc == SQLITE_OK && f->kind == WAL) {
@@ -1108,6 +1129,10 @@ static int cow_open(sqlite3_vfs *vfs, const char *path, sqlite3_file *file, int 
         }
         f->file.pMethods = &main_methods;
     } else {
+        if (kind == WAL) {
+            sqlite3_file *main = sqlite3_database_file_object(path);
+            if (main && main->pMethods == &main_methods) f->wal_main = (CowFile *)main;
+        }
         if (kind == WAL && mirrored) {
             f->mirror = sqlite3_mprintf("%s-wal", pointer);
             rc = f->mirror ? mirror_size(f, false) : SQLITE_NOMEM;
