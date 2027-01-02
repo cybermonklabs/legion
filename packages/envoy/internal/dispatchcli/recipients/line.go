@@ -197,6 +197,7 @@ type delivery struct {
 	sessionID  string
 	hasSession bool
 	state      string
+	delivery   string
 	kept       bool
 	attempt    int64
 }
