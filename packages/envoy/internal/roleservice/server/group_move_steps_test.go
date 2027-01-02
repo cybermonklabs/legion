@@ -10,12 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemove"
 	"github.com/sjawhar/envoy/internal/rolemove/listenerside"
+	"github.com/sjawhar/envoy/internal/rolemove/serviceside"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -31,13 +33,11 @@ func TestAGroupMovesAndComesBack(t *testing.T) {
 	b := startMoveBench(t)
 	hidden := b.p.newAgentAs(t, "ses_hidden", privateWorkerAccount, launcherAccount)
 	hidden.takesRole(t, b.p.role(privateProject))
-	b.stores.agents = append(b.stores.agents, hidden)
 	heard := b.holderAsHeard(t, hidden.role)
 	require.Equal(t, hidden.identity, heard[b.p.private.identity])
 	require.NotEqual(t, hidden.identity, heard[b.p.open.identity])
 	starts := b.p.newAgent(t, "ses_starts")
 	starts.takesRole(t, b.p.role(openProject))
-	b.stores.agents = append(b.stores.agents, starts)
 	person := b.p.personOf(t, starts.session)
 
 	for _, goal := range bothWays {
@@ -92,7 +92,8 @@ type moveBench struct {
 	here, there *agent
 	free        string
 	traffic     *traffic
-	stores      *moveStores
+	listeners   *bus.Client
+	stores      *nats.Conn
 	helper      *groupMover
 	away        []*agent
 	open        bool
@@ -121,7 +122,10 @@ func startMoveBench(t *testing.T) *moveBench {
 	listeners, err := bus.Connect([]string{p.hub}, bus.WithCredential(login, nil), bus.WithInboxPrefix(natsgrant.RoleMoveInbox))
 	require.NoError(t, err)
 	t.Cleanup(listeners.Close)
-	b.stores = &moveStores{t: t, p: p, agents: agents, listeners: listeners}
+	stores, err := nats.Connect(p.hub, login, nats.CustomInboxPrefix(natsgrant.RoleMoveInbox), nats.NoReconnect())
+	require.NoError(t, err)
+	t.Cleanup(stores.Close)
+	b.listeners, b.stores = listeners, stores
 	b.helper = &groupMover{
 		p: p, listeners: []*programs{p, b.second}, agents: agents, roles: []string{b.here.role, b.there.role, b.free}, inFlight: b.traffic.open.Load,
 	}
@@ -159,7 +163,6 @@ func (b *moveBench) startsAgain(t *testing.T, before *agent, sessionID string) *
 	require.Greater(t, claim.HolderEpoch, before.epoch)
 	next.role, next.epoch = before.role, claim.HolderEpoch
 	next.isHolder(t, b.p)
-	b.stores.agents = append(b.stores.agents, next)
 	return next
 }
 
@@ -197,7 +200,7 @@ func (b *moveBench) requireNothingLost(t *testing.T) {
 
 func (b *moveBench) newMover(t *testing.T, goal rolelease.Side) *rolemove.Mover {
 	t.Helper()
-	listeners, err := listenerside.New(testwait.Context(t), b.stores.listeners, rolemove.SideOptions{
+	ctx, options := testwait.Context(t), rolemove.SideOptions{
 		Group: contracts.CutoffRest, Dispatch: dispatchIdentity, Now: time.Now,
 		Public: func(project string) rolelease.Answer {
 			if project == privateProject {
@@ -205,10 +208,15 @@ func (b *moveBench) newMover(t *testing.T, goal rolelease.Side) *rolemove.Mover 
 			}
 			return rolelease.Yes
 		},
-	})
+	}
+	listeners, err := listenerside.New(ctx, b.listeners, options)
+	require.NoError(t, err)
+	service, err := serviceside.New(ctx, b.stores, b.stores, options)
+	require.NoError(t, err)
+	notes, err := serviceside.NewNotes(ctx, b.stores)
 	require.NoError(t, err)
 	return &rolemove.Mover{
-		Notes: moveNotes{b.stores}, Listener: listeners, Service: serviceSide{b.stores},
+		Notes: notes, Listener: listeners, Service: service,
 		State: rolemove.State{Group: bus.RoleGroupRest, Goal: goal, Key: bytes.Repeat([]byte{7}, 32)},
 	}
 }
