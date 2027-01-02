@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Map, Scratch, copy_program, engine_program, program, program_at, time};
+use common::{Map, Scratch, copy_program, engine_program, names, program, program_at, time};
 use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Question};
 use incremental::world::{World, digest};
