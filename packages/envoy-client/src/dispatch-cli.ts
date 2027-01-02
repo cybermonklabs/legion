@@ -23,7 +23,6 @@ import {
   DRY_RUN_DEADLINE_MS,
   defined,
 } from "./dispatch-commands/context";
-import { resolveIssueDocumentId } from "./dispatch-commands/document-targets";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
@@ -500,21 +499,25 @@ export async function runDispatchCli(
 
   const architect = architectCommand(argv);
   if (architect !== undefined) {
-    return await runArchitectCommand(architect, argv, rawEnv, {
+    return await runArchitectCommand(architect, argv, {
       stdout: (text) => io.stdout(text),
       stderr: (text) => io.stderr(text),
-      documentId: async (issue, reference) => {
-        const agent = isLauncherManaged(rawEnv) ? await launcherIdentity(rawEnv) : undefined;
-        if (agent !== undefined) env["DISPATCH_SESSION_ID"] = agent.session;
-        const resolved = await unhostedDispatch(env, architect);
-        if ("problem" in resolved) throw new Error(resolved.problem);
+      dispatch: async () => {
+        const managed = await managedDispatchSession(rawEnv);
+        if ("problem" in managed) return managed;
+        const program = ledgerHost();
+        const hostless =
+          managed.session === undefined ? program === undefined : programWithoutPlugin(program);
+        const session = callSession(hostless, program, env, managed.session);
+        if ("problem" in session) return session;
+        const resolved = await callDispatch(session, env, { cwd: io.cwd, command: architect });
+        for (const warning of resolved.warnings) io.stderr(`${warning}\n`);
+        if ("problem" in resolved) return resolved;
         const { url, credential } = resolved.config;
-        const client = new DispatchClient(url, credential, dispatchFetch(credential), {
+        return new DispatchClient(url, credential, dispatchFetch(credential), {
           userAgent: io.userAgent,
         });
-        return await resolveIssueDocumentId(client, issue, reference);
       },
-      fetchImpl: io.fetchImpl,
     });
   }
 

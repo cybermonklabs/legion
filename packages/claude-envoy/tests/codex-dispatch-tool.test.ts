@@ -534,9 +534,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     )
     expect(dispatchToolRefusal(["issue", "blocker"])).toContain('"issue blocker"')
     for (const name of ["issue close", "plan register", "task take"]) {
-      expect(dispatchToolRefusal([...name.split(" "), "--issue", "DSP-1"])).toMatch(
-        new RegExp(`"${name}" is not allowed .* key of a process that Legion started`),
-      )
+      expect(dispatchToolRefusal([...name.split(" "), "--issue", "DSP-1"]), name).toBeUndefined()
     }
 
     expect(dispatchToolRefusal(["proxy", "--socket", "/tmp/x.sock", "--", "true"])).toContain(
