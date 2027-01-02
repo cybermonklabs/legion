@@ -6,6 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -337,7 +341,23 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	beforePush := fmt.Sprintf("%040x", 350)
 	requireDatabaseInCI(t)
 	statements := &windowStatements{}
-	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	database := storetest.Open(t)
+	var waitTrace *storetest.SentStatements
+	var waitObserver *pgx.ConnConfig
+	if cold && open == verdictTimePRCount {
+		waitTrace = storetest.TimedSentStatements()
+		waitObserver = database.Pool.Config().ConnConfig.Copy()
+		waitObserver.Tracer = nil
+		database = storetest.SentStore(t, database, waitTrace, func(config *pgxpool.Config) {
+			config.ConnConfig.Tracer = statements
+			config.ConnConfig.RuntimeParams["log_min_duration_statement"] = "0"
+			config.ConnConfig.RuntimeParams["log_parameter_max_length"] = "0"
+			config.ConnConfig.RuntimeParams["log_parameter_max_length_on_error"] = "0"
+		})
+	} else {
+		database = storetest.TracedStore(t, database, statements)
+	}
+	r := newVerdictRigOn(t, database)
 	view := r.h.Evaluator.Bot.(mergebot.View)
 	view.Takes = new(mergebot.TakeCache)
 	r.h.Evaluator.Bot = view
@@ -390,7 +410,11 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		seed.fill(t, numbers)
 		seed.requireEqual(t, numbers)
 	}
-	r.h.Reconcile()
+	if waitTrace == nil {
+		r.h.Reconcile()
+	} else {
+		measureVerdictReconcileWaits(t, r.h, waitTrace, waitObserver)
+	}
 	if seed != nil {
 		seed.requireReconciled(t, numbers)
 	}
@@ -633,4 +657,192 @@ func decisionOf(t *testing.T, r *verdictRig, number int) (head, verdict, holders
 		words[i] = strconv.Itoa(n)
 	}
 	return head, verdict, strings.Join(words, ",")
+}
+
+type reconcileBackendWait struct {
+	PID          uint32  `json:"pid"`
+	Backend      string  `json:"backend"`
+	State        string  `json:"state"`
+	Type         string  `json:"type"`
+	Event        string  `json:"event"`
+	BlockingPIDs []int32 `json:"blocking_pids,omitempty"`
+}
+
+type reconcileWaitSample struct {
+	StartNS  int64                  `json:"start_ns"`
+	EndNS    int64                  `json:"end_ns"`
+	Backends []reconcileBackendWait `json:"backends"`
+}
+
+type reconcileWaitSamples struct {
+	Samples []reconcileWaitSample `json:"samples"`
+	Error   string                `json:"error,omitempty"`
+}
+
+func sampleReconcileWaits(ctx context.Context, conn *pgx.Conn, ready chan<- struct{}, done chan<- reconcileWaitSamples) {
+	result := reconcileWaitSamples{}
+	defer func() { done <- result }()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		started := time.Now()
+		rows, err := conn.Query(ctx, `
+			select pid, backend_type, coalesce(state, ''), coalesce(wait_event_type, ''), coalesce(wait_event, ''),
+				case when wait_event_type = 'Lock' then pg_blocking_pids(pid) else '{}'::integer[] end
+			from pg_stat_activity where pid <> pg_backend_pid() and
+				(datname = current_database() or backend_type in ('checkpointer', 'background writer', 'walwriter'))
+			order by pid`)
+		var backends []reconcileBackendWait
+		if err == nil {
+			for rows.Next() {
+				var backend reconcileBackendWait
+				if err = rows.Scan(&backend.PID, &backend.Backend, &backend.State, &backend.Type, &backend.Event, &backend.BlockingPIDs); err != nil {
+					rows.Close()
+					break
+				}
+				backends = append(backends, backend)
+			}
+			if err == nil {
+				err = rows.Err()
+			}
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				result.Error = err.Error()
+			}
+			return
+		}
+		result.Samples = append(result.Samples, reconcileWaitSample{started.UnixNano(), time.Now().UnixNano(), backends})
+		if len(result.Samples) == 1 {
+			close(ready)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+type reconcileWireExchange struct {
+	PID        uint32                     `json:"pid"`
+	Connection int                        `json:"connection"`
+	Kind       string                     `json:"kind"`
+	StartNS    int64                      `json:"start_ns"`
+	EndNS      int64                      `json:"end_ns"`
+	ClientNS   int64                      `json:"client_ns"`
+	Phases     []storetest.RoundTripPhase `json:"phases,omitempty"`
+	Prepared   []string                   `json:"prepared,omitempty"`
+	Statements []string                   `json:"statements,omitempty"`
+	Failed     []string                   `json:"failed,omitempty"`
+	Refusals   int                        `json:"refusals,omitempty"`
+}
+
+func reconcileExchanges(sent *storetest.SentStatements, from, count int) []reconcileWireExchange {
+	trips := sent.RoundTripsSince(from)
+	out := make([]reconcileWireExchange, 0, count)
+	for _, trip := range trips[:count] {
+		if trip.Kind == storetest.RoundTripStartup {
+			continue
+		}
+		x := reconcileWireExchange{PID: trip.BackendPID, Connection: trip.Connection, Kind: string(trip.Kind),
+			StartNS: trip.StartedNS, EndNS: trip.FinishedNS, ClientNS: trip.ElapsedNS, Phases: trip.ServerPhases,
+			Prepared: trip.Prepared, Refusals: len(trip.Refused)}
+		for _, statement := range trip.Statements {
+			x.Statements = append(x.Statements, statement.SQL)
+			if statement.Failed {
+				x.Failed = append(x.Failed, statement.SQL)
+			}
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+func saveReconcileBlockProfile(t *testing.T, dir, name string) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeErr := pprof.Lookup("block").WriteTo(file, 0)
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		t.Fatalf("write %s: write %v, close %v", name, writeErr, closeErr)
+	}
+}
+
+func measureVerdictReconcileWaits(t *testing.T, h *mergewindowtest.Harness, sent *storetest.SentStatements, config *pgx.ConnConfig) {
+	t.Helper()
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		t.Fatal("reconcile wait diagnostic needs TEST_UNDECLARED_OUTPUTS_DIR")
+	}
+	var logDuration string
+	if err := h.Store.Pool.QueryRow(t.Context(), `show log_min_duration_statement`).Scan(&logDuration); err != nil || (logDuration != "0" && logDuration != "0ms") {
+		t.Fatalf("the measured connection log_min_duration_statement is %q, want 0: %v", logDuration, err)
+	}
+	observer, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("open reconciliation wait observer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan reconcileWaitSamples, 1)
+	var joined bool
+	defer func() {
+		cancel()
+		if !joined {
+			<-done
+		}
+		_ = observer.Close(context.Background())
+	}()
+	ready := make(chan struct{})
+	go sampleReconcileWaits(ctx, observer, ready, done)
+	select {
+	case <-ready:
+	case early := <-done:
+		joined = true
+		t.Fatalf("reconciliation wait observer stopped before its first sample: %s", early.Error)
+	}
+
+	controlStart := sent.RoundTripCount()
+	h.Exec(`select pg_sleep(0.12) /* verdict_reconcile_wait_control */`)
+	controlTrips := sent.RoundTripCount() - controlStart
+	saveReconcileBlockProfile(t, dir, "verdict-reconcile-before-block.pprof")
+
+	reconcileStart := sent.RoundTripCount()
+	began := time.Now()
+	func() {
+		runtime.SetBlockProfileRate(int(25 * time.Microsecond))
+		defer runtime.SetBlockProfileRate(0)
+		h.Reconcile()
+	}()
+	finished := time.Now()
+	reconcileTrips := sent.RoundTripCount() - reconcileStart
+	cancel()
+	waits := <-done
+	joined = true
+	saveReconcileBlockProfile(t, dir, "verdict-reconcile-after-block.pprof")
+
+	out, err := os.Create(filepath.Join(dir, "verdict-reconcile-waits.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := struct {
+		StartNS       int64                   `json:"start_ns"`
+		EndNS         int64                   `json:"end_ns"`
+		WallNS        int64                   `json:"wall_ns"`
+		Control       []reconcileWireExchange `json:"control"`
+		Exchanges     []reconcileWireExchange `json:"exchanges"`
+		Waits         reconcileWaitSamples    `json:"waits"`
+		RecorderBlind []string                `json:"recorder_blind"`
+	}{began.UnixNano(), finished.UnixNano(), finished.Sub(began).Nanoseconds(),
+		reconcileExchanges(sent, controlStart, controlTrips), reconcileExchanges(sent, reconcileStart, reconcileTrips), waits, sent.Blind()}
+	encodeErr := json.NewEncoder(out).Encode(data)
+	closeErr := out.Close()
+	if encodeErr != nil || closeErr != nil {
+		t.Fatalf("save reconciliation wait evidence: encode %v, close %v", encodeErr, closeErr)
+	}
+	t.Logf("wrote the reconciliation wait diagnostic: exchanges=%d samples=%d wall_ns=%d",
+		len(data.Exchanges), len(waits.Samples), data.WallNS)
 }

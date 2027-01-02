@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
@@ -27,12 +28,16 @@ const PoolPing = "-- ping"
 const writeOracleMark = "/* dispatch write oracle */"
 
 type SentStatements struct {
+	timeRoundTrips bool
 	mu             sync.Mutex
 	sent           []SentStatement
 	trips          []RoundTrip
 	blind          []string
 	nextConnection int
 }
+
+// TimedSentStatements also records each wire exchange's client clock and PostgreSQL backend PID.
+func TimedSentStatements() *SentStatements { return &SentStatements{timeRoundTrips: true} }
 
 type RoundTripKind string
 
@@ -43,7 +48,17 @@ const (
 	RoundTripFunction RoundTripKind = "function"
 )
 
+type RoundTripPhase struct {
+	Kind string `json:"kind"`
+	SQL  string `json:"sql"`
+}
+
 type RoundTrip struct {
+	BackendPID      uint32           `json:",omitempty"`
+	StartedNS       int64            `json:",omitempty"`
+	FinishedNS      int64            `json:",omitempty"`
+	ElapsedNS       int64            `json:",omitempty"`
+	ServerPhases    []RoundTripPhase `json:",omitempty"`
 	Kind            RoundTripKind
 	Connection      int
 	ApplicationName string
@@ -233,6 +248,7 @@ func (r *SentStatements) RoundTripsSince(from int) []RoundTrip {
 		trip.Statements = slices.Clone(trip.Statements)
 		trip.Prepared = slices.Clone(trip.Prepared)
 		trip.Refused = slices.Clone(trip.Refused)
+		trip.ServerPhases = slices.Clone(trip.ServerPhases)
 	}
 	return trips
 }
@@ -304,6 +320,7 @@ const (
 const copyEnd byte = 'c'
 
 type sent struct {
+	sentAt    time.Time
 	kind      byte
 	name      string
 	statement string
@@ -328,6 +345,9 @@ type sentPortal struct {
 }
 
 type sendingConn struct {
+	backendPID      uint32
+	tripStarted     time.Time
+	writeAt, readAt time.Time
 	net.Conn
 	recorder       *SentStatements
 	mu             sync.Mutex
@@ -381,6 +401,9 @@ func (c *sendingConn) readWritten(p []byte) {
 	if c.lost {
 		return
 	}
+	if c.recorder.timeRoundTrips {
+		c.writeAt = time.Now()
+	}
 	c.written = append(c.written, p...)
 	for !c.lost {
 		if !c.started {
@@ -426,7 +449,11 @@ func (c *sendingConn) readWritten(p []byte) {
 			return
 		}
 		c.written = c.written[length:]
+		prior := len(c.waiting)
 		c.sentMessage(kind, body)
+		if c.recorder.timeRoundTrips && len(c.waiting) > prior {
+			c.waiting[prior].sentAt = c.writeAt
+		}
 	}
 }
 
@@ -435,6 +462,9 @@ func (c *sendingConn) readAnswered(p []byte) {
 	defer c.mu.Unlock()
 	if c.lost {
 		return
+	}
+	if c.recorder.timeRoundTrips {
+		c.readAt = time.Now()
 	}
 	c.answered = append(c.answered, p...)
 	for !c.lost {
@@ -563,6 +593,9 @@ func (c *sendingConn) copyMayStart() bool {
 
 func (c *sendingConn) answer(kind byte, body []byte) {
 	if !c.greeted {
+		if c.recorder.timeRoundTrips && kind == 'K' && len(body) >= 4 {
+			c.backendPID = binary.BigEndian.Uint32(body[:4])
+		}
 		if kind == 'Z' {
 			c.greeted = true
 			c.endTrip(RoundTripStartup)
@@ -588,6 +621,7 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 		c.nextPreparedID++
 		c.prepared[head.name] = sentPrepared{query: head.query, oids: head.oids, id: c.nextPreparedID}
 		c.listPrepared(head.query, c.nextPreparedID)
+		c.tracePhase("parse", head.query)
 		c.done()
 	case kind == '2' && head.kind == 'B':
 		statement, known := c.prepared[head.statement]
@@ -595,6 +629,7 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			c.lose(fmt.Sprintf("a BindComplete for the statement %q, which the server never acknowledged preparing", head.statement))
 			return
 		}
+		c.tracePhase("bind", statement.query)
 		c.portals[head.name] = sentPortal{
 			SentStatement: SentStatement{SQL: statement.query, oids: statement.oids, formats: head.formats, values: head.values},
 			preparedID:    statement.id,
@@ -629,12 +664,16 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			c.lose(fmt.Sprintf("the server ran the portal %q, which it never acknowledged binding", head.name))
 			return
 		}
+		c.tracePhase("execute", portal.SQL)
 		c.record(portal.SentStatement)
 		c.done()
 	case (kind == 'C' || kind == 'I') && head.kind == 'Q':
-		if strings.HasPrefix(head.query, writeOracleMark) {
+		if !c.recorder.timeRoundTrips && strings.HasPrefix(head.query, writeOracleMark) {
 			c.rows, c.maxColumn, c.resultBytes, c.unlisted = 0, 0, 0, true
 			return
+		}
+		if len(c.trip.ServerPhases) == 0 {
+			c.tracePhase("statement", head.query)
 		}
 		c.record(SentStatement{SQL: head.query})
 	case kind == 'V' && head.kind == 'F':
@@ -704,12 +743,27 @@ func (c *sendingConn) record(statement SentStatement) {
 	c.trip.Statements = append(c.trip.Statements, statement)
 }
 
+func (c *sendingConn) tracePhase(kind, sql string) {
+	if c.recorder.timeRoundTrips {
+		c.trip.ServerPhases = append(c.trip.ServerPhases, RoundTripPhase{Kind: kind, SQL: sql})
+	}
+}
+
 func (c *sendingConn) endTrip(kind RoundTripKind) {
 	if c.unlisted {
 		c.unlisted = false
 		return
 	}
 	c.trip.Kind = kind
+	if c.recorder.timeRoundTrips {
+		c.trip.BackendPID = c.backendPID
+		if !c.tripStarted.IsZero() {
+			c.trip.StartedNS = c.tripStarted.UnixNano()
+			c.trip.FinishedNS = c.readAt.UnixNano()
+			c.trip.ElapsedNS = c.readAt.Sub(c.tripStarted).Nanoseconds()
+			c.tripStarted = time.Time{}
+		}
+	}
 	c.recorder.mu.Lock()
 	c.recorder.trips = append(c.recorder.trips, c.trip)
 	c.recorder.mu.Unlock()
@@ -718,6 +772,9 @@ func (c *sendingConn) endTrip(kind RoundTripKind) {
 }
 
 func (c *sendingConn) done() {
+	if c.recorder.timeRoundTrips && c.tripStarted.IsZero() {
+		c.tripStarted = c.waiting[0].sentAt
+	}
 	c.waiting = c.waiting[1:]
 }
 
