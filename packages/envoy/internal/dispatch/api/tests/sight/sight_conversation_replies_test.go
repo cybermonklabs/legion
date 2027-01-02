@@ -778,7 +778,7 @@ func TestNoDeliveryEventNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	const asked = "session-that-a-hidden-one-replaces"
 	listener := apitest.NewRoleRouteListener(t)
-	var f *testserver.SightFixture
+	var f *routedrives.SightFixture
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
@@ -794,7 +794,7 @@ func TestNoDeliveryEventNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 		listener.Serve(w, r)
 	}))
 	testcleanup.Add(t, front.Close)
-	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+	f = routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Register: apptest.RegisterModules, EnvoyURL: front.URL, EnvoyTimeout: apitest.PastAnyRun, Relay: true,
 	}), nil)
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, asked, apitest.SightSeen)

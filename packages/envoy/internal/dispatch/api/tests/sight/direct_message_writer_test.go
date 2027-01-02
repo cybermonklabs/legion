@@ -559,7 +559,7 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 
 // plantMovedConversation stores conversation's first message, by the hidden agent, and its answer as the older build did, and runs
 // the copy that keeps both as comments.
-func plantMovedConversation(t *testing.T, f *testserver.SightFixture, conversation messageConversation, session string) {
+func plantMovedConversation(t *testing.T, f *routedrives.SightFixture, conversation messageConversation, session string) {
 	t.Helper()
 	execute := func(what, statement string, args ...any) {
 		apitest.SeedExec(t, f.Rig.Database, what, statement, args...)
