@@ -11,6 +11,7 @@ const usage = `agent-rollout-staging.ts: the calls of agent-rollout.sh on stagin
   agent-rollout-staging.ts restart AGENT N
   agent-rollout-staging.ts records AGENT DIR
   agent-rollout-staging.ts lose ISSUE [ROLE...]|all
+  agent-rollout-staging.ts forget ISSUE
   agent-rollout-staging.ts pause on|off ISSUE
   agent-rollout-staging.ts end-pod ISSUE
   agent-rollout-staging.ts conversation ISSUE AGENT
@@ -348,6 +349,8 @@ async function call([verb, ...words]: string[]): Promise<unknown> {
       return staging(two, "do", two, "daemon", one === "on" ? "pause" : "resume");
     case "end-pod":
       return staging(one, "do", one, "suspend-pod");
+    case "forget":
+      return staging(one, "do", one, "lose-conversations");
     case "conversation":
       return staging(one, "read", one, "conversation", two);
     case "work": {
