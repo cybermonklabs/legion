@@ -7,13 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const repositoryRoot = "../../../../.."
@@ -75,11 +72,12 @@ func senderPredicates(t *testing.T, base []byte) []byte {
 // If this test fails because it is brittle, delete it.
 func TestTheBaseSkipsWhereGuardSkipsSays(t *testing.T) {
 	t.Parallel()
-	pin, checkout := pinnedCommit(t), testcheckout.Dir(t)
+	pin := pinnedCommit(t)
+	base := archivedBase(t, pin)
 	files := map[string][]byte{}
 	for _, skip := range GuardSkips {
 		if files[skip.File] == nil {
-			files[skip.File] = gitBlob(t, checkout, pin, basePackages+skip.File)
+			files[skip.File] = readBaseFile(t, base, basePackages+skip.File)
 		}
 		if held := bytes.Count(files[skip.File], []byte(skip.Source)); held != skip.Count {
 			t.Errorf("%s: %s at %s holds %s %d times, want %d: read the base's senders again", skip.Site, skip.File, pin, skip.Source, held, skip.Count)
@@ -90,10 +88,10 @@ func TestTheBaseSkipsWhereGuardSkipsSays(t *testing.T) {
 func TestTheFrozenBaseCopiesNameThePin(t *testing.T) {
 	t.Parallel()
 	pin := pinnedCommit(t)
-	checkout := testcheckout.Dir(t)
+	base := archivedBase(t, pin)
 	t.Run("the archived TypeScript readers", func(t *testing.T) {
 		t.Parallel()
-		requireArchivedBaseCopies(t, checkout, pin)
+		requireArchivedReaders(t, base, pin)
 	})
 	for _, c := range frozenCopies(t) {
 		t.Run(c.name, func(t *testing.T) {
@@ -102,7 +100,7 @@ func TestTheFrozenBaseCopiesNameThePin(t *testing.T) {
 				t.Fatalf("%s names commit %s, but %s in %s is %s: copy %s again from the pin and name it",
 					c.name, c.commit, pinName, pinsFile, pin, c.base)
 			}
-			want := c.want(t, gitBlob(t, checkout, pin, c.base))
+			want := c.want(t, readBaseFile(t, base, c.base))
 			if got, wanted := sha256.Sum256(c.copied), sha256.Sum256(want); got != wanted {
 				t.Fatalf("%s (sha256 %x) is not %s at %s (sha256 %x, as the copy holds it); %s",
 					c.name, got, c.base, pin, wanted, firstDifference(c.copied, want))
@@ -209,28 +207,13 @@ func readRepositoryFile(t *testing.T, path string) []byte {
 	return data
 }
 
-func gitBlob(t *testing.T, dir, commit, path string) []byte {
+func readBaseFile(t *testing.T, base, path string) []byte {
 	t.Helper()
-	cmd := gitCommand(dir, "cat-file", "blob", commit+":"+path)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	data, err := os.ReadFile(filepath.Join(base, path))
 	if err != nil {
-		t.Fatalf("git cannot read %s at %s in the checkout of %s (%v: %s); a clone that does not hold the pin cannot run this test",
-			path, commit, dir, err, strings.TrimSpace(stderr.String()))
+		t.Fatalf("read the archived base's %s: %v", path, err)
 	}
-	return out
-}
-
-func gitCommand(dir string, args ...string) *exec.Cmd {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "GIT_") {
-			cmd.Env = append(cmd.Env, entry)
-		}
-	}
-	return cmd
+	return data
 }
 
 func firstDifference(got, want []byte) string {

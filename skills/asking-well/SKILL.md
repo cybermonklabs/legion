@@ -28,6 +28,6 @@ Use a template if it helps. Different situations need different templates:
 
 - **You are stuck.** What are you working on? What problem are you facing? Why are you stuck?
 - **You need a decision.** What is the situation? What is the background? What do you think? What do you recommend?
-- **You need the person to do something.** Ask a person to act only when no agent credential, the person's own login through the broker included, can do it. What must they do? Where? Why is it needed, not only for this task but in the bigger picture: what are you trying to accomplish?
+- **You need the person to do something.** Ask a person to act only when neither an agent credential nor the broker route in `skill://using-dispatch` can do it. What must they do? Where? Why is it needed, not only for this task but in the bigger picture: what are you trying to accomplish?
 
 Put the question in the spec as an ask block. `dispatch doc-edit --help` shows how to write one. If no document fits, use `dispatch ask`.

@@ -1168,6 +1168,7 @@ one, may have the post, so the comment says that Dispatch does not know. The com
 An expiry notice ends each attempt without a reply that holds the envelope of the kept copy, also one that reads `sent`.
 There a session that held the role can have the post, and no read was recorded, so the comment says just that (`rolesend.KeptEnd`).
 The relay does the same where it records the send only after the notice was read (`keptDeliveryExpired`).
+At `DISPATCH_ROLE_DELIVERY=listener` the listener gives no such notice for a post that was sent to a holder, because that send names the role and not the post: the attempt stays `sent`.
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
 Dispatch does not know, whatever the last answer was.
 So the intent of a role's post
@@ -1268,6 +1269,19 @@ No message of that send was stored.
 The role service keeps its own `too_large` under the message's id for a role that it serves itself, and answers a repeat under that id with it.
 So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
 An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
+
+At `DISPATCH_SESSION_DELIVERY=envoy`, `dispatchenvoy.Direct` stands where the listener's `Client` stands at `listener`, and no other code of Dispatch asks for the setting but the outbox's question about a private copy.
+`Direct` sends a message to a session in two steps: it asks the endpoint `sends_resolve`, which judges the message and acts on nothing, and then stores the message itself.
+It stores the envelope that the listener's route would build, under the same publication id, so a message that is tried at each value has one copy for its session (`envoybus.SessionSendMsgID`).
+A message that the endpoint refuses as a request goes once more with its payload left out, and the refusal of that copy ends it: the endpoint gives a message that is too large no code of its own.
+A send for a role goes to the role service, or at `DISPATCH_ROLE_DELIVERY=listener` to the listener's route, which answers it with 503.
+
+The stream gives a session whatever lies on its subject, so an item of a private project is judged before it is stored.
+A direct message names its project to `sends_resolve`, which answers `outside_projects` for a session without it.
+The outbox's own copies to a claimant, an author and a follower need no wake, so the outbox asks about them alone, and only where the event's project is private when the batch reads it (`PrivateCopyRefusal`).
+It asks on a goroutine of its own for each copy, so a slow answer holds back that copy's chain and no other.
+A session that may not have the copy, or that Envoy does not know, stands in `refused_destinations`; an ask without an answer fails the copy, and the event is tried again.
+A private message to a session that Envoy does not know is the exception: it is queued on the stream.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a

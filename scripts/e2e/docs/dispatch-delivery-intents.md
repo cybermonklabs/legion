@@ -180,6 +180,9 @@ So each of the five also reads the role service's own count, `envoy_role_service
 
 The four `native` cases are about a session that is not one of the two.
 The driver starts `fixturesessions` for it at the case's start and stops it at the end, with the topics, projects and delivery modes that the case needs.
+The first three run with `DISPATCH_SESSION_DELIVERY=envoy`, where Dispatch reaches sessions through NATS alone.
+Dispatch's `ENVOY_URL` is then a proxy of the driver's, which passes on the read of who holds a role and refuses and records every other request.
+A recorded request fails the case.
 
 - `native-running` — `dintents-running` follows an issue; the person sends it a direct message, comments mentioning it, and comments on the issue that it follows
 

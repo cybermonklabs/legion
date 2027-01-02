@@ -152,6 +152,12 @@ func DispatchEndpointsReplyPrefix(machineID string) string {
 	return DispatchReplyPrefix(machineID) + ".endpoints"
 }
 
+// DispatchPublisherReplyPrefix is where the stream acknowledges what Dispatch's own publisher stores
+// (envoybus.ConnectPublisher).
+func DispatchPublisherReplyPrefix(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".publisher"
+}
+
 func KVWrite(bucket string) []string {
 	stream := kvStream + bucket
 	return []string{

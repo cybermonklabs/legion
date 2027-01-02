@@ -19,8 +19,8 @@
 //
 // The script holds every other process - NATS, the broker that answers its auth callout, the
 // listener, the OIDC issuer, the two sessions' presence - except Envoy's role service, which the
-// cases about a role stop and start again here, and the third session of a native case. It hands this driver the environment
-// Dispatch runs with as a JSON object in DELIVERY_INTENTS_E2E_DISPATCH_ENV, which is the whole of
+// cases about a role stop and start again here, and the third session of a native case. It hands this
+// driver the environment Dispatch runs with as a JSON object in DELIVERY_INTENTS_E2E_DISPATCH_ENV, which is the whole of
 // that process's environment. Dispatch is the driver's because every case kills it at a moment
 // only the driver knows: right after a write's answer, or once the server has logged that it holds
 // a write before its commit. Each start serves on a copy of the one listening socket the script's
@@ -384,6 +384,9 @@ async function storedNative(
     const fault = copiesDiffer(marker, want);
     return fault === undefined ? [] : [`${marker}: ${fault}`];
   });
+  if (askedOfTheListener.length > 0) {
+    faults.push(`Dispatch asked the listener for ${[...new Set(askedOfTheListener)].join(", ")}`);
+  }
   return faults.length === 0 ? undefined : faults.join("; ");
 }
 
@@ -676,6 +679,25 @@ function recordPid(file: string, started: Bun.Subprocess): void {
   renameSync(`${file}.tmp`, file);
 }
 
+const overEnvoy = new Set(["native-running", "native-stopped", "native-private"]);
+let sessionsOverEnvoy = overEnvoy.has(onlyCase);
+
+const askedOfTheListener: string[] = [];
+const rolesAlone = Bun.serve({
+  fetch: (request) => {
+    const { pathname, search } = new URL(request.url);
+    if (request.method === "GET" && pathname.startsWith("/v1/roles/")) {
+      const headers = new Headers(request.headers);
+      headers.delete("host");
+      return fetch(new URL(`${pathname}${search}`, dispatchEnv.ENVOY_URL), { headers });
+    }
+    askedOfTheListener.push(`${request.method} ${pathname}`);
+    return new Response("this run serves Dispatch the roles alone", { status: 503 });
+  },
+  hostname: "127.0.0.1",
+  port: 0,
+});
+
 function spawnDispatch(extra: Record<string, string>): Bun.Subprocess {
   const log = openSync(dispatchLogFile, "a");
   const env = {
@@ -683,6 +705,9 @@ function spawnDispatch(extra: Record<string, string>): Bun.Subprocess {
     ...(mode === "timing"
       ? {}
       : { DISPATCH_PRIVATE_SWITCH: privateProject, DISPATCH_ROLE_DELIVERY: "service" }),
+    ...(sessionsOverEnvoy
+      ? { DISPATCH_SESSION_DELIVERY: "envoy", ENVOY_URL: rolesAlone.url.origin }
+      : {}),
     ...extra,
   };
   const started = Bun.spawn(
@@ -1088,6 +1113,10 @@ async function runCase(name: string, body: () => Promise<string | undefined>): P
   const started = Date.now();
   let failure: string | undefined;
   try {
+    if (sessionsOverEnvoy !== overEnvoy.has(name)) {
+      sessionsOverEnvoy = overEnvoy.has(name);
+      await restartDispatch();
+    }
     failure = await body();
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
@@ -1885,6 +1914,7 @@ console.log(
   `summary: ${results.filter((result) => result.ok).length} ok, ${failed.length} FAIL${failed.length === 0 ? "" : ` (${failed.join(", ")})`}`
 );
 await killDispatch();
+rolesAlone.stop(true);
 await stopRoleService();
 await stopSession();
 await nats.close();

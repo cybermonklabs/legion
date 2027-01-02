@@ -58,6 +58,8 @@
 #   native-private             a comment on an issue of a private project that mentions two
 #                              sessions: one copy for the one whose rights name the project, none
 #                              for the other
+#   The three above run at DISPATCH_SESSION_DELIVERY=envoy, and Dispatch asks the listener for no
+#   more than the holder of a role.
 #   native-role                two messages to a role whose holder takes asides alone: one copy of
 #                              the aside, and the steer fails with the name of the holder
 #

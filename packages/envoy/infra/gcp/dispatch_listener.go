@@ -40,6 +40,10 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 	if s.listenerSharedToken {
 		values = append(values, secretEnv("ENVOY_API_TOKEN", listenerSecret, "ENVOY_API_TOKEN"))
 	}
+	values = append(values, valueEnv(bus.NoSessionConsumerGrantEnvVar, "true"))
+	if s.dispatchEndpoints {
+		values = append(values, valueEnv("ENVOY_DISPATCH_ENDPOINTS", "on"))
+	}
 	return values, nil
 }
 
