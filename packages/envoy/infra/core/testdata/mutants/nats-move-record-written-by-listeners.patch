@@ -4,7 +4,7 @@
 # must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/containment/listener-write-refused
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -160,7 +160,7 @@
+@@ -169,7 +169,7 @@
  		family(kvSubjects+bus.RoleGroupsBucket+".>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
  		family(kvSubjects+bus.RoleGroupsCopyBucket+".>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
  		family(kvSubjects+bus.RoleGroupsBucket+".proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
@@ -15,21 +15,21 @@
  	}
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -153,6 +153,7 @@
+@@ -151,6 +151,7 @@
  	grant.Publish = append(grant.Publish, Presence()...)
  	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
  	grant.Publish = append(grant.Publish, TransferReads()...)
 +	grant.Publish = append(grant.Publish, kvSubjects+native.TransfersBucket+".>")
- 	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
+ 	grant.Publish = append(grant.Publish, successorsRead(machineID)...)
+ 	grant.Publish = append(grant.Publish, RolesTogether)
  	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
- 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -371,6 +371,7 @@
+@@ -384,6 +384,7 @@
  		}
  	}
  
 +	b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, kvKeys+native.TransfersBucket+".>", Response{})
  	for _, call := range natsgrant.SessionMove().Publish {
- 		stream, _ := jsNames(call)
- 		if keys, ok := strings.CutPrefix(call, kvKeys); ok {
+ 		if stream := calledStream(call); stream != "" {
+ 			b.service(holder(stream), MoveToolAccount, call, Response{})
