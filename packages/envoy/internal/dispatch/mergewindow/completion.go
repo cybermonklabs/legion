@@ -2,6 +2,7 @@ package mergewindow
 
 import (
 	"fmt"
+	"os"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -434,6 +435,15 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 					}
 				}
 				agree = agree && classes[k] >= 0 && classes[k] == classes[0]
+			}
+			if os.Getenv("TEST_TARGET") != "" || true {
+				for k, world := range worlds {
+					v, _ := verdictIn(world)
+					fmt.Fprintf(os.Stderr, "TRACE #%d world %d choices=%v class=%v kind=%v unread=%q holders=%v orig=%v origUnread=%q origAsked=%v\n", w.prs[i].Number, k, world.choices[:len(inputs)], classes[k], v.kind, unreadIn[k], holderNumbers(v), h.judged[m].kind, h.judged[m].unread.names, h.judged[m].asked)
+				}
+				for _, in := range inputs {
+					fmt.Fprintf(os.Stderr, "TRACE #%d input %q\n", w.prs[i].Number, in.key.name)
+				}
 			}
 			namedInAWorld := func(name string) bool {
 				for k := range worlds {
