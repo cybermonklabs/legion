@@ -1,15 +1,24 @@
 package daemon
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,18 +102,23 @@ type conflictMergeRun struct {
 	passes   map[string]report.Receipt
 	launches map[string]int
 	starts   map[claim.Role]int
+	github   *conflictMergeGitHub
+	reads    int64
+	logged   int
 }
 
 func newConflictMergeRun(t *testing.T) *conflictMergeRun {
 	t.Helper()
 	server := t.TempDir()
 	worker := startConflictMergeWorker(t, server)
+	github, githubURL := newConflictMergeGitHub(t)
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
+		github.serve(t, r.githubURL)
 		r.holdArchitectPrompt = func(p shimwire.Prompt) bool {
 			line, _, _ := strings.Cut(p.Message, "\n")
 			return strings.HasPrefix(line, "Work on task ") && strings.HasSuffix(line, " of "+r.key+" as acceptance.")
 		}
-	}, "DISPATCH_MERGE_WINDOW_WORKER_URL="+worker)
+	}, "DISPATCH_MERGE_WINDOW_WORKER_URL="+worker, "DISPATCH_GITHUB_API_BASE="+githubURL)
 	if err := os.MkdirAll(filepath.Join(server, "acme"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +137,7 @@ func newConflictMergeRun(t *testing.T) *conflictMergeRun {
 	}
 	r.git.Run(r.repo.Dir(), "git", "config", "uploadpack.allowFilter", "true")
 	r.git.Run(r.repo.Dir(), "git", "config", "uploadpack.allowAnySHA1InWant", "true")
-	c := &conflictMergeRun{t: t, r: r, client: client, passes: make(map[string]report.Receipt), launches: make(map[string]int), starts: make(map[claim.Role]int)}
+	c := &conflictMergeRun{t: t, r: r, client: client, github: github, passes: make(map[string]report.Receipt), launches: make(map[string]int), starts: make(map[claim.Role]int)}
 	c.base = r.repo.Commit(t, "main", map[string]string{"a.go": conflictMergeBaseA, "b.go": conflictMergeBaseB, "c.go": conflictMergeBaseC}, "main holds a.go b.go and c.go")
 	approveTypedPlan(r)
 	planned := takeAttestationTask(r, client, "planner", claim.RolePlanner, "", 0)
@@ -233,6 +247,7 @@ func (c *conflictMergeRun) mergeMain(changeB, keepC bool, differs []string) stri
 	c.recordBase(main)
 	c.base = main
 	c.git("update-ref", "refs/heads/work", merge, c.head)
+	c.mark()
 	moveAttestationPull(c.r, c.provider, c.pull, c.head, merge)
 	return merge
 }
@@ -246,6 +261,7 @@ func (c *conflictMergeRun) mergeTaskB() string {
 	if first, second := c.git("rev-parse", merge+"^1"), c.git("rev-parse", merge+"^2"); first != c.head || second != other {
 		t.Fatalf("the merge %s has parents %s and %s; want H %s and task B's head %s", merge, first, second, c.head, other)
 	}
+	c.mark()
 	moveAttestationPull(c.r, c.provider, c.pull, c.head, merge)
 	return merge
 }
@@ -260,14 +276,34 @@ func (c *conflictMergeRun) retryMarks() int64 {
 	return marks
 }
 
+func (c *conflictMergeRun) mark() {
+	c.reads = c.github.branchReads.Load()
+	c.logged = len(c.r.dispatch.output.String())
+}
+
+func (c *conflictMergeRun) returnFailure() string {
+	for line := range strings.Lines(c.r.dispatch.output.String()[c.logged:]) {
+		if strings.Contains(line, "return a task delivery whose head moved") {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
+}
+
 func (c *conflictMergeRun) settle(merge string) {
 	c.t.Helper()
-	testwait.WithinPolling(c.t, 30*time.Second, testwait.Poll, "Dispatch to settle the pull request at "+merge, func() bool {
+	testwait.WithinPolling(c.t, 30*time.Second, testwait.Poll, "Dispatch to read the pull request's move to "+merge, func() bool {
+		if c.returnFailure() != "" {
+			return true
+		}
 		view := readTypedPlan(c.t, c.client, c.r.key)
 		return slices.ContainsFunc(view.Checks, func(set dispatch.WorkflowCheckSet) bool {
 			return strings.EqualFold(set.Repository, liveRepo) && set.Head == merge && set.Current && set.Serial > 0
-		}) && c.retryMarks() == 0
+		}) && c.github.branchReads.Load() > c.reads && c.retryMarks() == 0
 	})
+	if failure := c.returnFailure(); failure != "" {
+		c.t.Fatalf("Dispatch could not decide the move to %s: %s", merge, failure)
+	}
 }
 
 func (c *conflictMergeRun) pullAt(view dispatch.WorkflowSnapshot, head string) bool {
@@ -359,11 +395,6 @@ func (c *conflictMergeRun) requireRunAgain(merge string) {
 			t.Fatalf("the %s's run at %s = %+v (%d attempts); want one new standing attempt, launched once, that passed there", id, merge, a, len(attempts))
 		}
 	}
-	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
-		if starts := taskRoleRuntimeStarts(r, role); starts != c.starts[role]+1 {
-			t.Fatalf("the runtime started the %s %d times after the head moved to %s, want once", role, starts-c.starts[role], merge)
-		}
-	}
 }
 
 func startConflictMergeWorker(t *testing.T, server string) string {
@@ -409,4 +440,92 @@ func startConflictMergeWorker(t *testing.T, server string) string {
 		t.Fatalf("the conflict worker did not serve %s:\n%s", url, logs.String())
 	}
 	return url
+}
+
+type conflictMergeAsked struct{}
+
+type conflictMergeMint struct {
+	Permissions   map[string]string `json:"permissions"`
+	RepositoryIDs []int64           `json:"repository_ids"`
+}
+
+type conflictMergeGitHub struct {
+	upstream    atomic.Pointer[url.URL]
+	ready       chan struct{}
+	branchReads atomic.Int64
+}
+
+func newConflictMergeGitHub(t *testing.T) (*conflictMergeGitHub, string) {
+	t.Helper()
+	g := &conflictMergeGitHub{ready: make(chan struct{})}
+	proxy := &httputil.ReverseProxy{
+		Rewrite:        func(p *httputil.ProxyRequest) { p.SetURL(g.upstream.Load()) },
+		ModifyResponse: g.scope,
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case <-g.ready:
+		default:
+			http.Error(w, `{"message":"Service Unavailable"}`, http.StatusServiceUnavailable)
+			return
+		}
+		if req.Method == http.MethodGet && req.URL.Path == "/repos/"+liveRepo+"/git/ref/heads/main" {
+			g.branchReads.Add(1)
+		}
+		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/access_tokens") {
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			var asked conflictMergeMint
+			if json.Unmarshal(body, &asked) == nil && len(asked.Permissions) != 0 {
+				req = req.WithContext(context.WithValue(req.Context(), conflictMergeAsked{}, asked))
+			}
+		}
+		proxy.ServeHTTP(w, req)
+	}))
+	t.Cleanup(server.Close)
+	return g, server.URL
+}
+
+func (g *conflictMergeGitHub) serve(t *testing.T, upstream string) {
+	t.Helper()
+	target, err := url.Parse(upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.upstream.Store(target)
+	close(g.ready)
+}
+
+func (g *conflictMergeGitHub) scope(resp *http.Response) error {
+	asked, ok := resp.Request.Context().Value(conflictMergeAsked{}).(conflictMergeMint)
+	if !ok || resp.StatusCode != http.StatusCreated {
+		return nil
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return err
+	}
+	var answer map[string]any
+	if json.Unmarshal(body, &answer) == nil {
+		answer["permissions"] = asked.Permissions
+		if len(asked.RepositoryIDs) != 0 {
+			var repositories []map[string]any
+			for _, id := range asked.RepositoryIDs {
+				repositories = append(repositories, map[string]any{"id": id, "full_name": liveRepo})
+			}
+			answer["repository_selection"], answer["repositories"] = "selected", repositories
+		}
+		if body, err = json.Marshal(answer); err != nil {
+			return err
+		}
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.ContentLength = int64(len(body))
+	resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	return nil
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	dispatchdelivery "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
@@ -121,6 +122,12 @@ func TestAConflictedMergeOfMainKeepsThePlannedPassesAndHoldsTheMergeForTheMerger
 			}
 			r.Settle(t)
 			r.requireDecisions(t, "rerun withheld after the carry of proof", merge, "rerun")
+			held, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, merge, mergewindowtest.Repo, r.base, apitest.SettlementPull)
+			if readiness := r.botReadiness(merge, held); err != nil || readiness.Ready || readiness.Reason != mergebot.LeftOutIssueResultsNotPassed ||
+				!slices.Equal(held.Failing, []string{"rerun"}) {
+				t.Fatalf("the bot reads pull request #%d at the merge %s as %+v on results failing %q (%v); want it left out on rerun alone",
+					apitest.SettlementPull, merge, readiness, held.Failing, err)
+			}
 
 			passed, observed := conflictMergeRerun(t, r, merge)
 			control := r.git(t, "commit-tree", r.tree(t, merge+"^{tree}", "a.go", conflictMergeMainA), "-p", r.reported, "-p", main, "-m", "The merge with main's a.go")
