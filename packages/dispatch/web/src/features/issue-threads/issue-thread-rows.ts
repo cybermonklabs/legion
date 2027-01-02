@@ -6,8 +6,6 @@ import type {
   CommentWithTrees,
   DispatchEvent,
   InboxRow,
-  MessageThreadRow,
-  MessageWithTrees,
   MyReplyRow,
   MyReplyThreadRow,
 } from "@legion/contracts";
@@ -52,8 +50,7 @@ export type AskSource = Pick<
 
 export type IssueThreadSource =
   | { readonly kind: "ask"; readonly row: AskSource }
-  | { readonly kind: "comment"; readonly row: CommentThreadRow }
-  | { readonly kind: "message"; readonly row: MessageThreadRow };
+  | { readonly kind: "comment"; readonly row: CommentThreadRow };
 
 export interface IssueThreadStream {
   readonly more: boolean;
@@ -115,8 +112,6 @@ function sourceId(source: IssueThreadSource): string {
       return source.row.id;
     case "comment":
       return source.row.comment.id;
-    case "message":
-      return source.row.message.id;
   }
 }
 
@@ -126,8 +121,6 @@ function sourceEntries(source: IssueThreadSource): string[] {
       return [source.row.id, ...(source.row.thread.replies ?? []).map((reply) => reply.id)];
     case "comment":
       return [source.row.comment.id, ...(source.row.replies ?? []).map((reply) => reply.id)];
-    case "message":
-      return [source.row.message.id, ...(source.row.replies ?? []).map((reply) => reply.id)];
   }
 }
 
@@ -183,23 +176,21 @@ export function withIssue(issue: IssueOfThreads, thread: MyReplyRow): MyReplyRow
   return { ...rest, ...checkInOf(issue, thread.thread_id) };
 }
 
-function postRow(
+function commentRow(
   issue: IssueOfThreads,
-  kind: "comment" | "message",
-  root: CommentWithTrees | MessageWithTrees,
-  replies: readonly (CommentWithTrees | MessageWithTrees)[] | null,
-  at: string
+  { comment: root, last_activity_at: at, replies }: CommentThreadRow
 ): MyReplyThreadRow {
   return {
+    ...(root.anchor === null ? {} : { anchor: root.anchor }),
     deleted_at: root.deleted_at ?? undefined,
     deleted_by: root.deleted_by ?? undefined,
     edited_at: root.edited_at ?? undefined,
     issue: { key: issue.key, title: issue.title },
-    kind,
+    kind: "comment",
     ...replyPrioritiesOf(issue),
     ...checkInOf(issue, root.id),
     read_through: at,
-    ref: buildIssuePath({ id: root.id, key: issue.key, kind }),
+    ref: buildIssuePath({ id: root.id, key: issue.key, kind: "comment" }),
     reply: lastTurn(root, replies, at),
     root_author: root.author,
     subject: firstLine(root.body),
@@ -285,19 +276,7 @@ export function inboxAskThread(issue: IssueOfThreads, ask: InboxRow, at: string)
 }
 
 export function issueThreadRow(issue: IssueOfThreads, source: IssueThreadSource): MyReplyThreadRow {
-  switch (source.kind) {
-    case "ask":
-      return askRow(issue, source.row);
-    case "comment": {
-      const { comment, last_activity_at, replies } = source.row;
-      const row = postRow(issue, "comment", comment, replies, last_activity_at);
-      return comment.anchor === null ? row : { ...row, anchor: comment.anchor };
-    }
-    case "message": {
-      const { last_activity_at, message, replies } = source.row;
-      return postRow(issue, "message", message, replies, last_activity_at);
-    }
-  }
+  return source.kind === "ask" ? askRow(issue, source.row) : commentRow(issue, source.row);
 }
 
 export function mergeIssueThreads(

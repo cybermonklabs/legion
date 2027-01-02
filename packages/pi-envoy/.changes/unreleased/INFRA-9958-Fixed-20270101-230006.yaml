@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Oh My Pi can reply to a shell command while it queues the output for the agent. On shutdown it stops the commands it started and waits for pending replies within the shutdown deadline.
+time: 2027-01-01T23:00:06Z
+custom:
+    Issue: INFRA-9958

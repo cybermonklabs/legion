@@ -310,7 +310,7 @@ func TestTheOldestUnsentAgeCountsADeliveryStillOwed(t *testing.T) {
 	message := rig.directMessage(t, session, "s-owed, while the listener is down.")
 	intent := requireCommittedIntents(t, rig.database, message, 1)[0]
 	awaitFailedTry(t, rig.database, intent.ID, 1)
-	event := eventOfPost(t, rig.database, "message.created", message)
+	event := eventOfPost(t, rig.database, "comment.created", message)
 	waitFor(t, "the message's event published", func() bool { return publishedAt(t, rig.database, event) != nil })
 	if _, err := rig.database.Pool.Exec(ctx, `update events set created_at = created_at - interval '1 hour' where id = $1`, event); err != nil {
 		t.Fatalf("put the message's event an hour back: %v", err)
@@ -329,48 +329,39 @@ func TestTheOldestUnsentAgeCountsADeliveryStillOwed(t *testing.T) {
 	})
 }
 
-// The gauge, the counts by destination and the oldest owed item leave out each delivery that a later
-// release sends, however old: one of a post that release wrote or carried, and both intents of an
-// attempt that an intent of each side names. This build's own delivery beside them counts.
-func TestTheOldestUnsentAgeLeavesOutALaterReleasesDeliveries(t *testing.T) {
+// The gauge counts a direct post that waits unsent, the one kind of comment with neither an issue
+// nor a document, so a condition that leaves such a comment's delivery out hides it.
+func TestTheOldestUnsentAgeCountsADirectPostThatWaits(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterRaced: answersStored}, nil))
-	unsent := newOldestUnsent(clocktest.New(time.Now()))
-	requireAge := func(state string, want int64, at time.Time) {
-		t.Helper()
-		if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where published_at is null`); err != nil {
-			t.Fatalf("publish the events: %v", err)
-		}
-		fake := clocktest.New(at)
-		unsent.clock = fake
-		unsent.readAt(ctx, rig.database.Pool, fake.Now())
-		requireOldestUnsent(t, unsent, want, true, state)
+	const session = "s-direct"
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{session: answersOutage}, nil))
+	post := rig.directPost(t, session, "s-direct, while nothing sends.")
+	intent := requireCommittedIntents(t, rig.database, post, 1)[0]
+	var direct bool
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select c.direct_session_id = $2 and c.issue_key is null and c.artifact_id is null and d.state = 'pending'
+		from comments c join comment_deliveries d on d.comment_id = c.id
+		where c.id = $1
+	`, post, session).Scan(&direct); err != nil || !direct || intent.PostKind != model.IntentPostComment {
+		t.Fatalf("the direct post holds the intent %+v, its rows a direct post's with a pending attempt: %v (%v)", intent, direct, err)
 	}
+	seedExec(t, rig.database, "the publish of every event, each an hour old", `
+		with published as (
+			update event_delivery_state set published_at = now() where published_at is null returning id
+		)
+		update events set created_at = created_at - interval '1 hour' where id in (select id from published)
+	`)
 
-	laterExec(t, rig.database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
-	direct := seedLaterDirectPost(t, rig.database)
-	carried := seedLaterCarriedPost(t, rig.database)
-	paired, _ := seedLaterMirroredPair(t, rig.database, rig, carried, laterRaced)
-	kinds := map[string]int{}
-	for _, post := range []string{direct.post, direct.abandonedPost, carried, paired} {
-		for _, intent := range intentsOfPost(t, rig.database, post) {
-			if intent.State == model.IntentPending {
-				kinds[intent.PostKind]++
-			}
-		}
-	}
-	if kinds[model.IntentPostComment] < 2 || kinds[model.IntentPostMessage] == 0 {
-		t.Fatalf("the later release's posts hold the pending intents %v, want some of comments and one of a message", kinds)
-	}
-	requireAge("only the later release's deliveries pending", 0, time.Now())
-	deps := withHeldRoles(Deps{Store: rig.database})
-	requireUnsent(t, deps, "only the later release's deliveries pending", map[string]int64{})
-	requireOldestOwed(t, deps, "only the later release's deliveries pending", nil)
+	unsent := newOldestUnsent(clocktest.New(intent.CreatedAt.Add(12 * time.Second)))
+	unsent.readAt(ctx, rig.database.Pool, unsent.clock.Now())
+	requireOldestUnsent(t, unsent, 12, true, "a direct post that has waited for 12 s")
 
-	own := requireCommittedIntents(t, rig.database, rig.directMessage(t, "s-own", "A message of this build."), 1)[0]
-	requireAge("this build's delivery owed for 7 s beside them", 7, own.CreatedAt.Add(7*time.Second))
-	requireUnsent(t, deps, "this build's delivery owed beside them", map[string]int64{sendIntent: 1})
+	seedExec(t, rig.database, "the end of the direct post's delivery", `
+		update delivery_intents set state = 'sent', settled_at = now() where id = $1
+	`, intent.ID)
+	unsent.readAt(ctx, rig.database.Pool, unsent.clock.Now())
+	requireOldestUnsent(t, unsent, 0, true, "nothing owed beside the direct post, whose delivery ended")
 }
 
 // An event for a role nobody holds is published by its copy on the role's lane. Once that copy's hour
