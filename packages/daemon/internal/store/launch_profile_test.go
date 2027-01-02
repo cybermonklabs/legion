@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -182,7 +181,7 @@ func TestAnUnknownLaunchKeepsItsFinalAndTheTranscriptsProfile(t *testing.T) {
 			return err
 		}
 		if len(now.Launches) != 1 || now.Launches[0].Profile != "" {
-			t.Fatalf("the unknown launch reads %+v; want its final totals kept exactly and its profile unknown", now)
+			t.Fatalf("the unknown launch reads %+v; want its profile unknown", now)
 		}
 		return nil
 	}); err != nil {
@@ -192,8 +191,7 @@ func TestAnUnknownLaunchKeepsItsFinalAndTheTranscriptsProfile(t *testing.T) {
 
 func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 	t.Parallel()
-	_ = context.Background()
-	_ = time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	ctx := context.Background()
 	type insert func(ctx context.Context, tx pgx.Tx, key record.LaunchKey) error
 	keepLaunch := func(profile string) insert {
 		return func(ctx context.Context, tx pgx.Tx, key record.LaunchKey) error {
@@ -212,15 +210,13 @@ func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 	}{
 		{name: "the actual-start fact inserts first", earlier: "legacy", first: keepLaunch("rebuilt"), recorded: true,
 			rows: []string{"(3,legacy,f)", "(4,rebuilt,f)"}, reads: "rebuilt"},
-		{name: "a final before the launch's write", earlier: "legacy", recorded: true,
+		{name: "an actual-start fact before a refused locator write", earlier: "legacy", first: keepLaunch("rebuilt"), refused: true,
 			rows: []string{"(3,legacy,f)", "(4,rebuilt,f)"}, reads: "rebuilt"},
-		{name: "a final before a refused locator write", earlier: "legacy", refused: true,
-			rows: []string{"(3,legacy,f)", "(4,rebuilt,f)"}, reads: "rebuilt"},
-		{name: "a final the daemon knows no profile of", earlier: "legacy", recorded: true,
+		{name: "an actual-start fact that names no profile", earlier: "legacy", first: keepLaunch(""), recorded: true,
 			rows: []string{"(3,legacy,f)", "(4,-,f)"}, reads: ""},
-		{name: "a read of a launch the release before recorded", releaseBefore: true, recorded: true,
+		{name: "a launch the release before recorded", releaseBefore: true, first: keepLaunch(""), recorded: true,
 			rows: []string{"(4,-,f)"}, reads: ""},
-		{name: "the sampled launch profile is kept when its read inserts first", earlier: "legacy", recorded: true,
+		{name: "the sampled launch profile is kept when its row inserts first", earlier: "legacy", first: keepLaunch("legacy"), recorded: true,
 			rows: []string{"(3,legacy,f)", "(4,legacy,f)"}, reads: "legacy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"testing"
 	"time"
 
@@ -11,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -41,40 +38,12 @@ func (r *keptRig) issue(key, tree string) {
 		on conflict (key) do update set tree = excluded.tree`, key, tree)
 }
 
-func (r *keptRig) startRow(tree string) int64 {
-	r.t.Helper()
-	row, err := record.NewOutboxRow(tree, record.SuperviseRequest{Op: "start", Tree: tree, Role: claim.RoleArchitect, Generation: 1}, r.at)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	var id int64
-	if err := Transact(r.ctx, r.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		id, err = record.NewStore().EnqueueID(r.ctx, tx, row)
-		return err
-	}); err != nil {
-		r.t.Fatalf("enqueue the start of %s: %v", tree, err)
-	}
-	return id
-}
-
 func (r *keptRig) keep(issue, ref string, row int64) {
 	r.t.Helper()
 	r.exec(`insert into parked_decisions (issue, ref, decision, actor, at) values ($1, $2, 'ask-answered', 'user:alice', $3)`, issue, ref, r.at)
 	if row != 0 {
 		r.exec(`update parked_decisions set claimed_by = $2 where ref = $1`, ref, row)
 	}
-}
-
-func (r *keptRig) architect(tree string, rows ...int64) supervise.Claim {
-	r.t.Helper()
-	token := claim.Token("legion-legion-" + tree + "-architect")
-	c := supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: tree, Role: claim.RoleArchitect, Generation: 1,
-		State: supervise.StateReady, DeliveredRows: rows}
-	if _, err := r.store.PutClaim(r.ctx, c); err != nil {
-		r.t.Fatalf("put the architect claim of %s: %v", tree, err)
-	}
-	return c
 }
 
 func (r *keptRig) row(ref string) (stands bool, claimedBy int64, heldBy, heldDelivery string) {
@@ -88,116 +57,6 @@ func (r *keptRig) row(ref string) (stands bool, claimedBy int64, heldBy, heldDel
 		r.t.Fatalf("read the kept row %s: %v", ref, err)
 	}
 	return true, claimedBy, heldBy, heldDelivery
-}
-
-func TestADeliveryWrittenBackUnconfirmedHoldsWhatItsConfirmationTold(t *testing.T) {
-	t.Parallel()
-	r := newKeptRig(t)
-	const tree, ref = "LEGION-300", "dispatch://LEGION-300/ask/ask-1"
-	r.issue(tree, tree)
-	start := r.startRow(tree)
-	r.keep(tree, ref, start)
-	architect := r.architect(tree, start)
-	d := r.task("outbox:1", tree, ref)
-	confirmed := d
-	confirmed.ConfirmedAt = r.at.Add(time.Minute)
-	if stands, _, _, _ := r.row(ref); stands {
-		t.Fatalf("%s stands after its delivery's confirmation, want it told", ref)
-	}
-	stands, _, heldBy, heldDelivery := r.row(ref)
-	if !stands || heldBy != string(architect.Token) || heldDelivery != d.ID {
-		t.Fatalf("%s after the confirmation was taken back: stands %t, held by %q/%q; want it standing again, held by %s/%s, "+
-			"so the resend names it rather than losing it", ref, stands, heldBy, heldDelivery, architect.Token, d.ID)
-	}
-}
-
-func TestADecisionPutBackKeepsItsReviewsSequenceDocumentAndVersion(t *testing.T) {
-	t.Parallel()
-	r := newKeptRig(t)
-	const tree, ref = "LEGION-320", "dispatch://LEGION-320/spec"
-	r.issue(tree, tree)
-	start := r.startRow(tree)
-	r.exec(`insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version, claimed_by)
-		values ($1, $2, 'design-changes-requested', 'user:alice', $3, 8, 'artifact-1', 2, $4)`, tree, ref, r.at, start)
-	_ = r.architect(tree, start)
-	_, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: r.at, Issue: tree,
-		Decision: record.DecisionDesignChangesRequested, Actor: "user:alice", Seq: 8, Artifact: "artifact-1", Version: 2}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stands, _, _, _ := r.row(ref); stands {
-		t.Fatalf("%s stands after its delivery's confirmation, want it told", ref)
-	}
-	var seq int64
-	var artifact string
-	var version int
-	if err := r.store.Pool().QueryRow(r.ctx, `select coalesce(seq, 0), artifact, coalesce(version, 0) from parked_decisions
-		where ref = $1`, ref).Scan(&seq, &artifact, &version); err != nil {
-		t.Fatalf("read the decision put back: %v", err)
-	}
-	if seq != 8 || artifact != "artifact-1" || version != 2 {
-		t.Fatalf("%s was put back at sequence %d of document %q at version %d, want sequence 8 of artifact-1 at version 2, "+
-			"as the delivery named it", ref, seq, artifact, version)
-	}
-}
-
-func TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds(t *testing.T) {
-	t.Parallel()
-	r := newKeptRig(t)
-	const old, moved, ref = "LEGION-310", "LEGION-311", "dispatch://LEGION-311/ask/ask-1"
-	r.issue(old, old)
-	r.issue(moved, old)
-	oldStart := r.startRow(old)
-	r.keep(moved, ref, oldStart)
-	_ = r.architect(old, oldStart)
-	oldTask := r.task("outbox:1", moved, ref)
-
-	r.issue(moved, moved)
-	newStart := r.startRow(moved)
-	if err := Transact(r.ctx, r.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().ClaimKeptDecisions(r.ctx, tx, moved, record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: r.at}}}, newStart)
-	}); err != nil {
-		t.Fatalf("claim the decision for the new tree's start: %v", err)
-	}
-	newArchitect := r.architect(moved, newStart)
-	newTask := r.task("outbox:2", moved, ref)
-
-	takenBack := oldTask
-	takenBack.Interrupted = true
-	if _, _, heldBy, heldDelivery := r.row(ref); heldBy != string(newArchitect.Token) || heldDelivery != newTask.ID {
-		t.Fatalf("%s is held by %q/%q after the old tree's task was rewritten, want it still held by %s/%s: "+
-			"the old delivery owns it no longer", ref, heldBy, heldDelivery, newArchitect.Token, newTask.ID)
-	}
-}
-
-func TestAHoldReleaseLeavesAClaimThatCounts(t *testing.T) {
-	t.Parallel()
-	r := newKeptRig(t)
-	const old, moved, ref = "LEGION-320", "LEGION-321", "dispatch://LEGION-321/ask/ask-1"
-	r.issue(old, old)
-	r.issue(moved, old)
-	oldStart := r.startRow(old)
-	r.keep(moved, ref, oldStart)
-	oldArchitect := r.architect(old, oldStart)
-	oldTask := r.task("outbox:1", moved, ref)
-
-	r.issue(moved, moved)
-	catchUp := r.startRow(moved)
-	if err := Transact(r.ctx, r.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().ClaimKeptDecisions(r.ctx, tx, moved, record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: r.at}}}, catchUp)
-	}); err != nil {
-		t.Fatalf("claim the decision for the new tree: %v", err)
-	}
-	if _, claimedBy, heldBy, _ := r.row(ref); claimedBy != catchUp || heldBy != "" {
-		t.Fatalf("%s after the new tree's claim: claimed by %d, held by %q; want claimed by %d and no hold: a row is claimed or held, never both",
-			ref, claimedBy, heldBy, catchUp)
-	}
-	r.exec(`update parked_decisions set held_by_claim = $2, held_by_delivery = $3 where ref = $1`,
-		ref, string(oldArchitect.Token), oldTask.ID)
-	if _, claimedBy, heldBy, _ := r.row(ref); claimedBy != catchUp || heldBy != "" {
-		t.Fatalf("%s is claimed by %d and held by %q after the old task's retirement, want claimed by %d and no hold: "+
-			"a hold release clears the hold and must not clear a claim that counts", ref, claimedBy, heldBy, catchUp)
-	}
 }
 
 func (r *keptRig) compose(tx pgx.Tx, tree string) (record.KeptDecisions, int64, error) {
@@ -308,45 +167,5 @@ func TestTwoComposersNeverBothNameOneKeptDecision(t *testing.T) {
 	}
 	if _, claimedBy, _, _ := r.row(ref); claimers != 1 || claimedBy == 0 {
 		t.Fatalf("%s is claimed by %d with %d catch-ups naming decisions; want one catch-up claiming it", ref, claimedBy, claimers)
-	}
-}
-
-func TestADeliveryWrittenOverNoConfirmationDoesNotPutBackADecisionAnotherRowTold(t *testing.T) {
-	t.Parallel()
-	r := newKeptRig(t)
-	const tree, ref = "LEGION-340", "dispatch://LEGION-340/ask/ask-1"
-	r.issue(tree, tree)
-	start := r.startRow(tree)
-	r.keep(tree, ref, start)
-	_ = r.architect(tree, start)
-	_ = r.task(fmt.Sprintf("outbox:%d", start), tree, ref)
-
-	var told record.KeptDecisions
-	var catchUp int64
-	if err := Transact(r.ctx, r.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		told, catchUp, err = r.compose(tx, tree)
-		return err
-	}); err != nil {
-		t.Fatalf("compose the tree's catch-up: %v", err)
-	}
-	if len(told.Decisions) != 1 {
-		t.Fatalf("the catch-up named %v, want %s: the retired task left it KEPT", keptRefs(told), ref)
-	}
-	if err := Transact(r.ctx, r.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().ForgetKeptDecisions(r.ctx, tx, tree, told, catchUp)
-		return err
-	}); err != nil {
-		t.Fatalf("tell what the catch-up named: %v", err)
-	}
-	if stands, _, _, _ := r.row(ref); stands {
-		t.Fatalf("%s stands after the catch-up under row %d told it, want it forgotten", ref, catchUp)
-	}
-
-	if stands, claimedBy, heldBy, heldDelivery := r.row(ref); stands {
-		t.Fatalf("%s stands again (claimed by %d, held by %q/%q) after an unconfirmed write of a delivery over a row "+
-			"holding no confirmation; the catch-up under row %d told the architect that decision and no confirmation of "+
-			"this delivery took it back, so the row must stay gone: one standing again is named and told a second time",
-			ref, claimedBy, heldBy, heldDelivery, catchUp)
 	}
 }

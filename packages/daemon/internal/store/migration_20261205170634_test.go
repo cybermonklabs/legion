@@ -53,7 +53,7 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	c.RoleEntries = supervise.RoleEntries{claim.RoleReviewer: {Given: 1, Served: 0}}
 	got := read()
 	if got.RoleEntries[claim.RoleReviewer] != (supervise.RoleEntry{Given: 1}) || got.GivenEntry != 4 {
-		t.Fatalf("the claim read back records %+v of other roles, given %d, holding; want the reviewer's entry 1, 4, and the reviewer's task of entry 1",
+		t.Fatalf("the claim read back records %+v of other roles, given %d; want the reviewer's entry 1 and 4",
 			got.RoleEntries, got.GivenEntry)
 	}
 
@@ -80,6 +80,6 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 		t.Fatalf("roll forward: %v", err)
 	}
 	if c := read(); c.RoleEntries != nil {
-		t.Fatalf("the rolled-forward claim records %+v of other roles and holds, want none and a task of its own role", c.RoleEntries)
+		t.Fatalf("the rolled-forward claim records %+v of other roles, want none", c.RoleEntries)
 	}
 }

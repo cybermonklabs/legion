@@ -33,7 +33,7 @@ func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T
 		t.Helper()
 		c, found, err := st.ReadClaim(ctx, token)
 		if err != nil || !found || c.Start != want {
-			t.Fatalf("restored claim: found %t, start %+v, pending, err %v; want start %+v with no delivery", found, c.Start, err, want)
+			t.Fatalf("restored claim: found %t, start %+v, err %v; want start %+v", found, c.Start, err, want)
 		}
 		return c
 	}
