@@ -182,10 +182,13 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 //
 // Reread answers a repeat of a kept success with what was written as it is now. It is for a write whose success has an
 // id and a body at its top; any other kept success goes back as it was kept. id, status and stored are of the kept
-// success, as AuthorizeStoredSuccess leaves it, and answer is a value for the body of this one. The server writes it
-// with that status, and with the write_recipients that were kept. An error refuses the repeat. The server reads the
-// caller's projects again first, and request.Callers.Viewer(ctx) is that viewer. Reread stands beside neither
-// WithholdsStoredSuccess nor a Recovery, since the server would not ask both.
+// success, as AuthorizeStoredSuccess leaves it, and answer is a value for the body of this one, a JSON object. The
+// server writes it with that status and adds each member of wirekit.ReplayKeptMembers that stored has and answer
+// lacks. So a hook that leaves such a member out gets the kept one back, unless AuthorizeStoredSuccess cut it. The
+// server also reads the write_recipients of the kept write again. An error refuses the repeat. The server reads the
+// caller's projects again before it asks Reread, since the caller can have lost one after the gates in front, and
+// request.Callers.Viewer(ctx) is that viewer. Reread stands beside neither WithholdsStoredSuccess nor a Recovery,
+// since the server would not ask both.
 //
 // KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
 // without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, or the rule is not
