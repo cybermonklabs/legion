@@ -119,12 +119,6 @@ var sweepLeftOut = []struct {
 	},
 	{
 		sweeps: []string{publicSweep, privateSweep},
-		reason: "only the results token of the project's own CI job sends it; " +
-			"tests/checks/test_reports_test.go (TestAReportGoesToItsTokensProjectAlone) sends it another, a missing and a hidden project",
-		routes: []string{"POST /api/v2/projects/{key}/test-reports"},
-	},
-	{
-		sweeps: []string{publicSweep, privateSweep},
 		reason: "it is a test hook, which the sweep's server does not mount",
 		routes: []string{
 			"DELETE /api/v1/artifacts/{id}/_test/compaction-pauses/{point}",
