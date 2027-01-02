@@ -374,8 +374,8 @@ func TestPostCanceledContextStopsTheBroker(t *testing.T) {
 
 	refused := refusal(t, err)
 	wantClass(t, refused, slackpost.BrokerTimeout, slackpost.NotPosted)
-	if !strings.Contains(refused.Detail, "before the post was canceled") {
-		t.Errorf("said %q", refused.Detail)
+	if !strings.HasPrefix(refused.Detail, "the secrets broker did not release ") || strings.Contains(refused.Detail, " within ") {
+		t.Errorf("said %q; want today's broker refusal with no timeout of some seconds", refused.Detail)
 	}
 	if elapsed := time.Since(started); elapsed > 10*time.Second {
 		t.Errorf("Post returned %s after the context ended", elapsed)
