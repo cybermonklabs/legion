@@ -567,7 +567,6 @@ test("Clear filters also clears Open asks, Unread and the lapsed-claim filter", 
     screen.getByRole("button", { name: /^Filter Claimed by/ }).getAttribute("aria-label")
   ).toBe("Filter Claimed by");
   await user.click(screen.getByRole("button", { name: "Filter" }));
-  const panel = screen.getByRole("dialog", { name: "Filter" });
   for (const name of ["Open asks", "Unread", "Unclaimed"]) {
     await waitFor(() =>
       expect(
