@@ -270,7 +270,7 @@ spec:
         - name: SERVER_NAME
           value: $(POD_NAME)
         - name: GOMEMLIMIT
-          value: 26214MiB
+          value: 1600MiB
         image: mirror.gcr.io/library/nats@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
         lifecycle:
           preStop:
@@ -306,13 +306,13 @@ spec:
           timeoutSeconds: 5
         resources:
           limits:
-            cpu: "5"
+            cpu: "1"
             ephemeral-storage: 1Gi
-            memory: 32Gi
+            memory: 2Gi
           requests:
-            cpu: "5"
+            cpu: "1"
             ephemeral-storage: 1Gi
-            memory: 32Gi
+            memory: 2Gi
         startupProbe:
           failureThreshold: 90
           httpGet:
@@ -380,5 +380,5 @@ spec:
       - ReadWriteOnce
       resources:
         requests:
-          storage: __NATS_CLAIM__
+          storage: 10Gi
       storageClassName: __STORAGE_CLASS__
