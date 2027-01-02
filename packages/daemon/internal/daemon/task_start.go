@@ -77,6 +77,7 @@ type taskStart struct {
 	seen          *runtime.Locator
 	recoverNotice func(supervise.Claim) bool
 	confirmed     report.Confirmation
+	number        int64
 	// failed is the error that ended the start of this pass.
 	failed error
 }
@@ -294,10 +295,17 @@ func startWorkerState(state supervise.ClaimState) taskgraph.WorkerState {
 	return taskgraph.WorkerStarting
 }
 
+func (s *taskStart) servedType() string {
+	if s.reuseRoleType == "" && s.c.Role != s.role {
+		return ""
+	}
+	return cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType)
+}
+
 // needsNewProcess says that only the start of a process checks out the commit that the task works on.
 func (s *taskStart) needsNewProcess() bool {
 	d := s.attempt.Definition
-	producer := len(d.Attests) != 0 && report.IsProducerTask(d.Role, cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType, d.Type), nil)
+	producer := len(d.Attests) != 0 && report.IsProducerTask(d.Role, cmp.Or(s.servedType(), d.Type), nil)
 	return s.binding.PullRequest > 0 && (taskUsesReviewRange(d) || s.renamePossible) || s.binding.Revision != "" && producer
 }
 
@@ -570,7 +578,7 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 	}
 	if free := s.facts.Worker.Process == taskgraph.ProcessRuns && s.facts.Worker.State == taskgraph.WorkerFree; step.Way == taskgraph.AttachProcess ||
 		step.Way == taskgraph.AwaitSession && free && s.facts.Place == taskgraph.PlaceMatches {
-		roleType := cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType)
+		roleType := s.servedType()
 		if !claim.IsBuiltin(s.role) && d.RolePrompt == nil {
 			s.binding.RoleType = roleType
 		}
@@ -589,6 +597,12 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 		}
 	}
 	if err == nil {
+		if held := s.takeNumber(ctx); errors.Is(held, errTaskLaunchHeld) {
+			s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "a stop of its worker comes first", held)
+			return true, nil
+		} else if held != nil {
+			return true, held
+		}
 		s.confirmed, err = confirmTaskLaunch(ctx, s.client, s.launch.TaskLaunch, s.binding)
 	}
 	if err != nil {
@@ -675,7 +689,7 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 	if err != nil {
 		return delivery, false, err
 	}
-	roleType := cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType)
+	roleType := s.servedType()
 	if step.ByCommand {
 		roleType = string(s.served.def.Type)
 	}
@@ -762,7 +776,12 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
 		return err
 	}
-	if err := w.taskTreeHold(ctx, s.issue, m.View().Claim); err != nil {
+	if s.facts.Worker.State == taskgraph.WorkerInTurn {
+		err = w.taskTreeHold(ctx, s.issue, m.View().Claim)
+	} else if err = s.launchHold(ctx); err == nil {
+		err = m.KeepTaskStart(ctx)
+	}
+	if err != nil {
 		return err
 	}
 	switch {
@@ -773,6 +792,9 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	}
 	if err := m.Handle(ctx, delivery); err != nil || s.outside {
 		return err
+	}
+	if m.View().Claim.RunsNothing() {
+		w.readTaskIssueAgain(s.snapshot.Issue)
 	}
 	return w.giveEntryOfTaskLaunch(ctx, m)
 }
@@ -907,11 +929,27 @@ func (s *taskStart) launchSpec(ctx context.Context, step taskgraph.StartStep) (t
 	return spec, nil
 }
 
+func (s *taskStart) takeNumber(ctx context.Context) error {
+	number, stands, err := s.w.bootStore.NumberTaskStart(ctx, s.issue, s.c.Token, s.m.View().Claim.LastStart())
+	if err != nil {
+		return err
+	}
+	if stands {
+		return fmt.Errorf("%w: a stop of %s is not carried out yet", errTaskLaunchHeld, s.c.Token)
+	}
+	s.number = number
+	return nil
+}
+
 func (s *taskStart) launchHold(ctx context.Context) error {
 	if err := s.w.taskLaunchHold(ctx, s.issue); err != nil {
 		return err
 	}
-	return s.w.taskTreeHold(ctx, s.issue, s.m.View().Claim)
+	if err := s.w.taskTreeHold(ctx, s.issue, s.m.View().Claim); err != nil {
+		return err
+	}
+	s.m.OrderTaskStart(s.number)
+	return nil
 }
 
 // confirmAgain asks Dispatch for the same launch right before its process starts, now with the type of the
@@ -919,6 +957,9 @@ func (s *taskStart) launchHold(ctx context.Context) error {
 func (s *taskStart) confirmAgain(ctx context.Context, roleType string) error {
 	actual, confirmed := s.binding, s.confirmed
 	actual.RoleType = taskBindingRoleType(s.attempt.Definition, roleType)
+	if err := s.takeNumber(ctx); err != nil {
+		return err
+	}
 	current, err := confirmTaskLaunch(ctx, s.client, s.launch.TaskLaunch, actual)
 	if err != nil {
 		return err

@@ -294,15 +294,17 @@ type RequestStop struct {
 
 type RequestTreeClose struct {
 	Claim       claim.Token
+	Tree        string
 	IfUnstarted bool
 }
 
 type RequestSpawnRetire struct{ Claim claim.Token }
 
-var ErrIssueCloseSuperseded = errors.New("a new process generation superseded the issue close")
+var ErrIssueCloseSuperseded = errors.New("a later start superseded the issue close")
 
 type RequestIssueClose struct {
 	Claim              claim.Token
+	Row                int64
 	ExpectedGeneration *uint64
 }
 
@@ -2271,7 +2273,12 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func treeClose(m *Machine, ctx context.Context, ev Event) error {
-	if ev.(RequestTreeClose).IfUnstarted && !m.claim.Unstarted() {
+	request := ev.(RequestTreeClose)
+	if request.Tree != "" && request.Tree != m.claim.Tree && !m.claim.RunsNothing() {
+		m.log.Info("supervise: the claim has left the tree that closes; nothing is ended", "closes", request.Tree, "tree", m.claim.Tree)
+		return nil
+	}
+	if request.IfUnstarted && !m.claim.Unstarted() {
 		m.log.Info("supervise: the close of a claim no start had run against is left: a start has run against it since",
 			"claim", m.claim.Token, "state", m.claim.State)
 		return nil
@@ -2290,7 +2297,8 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func issueClose(m *Machine, ctx context.Context, event Event) error {
-	if expected := event.(RequestIssueClose).ExpectedGeneration; expected != nil && *expected != m.claim.Generation {
+	request := event.(RequestIssueClose)
+	if expected := request.ExpectedGeneration; m.startedSince(m.claim, request.Row) || expected != nil && *expected != m.claim.Generation {
 		return ErrIssueCloseSuperseded
 	}
 	m.askEnd(askedEnd(event))

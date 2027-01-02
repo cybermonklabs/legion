@@ -48,7 +48,7 @@ const claimColumnsTail = `, c.session,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
 	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
 	c.boot_token_hash, c.capability_hash, c.terminal_capability_hash, c.terminal_capability_generation,
-	c.uncertain_streak, c.last_start_row, c.stopped_start_row, c.serving_generation,
+	c.uncertain_streak, c.last_start_row, c.task_start_row, c.stopped_start_row, c.serving_generation,
 	c.given_entry, c.served_entry, c.role_entries, c.handshake_entry, c.handshake_generation, c.handshake_queued_at,
 	c.handshake_confirmed_at, c.serving_check_look, c.serving_check_opened_at, c.serving_retro_run,
 	c.agent_secrets_enrollment, c.agent_secrets_enrollment_incarnation,
@@ -501,12 +501,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
 		release_stopped, terminal_capability_hash, terminal_capability_generation, stopped_start_row, native_task_start_binding, boot_relaunch_owed,
-		exhausted_at, architect_exit_streak, architect_exit_step, end_cause)
+		exhausted_at, architect_exit_streak, architect_exit_step, end_cause, task_start_row)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102, $103, $104::jsonb)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102, $103, $104::jsonb, $105)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -534,7 +534,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		capability_hash = excluded.capability_hash, uncertain_streak = excluded.uncertain_streak,
 		terminal_capability_hash = excluded.terminal_capability_hash,
 		terminal_capability_generation = excluded.terminal_capability_generation,
-		last_start_row = excluded.last_start_row,
+		last_start_row = excluded.last_start_row, task_start_row = excluded.task_start_row,
 		-- The workflow can record a stop while the machine still holds an older snapshot, so a write keeps
 		-- the greater mark, and a lift is its own write (LiftClaimStop). A claim that no stop holds (0) takes
 		-- the write's mark, so that -1, the mark of a stop with no outbox row and no start row
@@ -699,7 +699,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
 		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled, exhaustedAtOf(c),
-		c.ArchitectExitStreak, string(c.ArchitectExitStep), endCause,
+		c.ArchitectExitStreak, string(c.ArchitectExitStep), endCause, c.TaskStartRow,
 	).Scan(&over)
 	if errors.Is(err, pgx.ErrNoRows) {
 		stored, err := lockedClaim(ctx, tx, c)
@@ -1089,7 +1089,7 @@ const claimMayRun = `(state not in ('queued', 'failed') or (locator is not null 
 func (s *Store) StoredClaimMayRun(ctx context.Context, token claim.Token, row int64) (bool, error) {
 	var may bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select exists (select 1 from claims where token = $1 and last_start_row <= $2 and `+claimMayRun+`)`,
+		return tx.QueryRow(ctx, `select exists (select 1 from claims where token = $1 and greatest(last_start_row, task_start_row) <= $2 and `+claimMayRun+`)`,
 			string(token), row).Scan(&may)
 	})
 	if err != nil {
@@ -1316,6 +1316,32 @@ func ClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int
 // KeepClaimStartStop answers as ClaimStartStop does, and no write lifts that stop before tx ends.
 func KeepClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int64) (int64, error) {
 	return readClaimStartStop(ctx, tx, claimStartStop+" for share", token, start)
+}
+
+// NumberTaskStart gives a task start its number in the order of the outbox's rows, in a transaction that holds
+// pg.KeyWorkerOrder of the issue and nothing else. An end of a worker of the issue with an earlier number has committed by
+// then, so what was decided with it shows in every read that the start makes after this one. An end that is written later has
+// a later number. The start waits only for a transaction that writes an end for this very issue, and it writes no row here,
+// so nothing waits for it in turn.
+//
+// stands says that the daemon still has to carry out a stop of the claim with a number after lastStart. Two kinds of ends do
+// not count. A close shows on the issue itself, and the start reads the issue after this. The end of an idle worker names the
+// turn or the pod that it found idle, and new work replaces it.
+func (s *Store) NumberTaskStart(ctx context.Context, issue string, token claim.Token, lastStart int64) (number int64, stands bool, err error) {
+	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := pg.TakeLock(ctx, tx, pg.KeyWorkerOrder, issue); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select nextval(pg_get_serial_sequence('outbox', 'id')::regclass), exists (select 1 from outbox o
+			where o.issue = $1 and o.kind = 'supervise' and o.id > $3 and o.payload->>'op' in ('end_session', 'step_stop')
+				and not o.payload ?| array['turnStart', 'podUid']
+				and coalesce(nullif(o.payload->>'claim', ''), 'legion-' || lower(o.project) || '-' || lower(o.issue) || '-' || (o.payload->>'role')) = $2)`,
+			issue, string(token), lastStart).Scan(&number, &stands)
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("number a task start of %s: %w", issue, err)
+	}
+	return number, stands, nil
 }
 
 func readClaimStartStop(ctx context.Context, tx pgx.Tx, query string, token claim.Token, start int64) (int64, error) {
@@ -1713,7 +1739,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.Budgets.LaunchFailures, &c.Budgets.Deaths, &c.Budgets.PromptFailures,
 		&c.Budgets.PromptRetires, &c.BootTokenHash, &c.CapabilityHash, &c.TerminalCapabilityHash, &terminalCapabilityGeneration,
 		&c.UncertainStreak,
-		&c.LastStartRow, &c.StoppedStartRow, &servingGeneration, &c.GivenEntry, &c.ServedEntry, &roleEntries,
+		&c.LastStartRow, &c.TaskStartRow, &c.StoppedStartRow, &servingGeneration, &c.GivenEntry, &c.ServedEntry, &roleEntries,
 		&c.Handshake.Entry, &handshakeGeneration, &handshakeQueued, &handshakeConfirmed,
 		&servingCheckLook, &servingCheckOpened, &servingRetroRun,
 		&enrollmentID, &enrollmentIC, &c.PodSessionRegistered,

@@ -32,7 +32,7 @@ func lastStartRow(run record.RoleRun) int64 {
 	if run.Claim == nil {
 		return 0
 	}
-	return run.Claim.LastStartRow
+	return run.Claim.LastStart()
 }
 
 func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {

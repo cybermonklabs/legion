@@ -41,6 +41,17 @@ const takeLeaderShared = `select pg_advisory_xact_lock_shared(1208002, hashtext(
 const takeAgentSessionWorkspace = `select pg_advisory_xact_lock(hashtext('legion.agentsession.workspace'), hashtext($1::text))`
 const takeAgentSessionDescendants = `select pg_advisory_xact_lock(hashtext('legion.agentsession.descendants'), hashtext($1::text))`
 
+const (
+	takeWorkerOrder       = `select pg_advisory_xact_lock(hashtext('legion.worker.order'), hashtext($1::text))`
+	takeWorkerOrderShared = `select pg_advisory_xact_lock_shared(hashtext('legion.worker.order'), hashtext($1::text))`
+)
+
+// TakeWorkerOrderShared takes KeyWorkerOrder of an issue in the mode that the writers of ends share.
+func TakeWorkerOrderShared(ctx context.Context, q pgx.Tx, issue string) error {
+	_, err := q.Exec(ctx, takeWorkerOrderShared, issue)
+	return err
+}
+
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	sql, err := takeSQL(key)
 	if err != nil {
@@ -79,6 +90,8 @@ func takeSQL(key Key) (string, error) {
 		return takeAgentSessionWorkspace, nil
 	case KeyAgentSessionDescendants:
 		return takeAgentSessionDescendants, nil
+	case KeyWorkerOrder:
+		return takeWorkerOrder, nil
 	default:
 		return "", fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
 	}
