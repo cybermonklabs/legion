@@ -24,7 +24,7 @@ func (b brokerRegistrar) KeepPodSession(ctx context.Context, s supervise.PodSess
 	}
 	return b.client.KeepPodSession(ctx, cipher.PodSessionRenewal{
 		PodUID: s.PodUID, Session: s.Session, Thumbprint: s.Thumbprint, Generation: int64(s.Generation), Latest: latest,
-		Token: s.Token, After: s.After, Now: s.Now, Binding: s.Binding, Taken: s.Taken, Verified: s.Verified, Bound: s.Bound,
+		Token: s.Token, After: s.After, Now: s.Now, Binding: s.Binding, Taken: s.Taken, Verified: s.Verified, Refused: s.Refused, Bound: s.Bound,
 	})
 }
 

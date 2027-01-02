@@ -5009,6 +5009,8 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case PodSessionTaken:
 		return ev.Claim
+	case PodSessionRefused:
+		return ev.Claim
 	case SessionConflict:
 		return ev.Claim
 	case NewTriesSpent:
