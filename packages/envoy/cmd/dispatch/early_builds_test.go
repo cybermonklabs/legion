@@ -35,17 +35,6 @@ func startDispatchEarlyBuilds() func() {
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		return func() {}
 	}
-	waitKeys := func() {}
-	if selectedTopLevel("TestMergeGroupCancelInTwoDispatchProcesses") ||
-		selectedTopLevel("TestMergeGroupCancelDisabledMakesNoCalls") ||
-		selectedTopLevel("TestMergeGroupCancelOffWithoutThePrimaryAppKey") {
-		made := make(chan struct{})
-		go func() {
-			defer close(made)
-			_, _ = groupCancelKeyPair()
-		}()
-		waitKeys = func() { <-made }
-	}
 	waitNewer := func() {}
 	if _, declared := os.LookupEnv(checkoutBuildsEnv); !declared && selectedTopLevel("TestAnOlderBuildServesOverANewerStoreSchema") {
 		command, err := newerBuildCommand()
@@ -60,17 +49,11 @@ func startDispatchEarlyBuilds() func() {
 	if selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") || receiptSmoke {
 		builds = append(builds, cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit, serverTag))
 	}
-	if selectedTopLevel("TestMergeGroupCancelInTwoDispatchProcesses") {
-		builds = append(builds, cmdtest.StampedCommand("envoy-dispatch-merge-group-cancel", groupCancelCommit, serverTag))
-	}
 	if receiptSmoke {
 		builds = append(builds, nativeReceiptReaderCommand())
 	}
 	if len(builds) == 0 {
-		return func() {
-			waitNewer()
-			waitKeys()
-		}
+		return waitNewer
 	}
 	env := os.Environ()
 	for i := range builds {
@@ -84,10 +67,7 @@ func startDispatchEarlyBuilds() func() {
 			cmdtest.StartBuild(command)()
 		}
 	}()
-	return func() {
-		<-done
-		waitKeys()
-	}
+	return func() { <-done }
 }
 
 func selectedTopLevel(name string) bool {

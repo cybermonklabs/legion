@@ -64,7 +64,11 @@ type Hold interface {
 // A new holder first waits QueryTimeout, the longest rest that the last one's final query can still
 // owe, since only the last holder's memory had it. A process whose reads fail brokenMost times in a
 // row, or that GitHub gave no answer for brokenLongest since the first failure, leaves the hold to
-// the other one for brokenRest, since that one may be well.
+// the other one for brokenRest, since that one may be well. Records that its failures parked keep
+// that count going, so a process that is cut off still leaves the hold.
+//
+// At its first hold a process makes each record that waits (FailedMost, UnknownRereads) due once.
+// At each later hold it makes due once each record that has failed FailedMost times and not since.
 func (r *Reader) Run(ctx context.Context, takeHold func(context.Context) (Hold, error)) {
 	for ctx.Err() == nil {
 		taking, cancel := context.WithTimeout(ctx, holdTimeout)
@@ -111,8 +115,12 @@ func (r *Reader) runHeld(ctx context.Context, hold Hold) (reason string) {
 		r.tried[p] = last
 	}
 	topics.Go(func() { r.resolveWhile(held) })
+	swept := false
 	for held.Err() == nil && !r.failures.tooMany(r.now()) {
 		woken := r.woken()
+		if !swept {
+			swept = r.wakeWaiting(held)
+		}
 		next := r.Pass(held)
 		if !r.failures.since.IsZero() {
 			next = earlierDeadline(next, r.failures.since.Add(brokenLongest))

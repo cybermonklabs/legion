@@ -62,8 +62,12 @@ func bepLines(t *testing.T, bep *bepRead) []byte {
 		add(fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q,"configuration":{"id":"k8"}}},"aborted":{"reason":%q,"description":%q}}`, label, reason, description))
 	}
 	for label, test := range bep.Tests {
-		add(fmt.Sprintf(`{"id":{"testResult":{"label":%q,"run":1,"shard":1,"attempt":1,"configuration":{"id":"k8"}}},"testResult":{"status":%q,"cachedLocally":%t,"executionInfo":{"cachedRemotely":%t}}}`,
-			label, test.Status, test.Cached && !test.Remote, test.Remote))
+		strategy := "linux-sandbox"
+		if test.RanRemotely {
+			strategy = "remote"
+		}
+		add(fmt.Sprintf(`{"id":{"testResult":{"label":%q,"run":1,"shard":1,"attempt":1,"configuration":{"id":"k8"}}},"testResult":{"status":%q,"cachedLocally":%t,"executionInfo":{"cachedRemotely":%t,"strategy":%q}}}`,
+			label, test.Status, test.Cached && !test.Remote, test.Remote, strategy))
 		add(fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":"k8"}}},"testSummary":{"overallStatus":%q}}`, label, test.Status))
 	}
 	add(`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}`)

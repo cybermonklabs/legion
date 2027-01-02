@@ -43,7 +43,7 @@ test.each([
     (client: DispatchClient) =>
       client.comment("DSP-1", { body: "Shipped.", actor: { kind: "session", id: "ses-one" } }),
     (key: string) =>
-      Response.json(routeAnswer("POST /api/v1/issues/{key}/comments", { id: "c-1" }), {
+      Response.json(routeAnswer("POST /api/v2/issues/{key}/comments", { id: "c-1" }), {
         status: 201,
         headers: key === "" ? {} : { "Idempotency-Key": key },
       }),
@@ -57,7 +57,7 @@ test.each([
       session = "ses-two";
     }, answer);
     const credential = brokerCredential(podEnvironment(broker.url, dispatch.url), () => session);
-    const url = `${dispatch.url}/api/v1/whoami`;
+    const url = `${dispatch.url}/api/v2/me`;
     const warm = (await credential.headers("GET", url))["Authorization"];
     session = "ses-one";
 

@@ -6,7 +6,10 @@ go_library(
     name = "accessrule",
     srcs = ["access_rule.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/accessrule",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",

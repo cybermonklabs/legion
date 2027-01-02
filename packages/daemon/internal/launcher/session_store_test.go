@@ -437,9 +437,8 @@ func sessionDatabaseAt(t *testing.T, dsn string) (ompsessions.Database, *session
 // Under a session database of the pod's own, the launcher's own resume lookup reaches the table
 // through the generation's socket: a session the table holds resumes, and one it does not hold is
 // refused with the same message as under any other SQL storage. The generation's environment points
-// OMP_SESSION_SQL_DSN_FILE at the file the launcher wrote, as the pod manifest does, and that file
-// holds the agent's spelling of the endpoint, which pgx does not read: a launcher that looked there
-// would reach no database at all.
+// OMP_SESSION_SQL_DSN_FILE at the file the launcher wrote, as the pod manifest does. In an issue pod
+// that file names the socket as the role sees it, so the launcher uses its own URL of the socket.
 //
 //nolint:paralleltest // it sets PGPASSWORD for the process (sessionDatabaseAt).
 func TestAResumeUnderASessionDatabaseIsServedThroughTheProxy(t *testing.T) {
