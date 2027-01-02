@@ -206,7 +206,8 @@ class HoldChecks(unittest.TestCase):
         cipher = dict(empty, cipher=["fran@example.test"])
         cases = [
             ("both zero", empty, [], 0, "Dispatch=0 sign-in=0 Cipher=0"),
-            ("legacy hold recorded", legacy, ["ada@example.test"], 1, "ada@example.test"),
+            ("legacy hold recorded", legacy, ["ada@example.test"], 1,
+             "Dispatch has held_since or legacy holds: ada@example.test"),
             ("missing sign-in hold", legacy, [], 1, "sign-in has no hold for ada@example.test"),
             ("cipher holds", cipher, [], 1, "fran@example.test"),
             ("unread sign-in", empty, None, 2, "UNKNOWN"),
