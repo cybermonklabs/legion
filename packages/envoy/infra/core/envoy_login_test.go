@@ -33,7 +33,7 @@ func loginFiles() core.EnvoyLoginFiles {
 
 func loginWithCipher() core.EnvoyLoginConfig {
 	return core.EnvoyLoginConfig{
-		Name: "example", Image: loginImage,
+		Name: "example", Image: loginImage, CPU: "2", Memory: "2Gi",
 		HubTokens:   core.EnvoyLoginHubTokens{Kubernetes: &core.EnvoyLoginKubernetesTokens{Audience: "example-nats"}},
 		AuthCallout: core.AuthCallout{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"},
 		LoginUser:   core.User{Name: "example-auth", NKey: readmePublicKey},
@@ -42,13 +42,13 @@ func loginWithCipher() core.EnvoyLoginConfig {
 			Audience: "example-cipher", ExchangeAudience: "example-exchange",
 			Accounts: []string{"system:serviceaccount:envoy:example-cipher", "system:serviceaccount:other:example-cipher"},
 		},
-		DatabaseID: loginDatabaseID, RoutesNamespaces: []string{"envoy"},
+		DatabaseID: loginDatabaseID,
 	}
 }
 
 func loginWithoutCipher() core.EnvoyLoginConfig {
 	c := loginWithCipher()
-	c.Cipher, c.DatabaseID, c.RoutesNamespaces = nil, "", nil
+	c.Cipher, c.DatabaseID = nil, ""
 	c.SignInService = &core.EnvoyLoginSignInService{URL: "https://sign-in.example.invalid", Audience: "example-sign-in"}
 	return c
 }
@@ -81,6 +81,10 @@ func loginSettings(more map[string]string) map[string]string {
 	})
 	maps.Copy(settings, more)
 	return settings
+}
+
+func loginSettingsOfBothPlatforms() map[string]string {
+	return loginSettings(map[string]string{"BROKER_AWS_OIDC_ISSUER": loginAWSIssuer, "BROKER_NATS_AWS_AUDIENCE": "example-nats-on-aws"})
 }
 
 func loginSettingsWithout(name string) map[string]string {
@@ -125,7 +129,7 @@ func loginSetups() []loginSetup {
 		{name: "without Cipher on AWS", config: loginOnAWS(), settings: loginSettingsOnAWS(nil)},
 		{
 			name: "with Cipher, and the roles of AWS sign in too", config: loginWithCipher(),
-			settings: loginSettings(map[string]string{"BROKER_AWS_OIDC_ISSUER": loginAWSIssuer, "BROKER_NATS_AWS_AUDIENCE": "example-nats-on-aws"}),
+			settings: loginSettingsOfBothPlatforms(),
 		},
 		{
 			name: "without Cipher on AWS, and the accounts of a cluster sign in too", config: loginOnAWS(),
@@ -169,21 +173,22 @@ func TestEachLoginSetupGivesItsSettings(t *testing.T) {
 		"ENVOY_LOGIN_WITHOUT_CIPHER=true",
 	}
 	const withoutCut = "ENVOY_LOGIN_WITHOUT_CUT=true"
-	setups := loginSetups()
-	for i, more := range [][]string{
-		slices.Concat(cluster, cipher, []string{withoutCut}),
-		slices.Concat(cluster, cipher, []string{
+	lines := map[string][]string{
+		"with Cipher on one set of servers": slices.Concat(cluster, cipher, []string{withoutCut}),
+		"with Cipher on two sets of servers": slices.Concat(cluster, cipher, []string{
 			"BROKER_NATIVE_NATS_SERVER_NAMES=example-mailboxes-0", "BROKER_NATIVE_NATS_URLS=" + loginNativeURL, "BROKER_NATS_SERVER_NAMES=example-nats-0",
 			"BROKER_NATS_SERVICES=" + loginCut,
 		}),
-		slices.Concat(cluster, signIn, []string{withoutCut}),
-		slices.Concat(cluster, signIn, []string{withoutCut, "ENVOY_LOGIN_DATABASE_ID=" + loginDatabaseID}),
-		slices.Concat(aws, signIn, []string{withoutCut}),
-		slices.Concat(cluster, cipher, []string{withoutCut, "BROKER_AWS_OIDC_ISSUER=" + loginAWSIssuer, "BROKER_NATS_AWS_AUDIENCE=example-nats-on-aws"}),
-		slices.Concat(aws, signIn, pods, []string{withoutCut}),
-	} {
-		setup := setups[i]
+		"without Cipher": slices.Concat(cluster, signIn, []string{withoutCut}),
+		"without Cipher and with the database's id":                        slices.Concat(cluster, signIn, []string{withoutCut, "ENVOY_LOGIN_DATABASE_ID=" + loginDatabaseID}),
+		"without Cipher on AWS":                                            slices.Concat(aws, signIn, []string{withoutCut}),
+		"with Cipher, and the roles of AWS sign in too":                    slices.Concat(cluster, cipher, []string{withoutCut, "BROKER_AWS_OIDC_ISSUER=" + loginAWSIssuer, "BROKER_NATS_AWS_AUDIENCE=example-nats-on-aws"}),
+		"without Cipher on AWS, and the accounts of a cluster sign in too": slices.Concat(aws, signIn, pods, []string{withoutCut}),
+	}
+	for _, setup := range loginSetups() {
 		t.Run(setup.name, func(t *testing.T) {
+			more, listed := lines[setup.name]
+			require.True(t, listed, "this setup has no lines above")
 			w, err := setup.config.Workload()
 			require.NoError(t, err)
 			env, err := w.Env([]string{loginHubURL}, setup.native, setup.settings, loginFiles())
@@ -269,7 +274,7 @@ func TestALoginSetupRollsOutOneCopyAtATime(t *testing.T) {
 	require.Equal(t, 30, w.SettleSeconds, "how long a new copy is ready before it counts")
 
 	c := loginWithCipher()
-	c.Replicas, c.CPU, c.Memory = ptr(1), ptr("3"), ptr("4Gi")
+	c.Replicas, c.CPU, c.Memory = ptr(1), "3", "4Gi"
 	w, err = c.Workload()
 	require.NoError(t, err)
 	require.Equal(t, 1, w.Replicas)
@@ -318,32 +323,44 @@ func TestALoginSetupCanGiveEverySettingOfTheProgram(t *testing.T) {
 	t.Parallel()
 	names := settingnames.All()
 	require.IsIncreasing(t, names)
-	for platform, setups := range map[string][]core.EnvoyLoginConfig{
-		"Kubernetes": {loginWithCipher(), loginWithoutCipher()},
-		"AWS":        {loginWithCipherOnAWS(), loginOnAWS()},
+	for _, platform := range []struct {
+		name     string
+		setups   []core.EnvoyLoginConfig
+		settings func(more map[string]string) map[string]string
+	}{
+		{"Kubernetes", []core.EnvoyLoginConfig{loginWithCipher(), loginWithoutCipher()}, func(more map[string]string) map[string]string {
+			settings := loginSettingsOfBothPlatforms()
+			maps.Copy(settings, more)
+			return settings
+		}},
+		{"AWS", []core.EnvoyLoginConfig{loginWithCipherOnAWS(), loginOnAWS()}, func(more map[string]string) map[string]string {
+			settings := loginSettings(map[string]string{"BROKER_NATS_K8S_AUDIENCE": "example-nats"})
+			maps.Copy(settings, more)
+			return settings
+		}},
 	} {
-		t.Run(platform, func(t *testing.T) {
+		t.Run(platform.name, func(t *testing.T) {
 			t.Parallel()
 			written := map[string]bool{}
-			for _, config := range setups {
+			for _, config := range platform.setups {
 				w, err := config.Workload()
 				require.NoError(t, err)
-				env, err := w.Env([]string{loginHubURL}, []string{loginNativeURL}, loginSettings(nil), loginFiles())
+				env, err := w.Env([]string{loginHubURL}, []string{loginNativeURL}, platform.settings(nil), loginFiles())
 				require.NoError(t, err)
 				for _, setting := range env {
 					written[setting.Name] = true
 				}
 			}
-			for name := range loginSettings(nil) {
+			for name := range platform.settings(nil) {
 				delete(written, name)
 			}
-			w, err := setups[0].Workload()
+			w, err := platform.setups[0].Workload()
 			require.NoError(t, err)
 			for _, name := range names {
 				if name == "BROKER_NATS_LOGIN_URL" {
 					continue
 				}
-				given := slices.Collect(maps.Keys(loginSettings(map[string]string{name: ""})))
+				given := slices.Collect(maps.Keys(platform.settings(map[string]string{name: ""})))
 				taken := w.CheckSettings(given) == nil
 				require.NotEqual(t, written[name], taken, "%s is written by the component (%t) or taken in settings (%t), and never both", name, written[name], taken)
 				delete(written, name)
@@ -364,17 +381,22 @@ func TestALoginSetupRefusesAWrongInputByItsName(t *testing.T) {
 	}{
 		{"no copy", func(c *C) { c.Replicas = ptr(0) }, "replicas", "replicas 0 must be between 1 and 10"},
 		{"more copies than the database has room for", func(c *C) { c.Replicas = ptr(11) }, "replicas", "replicas 11 must be between 1 and 10"},
+		{"no processors", func(c *C) { c.CPU = "" }, "cpu", "cpu is empty"},
+		{"no memory", func(c *C) { c.Memory = "" }, "memory", "memory is empty"},
 		{"no audience for the hub", func(c *C) { c.HubTokens.Kubernetes.Audience = "" }, "natsAudience", "natsAudience is required"},
 		{"an audience with a space", func(c *C) { c.HubTokens.Kubernetes.Audience = "example nats" }, "natsAudience", "natsAudience holds whitespace or a control character"},
 		{"tokens of no platform", func(c *C) { c.HubTokens.Kubernetes = nil }, "natsAudience", "natsAudience is the audience of one platform's tokens"},
 		{"tokens of two platforms", func(c *C) { c.HubTokens.AWS = loginOnAWS().HubTokens.AWS }, "natsAudience", "natsAudience is the audience of one platform's tokens"},
 		{"AWS without an audience", func(c *C) { *c = loginOnAWS(); c.HubTokens.AWS.Audience = "" }, "natsAudience", "natsAudience is required"},
-		{"AWS without its issuer", func(c *C) { *c = loginOnAWS(); c.HubTokens.AWS.Issuer = "" }, "awsOidcIssuer", "awsOidcIssuer must be an http or https address"},
+		{"AWS without its issuer", func(c *C) { *c = loginOnAWS(); c.HubTokens.AWS.Issuer = "" }, "awsOidcIssuer", "awsOidcIssuer must be an https address"},
+		{"AWS with an issuer whose keys anybody can replace", func(c *C) { *c = loginOnAWS(); c.HubTokens.AWS.Issuer = "http://issuer.example.invalid" }, "awsOidcIssuer", "awsOidcIssuer must be an https address"},
 		{"a seed as the issuer of AWS", func(c *C) { *c = loginOnAWS(); c.HubTokens.AWS.Issuer = readmeSeed }, "awsOidcIssuer", "awsOidcIssuer holds an nkey seed (not echoed)"},
 		{"a database without a host", func(c *C) { c.DatabaseURL = "postgres:///example" }, "databaseUrl", "databaseUrl must be a postgres:// address with a host"},
 		{"a database of another kind", func(c *C) { c.DatabaseURL = "https://example.invalid/example" }, "databaseUrl", "databaseUrl must be a postgres:// address with a host"},
 		{"a database's address with a password", func(c *C) { c.DatabaseURL = "postgres://example:secret@example.invalid/example" }, "databaseUrl", "databaseUrl holds a password (not echoed)"},
 		{"a database's address with a password behind it", func(c *C) { c.DatabaseURL = "postgres://example@example.invalid/example?password=secret" }, "databaseUrl", "databaseUrl holds a password (not echoed)"},
+		{"a password with a semicolon behind the address", func(c *C) { c.DatabaseURL = "postgres://example@example.invalid/example?password=secret;more" }, "databaseUrl", "databaseUrl has a query that cannot be read (not echoed)"},
+		{"a password with a percent sign behind the address", func(c *C) { c.DatabaseURL = "postgres://example@example.invalid/example?password=secret%zz" }, "databaseUrl", "databaseUrl has a query that cannot be read (not echoed)"},
 		{"a password with a slash", func(c *C) { c.DatabaseURL = "postgres://example:/secret@example.invalid/example" }, "databaseUrl", "databaseUrl has an @ behind its host (not echoed)"},
 		{"a password with a question mark", func(c *C) { c.DatabaseURL = "postgres://example:12?secret@example.invalid/example" }, "databaseUrl", "databaseUrl has an @ behind its host (not echoed)"},
 		{"a password with a hash", func(c *C) { c.DatabaseURL = "postgres://example:#secret@example.invalid/example" }, "databaseUrl", "databaseUrl has an @ behind its host (not echoed)"},
@@ -403,7 +425,6 @@ func TestALoginSetupRefusesAWrongInputByItsName(t *testing.T) {
 		{"two accounts in one", func(c *C) { c.Cipher.Accounts = []string{"example-one example-two"} }, "cipher.accounts", "cipher.accounts[0] must be one account"},
 		{"a seed as an account", func(c *C) { c.Cipher.Accounts = []string{readmeSeed} }, "cipher.accounts", "cipher.accounts holds an nkey seed (not echoed)"},
 		{"Cipher without the database's id", func(c *C) { c.DatabaseID = "" }, "databaseId", "databaseId is required with cipher"},
-		{"Cipher without a namespace at the routes", func(c *C) { c.RoutesNamespaces = nil }, "routesNamespaces", "routesNamespaces is required with cipher"},
 		{"a sign-in service without an address", func(c *C) { *c = loginWithoutCipher(); c.SignInService.URL = "" }, "signInService.url", "signInService.url must be an http or https address"},
 		{"a sign-in service without an audience", func(c *C) { *c = loginWithoutCipher(); c.SignInService.Audience = "" }, "signInService.audience", "signInService.audience is required"},
 	} {
@@ -413,44 +434,62 @@ func TestALoginSetupRefusesAWrongInputByItsName(t *testing.T) {
 			_, err := c.Workload()
 			requireInputError(t, err, row.input, row.says)
 			require.NotContains(t, err.Error(), readmeSeed)
-			require.NotContains(t, err.Error(), "secret")
+			require.NotContains(t, strings.ToLower(err.Error()), "secret")
 		})
 	}
 }
 
 func TestALoginSetupRefusesAWrongSettingByItsName(t *testing.T) {
 	t.Parallel()
-	w, err := loginWithCipher().Workload()
-	require.NoError(t, err)
-	for _, row := range []struct {
+	type row struct {
 		name     string
 		settings map[string]string
 		says     string
+	}
+	for _, platform := range []struct {
+		name   string
+		config core.EnvoyLoginConfig
+		rows   []row
 	}{
-		{"one that the program does not know", loginSettings(map[string]string{"BROKER_DATABASE_URL": "example"}), "settings.BROKER_DATABASE_URL is no setting of envoy-login"},
-		{"one that an input gives", loginSettings(map[string]string{"BROKER_NATS_URLS": loginHubURL}), "settings.BROKER_NATS_URLS: the component writes this setting from natsUrls"},
-		{"the audience of its own platform", loginSettings(map[string]string{"BROKER_NATS_K8S_AUDIENCE": "example"}), "settings.BROKER_NATS_K8S_AUDIENCE: the component writes this setting from natsAudience"},
-		{"one that no input gives", loginSettings(map[string]string{"ENVOY_LOGIN_MODE": "judge"}), "settings.ENVOY_LOGIN_MODE: the component writes this setting itself"},
-		{"Cipher's address of the program", loginSettings(map[string]string{"BROKER_NATS_LOGIN_URL": "http://example.invalid"}), "settings.BROKER_NATS_LOGIN_URL is a setting of Cipher's"},
-		{"the path of a file that an input gives", loginSettings(map[string]string{"BROKER_NATS_PROGRAM_RECORDS_FILE": "/etc/example/records.json"}), "settings.BROKER_NATS_PROGRAM_RECORDS_FILE: the component writes this setting from programRecords"},
-		{"a seed as a value", loginSettings(map[string]string{"BROKER_NATS_SERVICES": readmeSeed}), "settings.BROKER_NATS_SERVICES holds an nkey seed (not echoed)"},
-		{"a seed as a name", loginSettings(map[string]string{readmeSeed: "example"}), "a name in settings holds an nkey seed (not echoed)"},
-		{"no projects", map[string]string{"BROKER_NATS_LISTENER_MACHINE_IDS": "example-listener"}, "settings.BROKER_NATS_LEGION_PROJECTS is required"},
-		{"no listeners", map[string]string{"BROKER_NATS_LEGION_PROJECTS": "EXAMPLE"}, "settings.BROKER_NATS_LISTENER_MACHINE_IDS is required"},
-		{"no issuer of the cluster", loginSettingsWithout("BROKER_K8S_OIDC_ISSUER"), "settings.BROKER_K8S_OIDC_ISSUER is required"},
-		{"no audience of the program's routes", loginSettingsWithout("BROKER_K8S_OIDC_AUDIENCE"), "settings.BROKER_K8S_OIDC_AUDIENCE is required"},
-		{"an empty issuer of the cluster", loginSettings(map[string]string{"BROKER_K8S_OIDC_ISSUER": " "}), "settings.BROKER_K8S_OIDC_ISSUER is required"},
-		{"the hub's audience for the program's routes", loginSettings(map[string]string{"BROKER_K8S_OIDC_AUDIENCE": "example-login example-nats"}), "settings.BROKER_K8S_OIDC_AUDIENCE lists natsAudience"},
-		{"the names of the servers without the right to end a connection", loginSettings(map[string]string{"BROKER_NATS_SERVER_NAMES": "example-nats-0"}), "settings.BROKER_NATS_SERVER_NAMES needs an entry connection-cut/-/*="},
-		{"the right to end a connection without the names of the servers", loginSettings(map[string]string{"BROKER_NATS_SERVICES": loginCut}), `settings.BROKER_NATS_SERVER_NAMES is required with the entry "connection-cut/-/*=`},
-		{"whom the broker holds", loginSettings(map[string]string{"BROKER_NATS_HOLD_READ": "true"}), "settings.BROKER_NATS_HOLD_READ is true"},
-		{"an empty list of projects", loginSettings(map[string]string{"BROKER_NATS_LEGION_PROJECTS": " "}), "settings.BROKER_NATS_LEGION_PROJECTS is required"},
+		{"Kubernetes", loginWithCipher(), []row{
+			{"one that the program does not know", loginSettings(map[string]string{"BROKER_DATABASE_URL": "example"}), "settings.BROKER_DATABASE_URL is no setting of envoy-login"},
+			{"one that an input gives", loginSettings(map[string]string{"BROKER_NATS_URLS": loginHubURL}), "settings.BROKER_NATS_URLS: the component writes this setting from natsUrls"},
+			{"the audience of its own platform", loginSettings(map[string]string{"BROKER_NATS_K8S_AUDIENCE": "example"}), "settings.BROKER_NATS_K8S_AUDIENCE: the component writes this setting from natsAudience"},
+			{"one that no input gives", loginSettings(map[string]string{"ENVOY_LOGIN_MODE": "judge"}), "settings.ENVOY_LOGIN_MODE: the component writes this setting itself"},
+			{"Cipher's address of the program", loginSettings(map[string]string{"BROKER_NATS_LOGIN_URL": "http://example.invalid"}), "settings.BROKER_NATS_LOGIN_URL is a setting of Cipher's"},
+			{"the path of a file that an input gives", loginSettings(map[string]string{"BROKER_NATS_PROGRAM_RECORDS_FILE": "/etc/example/records.json"}), "settings.BROKER_NATS_PROGRAM_RECORDS_FILE: the component writes this setting from programRecords"},
+			{"a seed as a value", loginSettings(map[string]string{"BROKER_NATS_SERVICES": readmeSeed}), "settings.BROKER_NATS_SERVICES holds an nkey seed (not echoed)"},
+			{"a seed as a name", loginSettings(map[string]string{readmeSeed: "example"}), "a name in settings holds an nkey seed (not echoed)"},
+			{"no projects", map[string]string{"BROKER_NATS_LISTENER_MACHINE_IDS": "example-listener"}, "settings.BROKER_NATS_LEGION_PROJECTS is required"},
+			{"no listeners", map[string]string{"BROKER_NATS_LEGION_PROJECTS": "EXAMPLE"}, "settings.BROKER_NATS_LISTENER_MACHINE_IDS is required"},
+			{"no issuer of the cluster", loginSettingsWithout("BROKER_K8S_OIDC_ISSUER"), "settings.BROKER_K8S_OIDC_ISSUER is required"},
+			{"no audience of the program's routes", loginSettingsWithout("BROKER_K8S_OIDC_AUDIENCE"), "settings.BROKER_K8S_OIDC_AUDIENCE is required"},
+			{"an empty issuer of the cluster", loginSettings(map[string]string{"BROKER_K8S_OIDC_ISSUER": " "}), "settings.BROKER_K8S_OIDC_ISSUER is required"},
+			{"the hub's audience for the program's routes", loginSettings(map[string]string{"BROKER_K8S_OIDC_AUDIENCE": "example-login example-nats"}), "settings.BROKER_K8S_OIDC_AUDIENCE lists natsAudience"},
+			{"the names of the servers without the right to end a connection", loginSettings(map[string]string{"BROKER_NATS_SERVER_NAMES": "example-nats-0"}), "settings.BROKER_NATS_SERVER_NAMES needs an entry connection-cut/-/*="},
+			{"the right to end a connection without the names of the servers", loginSettings(map[string]string{"BROKER_NATS_SERVICES": loginCut}), `settings.BROKER_NATS_SERVER_NAMES is required with the entry "connection-cut/-/*=`},
+			{"whom the broker holds", loginSettings(map[string]string{"BROKER_NATS_HOLD_READ": "true"}), "settings.BROKER_NATS_HOLD_READ is true"},
+			{"an empty list of projects", loginSettings(map[string]string{"BROKER_NATS_LEGION_PROJECTS": " "}), "settings.BROKER_NATS_LEGION_PROJECTS is required"},
+			{"the audience of AWS roles without their issuer", loginSettings(map[string]string{"BROKER_NATS_AWS_AUDIENCE": "example-nats-on-aws"}), "settings.BROKER_AWS_OIDC_ISSUER is required with settings.BROKER_NATS_AWS_AUDIENCE"},
+			{"the issuer of AWS roles without their audience", loginSettings(map[string]string{"BROKER_AWS_OIDC_ISSUER": loginAWSIssuer}), "settings.BROKER_NATS_AWS_AUDIENCE is required with settings.BROKER_AWS_OIDC_ISSUER"},
+			{"an issuer of AWS roles whose keys anybody can replace", loginSettings(map[string]string{"BROKER_AWS_OIDC_ISSUER": "http://issuer.example.invalid", "BROKER_NATS_AWS_AUDIENCE": "example-nats-on-aws"}), "settings.BROKER_AWS_OIDC_ISSUER must be an https address"},
+			{"an empty list of the servers' names", loginSettings(map[string]string{"BROKER_NATS_SERVER_NAMES": " "}), "settings.BROKER_NATS_SERVER_NAMES is empty"},
+		}},
+		{"AWS", loginOnAWS(), []row{
+			{"the audience of a cluster without its issuer", loginSettingsOnAWS(map[string]string{"BROKER_NATS_K8S_AUDIENCE": "example-nats"}), "settings.BROKER_K8S_OIDC_ISSUER is required with settings.BROKER_NATS_K8S_AUDIENCE"},
+			{"a cluster without its audience for the hub", loginSettings(nil), "settings.BROKER_NATS_K8S_AUDIENCE is required with settings.BROKER_K8S_OIDC_ISSUER"},
+			{"one audience of a cluster for the hub and for the program's routes", loginSettings(map[string]string{"BROKER_NATS_K8S_AUDIENCE": "example-login"}), "settings.BROKER_K8S_OIDC_AUDIENCE lists settings.BROKER_NATS_K8S_AUDIENCE"},
+		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			_, err := w.Env([]string{loginHubURL}, nil, row.settings, loginFiles())
-			requireInputError(t, err, "settings", row.says)
-			require.NotContains(t, err.Error(), readmeSeed)
-		})
+		w, err := platform.config.Workload()
+		require.NoError(t, err)
+		for _, row := range platform.rows {
+			t.Run(platform.name+"/"+row.name, func(t *testing.T) {
+				_, err := w.Env([]string{loginHubURL}, nil, row.settings, loginFiles())
+				requireInputError(t, err, "settings", row.says)
+				require.NotContains(t, err.Error(), readmeSeed)
+			})
+		}
 	}
 }
 
@@ -479,7 +518,7 @@ func TestALoginSetupRefusesAWrongServerByItsInput(t *testing.T) {
 			t.Run(row.name+" in "+input, func(t *testing.T) {
 				_, err := w.Env(urls[0], urls[1], loginSettings(nil), loginFiles())
 				requireInputError(t, err, input, input+row.says)
-				require.NotContains(t, err.Error(), "secret")
+				require.NotContains(t, strings.ToLower(err.Error()), "secret")
 				require.NotContains(t, err.Error(), readmeSeed)
 			})
 		}

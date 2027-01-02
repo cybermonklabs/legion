@@ -2,6 +2,7 @@ package gcp
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -13,6 +14,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -57,11 +59,45 @@ func envoyLoginEnv(name string, args *EnvoyLoginArgs, s envoyLoginSettings) core
 			files.ProgramRecords = envoyLoginRecordsDir + "/" + envoyLoginRecordsFile
 		}
 		env, err := s.Env(natsURLs, nativeURLs, settings, files)
+		if err == nil {
+			err = s.checkOwnCut(settings["BROKER_NATS_SERVICES"])
+		}
+		if err == nil {
+			err = refuseEnvExpansion(env)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: %w", envoyLoginType, name, err)
 		}
 		return s.envVars(env), nil
 	}).(corev1.EnvVarArrayOutput)
+}
+
+func (s envoyLoginSettings) checkOwnCut(services string) error {
+	var other string
+	for _, entry := range strings.Fields(services) {
+		if !strings.HasPrefix(entry, natsgrant.KindConnectionCut+"/") {
+			continue
+		}
+		_, named, _ := strings.Cut(entry, "=")
+		account, _, _ := strings.Cut(named, "=")
+		if account == s.account() {
+			return nil
+		}
+		other = entry
+	}
+	if other == "" {
+		return nil
+	}
+	return core.InputErrorf("settings", "settings.BROKER_NATS_SERVICES has the entry %q and none for %s: the login ends connections with this account, and only such an entry gives it that right", other, s.account())
+}
+
+func refuseEnvExpansion(env []core.EnvoyLoginSetting) error {
+	for _, setting := range env {
+		if strings.Contains(setting.Value, "$(") || strings.Contains(setting.Value, "$$") {
+			return core.InputErrorf("settings", "the value of %s holds $( or $$ (not echoed), which Kubernetes replaces in the settings of a pod", setting.Name)
+		}
+	}
+	return nil
 }
 
 func (s envoyLoginSettings) envVars(settings []core.EnvoyLoginSetting) []corev1.EnvVar {

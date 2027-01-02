@@ -17,6 +17,11 @@ const envoyLoginType = "envoy-infra:gcp:EnvoyLogin"
 
 const maxEnvoyLoginNameBytes = 52 - len(core.EnvoyLoginSuffix)
 
+const (
+	envoyLoginCPU    = "2"
+	envoyLoginMemory = "2Gi"
+)
+
 // EnvoyLoginArgs are the inputs of gcp:EnvoyLogin. Kubeconfig or GkeCluster names the cluster, as on
 // gcp:ClusteredNatsHub, and NativeNatsUrls is empty where the hub has one set of servers.
 //
@@ -102,13 +107,23 @@ type envoyLoginSettings struct {
 	programRecords                      *EnvoyLoginProgramRecordsArgs
 }
 
+func (s envoyLoginSettings) account() string {
+	return "system:serviceaccount:" + s.namespace + ":" + s.Name
+}
+
 func envoyLoginConfig(args *EnvoyLoginArgs) core.EnvoyLoginConfig {
 	c := core.EnvoyLoginConfig{
-		Name: args.Name, Image: args.Image, Replicas: args.Replicas, CPU: args.Cpu, Memory: args.Memory,
+		Name: args.Name, Image: args.Image, Replicas: args.Replicas, CPU: envoyLoginCPU, Memory: envoyLoginMemory,
 		HubTokens:   core.EnvoyLoginHubTokens{Kubernetes: &core.EnvoyLoginKubernetesTokens{Audience: args.NatsAudience}},
 		AuthCallout: *args.AuthCallout.Core(),
 		LoginUser:   core.User{Name: args.LoginUser.Name, NKey: args.LoginUser.NKey},
-		DatabaseID:  args.DatabaseId, RoutesNamespaces: args.RoutesNamespaces,
+		DatabaseID:  args.DatabaseId,
+	}
+	if args.Cpu != nil {
+		c.CPU = *args.Cpu
+	}
+	if args.Memory != nil {
+		c.Memory = *args.Memory
 	}
 	if s := args.Cipher; s != nil {
 		c.Cipher = &core.EnvoyLoginCipher{URL: s.Url, PublicURL: s.PublicUrl, Audience: s.Audience, ExchangeAudience: s.ExchangeAudience, Accounts: s.Accounts}
@@ -124,6 +139,9 @@ func envoyLoginSeededInput(args *EnvoyLoginArgs) (string, bool) {
 	fields := []field{{"namespace", args.Namespace}, {"secretName", args.SecretName}}
 	if r := args.ProgramRecords; r != nil {
 		fields = append(fields, field{"programRecords.configMapName", r.ConfigMapName}, field{"programRecords.key", r.Key})
+	}
+	for i, namespace := range args.RoutesNamespaces {
+		fields = append(fields, field{fmt.Sprintf("routesNamespaces[%d]", i), namespace})
 	}
 	for i, namespace := range args.MetricsNamespaces {
 		fields = append(fields, field{fmt.Sprintf("metricsNamespaces[%d]", i), namespace})
@@ -178,10 +196,13 @@ func newEnvoyLoginSettings(args *EnvoyLoginArgs) (envoyLoginSettings, error) {
 		name:     "a copy",
 		cpuInput: "cpu", memoryInput: "memory",
 		cpu: args.Cpu, memory: args.Memory,
-		defaultCPU: core.EnvoyLoginCPU, defaultMemory: core.EnvoyLoginMemory,
+		defaultCPU: envoyLoginCPU, defaultMemory: envoyLoginMemory,
 		memoryExamples: "1Gi or 1024Mi",
 	}); err != nil {
 		return envoyLoginSettings{}, err
+	}
+	if args.Cipher != nil && len(args.RoutesNamespaces) == 0 {
+		return envoyLoginSettings{}, core.InputErrorf("routesNamespaces", "routesNamespaces is required with cipher: without its namespace Cipher cannot ask for the path of a session")
 	}
 	if err := checkNamespaces("routesNamespaces", args.RoutesNamespaces); err != nil {
 		return envoyLoginSettings{}, err
@@ -215,6 +236,6 @@ func NewEnvoyLogin(ctx *pulumi.Context, name string, args *EnvoyLoginArgs, opts 
 			return nil, err
 		}
 	}
-	comp.ServiceAccount = pulumi.String("system:serviceaccount:" + s.namespace + ":" + s.Name).ToStringOutput()
+	comp.ServiceAccount = pulumi.String(s.account()).ToStringOutput()
 	return comp, newEnvoyLoginKubernetes(ctx, comp, name, args, s)
 }

@@ -179,6 +179,7 @@ func TestTheLoginRefusesAWrongInputByItsName(t *testing.T) {
 		{"neither Cipher nor a sign-in service", func(a *A) { a.Cipher = nil }, "cipher", "cipher or signInService is required"},
 		{"Cipher without a namespace at the routes", func(a *A) { a.RoutesNamespaces = nil }, "routesNamespaces", "routesNamespaces is required with cipher"},
 		{"a namespace at the routes twice", func(a *A) { a.RoutesNamespaces = []string{"example", "example"} }, "routesNamespaces", "repeats routesNamespaces[0]"},
+		{"a seed as a namespace at the routes", func(a *A) { a.RoutesNamespaces = []string{strings.ToLower(seed)} }, "routesNamespaces", "routesNamespaces[0] holds an nkey seed (not echoed)"},
 		{"a setting that the program does not know", func(a *A) { a.Settings["BROKER_DATABASE_URL"] = pulumi.String("example") }, "settings", "settings.BROKER_DATABASE_URL is no setting of envoy-login"},
 		{"more memory than the cpu may have", func(a *A) { a.Cpu, a.Memory = str("1"), str("16Gi") }, "cpu", `cpu "1" and memory "16Gi": a copy must hold between 1 and 6.5 GiB`},
 		{"program records without their ConfigMap", func(a *A) { a.ProgramRecords.ConfigMapName = "" }, "programRecords.configMapName", `programRecords.configMapName "" must be the name of a ConfigMap`},
@@ -215,6 +216,12 @@ func TestTheLoginRefusesAWrongValueBeforeItDeploys(t *testing.T) {
 			a.ProgramRecords = nil
 			a.Settings["BROKER_NATS_SERVICES"] = pulumi.String("dispatch/example/*=system:serviceaccount:envoy:example")
 		}, "programRecords is required with the entry"},
+		{"the right to end a connection for another account alone", func(a *gcp.EnvoyLoginArgs) {
+			a.Settings["BROKER_NATS_SERVICES"] = pulumi.String("connection-cut/-/*=system:serviceaccount:envoy:example-cipher")
+		}, `settings.BROKER_NATS_SERVICES has the entry "connection-cut/-/*=system:serviceaccount:envoy:example-cipher" and none for system:serviceaccount:envoy:example-login`},
+		{"a setting in which Kubernetes would put the database's address", func(a *gcp.EnvoyLoginArgs) {
+			a.Settings["BROKER_NATS_LEGION_PROJECTS"] = pulumi.String("$(BROKER_NATS_LOGIN_DATABASE_URL)")
+		}, "the value of BROKER_NATS_LEGION_PROJECTS holds $( or $$ (not echoed)"},
 		{"a seed as a setting", func(a *gcp.EnvoyLoginArgs) { a.Settings["BROKER_NATS_SERVICES"] = pulumi.String(seed) }, "settings.BROKER_NATS_SERVICES holds an nkey seed (not echoed)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

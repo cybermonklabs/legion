@@ -14,11 +14,13 @@ import (
 )
 
 // Refusal is what that code says of env, the settings of one copy, and nil where it takes them. It reads them as
-// the broker does, which shares all of them but those that start with ENVOY_LOGIN_, and it adds what only the
-// broker needs. Files with new seeds take the place of the three that env names.
+// the broker does, and it adds what only the broker needs. It says nothing of two kinds of settings: the broker
+// does not read those that start with ENVOY_LOGIN_, and BROKER_NATS_PROGRAM_RECORDS_FILE is left out, since the
+// file that it names is not here. Files with new seeds take the place of the three that env names.
 func Refusal(t testing.TB, env map[string]string) error {
 	t.Helper()
 	dir, settings := t.TempDir(), maps.Clone(env)
+	delete(settings, "BROKER_NATS_PROGRAM_RECORDS_FILE")
 	write := func(name string, content []byte) string {
 		t.Helper()
 		path := filepath.Join(dir, name)
