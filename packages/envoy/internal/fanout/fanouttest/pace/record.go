@@ -18,12 +18,14 @@ import (
 )
 
 // Record is what a run did, before any rule judges it: its settings and use in Result, and the raw
-// times. Beside the staged day, it can be judged again by another build's rules.
+// times. Beside the staged day, it can be judged again by another build's rules, also once the streams are gone.
+// Lists are the entries by which the read service wrote the day's list changes.
 type Record struct {
 	Result  Result                  `json:"result"`
 	Loaded  *fanouttest.Loaded      `json:"loaded"`
 	Known   map[string]int64        `json:"known"`
 	Stored  []fanouttest.StoredCopy `json:"stored"`
+	Lists   []fanouttest.StoredList `json:"lists,omitempty"`
 	Read    bool                    `json:"read"`
 	LogRead bool                    `json:"log_read,omitempty"`
 

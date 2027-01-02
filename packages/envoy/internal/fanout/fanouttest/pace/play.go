@@ -95,7 +95,7 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	}
 	defer context.AfterFunc(waiting, func() { time.AfterFunc(readWithin, stopReading) })()
 	if cfg.NoLists && loaded.FirstSeq != 0 {
-		if loaded.ListSeqs, err = beside.ListsStood(reading, cfg.Lists, w, lastOfLog); err != nil {
+		if loaded.ListSeqs, rec.Lists, err = beside.ListsStood(reading, cfg.Lists, w, lastOfLog); err != nil {
 			return fmt.Errorf("read the lists: %w", err)
 		}
 	}

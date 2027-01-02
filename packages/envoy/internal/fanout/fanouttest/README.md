@@ -224,7 +224,7 @@ It starts no server and no replica, and it writes nothing but the load.
 
 - The login comes from the environment, as that of each Envoy program that calls `bus.Dial`: `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`.
   An address that holds a login is refused, since the record keeps the arguments.
-  The login has to be allowed to publish the day's subjects, and to read `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES` with consumers of its own.
+  The login has to be allowed to publish the day's subjects, and to read `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES` with consumers of its own and with `$JS.API.STREAM.MSG.GET`.
 
 - `-without-lists` leaves the sessions' lists to the read service.
   Without it the loader writes lists in a form that only the harness's replica reads.
@@ -244,12 +244,20 @@ It starts no server and no replica, and it writes nothing but the load.
 
 - After the load it waits until each owed copy is stored and 2 seconds more, or until none of them came for 5 minutes.
 
+- It reads the log and the mailboxes on any of their servers, and ends only where the stream's leader has nothing more.
+
+- The record holds all that the judge needs of the two streams, so they need not stand until it is judged.
+  `lists` has the entries by which the read service wrote the day's list changes: number, subject, time, headers and body.
+
 - The copies of messages that others wrote are only counted, as `of_others`.
 
 - No replica reports when it read a message, its places or its writes, and nobody asks the servers for their settings, disks or CPU.
   No rule asks for these: `not_measured` and the summary name them, and a zero for one of them in `result.json` says nothing.
 
 - `D` is over the clocks of the two servers that lead the log and the mailboxes, which the loader reads from their answers.
+  A server that stops in the play takes its lead along for some seconds.
+  A reading that gets no answer then says so in the record (`failed`), and the next one comes ten seconds later.
+  Without the first reading nothing is played.
 
 - Without the driver's record a play with `-without-lists` that missed nothing gives no result, since nobody then knows under which rights a session signed in.
   `pace play` takes `-driver-record` too, for a record that is whole by then.
