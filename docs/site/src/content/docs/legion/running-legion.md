@@ -1405,9 +1405,18 @@ What each part is for:
   Each turn counts once:
   a retry inside the turn, a second report of the same turn
   and the prompt result of a turn already reported do not count.
+  Only the HTTP status of the model's API counts.
+  An error code of the Agent Client Protocol shows in the turn's error with the prefix `acp_`
+  and does not count.
   The hold ends two minutes after the latest qualifying set of reports or when the daemon
   restarts. Waiting wakes resume through the pacer without a burst. Only newly accepted
   reports count after a restart.
+  A reserved slot whose Dispatch grant Dispatch accepted before the hold,
+  or whose answer from Dispatch was lost, keeps its reservation.
+  It converts on the first pass after the hold,
+  also when Dispatch has moved the issue to a later in-flight status such as `testing`.
+  A grant that Dispatch refused is released during the hold.
+  A project pause holds a grant that has not gone out until the resume.
   The log line `provider capacity hold began` gives the deadline and the reports behind the hold.
   A later qualifying report that moves the deadline logs `provider capacity hold extended`
   once, with the new deadline and the reports behind it;

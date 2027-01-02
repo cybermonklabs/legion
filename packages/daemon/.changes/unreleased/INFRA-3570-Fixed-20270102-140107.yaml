@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  An admission grant that Dispatch committed is no longer lost when Dispatch or intake records a newer revision of the issue before the daemon converts the grant, for example a blocker or a move to `testing`.
+  Before, the daemon released the reservation, and the issue stayed in flight with no slot and no architect.
+  Now the reservation stays while Dispatch shows the issue open and in flight, and the conversion keeps the status that Dispatch shows.
+  A move back to `todo`, or a close, releases it as before.
+  A project pause now also holds a reserved slot's Dispatch grant that has not gone out, including one that a pause after the pass read its slots would have sent.
+time: 2027-01-02T14:01:07Z
+custom:
+  Issue: INFRA-3570
