@@ -525,21 +525,50 @@ func legionReaderReadsThePublicResultAlone(t *testing.T, store *telemetrytest.St
 }
 
 func TestAResultStoredBeforeCheckAttemptsReachesNoPublicView(t *testing.T) {
+	started := time.Now()
+	phase := func(name string) {
+		t.Logf("PRE_ATTEMPT_PHASE %s elapsed_ns=%d", name, time.Since(started).Nanoseconds())
+	}
+	t.Cleanup(func() { phase("cleanup-complete") })
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	phase("store-open")
 	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), checkAttemptsVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", checkAttemptsVersion, err)
 	}
+	phase("before-migrations-done")
 	store.GrantReaders(t)
 	store.StartReader(t)
+	phase("readers-started")
 	privateAndPublicResults(t, store).send(store)
+	phase("results-stored")
 	requireTrustedPrivateAndPublicResults(t, store)
+	phase("old-schema-checked")
+	suffixStarted := time.Now()
 	store.MigrateSchema(t)
+	suffixDone := time.Now()
+	phase("later-migrations-done")
 	holdTimelineRefreshes(t, store)
+	phase("views-held")
 	const stored = "SELECT (SELECT uniqExact(event_id) FROM events.issue_facts WHERE type IN ('result.recorded', 'result.retracted')), (SELECT count() FROM events.check_results)"
 	if got, want := store.Query(t, telemetrytest.Admin, stored), "3\t0"; got != want {
 		t.Fatalf("the result events in events.issue_facts and the rows of events.check_results after the upgrade: got %q, want %q", got, want)
 	}
+	phase("stored-result-checked")
 	legionReaderReadsThePublicResultAlone(t, store, "dispatch_events_public", "issue_check_results_public", "issue_events_public")
+	phase("public-results-checked")
+	store.FlushLogs(t)
+	suffix := store.Query(t, telemetrytest.Admin, fmt.Sprintf(`SELECT query_id, query_duration_ms, user, type,
+		exception_code, query_kind, replaceRegexpAll(left(query, 120), '\\s+', ' '), log_comment
+		FROM system.query_log
+		WHERE toUnixTimestamp64Micro(query_start_time_microseconds) >= %d
+		  AND toUnixTimestamp64Micro(query_start_time_microseconds) <= %d
+		  AND type != 'QueryStart'
+		  AND ((is_initial_query AND user = 'legion_schema') OR startsWith(log_comment, 'refresh of events.'))
+		ORDER BY query_start_time_microseconds, query_id, type`, suffixStarted.UnixMicro(), suffixDone.UnixMicro()))
+	for row := range strings.Lines(suffix) {
+		t.Logf("PRE_ATTEMPT_QUERY %s", strings.TrimSuffix(row, "\n"))
+	}
+	phase("profile-complete")
 }
 
 func privateChecksResultFixture(t *testing.T, store *telemetrytest.Store, keys ...string) (f *timelineFixture, result func(issue, checkIssue, when, check, commit string)) {

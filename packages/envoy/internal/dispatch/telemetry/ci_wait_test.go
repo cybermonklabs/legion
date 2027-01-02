@@ -999,12 +999,20 @@ FROM values('job_id UInt64, run_id UInt64, attempt UInt32',(1,10,0),(2,11,1),(3,
 // and the stored CI counts 993 end_missing too. The review of #12679 found no mark for either, so
 // the stored CI kept counting them unknown.
 func TestAHeadlessCIMarkerMarksTheIssuesOfItsJobOrRun(t *testing.T) {
+	started := time.Now()
+	phase := func(name string) {
+		t.Logf("HEADLESS_PHASE %s elapsed_ns=%d", name, time.Since(started).Nanoseconds())
+	}
+	t.Cleanup(func() { phase("cleanup-complete") })
 	store := migratedStoreNoReader(t)
+	phase("store-open")
 	holdTimelineRefreshes(t, store)
+	phase("views-held")
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PUB", EventID: 100, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}}}); err != nil {
 		t.Fatal(err)
 	}
+	phase("visibility-written")
 	admin := store.Client(telemetrytest.Admin)
 	exec := func(statement string) {
 		t.Helper()
@@ -1019,7 +1027,9 @@ func TestAHeadlessCIMarkerMarksTheIssuesOfItsJobOrRun(t *testing.T) {
 	exec(`INSERT INTO events.ci_jobs_by_head (repository, head_sha, job_id, run_id, run_attempt, action_rank, status, name, runner_name, created_at, started_at, received_at)
 SELECT 'acme/widgets', 'head-marker', job, run, 1, 3, 'in_progress', 'unit', 'runner', now64(3) - INTERVAL 120 SECOND, now64(3) - INTERVAL 110 SECOND, now64(3) - INTERVAL 30 SECOND
 FROM (SELECT arrayJoin([(991, 99), (993, 98)]) AS x, x.1 AS job, x.2 AS run)`)
+	phase("seeded")
 	settleCI(t, store)
+	phase("seed-settled")
 
 	marks := func() int {
 		t.Helper()
@@ -1030,23 +1040,31 @@ FROM (SELECT arrayJoin([(991, 99), (993, 98)]) AS x, x.1 AS job, x.2 AS run)`)
 	if got, want := store.Query(t, telemetrytest.Reader, stored), "2\t0\t2"; got != want {
 		t.Fatalf("PUB-1's stored CI before any marker: got %q, want %q", got, want)
 	}
+	phase("initial-read")
 	for _, marker := range []struct{ what, event, object, want string }{
 		{"a headless workflow_job marker of job 991's completion", "workflow_job", "991", "2\t1\t1"},
 		{"a headless workflow_run marker of run 98's completion", "workflow_run", "98", "2\t2\t0"},
 	} {
 		settleCI(t, store)
+		phase("settled-" + marker.event)
 		before := marks()
 		exec(`INSERT INTO events.ci_markers (repository, delivery_id, event, object_id, action, head_sha, body_bytes, reason, received_at, written_at) VALUES
 ('acme/widgets', 'headless-` + marker.object + `', '` + marker.event + `', ` + marker.object + `, 'completed', '', 1, 'oversize', now64(3), now64(3))`)
+		phase("inserted-" + marker.event)
 		if after := marks(); after <= before {
 			t.Errorf("%s marks PUB-1 changed %d times, want more than the %d before it", marker.what, after, before)
 		}
+		phase("mark-checked-" + marker.event)
 		refreshCI(t, store)
+		phase("refreshed-" + marker.event)
 		if got := timelineRows(t, store, live); got != marker.want {
 			t.Fatalf("control: the live CI of PUB-1 after %s: got %q, want %q", marker.what, got, marker.want)
 		}
+		phase("live-read-" + marker.event)
 		if got := store.Query(t, telemetrytest.Reader, stored); got != marker.want {
 			t.Errorf("PUB-1's stored CI after %s and a CI refresh: got %q, want %q, as the live view gives", marker.what, got, marker.want)
 		}
+		phase("stored-read-" + marker.event)
 	}
+	phase("body-complete")
 }

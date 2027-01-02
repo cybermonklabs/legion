@@ -164,10 +164,14 @@ func refreshSegments(t *testing.T, store *telemetrytest.Store) {
 
 func settleCI(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
+	waitStarted := time.Now()
 	testwait.Until(t, "the newest change past the CI refresh's 10-second margin", func() (string, bool) {
 		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(changed_at) + INTERVAL 10 SECOND FROM events.timeline_changes")
 		return got, got == "1"
 	})
+	if t.Name() == "TestAHeadlessCIMarkerMarksTheIssuesOfItsJobOrRun" {
+		t.Logf("HEADLESS_MARGIN elapsed_ns=%d", time.Since(waitStarted).Nanoseconds())
+	}
 	refreshCI(t, store)
 }
 

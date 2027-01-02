@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -95,8 +96,15 @@ func TestTheTreeFactsMigrationStoresItsFirstSnapshotWithTheRefreshQuery(t *testi
 // snapshot left, every read fails and says so, one that filters by project and issue too, through
 // either login and either public view.
 func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
+	started := time.Now()
+	phase := func(name string) {
+		t.Logf("STORED_TREE_PHASE %s elapsed_ns=%d", name, time.Since(started).Nanoseconds())
+	}
+	t.Cleanup(func() { phase("cleanup-complete") })
 	store := migratedStore(t)
+	phase("store-open")
 	holdTreeFactsRefresh(t, store)
+	phase("refresh-held")
 	admin := store.Client(telemetrytest.Admin)
 	exec := func(t *testing.T, sql string) {
 		t.Helper()
@@ -118,6 +126,7 @@ func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 		statement := statementOf(t, live, "CREATE OR REPLACE VIEW events."+view+"\n")
 		exec(t, strings.Replace(statement, "VIEW events."+view+"\n", "VIEW control."+view+"\n", 1))
 	}
+	phase("control-views-created")
 
 	const t0, t1, t2, t3, t4, future = "2026-12-15 09:00:00", "2026-12-16 09:00:00", "2026-12-17 10:00:00.125", "2026-12-18 09:00:00.500",
 		"2026-12-19 09:00:00", "2027-01-05 12:00:00"
@@ -172,7 +181,9 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 	start(liveEvents, 9700081, "FS-1", "2026-12-17 08:00:00.250", "live-actor")
 	start(historyEvents, 9700082, "FS-2", "2026-12-16 07:00:00.250", "history-copy")
 	start(liveEvents, 9700082, "FS-2", "2026-12-16 09:00:00.250", "live-copy")
+	phase("seeded")
 	refreshTreeFacts(t, store)
+	phase("initial-refresh")
 
 	read := func(t *testing.T, login eventstoreaccess.Login, query string) string {
 		t.Helper()
@@ -186,10 +197,14 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 		ats = append(ats, at, read(t, telemetrytest.Admin, fmt.Sprintf("SELECT toDateTime64('%s', 3, 'UTC') - INTERVAL 1 MILLISECOND", at)))
 	}
 	patterns := []string{"ST-%", "SP-%", "SX-%", "RM-%", "EX-%", "CY-%", "DP-%", "ZZ-%", "FS-%", "ST-3", "DP-0", "EX-2"}
+	phase("matrix-ready")
 	t.Run("Trees", func(t *testing.T) {
+		matrixStarted := time.Now()
 		type comparison struct {
 			issues, at, scope, stored, live string
 			err                             error
+
+			storedTime, liveTime time.Duration
 		}
 		var comparisons []*comparison
 		for _, scope := range []string{"all", "public"} {
@@ -208,8 +223,12 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 		for range 4 {
 			readers.Go(func() {
 				for c := range work {
+					queryStarted := time.Now()
 					if c.stored, c.err = answer(telemetrytest.DispatchReader, paths("events", c.issues, c.at, c.scope)); c.err == nil {
+						c.storedTime = time.Since(queryStarted)
+						queryStarted = time.Now()
 						c.live, c.err = answer(telemetrytest.Admin, paths("control", c.issues, c.at, c.scope))
+						c.liveTime = time.Since(queryStarted)
 					}
 				}
 			})
@@ -219,16 +238,21 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 		}
 		close(work)
 		readers.Wait()
+		t.Logf("STORED_TREE_QUERIES elapsed_ns=%d", time.Since(matrixStarted).Nanoseconds())
+		var storedTime, liveTime time.Duration
 		rows := 0
 		for _, c := range comparisons {
 			if c.err != nil {
 				t.Fatalf("%s at %s, scope %s: %v", c.issues, c.at, c.scope, c.err)
 			}
+			storedTime += c.storedTime
+			liveTime += c.liveTime
 			if c.stored != c.live {
 				t.Errorf("%s at %s, scope %s: stored %q, live %q", c.issues, c.at, c.scope, c.stored, c.live)
 			}
 			rows += strings.Count(c.stored, "\n") + min(len(c.stored), 1)
 		}
+		t.Logf("STORED_TREE_MATRIX comparisons=%d stored_ns=%d live_ns=%d", len(comparisons), storedTime.Nanoseconds(), liveTime.Nanoseconds())
 		if rows < 500 {
 			t.Errorf("control: the stored views gave %d rows over the comparison, want at least 500", rows)
 		}
@@ -265,6 +289,7 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 			}
 		}
 	})
+	phase("trees-checked")
 	t.Run("Types", func(t *testing.T) {
 		describe := func(table string) string {
 			return read(t, telemetrytest.Admin, "DESCRIBE TABLE "+table)
@@ -353,6 +378,7 @@ VALUES ('%[4]s', '%[1]s', %[2]d, '', '', 0, 0, '', '', 0, []),
 			t.Error("after a refresh, events.issue_roots gives no row of ST")
 		}
 	})
+	phase("body-complete")
 }
 
 // A reader the store's roles do not cover reads the stored views right with ClickHouse's query
