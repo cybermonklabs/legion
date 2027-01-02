@@ -305,6 +305,7 @@ export function SplitButton({
                       <span {...wordsMark}>{item.label}</span>
                       {key === undefined ? null : (
                         <kbd
+                          // biome-ignore lint/plugin/literal-style: main's key chip (px-1.5 py-0.5), kept as is; only its absence for an item with no key is new
                           className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
                         >
                           {key.shifted ? (
