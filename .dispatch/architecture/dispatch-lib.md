@@ -17,6 +17,7 @@ paths:
   - packages/envoy/internal/dispatch/processor
   - packages/envoy/internal/dispatch/reponame
   - packages/envoy/internal/dispatch/retry
+  - packages/envoy/internal/dispatch/sendgate
   - packages/envoy/internal/dispatch/reviewbasis
   - packages/envoy/internal/dispatch/roles
   - packages/envoy/internal/dispatch/modelpace

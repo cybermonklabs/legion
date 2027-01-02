@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -278,7 +280,7 @@ type stagingRig struct {
 func newStagingRig(t *testing.T) *stagingRig {
 	t.Helper()
 	p := storetest.Open(t).Pool
-	s := mergebotstore.New(p)
+	s := mergebotstore.New(p).WithProcess(processestest.RegisterProcess(t, p, processes.MergeBotStopProtocol))
 	builder := &stagingBuilder{}
 	g := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{}, failures: map[int64]mergebot.RunFailures{}, pull: map[int]mergebot.PullRequestState{}}
 	tokens := &stagingTokens{}

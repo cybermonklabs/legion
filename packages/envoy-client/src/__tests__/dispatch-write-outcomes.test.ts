@@ -12,6 +12,7 @@ import {
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_KEY_REUSED,
+  MERGE_BOT_STOP_UNCONFIRMED,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
 import { TEST_LONG_GUARD_MS } from "../../test/command-guards";
@@ -423,6 +424,31 @@ const KINDS: readonly Kind[] = [
       }),
   },
   {
+    name: "503 handler MERGE_BOT_STOP_UNCONFIRMED fresh exact echo",
+    role: "refusal",
+    at: "attempt",
+    status: 503,
+    code: MERGE_BOT_STOP_UNCONFIRMED,
+    writer: "handler",
+    keyEcho: "exact",
+    respond: (key) =>
+      refused(503, MERGE_BOT_STOP_UNCONFIRMED, "Dispatch saved the stop of acme/widgets", key),
+  },
+  {
+    name: "503 handler MERGE_BOT_STOP_UNCONFIRMED replay",
+    role: "refusal",
+    at: "attempt",
+    status: 503,
+    code: MERGE_BOT_STOP_UNCONFIRMED,
+    writer: "handler",
+    replayed: true,
+    keyEcho: "exact",
+    respond: (key) =>
+      refused(503, MERGE_BOT_STOP_UNCONFIRMED, "Dispatch saved the stop of acme/widgets", key, {
+        "Idempotency-Replayed": "?1",
+      }),
+  },
+  {
     name: "409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list",
     role: "refusal",
     at: "attempt",
@@ -741,6 +767,8 @@ const KEYED_LAYER_OWN_CODES = new Set([
   IDEMPOTENCY_KEY_REUSED,
 ]);
 
+const STORED_503 = new Set([CHECK_STATES_UNSETTLED, MERGE_BOT_STOP_UNCONFIRMED]);
+
 function storedFourXX(status: number | undefined): boolean {
   return (
     status !== undefined &&
@@ -761,7 +789,7 @@ function finalAfterLanding(event: Kind): boolean {
       return (
         event.keyEcho === "exact" &&
         (storedFourXX(event.status) ||
-          (event.status === 503 && event.code === CHECK_STATES_UNSETTLED)) &&
+          (event.status === 503 && STORED_503.has(event.code ?? ""))) &&
         !KEYED_LAYER_OWN_CODES.has(event.code ?? "")
       );
     default:
@@ -1051,29 +1079,32 @@ test.each([kind("503 BROKER_UNAVAILABLE"), kind("503 PROOF_STORE_UNAVAILABLE")])
   }
 );
 
-test("503 CHECK_STATES_UNSETTLED settles as Dispatch refusal without retry", async () => {
-  const fresh = kind("503 handler CHECK_STATES_UNSETTLED fresh exact echo");
-  const replay = kind("503 handler CHECK_STATES_UNSETTLED replay");
-  for (const script of [
-    [fresh],
-    [replay],
-    [kind("502 page"), fresh],
-    [kind("silence"), kind("409 KEY_IN_FLIGHT"), replay],
-  ]) {
-    const path = script.map((one) => one.name).join(" > ");
-    const { run, error } = await drive(script);
-    expect(
-      { attempts: run.keys.length, keys: new Set(run.keys).size, more: run.wantedMore },
-      path
-    ).toEqual({ attempts: script.length, keys: 1, more: false });
-    expect(error, path).toBeInstanceOf(DispatchServiceError);
-    expect(error, path).not.toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(error, path).toEqual(
-      expect.objectContaining({ status: 503, code: CHECK_STATES_UNSETTLED, fromDispatch: true })
-    );
-    expect(writeOutcomeUnknown(error), path).toBe(false);
+test.each([CHECK_STATES_UNSETTLED, MERGE_BOT_STOP_UNCONFIRMED])(
+  "503 %s settles as Dispatch refusal without retry",
+  async (code) => {
+    const fresh = kind(`503 handler ${code} fresh exact echo`);
+    const replay = kind(`503 handler ${code} replay`);
+    for (const script of [
+      [fresh],
+      [replay],
+      [kind("502 page"), fresh],
+      [kind("silence"), kind("409 KEY_IN_FLIGHT"), replay],
+    ]) {
+      const path = script.map((one) => one.name).join(" > ");
+      const { run, error } = await drive(script);
+      expect(
+        { attempts: run.keys.length, keys: new Set(run.keys).size, more: run.wantedMore },
+        path
+      ).toEqual({ attempts: script.length, keys: 1, more: false });
+      expect(error, path).toBeInstanceOf(DispatchServiceError);
+      expect(error, path).not.toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error, path).toEqual(
+        expect.objectContaining({ status: 503, code, fromDispatch: true })
+      );
+      expect(writeOutcomeUnknown(error), path).toBe(false);
+    }
   }
-});
+);
 
 test.each([
   kind("403 handler PROJECT_SCOPE fresh exact echo"),
@@ -1201,6 +1232,8 @@ const ENDINGS: readonly Kind[] = [
   kind("409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list"),
   kind("503 handler CHECK_STATES_UNSETTLED fresh exact echo"),
   kind("503 handler CHECK_STATES_UNSETTLED replay"),
+  kind("503 handler MERGE_BOT_STOP_UNCONFIRMED fresh exact echo"),
+  kind("503 handler MERGE_BOT_STOP_UNCONFIRMED replay"),
   kind("409 KEY_COMMITTED"),
   kind("401 auth"),
   kind("403 page"),

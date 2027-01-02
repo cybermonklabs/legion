@@ -2436,6 +2436,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   retractResult: "result",
   recordSpecCheckResult: "result",
   recordDeploy: "deploy",
+  mergeBotStop: ["merge-bot-stop", "merge-bot-resume"],
+  mergeBotResume: ["merge-bot-stop", "merge-bot-resume"],
   writeHandoff: "handoff-write",
   applyConversationNodes: ["requirement", "check"],
   createProject: "project",

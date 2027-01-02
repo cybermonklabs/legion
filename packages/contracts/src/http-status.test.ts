@@ -4,6 +4,7 @@ import {
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   isIssueCloseRefusal,
+  MERGE_BOT_STOP_UNCONFIRMED,
   retriesUnderKey,
 } from "./dispatch-api-constants";
 import { IDEMPOTENCY_KEY_REUSED } from "./dispatch-api-limits";
@@ -25,13 +26,14 @@ test("a failed request may have reached the server after every 5xx and a 408, an
   ]);
 });
 
-test("retriesUnderKey parts from outage on 409 KEY_IN_FLIGHT and 503 CHECK_STATES_UNSETTLED", () => {
+test("retriesUnderKey parts from outage on 409 KEY_IN_FLIGHT, 503 CHECK_STATES_UNSETTLED and 503 MERGE_BOT_STOP_UNCONFIRMED", () => {
   const codes = [
     undefined,
     IDEMPOTENCY_KEY_IN_FLIGHT,
     IDEMPOTENCY_KEY_COMMITTED,
     IDEMPOTENCY_KEY_REUSED,
     CHECK_STATES_UNSETTLED,
+    MERGE_BOT_STOP_UNCONFIRMED,
     "UNAVAILABLE",
   ];
   const parts = STATUSES.flatMap((status) =>
@@ -39,7 +41,11 @@ test("retriesUnderKey parts from outage on 409 KEY_IN_FLIGHT and 503 CHECK_STATE
       .filter((code) => retriesUnderKey(status, code) !== outage(status))
       .map((code) => `${status} ${code}`)
   );
-  expect(parts).toEqual([`409 ${IDEMPOTENCY_KEY_IN_FLIGHT}`, `503 ${CHECK_STATES_UNSETTLED}`]);
+  expect(parts).toEqual([
+    `409 ${IDEMPOTENCY_KEY_IN_FLIGHT}`,
+    `503 ${CHECK_STATES_UNSETTLED}`,
+    `503 ${MERGE_BOT_STOP_UNCONFIRMED}`,
+  ]);
 });
 
 test("issue close refusals require the corresponding HTTP status and code", () => {

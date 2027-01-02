@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/sendgate",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/serverwait",
     ],
@@ -34,6 +35,7 @@ go_test(
     deps = [
         "//packages/envoy/cipherfake/accountsession",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/sendgate",
         "//packages/envoy/internal/testwait",
         "@com_github_stretchr_testify//require",
     ],

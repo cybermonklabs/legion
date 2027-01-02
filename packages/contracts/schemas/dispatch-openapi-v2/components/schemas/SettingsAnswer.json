@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "merge_bot": {
+      "additionalProperties": {
+        "$ref": "#/components/schemas/MergeBotSetting"
+      },
+      "description": "The stop of the merge bot's landings by owner/name in lower case: where the read names include=merge_bot, in each repository that the merge window serves in this Dispatch; in the answer of a write of merge_bot, in each repository that the write names, as the write left it.",
+      "type": "object"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "type": "object"
+}

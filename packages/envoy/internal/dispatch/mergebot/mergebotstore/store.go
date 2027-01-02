@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -22,14 +23,44 @@ type Store struct {
 	pool   *store.Pool
 	broker *events.Broker
 
+	clock             clock.Clock
+	life              context.Context
+	instance          func() string
 	mainFailureWriter func(context.Context, mergebot.Staging, int, string, map[string]string) error
+	sends             operatorStopSends
 }
 
 var _ mergebot.Store = (*Store)(nil)
 var _ mergebot.BotStore = (*Store)(nil)
 var _ mergebot.StagingStore = (*Store)(nil)
 
-func New(pool *store.Pool) *Store { return &Store{pool: pool, broker: events.NewBroker()} }
+func New(pool *store.Pool) *Store {
+	return &Store{pool: pool, broker: events.NewBroker(), clock: clock.Real()}
+}
+
+// WithProcess returns a store that records sends under the given server process instance. A store
+// with no process records no send, so a bot that uses it sends no merge call and no success post: a
+// test registers a process with processestest.RegisterProcess and passes its instance here.
+func (s *Store) WithProcess(instance string) *Store {
+	return s.WithProcessOf(nil, func() string { return instance })
+}
+
+// WithProcessOf returns a store that records each send under the server process instance that
+// instance answers at the time of the send, or under no instance where it answers "". A failed save
+// of a send's outcome is tried again, with growing waits, until it succeeds, fails in a way that
+// another try would repeat, or life ends; with a nil life, until the send's own context ends.
+func (s *Store) WithProcessOf(life context.Context, instance func() string) *Store {
+	copy := *s
+	copy.life, copy.instance = life, instance
+	return &copy
+}
+
+func (s *Store) processInstance() string {
+	if s.instance == nil {
+		return ""
+	}
+	return s.instance()
+}
 
 func (s *Store) WithEvents(broker *events.Broker) *Store {
 	if broker == nil {

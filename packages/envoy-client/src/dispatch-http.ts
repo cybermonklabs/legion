@@ -93,7 +93,6 @@ import type {
 } from "@legion/contracts";
 import {
   answerNotKept,
-  CHECK_STATES_UNSETTLED,
   DEFAULT_ISSUE_READ_EVENTS,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_FILLED_THROUGH_HEADER,
@@ -127,6 +126,7 @@ import {
   type Sleep,
   sessionMoveReservationMethod,
   sleep,
+  storedUnavailable,
   TEXT_REFUSAL_HEADER,
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
@@ -259,6 +259,53 @@ export interface UnsubscribeRequest {
 export interface ArtifactFileVersion {
   readonly mime: string;
   readonly bytes: Uint8Array;
+}
+
+export interface MergeBotActor {
+  readonly kind: string;
+  readonly id: string;
+}
+
+export interface MergeBotRemovedSends {
+  readonly unanswered: number;
+  readonly gone: number;
+  readonly last_removed_at: string;
+}
+
+export interface MergeBotState {
+  readonly stopped: boolean;
+  readonly reason: string | null;
+  readonly updated_by: MergeBotActor | null;
+  readonly updated_at: string | null;
+  readonly removed_sends: MergeBotRemovedSends | null;
+}
+
+export interface MergeBotSettings {
+  readonly merge_bot?: Readonly<Record<string, MergeBotState>>;
+}
+
+export interface MergeBotStopRecord {
+  readonly id: string;
+  readonly repo: string;
+  readonly stopped_by: MergeBotActor;
+  readonly reason: string;
+  readonly stopped_at: string;
+  readonly cleared_by: MergeBotActor | null;
+  readonly cleared_at: string | null;
+  readonly cleared_reason: string | null;
+  readonly removed_sends: MergeBotRemovedSends | null;
+}
+
+export interface MergeBotStopPage {
+  readonly items: readonly MergeBotStopRecord[];
+  readonly total: number;
+  readonly next: string | null;
+}
+
+export interface MergeBotStopsQuery {
+  readonly repo?: string | undefined;
+  readonly limit?: number | undefined;
+  readonly page_token?: string | undefined;
 }
 
 export type RouteAnswer =
@@ -1444,7 +1491,7 @@ async function writeAnswer(
 function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
   return (
     (status >= 400 && status < 500 && status !== 401 && !outage(status)) ||
-    (status === 503 && code === CHECK_STATES_UNSETTLED)
+    storedUnavailable(status, code)
   );
 }
 
@@ -2684,6 +2731,31 @@ export class DispatchClient {
 
   async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
+  }
+
+  async mergeBotStops(query: MergeBotStopsQuery = {}): Promise<MergeBotStopPage> {
+    return this.#json("GET", ["api", "internal", "merge-bot", "stops"], undefined, query);
+  }
+
+  async mergeBotStop(repo: string, reason: string): Promise<WithWriteRecipients<MergeBotSettings>> {
+    return this.#mergeBotState(repo, true, reason);
+  }
+
+  async mergeBotResume(
+    repo: string,
+    reason: string
+  ): Promise<WithWriteRecipients<MergeBotSettings>> {
+    return this.#mergeBotState(repo, false, reason);
+  }
+
+  async #mergeBotState(
+    repo: string,
+    stopped: boolean,
+    reason: string
+  ): Promise<WithWriteRecipients<MergeBotSettings>> {
+    return this.#write("PATCH", ["api", "v2", "settings"], WRITE_ROWS.mergeBotState, {
+      merge_bot: { [repo]: { stopped, reason } },
+    });
   }
 
   async retractResult(

@@ -163,36 +163,53 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
 		}
 		delete(l.b.sweep[l.s.Repo], m.Head)
-		_, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, ""), guard)
-		if errors.Is(err, errLandingWaits) {
-			return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", nil)
-		}
+		err := l.unlessStopped(ctx, func(ctx context.Context) error {
+			_, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, ""), guard)
+			return err
+		})
 		if err != nil {
-			return false, "", l.revokeAfter(ctx, id, "a merge-bot post failed before the merge", err)
+			success := successOutcome(err)
+			reason, err := unsentReason(err, "a merge-bot post failed before the merge")
+			return false, "", l.revokeAfterPost(ctx, id, reason, err, success)
 		}
 	}
 	if err := l.store.PostedSuccess(ctx, id); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
 	}
 	send := githubrate.WithCaller(ctx, GitHubCaller)
-	if err := guard(send); err != nil {
-		if errors.Is(err, errLandingWaits) {
-			err = nil
-		}
-		return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", err)
-	}
 	if stack {
-		return l.mergeStack(ctx, send, unit, id, mainAt, workflows)
+		return l.mergeStack(ctx, send, unit, id, mainAt, workflows, guard)
 	}
 	message := landMessage(l.s, urgentRelease(prs[top.Number]), top)
 	if landRun(l.s) == "" {
 		l.b.log().Info("dispatch: merge bot: a squash merge is sent with no Train-Run or Train-Member trailer, since the staging's last push has no run",
 			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "head", top.Head)
 	}
-	if err := l.store.SetDirectMergePending(ctx, id, true); err != nil {
-		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before sending the direct squash", err)
+	var pending, refused bool
+	var clearErr error
+	var commit string
+	err = l.unlessStopped(send, func(send context.Context) error {
+		if err := guard(send); err != nil {
+			return err
+		}
+		if err := l.store.SetDirectMergePending(send, id, true); err != nil {
+			return err
+		}
+		pending = true
+		var err error
+		commit, err = l.writes.SquashMerge(send, l.s.Repo, top.Number, top.Head, message, workflows)
+		if refused = refusedBeforeSend(err); refused {
+			clearErr = l.clearRefusedMark(send, id, "direct merge", l.store.SetDirectMergePending)
+		}
+		return err
+	})
+	if !pending || refused {
+		reason, err := unsentReason(err, "the merge bot stopped before sending the direct squash")
+		if refused && clearErr != nil {
+			l.b.noteRefusedCall(id, reason)
+		}
+		return false, "", l.revokeAfter(ctx, id, reason, errors.Join(err, clearErr))
 	}
-	commit, err := l.writes.SquashMerge(send, l.s.Repo, top.Number, top.Head, message, workflows)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
 	}
@@ -294,13 +311,34 @@ func commitsShareTree(ctx context.Context, reads LandReads, repo, a, b string) (
 	return x.Tree == y.Tree, nil
 }
 
-func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
+func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool, guard func(context.Context) error) (bool, string, error) {
 	top := unit[len(unit)-1]
 	message := landMessage(l.s, false, unit...)
-	if err := l.store.MarkStackCall(ctx, id, true); err != nil {
-		return false, "", l.revokeAfter(ctx, id, "the merge bot could not journal its stack merge before the call", err)
+	var marked, refused bool
+	var clearErr error
+	var request string
+	err := l.unlessStopped(send, func(send context.Context) error {
+		if err := guard(send); err != nil {
+			return err
+		}
+		if err := l.store.MarkStackCall(send, id, true); err != nil {
+			return err
+		}
+		marked = true
+		var err error
+		request, err = l.writes.MergeStack(send, l.s.Repo, top.Number, top.Head, message, workflows)
+		if refused = refusedBeforeSend(err); refused {
+			clearErr = l.clearRefusedMark(send, id, "stack merge", l.store.MarkStackCall)
+		}
+		return err
+	})
+	if !marked || refused {
+		reason, err := unsentReason(err, "the merge bot could not journal its stack merge before the call")
+		if refused && clearErr != nil {
+			l.b.noteRefusedCall(id, reason)
+		}
+		return false, "", l.revokeAfter(ctx, id, reason, errors.Join(err, clearErr))
 	}
-	request, err := l.writes.MergeStack(send, l.s.Repo, top.Number, top.Head, message, workflows)
 	if err == nil {
 		err = l.store.RecordStackMerge(ctx, id, request)
 	} else {
@@ -334,6 +372,17 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 	return false, "", l.fail(ctx, found.failed)
 }
 
+func (l *landing) clearRefusedMark(send context.Context, id int64, kind string, mark func(context.Context, int64, bool) error) error {
+	clearing, cancel := unitContext(send)
+	defer cancel()
+	err := mark(clearing, id, false)
+	if err != nil {
+		l.b.log().Warn("dispatch: merge bot: clear the mark of a "+kind+" that was refused before it was sent; the landing still takes back its successes",
+			"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "error", err)
+	}
+	return err
+}
+
 func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, mainAt string, err error) (bool, string, error) {
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
@@ -365,7 +414,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 		if markErr := l.store.MarkStackCall(ctx, id, false); markErr != nil {
 			return false, "", markErr
 		}
-		if revokeErr := l.revokeAfter(ctx, id, "the stack merge call did not reach GitHub", nil); revokeErr != nil {
+		if revokeErr := l.revokeAfter(ctx, id, "the merge call did not reach GitHub", nil); revokeErr != nil {
 			return false, "", revokeErr
 		}
 		return false, "", l.failFrom(ctx, fmt.Sprintf("the merge call of #%d did not reach GitHub", top), notSent)
@@ -380,6 +429,18 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 }
 
 func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, cause error) error {
+	return l.revokeAfterPost(ctx, id, reason, cause, sentByThisPass)
+}
+
+func successOutcome(err error) successSent {
+	var notSent *CheckPostNotSent
+	if errors.Is(err, errLandingWaits) || errors.Is(err, errOperatorStopUnread) || errors.Is(err, ErrCheckWriteBudget) || errors.As(err, &notSent) {
+		return sentByThisPass
+	}
+	return sentEarlier
+}
+
+func (l *landing) revokeAfterPost(ctx context.Context, id int64, reason string, cause error, success successSent) error {
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
@@ -395,7 +456,7 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, caus
 		return cause
 	}
 	if a.FailurePlan.Reason != "" {
-		_, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a, sentByThisPass)
+		_, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a, success)
 		return errors.Join(cause, err)
 	}
 	layers, unmerged, err := layerMerges(ctx, l.store, l.reads, l.s.Repo, a)
@@ -403,7 +464,7 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, caus
 		return errors.Join(cause, err)
 	}
 	if len(unmerged) > 0 {
-		if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, sentByThisPass); err != nil {
+		if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, success); err != nil {
 			return errors.Join(cause, err)
 		}
 	}
@@ -411,6 +472,8 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, caus
 }
 
 const landUnitBudget = 30 * time.Second
+
+const _ = uint64(mergewindow.CheckCreateSettledAfter - landUnitBudget - mergewindow.GitHubWorks - mergewindow.GitHubClockSkew)
 
 func unitContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), landUnitBudget)

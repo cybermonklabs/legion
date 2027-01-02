@@ -14,6 +14,9 @@ import (
 
 var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 
+// ErrSendUnanswered marks a GitHub write whose forwarding or answer could not be confirmed.
+var ErrSendUnanswered = errors.New("the merge bot did not receive a definitive answer to the send")
+
 type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error)
 	PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error)
@@ -177,6 +180,9 @@ type LandingObservation struct {
 
 type LandStore interface {
 	mainFailureRecords
+	OperatorStop(ctx context.Context, repo string) (OperatorStop, error)
+	SendUnlessStopped(ctx context.Context, repo string, send func(context.Context) error) (OperatorStop, error)
+	ReleaseStagingStep(ctx context.Context, repo string) error
 	LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]LandingObservation, error)
 	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
 	CIRecordRevisions(ctx context.Context, repo string, heads []string) (map[string]string, error)

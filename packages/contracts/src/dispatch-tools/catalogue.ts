@@ -30,8 +30,11 @@ import { dispatch_handoff_write } from "./dispatch_handoff_write";
 import { dispatch_inbox } from "./dispatch_inbox";
 import { dispatch_issues } from "./dispatch_issues";
 import { dispatch_limits } from "./dispatch_limits";
+import { dispatch_merge_bot_resume } from "./dispatch_merge_bot_resume";
 import { dispatch_merge_bot_shadow } from "./dispatch_merge_bot_shadow";
 import { dispatch_merge_bot_staging } from "./dispatch_merge_bot_staging";
+import { dispatch_merge_bot_stop } from "./dispatch_merge_bot_stop";
+import { dispatch_merge_bot_stops } from "./dispatch_merge_bot_stops";
 import { dispatch_message } from "./dispatch_message";
 import { dispatch_milestone } from "./dispatch_milestone";
 import { dispatch_next_issue } from "./dispatch_next_issue";
@@ -124,6 +127,9 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       dispatch_deploys(),
       dispatch_merge_bot_shadow(),
       dispatch_merge_bot_staging(),
+      dispatch_merge_bot_stop(),
+      dispatch_merge_bot_resume(),
+      dispatch_merge_bot_stops(),
       dispatch_milestone(),
       dispatch_results(),
       dispatch_artifact(),

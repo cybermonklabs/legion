@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -36,7 +38,7 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	requireDatabaseInCI(t)
 	database := storetest.Open(t)
 	h := mergewindowtest.NewHarness(t, database)
-	w := &botWindow{h: h, store: mergebotstore.New(database.Pool), gh: newFakeReads(t)}
+	w := &botWindow{h: h, store: mergebotstore.New(database.Pool).WithProcess(processestest.RegisterProcess(t, database.Pool, processes.MergeBotStopProtocol)), gh: newFakeReads(t)}
 	w.head = h.Commit(h.Origin.SHA("main"), "p edits p", map[string]string{"p.txt": "p\n"})
 	h.Issue("ACME-1", "ACME", 2, "M")
 	h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present) values ('ACME-1', now(), true, true)`)

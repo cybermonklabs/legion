@@ -118,6 +118,12 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/artifacts/{id}/reviews", commands: ["review"] },
   { method: "POST", pattern: "/api/v2/projects/{key}/spec-check-results", commands: ["result"] },
   { method: "POST", pattern: "/api/v2/deploys", commands: ["deploy"] },
+  {
+    method: "PATCH",
+    pattern: "/api/v2/settings",
+    commands: ["merge-bot-stop", "merge-bot-resume"],
+    showAllProxyCommands: true,
+  },
   { method: "POST", pattern: "/api/v2/issues/{key}/handoffs", commands: ["handoff-write"] },
   {
     method: "POST",

@@ -45,6 +45,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 	var trailerErr error
 	for _, a := range merges {
 		if a.settled() {
+			delete(b.refusedCalls, a.ID)
 			if a.Action == MergeFailurePosted {
 				found.failed = cmp.Or(found.failed, a.landingStop())
 			}
@@ -85,6 +86,19 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 		layers, unmerged, err := layerMerges(ctx, store, reads, repo, a)
 		if err != nil {
 			return settlement{}, err
+		}
+		unsent, refused := b.refusedCalls[a.ID]
+		if refused && inDoubt(a) {
+			if err := store.MarkStackCall(ctx, a.ID, false); err != nil {
+				return settlement{}, err
+			}
+			a.StackCall = false
+		}
+		if refused && a.directPending() {
+			if err := store.SetDirectMergePending(ctx, a.ID, false); err != nil {
+				return settlement{}, err
+			}
+			a.Layers[0].DirectPending = false
 		}
 		if inDoubt(a) && len(unmerged) > 0 {
 			moved, err := topMoved(ctx, store, reads, repo, a)
@@ -165,6 +179,9 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			continue
 		}
 		reason := "the merge bot stopped before the merge"
+		if refused {
+			reason = unsent
+		}
 		if failed == "" {
 			failed = a.landingStop()
 		} else if err := store.RefuseMerge(ctx, a.ID, RefusedStackMergeFailed, failed); err != nil {

@@ -1,0 +1,54 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "reason": {
+      "description": "Why the last change stopped or resumed the landings, in its operator's words; null where nobody ever stopped them.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "removed_sends": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/RemovedSends"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The send records that a stop's confirmation reported and removed while the last change was the repository's latest; null where it removed none. Each removed send may have reached GitHub: check the repository's pull requests there."
+    },
+    "stopped": {
+      "description": "True while an operator's stop stands: the merge bot then posts no merge-bot success and sends no merge call in the repository.",
+      "type": "boolean"
+    },
+    "updated_at": {
+      "description": "When the last change was made, by the database's clock; null where nobody ever stopped the landings.",
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "updated_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Who made the last change, the stop or the resume; null where nobody ever stopped the landings."
+    }
+  },
+  "required": [
+    "stopped",
+    "reason",
+    "updated_by",
+    "updated_at",
+    "removed_sends"
+  ],
+  "type": "object"
+}

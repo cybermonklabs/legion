@@ -146,17 +146,24 @@ func TestEarlierFenceBuildsListsARowOfAnEarlierBuildUntilItIsGone(t *testing.T) 
 
 func requireFenceRow(t *testing.T, q store.Queryer, id, what string, want bool) {
 	t.Helper()
+	var stopProtocol *int
 	var process, fence bool
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
-			exists (select from server_process_fence_protocols where instance = $1)`, id).Scan(&process, &fence); err != nil {
+			exists (select from server_process_fence_protocols where instance = $1),
+			(select stop_protocol from server_process_merge_bot_stop_protocols where instance = $1)`, id).Scan(&process, &fence, &stopProtocol); err != nil {
 		t.Fatalf("%s: read process %s's rows: %v", what, id, err)
 	}
 	if process != want || fence != want {
 		t.Fatalf("%s: process=%t fence=%t, want both %t", what, process, fence, want)
 	}
+	if (stopProtocol != nil) != want || stopProtocol != nil && *stopProtocol != MergeBotStopProtocol {
+		t.Fatalf("%s: merge bot stop protocol=%v, want present=%t with version %d", what, stopProtocol, want, MergeBotStopProtocol)
+	}
 }
 
+// TestTheFenceRowIsWrittenAndDeletedWithItsProcess fails if registration misses either protocol
+// row, deregistration or pruning leaves it behind, or a rollback fails to restore matching rows.
 func TestTheFenceRowIsWrittenAndDeletedWithItsProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -108,6 +109,14 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 	t.Run("check post outcome unknown", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.failPostFor["success"] = true
+		for range 2 {
+			r.step(t)
+			if posts, merges := g.posts(), g.merges(); len(posts) != 0 || len(merges) != 0 ||
+				!strings.Contains(r.logs.String(), "waiting for a success that an earlier pass may have sent") {
+				t.Fatalf("while the success of unknown outcome can still arrive, the bot posted %v and merged %v; logs=%s", posts, merges, r.logs.String())
+			}
+		}
+		r.b.Now = afterTheLastSend
 		r.step(t)
 		if c := g.check("head-1"); c != "failure" || len(g.merges()) != 0 {
 			t.Fatalf("after a check post of unknown outcome: head-1 merge-bot = %q merges=%v logs=%s", c, g.merges(), r.logs.String())
@@ -120,6 +129,26 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 			t.Fatalf("retry after a check post of unknown outcome: merges=%v staging=%+v logs=%s", g.merges(), r.first(t), r.logs.String())
 		}
 	})
+	t.Run("a success of unknown outcome that GitHub makes later", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		var held []githubapp.CheckRunPost
+		r.b.Writes = unansweredSuccess{landingGitHub: g, head: "head-1", held: &held}
+		for range 2 {
+			r.step(t)
+			if posts, merges := g.posts(), g.merges(); len(held) != 1 || len(posts) != 0 || len(merges) != 0 {
+				t.Fatalf("while the success whose answer was lost can still arrive, the bot posted %v and merged %v, and sent %d successes", posts, merges, len(held))
+			}
+		}
+		r.b.Writes = g
+		if _, err := g.PostCheck(t.Context(), stagingRepo, held[0], nil); err != nil {
+			t.Fatal(err)
+		}
+		r.step(t)
+		want := []string{"post #1 head-1 success", "post #1 head-1 failure"}
+		if posts := g.posts(); len(posts) < len(want) || !slices.Equal(posts[:len(want)], want) {
+			t.Fatalf("posts = %v; want the failure after the success that GitHub made late: %v; logs=%s", posts, want, r.logs.String())
+		}
+	})
 	t.Run("a stack layer's post outcome unknown", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		g.failPostAt["head-3"] = true
@@ -128,6 +157,46 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 			t.Fatalf("after a layer's post of unknown outcome: head-2 merge-bot = %q merges=%v", c, g.merges())
 		}
 	})
+	t.Run("a stack layer's post that was not sent", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		r.b.Writes = unsentSuccess{landingGitHub: g, head: "head-3"}
+		r.landSteps(t, g, 2)
+		if c2, c3 := g.check("head-2"), g.check("head-3"); c2 != "failure" || c3 != "failure" || slices.Contains(g.merges(), "merge-async #3 head-3") ||
+			strings.Contains(r.logs.String(), "waiting for a success that an earlier pass may have sent") {
+			t.Fatalf("after a layer's post that was not sent: head-2 merge-bot = %q, head-3 merge-bot = %q, merges=%v; want both taken back at once; logs=%s", c2, c3, g.merges(), r.logs.String())
+		}
+	})
+}
+
+type unansweredSuccess struct {
+	*landingGitHub
+	head string
+	held *[]githubapp.CheckRunPost
+}
+
+func (w unansweredSuccess) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	if post.HeadSHA != w.head || post.Conclusion != "success" {
+		return w.landingGitHub.PostCheck(ctx, repo, post, beforeSend)
+	}
+	if beforeSend != nil {
+		if err := beforeSend(ctx); err != nil {
+			return 0, err
+		}
+	}
+	*w.held = append(*w.held, post)
+	return 0, errors.New("check post outcome unknown")
+}
+
+type unsentSuccess struct {
+	*landingGitHub
+	head string
+}
+
+func (w unsentSuccess) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	if post.HeadSHA != w.head || post.Conclusion != "success" {
+		return w.landingGitHub.PostCheck(ctx, repo, post, beforeSend)
+	}
+	return 0, &mergebot.CheckPostNotSent{Cause: errors.New("the proxy refused the check post before it forwarded it")}
 }
 
 // GitHub may have taken a stack merge whose answer the bot did not get, and may still run it, so

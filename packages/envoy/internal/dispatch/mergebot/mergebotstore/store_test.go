@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -27,7 +29,7 @@ var day = time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 func openStore(t *testing.T) (*mergebotstore.Store, *store.Pool) {
 	t.Helper()
 	pool := storetest.Open(t).Pool
-	return mergebotstore.New(pool), pool
+	return mergebotstore.New(pool).WithProcess(processestest.RegisterProcess(t, pool, processes.MergeBotStopProtocol)), pool
 }
 
 func newID(t *testing.T) uuid.UUID {

@@ -2224,6 +2224,70 @@
       ]
     },
     {
+      "tool": "dispatch_merge_bot_resume",
+      "call": "refusal: blank reason",
+      "args": {
+        "reason": "",
+        "repo": "acme/widgets"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch merge-bot-resume was not called: 1 problem",
+        "- reason must say why, in 1 to 500 characters",
+        "- Allowed flags: --repo, --repo-file, --reason, --reason-file, --json, --no-json, --help, --dry-run",
+        "- Example: dispatch merge-bot-resume --repo acme/widgets --reason 'main is green again'"
+      ]
+    },
+    {
+      "tool": "dispatch_merge_bot_resume",
+      "call": "refusal: repo that is no GitHub repository's name",
+      "args": {
+        "reason": "main is green again",
+        "repo": "-acme/widgets"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch merge-bot-resume was not called: 1 problem",
+        "- repo must be owner/name, a GitHub repository's name",
+        "- Allowed flags: --repo, --repo-file, --reason, --reason-file, --json, --no-json, --help, --dry-run",
+        "- Example: dispatch merge-bot-resume --repo acme/widgets --reason 'main is green again'"
+      ]
+    },
+    {
+      "tool": "dispatch_merge_bot_resume",
+      "call": "valid",
+      "args": {
+        "reason": "main is green again",
+        "repo": "acme/widgets"
+      },
+      "requests": [
+        {
+          "method": "PATCH",
+          "path": "/api/v2/settings",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "merge_bot": {
+              "acme/widgets": {
+                "reason": "main is green again",
+                "stopped": false
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Merge bot landings in acme/widgets are running, set by octo@example.com at 2026-01-02T03:04:05Z: main is green again"
+      ]
+    },
+    {
       "tool": "dispatch_merge_bot_shadow",
       "call": "valid",
       "args": {
@@ -2278,6 +2342,143 @@
       "text": [
         "Merge bot staging: acme/widgets on 2026-12-07",
         "No staging started on this day."
+      ]
+    },
+    {
+      "tool": "dispatch_merge_bot_stop",
+      "call": "refusal: blank reason",
+      "args": {
+        "reason": "  ",
+        "repo": "acme/widgets"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch merge-bot-stop was not called: 1 problem",
+        "- reason must say why, in 1 to 500 characters",
+        "- Allowed flags: --repo, --repo-file, --reason, --reason-file, --json, --no-json, --help, --dry-run",
+        "- Example: dispatch merge-bot-stop --repo acme/widgets --reason 'main is red'"
+      ]
+    },
+    {
+      "tool": "dispatch_merge_bot_stop",
+      "call": "refusal: reason over 500 characters",
+      "args": {
+        "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "repo": "acme/widgets"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch merge-bot-stop was not called: 1 problem",
+        "- reason must say why, in 1 to 500 characters",
+        "- Allowed flags: --repo, --repo-file, --reason, --reason-file, --json, --no-json, --help, --dry-run",
+        "- Example: dispatch merge-bot-stop --repo acme/widgets --reason 'main is red'"
+      ]
+    },
+    {
+      "tool": "dispatch_merge_bot_stop",
+      "call": "refusal: repo that is no GitHub repository's name",
+      "args": {
+        "reason": "main is red",
+        "repo": "acme/widgets/extra"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch merge-bot-stop was not called: 1 problem",
+        "- repo must be owner/name, a GitHub repository's name",
+        "- Allowed flags: --repo, --repo-file, --reason, --reason-file, --json, --no-json, --help, --dry-run",
+        "- Example: dispatch merge-bot-stop --repo acme/widgets --reason 'main is red'"
+      ]
+    },
+    {
+      "tool": "dispatch_merge_bot_stop",
+      "call": "valid",
+      "args": {
+        "reason": "main is red",
+        "repo": "acme/widgets"
+      },
+      "requests": [
+        {
+          "method": "PATCH",
+          "path": "/api/v2/settings",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "merge_bot": {
+              "acme/widgets": {
+                "reason": "main is red",
+                "stopped": true
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Merge bot landings in acme/widgets are stopped, set by octo@example.com at 2026-01-02T03:04:05Z: main is red"
+      ]
+    },
+    {
+      "tool": "dispatch_merge_bot_stops",
+      "call": "refusal: limit over 200",
+      "args": {
+        "limit": 201
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch merge-bot-stops was not called: 1 problem",
+        "- --limit Too big: expected number to be <=200",
+        "- Allowed flags: --repo, --repo-file, --limit, --page, --page-file, --json, --no-json, --help, --dry-run",
+        "- Example: dispatch merge-bot-stops --repo acme/widgets --limit 20"
+      ]
+    },
+    {
+      "tool": "dispatch_merge_bot_stops",
+      "call": "refusal: repo that is no GitHub repository's name",
+      "args": {
+        "repo": "acme"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch merge-bot-stops was not called: 1 problem",
+        "- repo must be owner/name, a GitHub repository's name",
+        "- Allowed flags: --repo, --repo-file, --limit, --page, --page-file, --json, --no-json, --help, --dry-run",
+        "- Example: dispatch merge-bot-stops --repo acme/widgets --limit 20"
+      ]
+    },
+    {
+      "tool": "dispatch_merge_bot_stops",
+      "call": "valid",
+      "args": {
+        "limit": 20,
+        "repo": "acme/widgets"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/internal/merge-bot/stops?limit=20&repo=acme/widgets",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "STOPPED               REPOSITORY    BY                STARTED AGAIN         BY                SENDS REMOVED  WHY STOPPED  WHY STARTED AGAIN",
+        "2026-01-02T03:04:05Z  acme/widgets  octo@example.com  2026-01-02T03:04:05Z  octo@example.com  -              main is red  main is green again",
+        "1 of 2 stops in acme/widgets, newest first.",
+        "Next page: dispatch merge-bot-stops --repo acme/widgets --limit 20 --page page-2"
       ]
     },
     {

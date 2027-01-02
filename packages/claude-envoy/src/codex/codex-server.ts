@@ -487,8 +487,11 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     signIn:
       "replaces the machine's shared device sign-in at the secrets broker for every session on this host",
   },
+  "merge-bot-resume": SESSION_COMMAND,
   "merge-bot-shadow": SESSION_COMMAND,
   "merge-bot-staging": SESSION_COMMAND,
+  "merge-bot-stop": SESSION_COMMAND,
+  "merge-bot-stops": SESSION_COMMAND,
   message: SESSION_COMMAND,
   milestone: SESSION_COMMAND,
   "next-issue": SESSION_COMMAND,

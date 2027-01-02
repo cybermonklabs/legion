@@ -263,6 +263,7 @@ type dispatchJournalEntry struct {
 	ConfirmedAt     *time.Time             `json:"confirmed_at"`
 	RefusedAt       *time.Time             `json:"refused_at"`
 	FailurePostedAt *time.Time             `json:"failure_posted_at"`
+	StopRefusedCall bool                   `json:"stop_refused_call,omitempty"`
 }
 
 type dispatchJournalLayer struct {

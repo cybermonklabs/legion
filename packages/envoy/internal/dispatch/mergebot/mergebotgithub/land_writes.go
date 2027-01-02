@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/sendgate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -47,23 +48,34 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 	}
 	attempt, _, err := mergewindow.ReserveCheckWrite(call.ctx, w.pool, checksScope)
 	if err != nil {
-		return 0, err
+		return 0, &mergebot.CheckPostNotSent{Cause: err}
 	}
 	if attempt == 0 {
 		return 0, mergebot.ErrCheckWriteBudget
 	}
+	unsent := func(err error) error {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if _, release := w.pool.Exec(cleanup, `delete from merge_window_post_attempts where id=$1`, attempt); release != nil {
+			return errors.Join(err, fmt.Errorf("release an unsent check reservation: %w", release))
+		}
+		return err
+	}
 	if beforeSend != nil {
 		if err := beforeSend(call.ctx); err != nil {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-			defer cancel()
-			_, release := w.pool.Exec(cleanup, `delete from merge_window_post_attempts where id=$1`, attempt)
-			if release != nil {
-				return 0, fmt.Errorf("release an unsent check reservation: %w", release)
-			}
-			return 0, err
+			return 0, unsent(&mergebot.CheckPostNotSent{Cause: err})
 		}
 	}
+	if err := sendgate.Check(call.ctx); err != nil {
+		return 0, unsent(err)
+	}
 	id, err := w.client.CreateCheckRun(call.ctx, call.grant.Placeholder, call.owner, call.name, post)
+	if refused := refusal(err); refused != nil {
+		return 0, unsent(refused)
+	}
+	if heldBeforeSend(err) {
+		return 0, unsent(&mergebot.CheckPostNotSent{Cause: call.failure(err)})
+	}
 	if notSent(err) {
 		return 0, &mergebot.CheckPostNotSent{Cause: call.failure(err)}
 	}
@@ -79,7 +91,13 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 	if err != nil {
 		return "", err
 	}
+	if err := sendgate.Check(call.ctx); err != nil {
+		return "", err
+	}
 	commit, err := w.client.SquashMergePullRequest(call.ctx, call.grant.Placeholder, call.owner, call.name, number, head, message)
+	if refused := refusal(err); refused != nil {
+		return "", refused
+	}
 	if proxyRefusedBeforeForwarding(err) {
 		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
@@ -87,14 +105,20 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 }
 
 // MergeStack asks GitHub to merge the stack with the land profile. A call that never reached
-// GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or mergeNotSent reads its error so.
+// GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or notSent reads its error so.
 func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
 		return "", &mergebot.MergeNotSent{Reason: err.Error()}
 	}
+	if err := sendgate.Check(call.ctx); err != nil {
+		return "", err
+	}
 	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head, message)
-	if mergeNotSent(err) {
+	if refused := refusal(err); refused != nil {
+		return "", refused
+	}
+	if notSent(err) {
 		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
 	return request, call.mergeFailure(err)
@@ -106,22 +130,30 @@ func proxyRefusedBeforeForwarding(err error) bool {
 	return errors.As(err, &tunnel) || errors.As(err, &status) && status.ProxyNotForwarded
 }
 
-func mergeNotSent(err error) bool {
-	var op *net.OpError
-	return proxyRefusedBeforeForwarding(err) || errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
-}
-
 func notSent(err error) bool {
-	var status *githubapp.StatusError
-	if errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired {
-		return true
-	}
-	var tunnel *brokertokens.TunnelRefused
-	if errors.As(err, &tunnel) {
+	if proxyRefusedBeforeForwarding(err) {
 		return true
 	}
 	var op *net.OpError
 	return errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
+}
+
+func heldBeforeSend(err error) bool {
+	held, limited := githubapp.AsRateLimit(err)
+	return limited && held.Held
+}
+
+func forwardingUnsaid(err error) bool {
+	var status *githubapp.StatusError
+	return errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && !status.ProxyNotForwarded && !status.ProxyOutcomeUnknown
+}
+
+func refusal(err error) *sendgate.Refused {
+	var refused *sendgate.Refused
+	if errors.As(err, &refused) {
+		return refused
+	}
+	return nil
 }
 
 // StackMerge reads the request with the plain land profile: a read needs no workflows write.
@@ -202,20 +234,22 @@ func (c grantCall) failure(err error) error {
 	if err == nil {
 		return nil
 	}
-	var end error
+	var cause error
 	switch {
 	case errors.Is(err, context.Canceled):
-		end = context.Canceled
+		cause = context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
-		end = context.DeadlineExceeded
+		cause = context.DeadlineExceeded
+	case errors.Is(err, githubapp.ErrWriteUnanswered) && !notSent(err), forwardingUnsaid(err):
+		cause = mergebot.ErrSendUnanswered
 	}
-	return grantCallError{message: c.grant.Redact(err.Error()), end: end}
+	return grantCallError{message: c.grant.Redact(err.Error()), cause: cause}
 }
 
 func (c grantCall) mergeFailure(err error) error {
 	var status *githubapp.StatusError
-	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && errors.As(err, &status) &&
-		!status.ProxyNotForwarded && !status.ProxyOutcomeUnknown &&
+	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && !errors.Is(err, githubapp.ErrWriteUnanswered) &&
+		errors.As(err, &status) && !status.ProxyNotForwarded && !status.ProxyOutcomeUnknown &&
 		status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
 		status.Status != http.StatusTooManyRequests && status.Status != http.StatusProxyAuthRequired {
 		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}
@@ -225,9 +259,9 @@ func (c grantCall) mergeFailure(err error) error {
 
 type grantCallError struct {
 	message string
-	end     error
+	cause   error
 }
 
 func (e grantCallError) Error() string { return e.message }
 
-func (e grantCallError) Is(target error) bool { return e.end != nil && target == e.end }
+func (e grantCallError) Is(target error) bool { return e.cause != nil && target == e.cause }

@@ -1,0 +1,48 @@
+kind: Added
+body: |-
+  `dispatch merge-bot-stop` and `dispatch merge-bot-resume` (`PATCH /api/v2/settings`, member
+  `merge_bot`) stop and resume the merge bot's landings in one repository, with a reason, and with
+  no deploy or restart. Any person and the owner proxy may act; a restricted member and a
+  credential that acts for no person may not. A stop or a resume that changes the state wakes the
+  bot, and a resume makes the repository's next staging step due at once. The bot reads the stop
+  right before each `merge-bot` success it posts and each merge call it sends, after it records the
+  send, and once more right before the call goes out (in the writer, and in Dispatch's transport to
+  the secrets broker's proxy before each try), so a stop that committed after its earlier reads
+  refuses the call and nothing is sent. It sends on a deadline a minute away at most. The stop
+  answers 200 only with proof that no send that the bot began before the stop can still begin:
+  each record that the stop read was deleted by its own sender, after the call returned before its
+  deadline or where the sender sent nothing, and each registered Dispatch process runs a release
+  that obeys the stop. A call that passed its last read before the stop was saved can still go out
+  while the command waits, and the command answers only after that send returned. Otherwise the answer is
+  `503 MERGE_BOT_STOP_UNCONFIRMED`, the stop is saved all the same, and the answer names each reason
+  with its count: a send still pending 65 seconds after the stop read it, a send cut off before its
+  answer, a send whose process is gone, a process of an earlier release (as during a rolling
+  release or a rollback below this release), records that the stop could not read in time, records
+  that another stop removed after this stop was saved, or a request that ended. Dispatch keeps that
+  answer under the request's key: read the settings, check the sends in the journal and on GitHub,
+  and send a new stop under a new key. The stop removes the records of the cut-off sends and the
+  gone processes that it reported, and `removed_sends` on the repository's latest stop or resume
+  counts them once, with the time of the last removal; both commands print these counts, and a new
+  stop starts at zero. A process records a send only while the process registry holds it, a save
+  of a send record or of a removal that fails is tried again with growing waits, and a 407 from the
+  proxy with no forwarding header counts as a send cut off before its answer. A change of the stop
+  runs once; Dispatch runs it again only where Postgres ended it as a serialization failure or a
+  deadlock, and the `dispatch` client repeats it under the same `Idempotency-Key`, which marks a
+  change that was saved, so that it is not made twice. The command fails where
+  Dispatch's answer holds no state for the repository, and where Dispatch saved the change but its
+  answer is lost (`409 KEY_COMMITTED`), since then it cannot show that the change confirmed
+  anything. A call sent before the stop is not taken
+  back; the bot still settles the merges it sent and takes back each success that no merge holds.
+  The stop blocks the bot's new sends only: before relying on the branch ruleset to block other
+  merges, check that the journal has no merge call without its result (a closed pull request is no
+  result, since a stack merge that GitHub accepted can still run after it closes), that each send that a stop's
+  `removed_sends` counts is checked on GitHub, and that no open head carries a passing `merge-bot`
+  check, and remove the ruleset's `merge-bot` requirement only after a stop that answered 200 and
+  still stands. `GET /api/v2/settings?include=merge_bot` shows each served repository's stop, and
+  `dispatch merge-bot-stops` (`GET /api/internal/merge-bot/stops`) lists the stops, with how many
+  send records each removed and the time of the last removal, newest first.
+  `GET /api/v2/merge-bot/journal` marks an entry `stop_refused_call: true` where a stop kept back
+  its merge call, so that no call went out; `merge-bot-check` reads the member as optional.
+time: 2027-01-01T17:07:36Z
+custom:
+    Issue: INFRA-7964

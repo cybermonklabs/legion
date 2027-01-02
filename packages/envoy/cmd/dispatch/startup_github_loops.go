@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -273,6 +274,31 @@ func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
 }
 
 func (startup *startupState) startMergeBot(ctx context.Context, bot *mergebot.Bot, repos []string) {
-	stopped := startMergeBotLoop(ctx, &startup.runner, bot, repos)
+	records, ok := bot.Stagings.(*mergebotstore.Store)
+	if !ok {
+		slog.Error("dispatch: start the merge bot: its store cannot record sends, so it cannot obey an operator's stop", "store", fmt.Sprintf("%T", bot.Stagings))
+		startup.exitBoot()
+		return
+	}
+	bot.Stagings = records.WithProcessOf(ctx, startup.registeredInstance)
+	stopped := startMergeBotLoop(ctx, &startup.runner, bot, repos, startup.servingUnless(ctx), startup.wakes.mergeBot)
 	startup.waitMergeBot = func() { waitForJob(stopped) }
+}
+
+func (startup *startupState) registeredInstance() string {
+	if registration := startup.registered.Load(); registration != nil {
+		return registration.ID
+	}
+	return ""
+}
+
+func (startup *startupState) servingUnless(ctx context.Context) func() bool {
+	return func() bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-startup.serving:
+			return true
+		}
+	}
 }

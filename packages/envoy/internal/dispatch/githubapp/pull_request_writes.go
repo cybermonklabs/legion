@@ -3,6 +3,7 @@ package githubapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -174,6 +175,14 @@ func (c *Client) MergeRequestStatus(ctx context.Context, token, owner, repo stri
 	return MergeRequest{Status: answer.Status, Message: answer.Details.Message, SHA: answer.Details.SHA}, nil
 }
 
+// ErrWriteUnanswered marks a repository write for which GitHub's answer could not be established.
+var ErrWriteUnanswered = errors.New("the GitHub write outcome is unknown")
+
+type unansweredWrite struct{ error }
+
+func (e unansweredWrite) Is(target error) bool { return target == ErrWriteUnanswered }
+func (e unansweredWrite) Unwrap() error        { return e.error }
+
 func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {
 	var encoded []byte
 	if payload != nil {
@@ -185,14 +194,23 @@ func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path st
 	target := c.base + path
 	body, status, headers, _, err := c.readRESTResponse(ctx, method, target, token,
 		restOptions{scope: c.TokenScope(token)}, encoded)
-	if err != nil {
-		return nil, err
-	}
-	if status != want {
-		forwarded := headers.Get("Cipher-Proxy-Forwarded")
-		return nil, fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{
+	forwarded := headers.Get("Cipher-Proxy-Forwarded")
+	if err == nil && status != want {
+		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{
 			Status: status, Body: string(body), ProxyNotForwarded: forwarded == "false", ProxyOutcomeUnknown: forwarded == "unknown",
 		})
+	}
+	var noAnswer *noAnswerError
+	var incomplete *ResponseReadError
+	if forwarded == "unknown" || errors.As(err, &noAnswer) || errors.As(err, &incomplete) {
+		if err == nil {
+			err = ErrWriteUnanswered
+		} else {
+			err = unansweredWrite{err}
+		}
+	}
+	if err != nil {
+		return nil, err
 	}
 	return body, nil
 }

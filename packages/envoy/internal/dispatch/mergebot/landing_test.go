@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/sendgate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -44,6 +45,9 @@ type landingGitHub struct {
 	failPostFor   map[string]bool
 	failPostAt    map[string]bool
 	onMerge       func()
+	beforeMerge   func(number int)
+	beforePost    func(githubapp.CheckRunPost)
+	beforeGate    func(number int, post *githubapp.CheckRunPost)
 	failStack     bool
 	loseStack     bool
 	stackMessage  func(int, string) string
@@ -62,6 +66,7 @@ type landingGitHub struct {
 	texts         map[string]string
 	messages      []string
 	runs          map[postedRun]int64
+	sends         []sentCall
 	// stagingChecks and stagingStatuses are what GitHub holds at a commit (ChecksAt); checksReadAt
 	// lists the commits ChecksAt read.
 	stagingChecks   map[string][]mergewindow.CheckRun
@@ -70,6 +75,18 @@ type landingGitHub struct {
 }
 
 type postedRun struct{ head, externalID, conclusion string }
+
+type sentCall struct {
+	call     string
+	deadline time.Time
+	bounded  bool
+	at       time.Time
+}
+
+func (g *landingGitHub) sent(ctx context.Context, call string) {
+	deadline, bounded := ctx.Deadline()
+	g.sends = append(g.sends, sentCall{call: call, deadline: deadline, bounded: bounded, at: time.Now()})
+}
 
 func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string, workflows bool) (context.Context, error) {
 	g.mu.Lock()
@@ -208,10 +225,22 @@ func (g *landingGitHub) PostCheck(ctx context.Context, _ string, post githubapp.
 			return 0, err
 		}
 	}
+	if err := g.gate(ctx, 0, &post); err != nil {
+		return 0, err
+	}
+	g.mu.Lock()
+	beforePost := g.beforePost
+	g.mu.Unlock()
+	if beforePost != nil {
+		beforePost(post)
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if post.Name != "merge-bot" {
 		return 0, fmt.Errorf("posted check %q", post.Name)
+	}
+	if post.Conclusion == "success" {
+		g.sent(ctx, "success post on "+post.HeadSHA)
 	}
 	if g.onPost != nil {
 		g.onPost(post)
@@ -305,9 +334,14 @@ func (g *landingGitHub) posts() []string {
 	return out
 }
 
-func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, head, message string, workflows bool) (string, error) {
+func (g *landingGitHub) SquashMerge(ctx context.Context, _ string, number int, head, message string, workflows bool) (string, error) {
+	if err := g.gate(ctx, number, nil); err != nil {
+		return "", err
+	}
+	g.sendingMerge(number)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.sent(ctx, fmt.Sprintf("merge #%d", number))
 	g.record("merge #%d %s", number, head)
 	g.workflows = append(g.workflows, workflows)
 	g.messages = append(g.messages, message)
@@ -341,9 +375,14 @@ func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, hea
 	return sha, nil
 }
 
-func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head, message string, workflows bool) (string, error) {
+func (g *landingGitHub) MergeStack(ctx context.Context, _ string, top int, head, message string, workflows bool) (string, error) {
+	if err := g.gate(ctx, top, nil); err != nil {
+		return "", err
+	}
+	g.sendingMerge(top)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.sent(ctx, fmt.Sprintf("merge-async #%d", top))
 	g.record("merge-async #%d %s", top, head)
 	g.workflows = append(g.workflows, workflows)
 	if g.failStack {
@@ -363,6 +402,25 @@ func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head, m
 	id := fmt.Sprintf("request-%d", len(g.requests)+1)
 	g.requests[id] = &stackRequest{top: top, status: mergebot.StackMergePending, message: message}
 	return id, nil
+}
+
+func (g *landingGitHub) gate(ctx context.Context, number int, post *githubapp.CheckRunPost) error {
+	g.mu.Lock()
+	before := g.beforeGate
+	g.mu.Unlock()
+	if before != nil {
+		before(number, post)
+	}
+	return sendgate.Check(ctx)
+}
+
+func (g *landingGitHub) sendingMerge(number int) {
+	g.mu.Lock()
+	before := g.beforeMerge
+	g.mu.Unlock()
+	if before != nil {
+		before(number)
+	}
 }
 
 func (g *landingGitHub) applyStack(top int, message string) string {

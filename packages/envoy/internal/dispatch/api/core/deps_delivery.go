@@ -24,13 +24,15 @@ type DeliveryDeps struct {
 	MergeWindowQueueCaps mergewindow.QueueCaps
 	// MergeBot is the read-only record surface for all four merge-bot reports.
 	// It is nil without a Store; those reports then answer 404 FEATURE_OFF.
-	MergeBot MergeBotRecords
+	MergeBot      MergeBotRecords
+	MergeBotStops MergeBotStops
 	// ConflictWorker is shared with the merge window; repository reads use its same protocol and bound.
 	ConflictWorker *ForwardMergeWorker
 }
 
 func (deps *DeliveryDeps) SetMergeBot(database *store.Store) {
 	if database != nil {
-		deps.MergeBot = mergebotstore.New(database.Pool)
+		records := mergebotstore.New(database.Pool)
+		deps.MergeBot, deps.MergeBotStops = records, records
 	}
 }

@@ -21,6 +21,6 @@ func deliveryTestDeps(options apitest.DeliveryTestOptions, deps *core.Deps) {
 		deps.Attributor.WithPageWaits(options.PageWaits)
 	}
 	if options.NoMergeBot {
-		deps.MergeBot = nil
+		deps.MergeBot, deps.MergeBotStops = nil, nil
 	}
 }

@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "reason": {
+      "description": "Why, in the caller's words: 1 to 500 characters, also for a resume.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "stopped": {
+      "description": "true stops the landings in the repository and false resumes them.",
+      "type": [
+        "null",
+        "boolean"
+      ]
+    }
+  },
+  "required": [
+    "stopped",
+    "reason"
+  ],
+  "type": "object"
+}

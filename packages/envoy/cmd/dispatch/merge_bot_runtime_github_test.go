@@ -276,6 +276,9 @@ func (h *mergeBotRuntime) serveGitHub(w http.ResponseWriter, r *http.Request) {
 		githubtest.Unexpected(h.t, w, r)
 		return
 	}
+	if h.scenario.BeforeAnswer != nil {
+		h.scenario.BeforeAnswer(h, r, body, status)
+	}
 	if strings.HasSuffix(r.URL.Path, "/zip") {
 		w.Header().Set("Location", h.githubURL+"/download/"+strings.Split(r.URL.Path, "/")[len(strings.Split(r.URL.Path, "/"))-2])
 	}

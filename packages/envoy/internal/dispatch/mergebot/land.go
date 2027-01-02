@@ -111,6 +111,9 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 		return nil, err
 	}
 	return func(ctx context.Context) error {
+		if err := l.operatorStop(ctx); err != nil {
+			return err
+		}
 		if !seen.readinessCurrent() {
 			return errLandingWaits
 		}

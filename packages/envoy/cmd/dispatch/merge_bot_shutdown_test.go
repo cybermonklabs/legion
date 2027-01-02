@@ -83,6 +83,8 @@ func TestShutdownWaitsForTheMergeBotsHeldTellBeforeItClosesThePool(t *testing.T)
 	bot.Teller = teller
 
 	state := shutdownStateOf(t, router)
+	state.serving = make(chan struct{})
+	close(state.serving)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	state.startMergeBot(ctx, bot, []string{left.Repo})
