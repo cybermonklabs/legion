@@ -76,6 +76,7 @@ var lineRows = []lineRow{
 	{"l1", "linger", "a person closed the root over a child at work, and its tree lingers; later the linger ends", ""},
 	{"h1", "lostworker", "the implementer passed, the tester's launches failed three times and the owner sent the issue to the controller", ""},
 	{"s1", "stoppedbeside", "the owner stopped the first task at its reviewer while the second task runs", ""},
+	{"w1", "returnwaits", "the reviewer returned the first task, which waits at its first place for its agent, busy with the second", ""},
 	{"t1", "twotasks", "a plan of two tasks: the first passed its steps, the second works", ""},
 	{"c1", "atstep", "control: the implementer passed, the tester's run is open", ""},
 	{"c2", "returned", "control: the tester failed the work, the implementer's second run is open", ""},
@@ -141,7 +142,7 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 			}
 			k.note("BY HAND what a deployment holds already, %d rows: %.110s", tag.RowsAffected(), statement)
 		}
-		if slices.Contains([]string{"twotasks", "stoppedbeside", "linger"}, k.stands) || restart == "unknownpull" {
+		if slices.Contains([]string{"twotasks", "stoppedbeside", "returnwaits", "linger"}, k.stands) || restart == "unknownpull" {
 			return
 		}
 		deliver = k.signedPulls()
@@ -390,6 +391,9 @@ func (k *lineTake) overtaken(i int) bool {
 	}
 	if k.runs[i].Kind != "step" {
 		return false
+	}
+	if k.stands == "returnwaits" && k.runs[i].Task == "a" {
+		return true
 	}
 	return slices.ContainsFunc(k.runs[i+1:], func(later lineRun) bool {
 		return later.Kind == "step" && later.Task == k.runs[i].Task && place(later.Role) <= place(k.runs[i].Role)

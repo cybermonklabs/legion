@@ -364,6 +364,7 @@ go_test(
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
+        "//packages/envoy/webhooktest",
         "//packages/envoy/githubreceipts",
         "//packages/envoy/hosttool",
         "//packages/envoy/launcherwire",
