@@ -142,7 +142,7 @@ func composedNestedAcceptance(t *testing.T) {
 	joiner := f.workerFor(f.home, n.child.Key, claim.RoleImplementer, f.workflow("accepted-join-ready", n.child.Key).slot(t, "j").Key)
 	n.starts = append(n.starts, joiner.start)
 	joined := f.report(joiner, report.Facts{Summary: "Joined f1 and f2", Commit: pull.head, PullRequest: pull.result(), Body: `{}`})
-	checkStart, checked := f.passDeliveryCheck(pull, "j-check")
+	checkStart, checked := nestedPassCheck(f, n.child.Key, pull, "j-check")
 	n.starts, n.receipts = append(n.starts, checkStart), append(n.receipts, joined, checked)
 	if testwait.Holds(2*time.Second, testwait.Poll, func() bool {
 		merger, found := nestedGenerated(f, n.child.Key, "j", "merger")
@@ -150,7 +150,12 @@ func composedNestedAcceptance(t *testing.T) {
 	}) {
 		t.Fatal("the merge task of the child's join was ready or started before the child's architect accepted the join")
 	}
-
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+		return nestedSnapshotSlot(f, n.child.Key, composedReviewOwner).Attempt != ""
+	}) {
+		tasks, _ := json.Marshal(nestedSnapshot(f, "acceptance-unstarted", n.child.Key).Tasks)
+		t.Fatalf("the acceptance of the child's architect did not start after the join's check passed: %s", tasks)
+	}
 	frame := f.observeOwnerAcceptance("child-acceptance", pull, checked, prompts)
 	accepted := f.reportOwnerAcceptance(pull, frame)
 	childArchitect, parentArchitect := f.home.architects[n.child.Key].session, f.home.architects[n.parent.Key].session
@@ -241,7 +246,7 @@ func composedNestedFreshCopies(t *testing.T) {
 		w := f.workerFor(f.home, twice.child.Key, claim.RoleImplementer, f.workflow("two-merge-"+id+"-ready", twice.child.Key).slot(t, id).Key)
 		twice.starts = append(twice.starts, w.start)
 		twice.receipts = append(twice.receipts, f.report(w, report.Facts{Summary: "The " + id + " change is ready", Commit: pull.head, PullRequest: pull.result(), Body: `{}`}))
-		checkStart, checked := f.passDeliveryCheck(pull, id+"-check")
+		checkStart, checked := nestedPassCheck(f, twice.child.Key, pull, id+"-check")
 		twice.starts, twice.receipts = append(twice.starts, checkStart), append(twice.receipts, checked)
 		twice.requireWaiting("two-merge-before-" + id)
 		twice.merge("two-merge-"+id, id, pull)

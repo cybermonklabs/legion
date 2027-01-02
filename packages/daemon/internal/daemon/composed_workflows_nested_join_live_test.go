@@ -181,7 +181,9 @@ func (s *nestedScenario) selectPlans() {
 	}
 	s.childDoc = f.home.uploadDocument(s.child.Key, "plan.md", nestedDocument(nestedIDs(tasks)...))
 	s.childVersion = 1
-	s.childPlan = f.ownerPlan("child-plan", s.child.Key, s.childDoc, s.childVersion, tasks...)
+	s.childPlan = uuid.NewString()
+	f.selectAs("child-plan", composedTeam{rig: f.home}, s.child.Key, s.childPlan,
+		composedPlanBody("owner", s.childDoc, s.childVersion, tasks...), http.StatusOK)
 }
 
 func (s *nestedScenario) ownArchitects() {
@@ -296,7 +298,7 @@ func (s *nestedScenario) offerJoinWithoutSecondInput() {
 	f.assertStart(joiner, s.child.Key, view.slot(t, "j"))
 	s.starts = append(s.starts, joiner.start)
 	s.receipts = append(s.receipts, f.report(joiner, report.Facts{Summary: "Joined the inputs", Commit: s.wrongPull.head, PullRequest: s.wrongPull.result(), Body: `{}`}))
-	checkStart, checked := f.passDeliveryCheck(s.wrongPull, "j-check")
+	checkStart, checked := nestedPassCheck(f, s.child.Key, s.wrongPull, "j-check")
 	s.starts, s.receipts = append(s.starts, checkStart), append(s.receipts, checked)
 	if ready := nestedSnapshotSlot(f, s.child.Key, "j").DeliveryReady; ready == nil || *ready {
 		t.Fatalf("Dispatch counts the delivery of the join that lacks f2 as ready or does not say: %v", ready)
@@ -509,7 +511,7 @@ func (s *nestedScenario) deliverJoin(head string, pull composedPull) (composedFi
 	}
 	s.starts = append(s.starts, joiner.start)
 	s.receipts = append(s.receipts, f.report(joiner, report.Facts{Summary: "Joined f1 and f2", Commit: head, PullRequest: pull.result(), Body: `{}`}))
-	checkStart, checked := f.passDeliveryCheck(pull, "f3-check")
+	checkStart, checked := nestedPassCheck(f, s.child.Key, pull, "f3-check")
 	s.starts, s.receipts = append(s.starts, checkStart), append(s.receipts, checked)
 
 	f.assertChildWaiting("h-before-protected-merge", s.parent.Key, "h", s.child.Key)
@@ -655,6 +657,15 @@ func (s *nestedScenario) startConsumer(head string, landed composedFinalization,
 			}
 		}
 	}
+}
+
+// nestedPassCheck runs the tester of check id of issue, found by its own task, and reports its pass
+// at the head of pull.
+func nestedPassCheck(f *composedOutside, issue string, pull composedPull, id string) (composedWorkerStart, report.Receipt) {
+	f.t.Helper()
+	checker := f.workerFor(f.home, issue, claim.RoleTester, f.workflow(id+"-ready", issue).slot(f.t, id).Key)
+	f.assertStart(checker, issue, f.workflow(id+"-start", issue).slot(f.t, id))
+	return checker.start, f.report(checker, report.Facts{Summary: "Independent pass on the delivery head", Verdict: "pass", Commit: pull.head, Body: `{}`})
 }
 
 func nestedCheck(id, role, work string) map[string]any {
