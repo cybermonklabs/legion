@@ -115,6 +115,7 @@ func (s *roleSides) publishNotice(ctx context.Context, terms *storeTerms, publis
 	case err != nil:
 		return fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
 	case cutoff.Ours:
+		s.stores.forget(terms.beside)
 		return fmt.Errorf("%w: a cutoff of the other group stands beside its notice", errRoleEndWaits)
 	}
 	return nil

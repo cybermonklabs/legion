@@ -62,9 +62,10 @@ func TestTheListenerLeavesTheKeptMessagesOfARoleThatItDoesNotServe(t *testing.T)
 			token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
 			rig.register(t, sidesOther, "epoch-1", "INFRA")
 			rig.takes(t, token, sidesHolder, sidesRole)
+			rig.awaitHandoverIdle(t, sidesRole)
 			claimed := rig.claimAtListener(t, sidesRole)
-			rig.serve(t, onListener(sidesSmall), row.group)
 			rig.keepAtListener(t, "own-work-"+row.name)
+			rig.serve(t, onListener(sidesSmall), row.group)
 			wakes := len(sweptRoleWakes(t, rig.harness.client, sidesRole))
 
 			rig.heartbeat(t, token, sidesHolder, "epoch-1")
@@ -98,7 +99,11 @@ func TestTheListenerLeavesTheKeptMessagesOfARoleThatItDoesNotServe(t *testing.T)
 			late.now = func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }
 			sweepOnce(testwait.Context(t), late)
 			told := rig.storedFor(t, sidesOther)
-			if len(told) != 1 || !strings.Contains(told[0].PayloadSummary+told[0].Payload, "Nobody read this copy of the message in its hour.") ||
+			if row.name == "moving" {
+				if len(told) != 0 {
+					t.Errorf("at the end of its hour, in a move, the sender is told %+v, want no word", told)
+				}
+			} else if len(told) != 1 || !strings.Contains(told[0].PayloadSummary+told[0].Payload, "Nobody read this copy of the message in its hour.") ||
 				strings.Contains(told[0].PayloadSummary+told[0].Payload, "no live session") {
 				t.Errorf("at the end of its hour the sender is told %+v, want one letter that says that nobody read this copy", told)
 			}

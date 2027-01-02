@@ -904,7 +904,7 @@ GROUPS = [
         "TestADaemonsTokenMakesTheCleanStopOfAnotherSession",
         "TestADeadLetterNamesTheMessagesKeyAndAsksForANewOne",
         "TestADeadLetterRefusalReportsAStoredCursorAfterItsAckIsLost",
-        "TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp",
+        "TestADeadLetterTheBusRefusedUnsentKeepsTheMarkOfItsEnd",
         "TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStartWritesNothing",
         "TestADeleteRestoresTheConsumerOfASessionItsCacheHasNoRecordOf",
         "TestADeliveredSendAndADeafHoldersSendBothKeepNothing",

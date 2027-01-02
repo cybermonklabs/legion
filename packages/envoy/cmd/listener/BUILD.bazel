@@ -1742,6 +1742,7 @@ go_test(
         "role_sides_claims_test.go",
         "role_sides_dispatch_test.go",
         "role_sides_edge_test.go",
+        "role_sides_ends_place_test.go",
         "role_sides_ends_test.go",
         "role_sides_gaps_acts_test.go",
         "role_sides_gaps_pace_test.go",

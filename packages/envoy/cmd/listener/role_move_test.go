@@ -37,6 +37,11 @@ func (r *sidesRig) moves(t *testing.T, to roles.Group) {
 	if to.Side == roles.GroupService {
 		leaves = roles.GroupListener
 	}
+	r.leaves(t, leaves, to)
+}
+
+func (r *sidesRig) leaves(t *testing.T, leaves roles.GroupSide, to roles.Group) {
+	t.Helper()
 	js, err := r.admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
@@ -124,17 +129,23 @@ func TestAMessageThatIsStoredLateReachesTheSideThatServesItsRoleByNow(t *testing
 	}
 }
 
+func newSidesRigWithoutNotes(t *testing.T) *sidesRig {
+	t.Helper()
+	_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+	rig := &sidesRig{serviceLogs: &logtest.Buffer{}}
+	rig.privateRig = newPrivateRigWith(t, privateRigOptions{url: url, now: time.Now})
+	rig.admin = testnats.Connect(t, url)
+	rig.followSides(t)
+	return rig
+}
+
 func TestAMessageWithoutANoteIsRefusedByTheCutoffOfEitherGroup(t *testing.T) {
 	t.Parallel()
 	for _, group := range []contracts.CutoffGroup{contracts.CutoffSmall, contracts.CutoffRest} {
 		for _, answer := range []string{"is heard", "is lost"} {
 			t.Run(string(group)+", and the first answer "+answer, func(t *testing.T) {
 				t.Parallel()
-				_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
-				rig := &sidesRig{serviceLogs: &logtest.Buffer{}}
-				rig.privateRig = newPrivateRigWith(t, privateRigOptions{url: url, now: time.Now})
-				rig.admin = testnats.Connect(t, url)
-				rig.followSides(t)
+				rig := newSidesRigWithoutNotes(t)
 				js, err := rig.admin.JetStream(testnats.MaxWait(t))
 				if err != nil {
 					t.Fatal(err)
