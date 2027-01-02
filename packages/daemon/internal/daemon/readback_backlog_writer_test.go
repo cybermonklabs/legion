@@ -671,7 +671,7 @@ func (r *readbackRig) killWhatIsLeft() {
 // seconds after the commit, on the clock the test and the writer both read.
 func TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBound(t *testing.T) {
 	t.Parallel()
-	testReadbackBacklogNotice(t, readbackFault{})
+	testReadbackBacklogNotice(t, readbackFault{lateWrite: stopWriteBound + time.Second})
 }
 
 func testReadbackBacklogNotice(t *testing.T, fault readbackFault) {
