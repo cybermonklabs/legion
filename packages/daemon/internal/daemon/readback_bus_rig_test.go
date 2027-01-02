@@ -11,12 +11,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -297,6 +300,46 @@ func dispatchHandled(t *testing.T, js jetstream.JetStream, project string, seq u
 	testwait.Eventually(t, fmt.Sprintf("the acknowledgement floor of %s to reach stream message %d", name, seq), func() bool {
 		consumer, err := stream.Consumer(ctx, name)
 		return err == nil && consumer.CachedInfo().AckFloor.Stream >= seq
+	})
+}
+
+type dispatchAcks struct {
+	mu    sync.Mutex
+	acked map[uint64]bool
+}
+
+func watchDispatchAcks(t *testing.T, js jetstream.JetStream, project string) *dispatchAcks {
+	t.Helper()
+	consumer := consumernames.DaemonConsumerName(project, consumernames.DaemonDispatch)
+	w := &dispatchAcks{acked: make(map[uint64]bool)}
+	subscription, err := js.Conn().Subscribe("$JS.ACK.>", func(signal *nats.Msg) {
+		if body := string(signal.Data); body != "+ACK" && body != "" {
+			return
+		}
+		delivery, err := (&nats.Msg{Reply: signal.Subject, Sub: signal.Sub}).Metadata()
+		if err != nil || delivery.Stream != "ENVOY_NOTIFICATIONS" || delivery.Consumer != consumer {
+			return
+		}
+		w.mu.Lock()
+		w.acked[delivery.Sequence.Stream] = true
+		w.mu.Unlock()
+	})
+	if err != nil {
+		t.Fatalf("watch the acknowledgements of %s: %v", consumer, err)
+	}
+	t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	if err := js.Conn().Flush(); err != nil {
+		t.Fatalf("make the server hold the watch of %s before the test publishes: %v", consumer, err)
+	}
+	return w
+}
+
+func (w *dispatchAcks) handled(t *testing.T, seq uint64) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("the daemon's acknowledgement of stream message %d", seq), func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.acked[seq]
 	})
 }
 
