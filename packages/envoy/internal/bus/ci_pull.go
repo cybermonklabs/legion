@@ -332,15 +332,15 @@ func (p *NotificationPull) request(ctx context.Context, op string, data []byte, 
 	watch := p.watch
 	bounded, stop := watch.bound(ctx)
 	defer stop()
-	var publishing atomic.Bool
+	var sending atomic.Int32
 	reply, answered, err := Bounded(bounded, nil, func() (*nats.Msg, error) {
 		if watch.lost() {
 			return nil, unsentBy(ErrRequestLostWithConnection)
 		}
-		return p.requestOnConnection(bounded, op, data, heartbeat, &publishing)
+		return p.requestOnConnection(bounded, op, data, heartbeat, &sending)
 	})
 	if !answered {
-		if !publishing.Load() {
+		if sending.CompareAndSwap(pullSendOpen, pullSendLeft) {
 			return nil, unsentBy(context.Cause(bounded))
 		}
 		return nil, context.Cause(bounded)
@@ -348,10 +348,16 @@ func (p *NotificationPull) request(ctx context.Context, op string, data []byte, 
 	return reply, err
 }
 
-func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op string, data []byte, heartbeat time.Duration, publishing *atomic.Bool) (*nats.Msg, error) {
+const (
+	pullSendOpen int32 = iota
+	pullSendStarted
+	pullSendLeft
+)
+
+func (p *NotificationPull) requestOnConnection(bounded context.Context, op string, data []byte, heartbeat time.Duration, sending *atomic.Int32) (*nats.Msg, error) {
 	conn, client := p.watch.conn, p.watch.client
 	inbox := conn.NewInbox()
-	requestCtx, unwatch := client.watchNotificationInbox(requestCtx, conn, inbox)
+	requestCtx, unwatch := client.watchNotificationInbox(bounded, conn, inbox)
 	defer unwatch()
 	replies := make(chan *nats.Msg, 1)
 	sub, err := conn.Subscribe(inbox, func(msg *nats.Msg) {
@@ -371,7 +377,9 @@ func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op st
 	defer endReplies(sub, false)
 	subject := consumerAPI(op, p.name)
 	return refusedByContext(client, requestCtx, func() []string { return []string{subject} }, func(sendCtx context.Context) (*nats.Msg, error) {
-		publishing.Store(true)
+		if !sending.CompareAndSwap(pullSendOpen, pullSendStarted) {
+			return nil, unsentBy(context.Cause(bounded))
+		}
 		if sendCtx.Err() != nil {
 			return nil, unsentBy(context.Cause(sendCtx))
 		}
