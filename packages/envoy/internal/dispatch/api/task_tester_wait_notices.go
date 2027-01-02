@@ -62,7 +62,10 @@ const testerWaitsOwed = `
 			select 1 from issue_role_session_holders h
 			where h.issue_key = r.issue_key and h.role = 'architect' and h.daemon_proven)
 		and not exists (
-			select 1 from delivery_intents d where d.dedupe_id = '` + legionkit.TesterWaitNoticeKeyPrefix + `' || r.id::text)`
+			select 1 from delivery_intents d where d.dedupe_id = '` + legionkit.LegacyTesterRerunNoticeKeyPrefix + `' || r.id::text)
+		and (not exists (
+			select 1 from delivery_intents d where d.dedupe_id = '` + legionkit.TesterWaitNoticeKeyPrefix + `' || r.id::text)
+			or (` + workflowstore.LegacyTesterStoredHeadNoticeOwed + `))`
 
 var testerWaitsOwedIssues = `select array(select distinct r.issue_key ` + testerWaitsOwed + `)`
 
@@ -159,6 +162,10 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 	if err != nil {
 		return 0, nil, err
 	}
+	legacy, err := workflow.LegacyTesterHeads(ctx, tx)
+	if err != nil {
+		return 0, nil, err
+	}
 	var notices []legionkit.TaskNoticeMessage
 	for index := range workflow.Attempts {
 		a := &workflow.Attempts[index]
@@ -167,11 +174,32 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 			latest == nil || latest.Placement == nil {
 			continue
 		}
+		body := testerWaitNoticeBody(workflow, a, latest.Placement)
+		key := legionkit.TesterWaitNoticeKeyPrefix + a.Report.ID
+		if i := slices.IndexFunc(legacy, func(wait workflowstore.LegacyTesterHead) bool { return wait.Attempt == a }); i >= 0 {
+			if legacy[i].Recovered != "" {
+				continue
+			}
+			body = legionkit.LegacyTesterHeadNoticeBody(legacy[i])
+			key = legionkit.LegacyTesterHeadNoticeKey(legacy[i])
+		}
 		notices = append(notices, legionkit.TaskNoticeMessage{
-			Session: architect, Body: testerWaitNoticeBody(workflow, a, latest.Placement),
-			DedupeID: legionkit.TesterWaitNoticeKeyPrefix + a.Report.ID,
+			Session: architect, Body: body,
+			DedupeID: key,
 		})
 	}
+	if len(notices) == 0 {
+		return 0, nil, nil
+	}
+	keys := make([]string, len(notices))
+	for i, notice := range notices {
+		keys[i] = notice.DedupeID
+	}
+	var sent []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct dedupe_id), '{}') from delivery_intents where dedupe_id = any($1)`, keys).Scan(&sent); err != nil {
+		return 0, nil, err
+	}
+	notices = slices.DeleteFunc(notices, func(notice legionkit.TaskNoticeMessage) bool { return slices.Contains(sent, notice.DedupeID) })
 	events, err := legionkit.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor, notices)
 	return len(notices), events, err
 }

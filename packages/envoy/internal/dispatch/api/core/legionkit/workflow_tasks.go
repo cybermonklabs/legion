@@ -245,11 +245,11 @@ func TesterMissingRevision(placement *report.Placement) string {
 	}
 	pull := fmt.Sprintf("`%s#%d`", placement.Repository, placement.PullRequest)
 	if placement.RepositoryID <= 0 || placement.PullID <= 0 {
-		return "Dispatch has no known identity for the assigned pull request " + pull +
+		return "Dispatch has no known identity for the pull request its launch names, " + pull +
 			". The task stays in testing. A new launch can report an explicit tested commit or use a confirmed pull request with known identity."
 	}
 	return "Dispatch has no usable head recorded for " + pull +
-		". The task stays in testing. Dispatch will continue when it records a usable head for the exact assigned pull request."
+		". The task stays in testing. Dispatch will continue when a signed GitHub event records a usable head for this pull request."
 }
 
 // taskReportDecision keeps the scheduler's rules (production checks on their recorded merge,

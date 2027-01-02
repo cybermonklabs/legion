@@ -326,13 +326,17 @@ type ClosedTest struct {
 // SettleTaskChecks decides the reports whose check states changed. It also returns the waiting
 // tester reports it ended because their pull requests closed without a merge, since the checks
 // there are no longer published and can never decide them.
-func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedHead func(repo, head string) bool) ([]string, []ClosedTest, error) {
+func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedHead func(repo, head string) bool, legacy []LegacyTesterHead) ([]string, []ClosedTest, error) {
 	var changed []string
 	var closed []ClosedTest
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		latest := a.LatestLaunch()
 		if latest == nil || latest.Placement == nil || a.Report == nil || uint64(latest.Number) != a.Report.Launch {
+			continue
+		}
+		legacyIndex := slices.IndexFunc(legacy, func(wait LegacyTesterHead) bool { return wait.Attempt == a })
+		if legacyIndex >= 0 && legacy[legacyIndex].Recovered == "" {
 			continue
 		}
 		placement := latest.Placement
@@ -347,7 +351,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 				repository, head = w.pullCheckRepository(pull), a.Report.Commit
 			}
 		}
-		relevant := false
+		relevant := legacyIndex >= 0
 		if task.Testing() {
 			w.visitTestingCheckTargets(a, placement, head, func(repo string, _ *TaskPull, _ int) {
 				relevant = relevant || changedHead(repo, head)

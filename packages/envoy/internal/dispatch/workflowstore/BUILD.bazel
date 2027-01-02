@@ -42,6 +42,7 @@ go_library(
         "task_launch_rules.go",
         "task_launches.go",
         "task_legacy_pulls.go",
+        "task_legacy_tester_heads.go",
         "task_lifecycle.go",
         "task_merge_evidence.go",
         "task_merger_return.go",

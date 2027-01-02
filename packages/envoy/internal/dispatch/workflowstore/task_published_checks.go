@@ -192,7 +192,7 @@ func (w *TaskWorkflow) taskPullChecks(set *TaskCheckSet, facts taskCheckState, p
 	return w.scopedPullChecks(set, facts, pull)
 }
 
-func (w *TaskWorkflow) testingPull(placement *report.Placement) *TaskPull {
+func (w *TaskWorkflow) testingPull(placement *report.Placement, head string) *TaskPull {
 	if placement.RepositoryID <= 0 || placement.PullID <= 0 {
 		return w.Pull(placement.Repository, placement.PullRequest)
 	}
@@ -203,7 +203,8 @@ func (w *TaskWorkflow) testingPull(placement *report.Placement) *TaskPull {
 			continue
 		}
 		at, prior := w.pullFacts(pull).stateAt, w.pullFacts(found).stateAt
-		if found == nil || at != nil && (prior == nil || at.After(*prior)) {
+		if found == nil || pull.Head == head && found.Head != head ||
+			(pull.Head == head) == (found.Head == head) && at != nil && (prior == nil || at.After(*prior)) {
 			found = pull
 		}
 	}
@@ -216,7 +217,7 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 	}
 	repo := placement.Repository
 	if number := placement.PullRequest; number > 0 {
-		pull := w.testingPull(placement)
+		pull := w.testingPull(placement, head)
 		if pull == nil && placement.RepositoryID > 0 && placement.PullID > 0 {
 			return false
 		}

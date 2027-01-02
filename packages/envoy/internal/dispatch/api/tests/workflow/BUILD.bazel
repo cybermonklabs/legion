@@ -101,6 +101,7 @@ go_test(
 go_test_part(
     name = "bound_tester_pull_head_test",
     size = "small",
+    timeout = "short",
     of = "workflow_test",
     args = [
         "-test.run",

@@ -272,7 +272,7 @@ func TestTesterMissingPullHeadNoticeExplainsWhatWillResumeIt(t *testing.T) {
 					t.Fatalf("notice sweep sent %d (%v), want %d", sent, err, want)
 				}
 			}
-			checkTesterHeadNotice(t, f, owner.Token, receipt.ID, fmt.Sprintf("%s#%d", missingHeadRepo, missingHeadPull), "when it records a usable head for the exact assigned pull request")
+			checkTesterHeadNotice(t, f, owner.Token, receipt.ID, fmt.Sprintf("%s#%d", missingHeadRepo, missingHeadPull), "when a signed GitHub event records a usable head for this pull request")
 		})
 	}
 }

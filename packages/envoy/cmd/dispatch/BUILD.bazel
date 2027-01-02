@@ -1,10 +1,10 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:test_pipeline.bzl", "part_of")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//bazel/sh:defs.bzl", "harness_test", "service_runner_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
 load(":request_role_tests.bzl", "request_role_tests")  # keep
@@ -2642,6 +2642,65 @@ _TESTER_RECEIPT_UPGRADE_TAGS = [
 test_suite(
     name = "dispatch_tester_receipt_upgrade_test",
     tests = ["dispatch_tester_receipt_upgrade_%s_%s_test" % (writer, case) for writer, case in _TESTER_RECEIPT_UPGRADE_CASES],
+)
+
+_TESTER_RECEIPT_CONTROL_ENV = dict(
+    _TESTER_RECEIPT_UPGRADE_ENV,
+    DISPATCH_TESTER_RECEIPT_CASE = "preview/recover_singleton",
+)
+
+_TESTER_RECEIPT_CONTROL_CAP = go_case_cap(
+    "dispatch_tester_receipt_upgrade_for_control",
+    dict(
+        _TESTER_RECEIPT_CONTROL_ENV,
+        GO_TEST_RUN_FROM_BAZEL = "1",
+    ),
+    _CURRENT_DATA + [
+        ":all_files",
+        ":dispatch_tester_receipt_upgrade_inner",
+        "//bazel/go:wrapper.sh",
+        "//packages/envoy/scripts:dispatch_tester_preview_writer",
+    ],
+    None,
+)
+
+# keep
+service_runner_test(
+    name = "dispatch_tester_receipt_upgrade_for_control",
+    size = "small",
+    timeout = "short",
+    args = [
+        "--declare",
+        "DISPATCH_TESTER_PREVIEW_WRITER=$(rlocationpath //packages/envoy/scripts:dispatch_tester_preview_writer)",
+        "--wrapper",
+        "$(rootpath //bazel/go:wrapper.sh)",
+        "$(rootpath :dispatch_tester_receipt_upgrade_inner)",
+    ],
+    caller = "//packages/envoy/cmd/dispatch:dispatch_tester_receipt_upgrade_for_control",
+    data = _TESTER_RECEIPT_CONTROL_CAP.data,
+    deadline = 60,
+    env = _TESTER_RECEIPT_CONTROL_CAP.env,
+    runner = "//packages/envoy/scripts:dispatch-build-test.sh",
+    services = ["postgres"],
+    tags = _TESTER_RECEIPT_UPGRADE_TAGS + [
+        "go-case-cap",
+        "manual",
+    ] + part_of("dispatch_tester_receipt_upgrade_inner"),
+)
+
+go_control_run_test(
+    name = "control_tester_receipt_upgrade_run",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    env = _TESTER_RECEIPT_CONTROL_ENV,
+    filter = "TestWaitingTesterReceiptsAcrossBuilds/preview/recover_singleton",
+    library = "//packages/envoy/internal/dispatch/api/delivery",
+    message = "upgrade did not settle the original receipt at its proved tester head",
+    patch = "//tests/faults/infra-3570-testing-missing-state:4.patch",
+    services = ["postgres"],
+    tags = _TESTER_RECEIPT_UPGRADE_TAGS,
+    test = ":dispatch_tester_receipt_upgrade_for_control",
 )
 
 # keep

@@ -2164,6 +2164,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A later push does not change the tested revision.
   An unbound launch uses its launch revision when the report omits the commit.
   A current report without a tested revision stays in testing, and Dispatch tells the architect once.
+  On upgrade, Dispatch can recover the first usable signed head for an older waiting report whose tested revision is empty if the retained records establish which head was first.
+  If those records cannot establish which head was first, or cannot establish that the pull had the report's stored revision, Dispatch leaves the receipt waiting and tells the architect once.
   Accepting a report does not certify its work.
   Older daemons and plugins keep using the legacy handoff and step records.
 

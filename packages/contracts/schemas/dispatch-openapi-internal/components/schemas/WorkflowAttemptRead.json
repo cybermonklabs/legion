@@ -125,7 +125,7 @@
       "type": "string"
     },
     "tested_commit": {
-      "description": "The commit whose checks decide a tester report. Dispatch uses the commit the report names. If a live report omits it, Dispatch uses the usable head recorded for its assigned repository and pull request IDs at acceptance or the first such head from signed intake while the report waits. The field is empty while waiting for that head, and a later push cannot change it. Without an assigned pull request, an omitted commit uses the launch revision.",
+      "description": "The commit whose checks decide a tester report. Dispatch uses the commit the report names. If a live report omits it, Dispatch uses the usable head recorded for the repository and pull request IDs of the pull request its launch names, at acceptance or from the first usable signed observation while the report waits. The field is empty while waiting for that head, and a later push cannot change it. If the launch names no pull request, an omitted commit uses the launch revision.",
       "type": "string"
     }
   },

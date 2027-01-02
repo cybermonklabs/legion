@@ -352,8 +352,17 @@ func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 
 // LockPullRequestHeadIdentities locks each immutable repository and pull ID pair in key order.
 func LockPullRequestHeadIdentities(repositoryIDs, pullIDs []int64) Take {
+	return lockPullRequestHeadIdentities(Exclusive, repositoryIDs, pullIDs)
+}
+
+// LockPullRequestHeadIdentitiesShared shares each immutable repository and pull ID pair in key order.
+func LockPullRequestHeadIdentitiesShared(repositoryIDs, pullIDs []int64) Take {
+	return lockPullRequestHeadIdentities(Shared, repositoryIDs, pullIDs)
+}
+
+func lockPullRequestHeadIdentities(mode Mode, repositoryIDs, pullIDs []int64) Take {
 	args := PullRequestHeadIdentityArgs(repositoryIDs, pullIDs)
-	t := take(&PullRequestHeadIdentity, Exclusive, Transaction, "", args)
+	t := take(&PullRequestHeadIdentity, mode, Transaction, "", args)
 	t.keys = args
 	return t
 }
