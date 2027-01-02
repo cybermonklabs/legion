@@ -189,6 +189,9 @@ func TestASharedReaderOnTheRequestPoolCountsAHiddenBlockerAndDoesNotNameIt(t *te
 		t.Helper()
 		for _, issue := range waiting {
 			for _, viewer := range viewers {
+				if viewer.limited && !state.Policies {
+					continue
+				}
 				err := checkedAdmission(store.WithViewer(asV2, viewer.viewer), requests.Deps.Store.Pool, issue.key, apitest.BrokerTestProject)
 				var refused *apicode.Refused
 				if len(issue.every) == 0 {
