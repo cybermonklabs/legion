@@ -503,6 +503,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseBody(w, status, message)
 			return
 		}
+		if request.Delivery != nil {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "send does not accept a delivery field", "delivery")
+			return
+		}
 		body = request.MessageBody
 		targetSession = strings.TrimSpace(request.TargetSession)
 		record.lane = targetSession
@@ -766,7 +770,41 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if target.repeat != nil {
 				code = listenerwire.CodeMaybeStored
 			}
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			record.write(probeUnread(w, code, unread.sessionID, unread.err), outcomeBusUnavailable)
+=======
+			cancel()
+		}
+		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if guarded {
+				msgID := bus.StoredMsgID(item)
+				if body.IdempotencyKey != "" {
+					msgID = bus.KeyedMsgID(item, item.Topic)
+				}
+				return d.client.PublishAutomaticEnvelope(ctx, recipientSession, item.Topic, item, msgID, keep)
+			}
+			if epoch != "" {
+				var err error
+				original, err = d.client.PublishEnrolledDirectSend(ctx, item, *send, epoch)
+				return original, err
+			}
+			if item.Role == "" && brokerWakeCaller(r) && brokerReceipt(item) {
+				return d.client.PublishSessionOnlyAck(ctx, item, body.IdempotencyKey != "")
+			}
+			if body.IdempotencyKey != "" {
+				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
+			}
+			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
+		}
+		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
+		if guarded && errors.Is(err, bus.ErrAutomaticDeliveryIneligible) && !leavesStoreUnsettled(err) {
+			wake()
+			refusal := listenerwire.APIError{Error: bus.ErrAutomaticDeliveryIneligible.Error()}
+			if searchIntake {
+				refusal.Code = listenerwire.CodeSearchIntakeController
+			}
+			record.refuseWith(w, http.StatusConflict, outcomeCapabilityRefused, refusal)
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			return
 		case err != nil:
 			record.refuseBusUnavailable(w, err)
@@ -3562,6 +3600,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refusals.writeError(w, r, refusal.SessionNotBound, http.StatusForbidden, unbound, "session_id")
 			return
 		}
+		if !bindTaskRegistration(w, r, &body) {
+			return
+		}
 		d.initRegistrationMemory(machineID)
 		accepted := false
 		if d.consumers != nil {
@@ -4330,6 +4371,13 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
+=======
+	v1.HandleFunc(searchSendRoute, sendHandler(d, logger))
+	v1.HandleFunc(listenerwire.TaskSendPath, sendTaskHandler(d, logger))
+	v1.HandleFunc(listenerwire.TaskClaimPath, taskRecipientHandler(d, false))
+	v1.HandleFunc(listenerwire.TaskReceiptPath, taskRecipientHandler(d, true))
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkWaitHandler(d, logger, currentCheckWait(d.client)))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {

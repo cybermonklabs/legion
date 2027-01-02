@@ -173,7 +173,7 @@ func TestGatedStepsKeepTheStaleApprovalOfItsOwnDocument(t *testing.T) {
 
 	readmitRoot(t, pool, admission)
 
-	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepCriteria, 2, 3)
+	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepCriteria, "Verification document", 2, 3)
 }
 
 func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {

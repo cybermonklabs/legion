@@ -32,7 +32,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func TestARunOutWorkerTellsItsArchitectAndAFailingRootArchitectTellsTheControllerOnce(t *testing.T) {
+=======
+func TestRunOutFailuresReachTheArchitectWithTheirCauseAndBudgets(t *testing.T) {
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -179,6 +183,7 @@ func TestARunOutWorkerTellsItsArchitectAndAFailingRootArchitectTellsTheControlle
 		paidBefore = paid
 		return quiet
 	})
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	runningTree(failing, treelifecycle.AuthorityOperator)
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failing, Issue: failing, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
@@ -195,6 +200,40 @@ func TestARunOutWorkerTellsItsArchitectAndAFailingRootArchitectTellsTheControlle
 	if payload.Kind != "worker-died" || payload.Role != claim.RoleArchitect || payload.Failure == nil ||
 		payload.Failure.LaunchFailures != (record.FailureBudget{Count: 1, Limit: 1}) || payload.Failure.StartFailure != "pane launch failed" {
 		t.Fatalf("the queued notice = %+v with failure %+v, want the architect's worker-died with its one failed launch of a limit of 1", payload, payload.Failure)
+=======
+	runningTree(failed, treelifecycle.AuthorityOperator)
+	died := "worker-died on " + failed
+	root, err := claim.NewToken(token, failed, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, err := store.TaskClaimHeld(t.Context(), pool, root); err != nil || held {
+		t.Fatalf("root task custody before refused launch: held=%v error=%v", held, err)
+	}
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
+		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
+	}
+	// A tree root architect whose claim ends with a failure budget spent asks the root's assignee one question, and no
+	// worker-died notice goes beside it: a root has no architect above it, so that notice would go to the failed
+	// architect itself (workflow's askRootRanOut). The question names the claim and the failure's cause.
+	question := "/api/v2/issues/" + failed + "/messages"
+	testwait.Eventually(t, "every notice row of the failed root architect finished and its root's assignee asked", func() bool {
+		return noticeRowsOf(failed) == 0 && len(ranOutQuestionBodiesTo(question)) > 0
+	})
+	if held, err := store.TaskClaimHeld(t.Context(), pool, root); err != nil || held {
+		t.Fatalf("root task custody after refused launch: held=%v error=%v", held, err)
+	}
+	if onArchitect = listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 0 {
+		t.Fatalf("root architect wire receipts = %+v, want no worker-died notice: the root's assignee is asked instead", onArchitect)
+	}
+	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told) != 0 || len(tried) != 0 {
+		t.Fatalf("controller role took %+v and refused %+v for the root failure, want no copy", told, tried)
+	}
+	if bodies := ranOutQuestionBodiesTo(question); len(bodies) != 1 || !strings.Contains(bodies[0], "Claim: `"+string(root)+"`") ||
+		!strings.Contains(bodies[0], "pane launch failed") {
+		t.Fatalf("Dispatch took the questions %q about the failed root architect, want one that names the claim %s and the cause %q",
+			bodies, root, "pane launch failed")
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	var architectState string
 	var architectExhausted bool
@@ -279,6 +318,7 @@ func runOutDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode(map[string]any{"id": stepID}); err != nil {
 				t.Errorf("write the step record reply for %s: %v", failed, err)
 			}
+		case servedRanOutQuestion(t, w, r):
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 		}

@@ -235,6 +235,7 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	const session = "ses-merger-window"
 	const delivery = "retained-merge-delivery"
 	r := newLeftRig(t)
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	recordtest.Seed(t, r.pool, mergeWaitIssue(), phase.Merging)
 	holdSlot(t, r.pool, leftRoot)
 	recordPullRequest(t, r.pool, r.records, leftRoot, "legion/"+leftRoot, 42, "head", record.PullRequestOpen)
@@ -247,6 +248,25 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 		t.Fatalf("the merger holds %+v, want the retained run's delivery %s", pending, delivery)
 	}
 	r.takeTask(token)
+=======
+	r.put(record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: leftRoot, Title: "root", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
+		LastDispatchSeq: 5})
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: leftRoot,
+			Repo: "acme/widgets", Number: 42, Branch: "legion/" + leftRoot, HeadSHA: "head", Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("record pull request #42 of %s: %v", leftRoot, err)
+	}
+	token := r.launch(leftRoot, leftRoot, claim.RoleMerger)
+	secret := r.registersThroughTheAPI(token, session)
+	run := mergeRunOf(t, r.pool, r.records, leftRoot, token)
+	const delivery = "merger-wait-entry"
+	r.must(token, supervise.RequestDeliver{Claim: token, ID: delivery, Task: "Merge the approved change.",
+		Role: claim.RoleMerger, Phase: phase.Merging, Generation: run.Ref.Generation(), Entry: run.Entry.Entry,
+		PlanTask: run.Ref.Task().String(), PhaseAssignment: true, PhaseAssignmentEntry: run.Entry.Entry})
+	r.must(token, supervise.StreamTurnStart{Claim: token, DeliveryID: delivery})
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	recordedWaits := func() []*api.WaitView {
 		t.Helper()
 		recorder := r.call(http.MethodGet, "/legion/v1/issues/"+leftRoot+"/record", nil, leftOperatorToken)
@@ -280,9 +300,18 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 		t.Fatalf("the declaration's answer %+v names no wait", answer)
 	}
 	id := answer.Wait.ID
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	requireWaitOnMergeRun(t, "the declaration's answer", answer.Wait, id, run, wakeAt)
 	if stored := mergeRunOf(t, r.pool, r.records, leftRoot, token); stored.Ref != run.Ref || stored.Wait == nil || stored.Wait.ID != id ||
 		stored.Wait.Session != session || stored.Wait.EndedAt != nil || stored.Wait.WaitingOn != mergeWindow || !stored.Wait.WakeAt.Equal(wakeAt) {
+=======
+	requireWaitOnMergeRun(t, "the declaration's answer", answer.Wait, id, run)
+	if taken := answer.Wait.TakenDelivery; taken != delivery {
+		t.Fatalf("the wait names taken delivery %q, want %q", taken, delivery)
+	}
+	if stored := mergeRunOf(t, r.pool, r.records, leftRoot, token); stored.Ref != run.Ref || stored.Wait == nil || stored.Wait.ID != id ||
+		stored.Wait.Session != session || stored.Wait.TakenDelivery != delivery || stored.Wait.EndedAt != nil {
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		t.Fatalf("the merge run after the declaration is %+v, want the standing wait %s of session %s on %v", stored, id, session, run.Ref)
 	}
 	waits := recordedWaits()
@@ -298,6 +327,7 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	if err := json.Unmarshal(owed.Body.Bytes(), &told); err != nil {
 		t.Fatalf("decode the merger's owed answer: %v", err)
 	}
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run, wakeAt)
 }
 
@@ -389,6 +419,11 @@ func TestAMergersTaskWaitIsOwedOnItsExactLaunch(t *testing.T) {
 			t.Errorf("the %s names the wait %+v, want %+v", name, got, want)
 		}
 	}
+=======
+	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run)
+	r.must(token, supervise.StreamTurnEnd{Claim: token})
+	r.must(token, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true})
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func promptWithin(t *testing.T, sh *shim, d time.Duration) shimwire.Prompt {

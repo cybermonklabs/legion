@@ -61,8 +61,15 @@ var perStackRowKinds = [...]perStackRowKind{{
 type clientCalls bool
 
 const (
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	noCalls     clientCalls = false
 	todaysCalls clientCalls = true
+=======
+	noCalls clientCalls = iota
+	flowReplies
+	todaysCalls
+	taskClaimCalls
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 )
 
 type store struct {
@@ -86,6 +93,7 @@ func stores() []store {
 	bucket(bus.KnownSessionBucket, LegacyAccount, todaysCalls)
 	bucket(bus.LegionAgentBucket, LegacyAccount, todaysCalls)
 	bucket(bus.DPoPProofBucket, LegacyAccount, todaysCalls)
+	bucket(bus.TaskClaimsBucket, LegacyAccount, taskClaimCalls)
 	bucket(bus.RoleClaimBucket, RoleClaimsAccount, todaysCalls)
 	bucket(bus.CIStateBucket, CIStateAccount, todaysCalls)
 	bucket(bus.MergeStateBucket, CIStateAccount, todaysCalls)
@@ -271,7 +279,14 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(calledStream(read)), ClientsAccount, read, Response{})
 		}
 		for _, st := range table {
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			if st.clients == todaysCalls {
+=======
+			if st.clients == todaysCalls || st.clients == flowReplies {
+				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
+			}
+			if st.clients == todaysCalls || st.clients == taskClaimCalls {
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 				for _, call := range clientsStreamCalls(st) {
 					b.service(holder(st.stream), ClientsAccount, call.subject, call.response)
 				}
@@ -472,8 +487,11 @@ func clientsStreamCalls(st store) []call {
 	calls := []call{
 		{jsAPI + "STREAM.INFO." + stream, Response{}},
 		{jsAPI + "STREAM.MSG.GET." + stream, Response{}},
-		{jsAPI + "DIRECT.GET." + stream + ".>", Response{}},
 	}
+	if st.clients == taskClaimCalls {
+		return calls
+	}
+	calls = append(calls, call{jsAPI + "DIRECT.GET." + stream + ".>", Response{}})
 	if st.containment != StoreAccount {
 		calls = append(calls,
 			call{jsAPI + "CONSUMER.CREATE." + stream + ".>", Response{}},
@@ -554,7 +572,32 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+=======
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, bus.TaskClaimsBucket)
+}
+
+func flowControlPair(services []ContextService) []DisjointPair {
+	stream := kvStream + native.ContextRecordsBucket
+	firstForm := jsFlow + stream + ".*.*"
+	secondForm := jsFlow + "_.*." + stream + ".*.*"
+	covering := func(form string) int {
+		return slices.IndexFunc(services, func(s ContextService) bool { return bus.SubjectContains(s.Local, form) })
+	}
+	first, second := covering(firstForm), covering(secondForm)
+	if first < 0 || second < 0 || first == second {
+		return nil
+	}
+	return []DisjointPair{{
+		Account:    JetStreamAccount,
+		First:      services[first].Local,
+		Second:     services[second].Local,
+		FirstForm:  firstForm,
+		SecondForm: secondForm,
+		ClientDeny: natsgrant.FlowControlDenyForms(),
+	}}
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func placements(step Step, storeAccounts []string) []Placement {

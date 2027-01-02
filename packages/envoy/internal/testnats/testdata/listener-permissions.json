@@ -133,9 +133,25 @@
       "$KV.envoy_presence._listeners",
       "envoy.private.direct_send.origin.*.*.*",
       "envoy.private.direct_send.handled.*.*.*.*.*.*",
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
       "$JS.API.STREAM.INFO.KV_envoy_transfers",
       "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
       "envoy.roles.v1.successors.listener.__MACHINE_ID__"
+=======
+      "envoy.dispatch.marked-expiry.v1",
+      "envoy.controller-feed.receipt.>",
+      "$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
+      "envoy.dispatch.controller-delivery.*",
+      "envoy.dispatch.edge-controller-claim-reply.>",
+      "envoy.controller-feed.intake-answers.>",
+      "envoy.task.v1.*",
+      "$JS.API.STREAM.INFO.KV_envoy_exact_session_tasks",
+      "$JS.API.STREAM.CREATE.KV_envoy_exact_session_tasks",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_exact_session_tasks",
+      "$KV.envoy_exact_session_tasks.>",
+      "envoy.task-offer.v1.>",
+      "envoy.task-offer-reply.v1.>"
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     ],
     "deny": [
       "notifications.dispatch.>",
@@ -150,6 +166,7 @@
       "_INBOX.>",
       "notifications.role.> envoy-listener-__MACHINE_ID__",
       "notifications.role.> envoy-roles",
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
       "_INBOX_envoy._transfers.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.notifications.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.mailboxes.>",
@@ -161,6 +178,15 @@
       "_INBOX_envoy.listener.__MACHINE_ID__.store.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.presence.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.redelivery.>"
+=======
+      "_INBOX_envoy._session_access.>",
+      "_INBOX_envoy._privacy_answer.>",
+      "envoy.dispatch.controller-delivery-reply.*",
+      "envoy.dispatch.edge-controller-claim.*.* dispatch-edge-controller-claim",
+      "envoy.controller-feed.intake.*.* controller-feed-intake",
+      "envoy.task-offer.v1.>",
+      "envoy.task-offer-reply.v1.*.__MACHINE_ID__.*"
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     ],
     "deny": [
       "notifications.ci.>"

@@ -38,7 +38,7 @@ const (
 	listenerBodyLimit   = 4 << 20
 	natsRefusal         = "too large to publish whole"
 	refusedWithin       = 5 * time.Minute
-	refusedRowCount     = 7
+	refusedRowCount     = 6
 	refusedSettle       = 2*outboxLease + 10*time.Second
 	refusedRoundReasons = "the live proof of the listener's refusal opens this round so that an update ask has a round to ask about"
 )
@@ -183,9 +183,13 @@ func (p *refusalProof) setUp() {
 	p.queue(
 		largeMessage{record.Notice{Kind: "phase-finished", Role: claim.RoleMerger, Phase: phase.Merging, Reason: pad},
 			notify.RoleTopicPrefix + string(p.architect), len(pad)},
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		largeMessage{record.ControllerNotice{Kind: "held", Role: claim.RoleMerger, Phase: phase.Merging, Reason: pad},
 			notify.RoleTopicPrefix + string(p.controller), len(pad)},
 		largeMessage{record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleMerger, From: phase.Reviewing, To: phase.Implementing,
+=======
+		{record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleMerger, From: phase.Reviewing, To: phase.Implementing,
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			Count: 1, Counts: map[string]int{phase.Pair(phase.Reviewing, phase.Implementing): 1}, Prompt: pad}, mergerTopic, len(pad)},
 		largeMessage{record.CapPrompt{Role: claim.RoleMerger, Claim: p.merger, Body: pad}, mergerTopic, len(pad)},
 		largeMessage{record.RoleMessage{Role: string(p.merger), Body: record.ConflictNotice(&conflicting), Conflict: &record.ConflictDelivery{

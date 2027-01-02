@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -88,8 +89,20 @@ type listenerDeps struct {
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	probeRequest                 coreRequest
 	lookupLaneWarnings           *lookupLaneWarnings
+=======
+	taskReplicas                 int
+	taskMachine                  string
+
+	// aroundTaskMessageSend, when a test sets it, runs in place of the send of a task as a message and
+	// decides whether and how to call the real send.
+	aroundTaskMessageSend func(w http.ResponseWriter, r *http.Request, send http.Handler)
+	// beforeTaskHold, when a test sets it, runs just before a task sent as a message is held, so that the
+	// test can move the clock to a call that reaches the hold late.
+	beforeTaskHold func()
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func (d *listenerDeps) registrationBudgetOr() time.Duration {
@@ -809,6 +822,7 @@ func main() {
 		token:          apiToken,
 		verifier:       apiVerifier,
 		accounts:       oidcAccounts,
+		wakeAccount:    strings.TrimSpace(os.Getenv("ENVOY_OIDC_BROKER_WAKE_ACCOUNT")),
 		google:         googleCallers,
 		brokers:        brokerTokenAuth,
 		edgeProjects:   cfg.EdgeProjects,
@@ -1547,6 +1561,7 @@ func main() {
 		delivery:      &deliveryConfig,
 		confirmed:     dedupe.New[bus.MsgKey](10 * time.Minute),
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		sendsToUnresponsive:  sendsToUnresponsive,
 		registrationRefusals: registrationRefusals,
 		records:              records,
@@ -1561,6 +1576,22 @@ func main() {
 		lookupLaneWarnings:   &lookupLaneWarnings{},
 		registrationBudget:   storeRequestWait(),
 		checkWaitShutdown:    checkWaitShutdown,
+=======
+		sendsToUnresponsive:     sendsToUnresponsive,
+		registrationRefusals:    registrationRefusals,
+		records:                 records,
+		wakesWithoutProject:     wakesWithoutProject,
+		senderLimit:             senderMessageLimit,
+		dispatchPrincipal:       dispatchPrincipal,
+		legacyDispatchPrincipal: legacyDispatchPrincipal,
+		relaySockets:            sockets,
+		repositories:            repositories,
+		privateProjects:         private,
+		repositoryWarnings:      &repositoryWarningCache{},
+		registrationBudget:      storeRequestWait(),
+		taskReplicas:            cfg.NATSReplicas,
+		taskMachine:             cfg.MachineID,
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		finishedBodyLimit:            finishedBodyLimit,

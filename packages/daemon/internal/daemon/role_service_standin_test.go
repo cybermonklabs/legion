@@ -92,7 +92,7 @@ func (row refusalRow) served(t *testing.T, reply rolestandin.Reply) *servedRow {
 	if row.heldMessage {
 		r.target = launchSession(t, runner, r.role)
 	}
-	if row.kind == record.OutboxKindControllerNotice {
+	if topic == "notifications.role.legion-legion-controller" {
 		r.target = "ses_controller"
 	}
 	r.service.Holds(r.role, r.target, notify.StateLive, 0)

@@ -1203,6 +1203,27 @@ type noArtifacts struct{}
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
 }
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
+=======
+func (noArtifacts) ForwardMerges(_ context.Context, repo, _, _, _ string) (dispatch.ForwardMergeAnswer, error) {
+	return dispatch.ForwardMergeAnswer{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for GET /api/v2/repositories/" + repo + "/forward-merge"}
+}
+
+func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+
+func (r noArtifacts) ApprovedIssueResults(ctx context.Context, key string) (dispatch.IssueResults, error) {
+	return r.IssueResults(ctx, key)
+}
+
+func (noArtifacts) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+func (noArtifacts) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
+	return nil, nil
+}
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")
 
@@ -2146,6 +2167,7 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 	}
 }
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -2169,6 +2191,8 @@ func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) 
 	}
 }
 
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func TestOutboxNoticeReturnsPublisherFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3316,7 +3340,6 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		{"an architect's notice", record.OutboxKindNotice, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 			return queueNotice(t, listener, supervise.StateWorking, "ses_live")
 		}},
-		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice},
 		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage},
 		{"a saved conflict notice", record.OutboxKindRoleMessage, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 			return queueConflictNoticeOn(t, listener.publisher)
@@ -3592,6 +3615,7 @@ func queueNoticeOn(t *testing.T, listener *listenerStandIn, issue string, notice
 	return runner, noticeRowID(t, pool), architectTopic(t, "LEGION-1")
 }
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -3604,6 +3628,8 @@ func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, in
 	return runner, noticeRowID(t, pool), controllerRoleTopic
 }
 
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	runner, sup, pool := hookRunner(t, listener.publisher)

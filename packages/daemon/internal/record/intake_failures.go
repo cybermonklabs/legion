@@ -13,18 +13,23 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 const giveUpNoticeDelay = time.Minute
 
 const giveUpNoticeNames = 20
 
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 const ConsumerMovedPastError = "the consumer moved past it without delivering it again"
 
 type IntakeGiveUpReason string
@@ -328,11 +333,7 @@ func (s *Postgres) GiveUpIntakeMessage(ctx context.Context, tx pgx.Tx, project s
 	if err != nil {
 		return IntakeFailure{}, false, fmt.Errorf("give up intake record %d: %w", id, err)
 	}
-	given, err := s.countGiveUp(ctx, tx, project, failure, now)
-	if err != nil {
-		return IntakeFailure{}, false, err
-	}
-	return given, true, nil
+	return failure, true, nil
 }
 
 func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, decodeError string, now time.Time) (IntakeFailure, bool, error) {
@@ -351,11 +352,7 @@ func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message Int
 	if err != nil {
 		return IntakeFailure{}, false, fmt.Errorf("record %s's undecodable message %d: %w", message.Consumer, message.StreamSeq, err)
 	}
-	given, err := s.countGiveUp(ctx, tx, message.Project, failure, now)
-	if err != nil {
-		return IntakeFailure{}, false, err
-	}
-	return given, true, nil
+	return failure, true, nil
 }
 
 func (s *Postgres) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error) {
@@ -385,21 +382,19 @@ func (s *Postgres) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64
 	if _, err := tx.Exec(ctx, `delete from kept_pull_request_facts where id = $1`, id); err != nil {
 		return IntakeFailure{}, false, fmt.Errorf("delete the gone kept review %d: %w", id, err)
 	}
-	given, err := s.countGiveUp(ctx, tx, failure.Project, failure, now)
-	if err != nil {
-		return IntakeFailure{}, false, err
-	}
-	return given, true, nil
+	return failure, true, nil
 }
 
-func (s *Postgres) countGiveUp(ctx context.Context, tx pgx.Tx, project string, failure IntakeFailure, now time.Time) (IntakeFailure, error) {
-	given := []IntakeFailure{failure}
-	if err := s.countGiveUps(ctx, tx, project, given, now); err != nil {
-		return IntakeFailure{}, err
+func ReadIntakeFailurePayload(ctx context.Context, tx pgx.Tx, failure IntakeFailure) ([]byte, error) {
+	var payload []byte
+	if err := tx.QueryRow(ctx, `select payload from intake_failures where project = $1 and id = $2`,
+		failure.Project, failure.ID).Scan(&payload); err != nil {
+		return nil, fmt.Errorf("read the payload of intake failure %d: %w", failure.ID, err)
 	}
-	return given[0], nil
+	return payload, nil
 }
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // GiveUpIssue is the issue of project that the given-up message's subject is an event of. Only a
 // Dispatch issue event names one.
 func GiveUpIssue(project, subject string) (string, bool) {
@@ -441,10 +436,17 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 			return err
 		}
 		failure.NoticeID = notice
+=======
+func DropSweptIntakeFailure(ctx context.Context, tx pgx.Tx, failure IntakeFailure) error {
+	if _, err := tx.Exec(ctx, `delete from intake_failures where project = $1 and id = $2 and give_up_reason = $3`,
+		failure.Project, failure.ID, string(GiveUpConsumerMovedPast)); err != nil {
+		return fmt.Errorf("delete the unowned intake failure %d: %w", failure.ID, err)
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	return nil
 }
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // tellGiveUp names the give-up record in the notice not yet attempted that tells issue's architect of
 // give-ups, opened if there is none, and writes every give-up the notice names into its words. The
 // records name their notice, which sets these notices apart from the issue's other message-refused
@@ -534,6 +536,8 @@ func giveUpsNotice(issue string, count int, named []namedGiveUp) Notice {
 	return Notice{Kind: MessageRefusedNotice, Role: claim.RoleArchitect, Reason: reason}
 }
 
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, consumer string, streamSeq uint64, storedAt time.Time) (bool, error) {
 	storedAt = storedAt.Truncate(time.Microsecond)
 	var held *int64
@@ -613,9 +617,6 @@ func (s *Postgres) SweepPassedFailures(ctx context.Context, tx pgx.Tx, project s
 		return nil, fmt.Errorf("give up %s's open failures its consumers moved past: %w", project, err)
 	}
 	slices.SortFunc(given, inStreamOrder)
-	if err := s.countGiveUps(ctx, tx, project, given, now); err != nil {
-		return nil, err
-	}
 	return given, nil
 }
 

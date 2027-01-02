@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -24,6 +24,7 @@ import {
   type AgentStreamInterruptAnswer,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  controllerToken,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   GITHUB_TOPIC_PREFIX,
@@ -32,6 +33,7 @@ import {
   LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
   legacyTwin,
+  NO_PROJECT,
   normalizeSubscriptionTopic,
   type OpenAsk,
   type OpenAsksResponse,
@@ -39,9 +41,17 @@ import {
   parseAgentStreamInterrupt,
   publicForm,
   ROLE_TOPIC_PREFIX,
+  roleProject,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
   topicForms,
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
+=======
+  TASK_CAPABILITY,
+  TASK_MODE,
+  TASK_SUBJECT_PREFIX,
+  topicNamesGithubKind,
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   zodSchemaApi,
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
@@ -401,7 +411,6 @@ import {
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
-import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   acceptUnlessStopped,
   isBeforeStop,
@@ -476,6 +485,7 @@ import {
   withoutFollowed,
 } from "../src/borrowed-follows";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 import {
   CardWake,
   cardWakeRecord,
@@ -484,6 +494,16 @@ import {
   startupTurnCap,
 } from "../src/card-wake";
 import { controllerInbound } from "../src/controller-inbound";
+=======
+import { CardWake, cardWakeRecord, type EnvoyCardMarker } from "../src/card-wake";
+import { declareNoCarry } from "../src/carry-rules";
+import {
+  assembleControllerFeed,
+  type ControllerFeed,
+  readControllerFeed,
+} from "../src/controller-feed";
+import { controllerInbound, matchesRetiredControllerNotice } from "../src/controller-inbound";
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
@@ -502,6 +522,7 @@ import {
   subagentMailKey,
   subagentMessage,
 } from "../src/ended-subagent-mail";
+import { exactSessionTaskInbox } from "../src/exact-session-task";
 import {
   createWorkerDirectReplyLink,
   reattachWorkerDirectReplyTarget,
@@ -584,10 +605,10 @@ import {
 } from "../src/transcript-branch";
 import {
   DISPATCH_FIRST_ENTRY,
-  isControllerStartTurn,
   journalMessageFingerprint,
   journalUserTurn,
   keptBranchProjection,
+  LEGACY_CONTROLLER_START_TAG,
   type LegionTurnOrigin,
   type NativeUserTurn,
   nativeMessageFingerprint,
@@ -762,6 +783,11 @@ const LATE_BTW_NOTE =
   "answered.";
 const CONTROLLER_UNMATCHED_REQUEST =
   "The message was not sent: it does not match the request Dispatch stored for this controller.";
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
+=======
+
+const PENDING_SHELL_MAX_AGE_MS = 60_000;
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 function commandReply(
   body: string,
@@ -1349,6 +1375,11 @@ interface EnvoyExtensionSetup {
     message: string,
     level: "info" | "warning"
   ) => void;
+  readonly reportLocalDiagnostic: (
+    context: SessionContext | undefined,
+    text: string,
+    level: "info" | "warning"
+  ) => void;
   readonly publishedInterface: EnvoyPluginInterface | undefined;
   readonly atStart: SessionSettings;
   readonly envoy: SessionSettings["envoy"];
@@ -1402,6 +1433,7 @@ interface EnvoyExtensionLater {
   sessionOpen: (id: string) => boolean;
   roleTopicFollows: RoleTopicFollows;
   registrationState: RegistrationState;
+  controllerHost: (id: string) => boolean;
   deregisterSession: (id: string, settleMs?: number, endsAt?: number) => Promise<void>;
   inboundOutage: InboundUnavailable;
   registrations: RegistrationLane<RegistrationAnswer>;
@@ -1445,7 +1477,11 @@ interface EnvoyExtensionLater {
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
     context: SessionContext,
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     signal: AbortSignal | undefined
+=======
+    callID: string
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   ) => Promise<ToolResult>;
 }
 
@@ -1487,7 +1523,19 @@ export default async function envoyExtension(
   };
   logger.debug("extension instance loaded", { extension: import.meta.url });
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   const later = {} as EnvoyExtensionLater;
+=======
+  const reportLocalDiagnostic = (
+    context: SessionContext | undefined,
+    text: string,
+    level: "info" | "warning"
+  ): void => {
+    if (level === "info") logger.info(text);
+    else logger.warn(text);
+    notify(context, text, level);
+  };
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
@@ -1513,6 +1561,7 @@ export default async function envoyExtension(
     pi,
     logger,
     notify,
+    reportLocalDiagnostic,
     publishedInterface,
     atStart,
     envoy,
@@ -1830,6 +1879,8 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
         }),
       }
     : undefined;
+  const taskReceiveKey = randomBytes(32);
+  const taskReceiveKeyHash = createHash("sha256").update(taskReceiveKey).digest("hex");
   const requireEnvoy = (): NonNullable<typeof active> => {
     if (active === undefined) {
       throw new Error(
@@ -1866,9 +1917,14 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
     serverClock,
     active,
     requireEnvoy,
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     brokerServers,
     lacksRelay,
     sessionRegistry,
+=======
+    taskReceiveKey: taskReceiveKey.toString("hex"),
+    taskReceiveKeyHash,
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     passDeadlineMs,
     registrationProof,
     recordOwner,
@@ -2547,12 +2603,16 @@ function installCards(
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   const { pi, logger, publishedInterface, serverClock, admission } = scope;
+=======
+  const { pi, logger, serverClock } = scope;
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
-  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const cardWake = new CardWake({
     now: () => Date.now(),
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     sendMessage: (message, options) => {
       void admission
         .admit(() => (vars.shuttingDown ? undefined : pi.sendMessage(message, options)))
@@ -2565,6 +2625,9 @@ function installCards(
     startupTurn: () => publishedInterface?.startupTurn,
     isOwnSession: (session) => sessionOpen(session),
     startupTurnCapMs: startupTurnCap(process.env, (text) => logger.warn(`envoy: ${text}`)),
+=======
+    sendMessage: (message, options) => pi.sendMessage(message, options),
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     record: cardWakeRecord(process.env),
     cardTypes: [ENVOY_MESSAGE, CHECK_IN_MESSAGE],
   });
@@ -3786,7 +3849,11 @@ function installControllerRequests(
     Pick<PersonTurnsPart, "answerOnce">,
   later: EnvoyExtensionLater
 ) {
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   const { logger, publishedInterface, underWay, sendAnswer, answerOnce } = scope;
+=======
+  const { logger, underWay, postDispatchReply } = scope;
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   const relayOpen: EnvoyExtensionLater["relayOpen"] = (...args) => later.relayOpen(...args);
   const closedRelayRefusal: EnvoyExtensionLater["closedRelayRefusal"] = (...args) =>
     later.closedRelayRefusal(...args);
@@ -3880,6 +3947,7 @@ function installControllerRequests(
         error: messageFor(error),
       });
       return sendAgain("other");
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     };
     const refuse = (error: string): undefined => {
       refuseOffWorker({
@@ -3903,6 +3971,32 @@ function installControllerRequests(
     if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
     if (delivery.mode !== "btw" && isStartupTurn(session)) return sendAgain("startup_deferral");
     return request.whole;
+=======
+    }
+    const { stored, replacedSession } = found ?? {};
+    if (
+      found !== undefined &&
+      (stored === undefined ||
+        stored.deleted_at != null ||
+        stored.author.kind !== "user" ||
+        stored.author.act != null ||
+        `user:${stored.author.id}` !== person ||
+        !stored.deliveries?.some(
+          (item) =>
+            (item.session_id === session ||
+              (replacedSession !== undefined && item.session_id === replacedSession)) &&
+            item.attempt === delivery.attempt &&
+            item.delivery === delivery.mode &&
+            (delivery.resource === "message" ||
+              ("target" in item && item.target === delivery.replyFields.target))
+        ))
+    ) {
+      return refuse(CONTROLLER_UNMATCHED_REQUEST);
+    }
+    if (stored === undefined) return null;
+    const { body, edited_at: editedAt } = stored;
+    return editedAt == null ? { body } : { body, editedAt };
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   };
 
   return { readControllerRequest, isStartupTurn, checkControllerRequest };
@@ -4065,6 +4159,7 @@ interface Relay extends SubagentMailOwner {
   readonly held: HeldMessages;
   readonly works: WeakSet<DeliveryWork<unknown>>;
   subscription: InboundSubscription | undefined;
+  taskSubscription: InboundSubscription | undefined;
   subagentDirect: boolean | undefined;
   missing: string | undefined;
   isMoved: boolean;
@@ -5333,6 +5428,47 @@ function installDelivery(
     });
     if (claim !== undefined) owner.waitingHandoffs.set(claim, returnBtw);
     try {
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
+=======
+      const noticeReader = publishedInterface?.controllerNotices.get(session);
+      if (
+        held !== undefined &&
+        claim !== undefined &&
+        !repeat &&
+        noticeReader !== undefined &&
+        (await matchesRetiredControllerNotice(rendered.envelope, noticeReader))
+      ) {
+        owner.waitingHandoffs.delete(held);
+        if (relayOpen(owner) && publishedInterface?.controllerNotices.get(session) === noticeReader)
+          claim.settle();
+        else claim.release();
+        return;
+      }
+      if (feed?.manifest !== undefined && held !== undefined && !repeat) {
+        try {
+          raw = await assembleControllerFeed(
+            feed.manifest,
+            async (id, offset, project) => {
+              const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
+              if (client === undefined)
+                throw new Error("the controller cannot read the Dispatch feed");
+              return client.getControllerFeedPart(id, offset, project);
+            },
+            () => relayOpen(owner)
+          );
+          rendered = renderFrame(raw, session, subject);
+        } catch (error) {
+          releaseWaitingHandoff({ owner, held });
+          held.release();
+          logger.warn("envoy: controller feed is incomplete", {
+            eventID: identity?.event_id,
+            error: messageFor(error),
+          });
+          relayed.nak(relayOpen(owner) ? "other" : closedRelayRefusal());
+          return;
+        }
+      }
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
       const checking = controllerRequestCheck({
         checkControllerRequest,
         publishedInterface,
@@ -6090,6 +6226,30 @@ function installDelivery(
     inbox.note(envelope, senderLabel(envelope));
   };
 
+  const pumpTaskInbox = exactSessionTaskInbox({
+    pi,
+    client: active?.client,
+    receiveKey: scope.taskReceiveKey,
+    visit: () => later.registrations.visit(),
+    active: (session) => {
+      const context = vars.activeSessionContext;
+      return !vars.shuttingDown && vars.sessionID === session && context?.sessionManager.getSessionId() === session
+        ? context
+        : undefined;
+    },
+    instance: () => later.registrationState.clientInstanceID,
+    note: (task) => {
+      inbox.unshift({
+        event_id: task.task_id,
+        at: new Date().toISOString(),
+        from: task.source_session,
+        summary: task.message,
+        privateTo: task.target_session,
+      });
+      if (inbox.length > 50) inbox.pop();
+    },
+  });
+
   const followedSubjects = (): string[] => {
     if (vars.sessionID === "") return [];
     const leftToWaiting = new Set(topicTurns.leftToWaiting());
@@ -6187,12 +6347,21 @@ function installDelivery(
   later.transcriptSessionID = transcriptSessionID;
 
   const tellGapNotice = (notice: ConsumerGapNotice): "stored" | undefined => {
+    const text = gapNoticeText(notice);
+    if (later.controllerHost?.(hostSessionID())) {
+      scope.reportLocalDiagnostic(vars.activeSessionContext, text, "warning");
+      return;
+    }
     logger.warn(`envoy: ${notice.message}`);
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     const outcome = sendNotice(
       gapNoticeText(notice),
       notice.key === undefined ? undefined : gapEvent(notice.key)
     );
     return outcome === "stored" ? outcome : undefined;
+=======
+    return sendNotice(text);
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   };
 
   const ledger: DeliveryLedger | undefined =
@@ -6915,6 +7084,7 @@ function installDelivery(
       }),
       works: new WeakSet(),
       subscription: undefined,
+      taskSubscription: undefined,
       subagentDirect: undefined,
       missing: undefined,
       isMoved: false,
@@ -6974,6 +7144,14 @@ function installDelivery(
     owner.delivery.beginEpoch();
     owner.removals.connected();
     void pumpRelay(owner, subscription, connected);
+    const manager = vars.activeSessionContext?.sessionManager;
+    if (pi.sendUserInput !== undefined && manager?.getStorage !== undefined && manager.getLeafId !== undefined) {
+      const tasks = connected.subscribe(TASK_SUBJECT_PREFIX + owner.sessionID);
+      owner.taskSubscription = tasks;
+      void pumpTaskInbox(connected, tasks, owner.sessionID).catch(() => undefined).finally(() => {
+        if (owner.taskSubscription === tasks) owner.taskSubscription = undefined;
+      });
+    }
     try {
       await confirmSubscribed(connected, `the relay subscription for ${owner.sessionID}`);
     } catch (error) {
@@ -6982,6 +7160,8 @@ function installDelivery(
         owner.missing = natsFailureReason(error);
       }
       subscription.unsubscribe();
+      owner.taskSubscription?.unsubscribe();
+      owner.taskSubscription = undefined;
       throw error;
     }
   };
@@ -7009,6 +7189,8 @@ function installDelivery(
     const subscription = owner.subscription;
     owner.subscription = undefined;
     subscription?.unsubscribe();
+    owner.taskSubscription?.unsubscribe();
+    owner.taskSubscription = undefined;
   };
 
   const pumpRelay = async (
@@ -7026,6 +7208,8 @@ function installDelivery(
     }
     if (owner.subscription !== subscription) return;
     owner.subscription = undefined;
+    owner.taskSubscription?.unsubscribe();
+    owner.taskSubscription = undefined;
     if (failure !== undefined) owner.missing = natsFailureReason(failure);
     else {
       if (connected.isClosed()) owner.missing = RELAY_CONNECTION_CLOSED;
@@ -7381,7 +7565,7 @@ function installAgentStream(
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const matchStreamTurn = (session: string, message: unknown, daemonRpc: boolean) => {
     const tag = storedTag(message);
-    if (tag === CONTROLLER_START_TAG) return undefined;
+    if (tag === LEGACY_CONTROLLER_START_TAG) return undefined;
     if (daemonRpc && tag === undefined && nativeUserTurn(message)) return undefined;
     return matchInjectedUserTurn(session, message);
   };
@@ -7389,7 +7573,9 @@ function installAgentStream(
 
   const recordedDispatchTurn = (handled: ReadonlySet<string>, message: unknown) => {
     const tag = storedTag(message);
-    return tag !== undefined && tag !== CONTROLLER_START_TAG && handled.has(tag) ? tag : undefined;
+    return tag !== undefined && tag !== LEGACY_CONTROLLER_START_TAG && handled.has(tag)
+      ? tag
+      : undefined;
   };
 
   const writeUserTurnOrigin = (
@@ -7652,7 +7838,8 @@ function installAgentStream(
       const dispatchIdOf = (message: unknown) => {
         const live = matchStreamTurn(session, message, daemonRpc);
         const tag = storedTag(message);
-        if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
+        if (live !== undefined || tag === undefined || tag === LEGACY_CONTROLLER_START_TAG)
+          return live;
         handled ??= handledMessages(context.sessionManager.getEntries());
         return recordedDispatchTurn(handled, message);
       };
@@ -8664,24 +8851,21 @@ function installAgentStream(
       return false;
     }
     const stream = agentStreamOf(host);
-    const controllerStart = userTurn !== undefined && isControllerStartTurn(userTurn);
     const daemonRpc =
       userTurn !== undefined &&
-      !controllerStart &&
       context.mode === "rpc" &&
       managedStreamSession(host, () => context.sessionManager.getBranch?.() ?? []);
     const dispatch = matchStreamTurn(host, message, daemonRpc);
     if (userTurn !== undefined) {
       let origin: UserTurnOrigin = "ordinary";
       if (dispatch !== undefined) origin = "dispatch";
-      else if (controllerStart) origin = "legion-controller";
       else if (daemonRpc) origin = "legion-daemon";
       else if (context.mode === "tui") origin = "interactive";
       else if (context.mode === "rpc") origin = "rpc";
       agentStreamUserOrigins.get(stream)?.observe(userTurn, origin);
     }
     recordStreamBranchEvents(host, context);
-    if (ordinary && (dispatch !== undefined || (!controllerStart && !daemonRpc))) {
+    if (ordinary && (dispatch !== undefined || !daemonRpc)) {
       stream.record(agentStreamFramesSubject(host), message, streaming, dispatch, source);
     }
     return true;
@@ -8878,6 +9062,8 @@ function installRegistration(
     pi,
     logger,
     notify,
+    reportLocalDiagnostic,
+    publishedInterface,
     active,
     sessionRegistry,
     lacksRelay,
@@ -8903,7 +9089,10 @@ function installRegistration(
     ledgerFollowedChanged,
     takeDeliveryAnswer,
     transcriptSources,
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     continuedBy,
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     hostSessionID,
     sessionOpen,
   } = scope;
@@ -9040,6 +9229,17 @@ function installRegistration(
     roleTopics: roleTopicFollows,
   });
   later.registrationState = registrationState;
+  const holdsControllerRole = (id: string): boolean => {
+    if (id === "" || registrationState.holdSessionID() !== id) return false;
+    const role = registrationState.heldRole() ?? "";
+    const project = roleProject(role);
+    return project !== NO_PROJECT && role === controllerToken(project.toLowerCase());
+  };
+  const controllerHost = (id: string): boolean =>
+    id !== "" &&
+    id === hostSessionID() &&
+    (publishedInterface?.roleClaim.controllerProcess === true || holdsControllerRole(id));
+  later.controllerHost = controllerHost;
 
   const deregisterSession = async (
     id: string,
@@ -9061,14 +9261,25 @@ function installRegistration(
       const lines = INBOUND_UNAVAILABLE_LINES[outage.kind];
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
       if (outage.kind === "github_withheld") {
         if (!sendNotice(inboundUnavailableNoticeText(outage, retrying))) telling.rearm();
       }
+=======
+      notify(vars.activeSessionContext, lines.pane(outage.why, retrying), "warning");
+      if (!controllerHost(hostSessionID()))
+        sendNotice(inboundUnavailableNoticeText(outage, retrying));
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     },
     {
       restored: (ended) => {
         const lines = INBOUND_RESTORED_LINES[ended.kind];
         logger.info(lines.log);
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
+=======
+        notify(vars.activeSessionContext, lines.pane, "info");
+        if (!controllerHost(hostSessionID())) sendNotice(inboundRestoredNoticeText(kind));
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
       },
       held: (relayMissing) => {
         logger.warn(
@@ -9182,19 +9393,27 @@ function installRegistration(
       counts: sent.counts,
       send: (topics, delivery) => {
         carried = topics;
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
         sentEpoch = delivery.epoch;
+=======
+        const taskReady = delivery.consumer === true && vars.relay?.sessionID === registeringFor &&
+          vars.relay.taskSubscription !== undefined;
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
         return send({
           sessionID: registeringFor,
           directory: vars.sessionDirectory,
           ...(proof === undefined ? {} : { registrationProof: proof }),
+          ...(taskReady ? { taskReceiveKeyHash: scope.taskReceiveKeyHash } : {}),
           topics,
           exactTopics: true,
           port: 0,
           title: vars.activeSessionContext?.sessionManager.getSessionName?.() ?? "",
-          capabilities:
-            REGISTRATION_CAPABILITIES[
+          capabilities: [
+            ...REGISTRATION_CAPABILITIES[
               sideTurn(vars.activeSessionContext) === undefined ? "withoutBtw" : "withBtw"
             ][pi.sendUserInput === undefined ? "modes" : "withShell"],
+            ...(taskReady ? [TASK_CAPABILITY] : []),
+          ],
           driving: false,
           selfSubscribed: true,
           plugin: { name: packageName, version: packageVersion },
@@ -9265,6 +9484,7 @@ function installRegistration(
             }
           );
         });
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
         if (stillFollowed.length === 0) return;
         notify(
           vars.activeSessionContext,
@@ -9272,6 +9492,15 @@ function installRegistration(
           "warning"
         );
         sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
+=======
+        const text = `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`;
+        if (sessionOpen(registeringFor) && controllerHost(registeringFor)) {
+          reportLocalDiagnostic(vars.activeSessionContext, text, "warning");
+        } else {
+          notify(vars.activeSessionContext, text, "warning");
+          sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
+        }
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
       },
       log: (line) => logger.warn(`envoy: ${line}`),
       stopping: () => vars.shuttingDown || sent.fenced(),
@@ -9325,6 +9554,8 @@ function installRegistration(
     requireSessionRoleFor,
     appendRoleClaimEntry,
     registrationState,
+    holdsControllerRole,
+    controllerHost,
     deregisterSession,
     registrations,
     tmuxPlaces,
@@ -10077,6 +10308,11 @@ function installReconcile(
   const {
     pi,
     logger,
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
+=======
+    notify,
+    reportLocalDiagnostic,
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     publishedInterface,
     inbound,
     requireEnvoy,
@@ -10123,6 +10359,8 @@ function installReconcile(
     sessionRoleRefusal,
     appendRoleClaimEntry,
     registrationState,
+    holdsControllerRole,
+    controllerHost,
     registrations,
     sendRegistration,
     registerSession,
@@ -10353,7 +10591,7 @@ function installReconcile(
   ): Promise<boolean> => {
     let judged = topicTurns.newest();
     const registry = await handle.readInterest(vars.sessionID);
-    const controllerRetires = publishedInterface?.roleClaim.controllerProcess === true;
+    const controllerRetires = controllerHost(vars.sessionID);
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
       registry.known ? registry.row?.topics : undefined
     );
@@ -10366,6 +10604,7 @@ function installReconcile(
       native === undefined ? ledger?.state() : await nativeState(context, native);
     const state = await savedNow();
     const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     const own = new Set(remembered);
     const isLeft = (topic: string): boolean =>
       topicTurns.isLeftSince(topic, judged) ||
@@ -10382,6 +10621,25 @@ function installReconcile(
         (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic));
       return isRetired ? "gone" : "follow";
     };
+=======
+    const oldControllerTopic = (topic: string): boolean =>
+      /^notifications\.legion\.[^.]+\.controller(?:\.>)?$/.test(topic);
+    const own = new Set(remembered.filter((topic) => !controllerRetires || !oldControllerTopic(topic)));
+    const agentSubject = legacyAgentSubject(vars.sessionID);
+    const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>
+      topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
+        ? "lane"
+        : controllerRetires && oldControllerTopic(topic)
+          ? "retired"
+          : own.has(topic)
+            ? "follow"
+            : roleTopics.names(topic)
+              ? "role"
+              : controllerRetires &&
+                  (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic))
+                ? "retired"
+                : "follow";
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     const fates = new Map(
       [...new Set([...registered, ...remembered])].map((topic) => [topic, fate(topic)] as const)
     );
@@ -10677,6 +10935,10 @@ function installReconcile(
       },
     });
     if (vars.shuttingDown) return;
+    if (controllerHost(current) || holdsControllerRole(previous)) {
+      reportLocalDiagnostic(vars.activeSessionContext, content, "warning");
+      return;
+    }
     void pi.sendMessage(
       {
         customType: "envoy-message",
@@ -12607,6 +12869,7 @@ function installEnvoyToolsAndCardTimes(
   const execute: EnvoyExtensionLater["execute"] = (...args) => later.execute(...args);
   if (envoy.enabled) {
     for (const spec of envoyToolSpecs) {
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
       pi.registerTool(
         withoutHostIntent({
           name: spec.name,
@@ -12618,6 +12881,17 @@ function installEnvoyToolsAndCardTimes(
             execute(spec.operation, parameters, context, signal),
         })
       );
+=======
+      pi.registerTool({
+        name: spec.name,
+        label: spec.name,
+        description: spec.description,
+        parameters: schemaFor(pi, spec.operation),
+        lenientArgValidation: true,
+        execute: async (id, parameters, _signal, _onUpdate, context) =>
+          execute(spec.operation, parameters, context, id),
+      });
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     }
     registerEnvoyWhoamiCommand(pi, replyAddress);
   }
@@ -13312,10 +13586,38 @@ function installEnvoyToolExecute(
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
     context: SessionContext,
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     signal: AbortSignal | undefined
+=======
+    callID: string
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   ): Promise<ToolResult> {
     const askedAt = Date.now();
     try {
+      if (operation === EnvoyToolOperation.send && ("delivery" in rawParameters || "retry_task_call_id" in rawParameters)) {
+        const retryCallID = optionalStringFor(rawParameters, "retry_task_call_id");
+        if (rawParameters.delivery !== TASK_MODE) {
+          throw new TypeError("delivery must be task when present");
+        }
+        if (Object.keys(rawParameters).some((key) => !["delivery", "session_id", "message", "retry_task_call_id"].includes(key))) {
+          throw new TypeError("task delivery accepts session_id, message, delivery, and an optional retry_task_call_id");
+        }
+        const sourceSessionID = vars.sessionID;
+        if (sourceSessionID === "" || (await isSubagent(context)) || vars.sessionID !== sourceSessionID ||
+          context.sessionManager.getSessionId() !== sourceSessionID || (retryCallID ?? callID).trim() === "") {
+          throw new Error("task delivery requires the sending agent's own active session and tool call id");
+        }
+        const receipt = await requireEnvoy().client.sendTask({
+          sourceSessionID,
+          targetSessionID: stringFor(rawParameters, "session_id"),
+          message: stringFor(rawParameters, "message"),
+          callID: retryCallID ?? callID,
+          ...(retryCallID === undefined ? {} : { checkOnly: true }),
+        });
+        return toolSuccess(receipt.delivery === TASK_MODE
+          ? `task ${receipt.task_id} reached ${receipt.recipient}`
+          : `task ${receipt.task_id} was stored as an ordinary message for ${receipt.recipient}`, receipt);
+      }
       const parameters: Record<string, unknown> = parseEnvoyToolArguments(operation, rawParameters);
       const { client } = requireEnvoy();
       const { releasedStart } = vars;
@@ -13822,7 +14124,14 @@ function installEnvoyToolExecute(
 function schemaFor(pi: PiApi, operation: EnvoyToolOperation): unknown {
   const spec = envoyToolSpecs.find((candidate) => candidate.operation === operation);
   if (spec === undefined) throw new Error(`missing Envoy tool specification for ${operation}`);
-  return pi.zod.object(spec.arguments(zodSchemaApi(pi.zod)));
+  const schema = zodSchemaApi(pi.zod);
+  return pi.zod.object({
+    ...spec.arguments(schema),
+    ...(operation === EnvoyToolOperation.send && {
+      delivery: schema.literal([TASK_MODE]).optional(),
+      retry_task_call_id: schema.string().optional().describe("Check an earlier task with the same recipient and message. Use the original call ID."),
+    }),
+  });
 }
 
 function stringFor(parameters: Record<string, unknown>, key: string): string {

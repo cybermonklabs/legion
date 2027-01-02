@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/sessiontiming"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -81,7 +80,10 @@ type idleRigPlan struct {
 	HoldsStop                   bool     `json:"holdsStop"`
 	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
 	HoldTurn                    bool     `json:"holdTurn"`
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	WorkspaceChanged            bool     `json:"workspaceChanged"`
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	ExitBeforeReady             bool     `json:"exitBeforeReady"`
 	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
 	WithholdRole                bool     `json:"withholdRole,omitempty"`
@@ -1181,28 +1183,8 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 			if err := p.prompted(f); err != nil {
 				return err
 			}
-		case shimwire.WorkspaceWork:
-			plan, err := p.plan()
-			if err != nil {
-				return err
-			}
-			if err := p.write(shimwire.WorkspaceWorkResult{
-				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000", Changed: plan.WorkspaceChanged, SideHeads: true,
-			}); err != nil {
-				return err
-			}
-		case shimwire.ReadUnpushed:
-			go func() {
-				if err := p.readUnpushed(f); err != nil {
-					fmt.Fprintf(os.Stderr, "idle rig role process: answer the read of %s's workspace: %v\n", p.pod, err)
-				}
-			}()
-		case shimwire.Shutdown:
-			return nil
-		}
-	}
-}
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // readUnpushed records a read of the pod's workspace through the role's shim and refuses it: the daemon
 // makes no such read, so a test that sees one recorded sees a read the daemon should not make.
 func (p *idleRigRoleProcess) readUnpushed(read shimwire.ReadUnpushed) error {
@@ -1213,6 +1195,10 @@ func (p *idleRigRoleProcess) readUnpushed(read shimwire.ReadUnpushed) error {
 	}
 	return p.write(shimwire.Response{ID: read.ID, Command: shimwire.TypeReadUnpushed, Success: false,
 		Error: "the idle rig's role process reads no workspace"})
+=======
+		}
+	}
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {

@@ -82,6 +82,8 @@ const (
 	// deleted, except the record an edge listener deletes to give a proof back after a 503 it
 	// answered before serving anything (proofSpend.release in cmd/listener).
 	DPoPProofBucket = "envoy_dpop_proofs"
+	// TaskClaimsBucket holds the decision for each authenticated exact-session task call.
+	TaskClaimsBucket = topology.TaskClaimsBucket
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = topology.WebhookRedeliveryBucket

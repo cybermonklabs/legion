@@ -90,8 +90,6 @@ type ConsumerSpec struct {
 
 	PrepareRepository func(ctx context.Context, issue DispatchIssue) (DispatchIssue, error)
 
-	PrepareArtifact func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
-
 	ReadDispatchEvent func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 
 	ReadDispatchProjectEvent func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
@@ -1371,10 +1369,19 @@ const (
 )
 
 type messageOutcome struct {
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	kind    outcomeKind
 	what    string
 	nakWhat string
 	err     error
+=======
+	kind        outcomeKind
+	what        string
+	nakWhat     string
+	err         error
+	dropUnowned bool
+	// settled says the message was handled and only its open failure's delete failed.
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	settled bool
 }
 
@@ -1410,15 +1417,12 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)
 	}
 	decoded.Fact = prepared
-	prepared, err = prepareArtifact(work, spec, decoded.Fact)
-	if err != nil {
-		return nakOutcome("prepare the review's issue", "nak the review's issue preparation", err)
-	}
-	decoded.Fact = prepared
 
 	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
-		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
+		outcome := nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
+		outcome.dropUnowned = !mayEnterWorkflow(decoded.Fact)
+		return outcome
 	}
 
 	if result.Duplicate {
@@ -1558,16 +1562,6 @@ func prepareRepository(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact,
 	read, cancel := context.WithTimeout(ctx, spec.AckWait)
 	defer cancel()
 	return spec.PrepareRepository(read, issue)
-}
-
-func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	artifact, ok := fact.(DispatchArtifact)
-	if !ok || spec.PrepareArtifact == nil {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	return spec.PrepareArtifact(read, artifact)
 }
 
 func nakResolve(spec ConsumerSpec, message jetstream.Msg, metadata *jetstream.MsgMetadata, eventID string, outcome messageOutcome) {

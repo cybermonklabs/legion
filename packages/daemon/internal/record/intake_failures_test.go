@@ -428,6 +428,7 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			want.DiscardedAt, want.DiscardedBy, want.DiscardReason = later, "operator", "the event is of an issue deleted since"
 			holds(t, st, "DiscardIntakeGiveUps", want)
 		}},
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		{"FollowIntakeDiscard", func(t *testing.T, st *store.Store) {
 			gave := givenUp(t, st, failingMessage("LEGION", 41))
 			inTx(t, st, func(tx pgx.Tx) {
@@ -464,6 +465,8 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			}
 			holds(t, st, "tellGiveUp", gave)
 		}},
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	} {
 		t.Run(row.statement, func(t *testing.T) {
 			st := migratedStore(t)

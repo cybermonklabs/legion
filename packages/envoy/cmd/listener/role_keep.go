@@ -1537,7 +1537,17 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		}}
 	}
 	at := now()
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	if isWithdrawnFrame(item, stored, role) {
+=======
+	if stored.Keep.Receipts && retiredControllerNotice(item, role, stored.MsgID) {
+		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
+			cfg.logger.Info("listener ended a retired Legion controller notice in the kept role lane",
+				slog.String("role", role), slog.String("event_id", item.EventID), slog.Uint64("sequence", stored.Sequence))
+		}}
+	}
+	if isWithdrawnFrame(item.DedupeKey, stored.MsgID, role) {
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
 			cfg.logger.Info("listener kept role lane holds a withdrawn forward; nothing is forwarded for it",
 				slog.String("role", role),
@@ -1592,7 +1602,18 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	verdict := beforeForward(item, holder, entry, seen)
 	switch verdict.kind {
 	case forwardAllowed:
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		return keptCopyVerdict{step: keptCopyForward, item: item, at: at, turnsOnHolder: true}
+=======
+		if _, controller := bus.ControllerNoticeLane(role); controller && item.SourceDedupeKey == "" {
+			original := takenFrameOriginal(item, stored.MsgID, role)
+			if original.DedupeKey != item.DedupeKey &&
+				oldControllerOutboxKey.MatchString(strings.TrimPrefix(original.DedupeKey, bus.PublishDedupePrefix)) {
+				item.SourceDedupeKey = original.DedupeKey
+			}
+		}
+		return keptCopyVerdict{step: keptCopyForward, item: item, at: at}
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	case forwardModeUnadvertised, forwardModeUnreadable:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored, verdict, untold)
 		judged := endDrop(report, rolenotice.Drop{Reason: rolenotice.DeliveryMode, Mode: verdict.mode, Unreadable: verdict.kind == forwardModeUnreadable})

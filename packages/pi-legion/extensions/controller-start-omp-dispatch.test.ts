@@ -1,34 +1,25 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import {
-  dispatchCliLive,
-  useDispatchCliDirectories,
-} from "@legion/envoy-client/test/dispatch-cli-live";
-import { type DispatchStack, dispatchStackEnabled } from "@legion/envoy-client/test/dispatch-stack";
+import { useDispatchCliDirectories } from "@legion/envoy-client/test/dispatch-cli-live";
+import { dispatchStackEnabled } from "@legion/envoy-client/test/dispatch-stack";
 import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { z } from "zod";
 import {
   createDispatchFixture,
-  DISPATCH_PROJECT,
-  PEER_SESSION,
   useControllerDispatchServer,
 } from "../test/controller-start-omp-dispatch-support";
 import {
   COLD_PANE_GUARD_MS,
   conversation,
   createControllerFixture,
-  newHold,
-  START_MESSAGE,
-  START_MESSAGE_JSON,
+  waitIdle,
 } from "../test/controller-start-omp-support";
 
-const REQUEST_PERSON = "alice";
-const { skip, setup } = ompNatsGuard();
-const { cleanup, startDaemonController } = createControllerFixture();
-const { dispatchListener, startCaseDispatch } = createDispatchFixture({
+const { skip } = ompNatsGuard();
+const { cleanup } = createControllerFixture();
+const { startDispatchController } = createDispatchFixture({
   cleanup,
-  person: REQUEST_PERSON,
+  person: "alice",
   server: () => dispatchServer(),
 });
 afterEach(async () => {
@@ -48,38 +39,28 @@ afterEach(async () => {
     });
   }
 }, COLD_PANE_GUARD_MS);
-const dispatchDirectories = useDispatchCliDirectories();
+const directories = useDispatchCliDirectories();
 const dispatchServer = useControllerDispatchServer();
 
-// If this test fails because it is brittle, delete it.
 test.skipIf(skip || !dispatchStackEnabled)(
-  "a daemon-launched controller receives Dispatch requests, peer messages and side turns",
+  "a daemon-launched controller takes a Dispatch request as its first turn and receives peer cards",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    let stack: DispatchStack | undefined;
-    const running = (): DispatchStack => {
-      if (stack === undefined) throw new Error("the Dispatch stack did not start");
-      return stack;
-    };
-    const live = dispatchCliLive({
-      stack: () => stack,
-      session: PEER_SESSION,
-      person: REQUEST_PERSON,
-      spec: "",
-      directories: dispatchDirectories,
-    });
-    const listener = await dispatchListener(setup().nats);
-    const ready = newHold();
-    let sid: string | undefined;
-    const session = await startDaemonController(
-      {
-        ready,
-        onRoleClaim: (claimed) => {
-          sid = claimed;
-        },
-        listener: listener.route,
-        fault: listener.fault,
+    const words = `REQUEST-${randomUUID().slice(0, 8)}: please look at the board.`;
+    const { session, controller, listener } = await startDispatchController(directories, {
+      beforeReady: async ({ session, live, controller, listener }) => {
+        listener.hold(controller);
+        await live.asPerson("POST", `/api/v1/agents/${controller}/messages`, {
+          body: words,
+          delivery: "steer",
+        });
+        await session.until(
+          "Dispatch to store the addressed request",
+          () => listener.held(controller)[0]
+        );
+        expect(session.turns).toHaveLength(0);
       },
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
       {
         environment: async (base) => {
           stack = await startCaseDispatch(dispatchDirectories, base);
@@ -107,22 +88,21 @@ test.skipIf(skip || !dispatchStackEnabled)(
     await live.asPerson("POST", `/api/v1/agents/${controller}/messages`, {
       body: earlyWords,
       delivery: "steer",
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     });
     const frame = await session.until(
-      "Dispatch's early delivery",
+      "the first request's stored delivery",
       () => listener.held(controller)[0]
     );
-    const afterStart = Promise.withResolvers<void>();
-    const delivering = listener.deliverUntilSettled(controller, frame, {
-      deliveries: 2,
-      before: (delivery) => {
-        if (delivery === 2) return afterStart.promise;
-      },
-    });
-    const earlyOutcome = await session.until(
-      "the early request to wait in the relay",
-      () => delivering.answers[0] ?? (session.turns.length > 0 ? "started a turn" : undefined)
+    const delivering = listener.deliverUntilSettled(controller, frame, { deliveries: 1 });
+    const first = await session.nextTurn("the addressed request's first model turn");
+    expect(conversation(first.request).split(words)).toHaveLength(2);
+    first.reply("Read the request.");
+    await session.until("the first request's delivery to settle", () =>
+      delivering.settled ? delivering.answers : undefined
     );
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     expect(earlyOutcome).toBe("nak");
     expect(session.turns).toHaveLength(0);
     ready.release();
@@ -247,4 +227,37 @@ test.skipIf(skip || !dispatchStackEnabled)(
     });
   },
   COLD_PANE_GUARD_MS
+=======
+    expect(delivering.answers).toEqual(["done"]);
+    await waitIdle(session);
+    expect(session.turns).toHaveLength(1);
+    const peer = "ses-peer-agent";
+    for (const topic of [
+      "notifications.role.legion-other-reviewer",
+      `notifications.agent.${controller}`,
+    ]) {
+      const card = `PEER-CARD-${randomUUID().slice(0, 8)}`;
+      const event = randomUUID();
+      expect(
+        await listener.relay(controller, {
+          event_id: event,
+          source: "agent",
+          source_session: peer,
+          source_event_id: `agent.${peer}.${event}`,
+          topic,
+          dedupe_key: `agent.${controller}.${event}`,
+          issued_at: Date.now(),
+          payload_summary: card,
+          payload: "",
+          trace_id: randomUUID(),
+        })
+      ).toBe("received");
+      const turn = await session.nextTurn("the peer card's model request");
+      expect(conversation(turn.request)).toContain(card);
+      turn.reply("Read the peer's message.");
+      await waitIdle(session);
+    }
+    expect(session.turns).toHaveLength(3);
+  }
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 );

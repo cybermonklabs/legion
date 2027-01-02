@@ -181,22 +181,22 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if tc.architect != "" {
 				topics = append(topics, architectTopic(t, tc.architect))
 			}
-			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 || outboxRows(t, pool) != 0 {
-				t.Fatalf("delivered %+v and alerted %v with %d rows left, want one publish on each of %v, none on any other topic, one alert and no row left",
+			if attempts, alerts := topic.state(); len(delivered) != len(topics) || attempts != 0 || outboxRows(t, pool) != 0 {
+				t.Fatalf("delivered %+v and alerted %v with %d rows left, want one publish on each of %v, no fleet alert and no row left",
 					delivered, alerts, outboxRows(t, pool), topics)
 			}
-			lines := alertLines(t, &logged)
+			lines := loggedMessages(t, logged.String(), "outbox recorded a store fault")
 			if len(lines) != 1 || lines[0]["kind"] != string(record.ClaimWriteRefusedNotice) || lines[0]["issue"] != tc.issue ||
 				lines[0]["role"] != string(tc.role) {
-				t.Fatalf("logged the alert lines %v, want one claim-write-refused alert of the %s of %s", lines, tc.role, tc.issue)
+				t.Fatalf("logged the fault lines %v, want one claim-write-refused fault of the %s of %s", lines, tc.role, tc.issue)
 			}
-			reason, _ := lines[0]["text"].(string)
+			reason, _ := lines[0]["reason"].(string)
 			if tc.architect != "" {
 				published := delivered[0]
 				notice, ok := published.payload.(record.Notice)
-				if message := "claim-write-refused on " + tc.issue; published.message != message || !ok ||
+				if message := "claim-write-refused on " + tc.issue; published.topic != topics[0] || published.message != message || !ok ||
 					notice.Kind != record.ClaimWriteRefusedNotice || notice.Role != tc.role || notice.Reason != reason {
-					t.Fatalf("the publish on %s = %q %+v, want %s carrying the alert's notice, reason %q", published.topic, published.message, published.payload, message, reason)
+					t.Fatalf("the publish on %s = %q %+v, want %s carrying the logged fault, reason %q", published.topic, published.message, published.payload, message, reason)
 				}
 			}
 			notice := record.Notice{Reason: reason}

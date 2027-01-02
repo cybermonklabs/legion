@@ -250,6 +250,7 @@ func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error
 	}
 	return false, nil
 }
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 
 // StatusReachedBetween is the sequence of the first issue event after after and up to upTo that shows
 // the issue at status, or 0 where none does. It reads each event's sequence before it decodes the
@@ -293,3 +294,5 @@ func statusChangedAfter(events []json.RawMessage, seq int64) (int64, error) {
 	}
 	return 0, nil
 }
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31

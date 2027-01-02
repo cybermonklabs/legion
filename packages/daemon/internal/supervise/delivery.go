@@ -223,7 +223,8 @@ type sentences struct{ abandoned, ended bool }
 func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	text, carried := d.Task, sentences{}
 	relaunch := d.Relaunch()
-	if relaunch && c.EndedWork.Tells() {
+	tellEnd := c.EndedWork.Tells() && (c.Role != claim.RoleController || d.Interrupted)
+	if relaunch && tellEnd {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
 	}
 	if d.TaskLaunch == nil && c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
@@ -255,13 +256,13 @@ func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
-	if c.Abandoned.Tells() {
-		prefix, carried.abandoned = abandonedTask(c, &d, !relaunch && !c.EndedWork.Tells() && !again), true
+	if c.Abandoned.Tells() && c.Role != claim.RoleController {
+		prefix, carried.abandoned = abandonedTask(c, &d, !relaunch && !tellEnd && !again), true
 	}
-	oldTurn := c.Abandoned.Tells() && !(c.EndedWork.Tells() && c.EndedWork.TaskTurn)
+	oldTurn := carried.abandoned && !(tellEnd && c.EndedWork.TaskTurn)
 	switch {
 	case relaunch:
-	case c.EndedWork.Tells():
+	case tellEnd:
 		prefix, carried.ended = prefix+relaunchSentence(c.EndedWork.inFrontOf(d), true)+"\n\n", true
 	case d.Interrupted && !oldTurn && !again:
 		prefix += interruptedTask(c.EndedWork.Cause)
@@ -450,6 +451,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 					return m.refuseBehindPending(ctx)
 				}
 				switch drop {
+				case dropControllerStartup:
+					m.log.Info("supervise: the controller's retired startup task gives way to a new task", "delivery", pending.ID)
 				case dropLookEnded:
 					m.log.Info("supervise: the pending production check look no longer holds; the newer task takes its place",
 						"replaced", pending.ID, "look", pending.CheckLook.Look, "delivery", id)
@@ -732,6 +735,8 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	}
 	if drop != keepsTask || !says {
 		switch drop {
+		case dropControllerStartup:
+			m.log.Info("supervise: the controller's retired startup task is dropped without delivery", "delivery", p.ID)
 		case dropWaitReplaced:
 			m.log.Info("supervise: the wait-time task's declaration, session or run changed; dropped without delivery", "delivery", p.ID, "wait", p.WaitID)
 		case dropUpdateAsk:
@@ -841,6 +846,7 @@ const (
 	dropRetroWakeTaken
 	dropRetroTaskLeft
 	dropWaitReplaced
+	dropControllerStartup
 )
 
 func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
@@ -883,6 +889,7 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 	return keepsTask, nil
 }
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // DeliveryHolds says why the task of request no longer holds, by the rules that drop the claim's pending task before
 // its send, or "" when it holds. With compose, a task that holds comes back with the plan's text and the working copy as
 // they are now.
@@ -914,8 +921,14 @@ var dropWhy = map[taskDrop]string{
 	dropRetroTaskLeft:  "the retro it was written for no longer holds",
 	dropWaitReplaced:   "the declaration, session or run of the wait it was written for changed",
 }
+=======
+const retiredControllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 func (m *Machine) deadPendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
+	if m.claim.Role == claim.RoleController && p.Reason == "" && p.Task == retiredControllerStart {
+		return dropControllerStartup, nil
+	}
 	holds, err := m.stepStands(ctx, p)
 	if err != nil {
 		return keepsTask, err
@@ -1839,6 +1852,7 @@ func (c Claim) sentAgain(d Delivery) bool {
 }
 
 func abandonedTask(c Claim, d *Delivery, last bool) string {
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	if c.Role == claim.RoleController {
 		return controllerAbandonedTask(c, last)
 	}
@@ -1847,6 +1861,9 @@ func abandonedTask(c Claim, d *Delivery, last bool) string {
 		branch = "your branch " + d.BranchOf(c.Issue) + " and "
 	}
 	read := fmt.Sprintf("read the issue, then %sthe handoff records its phases wrote on "+
+=======
+	read := fmt.Sprintf("read the issue, then your branch %s and the handoff records its phases wrote on "+
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		"the issue, which `dispatch handoff-read --issue %s --phase <word>` reads (%s)",
 		branch, c.Issue, handoffWords())
 	another := c.Abandoned.OfAnotherAgent(c.SessionAgent)
@@ -1868,18 +1885,6 @@ func abandonedTask(c Claim, d *Delivery, last bool) string {
 		if last {
 			sentence += " Then continue the task."
 		}
-	}
-	return sentence + "\n\n"
-}
-
-func controllerAbandonedTask(c Claim, last bool) string {
-	sentence := fmt.Sprintf("The session this controller ran before this one, %q, was replaced by this one: %q. "+
-		"This session is a new one: the turns, tool calls, subagents and background jobs of that session are "+
-		"gone, and Envoy messages sent to that session may be lost, so read the daemon's state and the Dispatch "+
-		"records your start procedure reads before you act on any of that session's work.",
-		c.Abandoned.Session, c.Abandoned.Why)
-	if last {
-		sentence += " Then continue the task."
 	}
 	return sentence + "\n\n"
 }

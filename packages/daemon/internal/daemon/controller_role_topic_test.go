@@ -2,23 +2,17 @@ package daemon
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -27,8 +21,13 @@ const (
 	controllerRoleTopic = "notifications.role." + legionController
 )
 
-func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRoleTopicOnce(t *testing.T) {
+// TestARoleMessageToTheControllerWaitsForItsNextHolder queues a role message while no session holds
+// the role it is sent to, then lets a session take the role. A message sent to the controller is a
+// deliberate send, so it waits and goes out once to the next holder. The control is an implementer's
+// role, whose message with no holder still finishes undelivered.
+func TestARoleMessageToTheControllerWaitsForItsNextHolder(t *testing.T) {
 	t.Parallel()
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
@@ -185,11 +184,59 @@ func TestATickAndAHeldNoticeGoToTheControllersRoleTopic(t *testing.T) {
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Fatalf("%d outbox rows once both were published, want none", rows)
+=======
+	for _, tc := range []struct {
+		name, role string
+		waits      bool
+	}{
+		{name: "the controller", role: "legion-legion-controller", waits: true},
+		{name: "control: an implementer", role: "legion-legion-legion-208-implementer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			clock := time.Now().UTC()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			publisher := &holderPublisher{}
+			publisher.setAbsent("notifications.role." + tc.role)
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion",
+				now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			const body = "LEGION-208 asks for its rank"
+			enqueueOutbox(t, pool, records, datedOutboxRow(t, "LEGION-208", record.RoleMessage{Role: tc.role, Body: body}, clock))
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the outbox while no session holds %s: %v", tc.role, err)
+			}
+			if rows := outboxRows(t, pool); rows != map[bool]int{true: 1}[tc.waits] {
+				t.Fatalf("the outbox holds %d rows after a send to %s, which no session holds; want the message waiting: %t", rows, tc.role, tc.waits)
+			}
+
+			publisher.setAbsent()
+			clock = clock.Add(time.Minute)
+			if _, err := pool.Exec(ctx, `update outbox set next_at = $1`, clock); err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the outbox once a session holds %s: %v", tc.role, err)
+			}
+			_, delivered := publisher.snapshot()
+			var reached int
+			for _, published := range delivered {
+				if published.topic == "notifications.role."+tc.role && published.message == body {
+					reached++
+				}
+			}
+			if reached != map[bool]int{true: 1}[tc.waits] || len(delivered) != reached || outboxRows(t, pool) != 0 {
+				t.Fatalf("the message reached %s %d times of %d publishes, and %d rows are left; want it once: %t, and no row",
+					tc.role, reached, len(delivered), outboxRows(t, pool), tc.waits)
+			}
+		})
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 }
 
-func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(t *testing.T) {
+func TestLegacyAutomaticNoticeFinishesEvenWhenTheControllerHasNoHolder(t *testing.T) {
 	t.Parallel()
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
@@ -203,11 +250,20 @@ func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	if err := runner.RunOnce(context.Background()); err != nil {
+=======
+	var logged bytes.Buffer
+	runner, listener := routedOutbox(t, &logged, time.Now)
+	listener.answer("", "")
+	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held"}, time.Now())
+	enqueueOutbox(t, runner.pool, runner.records, row)
+	if err := runner.RunOnce(t.Context()); err != nil {
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		t.Fatalf("run the outbox: %v", err)
 	}
-	if got := listener.publishedTopics(); len(got) != 0 {
-		t.Fatalf("published to %v while the role's live holder is ses_other and the registered controller ses_controller, want nothing", got)
+	if got := listener.attemptedTopics(); len(got) != 0 {
+		t.Fatalf("published to %v, want no publication", got)
 	}
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	if rows := outboxRows(t, pool); rows != 1 {
 		t.Fatalf("%d outbox rows, want the notice's row kept", rows)
 	}
@@ -251,6 +307,10 @@ func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
 	}
 	if len(waits) != 1 || !strings.Contains(waits[0], "level=DEBUG") || !strings.Contains(waits[0], "waits for a controller to register") {
 		t.Fatalf("logged the waits %q, want one at DEBUG naming the missing registration at attempt %d", waits, waitWarnAttempts)
+=======
+	if rows := outboxRows(t, runner.pool); rows != 0 {
+		t.Fatalf("outbox holds %d rows, want the legacy notice consumed even without a holder", rows)
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 }
 
@@ -258,7 +318,6 @@ type controllerRoleListener struct {
 	mu        sync.Mutex
 	holder    string
 	state     string
-	lapse     string
 	attempted []string
 	published []controllerRolePublish
 }
@@ -279,12 +338,6 @@ func (l *controllerRoleListener) answer(holder, state string) {
 	l.holder, l.state = holder, state
 }
 
-func (l *controllerRoleListener) lapseAtPublish(state string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.lapse = state
-}
-
 func (l *controllerRoleListener) attemptedTopics() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -295,14 +348,6 @@ func (l *controllerRoleListener) publishes() []controllerRolePublish {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.published)
-}
-
-func (l *controllerRoleListener) publishedTopics() []string {
-	var topics []string
-	for _, p := range l.publishes() {
-		topics = append(topics, p.Topic)
-	}
-	return topics
 }
 
 func (l *controllerRoleListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -325,12 +370,6 @@ func (l *controllerRoleListener) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	l.attempted = append(l.attempted, published.Topic)
-	if l.lapse != "" {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = fmt.Fprintf(w, `{"error":"holder %s lapsed; claim retained","reason":"holder_lapsed","holder":%q,"holder_state":%q,"last_seen":1,"claim_released":false}`,
-			l.holder, l.holder, l.lapse)
-		return
-	}
 	if role, ok := strings.CutPrefix(published.Topic, notify.RoleTopicPrefix); ok && (l.holder == "" || l.state != notify.StateLive) {
 		l.writeHolder(w, role)
 		return

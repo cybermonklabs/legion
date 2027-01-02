@@ -142,8 +142,17 @@ export async function bootConsumer(
     readonly unsubscribe?: () => Response;
     readonly clock?: PassClock;
     readonly registry?: InterestEntry;
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     readonly refuseEntry?: (customType: string, data: unknown) => boolean;
     readonly dispatchCredential?: "broker" | "written";
+=======
+    readonly refuseEntry?: (customType: string) => boolean;
+    readonly extensionEntry?: string;
+    readonly beforeStart?: () => void;
+    readonly mode?: HostSessionContext["mode"];
+    readonly cwd?: string;
+    readonly respond?: (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined;
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   } = {}
 ) {
   const ownRow = rowCheck();
@@ -171,7 +180,7 @@ export async function bootConsumer(
       dispatchReplies.push(url.pathname);
       const answered = await options.dispatch?.(url, init);
       if (answered !== undefined) return answered;
-      return response({});
+      return (await options.respond?.(url, init)) ?? response({});
     }
     if (url.pathname === "/v1/interests/subscribe") {
       const body = JSON.parse(init?.body?.toString() ?? "{}") as {
@@ -191,6 +200,8 @@ export async function bootConsumer(
       }
       const held = holding;
       if (held !== undefined) await held.promise;
+      const answer = options.respond?.(url, init);
+      if (answer !== undefined) return answer;
       if (refusing !== undefined) {
         return new Response(
           JSON.stringify({
@@ -213,6 +224,8 @@ export async function bootConsumer(
         }),
       });
     }
+    const answer = options.respond?.(url, init);
+    if (answer !== undefined) return answer;
     if (url.pathname === "/v1/interests/unsubscribe" && options.registry !== undefined) {
       const body = JSON.parse(init?.body?.toString() ?? "{}") as {
         readonly topics: readonly string[];
@@ -311,8 +324,13 @@ export async function bootConsumer(
   const notifications: string[] = [];
   const context: SessionContext & HostContextMembers = {
     ...base,
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     ...(options.mode === undefined ? {} : { mode: options.mode }),
     ...(options.setTimeout === undefined ? {} : { setTimeout: options.setTimeout }),
+=======
+    ...(options.mode !== undefined && { mode: options.mode }),
+    ...(options.cwd !== undefined && { cwd: options.cwd }),
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     sessionManager: {
       ...base.sessionManager,
       getBranch: () => [...prior, ...fixture.entries, ...written],
@@ -334,6 +352,7 @@ export async function bootConsumer(
   const untilFact = (what: string, fact: () => boolean, clock: PassClock | undefined) =>
     clock === undefined ? until(what, rowProbe(fact)) : clock.hold(what, fact);
   const stop = rowSessionShutdown(fixture, context);
+  options.beforeStart?.();
   const started = fixture.handlers.get("session_start")?.({}, context);
   if (options.clock === undefined) await started;
   else await options.clock.stepping("the boot", started, 1_000);

@@ -10,7 +10,6 @@ import {
   conversation,
   createControllerFixture,
   newHold,
-  START_MESSAGE,
 } from "../test/controller-start-omp-support";
 
 const { skip } = ompNatsGuard();
@@ -150,8 +149,8 @@ test.skipIf(skip).each([
     restartRowGuard(RECOVERY_GUARD_MS);
     ready.release();
     await session.state();
-    session.deliver(START_MESSAGE);
-    const first = await session.nextTurn("controller start prompt");
+    session.deliver("Read the project board.");
+    const first = await session.nextTurn("the first addressed task");
     first.replyBlocks([{ type: "tool_use", name: STUCK_TOOL, input: {} }]);
 
     await session.until("the foreground tool to reach its gate", () =>
@@ -232,8 +231,7 @@ test.skipIf(skip)(
       );
       return next.request;
     };
-    await verifyPrompt(START_MESSAGE, "controller start prompt");
-    await verifyPrompt("Read the project board.", "a controller work turn");
+    await verifyPrompt("Read the project board.", "the first addressed task");
 
     const beforeBash = (await session.state()).sessionId;
     expect(typeof beforeBash).toBe("string");
@@ -288,7 +286,7 @@ test.skipIf(skip)(
     if (typeof before !== "string") throw new Error("the controller has no session id");
     await session.restart(["--resume", before]);
     expect((await session.state()).sessionId).toBe(before);
-    await verifyPrompt(START_MESSAGE, "first prompt after restarting the controller process");
+    await verifyPrompt("Read the board after restart.", "the first addressed task after restart");
     expect(writes).toEqual([]);
   },
   COLD_PANE_GUARD_MS

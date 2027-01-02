@@ -19,7 +19,6 @@
 ["TestAChangesRequestBetweenARegistrationsReadAndItsApplyAnswersTheWait"]	300
 ["TestAChangesRequestGivenBeforeTheWaitBeganAnswersNothingOnTheLivePath"]	300
 ["TestAChangesRequestIsToldOnceWhicheverReadCarriesIt"]	300
-["TestAChangesRequestKeptOnARootInTheBacklogIsNotNamedOnceThePersonsApprovalHandsItOver"]	300
 ["TestAChangesRequestOnAnAnsweredWaitIsNamedByTheResume"]	300
 ["TestAChangesRequestToldByNoticeIsNotToldAgainInPlace"]	300
 ["TestAChildBlockedByItsOwnParentIsNamedAsACycle"]	300
@@ -201,7 +200,6 @@
 ["TestAReviewAnotherSupersededChangesNoGateState"]	300
 ["TestAReviewOfAnOlderVersionChangesNoGateState"]	300
 ["TestAReviewTheGateAlreadyAppliedStillAnswersTheWaitItFollows"]	300
-["TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval"]	300
 ["TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers"]	300
 ["TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded"]	300
 ["TestARootIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch"]	300
@@ -324,6 +322,7 @@
 ["TestHashCohortTransitionPreservesRecordedLaunchPrompts"]	300
 ["TestHashGateReadmissionKeepsTheVerdict"]	300
 ["TestNestedQueuedRootsJoinTheLiveTreeAtTheTop"]	300
+["TestNoControllerWakeCarriesWhatLegionWaitsOn"]	300
 ["TestNoIssueIsBothUnstartedAndUnreported"]	300
 ["TestNoTriageWakeForAChildOrARecordedRoot"]	300
 ["TestNothingAPersonStoppedIsStarted"]	300

@@ -2,9 +2,7 @@ package workflow
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -12,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -22,17 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func parkedRootView(status string) *dispatch.Issue {
-	return &dispatch.Issue{Key: "LEGION-208", Project: "LEGION", Title: "root", Status: status, Labels: []string{dispatch.LegionLabel},
-		HandedOver: true, PrimaryArtifactID: "artifact-208"}
-}
-
-func approvalOf(actor dispatch.Actor, view *dispatch.Issue) intake.DispatchArtifact {
-	return intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Mark: askSeq(9), Actor: actor, Issue: view}
-}
-
-func personHandoverWrite(status string) record.StatusWrite {
-	return record.PersonHandoverStatusWrite("todo", status)
+func approvalOf(actor dispatch.Actor) intake.DispatchArtifact {
+	return intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Mark: askSeq(9), Actor: actor}
 }
 
 func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StatusWrite {
@@ -60,150 +48,46 @@ func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.Statu
 	return writes
 }
 
-func personHandoverLines(t *testing.T, logged *bytes.Buffer, issue, source string) int {
-	t.Helper()
-	lines := 0
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		var entry map[string]any
-		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "admission: queued a person's handover" &&
-			entry["issue"] == issue && entry["source"] == source {
-			lines++
-		}
-	}
-	return lines
-}
-
-func TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon(t *testing.T) {
-	t.Parallel()
-	for _, status := range []string{"backlog", "icebox"} {
-		t.Run(status, func(t *testing.T) {
-			pool := migratedPool(t)
-			var logged bytes.Buffer
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(&logged, nil))))
-
-			apply("approval", approvalOf(askPerson, parkedRootView(status)))
-
-			assertOutboxKinds(t, pool, []string{"dispatch_status"})
-			if got, want := statusWrites(t, pool, "LEGION-208"), []record.StatusWrite{personHandoverWrite(status)}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("status writes = %#v, want %#v", got, want)
-			}
-			if lines := personHandoverLines(t, &logged, "LEGION-208", "approval"); lines != 1 {
-				t.Fatalf("queued-a-person's-handover lines with source approval = %d, want one; the engine logged:\n%s", lines, logged.String())
-			}
-		})
-	}
-}
-
-func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *testing.T) {
-	t.Parallel()
-	carried := approvalOf(askPerson, parkedRootView("backlog"))
-	carried.Reason = "Carried forward from the approval of version 1: this version's text is that version's, unchanged."
-	carried.ReviewKind, carried.CarriesVersion, carried.CarryKnown = new("person"), new(1), true
-	planReview := approvalOf(askPerson, parkedRootView("backlog"))
-	planReview.ReviewKind, planReview.CarryKnown = new("plan_review"), true
-	changes := approvalOf(askPerson, parkedRootView("backlog"))
-	changes.Kind, changes.Reason = intake.DispatchArtifactChangesRequested, "tighten it"
-	child := parkedRootView("backlog")
-	child.Parent = new("LEGION-200")
-	unlabelled := parkedRootView("backlog")
-	unlabelled.Labels, unlabelled.HandedOver = nil, false
-	otherDocument := parkedRootView("backlog")
-	otherDocument.PrimaryArtifactID = "artifact-plan"
-	for _, tc := range []struct {
-		name string
-		fact intake.DispatchArtifact
-	}{
-		{name: "a session's approval", fact: approvalOf(askArchitect, parkedRootView("backlog"))},
-		{name: "a github_app's approval", fact: approvalOf(dispatch.Actor{Kind: "github_app", ID: "acme-checks"}, parkedRootView("backlog"))},
-		{name: "a person's plan review", fact: planReview},
-		{name: "an approval naming nobody", fact: approvalOf(dispatch.Actor{}, parkedRootView("backlog"))},
-		{name: "a carried approval", fact: carried},
-		{name: "a person's changes request", fact: changes},
-		{name: "a fact with no view of the issue", fact: approvalOf(askPerson, nil)},
-		{name: "a child's document", fact: approvalOf(askPerson, child)},
-		{name: "an unlabelled root", fact: approvalOf(askPerson, unlabelled)},
-		{name: "a document that is not the primary one", fact: approvalOf(askPerson, otherDocument)},
-		{name: "a root in todo", fact: approvalOf(askPerson, parkedRootView("todo"))},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-
-			apply("approval", tc.fact)
-
-			assertOutboxKinds(t, pool, []string{})
-		})
-	}
-}
-
-func TestAPersonsApprovalQueuesAParkedRootUnderAParentOfAnotherProject(t *testing.T) {
-	t.Parallel()
-	for _, status := range []string{"backlog", "icebox"} {
-		for _, tc := range []struct {
-			name   string
-			parent string
-			kinds  []string
-			writes []record.StatusWrite
-		}{
-			{"a parent of another project", "OTHR-17", []string{"dispatch_status"}, []record.StatusWrite{personHandoverWrite(status)}},
-			{"a parent of the same project", "LEGION-200", []string{}, nil},
-		} {
-			t.Run(tc.name+" at "+status, func(t *testing.T) {
-				pool := migratedPool(t)
-				apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-				view := parkedRootView(status)
-				view.Parent = new(tc.parent)
-
-				apply("approval", approvalOf(askPerson, view))
-
-				assertOutboxKinds(t, pool, tc.kinds)
-				if got := statusWrites(t, pool, "LEGION-208"); !reflect.DeepEqual(got, tc.writes) {
-					t.Fatalf("status writes = %#v, want %#v", got, tc.writes)
-				}
-			})
-		}
-	}
-}
-
 func lingeringRoot(status string) record.Issue {
 	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: status, Rank: "U", HandedOver: true, LingerUntil: &until}
 }
 
-func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t *testing.T) {
+func TestAPersonsApprovalOfARecordedParkedRootsSpecOpensItsGateWithoutQueuingIt(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
-	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
-	seedGate(t, pool, gate)
-	var logged bytes.Buffer
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil))))
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedAt(t, pool, lingeringRoot(status), phase.Done)
+			gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
+			seedGate(t, pool, gate)
+			var logged bytes.Buffer
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil))))
 
-	apply("approval", approvalOf(askPerson, parkedRootView("backlog")))
+			apply("approval", approvalOf(askPerson))
 
-	assertOutboxKinds(t, pool, []string{"design_gates_publish", "dispatch_status"})
-	if got, want := statusWrites(t, pool, "LEGION-208"), []record.StatusWrite{personHandoverWrite("backlog")}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("status writes = %#v, want %#v", got, want)
-	}
-	if got := gateState(t, pool, "LEGION-208"); got.ApprovedVersion == nil || *got.ApprovedVersion != 2 || got.LatestVersion != 2 {
-		t.Fatalf("the parked root's gate = %#v, want the person's approval of version 2 recorded", got)
-	}
-	if kinds := noticeKinds(t, pool, "LEGION-208"); len(kinds) != 0 {
-		t.Fatalf("notices for a parked root with no architect = %v, want none", kinds)
-	}
-	var opened []string
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		if strings.Contains(line, `msg="workflow: design gate opened"`) {
-			opened = append(opened, line[strings.Index(line, "msg="):])
-		}
-	}
-	if want := []string{`msg="workflow: design gate opened" issue=LEGION-208 artifact=artifact-208 event=approved version=2 seq=9`}; !slices.Equal(opened, want) {
-		t.Fatalf("design gate opened lines = %q, want %q; the engine logged:\n%s", opened, want, logged.String())
+			assertOutboxKinds(t, pool, []string{"design_gates_publish"})
+			if got := gateState(t, pool, "LEGION-208"); got.ApprovedVersion == nil || *got.ApprovedVersion != 2 || got.LatestVersion != 2 {
+				t.Fatalf("the parked root's gate = %#v, want the person's approval of version 2 recorded", got)
+			}
+			if kinds := noticeKinds(t, pool, "LEGION-208"); len(kinds) != 0 {
+				t.Fatalf("notices for a parked root with no architect = %v, want none", kinds)
+			}
+			var opened []string
+			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+				if strings.Contains(line, `msg="workflow: design gate opened"`) {
+					opened = append(opened, line[strings.Index(line, "msg="):])
+				}
+			}
+			if want := []string{`msg="workflow: design gate opened" issue=LEGION-208 artifact=artifact-208 event=approved version=2 seq=9`}; !slices.Equal(opened, want) {
+				t.Fatalf("design gate opened lines = %q, want %q; the engine logged:\n%s", opened, want, logged.String())
+			}
+		})
 	}
 }
 
-func TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
+func TestAParkedApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 	t.Parallel()
 	two := 2
 	for _, tc := range []struct {
@@ -219,21 +103,23 @@ func TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 		{name: "an approval under gates.design off", policy: config.DesignGateOff,
 			gate: record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 2}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
-			seedGate(t, pool, tc.gate)
-			apply := applyFacts(t, pool, testEngine(tc.policy, nil))
+		for _, status := range []string{"backlog", "icebox"} {
+			t.Run(tc.name+"/"+status, func(t *testing.T) {
+				pool := migratedPool(t)
+				seedAt(t, pool, lingeringRoot(status), phase.Done)
+				seedGate(t, pool, tc.gate)
+				apply := applyFacts(t, pool, testEngine(tc.policy, nil))
 
-			apply("approval", approvalOf(askPerson, parkedRootView("backlog")))
+				apply("approval", approvalOf(askPerson))
 
-			if got, want := statusWrites(t, pool, "LEGION-208"), []record.StatusWrite{personHandoverWrite("backlog")}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("status writes = %#v, want %#v", got, want)
-			}
-			if got := gateState(t, pool, "LEGION-208"); !reflect.DeepEqual(got, tc.gate) {
-				t.Fatalf("the parked root's gate = %#v, want it left as %#v", got, tc.gate)
-			}
-		})
+				if got := statusWrites(t, pool, "LEGION-208"); len(got) != 0 {
+					t.Fatalf("status writes = %#v, want none", got)
+				}
+				if got := gateState(t, pool, "LEGION-208"); !reflect.DeepEqual(got, tc.gate) {
+					t.Fatalf("the parked root's gate = %#v, want it left as %#v", got, tc.gate)
+				}
+			})
+		}
 	}
 }
 
@@ -242,16 +128,15 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 	for _, tc := range []struct {
 		name string
 		seed func(t *testing.T, pool *pgxpool.Pool)
-		view *dispatch.Issue
 	}{
-		{"a slotted root Dispatch shows parked", func(t *testing.T, pool *pgxpool.Pool) {
+		{"an active slotted root", func(t *testing.T, pool *pgxpool.Pool) {
 			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 				Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
-		}, parkedRootView("backlog")},
+		}},
 		{"a lingering root closed as done", func(t *testing.T, pool *pgxpool.Pool) {
 			seedAt(t, pool, lingeringRoot("done"), phase.Done)
-		}, parkedRootView("done")},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -259,7 +144,7 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
-			apply("approval", approvalOf(askPerson, tc.view))
+			apply("approval", approvalOf(askPerson))
 
 			if writes := statusWrites(t, pool, "LEGION-208"); slices.ContainsFunc(writes, func(write record.StatusWrite) bool { return write.Kind == record.PersonHandoverStatusRow }) {
 				t.Fatalf("status writes = %#v, want no person's handover for a root the approval does not queue", writes)
@@ -274,53 +159,26 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 	}
 }
 
-func TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWhileTheOwnerIsQueued(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
-	parent := "LEGION-208"
-	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-209", Project: "LEGION",
-		Title: "carried child", Parent: &parent, Phase: phase.Merging, Generation: 2, Status: "retro", Rank: "V", HandedOver: true}, phase.Merging)
-	owner := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)}
-	seedGate(t, pool, owner)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-209", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)})
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-
-	apply("approval", approvalOf(askPerson, parkedRootView("backlog")))
-
-	if got, want := statusWrites(t, pool, "LEGION-208"), []record.StatusWrite{personHandoverWrite("backlog")}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the owner's status writes = %#v, want %#v", got, want)
-	}
-	if writes := statusWrites(t, pool, "LEGION-209"); len(writes) != 0 {
-		t.Fatalf("the carried root's status writes = %#v, want none", writes)
-	}
-	if got := gateState(t, pool, "LEGION-208"); got.ApprovedVersion == nil || *got.ApprovedVersion != 2 || got.LatestVersion != 2 {
-		t.Fatalf("the owner's gate = %#v, want the person's approval of version 2 recorded", got)
-	}
-	if copied := gateState(t, pool, "LEGION-209"); copied.ApprovedVersion == nil || *copied.ApprovedVersion != 2 {
-		t.Fatalf("the carried copy = %#v, want it opened at version 2", copied)
-	}
-	if kinds := noticeKinds(t, pool, "LEGION-208"); len(kinds) != 0 {
-		t.Fatalf("the owner's notices = %v, want none", kinds)
-	}
-	if kinds := noticeKinds(t, pool, "LEGION-209"); !slices.Equal(kinds, []record.NoticeKind{"carried-gate-opened"}) {
-		t.Fatalf("the carried root's notices = %v, want carried-gate-opened once", kinds)
-	}
-}
-
-func TestAPendingPersonsHandoverSuppressesASecondAndAHandOverRowDoesNot(t *testing.T) {
+func TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWithoutQueuingTheOwner(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
-		t.Run("a pending marked row at "+status, func(t *testing.T) {
+		t.Run(status, func(t *testing.T) {
 			pool := migratedPool(t)
+			seedAt(t, pool, lingeringRoot(status), phase.Done)
+			parent := "LEGION-208"
+			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-209", Project: "LEGION",
+				Title: "carried child", Parent: &parent, Phase: phase.Merging, Generation: 2, Status: "retro", Rank: "V", HandedOver: true}, phase.Merging)
+			owner := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)}
+			seedGate(t, pool, owner)
+			seedGate(t, pool, record.DesignGate{Issue: "LEGION-209", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)})
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
-			apply("approval", approvalOf(askPerson, parkedRootView(status)))
-			apply("approval-redelivered", approvalOf(askPerson, parkedRootView(status)))
+			apply("approval", approvalOf(askPerson))
 
-			if got, want := statusWrites(t, pool, "LEGION-208"), []record.StatusWrite{personHandoverWrite(status)}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("status writes = %#v, want the one row %#v", got, want)
+			if got := statusWrites(t, pool, "LEGION-208"); len(got) != 0 {
+				t.Fatalf("the owner's status writes = %#v, want none", got)
 			}
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		})
 	}
 	t.Run("a pending hand-over row", func(t *testing.T) {
@@ -465,11 +323,15 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 			pool := migratedPool(t)
 			if tc.recorded != nil {
 				seedAt(t, pool, *tc.recorded, tc.recorded.Phase)
+=======
+			if writes := statusWrites(t, pool, "LEGION-209"); len(writes) != 0 {
+				t.Fatalf("the carried root's status writes = %#v, want none", writes)
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			}
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			for _, fact := range tc.events {
-				applyMirrored(t, pool, engine, fmt.Sprintf("event-%d", fact.Seq), fact)
+			if got := gateState(t, pool, "LEGION-208"); got.ApprovedVersion == nil || *got.ApprovedVersion != 2 || got.LatestVersion != 2 {
+				t.Fatalf("the owner's gate = %#v, want the person's approval of version 2 recorded", got)
 			}
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 
 			applyMirrored(t, pool, engine, "late-approval", preparedApprovalOf(t, parkedRootView("icebox"), tc.log))
 
@@ -543,6 +405,16 @@ func TestARefusedPersonsHandoverIsWarnedAndKeptForTheTree(t *testing.T) {
 				if notice, ok := payload.(record.ControllerNotice); ok {
 					t.Fatalf("the approval queued the controller notice %#v, want none", notice)
 				}
+=======
+			if copied := gateState(t, pool, "LEGION-209"); copied.ApprovedVersion == nil || *copied.ApprovedVersion != 2 {
+				t.Fatalf("the carried copy = %#v, want it opened at version 2", copied)
+			}
+			if kinds := noticeKinds(t, pool, "LEGION-208"); len(kinds) != 0 {
+				t.Fatalf("the owner's notices = %v, want none", kinds)
+			}
+			if kinds := noticeKinds(t, pool, "LEGION-209"); !slices.Equal(kinds, []record.NoticeKind{"carried-gate-opened"}) {
+				t.Fatalf("the carried root's notices = %v, want carried-gate-opened once", kinds)
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			}
 		})
 	}

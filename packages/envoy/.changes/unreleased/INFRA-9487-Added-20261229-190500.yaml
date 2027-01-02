@@ -1,0 +1,5 @@
+kind: Added
+body: An agent with broker enrollment can send a native task to an exact Envoy session. The current recipient registration claims the task and confirms delivery after its model receives the input. When the recipient is busy past the sender's wait, the sender learns that the recipient took the task, and a later check returns the receipt. A recipient that is not live, whose registration takes no native task, or that shares none of the sender's projects gets the task as an ordinary message, and the receipt names delivery `"message"`. A task call whose native offer the recipient took, or can still take, is never sent again as a message. Once an offer expires with no claim, the sender's next check or repeat sends the task as a message, once, also when several arrive together.
+time: 2026-12-29T19:05:00Z
+custom:
+  Issue: INFRA-9487

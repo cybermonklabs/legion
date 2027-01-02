@@ -281,6 +281,7 @@ func (k *keptRegistration) sameRequest(body listenerwire.SubscribeRequest) bool 
 		k.body.Dir == body.Dir && k.body.Title == body.Title &&
 		slices.Equal(k.body.Capabilities, body.Capabilities) &&
 		k.body.ClientInstanceID == body.ClientInstanceID &&
+		k.body.TaskReceiveKeyHash == body.TaskReceiveKeyHash && k.body.TaskReceiveProofKey == body.TaskReceiveProofKey &&
 		before.Consumer == now.Consumer && before.Epoch == now.Epoch && before.ConfirmsGap == now.ConfirmsGap &&
 		(now.Consumer || k.body.Plugin == body.Plugin && k.body.PluginVersion == body.PluginVersion)
 }

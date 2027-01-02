@@ -49,10 +49,6 @@ const (
 	TypeLauncherStop                 = "launcher_stop"
 	TypeLauncherStopResult           = "launcher_stop_result"
 	TypeLauncherRestored             = "launcher_restored"
-	TypeReadUnpushed                 = "read-unpushed"
-	TypeReadUnpushedResult           = "read-unpushed-result"
-	TypeWorkspaceWork                = "workspace-work"
-	TypeWorkspaceWorkResult          = "workspace-work-result"
 	TypeLauncherMemoryKill           = "launcher_memory_kill"
 	TypeLauncherVolumeReport         = "launcher_volume_report"
 	TypeLauncherLeakCheck            = "launcher_leak_check"
@@ -145,8 +141,11 @@ type LauncherHello struct {
 	LeakCheckTag       string   `json:"leakCheckTag,omitempty"`
 	LeakCheckInstalled bool     `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool     `json:"resumesBySession,omitempty"`
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	ReadsWorkspace     bool     `json:"readsWorkspace,omitempty"`
 	TaskWorktrees      bool     `json:"taskWorktrees,omitempty"`
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	CredentialWait     bool     `json:"credentialWait,omitempty"`
 	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool     `json:"pool,omitempty"`
@@ -686,54 +685,11 @@ type ToolExecutionEnd struct {
 
 type Shutdown struct{}
 
-type WorkspaceWork struct {
-	ID          string   `json:"id"`
-	Issue       string   `json:"issue"`
-	TimeoutMs   int      `json:"timeoutMs"`
-	AllHeads    bool     `json:"allHeads,omitempty"`
-	MergedHeads []string `json:"mergedHeads,omitempty"`
-}
-
-const MaxWorkspaceWorkMergedHeads = 100
-
-const MaxWorkspaceWorkCommits = 20
-
-type WorkspaceWorkResult struct {
-	ID        string   `json:"id"`
-	OK        bool     `json:"ok"`
-	Error     string   `json:"error,omitempty"`
-	Head      string   `json:"head,omitempty"`
-	Changed   bool     `json:"changed"`
-	Commits   []string `json:"commits,omitempty"`
-	Count     int      `json:"count"`
-	AllHeads  bool     `json:"allHeads,omitempty"`
-	SideHeads bool     `json:"sideHeads,omitempty"`
-}
-
 type LauncherRestored struct {
 	ID      string `json:"id"`
 	Release int64  `json:"release,omitempty"`
 	OK      bool   `json:"ok"`
 	Error   string `json:"error,omitempty"`
-}
-
-const MaxReadUnpushedSessions = 256
-
-type ReadUnpushed struct {
-	ID          string   `json:"id"`
-	Issue       string   `json:"issue"`
-	Merged      bool     `json:"merged"`
-	Sessions    []string `json:"sessions,omitempty"`
-	MergedHeads []string `json:"mergedHeads,omitempty"`
-	TimeoutMs   int      `json:"timeoutMs"`
-}
-
-type ReadUnpushedResult struct {
-	ID                 string `json:"id"`
-	OK                 bool   `json:"ok"`
-	Commits            int    `json:"commits"`
-	WorkingCopyChanged bool   `json:"workingCopyChanged"`
-	Error              string `json:"error,omitempty"`
 }
 
 type LauncherLeakCheck struct {
@@ -793,11 +749,7 @@ func (LauncherStart) FrameType() string                { return TypeLauncherStar
 func (LauncherStartResult) FrameType() string          { return TypeLauncherStartResult }
 func (LauncherStop) FrameType() string                 { return TypeLauncherStop }
 func (LauncherStopResult) FrameType() string           { return TypeLauncherStopResult }
-func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
-func (WorkspaceWorkResult) FrameType() string          { return TypeWorkspaceWorkResult }
 func (LauncherRestored) FrameType() string             { return TypeLauncherRestored }
-func (ReadUnpushed) FrameType() string                 { return TypeReadUnpushed }
-func (ReadUnpushedResult) FrameType() string           { return TypeReadUnpushedResult }
 func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
 func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
 func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeakCheck }
@@ -949,29 +901,9 @@ func (f LauncherStopResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherStopResult, plain(f))
 }
 
-func (f WorkspaceWork) MarshalJSON() ([]byte, error) {
-	type plain WorkspaceWork
-	return marshalFrame(TypeWorkspaceWork, plain(f))
-}
-
-func (f WorkspaceWorkResult) MarshalJSON() ([]byte, error) {
-	type plain WorkspaceWorkResult
-	return marshalFrame(TypeWorkspaceWorkResult, plain(f))
-}
-
 func (f LauncherRestored) MarshalJSON() ([]byte, error) {
 	type plain LauncherRestored
 	return marshalFrame(TypeLauncherRestored, plain(f))
-}
-
-func (f ReadUnpushed) MarshalJSON() ([]byte, error) {
-	type plain ReadUnpushed
-	return marshalFrame(TypeReadUnpushed, plain(f))
-}
-
-func (f ReadUnpushedResult) MarshalJSON() ([]byte, error) {
-	type plain ReadUnpushedResult
-	return marshalFrame(TypeReadUnpushedResult, plain(f))
 }
 
 func (f LauncherMemoryKill) MarshalJSON() ([]byte, error) {
@@ -1099,6 +1031,7 @@ func (f Handoff) Validate() error {
 	return nil
 }
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func (f ReadUnpushed) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1181,6 +1114,8 @@ func (f WorkspaceWorkResult) Validate() error {
 	return nil
 }
 
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func cutForError(value string) string {
 	limit, _ := commitid.HexLength(commitid.SHA256)
 	if len(value) <= limit {
@@ -1603,16 +1538,8 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherStop](trimmed)
 	case TypeLauncherStopResult:
 		return decodeInto[LauncherStopResult](trimmed)
-	case TypeWorkspaceWork:
-		return decodeInto[WorkspaceWork](trimmed)
-	case TypeWorkspaceWorkResult:
-		return decodeInto[WorkspaceWorkResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
-	case TypeReadUnpushed:
-		return decodeInto[ReadUnpushed](trimmed)
-	case TypeReadUnpushedResult:
-		return decodeInto[ReadUnpushedResult](trimmed)
 	case TypeLauncherMemoryKill:
 		return decodeInto[LauncherMemoryKill](trimmed)
 	case TypeLauncherVolumeReport:

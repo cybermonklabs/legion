@@ -1486,8 +1486,14 @@ Under `runtime: kubernetes` an issue pod is built with a launcher and a role Sec
 An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
 The round opens when the agent has to start, not when the plan names it.
 Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and then replaces the pod without a read of its workspace.
 Where no claim records the pod, no round opens, and no idle time ends the pod; the start waits until the pod ends.
+=======
+Where a claim of the issue records the pod, either wait can open the pod's update round.
+The round gives its roles a bounded opportunity to push and replaces the pod once the replacement is due.
+If no round opens, the start waits for a new pod as described in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod).
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 ## Phase workers on Claude Code
 
@@ -2158,8 +2164,9 @@ A name in no row of this table is the pane's as the daemon holds it.
   reason, and the fresh session's ready one line naming both sessions; the fresh session's first
   prompt names the old session and the reason and says that messages sent to the old session may
   be lost. The old session's transcript stays in the session store. A session that never finished
-  a turn, the controller's first or a fresh one, is not replaced: the keeper retries it with its
-  waits, and one Error line says so and names, as `oldSession`, the session a fresh one replaced.
+  a turn, the controller's first or a fresh one, is not replaced: its next launch resumes it,
+  whether the failure-budget hold, the keeper or an ordinary relaunch starts it, and one Error line
+  says so and names, as `oldSession`, the session a fresh one replaced.
 
 ### What the tmux server's own environment holds
 

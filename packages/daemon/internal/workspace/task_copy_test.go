@@ -1717,11 +1717,16 @@ func TestATaskCopysLockIsFreeAfterItsReleaseWhileAForkedChildHoldsItsDescriptor(
 	child := dupOpenDescriptor(t, dir+taskCopyLockSuffix)
 	defer func() { _ = unix.Close(child) }()
 	release()
-	again, err := tryLockTaskCopy(dir)
+	file, err := openTaskCopyLock(dir)
 	if err != nil {
-		t.Fatalf("the working copy's lock after its release, while a forked child holds a copy of its descriptor: %v; want it free", err)
+		t.Fatal(err)
 	}
-	again()
+	took, err := tryFlock(file)
+	if err != nil || !took {
+		_ = file.Close()
+		t.Fatalf("the working copy's lock after its release, while a forked child holds a copy of its descriptor: taken %t, %v; want it free", took, err)
+	}
+	unlockTaskCopy(file)
 }
 
 func dupOpenDescriptor(t *testing.T, path string) int {

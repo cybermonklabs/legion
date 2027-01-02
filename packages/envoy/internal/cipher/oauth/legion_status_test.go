@@ -92,7 +92,8 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 				f.registers(t, account, "pod-uid-plain", "implementer-g1")
 				return f.exchanged(t, exchangeForm(f.podTokenOf(t, account, "pod-uid-plain"), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
 			},
-			caller: ciphertoken.Caller{Session: "implementer-g1", Person: person, Projects: []string{project}, ProjectScope: ciphertoken.ProjectScopeNamed}},
+			caller: ciphertoken.Caller{Session: "implementer-g1", Person: person, Projects: []string{project},
+				ProjectScope: ciphertoken.ProjectScopeNamed, AgentEnrolled: true}},
 		{name: "an account of P2 fixing legion-daemon:P3",
 			trade: func(t *testing.T, key *ecdsa.PrivateKey) string {
 				return f.exchanged(t, exchangeForm(f.podTokenOf(t, crossProjectAccount, "pod-uid-cross"), oauthwire.SubjectTokenTypeKubernetes, ""), key)

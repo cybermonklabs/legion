@@ -63,6 +63,7 @@ type listenerAPIAuth struct {
 	token          string
 	verifier       *oidc.LazyVerifier
 	accounts       []string
+	wakeAccount    string
 	google         *googleIdentities
 	brokers        *brokerTokens
 	brokerRequired bool
@@ -216,6 +217,7 @@ func verifiedPrincipal(r *http.Request) string {
 	return principal
 }
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 type verifiedCredentialExpiresKey struct{}
 
 func withVerifiedCredentialExpires(ctx context.Context, expires time.Time) context.Context {
@@ -239,6 +241,13 @@ func revalidateCheckWaitCredential(r *http.Request) error {
 		return errors.New("the admitted broker credential has no refresh check")
 	}
 	return nil
+=======
+type brokerWakeCallerKey struct{}
+
+func brokerWakeCaller(r *http.Request) bool {
+	marked, _ := r.Context().Value(brokerWakeCallerKey{}).(bool)
+	return marked
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 type admissionWarnings struct {
@@ -500,7 +509,14 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			case auth.verifier != nil:
 				subject, expires, err := auth.admitsServiceAccount(r, raw)
 				if err == nil {
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), subject), expires)
+=======
+					ctx := withVerifiedPrincipal(r.Context(), subject)
+					if auth.wakeAccount != "" && subject == auth.wakeAccount {
+						ctx = context.WithValue(ctx, brokerWakeCallerKey{}, true)
+					}
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 					admit(w, r.WithContext(ctx), credentialOIDC)
 					return
 				}

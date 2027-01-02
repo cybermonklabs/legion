@@ -636,8 +636,13 @@ Dispatch read them, delete the files, then install every App from
   Claude Code agent's conversation, which the session database holds. A Codex role's session home
   is on the issue's disk, so it outlives the pod only where that disk does.
   The daemon keeps admitted issues' pods between turns.
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   Ordinary issue teardown deletes the pod without reading its workspace.
   So does the separate cleanup pass for a pod that still stands after its issue's close, once no role of it works.
+=======
+  Issue teardown and later cleanup of a departed child's pod both check the issue lifecycle,
+  role activity and the identity of the pod they are about to delete.
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   The daemon saves and restores no workspace.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
@@ -1665,7 +1670,11 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 ## Secrets and files
 
 - **The operator token** authenticates `legion controller start`, `legion claims`,
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   `legion project` and `legion intake` from an operator's shell.
+=======
+  `legion project`, and `legion intake` from an operator's shell.
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   Make one long random string in a file only you can read:
 
   ```sh
@@ -1837,6 +1846,10 @@ same model access as the workers and a volume of its own, which its Sandbox owns
 dies, and resumes the same session, unless two launches of that session in a row end before it
 finishes another turn, or the session is older than `controller_session_max_age_hours` (72 by
 default) when the daemon relaunches it: then the daemon starts a fresh session instead. The
+daemon-launched controller's claim never ends on a failure budget: where its launch failures,
+deaths with work outstanding or prompt retirements run out, the daemon holds its next launch, for
+up to an hour, and then launches it again
+([An agent keeps failing](/legion/legion/troubleshooting/#an-agent-keeps-failing)). The
 daemon's retry of a controller that failed to start or was stopped also starts a fresh session when a name of the
 recorded session is held for another claim, or for none. The daemon stops no live controller for
 its age. You start nothing, and
@@ -2324,7 +2337,11 @@ Closing the terminal leaves the project without one, and the daemon logs
   turn. Its claim's `wake` in `legion state --json` names it as `launch-held`, with `dueAt` the
   moment the oldest of those failures is an hour old, when the daemon launches the claim again; a
   retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
-  issue, launches the claim sooner.
+  issue, launches the claim sooner. `legion state --json` leaves out the daemon-launched
+  controller's claim, so a held launch of the controller is not named there: `legion claims list`
+  shows that claim `starting` with no failure cause, and the daemon's log line for the hold gives
+  its next launch as `until`
+  ([An agent keeps failing](/legion/legion/troubleshooting/#an-agent-keeps-failing)).
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
@@ -2467,8 +2484,17 @@ Closing the terminal leaves the project without one, and the daemon logs
   - `registrationDeadline`: when the daemon stops and relaunches the agent if it has not
     registered and said it is ready by then. The first shim hello moves the deadline from the
     launch's provisioning bound to the base registration bound.
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the
     claim was last retried.
+=======
+  - `launchFailures`: how many of the claim's launches failed, the relaunch after each charged
+    death among them. The agent's ready keeps the count; a failure that ends a run that stayed up
+    for an hour after its ready starts it over, and a retry of the claim starts it from none. A
+    production check's retry of a claim whose launches ran out keeps the count one short of the
+    limit, and the workflow's start of a failed root architect, or of a failed child architect at
+    the child's acceptance, after a failure that no budget counts adds one to it.
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails. That many
     failed launches within an hour also hold its next launch (`launch-held`).
 
@@ -2497,7 +2523,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 ### Alerts
 
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
-Each `claim-write-refused`, `session-store-fault`, `stall-stopped` or
+Each `claim-write-refused`, `session-store-fault` or
 `core-obligation-alert` notice has the key `outbox/<row id>/<created_at>`: the id and the
 created_at of its outbox row, in integer microseconds since the epoch. A store made afresh,
 restored or cloned counts its row ids on from a number the old store used, and the created_at
@@ -2604,6 +2630,7 @@ A root in `icebox` stops its tree: its agents stop and the slots its issues held
 `todo` admits a labelled root in `icebox` again as a new generation that starts from its architect, whether or not its work merged.
 The exceptions are a root that Dispatch closed as verified, where a person's `todo` starts one next change of it, and a root whose verification the controller paused, where a person's `todo` resumes that verification ([The close](/legion/legion/concepts/#the-close)).
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 ## Confirm the release of a pod no reader can read
 
 Legion no longer asks for or records a person's confirmation that a pod no reader can read may go, and nothing replaces it.
@@ -2652,6 +2679,8 @@ If a delete stopped after the actor went and before its volume did, run the comm
 A daemon whose runtime runs no actors answers `501 ACTOR_DELETE_UNSUPPORTED`.
 The command prints a refusal with its status and sentence, control characters escaped, and exits 1.
 
+=======
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 ## Replay or discard a message the intake gave up
 
 The daemon gives up on a message whose handling keeps failing. Of an event of an issue that no

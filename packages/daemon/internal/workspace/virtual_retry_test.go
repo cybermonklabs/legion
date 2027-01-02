@@ -179,16 +179,13 @@ func TestAVirtualRetryStartsNoBranchDeletedBeforeRegistration(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the retry: %v", err)
 			}
-			if virtual {
-				readableVirtual(t, working)
-			}
 			parent := strings.TrimSpace(runSetup(t, working.Dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
-			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
-			if err != nil {
-				t.Fatal(err)
+			if held := heldBy(t, working.Dir, deleted); parent != base || held != "" {
+				t.Errorf("the retry starts at %s and its working copies, bookmarks and tags reach %q, want the default branch's %s and none of %s, the deleted branch's commit", parent, held, base, deleted)
 			}
-			if parent != base || slices.Contains(work, deleted) {
-				t.Errorf("the retry starts at %s with work %v, want the default branch's %s and none of %s, the deleted branch's commit", parent, work, base, deleted)
+			requireEmptyWorkingCopy(t, working.Dir, "the retry")
+			if heads := unreachedHeads(t, working.Dir); !slices.Equal(heads, []string{deleted}) {
+				t.Errorf("the retry leaves %q as the visible heads that nothing reaches, want %s alone: the deleted branch's commit, which the clone keeps and nothing reaches", heads, deleted)
 			}
 		})
 	}
@@ -230,29 +227,41 @@ func TestProvisionRetryAfterOriginDeletesAnUnregisteredBranch(t *testing.T) {
 				}
 			}
 			runSetup(t, run.remote, "git", "update-ref", "-d", "refs/heads/"+location.Bookmark)
+			base := strings.TrimSpace(runSetup(t, filepath.Dir(run.remote), "git", "--git-dir="+run.remote, "rev-parse", "--verify", "refs/heads/"+req.DefaultBranch))
 			working, err := Provision(t.Context(), run, req)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if parent, base := commitOf(t, working.Dir, "@-"), commitOf(t, working.Clone, "main@origin"); parent != base {
-				t.Errorf("retry parent = %s, want default branch %s", parent, base)
+			if parent := commitOf(t, working.Dir, "@-"); parent != base {
+				t.Errorf("retry parent = %s, want %s, the commit of origin's default branch %s", parent, base, req.DefaultBranch)
 			}
 			rows, err := readBookmark(t.Context(), run, working, working.Bookmark)
 			if err != nil || rows.local.present || rows.local.conflict || rows.origin.present || rows.origin.conflict {
 				t.Errorf("retry bookmark = %+v, %v; want the deleted branch absent", rows, err)
 			}
-			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
-			if err != nil {
-				t.Fatal(err)
+			if held := heldBy(t, working.Dir, deleted); held != "" {
+				t.Errorf("the retry's working copies, bookmarks and tags reach %s, the commit of the branch origin deleted", held)
 			}
-			if slices.Contains(work, deleted) != row.prune || (own != "" && !slices.Contains(work, own)) || (own == "" && len(work) != 0) {
-				t.Errorf("retry work = %v, want deleted commit %s counted only without provenance (%t), preserving local side head %q", work, deleted, row.prune, own)
+			requireEmptyWorkingCopy(t, working.Dir, "the retry")
+			if row.prune {
+				requireVisible(t, working.Dir, deleted, "the deleted branch's commit, which the retry cannot tell from local work once its provenance is gone,")
+			}
+			if own != "" {
+				requireVisible(t, working.Dir, own, "the local side head")
+			}
+			want := []string{deleted}
+			if own != "" {
+				want = append(want, own)
+			}
+			slices.Sort(want)
+			if heads := unreachedHeads(t, working.Dir); !slices.Equal(heads, want) {
+				t.Errorf("the retry leaves %q as the visible heads that nothing reaches, want %q: the deleted branch's commit %s, which the clone keeps, and the local side head %q", heads, want, deleted, own)
 			}
 		})
 	}
 }
 
-func TestReleaseReadsPreserveLocalWorkAfterProvenancePruning(t *testing.T) {
+func TestAProvisionAfterProvenancePruningKeepsLocalWork(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"retain-initial-drop-local-creation", "drop-only-initial-import", "drop-all-provenance", "reparent-later-import"} {
 		t.Run(mode, func(t *testing.T) {
@@ -298,12 +307,12 @@ func TestReleaseReadsPreserveLocalWorkAfterProvenancePruning(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, changed, work, err := ReadWork(readsIn(ws.Dir), "jj", ws.Dir, t.TempDir(), nil)
-			if err != nil {
-				t.Fatal(err)
+			requireVisible(t, ws.Dir, own, "the local side head")
+			if got := jjOut(t, ws.Dir, "file", "show", "-r", own, "unpublished.txt"); got != "real local side-head work" {
+				t.Errorf("the local side head %s holds unpublished.txt as %q, want the work written in it", own, got)
 			}
-			if changed || !slices.Contains(work, own) {
-				t.Errorf("the release read lost local side-head work %s: work=%v changed=%t", own, work, changed)
+			if empty := jjOut(t, ws.Dir, "log", "-r", "@ & empty()", "--no-graph", "-T", "commit_id"); empty == "" {
+				t.Error("the provision left a change in the working copy, want an empty one")
 			}
 		})
 	}

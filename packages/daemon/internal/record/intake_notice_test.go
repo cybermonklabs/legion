@@ -10,11 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func registerIntakeController(t *testing.T, st *store.Store, project string) {
@@ -91,6 +88,7 @@ func giveUpAt(t *testing.T, st *store.Store, message IntakeMessage, now time.Tim
 	return whole
 }
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 type intakeNotice struct {
 	row    OutboxRow
 	notice Notice
@@ -139,14 +137,25 @@ func architectGiveUps(issue string, count int, failures ...IntakeFailure) Notice
 	named := make([]namedGiveUp, len(failures))
 	for i, failure := range failures {
 		named[i] = namedGiveUp{id: failure.ID, consumer: failure.Consumer, subject: storetext.Text(failure.Subject)}
+=======
+func noticeGiveUps(n int) []NoticeGiveUp {
+	giveUps := make([]NoticeGiveUp, n)
+	for i := range giveUps {
+		giveUps[i] = NoticeGiveUp{ID: int64(i + 1), Consumer: "legion-go-LEGION-dispatch", Subject: fmt.Sprintf("notifications.dispatch.issue.LEGION-%d.issue.updated", i+1)}
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	return giveUpsNotice(issue, count, named)
 }
 
-func noticeIDOf(t *testing.T, st *store.Store, id int64) int64 {
-	t.Helper()
-	var notice int64
+func TestIntakeFailureRecordsDoNotQueueControllerNotices(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	registerIntakeController(t, st, "LEGION")
+	now := time.Now().UTC()
+	ctx := t.Context()
+	giveUpAt(t, st, failingMessage("LEGION", 41), now)
 	inTx(t, st, func(tx pgx.Tx) {
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		must(t, tx.QueryRow(context.Background(), `select coalesce(notice_id, 0) from intake_failures where id = $1`, id).Scan(&notice))
 	})
 	return notice
@@ -159,10 +168,20 @@ func leaseNotice(t *testing.T, st *store.Store, id int64, now time.Time) string 
 	var token string
 	inTx(t, st, func(tx pgx.Tx) {
 		claimed, ok, err := records.ClaimRow(ctx, tx, id, now, time.Minute)
-		must(t, err)
-		if !ok {
-			t.Fatalf("the lane's claim of the notice row %d at %s claimed nothing", id, now)
+=======
+		records := NewStore()
+		undecodable, recorded, err := records.RecordUndecodable(ctx, tx, failingMessage("LEGION", 42), 1, "decode failed", now)
+		if err != nil || !recorded || !undecodable.GivenUp() {
+			t.Fatalf("record undecodable = %+v, %t, %v", undecodable, recorded, err)
 		}
+		open, err := records.NoteFailure(ctx, tx, failingMessage("LEGION", 43), 1, "apply failed", now)
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		must(t, err)
+		swept, err := records.SweepPassedFailures(ctx, tx, "LEGION", []int64{open.ID}, now.Add(time.Second), now.Add(2*time.Second))
+		if err != nil || len(swept) != 1 || swept[0].ID != open.ID {
+			t.Fatalf("swept failures = %+v, %v, want the recorded failure %d", swept, err, open.ID)
+		}
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		token = claimed.LeaseToken
 	})
 	return token
@@ -429,6 +448,15 @@ func TestGiveUpsOfTwoIssuesEventsGoToEachIssuesOwnNotice(t *testing.T) {
 				want.given.NoticeID, want.issue, want.given.ID)
 		}
 	}
+=======
+		var copies int
+		must(t, tx.QueryRow(ctx, `select count(*) from outbox
+			where kind = 'controller_notice' and payload->>'kind' = 'intake-gave-up'`).Scan(&copies))
+		if copies != 0 {
+			t.Fatalf("%d intake give-up notices queued for the controller, want zero", copies)
+		}
+	})
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func TestTheGiveUpNoticeIsTheArchitectsAndNamesWhatAnOperatorRuns(t *testing.T) {

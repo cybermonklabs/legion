@@ -552,8 +552,6 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 		logged   int
 	}{
 		{name: "a person's label on a triage root", key: "LEGION-751", observed: "triage", labelled: true, statuses: []string{"todo"}},
-		{name: "a person's approval of a backlog root", key: "LEGION-752", observed: "backlog", labelled: true, statuses: []string{"todo"}},
-		{name: "a person's approval of an icebox root", key: "LEGION-753", observed: "icebox", labelled: true, statuses: []string{"todo"}},
 		{name: "the label taken off between the queue and the retry", key: "LEGION-754", observed: "triage", logged: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -593,6 +591,7 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 	}
 }
 
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 type approvalStatusDispatch struct {
 	outboxDispatch
 	writeKey string
@@ -648,6 +647,44 @@ func queuedHandover(t *testing.T, pool *store.Pool, records record.Store, engine
 		t.Fatalf("decode the queued handover of %s: %v", key, err)
 	}
 	return write
+=======
+func TestOldApprovalStatusRowsRetireAndPersonLabelHandoverStillWritesTodo(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	for _, tc := range []struct {
+		name   string
+		status string
+		seq    int64
+		want   []string
+	}{
+		{name: "an old backlog approval with a stop", status: "backlog", seq: 3},
+		{name: "an old backlog approval without a stop", status: "backlog"},
+		{name: "an old icebox approval without a stop", status: "icebox"},
+		{name: "a person's label", status: "triage", want: []string{"todo"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			var reads int
+			board := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: tc.status, HandedOver: true,
+				Labels: []string{dispatch.LegionLabel}}, statusApplied: true, issueRead: func() { reads++ }}
+			payload := record.PersonHandoverStatusWrite("todo", tc.status)
+			payload.ApprovalSeq = tc.seq
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, payload, time.Now()))
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(board.statuses, tc.want) {
+				t.Fatalf("status writes from %s = %v, want %v", tc.name, board.statuses, tc.want)
+			}
+			if len(tc.want) == 0 && reads != 0 || len(tc.want) != 0 && reads == 0 {
+				t.Fatalf("Dispatch issue reads from %s = %d with expected writes %v", tc.name, reads, tc.want)
+			}
+		})
+	}
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func TestEveryStatusRowKindHasAStillWantedRule(t *testing.T) {

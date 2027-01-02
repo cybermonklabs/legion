@@ -116,7 +116,6 @@ func aFreshSessionAnsweredLowerTheSecondTime(t *testing.T) {
 func anOwedRecordAfterAHigherEpoch(t *testing.T) {
 	t.Parallel()
 	for _, sender := range []struct{ name, later string }{
-		{"a controller's notice", ""},
 		{"a merge-conflict notice", "ses_other"},
 	} {
 		for _, question := range []uint64{7, 6} {
@@ -197,8 +196,14 @@ func anAnswerRepeatedAfterARefusalNamedALaterHolder(t *testing.T) {
 
 func anEpochThatIsNotKept(t *testing.T) {
 	t.Parallel()
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	r := rowNamed(t, "a controller's notice").served(t, rolestandin.Delivers("ses_controller", 7))
 	r.service.Holds(r.role, r.target, notify.StateLive, 7)
+=======
+	r := rowNamed(t, "a merge-conflict notice").served(t, serviceSilent)
+	r.service.answers(serviceDelivers(r.target, 7))
+	r.service.holds(r.role, r.target, 7)
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	closed, logs := isolatedOutboxPool(t), &syncBuffer{}
 	closed.Close()
 	r.runner.notices = epochKeeper{Roles: r.service.Client(), pool: closed, log: slog.New(slog.NewJSONHandler(logs, nil))}

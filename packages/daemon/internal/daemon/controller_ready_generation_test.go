@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestAReadyWhoseGenerationEndsBeforeItsStartMessageSendsNothing(t *testing.T) {
+func TestAReadyCannotQueueWorkOnAReplacementControllerGeneration(t *testing.T) {
 	t.Parallel()
 	k, sup, _, _ := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"})
 	m, ok := sup.Machine(claim.ControllerToken("legion"))
@@ -23,12 +23,12 @@ func TestAReadyWhoseGenerationEndsBeforeItsStartMessageSendsNothing(t *testing.T
 		}
 		if err := m.Handle(context.Background(), supervise.RuntimeObservation{
 			Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Gone}}); err != nil {
-			t.Errorf("relaunch the controller between its ready and its start message: %v", err)
+			t.Errorf("relaunch the controller during launch confirmation: %v", err)
 		}
 		return nil
 	}
 
-	k.ready(held)
+	claimReadyHook(k, nil)(held)
 
 	after := m.Claim()
 	if after.Generation == held.Generation {
@@ -40,7 +40,7 @@ func TestAReadyWhoseGenerationEndsBeforeItsStartMessageSendsNothing(t *testing.T
 	}
 }
 
-func TestAReadyWhoseControllerExitsBeforeItsStartMessageQueuesNothing(t *testing.T) {
+func TestAReadyCannotQueueWorkAfterTheControllerExits(t *testing.T) {
 	t.Parallel()
 	k, sup, _, _ := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"})
 	held := controllerOf(t, sup)
@@ -54,7 +54,7 @@ func TestAReadyWhoseControllerExitsBeforeItsStartMessageQueuesNothing(t *testing
 		})
 	}
 
-	k.ready(held)
+	claimReadyHook(k, nil)(held)
 
 	after := m.Claim()
 	if after.Generation != held.Generation || after.Locator != nil {
@@ -62,6 +62,6 @@ func TestAReadyWhoseControllerExitsBeforeItsStartMessageQueuesNothing(t *testing
 			after.Generation, after.Locator, held.Generation)
 	}
 	if after.Pending != nil {
-		t.Fatalf("the ended controller retained a start task: %q", after.Pending.Task)
+		t.Fatalf("the ended controller retained task %q", after.Pending.Task)
 	}
 }

@@ -24,6 +24,13 @@ type Client interface {
 	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
 	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
 	IssueRow(ctx context.Context, key string) (Issue, error)
+<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
+=======
+	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
+	IssueResults(ctx context.Context, key string) (IssueResults, error)
+	ApprovedIssueResults(ctx context.Context, key string) (IssueResults, error)
+	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
+>>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
 	SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error)
 	ReleaseClaim(ctx context.Context, key string) error
@@ -194,9 +201,11 @@ func (c *Claim) Holder() string {
 }
 
 type IssueResults struct {
-	Issue                  string       `json:"issue"`
-	VerificationArtifactID string       `json:"verification_artifact_id"`
-	Checks                 []CheckBlock `json:"checks"`
+	Issue                       string       `json:"issue"`
+	VerificationArtifactID      string       `json:"verification_artifact_id"`
+	ApprovedVerificationVersion int          `json:"approved_verification_version,omitempty"`
+	LiveVerificationVersion     int          `json:"live_verification_version,omitempty"`
+	Checks                      []CheckBlock `json:"checks"`
 }
 
 type CheckBlock struct {
