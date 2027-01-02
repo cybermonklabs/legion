@@ -413,7 +413,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(bus.Stream), FanoutAccount, wake, Response{})
 	}
 
-	b.stream(holder(bus.Stream), RoleAccount, natsgrant.RoleStorageMarkInbox+".>")
 	for _, entry := range natsgrant.RoleStorage().Publish {
 		if stream := calledStream(entry); stream != "" {
 			b.service(holder(stream), RoleAccount, entry, Response{})
