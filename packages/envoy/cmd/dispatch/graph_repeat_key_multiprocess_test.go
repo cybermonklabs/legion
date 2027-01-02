@@ -324,9 +324,10 @@ func requireNoWriteWaitsForTheBuild(t *testing.T, database *store.Store, build i
 
 // Eight sessions state the same facts of one event at one time, four with the statements of the release before. They go on
 // from before the build of the small repeat key until it stands alone. Servers of this build make the key, also after the
-// test cancels its build, and drop the two older ones, the first of them behind a reader that the test holds open. No
-// write waits for a build or fails, and each fact is stored once. The flag -repeat-key-writes sets the least number of
-// writes.
+// test cancels its build, and drop the two older ones, the first of them behind a reader that the test holds open. A
+// snapshot that is older than both builds holds them until the test has read the keys beside each: the test takes it
+// before the server starts, since a build waits for no snapshot younger than its scan. No write waits for a build or
+// fails, and each fact is stored once. The flag -repeat-key-writes sets the least number of writes.
 func TestNoWriteFailsWhileTheSmallRepeatKeyTakesThePlaceOfTheOlderTwo(t *testing.T) {
 	t.Parallel()
 	const events = 5
@@ -365,7 +366,7 @@ func TestNoWriteFailsWhileTheSmallRepeatKeyTakesThePlaceOfTheOlderTwo(t *testing
 	testwait.Eventually(t, "the cancelled build to end", func() bool { return !slices.Contains(buildsOf(t, rig.database, smallRepeatKey), pid) })
 
 	pid = waitForBuild(t, rig.database, smallRepeatKey)
-	requireTheOlderKeys("after the cancelled build,", true)
+	requireTheOlderKeys("beside the build after the cancelled one,", true)
 	requireNoWriteWaitsForTheBuild(t, rig.database, pid)
 	letTheBuildsEnd()
 	for slices.Contains(buildsOf(t, rig.database, smallRepeatKey), pid) {

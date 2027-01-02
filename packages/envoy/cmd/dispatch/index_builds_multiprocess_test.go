@@ -66,6 +66,9 @@ type indexBuildRig struct {
 func newIndexBuildRig(t *testing.T) indexBuildRig {
 	t.Helper()
 	database := storetest.Open(t)
+	if _, err := database.BuildOwedIndexes(testwait.Context(t), nil, nil); err != nil {
+		t.Fatalf("build the indexes that the test's clone owes: %v", err)
+	}
 	requireBootSearchIndexesReady(t, database, true, "on the test's clone")
 	url := databaseURLOf(t, database)
 	return indexBuildRig{database: database, url: url, base: migrateEnv(t, url)}
