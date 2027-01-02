@@ -56,9 +56,11 @@ function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[
   };
 }
 
-test("the machine logins and the sign-ins are read whole from /api/v2, and a revoke of one deletes it there", async () => {
+test("the machine logins, the sign-ins, the projects and a project's sources are read whole from /api/v2, and a revoke of a login or a sign-in deletes it there", async () => {
   const logins = Array.from({ length: 201 }, (_, index) => ({ credential_id: `cred-${index}` }));
   const signIns = Array.from({ length: 201 }, (_, index) => ({ signin_id: `signin-${index}` }));
+  const projects = Array.from({ length: 201 }, (_, index) => ({ key: `P${index}` }));
+  const sources = Array.from({ length: 201 }, (_, index) => ({ repo: `acme/repo-${index}` }));
   const pages = (rows: readonly object[]) =>
     [0, 199].map(
       (offset) => () =>
@@ -67,6 +69,8 @@ test("the machine logins and the sign-ins are read whole from /api/v2, and a rev
   const { fetch, requests } = scriptedFetch([
     ...pages(logins),
     ...pages(signIns),
+    ...pages(projects),
+    ...pages(sources),
     () => new Response(null, { status: 204 }),
     () => Response.json({ tokens_ended: 3 }),
   ]);
@@ -76,6 +80,9 @@ test("the machine logins and the sign-ins are read whole from /api/v2, and a rev
     logins
   );
   expect((await client.getSignIns()).map(({ signin_id }) => ({ signin_id }))).toEqual(signIns);
+  expect((await client.listProjects()).map(({ key }) => ({ key }))).toEqual(projects);
+  const listed = await client.listProjectArchitectureSources("CORE");
+  expect(listed.map(({ repo }) => ({ repo }))).toEqual(sources);
   await client.revokeMachineLogin("cred/1", { key: "press-1" });
   await client.revokeSignIn("signin/1", { key: "press-2" });
 
@@ -84,6 +91,10 @@ test("the machine logins and the sign-ins are read whole from /api/v2, and a rev
     ["GET", "/api/v2/machine-logins?limit=200&offset=199"],
     ["GET", "/api/v2/me/signins?limit=200&offset=0"],
     ["GET", "/api/v2/me/signins?limit=200&offset=199"],
+    ["GET", "/api/v2/projects?limit=200&offset=0"],
+    ["GET", "/api/v2/projects?limit=200&offset=199"],
+    ["GET", "/api/v2/projects/CORE/architecture-sources?limit=200&offset=0"],
+    ["GET", "/api/v2/projects/CORE/architecture-sources?limit=200&offset=199"],
     ["DELETE", "/api/v2/machine-logins/cred%2F1"],
     ["DELETE", "/api/v2/me/signins/signin%2F1"],
   ]);

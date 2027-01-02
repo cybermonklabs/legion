@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import type { CommentWithTrees, Issue, IssueDetails, Project } from "@legion/contracts";
+import type { CommentWithTrees, Issue, IssueDetails } from "@legion/contracts";
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -398,7 +399,7 @@ test("Keyboard shortcuts: opened again after its code came, it goes on behind th
   expect(boxOf("Filter shortcuts")).toHaveValue("abcd");
 });
 
-const CORE: Project = {
+const CORE: ProjectV2 = {
   created_at: "2026-09-10T00:00:00Z",
   gated_steps: [],
   key: "CORE",
@@ -406,7 +407,7 @@ const CORE: Project = {
   open_asks: 0,
   proven_sessions: false,
 };
-const INFRA: Project = { ...CORE, key: "INFRA", name: "Infra" };
+const INFRA: ProjectV2 = { ...CORE, key: "INFRA", name: "Infra" };
 const ON_CORE = "/projects/CORE/issues";
 const ON_INFRA = "/projects/INFRA/issues";
 const sent = () => create.mock.calls.map(([{ project, title }]) => ({ project, title }));
@@ -425,7 +426,7 @@ test("Enter in the title before the dialog's code has come creates the issue onc
 });
 
 test("Enter in the title before the dialog's code has come waits for the projects too, and a second Enter there sends nothing more", async () => {
-  const read = Promise.withResolvers<Project[]>();
+  const read = Promise.withResolvers<ProjectV2[]>();
   projects.mockImplementation(() => read.promise);
   const { dialog, user } = openPage("Create issue", ON_CORE);
   await user.keyboard("cA title{Enter}");
@@ -439,7 +440,7 @@ test("Enter in the title before the dialog's code has come waits for the project
 });
 
 test("Enter before the dialog's code has come sends nothing once the page has moved on before the projects are read, and the title stays to be sent from there", async () => {
-  const read = Promise.withResolvers<Project[]>();
+  const read = Promise.withResolvers<ProjectV2[]>();
   projects.mockImplementation(() => read.promise);
   const { dialog, user } = openPage("Create issue", ON_INFRA, ON_CORE);
   await user.keyboard("cA title{Enter}");
@@ -456,7 +457,7 @@ test("Enter before the dialog's code has come sends nothing once the page has mo
 });
 
 test("Enter before the dialog's code has come sends nothing once the page has moved on within its project either", async () => {
-  const read = Promise.withResolvers<Project[]>();
+  const read = Promise.withResolvers<ProjectV2[]>();
   projects.mockImplementation(() => read.promise);
   const { user } = openPage("Create issue", "/projects/CORE/documents", ON_CORE);
   await user.keyboard("cA title{Enter}");

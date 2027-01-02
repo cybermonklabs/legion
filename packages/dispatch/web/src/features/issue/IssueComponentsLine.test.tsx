@@ -253,7 +253,7 @@ test("a failed source read says Components unavailable with Retry, and a retried
   const { q } = view;
   try {
     answer.reject(
-      new NetworkError("/api/v1/projects/CORE/architecture-sources", new Error("offline"))
+      new NetworkError("/api/v2/projects/CORE/architecture-sources", new Error("offline"))
     );
     expect(await q.findByText(/Components unavailable/)).toBeDefined();
     expect(q.queryByRole("button", { name: "Edit components of CORE-7" })).not.toBeInTheDocument();

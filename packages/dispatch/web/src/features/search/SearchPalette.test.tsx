@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { DisplayTree, IssueReferenceSummary, Project } from "@legion/contracts";
+import type { DisplayTree, IssueReferenceSummary } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -9,6 +9,7 @@ import {
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts/dispatch-api-constants";
 import type {
+  ProjectV2,
   SearchOpenedHit,
   SearchOpenedHitInput,
   SearchResult,
@@ -2171,7 +2172,7 @@ test("the bar's Project and Status lists each hold a text box that narrows their
 
 test("the bar's Project list says its projects are loading, then that they could not be loaded, and never that there are none", async () => {
   const user = userOnFakeClock();
-  const read = Promise.withResolvers<Project[]>();
+  const read = Promise.withResolvers<ProjectV2[]>();
   const listProjects = spyOn(api, "listProjects").mockReturnValue(read.promise);
   const view = renderPalette();
 
@@ -2597,9 +2598,7 @@ async function askAfterAPause(answerCard: boolean) {
   const user = userOnFakeClock();
   if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
-    answer: { configured: false, model: "" },
-    can_change: false,
+  const capability = spyOn(api, "getTextModelSetting").mockResolvedValue({
     model_configured: false,
   });
   const view = renderPalette({ queryClient: signedInClient() });
@@ -2636,9 +2635,7 @@ test("with the answer card preview on, the same question reads the capability an
 
 async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): Promise<T> {
   if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
-  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
-    answer: { configured: false, model: "" },
-    can_change: false,
+  const capability = spyOn(api, "getTextModelSetting").mockResolvedValue({
     model_configured: false,
   });
   try {

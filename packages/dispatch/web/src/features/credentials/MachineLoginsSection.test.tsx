@@ -1,5 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import type { ApproverGrantResp } from "@legion/contracts";
+import type { ApproverGrantResp, RecordResponse } from "@legion/contracts";
 import type { LauncherCredentialResp } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -433,7 +433,7 @@ test("a machine login approved on the page joins the list", async () => {
   const user = userEvent.setup();
   let live: LauncherCredentialResp[] = [];
   const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => live);
-  const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue({
+  const waiting: RecordResponse = {
     dispatch_scopes: null,
     approver: "ada@example.com",
     decided: null,
@@ -451,11 +451,16 @@ test("a machine login approved on the page joins the list", async () => {
     session: { enrollment: null, request: null },
     state: "pending",
     thumbprint: null,
-  });
+  };
+  const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(waiting);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockImplementation(
     async () => {
       live = [devbox];
-      return { credential_id: "cred-devbox", state: "approved" };
+      return {
+        ...waiting,
+        decided: { at: "2026-10-03T12:05:00Z", credential_id: "cred-devbox", event: "approved" },
+        state: "approved",
+      };
     }
   );
 

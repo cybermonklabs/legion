@@ -1,9 +1,15 @@
-import type { DecisionResponse, RecordResponse } from "@legion/contracts";
+import type { RecordResponse } from "@legion/contracts";
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
 import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
-import { api, apiErrorMessage, credentialDenialRequest } from "../../api/client";
+import {
+  api,
+  apiErrorMessage,
+  type CredentialApproval,
+  credentialApprovalRequest,
+  credentialDenialRequest,
+} from "../../api/client";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { PageTitle } from "../../components/PageHeader";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -93,6 +99,10 @@ interface ApprovalPress extends DecisionPress {
   readonly scopes: readonly string[] | null;
 }
 
+function typedApproval({ code, scopes }: ApprovalPress): CredentialApproval {
+  return scopes === null ? { code } : { code, scopes };
+}
+
 export function MachineLoginPage(): ReactNode {
   const [code, setCode] = useState("");
   const lookupErrorId = useId();
@@ -117,14 +127,11 @@ export function MachineLoginPage(): ReactNode {
   const boxApprove = record?.kind === "person_signin_approve";
   const lookedUpCode = lookup.variables ?? "";
 
-  const approve = useKeyedWrite<DecisionResponse, ApprovalPress>({
-    method: "POST",
+  const approve = useKeyedWrite<RecordResponse, ApprovalPress>({
+    request: (press) => credentialApprovalRequest(press.recordId, typedApproval(press)),
+    target: () => undefined,
     write: (press, bounds) =>
-      api.approveCredentialRecord(
-        press.recordId,
-        { code: press.code, ...(press.scopes === null ? {} : { scopes: [...press.scopes] }) },
-        bounds
-      ),
+      api.approveCredentialRecord(press.recordId, typedApproval(press), bounds),
     inline: true,
     stored: false,
     label: () => "Approval of a machine login",
@@ -196,7 +203,7 @@ export function MachineLoginPage(): ReactNode {
   const denied = deny.data ?? undefined;
   const madeHere =
     approved !== undefined
-      ? { credential_id: approved.credential_id, state: approved.state }
+      ? { credential_id: approved.decided?.credential_id ?? null, state: approved.state }
       : denied === undefined
         ? undefined
         : { credential_id: null, state: denied.state };

@@ -53,10 +53,9 @@ for (const [button, word] of [
     const user = userEvent.setup();
     const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord());
     const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
-    const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue({
-      credential_id: "cred-9",
-      state: "approved",
-    });
+    const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue(
+      machineRecord({ at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" })
+    );
     const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue({
       ...machineRecord(),
       state: "denied",

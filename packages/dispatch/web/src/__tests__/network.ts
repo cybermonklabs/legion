@@ -17,6 +17,10 @@ export function requestsThatReachedNetwork(): string[] {
   return reached.splice(0);
 }
 
+export function listPage(items: readonly unknown[]): Response {
+  return Response.json({ items, limit: 200, offset: 0, total: items.length });
+}
+
 const shellHandlers: RequestHandler[] = [
   http.get("/auth/whoami", () =>
     Response.json({ code: "NO_IDENTITY", error: "no identity" }, { status: 401 })
@@ -53,8 +57,8 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v2/agents/pods", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
-  http.get("/api/v1/projects", () => Response.json([])),
-  http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
+  http.get("/api/v2/projects", () => listPage([])),
+  http.get("/api/v2/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
   http.get("/api/v1/inbox", () => Response.json([])),
   http.get("/api/v1/me/answers", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),

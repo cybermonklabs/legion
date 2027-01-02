@@ -189,10 +189,11 @@ def read_corpus(args):
                         % (len(unread), unread[0]["kind"], unread[0]["id"], unread[0]["why"]))
     projects = sorted({item["read"].get("project") or item["read"].get("project_key")
                        for item in items if item["kind"] in ("issue", "document")} - {None})
-    listed, error = reader.get("/api/v1/projects") if projects else ([], None)
-    if listed is None:
+    page, error = reader.get("/api/v2/projects?limit=200") if projects else ({"items": []}, None)
+    if page is None:
         problems.append("the projects could not be read: %s" % error)
-        listed = []
+        page = {"items": []}
+    listed = page["items"]
     for key in projects:
         read = next((project for project in listed if project.get("key") == key), None)
         if read is None:

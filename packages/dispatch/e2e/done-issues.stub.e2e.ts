@@ -113,7 +113,11 @@ const test = fixtured(
     agentStates,
     getEndpoint("/api/v1/me/state", () => ({})),
     getEndpoint("/api/v1/projects/{key}/asks/waiting-count", () => ({ count: 0 })),
-    getEndpoint("/api/v1/projects/{key}/architecture-sources", () => []),
+    getEndpoint(
+      "/api/v2/projects/{key}/architecture-sources",
+      () => ({ items: [], limit: 200, offset: 0, total: 0 }),
+      ["limit", "offset"]
+    ),
     getEndpoint(
       "/api/v2/issues",
       (_world, ask) => {

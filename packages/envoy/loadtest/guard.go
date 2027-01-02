@@ -555,10 +555,7 @@ func resolveEndpoints(f endpointFlags, st *stackFile) (endpoints, error) {
 }
 
 func checkStack(ctx context.Context, e endpoints) error {
-	return checkStackAt(ctx, e, "/api/v2/projects")
-}
-
-func checkStackAt(ctx context.Context, e endpoints, projects string) error {
+	const projects = "/api/v2/projects"
 	client := &http.Client{Timeout: 10 * time.Second}
 	if err := checkNATSServerName(ctx, client, e.natsMon, e.natsServerName); err != nil {
 		return err

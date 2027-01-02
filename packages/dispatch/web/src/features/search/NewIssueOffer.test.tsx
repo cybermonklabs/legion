@@ -83,9 +83,7 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
   const patchIssue = spyOn(api, "patchIssue").mockResolvedValue(issue("CORE-7"));
   const createComment = spyOn(api, "createComment").mockResolvedValue({} as CommentWithTrees);
   const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue({} as CommentWithTrees);
-  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
-    answer: { configured: false, model: "" },
-    can_change: false,
+  const capability = spyOn(api, "getTextModelSetting").mockResolvedValue({
     model_configured: false,
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

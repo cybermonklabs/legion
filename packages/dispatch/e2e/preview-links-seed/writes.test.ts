@@ -19,9 +19,9 @@ describe("the seeder's writes to a stand-in preview", () => {
   test("makes each stand-in project the preview lacks, the private one among them", async () => {
     await ensureProjects(stand(), ["ACME", PRIVATE_STAND_IN, "BETA", "-"]);
     expect(seen.map(({ body, method, path }) => [method, path, body?.key])).toEqual([
-      ["GET", "/api/v1/projects", undefined],
-      ["POST", "/api/v1/projects", PRIVATE_STAND_IN],
-      ["POST", "/api/v1/projects", "BETA"],
+      ["GET", "/api/v2/projects?limit=200", undefined],
+      ["POST", "/api/v2/projects", PRIVATE_STAND_IN],
+      ["POST", "/api/v2/projects", "BETA"],
     ]);
   });
 

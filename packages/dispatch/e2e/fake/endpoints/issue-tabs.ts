@@ -317,14 +317,15 @@ export function issueTabReads(
   );
 
   const architectureSources: Endpoint = getEndpoint(
-    "/api/v1/projects/{key}/architecture-sources",
+    "/api/v2/projects/{key}/architecture-sources",
     (world, ask) => {
       const { key } = named(architectureSources, ask);
       if (!world.projects.some((project) => project.key === key)) {
         throw new UnmodelledRequest("project absent from the fixture");
       }
-      return [];
-    }
+      return { items: [], limit: 200, offset: 0, total: 0 };
+    },
+    ["limit", "offset"]
   );
 
   const references: Endpoint = {

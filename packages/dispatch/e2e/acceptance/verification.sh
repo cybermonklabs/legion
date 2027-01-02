@@ -231,10 +231,10 @@ commit_lookalike=2222222222223333333333333333333333333333
 readonly commit_unknown=4444444444444444444444444444444444444444
 
 
-get "/api/v1/projects"
+get "/api/v2/projects?limit=200"
 want_status 200 setup "the projects answer"
 default_repo="$(jq -r --arg p "$project" \
-  'first(.[] | select(.key == $p) | .default_repo // empty) // ""' "$work/body")" ||
+  'first(.items[] | select(.key == $p) | .default_repository // empty) // ""' "$work/body")" ||
   fail setup "read $project's default repository" "$(body)"
 readonly default_repo
 

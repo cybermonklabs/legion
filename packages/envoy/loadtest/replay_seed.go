@@ -94,7 +94,7 @@ func runReplaySeed(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	if err := checkStackAt(ctx, ep, "/api/v1/projects"); err != nil {
+	if err := checkStack(ctx, ep); err != nil {
 		return err
 	}
 	pool, err := workerPool(ctx, pgURL, *workers)
@@ -191,7 +191,7 @@ func (s *replaySeeder) run(ctx context.Context, plans []seedIssuePlan) error {
 	defer close(stop)
 
 	if _, err := s.write(ctx, seedWrite{kind: "project-create", step: "project", logged: s.b.State.Project,
-		method: "POST", path: "/api/v1/projects", w: who{person: seedPerson},
+		method: "POST", path: "/api/v2/projects", w: who{person: seedPerson},
 		body: jsonBody(map[string]any{"key": s.b.State.Project, "name": s.b.State.Project}),
 		ok:   []int{http.StatusConflict}}); err != nil {
 		return err

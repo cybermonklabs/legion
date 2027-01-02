@@ -1,5 +1,4 @@
 import type { AuthenticatedUser } from "@legion/contracts";
-import type { Result } from "../../../web/src/api/paths";
 import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
 import { pinnedIssues } from "./issues";
 import { myInbox, myReplies } from "./threads";
@@ -26,16 +25,22 @@ export const shellEndpoints: readonly Endpoint[] = [
     ["approver"]
   ),
   getEndpoint("/api/v1/me/agents/state", () => ({})),
-  getEndpoint("/api/v1/projects", (world) =>
-    world.projects.map(({ key, name }): Result<"/api/v1/projects", "get">[number] => ({
-      created_at: world.at,
-      gated_steps: [],
-      key,
-      name,
-      open_asks: 0,
-      proven_sessions: false,
-      rank_revision: 0,
-    }))
+  getEndpoint(
+    "/api/v2/projects",
+    (world) => ({
+      items: world.projects.map(({ key, name }) => ({
+        created_at: world.at,
+        gated_steps: [],
+        key,
+        name,
+        open_asks: 0,
+        proven_sessions: false,
+      })),
+      limit: 200,
+      offset: 0,
+      total: world.projects.length,
+    }),
+    ["limit", "offset"]
   ),
   getEndpoint(
     "/api/v1/issues",

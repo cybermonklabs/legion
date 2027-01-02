@@ -311,7 +311,7 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
   const traffic = watchApiRequests(page);
   const architecture = "/projects/CORE/architecture";
   const treePath = `/api/v2${architecture}`;
-  const sourcesPath = `/api/v1${architecture}-sources`;
+  const sourcesPath = `/api/v2${architecture}-sources?limit=200&offset=0`;
   const architectureReads = () =>
     traffic.requests
       .filter(({ method, path }) => method === "GET" && /\/architecture(?:[-/?]|$)/.test(path))
@@ -945,9 +945,9 @@ test("a project with no architecture source answers the read, so its pages make 
       }
     });
 
-    const read = await page.request.get("/api/v1/projects/CORE/architecture-sources");
+    const read = await page.request.get("/api/v2/projects/CORE/architecture-sources");
     expect(read.status()).toBe(200);
-    expect(await read.json()).toEqual([]);
+    expect(await read.json()).toMatchObject({ items: [], total: 0 });
 
     await page.goto(`/issues/${issue.key}`);
     await expect(await openIssueDetails(page)).toBeVisible();

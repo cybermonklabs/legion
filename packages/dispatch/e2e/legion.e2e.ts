@@ -21,7 +21,7 @@ test("the Settings page names a project's Legion daemon @legion", async ({ brows
     const saved = page.waitForResponse(
       (response) =>
         response.request().method() === "PUT" &&
-        response.url().endsWith(`/api/v1/projects/${LEGION_PROJECT}/legion/daemon`)
+        response.url().endsWith(`/api/v2/projects/${LEGION_PROJECT}/legion/daemon`)
     );
     await page.getByRole("button", { name: "Save Legion daemon" }).click();
     expect((await saved).status()).toBe(200);
@@ -43,7 +43,7 @@ test("the Settings page refuses a state URL that is not a daemon's, and its Remo
 
   try {
     const refusal = await fetch(
-      new URL(`/api/v1/projects/${LEGION_PROJECT}/legion/daemon`, baseUrl),
+      new URL(`/api/v2/projects/${LEGION_PROJECT}/legion/daemon`, baseUrl),
       {
         body: JSON.stringify({ state_url: bad }),
         headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
@@ -62,7 +62,7 @@ test("the Settings page refuses a state URL that is not a daemon's, and its Remo
     page.on("request", (request) => {
       if (
         request.method() === "PUT" &&
-        request.url().endsWith(`/api/v1/projects/${LEGION_PROJECT}/legion/daemon`)
+        request.url().endsWith(`/api/v2/projects/${LEGION_PROJECT}/legion/daemon`)
       ) {
         wrote = true;
       }
@@ -77,7 +77,7 @@ test("the Settings page refuses a state URL that is not a daemon's, and its Remo
     const removed = page.waitForResponse(
       (response) =>
         response.request().method() === "DELETE" &&
-        response.url().endsWith(`/api/v1/projects/${LEGION_PROJECT}/legion/daemon`)
+        response.url().endsWith(`/api/v2/projects/${LEGION_PROJECT}/legion/daemon`)
     );
     await page
       .getByRole("button", { name: `Remove the Legion daemon of ${LEGION_PROJECT}` })
