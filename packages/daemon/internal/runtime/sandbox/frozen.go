@@ -79,7 +79,7 @@ func (r *Runtime) DeleteIssuePod(ctx context.Context, issue, end string) (string
 			return failed(errors.New(why))
 		}
 	}
-	if _, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd: ownEnd{uid: pod.UID, end: end + endedByDaemon}}); err != nil {
+	if _, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd: ownEnd{uid: pod.UID, end: end + endedByDaemon}}, false); err != nil {
 		return failed(err)
 	}
 	r.log.Warn("sandbox runtime: ended the pod of an issue on request", "sandbox", name, "pod", pod.UID, "node", pod.Spec.NodeName, "end", end)
@@ -112,7 +112,8 @@ func (r *Runtime) endFrozenPod(ctx context.Context, s *sandbox, pod *corev1.Pod)
 	if err := r.recordPodFailure(ctx, s, pod, runtime.PodFailure{Frozen: true}, silent); err != nil {
 		return nil, fmt.Errorf("record that it did not answer: %w", err)
 	}
-	ended, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd: ownEnd{uid: pod.UID, end: silent.Error() + endedByDaemon}, counted: r.countsPod(s)})
+	ended, err := r.suspendOver(ctx, s, pod,
+		frozenEnd{ownEnd: ownEnd{uid: pod.UID, end: silent.Error() + endedByDaemon}, counted: r.countsPod(s)}, false)
 	if err != nil {
 		return nil, err
 	}
