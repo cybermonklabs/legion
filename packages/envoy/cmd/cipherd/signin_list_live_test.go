@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/signinends"
 	"github.com/sjawhar/envoy/signinends/signinendstest"
 )
 
@@ -31,8 +31,42 @@ func signInListSettings(address string) []string {
 func startSignInService(t *testing.T) (service *signinendstest.Service, address string) {
 	t.Helper()
 	service = signinendstest.New("h1")
-	service.Hold = time.Second
+	service.Hold, service.Kinds = time.Second, signinlist.Kinds()
 	return service, service.Start(t)
+}
+
+// listed is somebody whose session an end of kind closes, and another one whose session it leaves. named is the
+// record as the service writes it, which keeps the capitals of a person's address.
+func (s *rightsStand) listed(t *testing.T, kind string) (holder, other rightHolder, named func(token string) string) {
+	t.Helper()
+	recordOf := func(token string) string { return s.recordOf(t, kind, token) }
+	name := "listed-" + kind
+	switch kind {
+	case "token", "credential":
+		return s.login(t, name, "first-machine"), s.login(t, name, "second-machine"), recordOf
+	case "signin":
+		holder, other = s.signIn(t, name, "listed-account"), s.signIn(t, name, "listed-account")
+		return holder, other, func(string) string {
+			return valueOf[string](t, s.cutStand, `select id::text from person_signins where thumbprint = $1`, holder.thumbprint(t))
+		}
+	case "person":
+		holder = s.login(t, name, "first-machine")
+		return holder, s.login(t, "beside-"+name, "second-machine"), func(string) string { return strings.ToUpper(holder.person) }
+	case "service":
+		holder = rightHolder{rightsStand: s, key: proofKey(t), asks: func(session string) url.Values {
+			return machineForm(mintMachineToken(t, s.google, s.googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName), session)
+		}}
+		return holder, s.login(t, name, "second-machine"), func(token string) string {
+			_, answer := newPlainBroker(s.brokers[0].Addr).introspect(t, token, s.apiToken)
+			service, _ := answer["service"].(string)
+			if service == "" {
+				t.Fatalf("the session acts for no service: %v", answer)
+			}
+			return service
+		}
+	}
+	t.Fatalf("no session of this test has a record of the kind %q", kind)
+	return holder, other, nil
 }
 
 func TestAnEndAtTheSignInServiceIsCutWithinTenSeconds(t *testing.T) {
@@ -42,17 +76,27 @@ func TestAnEndAtTheSignInServiceIsCutWithinTenSeconds(t *testing.T) {
 	for _, broker := range s.brokers {
 		broker.AwaitRecord(t, signInListCounts, nil)
 	}
-	for _, kind := range []string{"token", "credential"} {
-		t.Run("a-"+kind, func(t *testing.T) {
+	for _, kind := range signinlist.Kinds() {
+		t.Run("a-"+string(kind), func(t *testing.T) {
 			t.Parallel()
-			login, other := s.login(t, "listed-"+kind, "first-machine"), s.login(t, "listed-"+kind, "second-machine")
-			session, beside := login.enters(t, "ses_listed_"+kind), other.enters(t, "ses_beside_listed_"+kind)
-			record := s.recordOf(t, kind, session.token)
-			s.requireCut(t, kind, signinlist.Cause, func() { service.End(signinends.Kind(kind), record) }, []rightSession{session}, beside)
-			if rows := valueOf[int](t, s.cutStand, `select count(*) from nats_cuts where kind = $1 and record = $2`, kind, record); rows != 1 {
+			holder, other, named := s.listed(t, string(kind))
+			session, beside := holder.enters(t, "ses_listed_"+string(kind)), other.enters(t, "ses_beside_listed_"+string(kind))
+			record := named(session.token)
+			ended := time.Now()
+			service.End(kind, record)
+			requireCutInTime(t, session.conn, ended, session.name)
+			s.requireLogged(t, "session/"+session.name, signinlist.Cause, session.server)
+			conn, err := session.signInAt(session.url, session.token)
+			session.requireRefused(t, signedIn{conn: conn, err: err}, "by the token that ended")
+			const ofTheEnd = `select count(*) from nats_cuts where kind = $1 and lower(record) = lower($2)`
+			testwait.WithinPolling(t, soon, 50*time.Millisecond, "the end of the "+string(kind)+" to be finished", func() bool {
+				return valueOf[int](t, s.cutStand, ofTheEnd+` and finished_at is not null`, string(kind), record) > 0
+			})
+			s.requireStays(t, beside.conn, beside.since, beside.name)
+			if rows := valueOf[int](t, s.cutStand, ofTheEnd, string(kind), record); rows != 1 {
 				t.Errorf("two copies that read the list wrote %d rows of one end, want 1", rows)
 			}
-			other.enters(t, "ses_beside_listed_"+kind)
+			other.enters(t, beside.name)
 		})
 	}
 }

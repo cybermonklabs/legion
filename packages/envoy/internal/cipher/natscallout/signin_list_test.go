@@ -18,14 +18,6 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-func TestEachKindOfTheSignInListIsAConnectionsLabel(t *testing.T) {
-	t.Parallel()
-	require.Len(t, signinlist.Kinds(), 7)
-	for _, kind := range signinlist.Kinds() {
-		require.True(t, IsLabelKind(string(kind)), kind)
-	}
-}
-
 func TestASessionRestsOnTheSignInList(t *testing.T) {
 	t.Parallel()
 	unread := errors.New("the login's database gives no answer")

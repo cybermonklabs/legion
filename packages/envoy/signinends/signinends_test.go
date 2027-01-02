@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
@@ -548,51 +549,98 @@ func TestAPositionThatTheServiceRefusesIsAGapOrADoubt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c := &consumer{stored: signinends.Start{Position: at(2), Asked: asked}}
-			_, err := c.read(t, &scripted{restart: &signinends.RestartError{Reason: "refused", Latest: row.latest}, malformed: "a page"})
+			_, err := c.read(t, &scripted{restart: &signinends.RestartError{Reason: "refused\x00\xff", Latest: row.latest}, malformed: "a page"})
 			require.ErrorIs(t, err, signinends.ErrBroken)
 			require.Equal(t, row.want, c.replies[0].Step)
+			require.NotContains(t, c.replies[0].Why, "\x00")
+			require.True(t, utf8.ValidString(c.replies[0].Why), "no database stores %q", c.replies[0].Why)
 		})
 	}
 }
 
-func TestAReplyWithALongerRecordIDIsRefusedWhole(t *testing.T) {
+func TestAnEntryThatNobodyCanStorePutsTheListInDoubtAndKeepsTheOtherEnds(t *testing.T) {
 	t.Parallel()
-	for name, most := range map[string]string{
-		"one byte each":  strings.Repeat("a", signinends.MaxRecordID),
-		"two bytes each": strings.Repeat("\u00e9", signinends.MaxRecordID/2),
-		"escapes":        signinendstest.RecordID("s", strings.Repeat(`"`, (signinends.MaxRecordID-8)/2)),
+	most := strings.Repeat("a", signinends.MaxRecordID)
+	record := func(id string) func(*signinends.Entry) { return func(entry *signinends.Entry) { entry.RecordID = id } }
+	for name, row := range map[string]struct {
+		damage func(*signinends.Entry)
+		fits   bool
+		why    string
+	}{
+		"2048 bytes":                    {record(most), true, ""},
+		"2048 bytes of two each":        {record(strings.Repeat("\u00e9", signinends.MaxRecordID/2)), true, ""},
+		"2047 bytes with escapes":       {record(signinendstest.RecordID("s", strings.Repeat(`"`, (signinends.MaxRecordID-8)/2))), true, ""},
+		"2049 bytes":                    {record(most + "a"), false, "the record of entry 4 has an ID of 2049 bytes, and the most is 2048"},
+		"2050 bytes of two each":        {record(strings.Repeat("\u00e9", signinends.MaxRecordID/2+1)), false, "the record of entry 4 has an ID of 2050 bytes, and the most is 2048"},
+		"no record":                     {record(""), false, "the record of entry 4 has an ID that is empty or no text"},
+		"a zero byte in the record":     {record("token\x004"), false, "the record of entry 4 has an ID that is empty or no text"},
+		"damaged text in the record":    {record("token\xff4"), false, "the record of entry 4 has an ID that is empty or no text"},
+		"no entry ID":                   {func(entry *signinends.Entry) { entry.ID = "" }, false, "entry 4 has an ID that is empty or no text"},
+		"a zero byte in the entry's ID": {func(entry *signinends.Entry) { entry.ID = "e\x004" }, false, "entry 4 has an ID that is empty or no text"},
 	} {
-		for _, id := range []string{most, most + "a"} {
-			t.Run(fmt.Sprintf("%s, %d bytes", name, len(id)), func(t *testing.T) {
-				t.Parallel()
-				require.GreaterOrEqual(t, len(id), 2048)
-				long := entries(3)
-				long[0].RecordID = id
-				follows, page := at(3), signinends.Page{Position: at(3), Entries: append(entries(1, 2), long...), Last: true}
-				known := &signinends.UnsupportedKindError{Count: 1, Known: long}
-				for what, row := range map[string]struct {
-					client *scripted
-					start  signinends.Start
-					fits   string
-				}{
-					"the changes":     {&scripted{changes: signinends.Changes{Position: follows, Entries: long}, malformed: "a page"}, signinends.Start{Position: at(2)}, "current [3] at 3"},
-					"a page":          {&scripted{changes: signinends.Changes{Position: follows}, pages: []signinends.Page{page}}, signinends.Start{}, "whole [1 2 3] at 0"},
-					"the known kinds": {&scripted{unknown: known}, signinends.Start{Position: at(2)}, "unknown [3] at 0"},
-				} {
-					c := &consumer{stored: row.start}
-					steps, err := c.read(t, row.client)
-					if len(id) == 2048 {
-						require.Equal(t, row.fits, steps[0], what)
-						require.Equal(t, id, c.replies[0].Ends[len(c.replies[0].Ends)-1].RecordID)
-						continue
-					}
-					require.ErrorIs(t, err, signinends.ErrBroken, what)
-					require.Equal(t, []string{"doubted [] at 0"}, steps, what)
-					require.Equal(t, "the record of entry 3 has an ID of 2049 bytes, and the most is 2048", c.replies[0].Why)
-					require.Equal(t, row.start.Position, c.stored.Position)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			after := entries(3, 4, 5)
+			row.damage(&after[1])
+			whole := signinends.Page{Position: at(5), Entries: slices.Concat(entries(1, 2), after), Last: true}
+			for what, reads := range map[string]struct {
+				client *scripted
+				start  signinends.Start
+				fits   string
+				stops  []string
+			}{
+				"the changes": {
+					&scripted{changes: signinends.Changes{Position: at(5), Entries: after}, pages: []signinends.Page{whole}},
+					signinends.Start{Position: at(2)}, "current [3 4 5] at 5", []string{"whole [3 5] at 0", "doubted [] at 0", "whole [1 2 3 5] at 0"},
+				},
+				"the changes after a doubt": {
+					&scripted{changes: signinends.Changes{Position: at(5), Entries: after}, pages: []signinends.Page{whole}},
+					signinends.Start{Position: at(2), Broken: true, Doubted: "h1"}, "whole [1 2 3 4 5] at 0", []string{"whole [3 5] at 0", "whole [1 2 3 5] at 0"},
+				},
+				"a page": {
+					&scripted{changes: signinends.Changes{Position: at(5)}, pages: []signinends.Page{whole}},
+					signinends.Start{}, "whole [1 2 3 4 5] at 0", []string{"whole [1 2 3 5] at 0", "doubted [] at 0"},
+				},
+				"the first of two pages": {
+					&scripted{changes: signinends.Changes{Position: at(5)}, pages: []signinends.Page{
+						{Position: at(5), Entries: slices.Concat(entries(1, 2), after[:2]), Next: signinends.Cursor{At: at(5), After: 4}}, {Position: at(5), Entries: after[2:], Last: true},
+					}},
+					signinends.Start{}, "whole [1 2 3 4 5] at 0", []string{"whole [1 2 3 5] at 0", "doubted [] at 0"},
+				},
+				"the known kinds": {
+					&scripted{unknown: &signinends.UnsupportedKindError{Count: 1, Known: after}},
+					signinends.Start{Position: at(2)}, "unknown [3 4 5] at 0", []string{"unknown [3 5] at 0", "doubted [] at 0"},
+				},
+			} {
+				c := &consumer{stored: reads.start}
+				steps, err := c.read(t, reads.client)
+				if row.fits {
+					require.Equal(t, reads.fits, steps[0], what)
+					continue
 				}
-			})
-		}
+				require.ErrorIs(t, err, signinends.ErrBroken, what)
+				require.Equal(t, reads.stops, steps, what)
+				require.Contains(t, err.Error(), row.why, what)
+				for _, reply := range c.replies {
+					if reply.Step == signinends.Doubted {
+						require.Equal(t, row.why, reply.Why, what)
+					}
+				}
+				require.Equal(t, reads.start.Position, c.stored.Position, what)
+			}
+		})
+	}
+}
+
+func TestAWholeListWithoutAHistoryIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, history := range []string{"", "h\x002"} {
+		place := signinends.Position{History: history, Number: 1, EntryID: "e1"}
+		c := &consumer{stored: signinends.Start{Position: at(2), Broken: true, Asked: asked}}
+		steps, err := c.read(t, &scripted{changes: signinends.Changes{Position: at(2)}, pages: []signinends.Page{{Position: place, Entries: entries(1), Last: true}}})
+		require.ErrorIs(t, err, signinends.ErrBroken)
+		require.Equal(t, []string{"doubted [] at 0"}, steps)
+		require.Equal(t, "h1", c.replies[0].History, "the doubt is about the history that was applied")
 	}
 }
 

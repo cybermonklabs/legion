@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -487,6 +488,60 @@ func TestTheSweepDeletesTheListsFinishedRowsAndNoneOfTheBroker(t *testing.T) {
 		('binding', 'open', $1, null)`, signinlist.Cause)
 	require.NoError(t, s.Sweep(t.Context()))
 	require.Equal(t, []string{"of the broker", "today", "open"}, value[[]string](t, s, `select array_agg(record order by number) from nats_cuts`))
+}
+
+func TestAnEndThatFindsNoConnectionStopsTheList(t *testing.T) {
+	t.Parallel()
+	for kind, parts := range map[signinends.Kind][]string{
+		"binding":      {"ses_example", "7"},
+		"registration": {"pod", "0f7c1c0e-pod", "ses_example", "row-1"},
+	} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+			service.Kinds = signinlist.Kinds()
+			following(t, s, service)
+			service.End("token", "token-1")
+			service.End(kind, parts...)
+			require.Error(t, read(t, s, service))
+			require.LessOrEqual(t, standing(t, s).Left, time.Duration(0), "the end of a "+string(kind)+" passes by, and its connections stay")
+			require.Equal(t, []string{"token token-1 signin_list"}, cuts(t, s))
+		})
+	}
+}
+
+func TestAnEndedPersonIsFoundWhateverTheCapitalsOfTheEnd(t *testing.T) {
+	t.Parallel()
+	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+	following(t, s, service)
+	service.End("person", "Some.Person@Example.com")
+	service.End("service", "Example-Fleet")
+	require.NoError(t, read(t, s, service))
+	require.True(t, standing(t, s, signinlist.Record{Kind: "person", ID: "some.person@example.com"}).Ended, "the person gets in")
+	require.Equal(t, []string{"person some.person@example.com signin_list", "service Example-Fleet signin_list"}, cuts(t, s))
+}
+
+func TestAnEntryThatTheTablesRefuseStopsTheListAndKeepsTheOtherEnds(t *testing.T) {
+	t.Parallel()
+	for name, record := range map[string]string{"no record": "", "a zero byte": "token\x002", "damaged text": "token\xff2", "too long": strings.Repeat("a", signinends.MaxRecordID+1)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+			following(t, s, service)
+			service.End("token", "token-1")
+			service.End("token", record)
+			service.End("signin", "signin-3")
+			want := []string{"token token-1 signin_list", "signin signin-3 signin_list"}
+			for range 2 {
+				require.ErrorIs(t, read(t, s, service), signinends.ErrBroken)
+				require.Equal(t, want, cuts(t, s))
+				require.LessOrEqual(t, standing(t, s).Left, time.Duration(0), "sessions still get in")
+			}
+			service.End("token", "token-4")
+			require.ErrorIs(t, read(t, s, service), signinends.ErrBroken)
+			require.Equal(t, append(want, "token token-4 signin_list"), cuts(t, s), "an end that came after the doubt")
+		})
+	}
 }
 
 func TestAnUnknownKindOnTheFirstPageStoresTheKnownEnds(t *testing.T) {

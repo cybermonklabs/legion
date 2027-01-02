@@ -24,10 +24,12 @@ const UnknownKind signinends.Kind = "room"
 
 // Service is the list and what a test does to it. It is a signinends.Client itself, and Start also serves it
 // over HTTP. Hold is how long Changes waits for an entry while there is none, and PageSize is the most entries
-// of a page. Set both before the first request.
+// of a page. Kinds are those that the program names, and nil is each but UnknownKind. Set them before the first
+// request.
 type Service struct {
 	Hold     time.Duration
 	PageSize int
+	Kinds    []signinends.Kind
 
 	mu       sync.Mutex
 	history  string
@@ -156,8 +158,10 @@ func (s *Service) follows(after signinends.Position) error {
 	return s.fault
 }
 
-func unknown(entries []signinends.Entry) error {
-	known := slices.DeleteFunc(slices.Clone(entries), func(entry signinends.Entry) bool { return entry.Kind == UnknownKind })
+func (s *Service) unknown(entries []signinends.Entry) error {
+	known := slices.DeleteFunc(slices.Clone(entries), func(entry signinends.Entry) bool {
+		return entry.Kind == UnknownKind || s.Kinds != nil && !slices.Contains(s.Kinds, entry.Kind)
+	})
 	if len(known) == len(entries) {
 		return nil
 	}
@@ -188,7 +192,7 @@ func (s *Service) Changes(ctx context.Context, after signinends.Position) (signi
 		return signinends.Changes{}, err
 	}
 	entries := slices.Clone(s.entries[after.Number:])
-	if err := unknown(entries); err != nil {
+	if err := s.unknown(entries); err != nil {
 		return signinends.Changes{}, err
 	}
 	if s.skips && len(entries) > 0 {
@@ -214,7 +218,7 @@ func (s *Service) Snapshot(_ context.Context, from signinends.Cursor) (signinend
 	}
 	end := min(from.After+int64(s.PageSize), at.Number)
 	entries := slices.Clone(s.entries[from.After:end])
-	if err := unknown(entries); err != nil {
+	if err := s.unknown(entries); err != nil {
 		return signinends.Page{}, err
 	}
 	return signinends.Page{
