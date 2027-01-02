@@ -49,6 +49,7 @@ import (
 type listenerDeps struct {
 	sides             *roleSides
 	lists             *roleLists
+	roleCleanup       *roleCleanup
 	roleSendsTooLarge *metrics.Counter
 
 	client                       *bus.Client
@@ -969,6 +970,7 @@ func main() {
 	server := newHTTPServer(mux, storeRequestWaitOr(10*time.Second))
 	fatal := make(chan error, 2)
 	serve := func(listener net.Listener) {
+		// arch: receives id=frontdoor-listener at="Envoy listener" from="Other outside services" via="HTTP and WebSocket through a load balancer or Tailscale TCP forwarding, or TCP with a PROXY header" crosses="forwarded listener API, webhook, and relay requests" direction="two-way" when="targetGroupArn or tailnet"
 		if err := server.Serve(listener); err != http.ErrServerClosed {
 			fatal <- err
 		}
@@ -981,6 +983,7 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
+	// arch: sends id=listener-broker-nats-admission in="Envoy listener" to="Secrets broker" via="NATS (authorization callout)" crosses="Listener service credentials and the broker's access decision" direction="two-way" when="NATS_SERVICE_TOKEN_FILE or NATS_SERVICE_GOOGLE_AUDIENCE"
 	client := connectListener(cfg, edge, instance, logger, start)
 	startingClient.Store(&startingListener{client: client, consumerNames: cfg.ConsumerNames})
 	starting := context.Background()
@@ -1213,9 +1216,6 @@ func main() {
 			return session.OpenSessionRegistry(starting, conn, sessionOptions...)
 		})
 	})
-	if sides != nil {
-		sides.sessions = sessions
-	}
 
 	logger.Info("session record lifetime resolved; a session record is dropped this long after its last write",
 		slog.String("ttl", sessions.TTL().String()),
@@ -1593,7 +1593,8 @@ func main() {
 	kvLoopsDone := []<-chan struct{}{startKeptRoleWalks(passesCtx, walksDelivery, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval))}
 	if sides != nil {
-		kvLoopsDone = append(kvLoopsDone, sides.follow(passesCtx))
+		ready.roleCleanup = newRoleCleanup(ready, logger)
+		kvLoopsDone = append(kvLoopsDone, sides.follow(passesCtx), ready.roleCleanup.start(passesCtx))
 	}
 	if ciStore != nil {
 		kvLoopsDone = append(kvLoopsDone, startCIRepairs(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))

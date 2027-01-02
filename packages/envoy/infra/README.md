@@ -97,6 +97,9 @@ The update fails before starting the listener if an existing bucket has a differ
 Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
 Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
 For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
+These five stores need 109 GiB on each server, and `maxFileStoreGb` is 9 by default.
+Set it to 109, and add room for the log and for every other store there.
+Below 109 the component refuses `topology.stores` and says how many bytes the stores need.
 The job runs with `--set one`, so it also makes the readers of those stores, and fan-out's readers of the log where the log stands.
 On a new hub the listener makes the log after this job, and fan-out makes no reader itself.
 So run the job again once the log stands, with `pulumi up --replace '<urn>'`.
@@ -110,7 +113,16 @@ The task role needs the matching AWS role-token policy and the broker's `topolog
 The topology grant covers the stores listed by `envoy-infra topology list --json --set one`, and the update of `ENVOY_NOTIFICATIONS`.
 Use the dedicated bucket operator for the copied listener buckets.
 
-Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
+Give `aws:Dispatch` the NATS address and one identity of its own at the message servers.
+For a broker-backed hub, set `natsAudience` and `ownReplyInbox`.
+Dispatch then signs in as its task role, with a token that its task keeps current.
+Register `dispatch/<component name>/*` with its task role's ARN in the broker's `BROKER_NATS_SERVICES` before you set `natsAudience`.
+The broker compares the whole ARN, and you know it before the role exists: `arn:aws:iam::<account>:role<iamPath><namePrefix><component name>-task-role`.
+Without the input `iamPath`, the path is `/<component name>/`, so the role of a Dispatch called `dispatch` is `arn:aws:iam::<account>:role/dispatch/dispatch-task-role`.
+The output `taskRoleArn` holds it.
+As for a listener with `natsAudience`, outbound web identity federation has to be on in the AWS account, and the broker needs `BROKER_AWS_OIDC_ISSUER` and `BROKER_NATS_AWS_AUDIENCE`.
+Write no user and password into `natsUrl` or `nativeNatsUrls` then: the component refuses them, since Dispatch would sign in with them and never with its role.
+For a seeded Dispatch, set `natsSeedSecretArn` to a separate Secrets Manager seed and omit `natsAudience`.
 Use the `SecretVersion` resource's `secretArn` output if this update creates the Dispatch seed.
 Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
 The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
@@ -188,7 +200,7 @@ Keep the store directory under `/data`, retain client port `4222` and monitor po
 The component exposes no monitor port through its service.
 Use the monitor on `127.0.0.1:8222` from inside the NATS task with ECS Exec when `ecsExec` is enabled.
 Check the total rendered authorization size against the [ECS task-definition limit](docs/nats-hub.md#the-hubs-users).
-For an existing authorization file with `notifications.>` in `publish.allow`, add `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier` to `publish.deny`.
+For an existing authorization file with `notifications.>` in `publish.allow`, add `notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` and `notifications.envoy.mailbox.role.*.hold.barrier` to `publish.deny`.
 Use the [NATS grant guide](docs/nats-hub.md#the-hubs-users) to check broader custom rules for the other required denies.
 
 For a TLS WebSocket endpoint in the VPC, configure `websocket` and an AWS Certificate Manager certificate for its hostname.
@@ -328,6 +340,7 @@ Do these steps in this order:
 | `natsAudience` | Required | The audience of the token that both logins present: the one the auth service accepts |
 | `instructionsFrom` | None | The time from which instructions and controls for agents are copied, as RFC 3339. Without it none is |
 | `quietCopies` | 1 | How many copies may be open at once for sessions that had none for a while |
+| `sourceCheck` | `false` | Whether fan-out leaves out a message whose stated source may not stand on its subject. Read `ENVOY_FANOUT_SOURCE_CHECK` in [fan-out's settings](../cmd/fanout/README.md#settings) before you turn it on |
 | `replicas` | 2 | From 1 to 8, since fan-out has eight slices |
 | `cpu`, `memory` | `2`, `8Gi` | What a replica asks for, which is also its limit |
 | `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces whose pods may scrape a replica |
@@ -381,6 +394,7 @@ An entry in one of them holds back no server and no note of the other set.
 The auth service has to be of this release or a later one, because it gives the operator the rights.
 An auth service of this release does not serve the account layout `native` yet, so on such servers the command waits for a later one.
 While a writer hold stands, or the auth service cannot read whether one does, the operator may not end a note.
+The command needs the same right to know whether a note stands.
 Do not run the command while a writer hold stands.
 
 Run it between 08:00Z and 01:30Z.
@@ -418,11 +432,13 @@ Four things are different from a hub in Kubernetes:
   The note goes when this server shows the right messages, or shows that they ended by age.
   Where it shows a wrong message, [no server holds the messages](#no-server-holds-the-messages).
 - The command writes no entry, so the parts below on entries do not apply.
-  Where a line says `repair its store` of a server, give that server an empty store, wait until it has the same messages as the others, and run the command again.
-  Without such a line every server keeps its store, also one that showed a wrong message, since one of them can hold the last copy.
+  Where a line says `repair its store` of a server, run the command once more, because fan-out can have written another note since.
+  Give the server an empty store only if this run says `repair its store` of it too, and a server that showed everything right leads at its end.
+  Such a run prints a line `<store>: <server> leads` for each store that has a note.
+  Wait until the repaired server has the same messages as the others, and run the command again.
+  Every other server keeps its store, also one that showed a wrong message, since it can hold the last copy.
 - Each run asks every server again, also one that showed a wrong message before.
-  At the end of a run a server that showed everything right leads.
-  Where none did, or the run ended early, restart no server, and run the command again.
+  Where no server leads at the end of a run, or the run ended early, restart no server, and run the command again.
 
 ### What an answer means
 
@@ -434,7 +450,7 @@ Four things are different from a hub in Kubernetes:
 | `nothing is known of` | The server did not take the lead or did not answer, or `envoy-lacking-servers` names it |
 
 The last lines say what became of each note, and the exit code is 0 only when no note counts any more.
-The command reads the notes at one server, which can be behind the others: if the alert goes on after an exit code of 0, run it once more.
+Fan-out can write a note after the command has read them all: if the alert goes on after an exit code of 0, run it once more.
 
 | The command says of a note | What to do |
 | --- | --- |
@@ -442,13 +458,15 @@ The command reads the notes at one server, which can be behind the others: if th
 | `counts for nothing` | Nothing. The note is about a store that was replaced since, and stops no slice |
 | `stays: the noted messages are not at <server>` | That server lacks messages. [Repair it](#repair-a-server-that-lacks-messages) only where the command names it, by its entry or by a line that says `repair its store`. Otherwise every server keeps its disk, since this one can hold the last copy of another message |
 | `stays: nothing is known of <server>` | Bring the server back, and run the command again |
-| `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. It is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
+| `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first, but repair no server while [a line forbids it](#repair-a-server-that-lacks-messages). The entry is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
 | `stays: its messages ended by age at some servers alone` | Run the command again after some minutes |
 | `stays: no server has the noted messages` | [No server holds the messages](#no-server-holds-the-messages) |
 | `stays: another line says what kept the run from its end` | Put right what that line names, and run the command again |
 | `stays: run the command again: it was written anew` | Fan-out has found an older loss. Run the command again |
-| `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Leave the note, and ask the owner of fan-out |
-| `every note stays` | The command could not check any note, and the line says why, for example a wrong name in `--servers`. Put that right, and run the command again |
+| `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Repair no server, leave the note, and ask the owner of fan-out |
+| `stays: its note has a form that this release does not know` | Repair no server, and run the command of fan-out's own release |
+| `it is unknown whether sign.<slice> holds a note` | Repair no server. Where the line says `Permissions Violation`, the login may not read or write `sign.<slice>`: give it an operator's rights, or wait until the writer hold ends. Otherwise the servers did not answer, or the leader did not confirm what they showed. Run the command again |
+| `every note stays` | The command could not check any note, and the line says why, for example a wrong name in `--servers`, or an address of the note's servers that leads to a server that stands alone. Put that right, and run the command again |
 | `every note of these servers stays` | The same, for the notes of one set of servers |
 
 ### Repair a server that lacks messages
@@ -459,24 +477,33 @@ The entry has the streams, the numbers of the messages and the servers that show
 From then on the command gives this server no lead, and keeps the note.
 
 No program takes this entry out: a comparison of the servers counts messages, and can find a server with a wrong message equal to the others.
-So the way out is yours:
+So the way out is yours.
 
-1. Give the server a new disk, and wait until it has the same messages as the others.
-2. Take the entry out, in the namespace of this server:
+The command names no server where none is known to be better than the others.
+That is so where no server shows the right message, and where each one that answers lacks a message that another has.
+It also names none that can hold the last copy of another note's message.
+That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note or not tell which store it is about.
+Repair no server then, not even one that has an entry from an earlier run.
+The command's own entry stays then.
+
+Where the command names a server:
+
+1. Run the command once more, right before the repair.
+   Fan-out can have written another note since, and this server can hold the last copy of that note's message.
+   This run names the server by its entry only, and exits with 1, because the note stays as long as the entry stands.
+   Go on only if the run printed a line `<store>: <server> leads` for each store that has a note.
+   It must also have printed none of `it is unknown whether`, `has a form that this release does not know` and `nothing shows whether its store is a present one`.
+   Otherwise repair no server, put right what the run says, and begin again with this step.
+2. Give the server a new disk, and wait until it has the same messages as the others.
+3. Take the entry out, in the namespace of this server:
 
    ```sh
    kubectl -n <namespace> patch configmap envoy-lacking-servers --type json -p \
      '[{"op":"remove","path":"/data/person.fanout-sign.<server>"}]'
    ```
 
-3. Run the command again. It removes the note when all three servers show the right message.
-
-The command names no server where none is known to be better than the others.
-That is so where no server shows the right message, and where each one that answers lacks a message that another has.
-It also names none that can hold the last copy of another note's message.
-That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note or not tell which store it is about.
-Repair no server then, not even one that has an entry from an earlier run: every one keeps its disk until the command can read every note and names it.
-The command's own entry stays then.
+4. Run the command again.
+   It removes the note when all three servers show the right message.
 
 ### The command's own entry
 

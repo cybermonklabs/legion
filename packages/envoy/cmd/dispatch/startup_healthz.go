@@ -80,6 +80,7 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 	healthzPath.Handle(mux, healthzHandler(database, clock.Real(), d, nats, publisher, fileStore, commit, announcer,
 		issuers, reads))
 	readyzPath.HandleFunc(mux, readyzHandler(database, nats.outbox, nats.access))
+	// arch: receives id=kube-dispatch-probe at="Dispatch server" from="Kubernetes" via="Kubernetes exec, then HTTP over container loopback" crosses="Kubelet runs curl in the Dispatch container and uses its result for startup, liveness and readiness" direction="two-way"
 	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)

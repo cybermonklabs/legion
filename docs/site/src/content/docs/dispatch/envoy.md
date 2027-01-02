@@ -644,7 +644,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   copy sent to a session because it follows the thread carries `follows_thread: true` beside the
   event, and the session's card says why it got the comment and how to leave.
   A session leaves a thread with `dispatch unfollow --comment <id>` (`DELETE
-  /api/v1/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
+  /api/v2/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
   thread's later replies, their edits and deletes, the edit and delete of its first comment, and,
   where the session wrote that first comment, the thread's resolution and reopening no longer
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
@@ -2599,7 +2599,19 @@ envoy-infra buckets create: refused: a bucket named is there with other copies o
 `down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
 
 NATS keeps the event stream and Envoy's key-value buckets in the `envoy-single-node_nats-data`
-volume. A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
+volume. It forces each message it stores to disk before it answers the sender, so a stored message
+is still there after the machine lost power. The setting is `sync_interval: always` in
+`single-node.nats.conf`, beside the Compose file, and each of these writes waits for the disk. A
+setup that ran an earlier Compose file gets it with its next `up`, which starts NATS anew on the
+same volume, with its messages.
+
+NATS reads `single-node.nats.conf` from the checkout at each start, also when Docker or the machine
+starts again. Without that file NATS doesn't start, so keep the checkout where it is, and run the
+`up` command again after you move it. After you change its version, run the `up` command and then
+`docker compose -f single-node.compose.yml restart nats`: `up` alone leaves NATS on the old settings
+where only the text of that file changed.
+
+A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
 session still running; once NATS is back, each session shows what was sent to it, or published on
 a topic it follows that the stream keeps, while NATS was down
 ([Messages a session missed](#messages-a-session-missed)). A running session renews its

@@ -846,6 +846,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
 					return original, err
 				}
+				// arch: sends id=listener-agent-mail in="Envoy listener" to="Agents (their plugins and worker shim)" via="NATS (Core and JetStream) or the listener WebSocket relay" crosses="Direct messages, role messages, and topic events sent by agents" when="ENVOY_NATS_URL or ENVOY_INBOUND=listener on the agent"
 				return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
 			}
 			var handed *legionHandedOff
@@ -1774,12 +1775,11 @@ func writeHolderUnchecked(w http.ResponseWriter, logger *logging.Logger, role, h
 }
 
 func holderNamed(ctx context.Context, r *http.Request, d *listenerDeps, holderID string) (bool, error) {
-	named, err := edgeScopeOf(r, nil).namesHolderConfirmed(ctx, d.sessions, holderID)
-	if err != nil || !named || holderID == "" {
-		return named, err
+	scope := edgeScopeOf(r, nil)
+	if holderID == "" {
+		return scope == nil, nil
 	}
-	hidden, err := d.privateProjects.holdOf(r).hidesSession(d.sessions, d.known, holderID)
-	return !hidden, err
+	return sessionShown(ctx, d, scope, d.privateProjects.holdOf(r), holderID)
 }
 
 func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
@@ -3203,7 +3203,7 @@ func (d *listenerDeps) registerSession(
 		}
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, narrowed, notice, move, mutation, admissionPrincipal, admissionKey, asked, checks...)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, narrowed, hold.scopeIsUnknown(), notice, move, mutation, admissionPrincipal, admissionKey, asked, checks...)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -3282,7 +3282,7 @@ func (d *listenerDeps) registerPass(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
-	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects session.TokenProjects, brokerToken bool, narrowed int64,
+	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects session.TokenProjects, brokerToken bool, narrowed int64, scopeUnknown bool,
 	notice *registrationGap,
 	move *registrationMove,
 	mutation *interestMutation,
@@ -3335,6 +3335,9 @@ func (d *listenerDeps) registerPass(
 	observeRegistrationBeforeEntryWrite(ctx, body.SessionID)
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
 	entry.AdmissionToken, entry.NarrowedUntil = session.NewAdmissionToken(admissionPrincipal, admissionKey), narrowed
+	if scopeUnknown {
+		entry = entry.WithoutCredential()
+	}
 	if outcome.relayed() && outcome.consumerCreatedAt.IsZero() {
 		entry.MarkConsumerUnconfirmed()
 	}
@@ -3487,6 +3490,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				slog.String("session_id", body.SessionID), slog.Any("warnings", warnings))
 		}
 		for _, left := range registered.leftOut {
+			if hold.hides(left.topic) || slices.ContainsFunc(left.mates, hold.hides) {
+				continue
+			}
 			warnings = append(warnings, left.warning(body.SessionID))
 		}
 		logFilterLeftOutLimited(logger, &registrationLeftOutLogs, body.SessionID, registered.leftOut, leftOutByRegistration)
@@ -3533,6 +3539,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if warning := unwiredRepositoryWarning(warningCtx, d, topic, logger); warning != "" {
 				warnings = append(warnings, warning)
 			}
+		}
+		if hold.scopeIsUnknown() {
+			item.Topics = slices.DeleteFunc(slices.Clone(item.Topics), hold.hides)
 		}
 		return listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer, RoleRefusals: roleEffectRefusals(renewal.SupersededRoles(), statedNames), SubagentDirect: true}, uncaptured, renewal
 	}
@@ -3626,7 +3635,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if rule != nil && held.err != nil && !unavailable {
 				return fmt.Errorf("%w (%v)", errSessionHeld, held.err)
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			return unboundRecordAuthority(r, hold, admission)
 		})
 		refuseUnproven := func(err error) {
 			if errors.Is(err, errRegistrationContinuity) {
@@ -3717,6 +3729,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				}
 			}
 			hold.renewThroughOutage(ctx, d.sessions, rule, present, renewHeldRoles)
+			d.roleCleanup.note(hold)
 			hold.answerRepositoryOutage(w, r, refusals, err)
 		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
@@ -3771,6 +3784,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				if superseded {
 					attrs = append(attrs, slog.Bool("superseded", true))
 				} else if hold.private != nil {
+					d.roleCleanup.note(hold)
 					if refusal := dropRefusedStored(ctx, d, hold, held, body.SessionID, logger); refusal != nil {
 						refusal(w, r, refusals)
 						return
@@ -3805,7 +3819,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			ruled, rule = true, d.registrationRule(r, admission)
 			standing, err = rule.checkRegistered(ctx, d.sessions, body.SessionID, unavailable)
-			return err
+			if err != nil {
+				return err
+			}
+			return unboundRecordAuthority(r, hold, admission)
 		}
 		countFull := sync.OnceFunc(func() { d.checkCounters.Registrations.Inc([2]string{"path", "full"}) })
 		admission, err := bus.OnceMoreAfterRenewal(ctx, d.client, func() (session.Admission, error) {
@@ -3851,6 +3868,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				refuseUnproven(err)
 				return
 			}
+			hold.scopeUnknown = !brokerToken && !mailScope(standing, clk.Now()).known
 		} else {
 			released, err = hold.releaseRefusedRoles(ctx, d.registry)
 		}
@@ -3894,6 +3912,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				refusals.writeStoreError(ctx, w, r, refusal.RegistryUnavailable, fmt.Errorf("session registry unavailable: %w", entryErr.cause), http.StatusServiceUnavailable)
 				return
 			}
+			d.roleCleanup.note(hold)
 			if (errors.Is(err, store.ErrInterestPlanConflict) || errors.Is(err, bus.ErrUnreadableSubject)) && d.registry.InterestUnreadable(ctx, body.SessionID) {
 				renewing := hold
 				if renewing == nil {
@@ -3929,6 +3948,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		if registered.unchanged {
 			d.admitStored(r, body.SessionID)
+			d.roleCleanup.note(hold)
 			if d.afterRegistrationUnlock != nil {
 				d.afterRegistrationUnlock(body.SessionID)
 			}
@@ -3971,6 +3991,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		d.admitStored(r, body.SessionID)
+		d.roleCleanup.note(hold)
 		if d.afterRegistrationUnlock != nil {
 			d.afterRegistrationUnlock(body.SessionID)
 		}
@@ -4253,6 +4274,7 @@ func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, top
 // route writes, however it writes it.
 func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {
 	v1 := privateRoutes{mux: refusalCheckedRoutes{mux}, deps: d}
+	// arch: receives id=agent-envoy-registration at="Envoy listener"
 	v1.Handle(subscribeRoute, d.records.registrationRoute(subscribeHandler(d, machineID, logger)))
 	v1.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -4325,6 +4347,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.HandleFunc("/v1/roles/", roleGetHandler(d, logger))
 	v1.HandleFunc("/v1/registry/", sessionEntryHandler(d))
 	v1.HandleFunc(sessionSuccessorsPattern, sessionSuccessorsHandler(d, logger))
+	// arch: receives id=daemon-envoy-roles at="Envoy listener"
 	v1.HandleFunc("/v1/legion/agents", legionAgentsHandler(d, logger))
 	v1.HandleFunc("/v1/legion/agents/sessions/", legionAgentSessionHandler(d, logger))
 	v1.HandleFunc("/v1/legion/agents/roles/", legionAgentRoleHandler(d))
@@ -4334,10 +4357,17 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), rowChanged, logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger, d.checkCounters, d.privateProjects, d.known, d))
+	// arch: receives id=agent-envoy-lookups at="Envoy listener"
+	// arch: receives id=dispatch-envoy-agent-queries at="Envoy listener"
 	v1.Handle("/v1/sessions", sessionsHandler(d))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
+	// arch: receives id=agent-envoy-relay at="Envoy listener"
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
+	// arch: receives id=agent-envoy-send at="Envoy listener"
+	// arch: receives id=dispatch-envoy-send at="Envoy listener"
+	// arch: receives id=broker-listener-http-wake at="Envoy listener"
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
+	// arch: receives id=daemon-envoy-state at="Envoy listener"
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkWaitHandler(d, logger, currentCheckWait(d.client)))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {

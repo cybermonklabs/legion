@@ -40,6 +40,7 @@ export function preloadableLazy(load: () => Promise<RouteComponent>): Preloadabl
   let loaded: RouteComponent | undefined;
   const preload = (): Promise<RouteComponent> => {
     if (loading === undefined) {
+      // arch: sends id=web-shell in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Application HTML and front-end assets" direction="two-way"
       loading = load();
       loading.then(
         (page) => {

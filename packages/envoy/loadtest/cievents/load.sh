@@ -17,7 +17,8 @@ SETTLE_SECONDS=60
 LISTENER_BIN=
 RETENTION=interest
 RATES=$HERE/rates-e1-intake.json
-USAGE="usage: load.sh [--smoke | --answers N [--passes N]] [--listener-bin PATH] [--retention interest|limits] [rates.json]"
+ROUND_TRIP=700us
+USAGE="usage: load.sh [--smoke | --answers N [--passes N]] [--listener-bin PATH] [--retention interest|limits] [--round-trip DURATION] [rates.json]"
 while [ "$#" -gt 0 ]; do
   case $1 in
     --smoke) SMOKE=1 ;;
@@ -36,6 +37,11 @@ while [ "$#" -gt 0 ]; do
       RETENTION=$2
       shift
       ;;
+    --round-trip)
+      [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
+      ROUND_TRIP=$2
+      shift
+      ;;
     -*) echo "$USAGE" >&2; exit 2 ;;
     *) RATES=$1 ;;
   esac
@@ -47,6 +53,7 @@ NATS_URL=nats://127.0.0.1:14222
 NATS_URLS=nats://127.0.0.1:14222,nats://127.0.0.1:14223,nats://127.0.0.1:14224
 LISTENER_URL=http://127.0.0.1:19020
 DISPATCH_URL=http://127.0.0.1:19031
+RELAY=127.0.0.1:19432
 SECRET=ci-events-test-secret
 PIDS=()
 DPID=
@@ -56,8 +63,16 @@ SAMPLER=
 
 unknown() { printf 'UNKNOWN: %s\n' "$*" >&2; exit 2; }
 failed() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+READ_AT_END=0
+readings() {
+  local sent
+  mapfile -t sent < <(sent_files)
+  "$DATA/bin/replay" readings -nats "$NATS_URL" -memory "$OUT/nats-memory.jsonl" -phases "$OUT/phases.tsv" -out "$OUT/readings.json" "${sent[@]}" ||
+    echo "the readings that judge nothing were not made"
+}
 cleanup() {
   local p
+  [ "$READ_AT_END" = 0 ] || readings || :
   for p in "${PIDS[@]}"; do kill "$p" 2> /dev/null || :; done
   for p in "${PIDS[@]}"; do wait "$p" 2> /dev/null || :; done
 }
@@ -70,7 +85,7 @@ if [ -z "$LISTENER_BIN" ] && [ -z "$LISTENER_ROOT" ]; then
 fi
 : "${DISPATCH_TEST_DATABASE_URL:?the Job must name its PostgreSQL server in DISPATCH_TEST_DATABASE_URL}"
 [ -f "$RATES" ] || unknown "rates file not found: $RATES"
-for cmd in go curl jq psql python3 tar sha256sum; do command -v "$cmd" > /dev/null || unknown "missing $cmd"; done
+for cmd in go curl jq openssl psql python3 tar sha256sum; do command -v "$cmd" > /dev/null || unknown "missing $cmd"; done
 case $DATA in *"'"* | *$'\n'*) unknown "DATA cannot hold a quote or a newline" ;; esac
 mkdir -p "$OUT" "$DATA"
 [ ! -e "$DATA/run-started" ] || unknown "$DATA was used by another run; set DATA to a new directory"
@@ -198,9 +213,41 @@ DATABASE=$(URL="$DISPATCH_TEST_DATABASE_URL" python3 -c 'import os, re, sys; pri
 pg_url_run "$DISPATCH_TEST_DATABASE_URL" psql -v ON_ERROR_STOP=1 -X -c "CREATE DATABASE $DBNAME" -c "SELECT version()" -c "SHOW max_connections" > "$OUT/database-create.txt"
 [ "$(pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 -c 'SELECT current_database()')" = "$DBNAME" ] ||
   unknown "DISPATCH_TEST_DATABASE_URL leads to another database than the run's own, $DBNAME; a dbname in its query does that"
+read -r DATABASE_SERVER RELAYED < <(URL="$DATABASE" python3 -I - "$RELAY" << 'PY'
+import os, sys
+from urllib.parse import urlsplit
+url = urlsplit(os.environ['URL'])
+user = url.netloc.rpartition('@')
+print('%s:%d' % (url.hostname, url.port or 5432), url._replace(netloc=user[0] + user[1] + sys.argv[1]).geturl())
+PY
+)
+"$DATA/bin/replay" relay -listen "$RELAY" -to "$DATABASE_SERVER" -trip "$ROUND_TRIP" > "$OUT/relay.log" 2>&1 &
+PIDS+=("$!")
+ready=0
+for _ in $(seq 1 60); do
+  if grep -q '^ready$' "$OUT/relay.log"; then ready=1; break; fi
+  sleep 1
+done
+[ "$ready" = 1 ] || unknown "the relay to the database did not start; see $OUT/relay.log"
+trip_through() {
+  "$DATA/bin/replay" trip -database "$1" -through "$(pg_url_without_password "$RELAYED")" -trip "$ROUND_TRIP" -when "$2" -out "$OUT/round-trips.jsonl"
+}
+measure_trip() { pg_url_run "$DATABASE" trip_through "$1" >> "$OUT/round-trips.log" 2>&1; }
+trip_holds() { measure_trip "$1" || unknown "the relay does not add $ROUND_TRIP to a round trip; see $OUT/round-trips.log"; }
+trip_holds start
+
+(cd "$ENVOY" && "$DATA/bin/replay" window -rates "$RATES" -out "$DATA") || unknown "the rates file gives no merge window"
+WINDOW_REPOS=$(paste -sd, "$DATA/repositories.txt")
+GITHUB_APP=()
+if [ -z "$ANSWERS" ]; then
+  (umask 077 && openssl genrsa -out "$DATA/app-key.pem" 2048 2> /dev/null) || unknown "openssl could not make the GitHub App's key"
+  GITHUB_APP=(DISPATCH_APP_CLIENT_ID=ci-events-app DISPATCH_APP_ID=2 DISPATCH_APP_PEM_B64="$(cat "$DATA/app-key.pem")"
+    DISPATCH_GITHUB_API_BASE=http://127.0.0.1:9)
+fi
 start_dispatch() {
   env -i PATH="$PATH" HOME="$DATA/home" XDG_CONFIG_HOME="$DATA/home/.config" XDG_CACHE_HOME="$DATA/home/.cache" \
-    XDG_DATA_HOME="$DATA/home/.local/share" TMPDIR="$DATA/tmp" DATABASE_URL="$DATABASE" DISPATCH_AGENT_TOKEN="$AGENT_KEY" \
+    XDG_DATA_HOME="$DATA/home/.local/share" TMPDIR="$DATA/tmp" DATABASE_URL="$RELAYED" DISPATCH_AGENT_TOKEN="$AGENT_KEY" \
+    "${GITHUB_APP[@]}" DISPATCH_MERGE_WINDOW_REPOS="$WINDOW_REPOS" DISPATCH_MERGE_WINDOW_WORKER_URL=http://127.0.0.1:9 \
     DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=19031 DISPATCH_SERVER_URL="$DISPATCH_URL" DISPATCH_WEB_DIST="$DATA/web" \
     ENVOY_URL="$LISTENER_URL" ENVOY_TOKEN="$LISTENER_KEY" NATS_URLS="$NATS_URLS" ENVOY_MACHINE_ID=dispatch-local \
     "$ENVOY/scripts/serve-dispatch.sh" "$DATA/bin/dispatch" >> "$OUT/dispatch.log" 2>&1 &
@@ -224,6 +271,21 @@ forget_pid() {
 }
 start_dispatch
 cp "$DATA/dispatch-ci.json" "$OUT/dispatch-ci-start.json"
+pg_url_run "$DATABASE" psql -X -q -v ON_ERROR_STOP=1 > "$OUT/window.txt" << SQL || unknown "the merge window's rows could not be stored; see $OUT/window.txt"
+BEGIN;
+CREATE TEMP TABLE pulls (repo text, number int, head text) ON COMMIT DROP;
+CREATE TEMP TABLE checks (name text) ON COMMIT DROP;
+\copy pulls FROM '$DATA/pulls.tsv'
+\copy checks FROM '$DATA/checks.txt'
+INSERT INTO merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+  SELECT DISTINCT repo, 'main', repeat('b', 40), (SELECT array_agg(name) FROM checks), now() FROM pulls;
+INSERT INTO pull_request_heads (repo, number, head_sha, head_ref, base_ref, state) SELECT repo, number, head, 'head-' || number, 'main', 'open' FROM pulls;
+INSERT INTO pull_request_window_facts (repo, number, head_sha) SELECT repo, number, head FROM pulls;
+COMMIT;
+ANALYZE pull_request_heads;
+ANALYZE pull_request_window_facts;
+SELECT count(*) AS open_pull_requests FROM pull_request_heads;
+SQL
 
 "$DATA/bin/replay" observe -nats "$NATS_URL" -out "$OUT/copies.jsonl" > "$OUT/observe.log" 2>&1 &
 OBSERVER=$!
@@ -299,12 +361,25 @@ stop_sampler() {
 }
 phase() { printf '%s' "$1" > "$PHASE_FILE"; mark "$1" "$2"; }
 run_phase() {
-  local name=$1 rates=$2 sent=$3
+  local name=$1 rates=$2 sent=$3 first
   shift 3
+  first=$(awk -v name="$name" '$1 == name { print $2 }' "$DATA/heads.tsv")
   (cd "$ENVOY" && "$DATA/bin/replay" replay -url "$LISTENER_URL/webhook/github" -secret-file "$DATA/secret" \
-    -corpus "$DATA/corpus/background.jsonl" -rates "$rates" -phase "$name" -sent "$sent" "$@")
+    -corpus "$DATA/corpus/background.jsonl" -rates "$rates" -phase "$name" -first-head "${first:-0}" -sent "$sent" "$@")
 }
 start_sampler
+sample_memory() {
+  local i mem
+  while :; do
+    for i in 0 1 2; do
+      mem=$(curl -fsS --max-time 10 "http://127.0.0.1:$((18222 + i))/varz" | jq -e .mem) || mem=null
+      printf '{"time":"%s","server":%s,"mem":%s}\n' "$(date -u +%FT%T.%NZ)" "$i" "$mem" >> "$OUT/nats-memory.jsonl"
+    done
+    sleep 60
+  done
+}
+sample_memory 2> "$OUT/nats-memory.log" &
+PIDS+=("$!")
 
 python3 - "$RATES" "$DATA/minute-rates.json" << 'PY'
 import json, math, sys
@@ -345,6 +420,24 @@ cat "$OUT/minute-sent.jsonl" "$OUT/control-good.jsonl" > "$OUT/smoke-sent.jsonl"
 
 verify_with() { "$DATA/bin/replay" verify -sent "$2" -copies "$OUT/copies.jsonl" -database "$1"; }
 verify_once() { pg_url_run "$DATABASE" verify_with "$1" > "$2" 2>&1; }
+heads_of() { awk -v names=" $* " 'index(names, " " $1 " ") { heads += $3 } END { print heads + 0 }' "$DATA/heads.tsv"; }
+views_stand() {
+  local least=$1 heads behind
+  for _ in $(seq 1 24); do
+    read -r heads behind < <(pg_url_run "$DATABASE" psql -X -qAt -F ' ' -v ON_ERROR_STOP=1 << 'SQL'
+SELECT count(DISTINCT p.head_sha), count(*) FILTER (WHERE NOT EXISTS (SELECT FROM pull_request_event_window_checks v
+  WHERE v.repo = w.repo AND v.number = p.number AND v.head_sha = p.head_sha AND ci_window_evidence_current(v.repo, v.head_sha, v.settlement)))
+FROM merge_window_repositories w
+JOIN pull_request_heads p ON p.repo = w.repo AND p.state = 'open'
+JOIN ci_head_evidence e ON e.repo = lower(w.repo) AND e.head_sha = p.head_sha;
+SQL
+    ) || unknown "the merge window's views could not be read"
+    printf '%s\t%s of %s heads with CI evidence\t%s views not current\n' "$(date -u +%FT%T.%NZ)" "$heads" "$least" "$behind" >> "$OUT/views.txt"
+    [ "$heads" -ge "$least" ] && [ "$behind" = 0 ] && return 0
+    sleep 5
+  done
+  return 1
+}
 verified=0
 for _ in $(seq 1 24); do
   if verify_once "$OUT/smoke-sent.jsonl" "$OUT/minute-verify.log"; then verified=1; break; fi
@@ -355,13 +448,35 @@ if verify_once "$OUT/control-sent.jsonl" "$OUT/control-verify.log"; then failed 
 [ "$(grep -c '^MISMATCH ' "$OUT/control-verify.log")" = 1 ] &&
   grep -q "^MISMATCH delivery $BAD_GUID (check_run): answered status 401" "$OUT/control-verify.log" ||
   failed "the control's verify did not report the one 401 of $BAD_GUID alone; see $OUT/control-verify.log"
+[ -n "$ANSWERS" ] || views_stand "$(heads_of minute control)" || failed "the merge window's views of the one-minute run's heads are not written; see $OUT/views.txt"
+
+sent_files() {
+  local phase
+  for phase in minute control 1x 10x 1x-after offline live; do
+    [ ! -s "$OUT/$phase-sent.jsonl" ] || printf '%s\n' "$OUT/$phase-sent.jsonl"
+  done
+}
+load_is_right() {
+  local files
+  mapfile -t files < <(sent_files)
+  "$DATA/bin/replay" heads -window "$DATA/repositories.txt" "${files[@]}" > "$OUT/heads-with-only-a-job.json" ||
+    unknown "the load was wrong: a head of the merge window got only a job, or the heads could not be counted, so the ended waits do not say how many views were written; see $OUT/heads-with-only-a-job.json"
+  cat "$OUT/heads-with-only-a-job.json"
+}
 
 if [ "$SMOKE" = 1 ]; then
+  load_is_right
+  curl -fsS --max-time 10 -o "$OUT/metrics-smoke.txt" "$DISPATCH_URL/metrics" || unknown "Dispatch's metrics could not be read"
+  waits=$(awk '$1 == "envoy_dispatch_ci_intake_view_wait_seconds_count" { print $2 }' "$OUT/metrics-smoke.txt")
+  printf '%s waits for a view counted for %s heads\n' "${waits:-no}" "$(heads_of minute control)" | tee -a "$OUT/views.txt"
+  [ "${waits:-0}" -ge "$(heads_of minute control)" ] || failed "the intake counted ${waits:-no} waits for a view in the one-minute run; see $OUT/metrics-smoke.txt"
+  trip_holds end
   stream_holds "$OUT/stream-end.json" || unknown "the stream's retention, copies, limit or keeper changed during the run; see $OUT/stream-end.json*"
   stop_sampler
   kill "$OBSERVER"
   wait "$OBSERVER" || :
   forget_pid "$OBSERVER"
+  READ_AT_END=1
   printf 'PASS: 60 CI deliveries sent, answered 2xx, one copy each on the stream and each applied or parked once; the control'"'"'s one wrongly signed delivery was answered 401 and verify named it; evidence: %s\n' "$OUT"
   exit 0
 fi
@@ -418,6 +533,7 @@ SQL
     sleep 5
   done
   cat "$OUT/passes.jsonl" "$OUT/quiet-waits.json" "$OUT/answers-waits.json"
+  trip_holds end
   tail -n 1 "$OUT/answer-samples.jsonl"
   stop_sampler
   kill "$OBSERVER"
@@ -436,9 +552,17 @@ fi
 
 for name in 1x 10x 1x-after; do
   phase "$name" start
+  if [ "$name" = 10x ]; then
+    { sleep 60; measure_trip 10x; } &
+    TRIP=$!
+    PIDS+=("$TRIP")
+  fi
   run_phase "$name" "$RATES" "$OUT/$name-sent.jsonl" > "$OUT/$name-replay.log" 2>&1 || failed "phase $name fell short; see $OUT/$name-replay.log"
   phase "$name" end
 done
+TRIP_HELD=1
+wait "$TRIP" || TRIP_HELD=0
+forget_pid "$TRIP"
 
 stop_sampler
 kill "$DPID"
@@ -503,7 +627,21 @@ for _ in $(seq 1 120); do
   sleep 5
 done
 cp "$DATA/dispatch-ci-end.json" "$OUT/dispatch-ci-end.json"
-[ "$drained" = 1 ] || failed "dispatch-ci did not drain within 10 minutes of the last send"
+READ_AT_END=1
+load_is_right
+make_report() {
+  pg_url_run "$DATABASE" psql -X -qAt -F $'\t' -v ON_ERROR_STOP=1 -c "SELECT number, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM pull_request_event_window_checks" \
+    > "$OUT/views-written.tsv" || unknown "the merge window's views could not be read"
+  "$DATA/bin/replay" report -samples "$OUT/samples.jsonl" -phases "$OUT/phases.tsv" -backlog "$OUT/offline-backlog.json" \
+    -stream-max-bytes "$STREAM_MAX_BYTES" -heads "$DATA/heads.tsv" -views "$OUT/views-written.tsv" \
+    -ordinary-per-second "$(jq '[.phases[] | select(.name == "1x")][0].classes | map(.rate) | add | floor' "$RATES")" \
+    -round-trips "$OUT/round-trips.jsonl" -out "$OUT/report.json"
+}
+if [ "$drained" = 0 ]; then
+  stop_sampler
+  make_report || :
+  failed "dispatch-ci did not drain within 10 minutes of the last send"
+fi
 mark drained at
 stop_sampler
 kill "$OBSERVER"
@@ -511,8 +649,10 @@ wait "$OBSERVER" || :
 forget_pid "$OBSERVER"
 cat "$OUT/smoke-sent.jsonl" "$OUT/1x-sent.jsonl" "$OUT/10x-sent.jsonl" "$OUT/1x-after-sent.jsonl" "$OUT/offline-sent.jsonl" "$OUT/live-sent.jsonl" > "$OUT/sent.jsonl"
 verify_once "$OUT/sent.jsonl" "$OUT/verify.log" || failed "verify of every delivery of the run failed; see $OUT/verify.log"
+views_stand "$(heads_of minute control 1x 10x 1x-after offline live)" || failed "the merge window's views of the run's heads are not written; see $OUT/views.txt"
 stream_holds "$OUT/stream-end.json" || unknown "the stream's retention, copies, limit or keeper changed during the run; see $OUT/stream-end.json*"
 
-"$DATA/bin/replay" report -samples "$OUT/samples.jsonl" -phases "$OUT/phases.tsv" -backlog "$OUT/offline-backlog.json" \
-  -stream-max-bytes "$STREAM_MAX_BYTES" -out "$OUT/report.json"
+make_report
+[ "$TRIP_HELD" = 1 ] || unknown "the relay did not add $ROUND_TRIP to a round trip in the 10x phase; see $OUT/round-trips.log"
+trip_holds end
 printf 'PASS: every delivery verified, the signature control, the 10x catch-up and the rebind; evidence: %s\n' "$OUT"

@@ -50,6 +50,7 @@ func TestTheServerServesOnlyAfterTheStepRepairedTheParentStatuses(t *testing.T) 
 	requireRepairBootIssues(t, database, repairBootRepaired())
 	requireRepairBootComments(t, database, "ACME-1")
 	requireRepairRule(t, process, true)
+	waitForEveryOrderPublished(t, database)
 	stopRepairBoot(t, process)
 
 	before := repairBootIssueRecord(t, database)

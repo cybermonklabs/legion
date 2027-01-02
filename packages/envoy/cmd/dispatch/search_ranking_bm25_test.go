@@ -65,7 +65,7 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 		`insert into projects (key, name, default_assignee) values ('RANK', 'Ranking', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('RANK-1', 'RANK', 1, 'Lantern on the harbor wall', '{"kind":"user","id":"alice"}', 'U')`,
 		`insert into comments (issue_key, author, body) values ('RANK-1', '{"kind":"user","id":"alice"}', 'The lantern needs a new wick.')`,
-		`insert into messages (id, issue_key, author, body) values ('`+message+`', 'RANK-1', '{"kind":"user","id":"alice"}', 'The lantern was lit at dusk.')`)
+		`insert into comments (id, issue_key, author, body, moved) values ('`+message+`', 'RANK-1', '{"kind":"user","id":"alice"}', 'The lantern was lit at dusk.', true)`)
 	const noted = "saved-before-the-boot"
 	execForTest(t, session, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 		values ('comment', '`+noted+`', now(), 'comment', '`+noted+`', 'a note', to_tsvector('english', 'a note'))`)
