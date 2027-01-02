@@ -30,9 +30,9 @@ func TestPackagesWithoutTestsAreCompiled(t *testing.T) {
 	h.expect("the repair, and there is a result from before")
 	h.write("lib/more.go", "package lib\n\nfunc More() string { return \"more\" }\n")
 	h.expect("a file more", unitUntested)
-	h.write("new/new.go", "package new\n")
+	h.write("lib/new/new.go", "package new\n")
 	h.expect("a package more", unitUntested)
-	h.write("new/new_test.go", "package new\n\nimport \"testing\"\n\nfunc TestNew(t *testing.T) {}\n")
-	h.expect("it has a test now", unitUntested, "program m/new", "m/new TestNew")
+	h.write("lib/new/new_test.go", "package new\n\nimport \"testing\"\n\nfunc TestNew(t *testing.T) {}\n")
+	h.expect("it has a test now, and of the others there is a result from before", "program m/lib/new", "m/lib/new TestNew")
 	h.expect("no edit, once more")
 }

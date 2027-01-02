@@ -17,7 +17,13 @@ func standIn(t *testing.T, h *host, after, before string) (above string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, came := t.TempDir(), filepath.Join(t.TempDir(), "came")
+	// In the directory above the project something comes and goes, so it lies elsewhere: the engine could not tell either whether another go was there.
+	dir, err := os.MkdirTemp("", "standin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	came := filepath.Join(t.TempDir(), "came")
 	above = filepath.Dir(h.root)
 	text := fmt.Sprintf(`#!/bin/sh
 case "$*" in "list -e -buildvcs"*) (cd %[2]q && %[5]s) ;; esac
