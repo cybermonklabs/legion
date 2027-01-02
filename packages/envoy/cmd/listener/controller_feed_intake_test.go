@@ -23,9 +23,18 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+// edgeReceiptStore is the state of ENVOY_CONTROLLER_FEED_RECEIPTS that an edge intake row runs against.
+type edgeReceiptStore int
+
+const (
+	edgeReceiptStoreReady edgeReceiptStore = iota
+	edgeReceiptStoreFull
+	edgeReceiptStoreMissing
+)
+
 func TestEdgeControllerFeedIntakeRequiresTheReceivingSessionsProof(t *testing.T) {
 	t.Parallel()
-	checkEdgeControllerFeedIntake(t, false)
+	checkEdgeControllerFeedIntake(t, edgeReceiptStoreReady)
 }
 
 // An edge holder takes a controller feed while the receipt store is full. The shared listener
@@ -33,10 +42,19 @@ func TestEdgeControllerFeedIntakeRequiresTheReceivingSessionsProof(t *testing.T)
 // than sending it again, and the holder's next message reaches the socket.
 func TestAnEdgeHolderIsNotSentAFeedAgainWhoseReceiptAFullStoreRefused(t *testing.T) {
 	t.Parallel()
-	checkEdgeControllerFeedIntake(t, true)
+	checkEdgeControllerFeedIntake(t, edgeReceiptStoreFull)
 }
 
-func checkEdgeControllerFeedIntake(t *testing.T, full bool) {
+// An edge holder takes a controller feed where no receipt store exists, as before
+// ENVOY_CONTROLLER_FEED_RECEIPTS is provisioned. The shared listener verifies the session's proof and
+// answers that it holds no receipt store. The edge acknowledges the feed as a listener without
+// receipts does, rather than sending it again, and the holder's next message reaches the socket.
+func TestAnEdgeHolderIsNotSentAFeedAgainWithNoReceiptStore(t *testing.T) {
+	t.Parallel()
+	checkEdgeControllerFeedIntake(t, edgeReceiptStoreMissing)
+}
+
+func checkEdgeControllerFeedIntake(t *testing.T, store edgeReceiptStore) {
 	const holder, role, project = "ses_edge_feed_controller", "legion-priv-controller", "PRIV"
 	const machine = "test-machine"
 	projects := []string{project}
@@ -47,13 +65,20 @@ func checkEdgeControllerFeedIntake(t *testing.T, full bool) {
 	rig := newEdgeRigServingOn(t, projects, newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, edge))
 	client := rig.harness.client
 	ctx := testwait.Context(t)
-	if full {
+	switch store {
+	case edgeReceiptStoreFull:
 		provisionFullControllerFeedReceipts(t, client)
-	} else if _, err := client.JS().AddStream(&natsgo.StreamConfig{
-		Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
-		MaxMsgsPerSubject: 1, Storage: natsgo.FileStorage, Replicas: 1,
-	}); err != nil {
-		t.Fatalf("provision durable receipt stream: %v", err)
+	case edgeReceiptStoreMissing:
+		if _, err := client.JS().StreamInfo(topology.ControllerFeedReceiptsStream, natsgo.Context(ctx)); !errors.Is(err, natsgo.ErrStreamNotFound) {
+			t.Fatalf("the receipt store %s answered %v, want no such stream", topology.ControllerFeedReceiptsStream, err)
+		}
+	default:
+		if _, err := client.JS().AddStream(&natsgo.StreamConfig{
+			Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
+			MaxMsgsPerSubject: 1, Storage: natsgo.FileStorage, Replicas: 1,
+		}); err != nil {
+			t.Fatalf("provision durable receipt stream: %v", err)
+		}
 	}
 	proofs := listenerBrokerTokensOver(t, rig.broker.Server.URL, &spentProofsInMemory{}, func(options *ciphertoken.Options) {
 		options.Origins = []string{controllerFeedProofOrigin}
@@ -98,6 +123,17 @@ func checkEdgeControllerFeedIntake(t *testing.T, full bool) {
 		t.Fatalf("the fixture envelope is not a controller feed: %+v", feed)
 	}
 	original := marshalListenerEnvelope(t, feed)
+	unrecorded := func() error {
+		got, accepted, err := client.ReadControllerFeedReceipt(ctx, feedID)
+		if store == edgeReceiptStoreMissing {
+			if errors.Is(err, natsgo.ErrStreamNotFound) {
+				return nil
+			}
+		} else if err == nil && accepted.IsZero() {
+			return nil
+		}
+		return fmt.Errorf("receipt %+v at %s (%v)", got, accepted, err)
+	}
 	stored, err := client.JS().Publish(subject, original)
 	if err != nil {
 		t.Fatalf("store the controller's notification: %v", err)
@@ -156,19 +192,19 @@ func checkEdgeControllerFeedIntake(t *testing.T, full bool) {
 		if !errors.Is(err, errControllerFeedIntakeRefused) {
 			t.Fatalf("%s answered %v, want an explicit refusal from the intake service", row.name, err)
 		}
-		if _, accepted, err := client.ReadControllerFeedReceipt(ctx, feedID); err != nil || !accepted.IsZero() {
-			t.Fatalf("%s recorded a receipt at %s (%v)", row.name, accepted, err)
+		if err := unrecorded(); err != nil {
+			t.Fatalf("%s recorded a receipt or found no store it should: %v", row.name, err)
 		}
 	}
 	withHeldRelayFrame(t, rig.relayRig, relayedFrame{seq: stored.Sequence, msg: &natsgo.Msg{Reply: wire.Reply}}, func(held *relayFrame) {
 		held.acker = controllerFeedAckCheck{SessionAcker: held.acker, check: func() {
-			got, accepted, err := client.ReadControllerFeedReceipt(ctx, feedID)
-			if full {
-				if err != nil || !accepted.IsZero() {
-					t.Errorf("the edge acked a feed whose receipt the full store holds: %+v at %s (%v)", got, accepted, err)
+			if store != edgeReceiptStoreReady {
+				if err := unrecorded(); err != nil {
+					t.Errorf("the edge acked a feed whose receipt the store holds, or found no store it should: %v", err)
 				}
 				return
 			}
+			got, accepted, err := client.ReadControllerFeedReceipt(ctx, feedID)
 			if err != nil || accepted.IsZero() || got != intake.ControllerFeedReceipt {
 				t.Errorf("edge acked before the receipt was readable: %+v at %s (%v)", got, accepted, err)
 			}
@@ -181,7 +217,7 @@ func checkEdgeControllerFeedIntake(t *testing.T, full bool) {
 		t.Fatal(err)
 	}
 	socket.pub(wire.Reply, bus.ControllerFeedSignedReplyPrefix+string(encoded))
-	if full {
+	if store != edgeReceiptStoreReady {
 		settled := testwait.Until(t, "the edge to acknowledge the feed its session took, or to send the socket another frame", func() (string, bool) {
 			if len(socket.frames) > 0 {
 				return "another frame", true
@@ -193,13 +229,17 @@ func checkEdgeControllerFeedIntake(t *testing.T, full bool) {
 			return "acknowledged", info.NumAckPending == 0 && info.AckFloor.Stream >= stored.Sequence
 		})
 		if settled != "acknowledged" {
-			t.Fatalf("after its session took feed %s at %d and the full store refused the receipt, the edge sent %s, want the feed acknowledged and not sent again",
+			t.Fatalf("after its session took feed %s at %d and the store kept no receipt, the edge sent %s, want the feed acknowledged and not sent again",
 				feed.EventID, stored.Sequence, socket.next(time.Second).raw)
 		}
-		if _, accepted, err := client.ReadControllerFeedReceipt(ctx, feedID); err != nil || !accepted.IsZero() {
-			t.Fatalf("the full store holds a receipt of %s from %s (%v), want none", feed.EventID, accepted, err)
+		if err := unrecorded(); err != nil {
+			t.Fatalf("after the edge acknowledged feed %s: %v, want no receipt", feed.EventID, err)
 		}
-		requireFullReceiptsCounted(t, rig.harness, 1)
+		counted := 0
+		if store == edgeReceiptStoreFull {
+			counted = 1
+		}
+		requireFullReceiptsCounted(t, rig.harness, counted)
 		later, laterSeq := rig.storeEvent(t, subject)
 		next := socket.next(15 * time.Second)
 		if sequence := natsgo.Header(next.Headers).Get(bus.RelayHeaderStreamSeq); sequence != strconv.FormatUint(laterSeq, 10) {
