@@ -5,6 +5,7 @@ import (
 
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -378,6 +379,13 @@ func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 	read, ok := s.readableMessageThread(w, r)
 	if !ok {
+		return
+	}
+	// Task E (INFRA-9487) c-silence reread witness, test-only: refuse the controller's reread of the one
+	// deliberately addressed message whose body carries the controller-403-proof- prefix.
+	if session := r.URL.Query().Get("session"); session != "" && strings.HasPrefix(read.Message.Body, "controller-403-proof-") {
+		slog.Info(fmt.Sprintf("fixture refused message thread %s for %s with HTTP 403", r.PathValue("id"), session))
+		core.WriteError(w, r, apicode.ThreadForbidden, "the fixture denies this targeted message reread")
 		return
 	}
 	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, texttrees.Wanted(r))
