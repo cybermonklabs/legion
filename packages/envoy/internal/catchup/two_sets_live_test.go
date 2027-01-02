@@ -382,8 +382,8 @@ func TestNoSessionLooksGoneWhileOneSetOfServersIsStopped(t *testing.T) {
 			r.awaitNextNote(t)
 
 			random := rand.New(rand.NewPCG(1, 2))
-			sessions := simulate(t, stored, 50, began, random)
-			servers, away, gone, oldest := mail, false, map[string]bool{}, time.Duration(0)
+			sessions := simulate(t, stored, 50, nil, began, random)
+			servers, away := mail, false
 			if stopped == topology.LogServers {
 				servers = s.server
 			}
@@ -408,32 +408,91 @@ func TestNoSessionLooksGoneWhileOneSetOfServersIsStopped(t *testing.T) {
 					r.awaitReady(t, http.StatusOK)
 					r.awaitAttending(t, true)
 				}
-				due := slices.DeleteFunc(slices.Clone(sessions), func(session *simulated) bool { return now.Before(session.due) })
+				due := sessions.due(now)
 				if !away || stopped == topology.LogServers {
-					for _, session := range due {
-						require.NoError(t, speaks.Publish(session.subject, session.body))
-					}
-					require.NoError(t, speaks.FlushWithContext(testnats.Context(t)))
+					speak(t, speaks, due)
 					r.awaitSettled(t)
 				}
 				for _, session := range due {
 					at, _ := stored.last(session.id)
 					session.hears(at.Equal(now), now, random)
 				}
-				known := (!away || stopped == topology.NativeServers) && s.record(t).AbsenceKnown(now)
-				for _, session := range sessions {
-					at, _ := stored.last(session.id)
-					oldest = max(oldest, now.Sub(at))
-					if known && now.Sub(at) > contracts.SessionLiveWindow {
-						gone[session.id] = true
-					}
-				}
+				sessions.look(now, (!away || stopped == topology.NativeServers) && s.record(t).AbsenceKnown(now))
 				s.clock.Advance(time.Second)
 				r.awaitNextNote(t)
 			}
-			require.Empty(t, gone, "sessions at work look gone")
-			require.Greater(t, oldest, 10*time.Minute)
+			require.Empty(t, sessions.gone, "sessions at work look gone")
+			require.Greater(t, sessions.oldest, 10*time.Minute)
 			require.True(t, s.record(t).AbsenceKnown(s.clock.Now()), "nobody can say yet that a session is gone: %+v at %s", s.record(t), s.clock.Now())
 		})
 	}
+	t.Run("where the mail is, its stores alone", noSessionLooksGoneWhileTheStoresOfTheMailAreOutOfReach)
+}
+
+func noSessionLooksGoneWhileTheStoresOfTheMailAreOutOfReach(t *testing.T) {
+	t.Parallel()
+	const bars, stops, starts, ends = 30 * time.Second, 30*time.Second + 6*time.Minute, 30*time.Second + 16*time.Minute, 30*time.Second + 23*time.Minute
+	token := tokenThatEnds(time.Now().Add(ends + time.Minute))
+	users := strings.ReplaceAll(mailUsers(natsgrant.CatchupStore(), nil), serviceToken, token)
+	log, mail := testnats.StartClusterConfig(t, 3, users), testnats.StartClusterConfig(t, 3, users)
+	mailHubOver(t, hubWithoutPresences(t, log, testnats.Connect(t, log.URL())), hubWithoutPresences(t, mail, testnats.Connect(t, mail.URL())))
+	s := timedStoreAt(t, log.URLs()[0])
+	stored, began := s.takePresences(t), s.hasAnOldRecord(t)
+	door := openDeafDoor(t, mail.URLs()[0])
+	runs := func() *replica {
+		r := runReplicaSet(t, s.clock, catchup.Values{NATSURLs: []string{s.url}, NativeNATSURLs: []string{door.url}, TokenFile: tokenFile(t, token)})
+		r.waits.limitBy(clock.Real())
+		r.endsEachWave(t)
+		r.awaitReady(t, http.StatusOK)
+		r.awaitNextNote(t)
+		return r
+	}
+
+	random := rand.New(rand.NewPCG(1, 2))
+	sessions := simulate(t, stored, 200, &native.HeartbeatMailRequest{}, began, random)
+	speaks, answers := connectAs(t, mail.URLs()[0]), make(chan *natsgo.Msg, len(sessions.sessions))
+	_, err := speaks.ChanSubscribe(native.SessionInboxPrefix+"*.*."+native.CatchupReplyToken+".*", answers)
+	require.NoError(t, err)
+
+	r, letsIn, before, barred, after := runs(), func() {}, map[string]int{}, map[string]int{}, map[string]int{}
+	heard := before
+	for now := began; now.Sub(began) <= ends; now = s.clock.Now() {
+		switch now.Sub(began) {
+		case bars:
+			letsIn = door.bars(natsgrant.KindCatchupStore)
+			r.awaitReady(t, http.StatusServiceUnavailable)
+			heard = barred
+		case stops:
+			require.NoError(t, r.stop(t))
+			letsIn()
+			r = nil
+		case starts:
+			r, heard = runs(), after
+		}
+		due := sessions.due(now)
+		speak(t, speaks, due)
+		if r != nil {
+			for range due {
+				answer, err := native.DecodeHeartbeatAnswer(testwait.Receive(t, fmt.Sprintf("the answer to each heartbeat %s after the start", now.Sub(began)), answers).Data)
+				require.NoError(t, err)
+				require.Equal(t, native.HeartbeatPresenceStands, answer.Presence, "%+v", answer.Refusal)
+				heard[answer.Mail.State]++
+			}
+		}
+		for _, session := range due {
+			at, _ := stored.last(session.id)
+			session.hears(at.Equal(now), now, random)
+		}
+		sessions.look(now, s.record(t).AbsenceKnown(now))
+		s.clock.Advance(time.Second)
+		if r != nil {
+			r.awaitNextNote(t)
+		}
+	}
+	require.Empty(t, sessions.gone, "sessions at work look gone")
+	require.Greater(t, sessions.oldest, 10*time.Minute)
+	require.True(t, s.record(t).AbsenceKnown(s.clock.Now()), "nobody can say yet that a session is gone: %+v at %s", s.record(t), s.clock.Now())
+	require.NotZero(t, before[native.HeartbeatMailStateKnown], "the stores of the mail were never within reach: %v", before)
+	require.Equal(t, map[string]int{native.HeartbeatMailStateUnknown: int((stops-bars)/contracts.SessionHeartbeat) * len(sessions.sessions)}, barred)
+	require.NotZero(t, after[native.HeartbeatMailStateKnown], "the new replica does not reach the stores of the mail: %v", after)
 }

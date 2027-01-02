@@ -52,7 +52,14 @@ func startTimedStore(t *testing.T) *timedStore {
 func startTimedStoreFor(t *testing.T, token string) *timedStore {
 	t.Helper()
 	server, url := testnats.StartConfig(t, timedStoreUsers(t, token), nil, true)
-	s := &timedStore{server: server, url: url, admin: connectAs(t, url, comesBack), clock: clocktest.New(time.Now().Truncate(time.Second))}
+	s := timedStoreAt(t, url)
+	s.server = server
+	return s
+}
+
+func timedStoreAt(t *testing.T, url string) *timedStore {
+	t.Helper()
+	s := &timedStore{url: url, admin: connectAs(t, url, comesBack), clock: clocktest.New(time.Now().Truncate(time.Second))}
 	record := "$KV." + native.PresenceBucket + "." + native.ReadServiceKey
 	_, err := s.admin.Subscribe("$JS.API.DIRECT.GET."+presenceStream+"."+record, func(get *natsgo.Msg) { _ = get.RespondMsg(s.last(record)) })
 	require.NoError(t, err)

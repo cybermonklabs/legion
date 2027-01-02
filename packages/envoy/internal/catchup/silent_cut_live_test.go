@@ -289,20 +289,50 @@ type simulated struct {
 	pause       time.Duration
 }
 
-func simulate(t *testing.T, p *presences, sessions int, now time.Time, random *rand.Rand) (all []*simulated) {
+type crowd struct {
+	stored   *presences
+	sessions []*simulated
+	gone     map[string]bool
+	oldest   time.Duration
+}
+
+func simulate(t *testing.T, p *presences, sessions int, mail *native.HeartbeatMailRequest, now time.Time, random *rand.Rand) *crowd {
 	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	c := &crowd{stored: p, gone: map[string]bool{}}
 	for i := range sessions {
 		sid := sessionID(fmt.Sprintf("ses_%d", i))
 		record := presenceOf(sid, "a1")
-		body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: newRequestID(), Presence: &record})
+		body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: newRequestID(), Presence: &record, Mail: mail})
 		require.NoError(t, err)
 		stored := now.Add(-time.Duration(random.Int64N(int64(contracts.SessionHeartbeat))))
 		p.storedAt[string(sid)] = stored
-		all = append(all, &simulated{id: string(sid), subject: heartbeatSubject(t, sid), body: body, due: stored.Add(contracts.SessionHeartbeat), pause: time.Second})
+		c.sessions = append(c.sessions, &simulated{id: string(sid), subject: heartbeatSubject(t, sid), body: body, due: stored.Add(contracts.SessionHeartbeat), pause: time.Second})
 	}
-	return all
+	return c
+}
+
+func (c *crowd) due(now time.Time) []*simulated {
+	return slices.DeleteFunc(slices.Clone(c.sessions), func(session *simulated) bool { return now.Before(session.due) })
+}
+
+func speak(t *testing.T, conn *natsgo.Conn, due []*simulated) {
+	t.Helper()
+	for _, session := range due {
+		require.NoError(t, conn.Publish(session.subject, session.body))
+	}
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+}
+
+func (c *crowd) look(now time.Time, absenceKnown bool) {
+	for _, session := range c.sessions {
+		at, _ := c.stored.last(session.id)
+		c.oldest = max(c.oldest, now.Sub(at))
+		if absenceKnown && now.Sub(at) > contracts.SessionLiveWindow {
+			c.gone[session.id] = true
+		}
+	}
 }
 
 func (s *simulated) hears(answered bool, now time.Time, random *rand.Rand) {
@@ -365,18 +395,15 @@ func TestNoSessionLooksGoneWhereConnectionsDieUnheard(t *testing.T) {
 			}
 
 			random := rand.New(rand.NewPCG(1, 2))
-			sessions := simulate(t, stored, 1000, began, random)
-			gone, tries, missed, silent, oldest := map[string]bool{}, 0, 0, 0, time.Duration(0)
+			sessions := simulate(t, stored, 1000, nil, began, random)
+			tries, missed, silent := 0, 0, 0
 			for now := began; now.Sub(began) < row.lasts; now = s.clock.Now() {
 				for _, r := range replicas {
 					r.live(t, now)
 				}
 				there := slices.DeleteFunc(slices.Clone(replicas), func(r *sickReplica) bool { return r.dead })
-				due := slices.DeleteFunc(slices.Clone(sessions), func(session *simulated) bool { return now.Before(session.due) })
-				for _, session := range due {
-					require.NoError(t, s.admin.Publish(session.subject, session.body))
-				}
-				require.NoError(t, s.admin.FlushWithContext(testnats.Context(t)))
+				due := sessions.due(now)
+				speak(t, s.admin, due)
 				for _, r := range there {
 					r.awaitSettled(t)
 				}
@@ -392,13 +419,7 @@ func TestNoSessionLooksGoneWhereConnectionsDieUnheard(t *testing.T) {
 				if !known {
 					silent++
 				}
-				for _, session := range sessions {
-					at, _ := stored.last(session.id)
-					oldest = max(oldest, now.Sub(at))
-					if known && now.Sub(at) > contracts.SessionLiveWindow {
-						gone[session.id] = true
-					}
-				}
+				sessions.look(now, known)
 				s.clock.Advance(time.Second)
 				for _, r := range replicas {
 					r.awaitNextNote(t)
@@ -412,12 +433,12 @@ func TestNoSessionLooksGoneWhereConnectionsDieUnheard(t *testing.T) {
 				}
 			}
 			t.Logf("%d of %d sessions looked gone; the oldest presence was %s; absence said nothing for %d of %.0f s; %d of %d heartbeats missed a replica that was there; %d losses",
-				len(gone), len(sessions), oldest, silent, row.lasts.Seconds(), missed, tries, losses)
-			assert.Empty(t, gone, "sessions at work look gone")
+				len(sessions.gone), len(sessions.sessions), sessions.oldest, silent, row.lasts.Seconds(), missed, tries, losses)
+			assert.Empty(t, sessions.gone, "sessions at work look gone")
 			if row.seldomThere {
 				assert.True(t, s.record(t).StoredAt.Equal(began), "the service's record says that sessions are gone although hardly a replica is there: %+v", s.record(t))
 			} else {
-				assert.Less(t, oldest, contracts.SessionLiveWindow, "a session at work found nobody for so long")
+				assert.Less(t, sessions.oldest, contracts.SessionLiveWindow, "a session at work found nobody for so long")
 			}
 			if row.lives[0].after+row.lives[0].lasts < catchup.ApartFor {
 				assert.Zero(t, missed, "heartbeats went to connections that had died")
