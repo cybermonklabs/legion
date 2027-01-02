@@ -1183,6 +1183,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	t.Helper()
 	const project = "CAPTURE"
 	const oldRoot = "CAPTURE-869"
+	const outsideRoot = "OTHER-869"
 	const absentRoot = "CAPTURE-868"
 	const independentRoot = "CAPTURE-867"
 	const stoppedSibling = "CAPTURE-866"
@@ -1192,8 +1193,10 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	switch tc.root {
 	case "noroot":
 		rootKey, parentKey = absentRoot, absentRoot
-	case "linkedroot", "boundroot":
+	case "linkedroot":
 		rootParent = oldRoot
+	case "boundroot":
+		rootParent = outsideRoot
 	}
 	if tc.middle != "" {
 		middleKey, childKey, parentKey = writeChild, writeTodo, writeChild
@@ -1476,7 +1479,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	board.issues = make(map[string]dispatch.Issue)
 	show := func(key, status, under string, labelled bool, seq int64) {
 		row := shownUnder(key, status, under, labelled)
-		row.Project, row.LastSeq = project, seq
+		row.Project, row.LastSeq = claim.ProjectOfKey(key), seq
 		if labelled {
 			row.Labels = []string{dispatch.LegionLabel}
 		}
@@ -1563,7 +1566,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 				map[string]any{"by": rootKey, "by_seq": 6, "cause": "label_removed"}))
 		}
 	case "linkedroot", "boundroot":
-		show(oldRoot, "done", "", true, 2)
+		show(rootParent, "done", "", true, 2)
 		if tc.root == "linkedroot" {
 			grand := closedRoot
 			grand.Key, grand.Title, grand.Tree, grand.Parent, grand.RowVersion = oldRoot, oldRoot, oldRoot, nil, 0
@@ -1581,7 +1584,9 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	}
 	board.listed = nil
 	for _, key := range append([]string{childKey}, ancestors...) {
-		board.listed = append(board.listed, summaryOf(board.issues[key]))
+		if row := board.issues[key]; row.Project == project {
+			board.listed = append(board.listed, summaryOf(row))
+		}
 	}
 	if cold {
 		board.listed = append(board.listed, summaryOf(board.issues[oldRoot]))
@@ -1644,7 +1649,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		if key == rootKey && wire.editCommitted.Load() {
 			row = *lateRow
 		}
-		view := dispatch.WorkflowSnapshot{Issue: key, Project: project, Status: row.Status, Open: row.Status != record.DoneStatus, Revision: row.LastSeq,
+		view := dispatch.WorkflowSnapshot{Issue: key, Project: row.Project, Status: row.Status, Open: row.Status != record.DoneStatus, Revision: row.LastSeq,
 			Labeled: row.HandedOver, Admission: dispatch.WorkflowAdmission{Eligible: row.HandedOver}}
 		if key != childKey {
 			// A positional root plan makes admission use the local design gate. The child still has
