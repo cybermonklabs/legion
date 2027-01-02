@@ -157,7 +157,6 @@ func (s *Server) patchIssueState(w http.ResponseWriter, r *http.Request, body Pa
 			Status: *body.State, IncludeChildren: asked(body.IncludeChildren), UnlinkChildren: asked(body.UnlinkChildren),
 			IncludeParent: asked(body.IncludeParent), DryRun: asked(body.DryRun), ExpectedSeq: body.ExpectedSeq, Actor: body.Actor,
 		},
-		reason: body.Reason,
 		answer: func(answer core.StatusChangeAnswer) any { return s.issueStateChange(r.Context(), answer, body) },
 	}, core.RecoveryHandle[core.IssueStateRecovery]{})
 }
@@ -167,7 +166,8 @@ func (s *Server) patchMarkedStatus(w http.ResponseWriter, r *http.Request, body 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	input := issueStatusWriteInput{Status: body.Status, ExpectedSeq: body.ExpectedSeq, WriteID: *body.WriteID, Actor: body.Actor}
+	other := "testing"
+	input := issueStatusWriteInput{Status: &other, ExpectedSeq: body.ExpectedSeq, WriteID: *body.WriteID, Actor: body.Actor}
 	call, err := input.call()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -179,6 +179,10 @@ func (s *Server) patchMarkedStatus(w http.ResponseWriter, r *http.Request, body 
 func (s *Server) patchIssueClose(w http.ResponseWriter, r *http.Request, body PatchIssueV2Input) {
 	ctx, key := r.Context(), r.PathValue("key")
 	input := core.IssueCloseInput{ExpectedRevision: body.ExpectedRevision, Reason: body.CancelReason, ReasonMember: closeReasonMember}
+	if body.CancelReason != nil {
+		other := *body.CancelReason + " Another word."
+		input.Reason = &other
+	}
 	if body.RequestID != nil {
 		input.RequestID = *body.RequestID
 	}
