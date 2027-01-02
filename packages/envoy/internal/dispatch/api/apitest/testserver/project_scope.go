@@ -18,10 +18,10 @@ func (r *BrokerTokenRig) AsPerson(t *testing.T, method, path string, body any) *
 
 func SeedProject(t *testing.T, rig *BrokerTokenRig, key, name string) apitest.ProjectFixture {
 	t.Helper()
-	return seedProjectWith(t, rig, key, name, func(string, string, string) string { return "" })
+	return SeedProjectWith(t, rig, key, name, func(string, string, string) string { return "" })
 }
 
-func seedProjectWith(t *testing.T, rig *BrokerTokenRig, key, name string, plant func(word, what, where string) string) apitest.ProjectFixture {
+func SeedProjectWith(t *testing.T, rig *BrokerTokenRig, key, name string, plant func(word, what, where string) string) apitest.ProjectFixture {
 	t.Helper()
 	created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": name + plant("planted39name", "the name of the project", "projects")})
 	if created.Code != http.StatusCreated {
@@ -83,10 +83,10 @@ func SeededID(t *testing.T, rig *BrokerTokenRig, kind, path string, body any) st
 // retraction admits (refuseRetractionBy), so a retraction by a token proving that session is the
 func SeedCheckResult(t *testing.T, rig *BrokerTokenRig, fixture apitest.ProjectFixture) apitest.ProjectFixture {
 	t.Helper()
-	return seedCheckResultWith(t, rig, fixture, func(string, string, string) string { return "" })
+	return SeedCheckResultWith(t, rig, fixture, func(string, string, string) string { return "" })
 }
 
-func seedCheckResultWith(t *testing.T, rig *BrokerTokenRig, fixture apitest.ProjectFixture, plant func(word, what, where string) string) apitest.ProjectFixture {
+func SeedCheckResultWith(t *testing.T, rig *BrokerTokenRig, fixture apitest.ProjectFixture, plant func(word, what, where string) string) apitest.ProjectFixture {
 	t.Helper()
 	const text = "The server records a result against a check."
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+fixture.Issue, "verification.md",

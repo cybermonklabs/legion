@@ -41,7 +41,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"entry of no priority, and each entry that a limited member reads, leaves out, and labels, the labels its " +
 			"issue carries now (at a cut, as it carried them " +
 			"then), which is empty for an entry with no issue, such as a conversation with an agent or an ask on a " +
-			"project document. To a limited member, the name of a session that they did not sign in is its id. " +
+			"project document. To a limited member, the name of an agent that is not theirs is its id. " +
 			"Entries are newest first by at, ids breaking ties; total counts the " +
 			"entries the query keeps. Dispatch-As-Of gives the time of the answer.",
 		Handler:  (&Server{Server: s}).listMyInboxV2,

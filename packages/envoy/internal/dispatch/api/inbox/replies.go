@@ -65,7 +65,8 @@ const myRepliesPage = `
 const myRepliesPageRows = `
 	),
 	page as (
-		select p.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
+		select p.thread_id, case kept.kind when 'message' then 'comment' else kept.kind end as kind,
+		       kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 		       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread,
 		       kept.version
 		from picked p
@@ -99,7 +100,7 @@ const (
 		order by u.dismissed_at, u.thread_id
 		limit $5`
 	myAgentDismissedForwardCut = `
-		order by d.dismissed_at, d.message_id
+		order by d.dismissed_at, d.comment_id
 		limit $4
 	)`
 )
@@ -139,7 +140,7 @@ func myAgentDismissedForward(head string, before *myRepliesCursor, viewer string
 	if before != nil {
 		query, next = query+myAgentDismissedCursor, 7
 	}
-	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect(viewer)
+	return query + dismissedAbove("d.dismissed_at", "d.comment_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect(viewer)
 }
 
 var myDismissedReachesQuery = `
@@ -149,9 +150,9 @@ var myDismissedReachesQuery = `
 		  and (u.dismissed_at, u.thread_id) >= ($2::text::timestamptz, $3::uuid)
 		  and ` + inboxsql.ThreadVisible("u.project_key", "$4") + `
 	) or exists (
-		select 1 from user_agent_thread_dismissed d
-		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
-		  and case when ` + access.EveryRowSeen("$4") + ` then true else ` + myAgentRootListed("d.message_id", "$4") + ` end
+		select 1 from user_agent_comment_thread_dismissed d
+		where d.login = $1 and (d.dismissed_at, d.comment_id) >= ($2::text::timestamptz, $3::uuid)
+		  and case when ` + access.EveryRowSeen("$4") + ` then true else ` + myAgentRootListed("d.comment_id", "$4") + ` end
 	)`
 
 func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *string, err error) {
@@ -525,7 +526,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	if err := tx.Commit(ctx); err != nil {
 		return myRepliesRows{}, fmt.Errorf("read my replies: %w", err)
 	}
-	if err := s.withholdUntoldTitles(ctx, titles); err != nil {
+	if err := s.withholdHiddenTitles(ctx, titles); err != nil {
 		return myRepliesRows{}, err
 	}
 	response.Rows = append(response.Rows, rows...)
@@ -538,16 +539,15 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	return myRepliesRows{MyRepliesResponse: response, labels: labels}, nil
 }
 
-func (s *Server) withholdUntoldTitles(ctx context.Context, titles map[string]string) error {
-	viewer, limited := core.RestrictedPersonViewer(ctx)
-	if !limited {
+func (s *Server) withholdHiddenTitles(ctx context.Context, titles map[string]string) error {
+	if _, limited := core.RestrictedPersonViewer(ctx); !limited {
 		return nil
 	}
-	told, err := s.ListenerVisibleSessions(ctx, s.Database(), slices.Collect(maps.Keys(titles)), viewer)
+	hidden, err := s.SessionHidden(ctx, s.Database(), slices.Collect(maps.Keys(titles)))
 	if err != nil {
 		return err
 	}
-	maps.DeleteFunc(titles, func(session, _ string) bool { return !told[session] })
+	maps.DeleteFunc(titles, func(session, _ string) bool { return hidden(session) })
 	return nil
 }
 
@@ -888,20 +888,30 @@ func (s *Server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidState, "read_through is required")
 		return
 	}
-	if _, err := parseAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
+	if err := checkAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	var project string
+	var moves bool
+	tx, err := s.beginMarkInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if err := capCutoffs(ctx, tx, input.ReadThrough); err != nil {
+			return err
+		}
+		project, moves, err = lockThreadRead(ctx, tx, actor, r.PathValue("id"), *input.ReadThrough)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	event, err := s.moveThreadReadIn(r.Context(), tx, actor, r.PathValue("id"), *input.ReadThrough)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	var event *model.Event
+	if moves {
+		if event, err = writeThreadReadIn(r.Context(), tx, actor, r.PathValue("id"), project, *input.ReadThrough); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	if event != nil {
 		written, err := s.AppendEvent(r.Context(), tx, *event)
@@ -917,39 +927,31 @@ func (s *Server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, readThrough string) (*model.Event, error) {
+func lockThreadRead(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, readThrough string) (project string, moves bool, err error) {
 	if access.HidesID(ctx, threadID) {
-		return nil, nil
+		return "", false, nil
 	}
 	login := model.CanonicalLogin(actor.ID)
-	var project string
 	var issueKey, artifactID *string
-	err := tx.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		select project_key, issue_key, artifact_id::text from user_threads
 		where login = $1 and thread_id = $2 and `+store.ProjectThreadPartSQL("user_threads"), login, threadID).Scan(&project, &issueKey, &artifactID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return "", false, nil
 	}
 	if err != nil {
-		return nil, err
+		return "", false, err
 	}
 	owner := store.OwnerOf(issueKey, artifactID)
 	if owner == nil {
-		return nil, fmt.Errorf("the caller's user_threads row of thread %s names no issue and no document", threadID)
+		return "", false, fmt.Errorf("the caller's user_threads row of thread %s names no issue and no document", threadID)
 	}
-	var moves bool
 	if err := store.LockOwnerAndRead(ctx, tx, *owner,
 		`select exists (select 1 from user_threads where `+threadReadMoves+`)`,
-		[]any{login, threadID, readThrough}, &moves); err != nil {
-		return nil, err
+		[]any{login, threadID, readThrough}, &moves); err != nil || !moves {
+		return "", false, err
 	}
-	if !moves {
-		return nil, nil
-	}
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
-		return nil, err
-	}
-	return writeThreadReadIn(ctx, tx, actor, threadID, project, readThrough)
+	return project, true, lockInboxProjects(ctx, tx, []string{project})
 }
 
 func writeThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, project, readThrough string) (*model.Event, error) {

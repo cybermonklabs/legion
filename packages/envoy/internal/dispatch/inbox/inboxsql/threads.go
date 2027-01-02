@@ -75,15 +75,7 @@ func MyRepliesPageRestFor(param string) string {
 	return `
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
-	), ` + refs.IssuePriorityTerms + `,
-	message_replies as (
-		select p.thread_id as root_id, m.id, m.created_at, m.author
-		from page p join messages m on m.in_reply_to = p.thread_id
-		where p.kind = 'message'
-		union all
-		select r.root_id, m.id, m.created_at, m.author
-		from message_replies r join messages m on m.in_reply_to = r.id
-	)
+	), ` + refs.IssuePriorityTerms + `
 	select p.thread_id::text, p.kind,
 	       case p.kind
 	         when 'ask' then ` + askrows.ItemRoute + `
@@ -91,32 +83,28 @@ func MyRepliesPageRestFor(param string) string {
 	           when i.key is not null then '/issues/' || i.key || '/comments/' || p.thread_id::text
 	           else '/projects/' || ar.project_key || '/documents/' || ar.slug || '?comment=' || p.thread_id::text
 	         end
-	         else '/issues/' || i.key || '/messages/' || p.thread_id::text
 	       end,
 	       i.key, i.title, i.status::text, ar.project_key, ar.slug, ar.name,
-	       coalesce(a.question, root.body, mroot.body, ''),
-	       coalesce(root.edited_at, mroot.edited_at),
-	       coalesce(root.deleted_at, mroot.deleted_at), coalesce(root.deleted_by, mroot.deleted_by),
+	       coalesce(a.question, root.body, ''),
+	       root.edited_at, root.deleted_at, root.deleted_by,
 	       coalesce(p.last_reply_id, question_write.id)::text, coalesce(p.last_reply_id = a.id, false),
-	       coalesce(rc.author, rm.author, question_write.author),
-	       coalesce(rc.body, rm.body, question_write.question, ''),
-	       coalesce(rc.deleted_at, rm.deleted_at), coalesce(rc.deleted_by, rm.deleted_by),
-	       coalesce(rc.created_at, rm.created_at, p.replied_at, a.created_at, root.created_at, mroot.created_at),
+	       coalesce(rc.author, question_write.author),
+	       coalesce(rc.body, question_write.question, ''),
+	       rc.deleted_at, rc.deleted_by,
+	       coalesce(rc.created_at, p.replied_at, a.created_at, root.created_at),
 	       i.priority, ` + refs.IssuePriorityColumns + `, p.project_key, p.read_through, p.unread,
 	       coalesce(counted.unread_count, 0), coalesce(root.anchor, a.anchor), p.dismissed_at,
-	       p.version, coalesce(a.author, root.author, mroot.author), a.ask_type,
+	       p.version, coalesce(a.author, root.author), a.ask_type,
 	       ` + refs.ScopeColumnByKind(`p.kind`, `p.thread_id`, param) + `,
 	       ` + refs.ScopeColumnByKind(`case
-	         when p.kind = 'message' then 'message'
 	         when p.kind = 'ask' and p.last_reply_id = p.thread_id then 'ask'
 	         else 'comment'
 	       end`, `p.last_reply_id`, param) + `
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the
-	-- whole of comments and messages against the page: at a14's seed that is two scans of 203,080
-	-- comments and two of 20,120 messages, 100 ms of the Inbox read's 154, to answer 1,540 rows
-	-- whose ids it already holds.
+	-- whole of comments against the page: at a14's seed that is two scans of 203,080 comments, to
+	-- answer 1,540 rows whose ids it already holds.
 	--
 	-- The root's created_at is the reply's time on a row with no replied_at, since a row's reply
 	-- time is never null. Such a row is the reader's own row of a thread nobody else has written in,
@@ -137,20 +125,10 @@ func MyRepliesPageRestFor(param string) string {
 		offset 0
 	) root on true
 	left join lateral (
-		select mroot.body, mroot.created_at, mroot.edited_at, mroot.deleted_at, mroot.deleted_by, mroot.author
-		from messages mroot where p.kind = 'message' and mroot.id = p.thread_id
-		offset 0
-	) mroot on true
-	left join lateral (
 		select rc.author, rc.body, rc.created_at, rc.deleted_at, rc.deleted_by
-		from comments rc where p.kind <> 'message' and rc.id = p.last_reply_id
+		from comments rc where rc.id = p.last_reply_id
 		offset 0
 	) rc on true
-	left join lateral (
-		select rm.author, rm.body, rm.created_at, rm.deleted_at, rm.deleted_by
-		from messages rm where p.kind = 'message' and rm.id = p.last_reply_id
-		offset 0
-	) rm on true
 	left join lateral (
 		select count(*)::int as unread_count
 		from (
@@ -165,11 +143,6 @@ func MyRepliesPageRestFor(param string) string {
 			union all
 			select c.created_at, c.author from comments c
 			where p.kind = 'comment' and (c.id = p.thread_id or c.reply_to = p.thread_id)
-			union all
-			select m.created_at, m.author from messages m
-			where p.kind = 'message' and m.id = p.thread_id
-			union all
-			select r.created_at, r.author from message_replies r where r.root_id = p.thread_id
 		) w(created_at, author)
 		where w.created_at > p.read_through
 		  and not (w.author->>'kind' = 'user' and user_threads_login(w.author->>'id') = $1)
@@ -212,24 +185,29 @@ func ThreadVisible(project, viewer string) string {
 }
 
 // SeenConversations is the relation seen_conversations: those of roots, a set of a person's direct
-// messages to agents' sessions, that access.ConversationClause passes. None of them belongs to an issue
-// (MyAgentRootFilter), so that clause is access.PartyClause of the conversation's parties, which this asks
-// once for each set of parties: a person writes to one agent many times, and the clause reads several
-// tables for each agent. roots holds every conversation that the statement asks ConversationSeen
-// about: one that it lacks is answered as not seen.
+// posts to agents' sessions, that access.ConversationClause passes. None of them belongs to an issue
+// (MyAgentRootFilter), so that clause is access.PartyClause of the conversation's parties and
+// access.DirectProjectClause of its first post. This asks the first once for each set of parties: a
+// person writes to one agent many times, and the clause reads several tables for each agent. roots holds
+// every conversation that the statement asks ConversationSeen about: one that it lacks is answered as
+// not seen.
 func SeenConversations(roots, viewer string) string {
 	return `seen_conversations as materialized (
 		` + roots + `,
 		held as materialized (
 			select array_agg(r.root_id) as root_ids, r.parties
-			from (select root_id, ` + access.ConversationPartiesSQL("root_id::text") + ` as parties from roots) r
+			from (select root_id, ` + access.ConversationPartiesSQL("root_id") + ` as parties from roots) r
 			group by r.parties
 		)
-		select unnest(h.root_ids) as root_id from held h where ` + access.PartyClause("h.parties", viewer) + `
+		select passed.root_id from (
+			select unnest(h.root_ids) as root_id from held h where ` + access.PartyClause("h.parties", viewer) + `
+			offset 0
+		) passed
+		where ` + access.DirectProjectClause("passed.root_id", viewer) + `
 	)`
 }
 
-// ConversationSeen limits a person's direct messages to an agent's session to those that the
+// ConversationSeen limits a person's direct posts to an agent's session to those that the
 // statement's SeenConversations holds. A viewer that sees every row reads nothing of it.
 func ConversationSeen(root, viewer string) string {
 	return `case when ` + access.EveryRowSeen(viewer) + ` then true

@@ -33,7 +33,7 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	const held, others, limit, offset = 10_000, 3, 50, 4_000
 	sent := &storetest.SentStatements{}
 	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: storetest.SentStore(t, storetest.Open(t), sent)})
-	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
+	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, served: served}
 	apitest.CreateTestProject(t, rig.handler, countsPublicProject, countsPrivateProject)
 	either := func(ofPrivate, ofPublic string) string {
 		return fmt.Sprintf(`case when n %% 2 = 0 then '%s' else '%s' end`, ofPrivate, ofPublic)
@@ -117,7 +117,7 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		`insert into user_threads (login, thread_id, kind, project_key, read_through, dismissed_at, version) values
 			('alice', '`+laterAsk+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', null, 1), ('alice', '`+ask+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', '2026-01-05T00:00:00.5Z', 4),
 			('bob', '`+ask+`', 'ask', 'MARK', now(), null, 1)`,
-		`insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', '`+message+`', '2026-01-06T00:00:00Z')`,
+		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ('alice', '`+message+`', '2026-01-06T00:00:00Z')`,
 		`insert into user_ask_snooze (login, ask_id, snoozed_until) values
 			('alice', '`+laterAsk+`', '2026-01-07T00:00:00Z'), ('alice', '`+ask+`', '2126-01-07T00:00:00Z'), ('bob', '`+ask+`', now())`)
 	issueMarks := []string{

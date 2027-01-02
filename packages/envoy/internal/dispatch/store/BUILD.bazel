@@ -91,6 +91,16 @@ _GENERATED_SQL = [
 ]
 
 # keep
+_DELIVERY_COLUMNS = [
+    "TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule",
+    "TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue",
+    "TestAnEditBesideAnOpenSettlementPutsNoSentEventBackInTheQueue",
+    "TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits",
+    "TestTheColumnDropRefusesAHeldReaderWithoutPartialChange",
+    "TestTheEventLogHoldsNoDeliveryColumn",
+]
+
+# keep
 _CALIBRATION = ["TestTheNewestBaselineHasACalibrationOfItsOwn"]
 
 # keep: each checks the set of migrations and needs no database, so a new migration must run them in the required ci
@@ -292,6 +302,22 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "store_delivery_columns_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_DELIVERY_COLUMNS),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
     name = "store_one_source_test",
     size = "small",
     timeout = "short",
@@ -417,6 +443,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
         "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
+        "//scripts/dispatch:__pkg__",
     ],
 )
 
@@ -451,6 +478,12 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
+)
+
+# keep
+exports_files(
+    ["testdata/dropped_schema.sql"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # keep

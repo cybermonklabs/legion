@@ -28,7 +28,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"decision for a document ask block, approval for an approval request, otherwise question. The " +
 		"Inbox Type filter draws the thread by that type. A thread with a check-in that is not removed " +
 		"carries it as check_in, and the Type filter draws that thread as a check-in. To a limited member, the name " +
-		"of a session that they did not sign in is its id.",
+		"of an agent that is not theirs is its id.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listMyReplies(arg0, arg1)
 	},

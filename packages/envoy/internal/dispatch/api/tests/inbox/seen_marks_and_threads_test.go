@@ -44,7 +44,7 @@ type seenRig struct {
 	handler  http.Handler
 	database *store.Store
 	deps     core.Deps
-	agentOf  func(t *testing.T, person string, projects ...string) func(method, path string, body any) *httptest.ResponseRecorder
+	served   *testserver.BrokerTokenRig
 	asAgent  func(method, path string, body any) *httptest.ResponseRecorder
 }
 
@@ -68,7 +68,7 @@ func newSeenRigOn(t *testing.T, serving testserver.TestServerOptions) seenRig {
 	apitest.SeedExec(t, database, "the sessions' people", `insert into session_owners (session_id, login) values ($1, 'carol'), ($2, 'alice')`,
 		seenSessions[countsPublicProject], seenSessions[countsPrivateProject])
 	apitest.SeedExec(t, database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
-	return seenRig{handler: handler, database: database, deps: deps, agentOf: served.AgentOf}
+	return seenRig{handler: handler, database: database, deps: deps, served: served}
 }
 
 func (rig seenRig) makePrivate(t *testing.T) {
@@ -96,7 +96,7 @@ func (rig seenRig) send(t *testing.T, method, path string, body any) *httptest.R
 
 func (rig seenRig) agent(t *testing.T) seenRig {
 	t.Helper()
-	rig.asAgent = rig.agentOf(t, seenReader, countsPublicProject)
+	rig.asAgent = rig.served.AgentOf(t, seenReader, countsPublicProject)
 	return rig
 }
 
@@ -169,7 +169,7 @@ func (rig seenRig) issueMessage(t *testing.T, issue, word string) string {
 func (rig seenRig) replyTo(t *testing.T, root string) string {
 	t.Helper()
 	var reply string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select id::text from messages where in_reply_to = $1`, root).Scan(&reply); err != nil {
+	if err := rig.database.Pool.QueryRow(t.Context(), `select id::text from comments where reply_to = $1`, root).Scan(&reply); err != nil {
 		t.Fatalf("read the reply to %s: %v", root, err)
 	}
 	return reply
@@ -177,20 +177,38 @@ func (rig seenRig) replyTo(t *testing.T, root string) string {
 
 func (rig seenRig) direct(t *testing.T, project string) string {
 	t.Helper()
-	return rig.directTo(t, seenSessions[project], seenWords[project])
+	return rig.directTo(t, seenSessions[project], seenWords[project], serviceToken)
 }
 
-func (rig seenRig) directTo(t *testing.T, session, word string) string {
+const serviceToken = "agent-token"
+
+func (rig seenRig) directTo(t *testing.T, session, word, answeredBy string) string {
 	t.Helper()
-	created := apitest.PostAgentMessage(t, rig.handler, session, map[string]any{"body": "Is the " + word + " lit?", "delivery": "aside"}, seenReader)
+	return rig.answered(t, session, word, answeredBy,
+		apitest.PostAgentMessage(t, rig.handler, session, map[string]any{"body": "Is the " + word + " lit?", "delivery": "aside"}, seenReader))
+}
+
+func (rig seenRig) agentAsks(t *testing.T, asking, project, session, word string) string {
+	t.Helper()
+	caller, token := testserver.NewBrokerCaller(t), "token-of-"+asking
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	answer.Session, answer.Person, answer.Projects = asking, seenReader, []string{project}
+	rig.served.Broker.Says(token, answer)
+	request := caller.Presenting(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", token, map[string]any{"body": "Is the " + word + " lit?", "delivery": "aside"})
+	request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+	return rig.answered(t, session, word, serviceToken, rig.served.Serve(request))
+}
+
+func (rig seenRig) answered(t *testing.T, session, word, answeredBy string, created *httptest.ResponseRecorder) string {
+	t.Helper()
 	if created.Code != http.StatusCreated {
-		t.Fatalf("the reader's direct message to %s: %d %s", session, created.Code, created.Body.String())
+		t.Fatalf("the direct message to %s: %d %s", session, created.Code, created.Body.String())
 	}
 	root := apitest.DecodeBody[model.Message](t, created).ID
 	testserver.AwaitIntentsSettled(t, rig.database, root)
-	replied := apitest.BearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+root+"/reply?follow_up=true", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, "body": "The " + word + " burns.",
-	})
+	replied := apitest.AgentRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+root+"/reply?follow_up=true", map[string]any{
+		"actor": apitest.NamedSession(session), "attempt": 1, "body": "The " + word + " burns.",
+	}, answeredBy)
 	if replied.Code != http.StatusCreated {
 		t.Fatalf("%s's reply to the reader: %d %s", session, replied.Code, replied.Body.String())
 	}
@@ -413,7 +431,7 @@ func TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead(t *testing
 		var rows string
 		if err := rig.database.Pool.QueryRow(t.Context(), `
 			select coalesce(string_agg(mark, ' ' order by mark), '') from (
-				select d::text as mark from user_agent_thread_dismissed d where d.login = $1 and d.message_id = any($2::uuid[])
+				select d::text as mark from user_agent_comment_thread_dismissed d where d.login = $1 and d.comment_id = any($2::uuid[])
 				union all
 				select r::text from user_agent_reply_read r where r.login = $1 and r.reply_id = any($2::uuid[])
 			) marks`, seenReader, hidden).Scan(&rows); err != nil {
@@ -620,7 +638,7 @@ func TestAnAgentMarkCountsNoReplyItsCallerCannotRead(t *testing.T) {
 }
 
 var seenMarkTables = []string{
-	"user_threads", "user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_state",
+	"user_threads", "user_agent_comment_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_state",
 	"user_agent_read", "user_agent_reply_read", "user_agent_pin",
 }
 
@@ -665,6 +683,7 @@ func (rig seenRig) markTargets(t *testing.T) map[string]seenMarkTarget {
 		"issue":                 {"issue", private, countsPublicProject + "-9999", map[string]any{"pinned": true}},
 		"question":              {"ask", ask, uuid.NewString(), map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}},
 		"direct message":        {"message", direct, uuid.NewString(), map[string]any{"dismissed": true, "newest_reply": reply, "unread_replies": []string{reply}}},
+		"direct conversation":   {"thread", direct, uuid.NewString(), read},
 		"thread of a question":  {"thread", ask, uuid.NewString(), read},
 		"comment on an issue":   {"thread", comment, uuid.NewString(), read},
 		"comment on a document": {"thread", remark, uuid.NewString(), read},
@@ -982,7 +1001,7 @@ func TestARepeatedMarkWhoseTargetTheServerCannotReadIsNoReplay(t *testing.T) {
 			t.Fatalf("the first PATCH %s: %d %s, want 200", write.path, first.Code, first.Body.String())
 		}
 	}
-	apitest.SeedExec(t, rig.database, "make the messages unreadable", `alter table messages rename to unreadable_messages`)
+	apitest.SeedExec(t, rig.database, "make the messages unreadable", `alter table comments rename to unreadable_comments`)
 	for _, write := range writes {
 		if again := apitest.KeyedRequest(t, rig.handler, http.MethodPatch, write.path, write.body, seenReader, write.key); again.Code != http.StatusInternalServerError || apitest.Replayed(again) {
 			t.Errorf("PATCH %s repeats: %d %s, replayed %t, want a 500 that is no replay", write.path, again.Code, again.Body.String(), apitest.Replayed(again))
