@@ -46,6 +46,7 @@ type Log interface {
 	TurnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error)
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	Follow(ctx context.Context, subscriber string) (<-chan sessionlog.Notice, error)
+	ListSessions(ctx context.Context, actor event.Actor, dir string, before *sessionlog.SessionCursor) (sessionlog.SessionPage, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, *event.WindowHead, error)
 }
@@ -279,7 +280,7 @@ func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, caller
 	}
 	c := newConn(ctx, g, callers, actor)
 	defer c.close()
-	side := acp.NewAgentSideConnection(c, responseWatch{w: out, c: c}, newDeliveryReader(in, c.id, c.arrive, c.ready))
+	side := acp.NewAgentSideConnection(c, responseWatch{w: out, c: c}, newDeliveryReader(in, c.id, c.arrive, c.strayResponse, c.ready))
 	side.SetLogger(g.opts.Logger)
 	c.side = side
 	close(c.ready)
@@ -303,15 +304,7 @@ type responseWatch struct {
 }
 
 func (r responseWatch) Write(p []byte) (int, error) {
-	if r.c.pendingPrompts() {
-		var msg struct {
-			ID     json.RawMessage `json:"id"`
-			Method *string         `json:"method"`
-		}
-		if json.Unmarshal(p, &msg) == nil && msg.Method == nil && len(msg.ID) > 0 {
-			r.c.responded(jsonRPCID(msg.ID))
-		}
-	}
+	r.c.wrote(p)
 	return r.w.Write(p)
 }
 
@@ -329,6 +322,7 @@ type deliveryReader struct {
 	lines   *bufio.Scanner
 	conn    uuid.UUID
 	arrive  func(method, sid, id string) int64
+	stray   func(id json.RawMessage) bool
 	open    <-chan struct{}
 	pending []byte
 }
@@ -338,10 +332,10 @@ var (
 	deliveryInParams = []string{legionacp.MethodSubmit, legionacp.MethodCompact, legionacp.MethodClose, legionacp.MethodWorkspace}
 )
 
-func newDeliveryReader(in io.Reader, conn uuid.UUID, arrive func(method, sid, id string) int64, open <-chan struct{}) *deliveryReader {
+func newDeliveryReader(in io.Reader, conn uuid.UUID, arrive func(method, sid, id string) int64, stray func(id json.RawMessage) bool, open <-chan struct{}) *deliveryReader {
 	lines := bufio.NewScanner(in)
 	lines.Buffer(make([]byte, 0, 64<<10), maxLine)
-	return &deliveryReader{lines: lines, conn: conn, arrive: arrive, open: open}
+	return &deliveryReader{lines: lines, conn: conn, arrive: arrive, stray: stray, open: open}
 }
 
 func (r *deliveryReader) Read(p []byte) (int, error) {
@@ -353,7 +347,11 @@ func (r *deliveryReader) Read(p []byte) (int, error) {
 			}
 			return 0, io.EOF
 		}
-		r.pending = append(r.rewrite(r.lines.Bytes()), '\n')
+		out := r.rewrite(r.lines.Bytes())
+		if out == nil {
+			continue
+		}
+		r.pending = append(out, '\n')
 	}
 	n := copy(p, r.pending)
 	r.pending = r.pending[n:]
@@ -363,8 +361,17 @@ func (r *deliveryReader) Read(p []byte) (int, error) {
 func (r *deliveryReader) rewrite(line []byte) []byte {
 	out := bytes.Clone(line)
 	var msg map[string]json.RawMessage
+	if json.Unmarshal(line, &msg) != nil {
+		return out
+	}
 	var method string
-	if json.Unmarshal(line, &msg) != nil || json.Unmarshal(msg["method"], &method) != nil {
+	if raw, ok := msg["method"]; ok && json.Unmarshal(raw, &method) != nil {
+		return out
+	}
+	if method == "" {
+		if id, ok := msg["id"]; ok && r.stray(id) {
+			return nil
+		}
 		return out
 	}
 	ordered := method == acp.AgentMethodSessionPrompt || method == acp.AgentMethodSessionCancel

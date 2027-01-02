@@ -391,3 +391,32 @@ rules:
           - name: bash
             input: {command: "sleep 0.08; echo slept"}
       - text: clock delayed done
+
+  - name: stock-toad
+    match: e2e-stock-toad
+    steps:
+      - calls:
+          - name: bash
+            input: {command: pwd}
+      - calls:
+          - name: bash
+            input: {command: "until test -f e2e-stock-toad-go; do sleep 0.05; done"}
+      - text: e2e-stock-toad done
+  - name: stock-picker
+    match: e2e-stock-picker
+    steps:
+      - calls:
+          - name: task
+            input: {agent: worker, task: "e2e-stock-child: report to the parent."}
+      - text: The parent's turn is done.
+  - name: stock-child
+    match: "e2e-stock-child:"
+    steps:
+      - text: The child reported.
+  - name: stock-steer
+    match: e2e-stock-steer
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "until test -f e2e-stock-steer-go; do sleep 0.05; done"}
+      - text: e2e-stock-steer done

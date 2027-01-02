@@ -5,6 +5,7 @@ go_library(
     name = "sessionlog",
     srcs = [
         "append.go",
+        "catalog.go",
         "log.go",
         "pg.go",
         "quarantine.go",
@@ -37,6 +38,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "actors_test.go",
+        "catalog_test.go",
         "contract_test.go",
         "fence_test.go",
         "log_test.go",

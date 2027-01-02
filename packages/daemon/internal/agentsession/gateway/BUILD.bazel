@@ -5,6 +5,7 @@ go_library(
     name = "gateway",
     srcs = [
         "admission.go",
+        "answers.go",
         "conn.go",
         "convert.go",
         "errors.go",
@@ -13,6 +14,9 @@ go_library(
         "image_gif.go",
         "image_png.go",
         "legion.go",
+        "list.go",
+        "stock.go",
+        "stray.go",
         "stream.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/gateway",

@@ -14,6 +14,7 @@ E2E_PARTS = {
         "TestSecondDriverTakesOver",
     ],
     "e2e_recovery_continue_test": ["TestRecoveryFollowsTheModelsNextDecision"],
+    "e2e_stock_clients_test": ["TestStockClientSessions"],
     "e2e_reconcile_test": ["TestExecutorReconcile"],
     "e2e_reconcile_stopped_test": ["TestExecutorReconcileStoppedCalls"],
     "e2e_smoke_test": [
@@ -262,7 +263,9 @@ go_test(
         "rig_test.go",
         "smoke_live_test.go",
         "smoke_test.go",
+        "stdio_test.go",
         "steps_long_test.go",
+        "stockclient_test.go",
         "tooluser_test.go",
         "turn_test.go",
     ],

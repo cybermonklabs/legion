@@ -74,19 +74,23 @@ func (l *PG) Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, actio
 		if err != nil {
 			return err
 		}
-		owner, err := event.ParseActor(ownerText)
-		if err != nil {
-			return err
-		}
-		relation := access.None
-		if actor.CanAct() {
-			relation = access.Relate(sid, owner, ancestors, l.operators, actor)
-		}
-		if !access.Permits(relation, action) {
-			return forbidden(sid, actor, relation, action)
-		}
-		return nil
+		return l.permit(sid, ownerText, ancestors, actor, action)
 	})
+}
+
+func (l *PG) permit(sid uuid.UUID, ownerText string, ancestors []uuid.UUID, actor event.Actor, action access.Action) error {
+	owner, err := event.ParseActor(ownerText)
+	if err != nil {
+		return err
+	}
+	relation := access.None
+	if actor.CanAct() {
+		relation = access.Relate(sid, owner, ancestors, l.operators, actor)
+	}
+	if !access.Permits(relation, action) {
+		return forbidden(sid, actor, relation, action)
+	}
+	return nil
 }
 
 func forbidden(sid uuid.UUID, actor event.Actor, relation access.Relation, action access.Action) error {

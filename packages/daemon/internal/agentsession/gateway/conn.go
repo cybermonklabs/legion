@@ -40,6 +40,8 @@ type conn struct {
 	arrivals    int64
 	uncommitted map[string]map[int64]*pendingPrompt
 	promptIDs   map[string]promptRef
+	requests    map[string]struct{}
+	answers     map[string]*answer
 }
 
 type pendingPrompt struct {
@@ -63,6 +65,7 @@ func newConn(ctx context.Context, g *Gateway, callers []tokenCaller, actor event
 	return &conn{
 		g: g, id: uuid.New(), callers: callers, actor: actor, ready: make(chan struct{}), ctx: ctx, cancel: cancel,
 		streams: map[uuid.UUID]*stream{}, ended: map[uuid.UUID]bool{}, uncommitted: map[string]map[int64]*pendingPrompt{}, promptIDs: map[string]promptRef{},
+		requests: map[string]struct{}{}, answers: map[string]*answer{},
 	}
 }
 
@@ -129,12 +132,6 @@ func (c *conn) responded(id string) {
 	if ref, ok := c.promptIDs[id]; ok {
 		c.clearLocked(ref.sid, ref.arrival)
 	}
-}
-
-func (c *conn) pendingPrompts() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.promptIDs) > 0
 }
 
 func (c *conn) clearLocked(sid string, arrival int64) {
@@ -254,10 +251,10 @@ func (c *conn) stream(sid uuid.UUID, next int64) *stream {
 	return s
 }
 
-// Initialize states loadSession, session/close, the prompt content this agent takes, the Legion
-// extensions and how session/load replays in agentCapabilities._meta, the token method on a
-// listener's connection, and, as the steering convention puts it, steering in the answer's own
-// _meta. A client whose capabilities' _meta holds legionacp.KeyExtensions gets
+// Initialize states loadSession, session/close, session/list, session/resume, the prompt content
+// this agent takes, the Legion extensions and how session/load replays in agentCapabilities._meta,
+// the token method on a listener's connection, and, as the steering convention puts it, steering
+// in the answer's own _meta. A client whose capabilities' _meta holds legionacp.KeyExtensions gets
 // legionacp.MethodTurnEnded; to others, which may answer an unknown notification with an error,
 // none is sent.
 func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (_ acp.InitializeResponse, err error) {
@@ -269,7 +266,7 @@ func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (_ ac
 	caps := acp.AgentCapabilities{
 		LoadSession:         true,
 		PromptCapabilities:  acp.PromptCapabilities{Image: true, EmbeddedContext: true},
-		SessionCapabilities: acp.SessionCapabilities{Close: &acp.SessionCloseCapabilities{}},
+		SessionCapabilities: acp.SessionCapabilities{Close: &acp.SessionCloseCapabilities{}, List: &acp.SessionListCapabilities{}, Resume: &acp.SessionResumeCapabilities{}},
 	}
 	if err := caps.Meta.Set(legionacp.KeyExtensions, legionacp.Extensions()); err != nil {
 		return acp.InitializeResponse{}, err
@@ -334,8 +331,8 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 	if err != nil {
 		return acp.NewSessionResponse{}, actorError("", actor, err)
 	}
-	if len(params.McpServers) > 0 {
-		return acp.NewSessionResponse{}, invalidParams("this harness takes no MCP servers from the client yet")
+	if err := refuseClientServers(params.McpServers); err != nil {
+		return acp.NewSessionResponse{}, err
 	}
 	var (
 		spec       sessionlog.SessionSpec
@@ -364,7 +361,9 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 		spec.Agent, spec.AgentDigest = definition.Name, digest
 		spec.AgentOrigin = "embedded:" + definition.Name
 	case spec.Agent == "":
-		spec.Agent = c.g.opts.Agent
+		if spec.Agent, err = c.defaultAgent(); err != nil {
+			return acp.NewSessionResponse{}, err
+		}
 	}
 	_, named := params.Meta[legionacp.KeyWorkspace]
 	switch {
@@ -406,7 +405,13 @@ func (c *conn) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (
 	if err := c.g.log.Permit(ctx, sid, actor, access.Read); err != nil {
 		return acp.LoadSessionResponse{}, logError(sid, err)
 	}
+	if err := refuseClientServers(params.McpServers); err != nil {
+		return acp.LoadSessionResponse{}, err
+	}
 	snap, err := c.g.log.Load(ctx, sid)
+	if parent := snap.Head.Spec.Parent; parent != nil {
+		return acp.LoadSessionResponse{}, childRefusal(acp.AgentMethodSessionLoad, sid, *parent)
+	}
 	if stop := snap.Head.UnreadableAt; stop > 0 {
 		r := c.newReplay(sid)
 		next := int64(1)
@@ -499,6 +504,8 @@ func replayPlan(snap sessionlog.Snapshot, afterSeq *int64) replay {
 func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.PromptResponse, err error) {
 	defer c.asRefusal(&err)
 	arrival := arrivalOf(params.Meta)
+	a := c.openAnswer(string(params.SessionId), arrival)
+	defer a.commit(0)
 	defer c.committed(string(params.SessionId), arrival)
 	actor, err := c.actorOf(params.Meta)
 	if err != nil {
@@ -540,6 +547,7 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
+	a.commit(seq)
 	end, err := c.waitTurn(sid, seq, dup)
 	if err != nil {
 		return acp.PromptResponse{}, err
@@ -547,6 +555,7 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 	if end.ended {
 		return acp.PromptResponse{}, endedError(sid, fmt.Sprintf("the session ended at seq %d before a turn took input %d", end.seq, seq))
 	}
+	c.awaitEarlierAnswers(a, end.body.InputSeqs)
 	reason, _ := legionacp.StopReason(string(end.body.Code))
 	resp := acp.PromptResponse{StopReason: reason, Usage: usage(end.body.Usage)}
 	note := turnEndedNote(sid, end.seq, end.body)
@@ -672,14 +681,6 @@ func (c *conn) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, e
 
 func (c *conn) DeleteSession(context.Context, acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
 	return acp.DeleteSessionResponse{}, methodNotFound(acp.AgentMethodSessionDelete)
-}
-
-func (c *conn) ListSessions(context.Context, acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
-	return acp.ListSessionsResponse{}, methodNotFound(acp.AgentMethodSessionList)
-}
-
-func (c *conn) ResumeSession(context.Context, acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
-	return acp.ResumeSessionResponse{}, methodNotFound(acp.AgentMethodSessionResume)
 }
 
 func (c *conn) SetSessionConfigOption(context.Context, acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {

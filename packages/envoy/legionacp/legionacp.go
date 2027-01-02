@@ -63,6 +63,7 @@ const (
 	KeyTurnEnded = Namespace + "/turnEnded"
 	// KeyQuarantineReason is on an accepted close whose session is set aside.
 	KeyQuarantineReason = Namespace + "/quarantineReason"
+	KeyState            = Namespace + "/state"
 
 	// KeySeq is on every session/update that shows a committed event: the event's seq (for a
 	// checkpoint's window items, the checkpoint's).
