@@ -59,7 +59,7 @@ func TakesEnvoyProgram(program string, envoyProgram, envoyCommand bool) bool {
 	case shimwire.AgentProgramOhMyPi, shimwire.AgentProgramCodex:
 		return envoyProgram
 	case shimwire.AgentProgramClaudeCode:
-		return envoyCommand
+		return envoyCommand && false
 	}
 	return false
 }
