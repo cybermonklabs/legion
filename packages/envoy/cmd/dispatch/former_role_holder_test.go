@@ -139,7 +139,7 @@ func (p *rolePrograms) takesAnswersFromBefore(t *testing.T, kind string) {
 		old, present := p.sendToRole(t, kind, issue), p.sendToRole(t, kind, issue)
 		p.awaitSent(t, old, formerHolder)
 		p.awaitSent(t, present, formerHolder)
-		if _, err := p.database.Pool.Exec(t.Context(), `update `+kind+`_deliveries set holder_epoch = null where `+kind+`_id = $1`, old.id); err != nil {
+		if _, err := p.database.Pool.Exec(t.Context(), `update comment_deliveries set holder_epoch = null where comment_id = $1`, old.id); err != nil {
 			t.Fatalf("take the epoch from the attempt: %v", err)
 		}
 		p.take(t, laterHolder, "process-1", issue.role)

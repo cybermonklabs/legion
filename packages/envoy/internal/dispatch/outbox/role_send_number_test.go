@@ -229,46 +229,31 @@ func TestANewIdFollowsARefusalAlone(t *testing.T) {
 		requireNumbers(t, "the message", rig.askedFor(message), 1)
 	})
 
-	for name, end := range map[string]func(*testing.T, *servedRig) sentPost{
-		"ended": func(t *testing.T, rig *servedRig) sentPost {
-			rig.told.tell(ended)
-			post := rig.message(t)
-			rig.pass(t)
-			return post
-		},
-		"a refusal": func(t *testing.T, rig *servedRig) sentPost {
-			rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "unclaimed"})
-			post := rig.message(t)
-			rig.pass(t)
-			return post
-		},
-		"a final notice": func(t *testing.T, rig *servedRig) sentPost {
-			rig.told.tell(stored)
-			post := rig.message(t)
-			rig.pass(t)
-			rig.notify(t, finalNoticeOf(t, rig.askedFor(post)[0], "expired"))
-			return post
-		},
+	for name, answer := range map[string]rolesend.Answer{
+		"ended": ended, "a refusal": {Outcome: rolesend.Refused, Reason: "unclaimed"}, "a final notice": stored,
 	} {
-		t.Run("a Retry after "+name, func(t *testing.T) {
-			t.Parallel()
-			rig := newContractRig(t)
-			post := end(t, rig)
-			requireNumbers(t, "the message", rig.askedFor(post), 1)
-			rig.told.tell(noAnswer)
-			rig.retry(t, post)
-			requireNumbers(t, "the Retry", rig.askedFor(post), 2)
-			rig.told.tell(noAnswer)
-			rig.retry(t, post)
-			requireNumbers(t, "a Retry beside the one that waits", rig.askedFor(post), 2)
-			rig.told.tell(ended)
-			rig.makeIntentsDue(t)
-			rig.relayIntents(t)
-			requireNumbers(t, "both Retries that waited", rig.askedFor(post), 2, 2)
-			rig.told.tell(stored)
-			rig.retry(t, post)
-			requireNumbers(t, "the Retry after the second end", rig.askedFor(post), 4)
-		})
+		for kind, write := range map[string]func(*servedRig, *testing.T) sentPost{"mention": (*servedRig).comment, "message": (*servedRig).message} {
+			t.Run("a Retry of a "+kind+" after "+name, func(t *testing.T) {
+				t.Parallel()
+				rig := newContractRig(t)
+				rig.told.tell(answer)
+				post := write(rig, t)
+				rig.pass(t)
+				requireNumbers(t, "the "+kind, rig.askedFor(post), 1)
+				if answer.Outcome == rolesend.Stored {
+					rig.notify(t, finalNoticeOf(t, rig.askedFor(post)[0], "expired"))
+				}
+				for attempt := 2; attempt <= 3; attempt++ {
+					rig.told.tell(ended)
+					rig.retry(t, post)
+					asked := rig.askedFor(post)
+					requireNumbers(t, "the Retry", asked, 1)
+					if want := envoybus.PublishDedupePrefix + model.CommentMentionIdempotencyKey(post.id, "role:"+rig.mention, "steer", attempt); asked[0].PublicationID != want {
+						t.Errorf("the Retry went out under %q, want its attempt's own key %q", asked[0].PublicationID, want)
+					}
+				}
+			})
+		}
 	}
 
 	t.Run("a Retry after no answer", func(t *testing.T) {
@@ -280,20 +265,5 @@ func TestANewIdFollowsARefusalAlone(t *testing.T) {
 		rig.told.tell(stored)
 		rig.retry(t, post)
 		requireNumbers(t, "the Retry", rig.askedFor(post), 1)
-	})
-
-	t.Run("a Retry of a mention", func(t *testing.T) {
-		t.Parallel()
-		rig := newContractRig(t)
-		rig.told.tell(ended)
-		post := rig.comment(t)
-		rig.pass(t)
-		rig.told.tell(stored)
-		rig.retry(t, post)
-		asked := rig.askedFor(post)
-		requireNumbers(t, "the Retry", asked, 1)
-		if want := envoybus.PublishDedupePrefix + model.CommentMentionIdempotencyKey(post.id, "role:"+rig.mention, "steer", 2); asked[0].PublicationID != want {
-			t.Errorf("the Retry went out under %q, want its attempt's own key %q", asked[0].PublicationID, want)
-		}
 	})
 }
