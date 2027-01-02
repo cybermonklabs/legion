@@ -289,7 +289,7 @@ func TestCheckRefusalOrNoAnswerExitsOneAndPrintsNothing(t *testing.T) {
 			x := &cmdtest.Exec{Replies: replies}
 			words := []string{tc.ref}
 			if tc.step == "read-root-issue" {
-				words = append(words, "--root")
+				words = []string{"--root", tc.ref}
 			}
 			err := checkRunLeaf(t, x, words...)
 			var exit dispatchcli.ExitCode
@@ -319,9 +319,15 @@ func TestCheckUsageErrorsSendNoRequest(t *testing.T) {
 		{"a bad REF", []string{"not a ref"}, nil, "", "is not a document reference"},
 		{"two REFs", []string{"DSP-1/spec", "DSP-1/plan"}, nil, "", ""},
 		{"a version on an issue", []string{"DSP-1@v3"}, nil, "", "DSP-1/spec@v3"},
-		{"--root with --terms", []string{"DSP-1", "--root", "--terms"}, nil, "", "give one of them"},
-		{"--root with a document", []string{"DSP-1/spec", "--root"}, nil, "", "REF is an issue KEY"},
-		{"--root with no REF", []string{"--root"}, map[string]string{"LEGION_ISSUE": "DSP-1"}, "", "dispatch artifact check KEY --root"},
+		{"--root with --terms", []string{"--root", "DSP-1", "--terms"}, nil, "", "--root walks every issue under one root, and --terms lists the terms of one document: give one of them, as in dispatch artifact check --root KEY."},
+		{"--root with a REF", []string{"DSP-1/spec", "--root", "DSP-1"}, nil, "", `--root walks every issue under the root that it names, so it takes no REF "DSP-1/spec": dispatch artifact check --root KEY.`},
+		{"--root with an issue REF", []string{"DSP-2", "--root", "DSP-1"}, nil, "", `so it takes no REF "DSP-2"`},
+		{"--root naming a document", []string{"--root", "DSP-1/spec"}, nil, "", `--root takes the issue KEY of the root, not "DSP-1/spec": dispatch artifact check --root KEY.`},
+		{"--root naming an issue with a version", []string{"--root", "DSP-1@v3"}, nil, "", `not "DSP-1@v3"`},
+		{"--root naming no reference", []string{"--root", "not a ref"}, nil, "", `not "not a ref"`},
+		{"--root with an empty value", []string{"--root="}, map[string]string{"LEGION_ISSUE": "DSP-1"}, "", "--root needs the issue KEY of the root: dispatch artifact check --root KEY."},
+		{"--root with no value", []string{"--root"}, map[string]string{"LEGION_ISSUE": "DSP-1"}, "", "--root"},
+		{"the old --root after REF", []string{"DSP-1", "--root"}, nil, "", "--root"},
 		{"no REF and no LEGION_ISSUE", nil, nil, "", "LEGION_ISSUE"},
 		{"a LEGION_ISSUE that is no issue", nil, map[string]string{"LEGION_ISSUE": "DSP-1/spec"}, "", "LEGION_ISSUE must be"},
 		{"a bare LEGION_ISSUE with no repository", nil, map[string]string{"LEGION_ISSUE": "41"}, "", "GitHub repository"},
@@ -385,7 +391,7 @@ func TestCheckRootListsEachIssueAndDocumentUnderTheRoot(t *testing.T) {
 			checkForm(spec4, "spec.md", 1, "covered", map[string]int{"statement": 1}, "- statement ship-at-head in spec.md version 1: "+checkThreeSentences+"."),
 		},
 	}}
-	err := checkRunLeaf(t, x, "DSP-1", "--root")
+	err := checkRunLeaf(t, x, "--root", "DSP-1")
 	checkAssertExit(t, err, 0)
 	checkAssertCalls(t, x, "read-root-issue", "list-child-issue", "list-child-artifact", "read-spec-form", "list-child-issue",
 		"list-child-artifact", "list-child-issue", "list-child-artifact", "read-spec-form", "list-child-issue")
@@ -412,17 +418,34 @@ func TestCheckRootListsEachIssueAndDocumentUnderTheRoot(t *testing.T) {
 }
 
 func TestCheckRootWithNoChildSaysItFoundNoIssue(t *testing.T) {
-	x := &cmdtest.Exec{Env: map[string]string{"LEGION_ISSUE": "DSP-5"}, Replies: map[string][]cmdtest.Reply{
-		"read-root-issue":  {checkRaw(`{"key":"DSP-9"}`)},
-		"list-child-issue": {checkPage()},
-	}}
-	err := checkRunLeaf(t, x, "dsp-9", "--root")
-	checkAssertExit(t, err, 0)
-	checkAssertCalls(t, x, "read-root-issue", "list-child-issue")
-	if key := x.Calls[0].In.Path["key"]; key != "DSP-9" {
-		t.Errorf("read-root-issue read %q, want DSP-9, the root that REF names", key)
+	for _, tc := range []struct {
+		name, root string
+		extra      []string
+	}{
+		{"a native key", "dsp-9", nil},
+		{"an external reference", "acme/site#41", []string{"resolve-issue"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := &cmdtest.Exec{Env: map[string]string{"LEGION_ISSUE": "DSP-5"}, Replies: map[string][]cmdtest.Reply{
+				"resolve-issue":    {checkPage(`{"key":"DSP-9"}`)},
+				"read-root-issue":  {checkRaw(`{"key":"DSP-9"}`)},
+				"list-child-issue": {checkPage()},
+			}}
+			err := checkRunLeaf(t, x, "--root", tc.root)
+			checkAssertExit(t, err, 0)
+			checkAssertCalls(t, x, append(tc.extra, "read-root-issue", "list-child-issue")...)
+			if tc.extra != nil {
+				if got := x.Calls[0].In.Query.Get("ref"); got != tc.root {
+					t.Errorf("resolve-issue sent ref=%q, want %s", got, tc.root)
+				}
+			}
+			if key := x.Calls[len(tc.extra)].In.Path["key"]; key != "DSP-9" {
+				t.Errorf("read-root-issue read %q, want DSP-9, the root that --root names", key)
+			}
+			checkAssertLines(t, x, "Dispatch found no issue under DSP-9, so it read no document.")
+			checkAssertBody(t, x, `{"root":"DSP-9","issues":0,"documents":0,"findings":0}`)
+		})
 	}
-	checkAssertLines(t, x, "Dispatch found no issue under DSP-9, so it read no document.")
 }
 
 func TestCheckTermsPrintTheListAndExitZero(t *testing.T) {
@@ -577,7 +600,7 @@ func TestCheckDryRunPrintsTheParsedInputAndSendsNothing(t *testing.T) {
 		want  string
 	}{
 		{"one document", []string{"DSP-1/spec@v3"}, nil, "{\n  \"ref\": \"DSP-1/spec@v3\"\n}"},
-		{"a root", []string{"DSP-1", "--root"}, nil, "{\n  \"ref\": \"DSP-1\",\n  \"root\": true\n}"},
+		{"a root", []string{"--root", "DSP-1"}, nil, "{\n  \"root\": \"DSP-1\"\n}"},
 		{"the terms of LEGION_ISSUE", []string{"--terms"}, map[string]string{"LEGION_ISSUE": "DSP-1"}, "{\n  \"ref\": \"DSP-1\",\n  \"terms\": true\n}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
