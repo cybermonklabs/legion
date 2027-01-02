@@ -354,13 +354,15 @@ func (r *outbox) drain(ctx context.Context, issue string, kinds []record.OutboxK
 		if len(rows) == 0 {
 			return true, now
 		}
-		for _, row := range rows {
+		for len(rows) > 0 {
 			if ctx.Err() != nil {
 				return false, now
 			}
-			if err := r.runRow(ctx, row); err != nil {
+			together := record.LeadingEndsOfOneStop(r.project, rows)
+			if err := r.runTogether(ctx, rows[:together]); err != nil {
 				return false, now
 			}
+			rows = rows[together:]
 		}
 	}
 }
@@ -490,10 +492,20 @@ func (r *outbox) expediteReleaseHeldStarts(ctx context.Context) {
 }
 
 func settleContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx.Err() == nil {
-		return ctx, func() {}
+	settling, cut := context.WithCancel(context.WithoutCancel(ctx))
+	disarm := context.AfterFunc(ctx, func() {
+		bound := time.NewTimer(outboxSettleTimeout)
+		defer bound.Stop()
+		select {
+		case <-settling.Done():
+		case <-bound.C:
+			cut()
+		}
+	})
+	return settling, func() {
+		disarm()
+		cut()
 	}
-	return context.WithTimeout(context.WithoutCancel(ctx), outboxSettleTimeout)
 }
 
 type leaseRenewal struct {

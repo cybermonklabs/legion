@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A page of `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` reads what its reader may
+  see in the snapshot that reads its rows and total, with or without `include`: an offset page, the
+  first page of a continued list and each later page. A project made private just before the page's
+  snapshot no longer counts in its `total`, no issue made in it after that appears in the page, and a
+  later page of a list read while the reader saw it answers `PAGE_TOKEN_EXPIRED`. A `ref` filter is
+  resolved in that snapshot too, except on a continued list, with `changed_after` or `route_status`,
+  and at a past time. A board move (`rank.before` or `rank.after`) reads its neighbour with what its
+  writer sees in the write's own transaction, so a neighbour of a project made private just before
+  is refused as `rank neighbor does not exist`.
+time: 2027-01-02T07:13:15Z
+custom:
+  Issue: INFRA-8126

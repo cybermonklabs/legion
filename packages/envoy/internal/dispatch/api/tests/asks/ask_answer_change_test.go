@@ -162,8 +162,9 @@ func TestAnswerAskHistoryIgnoresARestorationAndKeepsTheLaterChange(t *testing.T)
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer block ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops": []map[string]string{{"op": "delete", "block": "decision"}},
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops":          []map[string]string{{"op": "delete", "block": "decision"}},
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "bob"); deleted.Code != http.StatusOK {
 		t.Fatalf("delete answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
@@ -178,7 +179,7 @@ func TestAnswerAskHistoryIgnoresARestorationAndKeepsTheLaterChange(t *testing.T)
 	`, askID); err != nil {
 		t.Fatalf("seed legacy settlement retraction: %v", err)
 	}
-	if restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	if restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}},
 	}, "bob"); restored.Code != http.StatusOK {
 		t.Fatalf("restore answered block: status=%d body=%s", restored.Code, restored.Body.String())

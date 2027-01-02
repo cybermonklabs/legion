@@ -1,7 +1,7 @@
 import type { Row } from "@tanstack/react-table";
 import { type RefObject, useLayoutEffect, useRef } from "react";
-import { type KeymapScope, useKeymap } from "../features/shell/keymap";
-import { closestMatching, watchFocusLeaving } from "../features/shell/roving";
+import { type KeymapScope, useKeymap } from "../hooks/keymap";
+import { closestMatching, watchFocusLeaving } from "../lib/roving";
 import { CONTROL } from "./control-names";
 import { abortOnReaderAct } from "./reader-acts";
 

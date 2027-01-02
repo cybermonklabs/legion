@@ -1,8 +1,7 @@
 import { Component, type ReactNode, type RefObject } from "react";
-
+import { moveTheBox, putTheBoxAt, whatScrolls, whereTheReaderIs } from "../../lib/readers-place";
 import { ROW_ATTRIBUTE } from "../conversation-tree/row-name";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { moveTheBox, putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { refocusWhenSettled } from "../doc/refocus-when-settled";
 
 const LINE_NAMES = [BLOCK_ID_ATTRIBUTE, ROW_ATTRIBUTE];

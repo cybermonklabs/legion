@@ -5,6 +5,10 @@ package store
 // partial build is not a safe concurrent build, which these minutes-long builds accept. The
 // document and comment graphs index a bits column that is null on every other kind and on a row
 // marked text_repeat, so they need no predicate and their hours-long builds stay safe.
+//
+// A walk of a graph looks for its Width nearest copies (hnsw.ef_search) and takes the nearest L of
+// them, or OneProjectDepth in a search of one project. Where Width is 0 it looks for as many as it
+// takes. The arm keeps the nearest D of what it took from all its projects.
 type MeaningGraphKind struct {
 	Key                  string
 	VectorKind           string
@@ -14,6 +18,7 @@ type MeaningGraphKind struct {
 	Predicate            string
 	ExactBound           int
 	BytesPerRow          int
+	Width                int
 	L, D                 int
 	OneProjectDepth      int
 	FilteredExactWindows int64
@@ -21,8 +26,9 @@ type MeaningGraphKind struct {
 	FilteredScanTuples   int
 }
 
-// MeaningGraphKinds lists the graph kinds in the order the meaning arms run: issue, ask, message,
-// document, comment.
+// MeaningGraphKinds lists the graph kinds in the order the meaning arms run: issue, ask, document,
+// comment. No arm of this build reads the message graph: a build from before posts were comments
+// serves beside this one and walks it.
 var MeaningGraphKinds = []MeaningGraphKind{
 	{
 		Key: "issue", VectorKind: "issue", NodeKinds: []string{"issue"},
@@ -32,7 +38,7 @@ var MeaningGraphKinds = []MeaningGraphKind{
 	{
 		Key: "ask", VectorKind: "ask_part", NodeKinds: []string{"ask", "ask_block"},
 		Column: "embedding_prefix", OpClass: "halfvec_cosine_ops", Predicate: "kind = 'ask_part'",
-		ExactBound: 6590, BytesPerRow: 2769, L: 150, D: 400, OneProjectDepth: 400,
+		ExactBound: 6590, BytesPerRow: 2769, Width: 1000, L: 400, D: 400, OneProjectDepth: 400,
 	},
 	{
 		Key: "message", VectorKind: "message_block", NodeKinds: []string{"message", "message_block"},

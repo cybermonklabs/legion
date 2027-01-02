@@ -137,6 +137,14 @@ func (r *replica) calledFor(t *testing.T, verb string) (calls float64) {
 	return calls
 }
 
+func (r *replica) awaitHandedOn(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "a call for mail to be counted as handed on", func() (float64, bool) {
+		calls := r.metric(t, calledWith(native.SessionCallVerbMail, "handed_on"))
+		return calls, calls != 0
+	})
+}
+
 func TestAPageIsNotSentOnceOneOfItsThreeConnectionsWasReplaced(t *testing.T) {
 	const session = "ses_reads"
 	h := startTwoSets(t)
@@ -170,6 +178,7 @@ func TestAPageIsNotSentOnceOneOfItsThreeConnectionsWasReplaced(t *testing.T) {
 			p.connects()
 			p.reads()
 			require.Equal(t, seqsOf(own), p.got[session])
+			r.awaitMetric(t, calledWith(native.SessionCallVerbMail, "page"), pages+1)
 		})
 	}
 }
@@ -192,7 +201,7 @@ func TestOldMailComesFromTheServersOfTheMail(t *testing.T) {
 	for _, gap := range p.told {
 		require.Equal(t, own[1], gap.LastLost)
 	}
-	require.NotZero(t, other.metric(t, `envoy_catchup_calls_total{call="mail",outcome="handed_on"}`))
+	other.awaitHandedOn(t)
 }
 
 func TestAPageThatIsHandedOnGoesByTheReadersListAndTheSessionsNames(t *testing.T) {
@@ -223,7 +232,7 @@ func TestAPageThatIsHandedOnGoesByTheReadersListAndTheSessionsNames(t *testing.T
 	p.hides(event)
 	p.requireNoSecret(p.reads())
 	require.Equal(t, map[string][]uint64{before: append(inherited, last), session: own}, p.got)
-	require.NotZero(t, asked.metric(t, `envoy_catchup_calls_total{call="mail",outcome="handed_on"}`))
+	asked.awaitHandedOn(t)
 	require.Equal(t, visible.PrivateList{State: visible.ListWhole}, asked.service.PrivateList(testnats.Context(t)), "the replica that was asked goes by the list from before")
 }
 

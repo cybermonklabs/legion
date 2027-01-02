@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestTheReviewerFallbackRequiresATaskWithoutATester(t *testing.T) {
@@ -264,6 +265,10 @@ func (q *ciAttesterPlanReads) QueryRow(ctx context.Context, sql string, args ...
 	return q.QueryerForTest.QueryRow(ctx, sql, args...)
 }
 
+func (q *ciAttesterPlanReads) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
+}
+
 func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 	t.Parallel()
 	const project = "CIORDER"
@@ -273,7 +278,7 @@ func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 		apitest.CheckStatesBlock("alpha", "", "The first check runs.")+apitest.CheckStatesBlock("zeta", "", "The last check runs.")).Artifact.ID
 	var children, plans []string
 	for _, name := range []string{"last", "first"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": project, "title": "The " + name + " reviewer's results", "parent": parent.Key, "force": true,
 		}, "alice")
 		apitest.RequireTaken(t, "file the "+name+" descendant", response, http.StatusCreated)
