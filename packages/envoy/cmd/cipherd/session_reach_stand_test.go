@@ -324,8 +324,9 @@ func runs(t *testing.T, name string, p mailProgram) {
 	})
 }
 
-// comparesLists says that the lists in the log were compared with the records of the sessions, as the read service
-// does once for each log.
+// comparesLists says that the lists in the log were compared with the records of the sessions, as the read service does
+// once for each log, after every slice of fan-out has a place there. Before that the read service refuses a list, and the
+// library asks again 5 to 30 seconds later.
 func (s *reachStand) comparesLists(t *testing.T) {
 	t.Helper()
 	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
@@ -341,7 +342,22 @@ func (s *reachStand) comparesLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done, err := stores.EncodeCompared(stores.Compared{LogID: look.Identity{Stream: loss.StreamID, Loss: loss.Value}.String(), RecordsID: s.records})
+	log := look.Identity{Stream: loss.StreamID, Loss: loss.Value}.String()
+	for slice := range native.FanoutSlices {
+		key, err := native.FanoutPlaceKey(slice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, fmt.Sprintf("the slice %d of fan-out to have a place in the log", slice), func() (string, bool) {
+			stored, err := marks.GetLastMsg("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+key, nats.Context(testwait.Context(t)))
+			if err != nil {
+				return err.Error(), false
+			}
+			place, err := native.DecodeFanoutPlace(stored.Data)
+			return place.LogID, err == nil && place.LogID == log
+		})
+	}
+	done, err := stores.EncodeCompared(stores.Compared{LogID: log, RecordsID: s.records})
 	if err != nil {
 		t.Fatal(err)
 	}
