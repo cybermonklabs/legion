@@ -8,6 +8,7 @@ import { remarkEscapeDirectiveLikeLines } from "./directive-like-lines.js";
 import { remarkDispatchMarks } from "./dispatch-marks.js";
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
 import { remarkLinkedImages } from "./editor/schema/linked-image.js";
+import { remarkFootnoteDefinition } from "./footnote-definition.js";
 import {
   remarkHtmlBlockParagraphs,
   remarkInlineHtmlLines,
@@ -160,6 +161,7 @@ interface RemarkStep {
 const STEPS: readonly RemarkStep[] = [
   { plugin: remarkFrontmatter, option: ["yaml"], writesSyntax: true },
   { plugin: remarkGfm, writesSyntax: true },
+  { plugin: remarkFootnoteDefinition },
   { plugin: remarkKeepAddressesWhole },
   { plugin: remarkTaskCheckOutsideItem },
   { plugin: remarkContainerDirectives, writesSyntax: true },
