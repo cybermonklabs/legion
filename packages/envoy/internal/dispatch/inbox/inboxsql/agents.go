@@ -55,7 +55,7 @@ func agentThreadCTE(root string) string {
 // agent they only pinned stays out.
 const MyAgentMarks = `
 	with marks as materialized (
-		select session_id, greatest(read_through, cleared_before) as at
+		select session_id, read_through as at
 		from user_agents
 		where login = $2 and num_nonnulls(read_through, cleared_before) > 0
 	),`
