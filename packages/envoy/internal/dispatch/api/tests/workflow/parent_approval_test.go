@@ -551,6 +551,7 @@ func TestParentApprovalJSONRequiresAValidShape(t *testing.T) {
 		{"verification_version": 1, "divides": map[string]string{}},
 		{"spec_version": 1, "divides": links, "carries": map[string]string{}},
 		{"verification_version": 1, "divides": links},
+		{"spec_version": nil, "verification_version": 1, "divides": links},
 	} {
 		bad := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input)
 		apitest.RequireTaken(t, "the request shape does not describe document versions and maps", bad, http.StatusBadRequest)
