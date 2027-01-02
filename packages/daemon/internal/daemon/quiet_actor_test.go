@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -36,8 +38,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// ateClient is a client of the Agent Substrate fake: the runtime's calls, and the reads with which a test sees an
+// actor's state.
+type ateClient struct {
+	substrate.Client
+	substrate.Reader
+}
+
 // atefakeClient serves an Agent Substrate fake on a loopback port, and answers a client of it.
-func atefakeClient(t *testing.T) substrate.Client {
+func atefakeClient(t *testing.T) ateClient {
 	t.Helper()
 	ate, err := atefake.New(atefake.Config{StateDir: t.TempDir(), Templates: map[string]atefake.Template{
 		"legion-issue": {Command: []string{"sleep", "3600"}, ExternalVolume: true},
@@ -59,7 +68,7 @@ func atefakeClient(t *testing.T) substrate.Client {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return substrate.New(conn)
+	return ateClient{Client: substrate.New(conn), Reader: substrate.NewReader(conn)}
 }
 
 // actorVerifier verifies the launcher token of each actor that a test made: the token is the actor's UID.
@@ -119,7 +128,7 @@ type quietActors struct {
 	ctx       context.Context
 	pool      *store.Pool
 	st        *store.Store
-	client    substrate.Client
+	client    ateClient
 	rt        *actors.Runtime
 	p         *plan
 	verifier  *actorVerifier
@@ -127,6 +136,8 @@ type quietActors struct {
 	timers    *quiettest.ManualTimers
 	atespace  string
 	project   string // the project's claim token
+	// logs holds the log of the quiet decision and the actor runtime; a test that fails prints it.
+	logs *syncBuffer
 
 	mu      sync.Mutex
 	issues  map[string]string // the issue of each actor, by its UID
@@ -153,7 +164,12 @@ func newQuietActors(t *testing.T) *quietActors {
 	}
 	q := &quietActors{t: t, ctx: ctx, pool: pool, st: st, client: atefakeClient(t), p: &plan{project: project, ownJobPods: &ownJobPods{}},
 		verifier: &actorVerifier{}, launchers: &quiettest.Launchers{}, timers: &quiettest.ManualTimers{}, atespace: atespace, project: project,
-		issues: map[string]string{}}
+		issues: map[string]string{}, logs: &syncBuffer{}}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the log of the quiet decision and the actor runtime:\n%s", q.logs.String())
+		}
+	})
 	cfg := config.Config{
 		Project: testpg.Project, Bind: "127.0.0.1", WorkerStreamPort: 13372, WorkerStopTimeout: 45 * time.Second,
 		Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
@@ -162,12 +178,17 @@ func newQuietActors(t *testing.T) *quietActors {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := prepareActors(cfg, overrides{}, reads, quietLogger(), q.p).options(resumedClient{Client: q.client, q: q}, st, nil)
+	opts := prepareActors(cfg, overrides{}, reads, q.log(), q.p).options(resumedClient{Client: q.client, q: q}, st, nil)
 	opts.Verifier, opts.IssueRoles = q.verifier, []claim.Role{claim.RoleTester}
 	if q.rt, err = actors.New(opts); err != nil {
 		t.Fatal(err)
 	}
 	return q
+}
+
+// log writes to the rig's logs.
+func (q *quietActors) log() *slog.Logger {
+	return slog.New(slog.NewTextHandler(q.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
 // tester is the claim of the tester of the issue.
@@ -188,10 +209,11 @@ func (q *quietActors) actor(issue string) (substrate.Actor, quiet.Agent) {
 		Project: testpg.Project, Tree: issue, Title: issue, Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 	owners := actorOwners{st: q.st, project: testpg.Project}
 	name := strings.ToLower(issue) + "-aaaaaaaa"
-	if _, _, err := owners.Reserve(q.ctx, actors.Owner{Atespace: q.atespace, Name: name, Kind: actors.OwnerIssue, Key: issue, Template: "legion-issue"}); err != nil {
+	reserved, _, err := owners.Reserve(q.ctx, actors.Owner{Atespace: q.atespace, Name: name, RequestID: uuid.NewString(), Kind: actors.OwnerIssue, Key: issue, Template: "legion-issue"})
+	if err != nil {
 		q.t.Fatal(err)
 	}
-	created, err := q.client.CreateActor(q.ctx, q.atespace, name, "legion-issue")
+	created, err := q.client.CreateActor(q.ctx, q.atespace, name, "legion-issue", reserved.RequestID)
 	if err != nil {
 		q.t.Fatal(err)
 	}
@@ -208,6 +230,13 @@ func (q *quietActors) actor(issue string) (substrate.Actor, quiet.Agent) {
 	q.mu.Unlock()
 	q.connect(actor)
 	return actor, q.agent(issue, actor.UID)
+}
+
+// noWaits gives the daemon's one own-job read the issue with no wait of its agents. The daemon holds an issue from the
+// quiet suspend until that read has read it (ownJobPods.holdsLocked), so an issue that the read never saw stays awake.
+func (q *quietActors) noWaits(issue string) {
+	q.t.Helper()
+	q.p.ownJobPods.read(waitsOn(ownJobLaunch(issue)), nil)
 }
 
 // agent waits until the tester's launcher of the actor uid runs its agent, and returns the agent as its connection
@@ -294,7 +323,7 @@ func (q *quietActors) serve(hello shimwire.LauncherHello, token claim.Token) {
 // daemon's write of a wake into the owner record, and waits for its boot read.
 func (q *quietActors) decider() (*quiet.Decider, *workflowRuntime) {
 	q.t.Helper()
-	cfg, ok := quietConfig(q.rt, q.p.ownJobPods, quietLogger())
+	cfg, ok := quietConfig(q.rt, q.p.ownJobPods, q.log())
 	if !ok {
 		q.t.Fatal("the daemon runs no quiet decision for the actor runtime")
 	}
@@ -427,6 +456,7 @@ func TestAQuietActorSuspendsAndAMessageResumesTheSameActor(t *testing.T) {
 	d, w := q.decider()
 	issue := testpg.Project + "-1"
 	actor, agent := q.actor(issue)
+	q.noWaits(issue)
 	d.Told(quiet.Report{Agent: agent, Admits: true})
 	q.timers.Advance(quiet.Period)
 	d.Wait()
@@ -467,17 +497,21 @@ func TestAQuietActorSuspendsAndAMessageResumesTheSameActor(t *testing.T) {
 }
 
 // v-no-restart-release, run 2, as the daemon runs it: a message to the tester that comes during the release, before
-// SuspendActor, calls the suspend off: the wake's transaction writes the record, so the suspend's record of its call
-// fails, and the decision takes the wake too. The actor keeps running, and the tester's gate opens again, so the
-// agent takes the message.
+// SuspendActor, calls the suspend off: the wake's transaction writes the record, so the runtime's read of the record
+// after the release, and its record of the call at the revision the close read, each call the suspend off, and the
+// decision takes the wake too. The actor keeps running, and the tester's gate opens again, so the agent takes the
+// message. The actor runtime's tests take each of these signs alone (TestAWakeDuringTheReleaseKeepsTheActorRunning,
+// TestAWakeRecordedBeforeTheSuspendsRecordCallsItOff).
 //
-// Control (run first): a build that drops a wake during the release suspends the actor, and the case fails.
+// Control (run first): a build whose wake neither writes the record nor reaches the decision (issueWake returns at
+// once) suspends the actor, and the case fails.
 func TestAMessageDuringTheReleaseCallsTheSuspendOff(t *testing.T) {
 	t.Parallel()
 	q := newQuietActors(t)
 	d, w := q.decider()
 	issue := testpg.Project + "-1"
 	actor, agent := q.actor(issue)
+	q.noWaits(issue)
 	woke := make(chan error, 1)
 	q.launchers.OnOrder(func(order quiettest.Order) {
 		if order.Op == shimwire.AdmissionOpRelease {

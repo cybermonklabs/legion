@@ -32,6 +32,7 @@ const (
 // each observation of a gone process as alive, which starts nothing after the report, and a
 // supervisor that starts the agent again when its stream closes, which starts it during the hold.
 func TestTheSupervisorStartsADeadAgentAgainOnlyAtPIDOnesExitReport(t *testing.T) {
+	t.Parallel()
 	g, _, _ := newRecoveryRig(t)
 	s := newSupervised(t, g, testIssue, claim.RoleTester)
 	s.ready()
@@ -79,6 +80,7 @@ func TestTheSupervisorStartsADeadAgentAgainOnlyAtPIDOnesExitReport(t *testing.T)
 // a supervisor that takes each observation of a gone process as alive: it starts nothing, and the
 // test fails waiting for the start.
 func TestTheSupervisorStartsTheRoleOfAColdStartedActorAgainInItsSession(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	proof.confirm(StopCompute)
 	s := newSupervised(t, g, testIssue, claim.RoleTester)

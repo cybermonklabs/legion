@@ -79,6 +79,7 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/quiet",
         "//packages/daemon/internal/quiet/quiettest",
         "//packages/daemon/internal/runtime",

@@ -514,6 +514,11 @@
       "name": "actor_owner_create_request",
       "sha256": "c5ad395549e31d7afc6cbff4a643502a65bd284523a71f3332913b0565c192d8",
       "effect": "adds"
+    },
+    {
+      "name": "actor_owner_quiet_opens",
+      "sha256": "955dce918b6a77e2737666c7ffcfd0c847cd574b23ba87c94edc00dd83f28a27",
+      "effect": "adds"
     }
 ,
     {

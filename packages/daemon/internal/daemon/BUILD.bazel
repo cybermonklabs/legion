@@ -230,6 +230,7 @@ go_test(
     deps = [
         "//packages/atefake",
         "//packages/daemon/internal/actorrequests",
+        "//packages/daemon/internal/actortoken",
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/agentruntest",

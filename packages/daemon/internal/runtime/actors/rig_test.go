@@ -202,6 +202,10 @@ type rig struct {
 	// refuse the call of that count and each call after it, as refuseResume refuses each call.
 	resumes          atomic.Int32
 	refuseResumeFrom atomic.Int32
+	// late holds the first state of each role launcher of the slot that says hello from then on until the channel
+	// closes, as a launcher that connects again late after its actor resumes: until that state, the daemon does not
+	// count it connected.
+	late map[claim.Agent]<-chan struct{}
 }
 
 func (g *rig) called(call string) {
@@ -569,8 +573,9 @@ func (g *rig) launch(actor substrate.Actor) {
 }
 
 // rolesConnected waits until each role of the actor's first adoption since its launch has said
-// hello. Spawn returns once its own role's launcher is connected, and the other roles say hello
-// after it; a test that then closes the actor's record would race their hellos.
+// hello and told its state. Spawn returns once its own role's launcher is connected, and the other
+// roles say hello after it; a test that then closes the actor's record would race their hellos, and
+// a delete's holds read a role's launcher as not connected until it has told its state.
 func (g *rig) rolesConnected(uid string) {
 	g.t.Helper()
 	g.mu.Lock()
@@ -584,6 +589,19 @@ func (g *rig) rolesConnected(uid string) {
 	case <-g.ctx.Done():
 		g.t.Fatalf("the roles of actor %s did not all say hello: %v", uid, context.Cause(g.ctx))
 	}
+	owner, ok, err := g.r.owners.ByUID(g.ctx, uid)
+	if err != nil || !ok {
+		g.t.Fatalf("the owner record of actor %s: found %t, %v", uid, ok, err)
+	}
+	for _, slot := range g.r.slots(owner.Kind) {
+		token, _, err := g.r.roleClaim(owner, slot)
+		if err != nil {
+			g.t.Fatalf("the claim of %s in actor %s: %v", slot, uid, err)
+		}
+		if _, err := g.r.launchers.Await(g.ctx, token, uid); err != nil {
+			g.t.Fatalf("the launcher of %s in actor %s did not tell its state: %v", token, uid, err)
+		}
+	}
 }
 
 // role plays one role launcher of the actor: it reports no child, then answers each start and
@@ -591,7 +609,7 @@ func (g *rig) rolesConnected(uid string) {
 func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent) {
 	claimToken := g.claimOf(issue, slot)
 	g.mu.Lock()
-	admit, running := g.admit, g.running[claimToken]
+	admit, running, late := g.admit, g.running[claimToken], g.late[slot]
 	g.mu.Unlock()
 	hello := shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
 		LauncherID: "role-" + string(slot) + "-" + actor.UID}
@@ -637,6 +655,13 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 			first.Child = &shimwire.LauncherChild{Generation: running, PID: 42}
 		}
 		runMu.Unlock()
+		if late != nil {
+			select {
+			case <-late:
+			case <-g.ctx.Done():
+				return
+			}
+		}
 		_ = writer.WriteFrame(withAgent(first))
 		for {
 			line, err := reader.ReadLine()
@@ -786,6 +811,19 @@ func (g *rig) spec(issue string, role claim.Role, generation uint64) runtime.Spa
 		Prompt:     runtime.PromptParts{RolePromptPaths: []string{rolePrompt}, Addressing: "Legion addressing: notifications.role." + string(token)},
 		Repository: ghrepo.MustParse("sjawhar/legion-smoke"), DefaultBranch: "main",
 	}
+}
+
+// controllerSpec is the spec of the project's controller at generation: its claim is on no issue and no tree, and it
+// works no repository.
+func (g *rig) controllerSpec(generation uint64) runtime.SpawnSpec {
+	g.t.Helper()
+	spec := g.spec(testIssue, claim.RoleTester, generation)
+	spec.Claim = claim.ControllerToken(spec.Project)
+	spec.Role, spec.Issue, spec.Tree = claim.RoleController, "", ""
+	spec.Repository, spec.DefaultBranch = ghrepo.Repository{}, ""
+	spec.BootToken = fmt.Sprintf("boot-%s-g%d", spec.Claim, generation)
+	spec.Prompt.Addressing = "Legion addressing: notifications.role." + string(spec.Claim)
+	return spec
 }
 
 // owner is the live owner record of the issue's actor.

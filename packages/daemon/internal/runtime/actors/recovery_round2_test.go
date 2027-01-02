@@ -70,6 +70,7 @@ func newQuietRecoveryRig(t *testing.T) (*quietRig, *recoveryOwners, runtime.Loca
 // connects, and the test fails at the wake. A quiet period whose suspend the agent's admission calls
 // off runs again.
 func TestAQuietActorThatBootsAfreshAfterARelease(t *testing.T) {
+	t.Parallel()
 	q, owners, loc := newQuietRecoveryRig(t)
 	uid := q.actor.UID
 	boot := owners.recoveryOf(uid).Worker.Boot
@@ -121,6 +122,7 @@ func TestAQuietActorThatBootsAfreshAfterARelease(t *testing.T) {
 // reads the ABORTED answer to the second send as a refusal leaves no target, and the test fails
 // there.
 func TestAMoveWhoseUpdateLostItsReplyIsSettledByTheNextAnswer(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	suspendAsleep(t, g, owners, actor, true)
@@ -147,6 +149,7 @@ func TestAMoveWhoseUpdateLostItsReplyIsSettledByTheNextAnswer(t *testing.T) {
 // lifecycle answer settles it. The control is the same as in
 // TestAMoveWhoseUpdateLostItsReplyIsSettledByTheNextAnswer.
 func TestAMoveCutAfterItsUpdateCommittedIsSettledAfterTheRestart(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	suspendAsleep(t, g, owners, actor, true)
@@ -218,6 +221,7 @@ func settledByTheWake(t *testing.T, g *rig, owners *recoveryOwners, actor Owner)
 // control is a cold target from the record alone, which keeps the twin, and the test fails at the
 // lifecycle calls.
 func TestAColdStartAfterALostDrainSuspendTakesItsTemplateFromTheRevert(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	if _, err := g.r.Serve(g.ctx, actorrequests.OpSuspend, actor.Atespace, actor.UID, nil); err != nil {
@@ -287,6 +291,7 @@ func TestAColdStartAfterALostDrainSuspendTakesItsTemplateFromTheRevert(t *testin
 // the cut daemon's write is lost, and no PID 1 is left to prove the stop to the next daemon, so the
 // test fails at the receipt.
 func TestTheOwnerRecordsTheStopBeforeItsReceiptOfPIDOnesAnswer(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.RecoveryRetry = time.Minute })
 	actor := spawnSaved(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
@@ -329,6 +334,7 @@ func TestTheOwnerRecordsTheStopBeforeItsReceiptOfPIDOnesAnswer(t *testing.T) {
 // next start (ReplayTransitions), warm, with no revert and no cold start. The control records the
 // save with no phase, as before: the actor is left asleep, and the test fails at the resume.
 func TestADrainSaveCutBeforeItsResumeResumesAtTheNextStart(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	activation := owners.recoveryOf(actor.UID).Worker.Activation
@@ -366,6 +372,7 @@ func TestADrainSaveCutBeforeItsResumeResumesAtTheNextStart(t *testing.T) {
 // owner that records the refused resume as a plain sleep: nothing sends the resume, and the test
 // fails at the resume.
 func TestARefusedDrainResumeIsSentAgain(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.ProvisionBound = 5 * time.Second })
 	actor := spawnTester(t, g, owners)
 	activation := owners.recoveryOf(actor.UID).Worker.Activation
@@ -396,6 +403,7 @@ func TestARefusedDrainResumeIsSentAgain(t *testing.T) {
 // The control is the alert itself, which the restored run raises; an owner that stops a timer the
 // overdue run never set panics at the successful start, and the test fails there.
 func TestARestoredOverdueFailingRunTakesASuccessfulStartAfterIt(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 	clock := &testClock{at: start}
 	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.Now = clock.now })
@@ -434,6 +442,7 @@ func TestARestoredOverdueFailingRunTakesASuccessfulStartAfterIt(t *testing.T) {
 // closed link alone; an owner that keeps the link's cause lets the hello end this one too, and the
 // test fails at the cause.
 func TestACrashDuringALinkLossRecoveryTakesItsCause(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t, func(o *Options) { o.LinkGrace = 100 * time.Millisecond })
 	actor := spawnSaved(t, g, owners)
 	recorded := owners.recoveryOf(actor.UID)
@@ -469,6 +478,7 @@ func TestACrashDuringALinkLossRecoveryTakesItsCause(t *testing.T) {
 // recovery the worker's cause too, so the hello of its PID 1 does not end it. The control is the
 // same as in TestACrashDuringALinkLossRecoveryTakesItsCause.
 func TestAWorkerLossDuringALinkLossRecoveryTakesItsCause(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.LinkGrace = 100 * time.Millisecond })
 	actor := spawnSaved(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
@@ -569,6 +579,7 @@ func recoveredByAnotherActivation(t *testing.T, g *rig, owners *recoveryOwners, 
 // worker in the resume's record: the stop proof of that worker reverts the actor while the placed
 // activation may run, and the test fails at the held revert.
 func TestARefusedResumeKeepsNoWorkerUnlessItsFirstSendWasRefused(t *testing.T) {
+	t.Parallel()
 	t.Run("a refusal of the first send", func(t *testing.T) {
 		g, owners, proof := newRecoveryRig(t)
 		proof.confirm(StopCompute)
@@ -654,6 +665,7 @@ func TestARefusedResumeKeepsNoWorkerUnlessItsFirstSendWasRefused(t *testing.T) {
 // starts it again. The control counts an empty boot as the current one, and the probe finds the
 // role only not connected.
 func TestALocatorWithNoBootIsGoneAfterAColdStart(t *testing.T) {
+	t.Parallel()
 	g, owners, proof := newRecoveryRig(t)
 	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
 	if err != nil {
@@ -686,6 +698,7 @@ func TestALocatorWithNoBootIsGoneAfterAColdStart(t *testing.T) {
 // budget from the same time, and the budget ends it otherwise. The control is the notice that names
 // no time, which counts from the receipt.
 func TestADrainEndsByTheSIGTERMThatItsNoticeNames(t *testing.T) {
+	t.Parallel()
 	g, _, proof := newRecoveryRig(t)
 	noticed := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
 	signaled := noticed.Add(-5 * time.Minute)
@@ -717,6 +730,7 @@ func TestADrainEndsByTheSIGTERMThatItsNoticeNames(t *testing.T) {
 // pending start neither fails nor runs, so it neither starts nor ends a failing run. The control is
 // the failed start, which starts a failing run that the pending start after it leaves failing.
 func TestAnAgentStartIsPendingUntilItsOutcome(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	role := string(claim.RoleTester)
@@ -753,6 +767,7 @@ func TestAnAgentStartIsPendingUntilItsOutcome(t *testing.T) {
 // named as not finished, which finishes once its lock is free. The control replays the actors one
 // after another: the held actor holds up the other, and the test fails at its resume.
 func TestAReplayHeldOnOneActorHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	first := spawnTester(t, g, owners)
 	if _, err := g.r.Spawn(g.ctx, g.spec(otherIssue, claim.RoleTester, 1)); err != nil {
@@ -799,6 +814,7 @@ func TestAReplayHeldOnOneActorHoldsUpNoOther(t *testing.T) {
 // and the caller is not told that every transition ended. The control is a replay that returns what
 // it gathered when its ctx ends: the held transition has given no error yet, and the test fails.
 func TestAReplayCutBeforeATransitionEndsSaysSo(t *testing.T) {
+	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	suspendAsleep(t, g, owners, actor, true)
