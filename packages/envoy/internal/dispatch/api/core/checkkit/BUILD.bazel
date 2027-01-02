@@ -53,6 +53,7 @@ go_library(
         "//packages/envoy/cirecord",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/credentialform",

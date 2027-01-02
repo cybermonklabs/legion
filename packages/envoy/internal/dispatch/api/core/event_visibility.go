@@ -297,18 +297,7 @@ func EventActorHidden(kind string, actor model.Actor, source string, viewer mode
 }
 
 func HidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {
-	return workflowActorOf(&actor).HiddenFrom(source, sees)
-}
-
-func workflowActorOf(actor *model.Actor) contracts.DispatchWorkflowActor {
-	named := contracts.DispatchWorkflowActor{Kind: actor.Kind, ID: actor.ID}
-	if actor.Project != nil {
-		named.Project = *actor.Project
-	}
-	if actor.Act != nil {
-		named.ActingSession = actor.Act.Session
-	}
-	return named
+	return actor.WorkflowActor().HiddenFrom(source, sees)
 }
 
 // RunSeen answers by the maker of a historical run whether the caller of ctx sees it, by the rule of the issue lists: one

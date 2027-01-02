@@ -117,6 +117,14 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 		}
 	}
 
+	runs, err := workflowstore.IssuesRuns(ctx, tx, issues, nil)
+	if err != nil {
+		return counts, fmt.Errorf("read the issues' steps: %w", err)
+	}
+	if !visible.every() {
+		visible.hideSessionsOf(runs)
+	}
+
 	posts, err := eventPosts(ctx, tx, issues)
 	if err != nil {
 		return counts, err
@@ -192,8 +200,12 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 		}
 		line.CreatedAt = line.CreatedAt.UTC()
 		if !visible.every() {
-			if line.Author, err = visible.redactAgents(line.Author); err != nil {
+			author, err := visible.redactAgents(line.Author)
+			if err != nil {
 				return counts, fmt.Errorf("leave the hidden projects out of hand-off %s: %w", line.ID, err)
+			}
+			if !bytes.Equal(author, line.Author) {
+				line.Author, line.StepSession = author, nil
 			}
 			if line.StepSession != nil {
 				*line.StepSession = visible.session(*line.StepSession)
@@ -208,15 +220,14 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 		return counts, fmt.Errorf("read the issues' hand-offs: %w", err)
 	}
 
-	runs, err := workflowstore.IssuesStepReads(ctx, tx, issues)
-	if err != nil {
-		return counts, fmt.Errorf("read the issues' steps: %w", err)
-	}
 	for _, issue := range issues {
 		for _, run := range runs[issue] {
 			record := run.Record()
 			if !visible.every() {
 				record.Agent, record.Session = visible.role(record.Agent), visible.session(record.Session)
+				if run.HiddenFrom(visible.sees) {
+					record.Agent, record.Session = contracts.DispatchHiddenWorkflowActorID, contracts.DispatchHiddenWorkflowActorID
+				}
 			}
 			if err := encoder.Encode(Step{Record: "step", StepRecord: record}); err != nil {
 				return counts, err
@@ -295,6 +306,22 @@ func readVisibleProjects(ctx context.Context, q store.Queryer, read []string) (v
 		return visible, fmt.Errorf("read which sessions the records may not name: %w", err)
 	}
 	return visible, nil
+}
+
+func (v visibleProjects) hideSessionsOf(runs map[string][]workflowstore.StepRead) {
+	for _, held := range runs {
+		for _, run := range held {
+			if !run.HiddenFrom(v.sees) {
+				continue
+			}
+			if run.Session != "" {
+				v.hiddenSessions[run.Session] = true
+			}
+			for _, start := range run.Starts {
+				v.hiddenSessions[start.Session] = true
+			}
+		}
+	}
 }
 
 func (v visibleProjects) every() bool { return len(v.hidden) == 0 }

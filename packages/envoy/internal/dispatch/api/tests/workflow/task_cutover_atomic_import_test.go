@@ -297,6 +297,59 @@ func TestTaskCutoverImportKeepsAReportAcceptedDuringTheUpgrade(t *testing.T) {
 	}
 }
 
+func TestAnImportedReportKeepsItsTextOnce(t *testing.T) {
+	t.Parallel()
+	const text = `{"reviewed":"the published change"}`
+	for _, tc := range []struct {
+		name, status, stored string
+		handoff              bool
+	}{
+		{name: "a report with a handoff", status: report.Applied, handoff: true},
+		{name: "a historical report without a handoff", status: report.Historical, stored: text},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			issue, worker := rig.Issue.Key, rig.Worker(t, "session-0123456789abcdef")
+			importID, planID, attempt, receipt := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+			converted := map[string]any{"id": receipt, "issue": issue, "run": attempt, "launch": 1, "session": worker.Token,
+				"status": tc.status, "summary": "Reviewed the change", "verdict": "pass", "commit": apitest.TaskWorkflowHead, "body": text}
+			if tc.handoff {
+				converted["handoff_id"] = apitest.RecordedHandoff(t, rig.Handler, issue, "review", text).ID
+				converted["handoff_version"] = 1
+			}
+			body := map[string]any{
+				"import_id": importID,
+				"plan": map[string]any{"id": planID, "source": "default", "generation": 1,
+					"tasks": []map[string]any{{"id": "check", "role": "reviewer", "merges": false}}},
+				"attempts": []map[string]any{{"id": attempt, "task": "check", "team_run": uuid.NewString(), "current": true,
+					"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
+						"placement": map[string]any{"workspace": "issue", "place_key": "default/check"}}},
+					"report": converted}},
+			}
+			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
+			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 0)
+			var stored string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(historical_body, '') from workflow_run_reports
+				where issue_key = $1 and run_id = $2::uuid and id = $3::uuid`, issue, attempt, receipt).Scan(&stored); err != nil || stored != tc.stored {
+				t.Errorf("the imported report stores the text %q (%v), want %q", stored, err, tc.stored)
+			}
+			read := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "read the imported report",
+				rig.Call(t, http.MethodGet, "/runs/"+attempt+"/reports/"+receipt, worker, nil), http.StatusOK))
+			if read.ID != receipt || read.Status != tc.status || read.Body != text {
+				t.Errorf("the imported report reads %+v, want %s report %s with the text %q", read, tc.status, receipt, text)
+			}
+			if !tc.handoff {
+				return
+			}
+			attempts := rig.Snapshot(t).Attempts
+			if len(attempts) != 1 || attempts[0].Report == nil || attempts[0].Report.ID != receipt || attempts[0].Report.Body != text {
+				t.Errorf("the workflow shows %+v, want attempt %s with the handoff's text %q", attempts, attempt, text)
+			}
+		})
+	}
+}
+
 func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	issue, attempt, binding := rig.Issue.Key, uuid.NewString(), uuid.NewString()
@@ -376,11 +429,11 @@ func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
 	})
 
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
-		create table test_report_acceptance_after_claim (like workflow_run_report_acceptances);
+		create table test_report_acceptance_after_claim (like workflow_run_report_answers);
 		create function test_restore_report_acceptance_after_claim() returns trigger
 		language plpgsql as $$
 		begin
-			insert into workflow_run_report_acceptances
+			insert into workflow_run_report_answers
 			select kept.* from test_report_acceptance_after_claim kept
 			where kept.key_owner = new.login and kept.request_key = new.idempotency_key;
 			return new;
@@ -393,7 +446,7 @@ func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
 	}
 	moved, err := rig.Database.Pool.Exec(t.Context(), `
 		with hidden as (
-			delete from workflow_run_report_acceptances where request_key = $1 returning *
+			delete from workflow_run_report_answers where request_key = $1 returning *
 		)
 		insert into test_report_acceptance_after_claim select * from hidden`, key)
 	if err != nil || moved.RowsAffected() != 1 {

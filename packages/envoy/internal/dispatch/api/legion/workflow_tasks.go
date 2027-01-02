@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
@@ -76,7 +77,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	visibleTeam := func(teamProject string) bool {
 		return teamProject == answer.TaskWorkflow.Project || reader.ProvesProjectDaemon(teamProject) || seen(teamProject)
 	}
-	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.Deps.Store.Pool, nil, visibleTeam); err != nil {
+	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.Deps.Store.Pool, visibleTeam, core.RunSeen(r.Context())); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -252,6 +253,10 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		answer, appending = withEvents.answer, withEvents.Events
 	}
 	if changed {
+		if err := checkkit.OweCIAttesters(ctx, tx, key); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		changedTask := taskKey
 		if slot, _ := workflow.MatchTask(taskKey); slot != nil {
 			changedTask = slot.ID

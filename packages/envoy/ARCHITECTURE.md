@@ -2143,6 +2143,11 @@ The six share one module, which pins their dependency versions, and one image; t
   A client that does not read its answer keeps the room until the write deadline of every answer ends it (`httpanswer.WholeBound`).
   So a handler reads its body to the end before it decodes any of it (`ReadWholeJSON`, `ReadPastForm`, `readUpload`, `ReadBounded`).
 
+- Each fact of a run stands in one place: the run itself in `workflow_task_attempts`, its start with the text in `workflow_run_launches`, the judgement in `workflow_run_reports`, the text of a report in `handoffs` (or beside its judgement, for a historical report without a handoff), and the answer that a report got in `workflow_run_report_answers`.
+  `workflowstore` creates each of these rows but the handoff, which `api/issues` creates, and each write of them holds the lock of the source issue.
+  The kept answer lives as long as the run, not as long as the request key, and it is one row for each key: a receipt with the reply that its sender got, or a refusal.
+  `workflow_launch_task_texts`, `workflow_run_report_refusals` and `workflow_run_report_acceptances` are views of these rows for an older build, and no statement of this one names them.
+
 - The source issue owns task custody, confirmation, release, reports and failure rounds.
   A write that needs current authority from a different executing issue locks both owners in key order.
   A plan edit that changes the wait graph takes the deployment's dependency lock shared and locks the issue trees that it reads and changes, before it reads the plans or takes the affected issue locks.
@@ -2234,6 +2239,25 @@ The six share one module, which pins their dependency versions, and one image; t
   A current tester report that names no tested commit, from a launch with no revision, stays in testing, and Dispatch tells the architect once.
   Accepting a report does not certify its work.
   Older daemons and plugins keep using the legacy handoff and step records.
+
+- A run of an issue stands as a step node, as an attempt of a task with its starts and its reports, or, where the daemon imported it, as both under one id.
+  `workflowstore.IssuesRuns` answers each run of an issue once, whichever form holds it, and leaves out each run that the reader may not see.
+  Eight readers have statements of their own, because they page, count or cut the runs: an issue's page, its runs at a time (`workflowstore.IssueNativeRuns`), the issue lists, the list of plans with the plan facts of the issue lists, the changes of a day, the workflow answer, the estimates of the timeline with the newest runs of its large children, and the list of finished tasks that those estimates are made from (`core.ReadFinishedTaskWindow`).
+  They keep the same two rules.
+  An attempt is a run from its first start that has a session.
+  Only `GET /api/v2/issues/{key}/runs` and `GET /api/v2/issues/{key}/workflow` also give an attempt that no session took up yet, from the moment the attempt is taken.
+  A start that has no session yet changes nothing of the run: the newest start that has one, or the one that the run's report came from, gives the run its agent, its end and the result `stopped`.
+  A run that both forms hold is its step node until the attempt ends it, and a node that has an end of its own stays as it is.
+  Where the attempt gives the end, each fact that the attempt names takes the place of the node's: the agent, the session, the type, the model and the pull request of the start that ended the run, the two commits, the report and the rating.
+  The starts of such a run and their pull requests come from the attempt at once, so a rule finds the sessions and the pull requests of a run through them, not through the one that the run shows.
+  `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps the two rules for the acceptances, and the list of finished tasks, whose SQL statement leaves out an attempt that has a step node.
+  At a past time, a run that a continued import brought is its step node until the time holds its accepted report, since no record dates that import.
+  The step nodes alone answer the events of a step's writes, the rules of an import, and the acceptance of a pull request (`IssueSteps`).
+  A write of a step is answered from them too, but a write that would make the node of an attempt is taken only from the daemon of the project that runs the attempt, because each reader takes the identity of the run from its node, and its end too where the node has one.
+  After it imported the run, that daemon can still deliver a step of it.
+  Each write that begins, changes or ends a run that an attempt holds appends an event of its issue in the same transaction.
+  The merge bot, the live view of an issue and a read of the issues changed since a time learn of such a run from that event alone, since only a step node has tuples and a signal on the runs channel.
+  Such a write that changes who ran it, the type or the end of one of its starts, or the pull request that it names also owes a settlement of the checks that the run's result decides without a CI job (`checkkit.OweCIAttesters`), which a trigger does for a step node.
 
 - A task attempt keeps the number of its team issue's last event at its start (`team_seq` in its stored definition).
   A close of that issue as cancelled stops the attempt's launches only where it came after that event.

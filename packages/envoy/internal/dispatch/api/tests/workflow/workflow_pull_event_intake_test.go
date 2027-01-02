@@ -475,7 +475,7 @@ func checkOlderDaemonRenameLaunch(t *testing.T, f testserver.TaskSettlementFixtu
 		if got.Placement == nil || *got.Placement != want || got.ReportWriteRoute != report.DurableWriteRoute {
 			t.Fatalf("confirmation = %+v, want durable placement %+v", got, want)
 		}
-		return response.Body.String()
+		return apitest.WithoutRecipients(t, response)
 	}
 	first := confirm(1, binding)
 	if replay := confirm(1, binding); replay != first {

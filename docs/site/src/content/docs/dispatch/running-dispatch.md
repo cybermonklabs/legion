@@ -654,7 +654,6 @@ order:
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
   `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
   `pass workflow-step-order-fill` (until the fill is done),
-  `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass person-nodes-fill` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
@@ -2069,7 +2068,7 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, naming the release that gives the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the copy of what messages say about their writers,
-   the workflow step order fill, the workflow task attempt keys fill,
+   the workflow step order fill,
    the `person_nodes` fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
@@ -2459,15 +2458,13 @@ What most of the release passes leave, and how some of them fail:
   publisher migration's commit log sequence number before migrating that subscriber. PostgreSQL
   cannot apply table changes to a view. Restore a data-only backup that contains the old tables
   at the schema version it was taken from, then migrate the restored database.
-- The workflow task attempt keys fill prepares the metadata that issue lists use for steps.
-  The triggers update the metadata as earlier server versions continue serving.
-  The pass locks up to 256 source rows at a time and commits each batch with its cursor.
-  If `migrate` stops during the fill, run it again with the same database.
-  A step-on server names `pass workflow-task-attempt-keys-fill` in `/readyz` until the fill is done and its triggers are `ENABLE ALWAYS`.
-  A step-off server completes the pass before it listens.
+- No release pass fills `workflow_task_attempt_keys`, and no server of this release reads it or waits for it.
+  The issue lists of an earlier release read it, so the triggers on `workflow_task_attempts` still write it.
+  If you go back to such a release, its own pass fills in the older attempts, and it starts only while those triggers are `ENABLE ALWAYS`.
+  After a data-only restore, run the `migrate` of that release before its servers start: they wait for that pass, and no server of this release runs it.
 
   On a logical replication publisher, include `workflow_task_attempts` and exclude `workflow_task_attempt_keys` and `workflow_task_attempt_keys_fill`.
-  The subscriber's source triggers maintain its own projection, and `migrate` fills any older attempts on that database.
+  The subscriber's source triggers maintain its own projection, and the `migrate` of an earlier release fills any older attempts on that database.
 
   For a data-only restore, stop all Dispatch processes, release passes, and replication apply on the target before restoring.
   Exclude `workflow_task_attempt_keys` and `workflow_task_attempt_keys_fill` from the data dump with `pg_dump --exclude-table-data` for each table.
@@ -2486,6 +2483,14 @@ What most of the release passes leave, and how some of them fail:
   ```
 
   Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
+
+- `workflow_launch_task_texts`, `workflow_run_report_refusals` and `workflow_run_report_acceptances` are views, and PostgreSQL restores or applies no rows into a view.
+  Restore a data-only backup that holds them as tables at the schema version it was taken from, then migrate the restored database.
+
+  A publication that names its tables one by one loses these three when the publisher migrates, and does not get `workflow_run_report_answers` by itself.
+  Migrate the publisher first, and each subscriber once it has applied everything up to that migration.
+  Then add `workflow_run_report_answers` to the publication, empty it on the subscriber and refresh the subscription, which copies it again.
+  Until then, the subscriber gets no new answers.
 
 - The `person_nodes` fill writes the row of each node that a person wrote or received before the
   table's triggers, and counts each comment among them in its hour of the person's list.

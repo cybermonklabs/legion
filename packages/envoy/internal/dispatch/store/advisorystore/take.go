@@ -193,10 +193,6 @@ func LockMigrationRun() Take {
 	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
 }
 
-func LockWorkflowTaskAttemptKeysFill() Take {
-	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
-}
-
 func LockSessionOwners(logins []string) Take {
 	t := take(&SessionOwner, Exclusive, Transaction, "", logins)
 	t.keys = logins

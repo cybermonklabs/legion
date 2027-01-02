@@ -356,7 +356,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 			}
 		}
 	}
-	for task, hiddenPulls := range facts.privatePulls {
+	for task, hiddenPulls := range facts.hiddenPulls {
 		if i, ok := index[task]; ok {
 			for _, pull := range hiddenPulls {
 				addTimelinePull(pulls, i, pull.Repo, pull.Number, false)
