@@ -27,7 +27,7 @@ test("a row folded again is kept once, an unfold takes its id out, and the last 
   expect(window.localStorage.getItem(ENTRY)).toBeNull();
 });
 
-test("two tabs that fold different rows keep both, since each write adds to what the other wrote", () => {
+test("a write made after another, as from a second tab, keeps the fold the first one wrote, since each write adds its change to what the entry holds", () => {
   keepFolds(ENTRY, ["comment/p1"], []);
   keepFolds(ENTRY, ["comment/p2"], []);
   expect([...keptFolds(ENTRY)].sort()).toEqual(["comment/p1", "comment/p2"]);

@@ -10,6 +10,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import ConversationTreeTab from "./ConversationTreeTab";
+import { conversationTreeKey } from "./conversation-tree-key";
 import type { ConversationNode } from "./conversation-wire";
 import { keptLinesSignedOut } from "./kept-lines";
 import {
@@ -30,7 +31,15 @@ beforeAll(async () => {
 
 afterEach(() => {
   window.localStorage.clear();
+  Reflect.deleteProperty(document, "visibilityState");
 });
+
+function pageIs(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+  });
+}
 
 const at = (minute: number) => `2026-12-20T10:${String(minute).padStart(2, "0")}:00Z`;
 
@@ -88,6 +97,8 @@ interface Drawn {
   readonly close: () => Promise<void>;
   readonly loadingFrame: () => void;
   readonly drawAgain: (target: string | null) => Promise<void>;
+  readonly serve: (nodes: readonly ConversationNode[], held?: Promise<void>) => void;
+  readonly readAgain: () => Promise<void>;
 }
 
 async function openTree(
@@ -95,7 +106,14 @@ async function openTree(
   {
     target = null,
     login = "alice",
-  }: { readonly target?: string | null; readonly login?: string } = {}
+    cached,
+    held,
+  }: {
+    readonly target?: string | null;
+    readonly login?: string;
+    readonly cached?: readonly ConversationNode[];
+    readonly held?: Promise<void>;
+  } = {}
 ): Promise<Drawn> {
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, retryDelay: 1 } },
@@ -112,9 +130,19 @@ async function openTree(
     })
   );
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
+  if (cached !== undefined) {
+    client.setQueryData(
+      conversationTreeKey(KEY),
+      { pageParams: [null], pages: [conversationPage([...cached])] },
+      { updatedAt: Date.now() - 60_000 }
+    );
+  }
+  let served = { held, nodes };
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
-    return conversationPage([...nodes]);
+    const answer = served;
+    await answer.held;
+    return conversationPage([...answer.nodes]);
   }) as never);
   const page = (shown: ReactNode) => (
     <QueryClientProvider client={client}>
@@ -147,8 +175,15 @@ async function openTree(
       await drawn();
     },
     loadingFrame: () => view.rerender(page(<p>Loading issue…</p>)),
+    readAgain: () =>
+      act(async () => {
+        await client.refetchQueries({ queryKey: conversationTreeKey(KEY) });
+      }),
     row,
     rows,
+    serve: (next, wait) => {
+      served = { held: wait, nodes: next };
+    },
   };
 }
 
@@ -249,6 +284,87 @@ test("the ids the tree no longer holds leave the entry when the page opens, and 
   await waitFor(() => expect(kept()).toEqual([P1]));
   await tree.close();
   expect(window.localStorage.getItem(documentFolds())).toBe(JSON.stringify(["block/b-1"]));
+});
+
+const NEW_ROOT = "comment/c-new-root";
+const NEW_CHILD = "comment/c-new-child";
+
+function withNewRoot(): ConversationNode[] {
+  const root = post("c-new-root", "Project three: the log", 40);
+  return [...projects(), root, post("c-new-child", "Milestone: one writer", 41, root)];
+}
+
+test("a fold kept for a row the cached tree does not hold yet stays kept while the read of the tree is out, after its answer brings the row folded, and when the page opens again", async () => {
+  keep([NEW_ROOT]);
+  const answer = Promise.withResolvers<void>();
+  const tree = await openTree(withNewRoot(), { cached: projects(), held: answer.promise });
+  expect(tree.rows()).toEqual([P1, M1, T1, M2, P2, M3, T3]);
+  await act(() => Bun.sleep(0));
+  expect(kept(), "the cached tree took the fold away").toEqual([NEW_ROOT]);
+
+  await act(async () => {
+    answer.resolve();
+    await answer.promise;
+  });
+  await waitFor(() => expect(tree.rows()).toContain(NEW_ROOT));
+  expect(tree.rows()).not.toContain(NEW_CHILD);
+  expect(tree.row(NEW_ROOT).getAttribute("aria-expanded")).toBe("false");
+  await act(() => Bun.sleep(0));
+  expect(kept(), "the answer took the fold away").toEqual([NEW_ROOT]);
+  await tree.close();
+
+  const again = await openTree(withNewRoot());
+  expect(again.rows()).toEqual([P1, M1, T1, M2, P2, M3, T3, NEW_ROOT]);
+  expect(again.row(NEW_ROOT).getAttribute("aria-expanded")).toBe("false");
+  await again.close();
+});
+
+const PROJECT_ONE = ["c-p1", "c-m1", "c-t1", "c-m2"];
+
+test("a row that a read of the tree no longer holds loses its kept fold, though the cached tree held it", async () => {
+  keep([P1, P2]);
+  const answer = Promise.withResolvers<void>();
+  const left = projects().filter((node) => !PROJECT_ONE.includes(node.id));
+  const tree = await openTree(left, { cached: projects(), held: answer.promise });
+  expect(tree.rows()).toEqual([P1, P2]);
+  await act(() => Bun.sleep(0));
+  expect(kept()).toEqual([P1, P2]);
+
+  await act(async () => {
+    answer.resolve();
+    await answer.promise;
+  });
+  await waitFor(() => expect(tree.rows()).toEqual([P2]));
+  await act(() => Bun.sleep(0));
+  expect(kept(), "the read kept the fold of a row it does not hold").toEqual([P2]);
+  await tree.close();
+});
+
+test("a hidden page trims no kept fold on a fresh read of the tree; shown again, it trims after the read that follows its return, not against the read it made while hidden", async () => {
+  keep([P1, P2]);
+  const left = projects().filter((node) => !PROJECT_ONE.includes(node.id));
+  const tree = await openTree(projects());
+  await act(() => Bun.sleep(0));
+  expect(kept()).toEqual([P1, P2]);
+
+  pageIs("hidden");
+  tree.serve(left);
+  await tree.readAgain();
+  await waitFor(() => expect(tree.rows()).toEqual([P2]));
+  await act(() => Bun.sleep(2));
+  expect(kept(), "a hidden page trimmed the kept folds").toEqual([P1, P2]);
+
+  const answer = Promise.withResolvers<void>();
+  tree.serve(left, answer.promise);
+  pageIs("visible");
+  await act(() => Bun.sleep(2));
+  expect(kept(), "the return trimmed against the read made while hidden").toEqual([P1, P2]);
+  await act(async () => {
+    answer.resolve();
+    await answer.promise;
+  });
+  await waitFor(() => expect(kept(), "the read after the return trimmed nothing").toEqual([P2]));
+  await tree.close();
 });
 
 test("signing out removes the person's folds of the tree and of a document with the rest of what the tree keeps for them, and no other person's", () => {

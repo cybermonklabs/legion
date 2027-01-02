@@ -239,8 +239,9 @@ function ReadersTree({
         target,
         writing: lines.lines.map((line) => line.parent),
       }),
+    read,
     reader,
-    ready: !read.loading && read.first !== undefined,
+    shown: visible,
     tree,
   });
   const [answering, setAnswering] = useState<string | null>(null);

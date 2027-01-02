@@ -1,3 +1,5 @@
+import { useEffect, useRef, useSyncExternalStore } from "react";
+
 import { readEntry, removeEntry } from "./tab-storage";
 
 function browserStorage(): Storage | undefined {
@@ -42,4 +44,34 @@ export function trimKeptFolds(entry: string, holds: (id: string) => boolean): vo
   const held = heldRows(storage, entry);
   const rows = held.filter(holds);
   if (rows.length < held.length) writeRows(storage, entry, rows);
+}
+
+function watchPage(change: () => void): () => void {
+  document.addEventListener("visibilitychange", change);
+  return () => document.removeEventListener("visibilitychange", change);
+}
+
+function pageShown(): boolean {
+  return document.visibilityState === "visible";
+}
+
+export function useTrimKeptFolds(
+  entry: string,
+  holds: (id: string) => boolean,
+  {
+    readAt,
+    reading,
+    shown,
+  }: { readonly readAt: number; readonly reading: boolean; readonly shown: boolean }
+): void {
+  const inView = useSyncExternalStore(watchPage, pageShown) && shown;
+  const since = useRef<{ readonly entry: string; readonly readAt: number } | null>(null);
+  if (!inView) since.current = null;
+  else if (since.current?.entry !== entry) since.current = { entry, readAt };
+  const from = since.current?.readAt;
+  const latest = useRef(holds);
+  latest.current = holds;
+  useEffect(() => {
+    if (from !== undefined && !reading && readAt > from) trimKeptFolds(entry, latest.current);
+  }, [entry, from, readAt, reading]);
 }

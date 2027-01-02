@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
-import { keepFolds, keptFolds, trimKeptFolds } from "../writes/kept-folds";
+import { keepFolds, keptFolds, trimKeptFolds, useTrimKeptFolds } from "../writes/kept-folds";
 import { type AssembledTree, hereOf, type TreeRow, waitsOnReader } from "./assemble";
 import type { BulletItem } from "./TreeBulletMenu";
 import { TREE_WORDS } from "./tree-words";
 import { keptLinesEntry } from "./unsaved-line";
+import type { ConversationTreeRead } from "./useConversationTree";
 
 export interface TreeFolds {
   readonly folded: ReadonlySet<string>;
@@ -119,14 +120,16 @@ function withRows(
 export function useTreeFolds({
   issueKey,
   opens,
+  read,
   reader,
-  ready,
+  shown,
   tree,
 }: {
   readonly issueKey: string;
   readonly opens: () => readonly string[];
+  readonly read: Pick<ConversationTreeRead, "first" | "loading" | "readAt" | "retrying">;
   readonly reader: string;
-  readonly ready: boolean;
+  readonly shown: boolean;
   readonly tree: AssembledTree;
 }): TreeFolds {
   const place = keptFoldsEntry(reader, issueKey);
@@ -136,18 +139,17 @@ export function useTreeFolds({
     place,
   }));
   let now = held.place === place ? held : { folded: keptFolds(place), opened: false, place };
-  if (ready && !now.opened) {
+  if (!read.loading && read.first !== undefined && !now.opened) {
     now = { ...now, folded: withRows(now.folded, [], opens()), opened: true };
   }
   if (now !== held) setHeld(now);
   const { folded } = now;
 
-  const trimmed = useRef<string | null>(null);
-  useEffect(() => {
-    if (!ready || trimmed.current === place) return;
-    trimmed.current = place;
-    trimKeptFolds(place, (id) => tree.rows.has(id));
-  }, [place, ready, tree]);
+  useTrimKeptFolds(place, (id) => tree.rows.has(id), {
+    readAt: read.readAt,
+    reading: read.retrying,
+    shown,
+  });
 
   const latest = useRef({ folded, tree });
   latest.current = { folded, tree };
