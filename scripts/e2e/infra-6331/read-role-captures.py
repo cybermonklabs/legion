@@ -15,6 +15,10 @@ independently of the driver's own checks:
   and not in the same launch without role files;
 - each controller reference read: the .omp and .claude skills are offered and the reference file's
   marker is in the read's answer.
+Whether a launch should have a layer comes from its leg, not from report.json: every launch of the
+scratch legs (rebuilt, rebuilt-replace, rebuilt-overlay) has one, no launch of rebuilt-no-role-files
+has one, and a launch of rebuilt-legion-role-files has one when HEAD has .legion/roles/<role>.md. A
+launch of another leg fails, so a new leg is read on purpose, not passed by default.
 Prints one JSON line per request and a summary; exits 1 on any failure.
 """
 
@@ -37,6 +41,7 @@ OWN = {
     "reviewer": ("Approve when the merge train's four terms hold.", "In this repository these terms replace the CI rules of step 5"),
     "merger": ("Choose the route from those rules before handling an open pull request", "A pull request from a fork waits for a route."),
 }
+SCRATCH_LEGS = ("rebuilt", "rebuilt-replace", "rebuilt-overlay")
 
 
 def sha(data):
@@ -83,6 +88,20 @@ def main():
             system = system_text(data)
             prompt = row.get("prompt") or {}
             layer = prompt.get("repositoryFile") or ""
+            leg = row["leg"]
+            if leg in SCRATCH_LEGS:
+                expected = True
+            elif leg == "rebuilt-no-role-files":
+                expected = False
+            elif leg == "rebuilt-legion-role-files":
+                expected = subprocess.run(["git", "cat-file", "-e", f"{head}:.legion/roles/{row['role']}.md"],
+                                          cwd=checkout, capture_output=True).returncode == 0
+            else:
+                fail(case, f"leg {leg} is not one this reader knows; read it and add it")
+                continue
+            if bool(layer) != expected:
+                fail(case, f"the leg should give {'a' if expected else 'no'} repository layer; report.json gives {'one' if layer else 'none'}")
+                continue
             role = row["role"]
             skills = row.get("repositorySkills")
             if skills:
