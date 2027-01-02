@@ -682,7 +682,7 @@ func TestBatchesKeepBlocksThatOnlyMoved(t *testing.T) {
 func TestAPassNamesOnlyTheLinksWithoutANode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	document := newParentDocument(t, parentDatabase(t), "NAMELESS", "spec")
+	document := newParentDocument(t, parentDatabase(t), "UNNAMED", "spec")
 	version := document.writeBatched(t, 1, citingPart("first", "paragraph", "CORE-2"),
 		citingPart("second", "paragraph", "CORE-3"), citingPart("third", "paragraph", "CORE-4"))
 	version.index(t, 100, 0)
