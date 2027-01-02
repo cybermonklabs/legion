@@ -596,7 +596,8 @@ async function staged(indexDir, env, fill) {
 }
 
 function checkCounts(check) {
-  const { ok, scanned, rows, hashMismatches, missingRows, extraRows, duplicateRows, unreadable } = check;
+  const { ok, scanned, rows, hashMismatches, missingRows, extraRows, duplicateRows, unreadable } =
+    check;
   return { ok, scanned, rows, hashMismatches, missingRows, extraRows, duplicateRows, unreadable };
 }
 
@@ -606,7 +607,11 @@ function checkCounts(check) {
 // The content check is a gate (spec v41 R8): when it fails, the rows of the files it names get modified_at 0 and stock
 // sync runs again; when the check fails again, { fallback, forced } sends prepare to the full copy with those files
 // forced. Otherwise { receipt }.
-async function cowInstall({ generation, where, env, t, root, indexDir, repoDir, d, finish }, staging, name) {
+async function cowInstall(
+  { generation, where, env, t, root, indexDir, repoDir, d, finish },
+  staging,
+  name
+) {
   const db = path.join(staging, "codegraph.db");
   let recorded = null;
   const fail = (reason, forced = new Set(), fields = {}) => {
@@ -671,8 +676,7 @@ async function copyInstall({ where, env, t, root, d, forced, fallback, finish },
     return alignStats({ db, root, differences: d, forced });
   });
   const sync = await stockSync({ env, t, root, name });
-  if (sync.status !== 0)
-    throw new Outcome("error", { reason: `stock sync exited ${sync.status}` });
+  if (sync.status !== 0) throw new Outcome("error", { reason: `stock sync exited ${sync.status}` });
   const fields = {
     mode: "copy",
     differences: d.size,

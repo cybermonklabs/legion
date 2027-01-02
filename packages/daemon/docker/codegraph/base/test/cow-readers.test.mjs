@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { cowEnv, head, POINTER_MAGIC, storeElsewhere } from "./cow.mjs";
 import { HISTORY, publish } from "./flow-helpers.mjs";
 import { checkoutAt, repo, run, tmpdir } from "./helpers.mjs";
-import { cowEnv, head, POINTER_MAGIC, storeElsewhere } from "./cow.mjs";
 
 test("count-full-builds, check and intercept read a shared-page index", () => {
   const e = cowEnv({ CODEGRAPH_BASES_STORE: storeElsewhere() });

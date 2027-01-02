@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 import { collectRepository } from "../lib/podstore.mjs";
+import { containers, cowEnv, readerRecords, storedGenerations, storeElsewhere } from "./cow.mjs";
 import { ENGINE, HISTORY, ID, publish, REPO } from "./flow-helpers.mjs";
 import { checkoutAt, repo, run } from "./helpers.mjs";
-import { containers, cowEnv, readerRecords, storedGenerations, storeElsewhere } from "./cow.mjs";
 
 test("after a second prepare of one checkout, gc leaves one record and deletes the base of the container it replaced", async () => {
   const e = cowEnv({ CODEGRAPH_BASES_STORE: storeElsewhere() });
@@ -23,6 +23,9 @@ test("after a second prepare of one checkout, gc leaves one record and deletes t
   const records = readerRecords(e, ENGINE, ID);
   assert.equal(records.length, 1, JSON.stringify(records));
   assert.equal(records[0].generation, second.json.generation);
-  assert.equal(records[0].container, path.join(checkout, ".codegraph", containers(path.join(checkout, ".codegraph"))[0]));
+  assert.equal(
+    records[0].container,
+    path.join(checkout, ".codegraph", containers(path.join(checkout, ".codegraph"))[0])
+  );
   assert.deepEqual(storedGenerations(e, ENGINE, ID), [second.json.generation]);
 });

@@ -6,16 +6,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { collectRepository } from "../lib/podstore.mjs";
+import { containers, cowEnv, readerRecords, retentionWorld, storedGenerations } from "./cow.mjs";
 import { ENGINE, ID, REPO } from "./flow-helpers.mjs";
 import { run } from "./helpers.mjs";
-import { containers, cowEnv, readerRecords, retentionWorld, storedGenerations } from "./cow.mjs";
 
 test("gc deletes the store name of a base a container reads (link mode); the .base link keeps the index readable", async () => {
   const e = cowEnv();
   const { generations, checkouts } = retentionWorld(e);
   assert.deepEqual(readerRecords(e, ENGINE, ID), [], "a link needs no record");
   await collectRepository(e.CODEGRAPH_BASES_STORE, REPO, ID);
-  assert.deepEqual(storedGenerations(e, ENGINE, ID), [generations[2]], "only the newest store name stays");
+  assert.deepEqual(
+    storedGenerations(e, ENGINE, ID),
+    [generations[2]],
+    "only the newest store name stays"
+  );
   const check = run(["check", checkouts[0]], e);
   assert.equal(check.code, 0, `the oldest index still reads: ${check.stdout}`);
   const indexDir = path.join(checkouts[0], ".codegraph");

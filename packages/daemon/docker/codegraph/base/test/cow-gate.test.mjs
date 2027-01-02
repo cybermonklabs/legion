@@ -6,9 +6,17 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import {
+  containers,
+  cowEnv,
+  head,
+  POINTER_MAGIC,
+  query,
+  readerRecords,
+  storeElsewhere,
+} from "./cow.mjs";
 import { ENGINE, HISTORY, ID, publish } from "./flow-helpers.mjs";
 import { checkoutAt, repo, run, tmpdir, write } from "./helpers.mjs";
-import { containers, cowEnv, head, POINTER_MAGIC, query, readerRecords, storeElsewhere } from "./cow.mjs";
 
 function setup(e) {
   const { dir, commits } = repo(HISTORY);
@@ -19,7 +27,11 @@ function setup(e) {
 }
 
 function syncs(log) {
-  return fs.readFileSync(log, "utf8").trim().split("\n").filter((l) => l.startsWith("sync "));
+  return fs
+    .readFileSync(log, "utf8")
+    .trim()
+    .split("\n")
+    .filter((l) => l.startsWith("sync "));
 }
 
 test("a stale row after the cow sync fails the check; prepare re-indexes the named file, syncs again and passes", () => {
@@ -47,7 +59,11 @@ test("a stale row after the cow sync fails the check; prepare re-indexes the nam
 test("when the re-index leaves a stale row, prepare falls back to a full copy with the named files forced", () => {
   const e = cowEnv({ CODEGRAPH_BASES_STORE: storeElsewhere() });
   const { checkout, log } = setup(e);
-  const result = run(["prepare", checkout], { ...e, FAKE_CODEGRAPH_LOG: log, FAKE_SYNC_CORRUPT: "cow" });
+  const result = run(["prepare", checkout], {
+    ...e,
+    FAKE_CODEGRAPH_LOG: log,
+    FAKE_SYNC_CORRUPT: "cow",
+  });
   assert.equal(result.code, 0, result.stderr);
   const r = result.json;
   assert.equal(r.state, "ready");
@@ -57,7 +73,16 @@ test("when the re-index leaves a stale row, prepare falls back to a full copy wi
   assert.equal(r.fallback.forced, 1);
   assert.equal(r.fallback.contentCheck.hashMismatches, 1);
   // The receipt carries every count the check returns, so a reader sees which kind of row failed.
-  const counts = ["ok", "scanned", "rows", "hashMismatches", "missingRows", "extraRows", "duplicateRows", "unreadable"];
+  const counts = [
+    "ok",
+    "scanned",
+    "rows",
+    "hashMismatches",
+    "missingRows",
+    "extraRows",
+    "duplicateRows",
+    "unreadable",
+  ];
   assert.deepEqual(Object.keys(r.fallback.contentCheck).sort(), [...counts].sort());
   assert.deepEqual(Object.keys(r.contentCheck).sort(), [...counts].sort());
   assert.equal(r.contentCheck.ok, true, "the full copy passes");

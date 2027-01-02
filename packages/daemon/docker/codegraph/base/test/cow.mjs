@@ -44,7 +44,9 @@ export function storeElsewhere() {
   const dir = fs.mkdtempSync("/dev/shm/cgb-store.");
   shm.push(dir);
   if (fs.statSync(dir).dev === fs.statSync(tmpdir()).dev)
-    throw new Error("UNKNOWN: /dev/shm is on the checkouts' filesystem, so no base_ref path row can run");
+    throw new Error(
+      "UNKNOWN: /dev/shm is on the checkouts' filesystem, so no base_ref path row can run"
+    );
   return dir;
 }
 
@@ -79,16 +81,30 @@ export function sha256(file) {
 
 // The containers in an index directory: codegraph.db.cgcow-<32 hex>.
 export function containers(indexDir) {
-  return fs.readdirSync(indexDir).filter((name) => /^codegraph\.db\.cgcow-[0-9a-f]{32}$/.test(name));
+  return fs
+    .readdirSync(indexDir)
+    .filter((name) => /^codegraph\.db\.cgcow-[0-9a-f]{32}$/.test(name));
 }
 
 export function repositoryStore(e, engine, id) {
-  return path.join(e.CODEGRAPH_BASES_STORE, engine, "github.com", "cybermonklabs", "legion", String(id));
+  return path.join(
+    e.CODEGRAPH_BASES_STORE,
+    engine,
+    "github.com",
+    "cybermonklabs",
+    "legion",
+    String(id)
+  );
 }
 
 export function storedGenerations(e, engine, id) {
   const bases = path.join(repositoryStore(e, engine, id), "bases");
-  return fs.existsSync(bases) ? fs.readdirSync(bases).filter((n) => !n.startsWith(".")).sort() : [];
+  return fs.existsSync(bases)
+    ? fs
+        .readdirSync(bases)
+        .filter((n) => !n.startsWith("."))
+        .sort()
+    : [];
 }
 
 export function readerRecords(e, engine, id) {

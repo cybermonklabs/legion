@@ -6,8 +6,6 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { ENGINE, HISTORY, ID, publish } from "./flow-helpers.mjs";
-import { checkoutAt, repo, run, TOOL, tmpdir, write } from "./helpers.mjs";
 import {
   containers,
   cowEnv,
@@ -19,6 +17,8 @@ import {
   sha256,
   storeElsewhere,
 } from "./cow.mjs";
+import { ENGINE, HISTORY, ID, publish } from "./flow-helpers.mjs";
+import { checkoutAt, repo, run, TOOL, tmpdir, write } from "./helpers.mjs";
 import { pauseAt, reached, release } from "./pause.mjs";
 
 function start(args, environment) {
@@ -93,14 +93,21 @@ function assertCowIndex(e, { checkout, log, r }) {
   const receipt = JSON.parse(fs.readFileSync(path.join(indexDir, "base-receipt.json"), "utf8"));
   assert.equal(receipt.mode, "cow");
   const bare = query(checkout, { bare: true });
-  assert.notEqual(bare.code, 0, `CONTROL: a reader without the layer read the pointer: ${bare.out}`);
+  assert.notEqual(
+    bare.code,
+    0,
+    `CONTROL: a reader without the layer read the pointer: ${bare.out}`
+  );
   const read = query(checkout);
   assert.equal(read.code, 0, read.out);
   assert.match(read.out, /files: 5/, "a2, b3, d1, e4 and new.ts");
   const check = run(["check", checkout], e);
   assert.equal(check.code, 0, check.stdout + check.stderr);
   assert.equal(check.json.state, "match");
-  return { indexDir, stored: path.join(repositoryStore(e, ENGINE, ID), "bases", r.generation, "codegraph.db") };
+  return {
+    indexDir,
+    stored: path.join(repositoryStore(e, ENGINE, ID), "bases", r.generation, "codegraph.db"),
+  };
 }
 
 test("cow, base_ref path: the stored base is attached in staging, synced through the layer and published", async () => {
@@ -130,7 +137,10 @@ test("cow, base_ref link: the .base link moves with the staging directory and th
 });
 
 test("with CODEGRAPH_BASES_COW=off, or no layer installed, prepare copies the base as before", async () => {
-  for (const e of [cowEnv({ CODEGRAPH_BASES_COW: "off" }), cowEnv({ CODEGRAPH_BASE_CGCOW_DIR: tmpdir() })]) {
+  for (const e of [
+    cowEnv({ CODEGRAPH_BASES_COW: "off" }),
+    cowEnv({ CODEGRAPH_BASE_CGCOW_DIR: tmpdir() }),
+  ]) {
     const { dir, commits } = repo(HISTORY);
     assert.equal(publish(e, dir, commits[1]).code, 0);
     const checkout = checkoutAt(dir, commits[2]);

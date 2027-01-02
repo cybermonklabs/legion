@@ -5,16 +5,26 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { collectRepository } from "../lib/podstore.mjs";
+import {
+  cowEnv,
+  readerRecords,
+  retentionWorld,
+  storedGenerations,
+  storeElsewhere,
+} from "./cow.mjs";
 import { ENGINE, ID, REPO } from "./flow-helpers.mjs";
 import { run } from "./helpers.mjs";
-import { cowEnv, readerRecords, retentionWorld, storedGenerations, storeElsewhere } from "./cow.mjs";
 
 test("gc keeps a base a live container names by path, and drops the record with the container", async () => {
   const e = cowEnv({ CODEGRAPH_BASES_STORE: storeElsewhere() });
   const { generations, checkouts } = retentionWorld(e);
   assert.equal(readerRecords(e, ENGINE, ID).length, 3);
   await collectRepository(e.CODEGRAPH_BASES_STORE, REPO, ID);
-  assert.deepEqual(storedGenerations(e, ENGINE, ID).sort(), [...generations].sort(), "every base a container names stays");
+  assert.deepEqual(
+    storedGenerations(e, ENGINE, ID).sort(),
+    [...generations].sort(),
+    "every base a container names stays"
+  );
   const check = run(["check", checkouts[0]], e);
   assert.equal(check.code, 0, `the oldest index still reads: ${check.stdout}`);
   fs.rmSync(path.join(checkouts[0], ".codegraph"), { recursive: true, force: true });

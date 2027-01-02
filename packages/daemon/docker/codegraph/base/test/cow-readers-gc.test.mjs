@@ -13,7 +13,11 @@ import { fakeBase, gen, generationsIn, holdBase } from "./store-helpers.mjs";
 function world() {
   const store = path.join(tmpdir("cgb-readers."), "store");
   for (const n of [1, 2, 3]) fakeBase(store, gen(n), n);
-  const container = path.join(tmpdir("cgb-checkout."), ".codegraph", "codegraph.db.cgcow-0123456789abcdef0123456789abcdef");
+  const container = path.join(
+    tmpdir("cgb-checkout."),
+    ".codegraph",
+    "codegraph.db.cgcow-0123456789abcdef0123456789abcdef"
+  );
   return { store, repoDir: repositoryDir(store, ENGINE, REPO, ID), container };
 }
 
@@ -39,7 +43,11 @@ test("gc keeps a base that a record names while the record's container is in pla
   assert.equal(records(repoDir).length, 1);
   fs.rmSync(container);
   await collectRepository(store, REPO, ID);
-  assert.deepEqual(generationsIn(store), [gen(3)], "CONTROL: a record whose container is gone keeps nothing");
+  assert.deepEqual(
+    generationsIn(store),
+    [gen(3)],
+    "CONTROL: a record whose container is gone keeps nothing"
+  );
   assert.deepEqual(records(repoDir), [], "and gc deletes it");
 });
 
@@ -57,7 +65,11 @@ test("a record whose container is not yet in place stays while its generation is
     await hold.ended;
   }
   await collectRepository(store, REPO, ID);
-  assert.deepEqual(generationsIn(store), [gen(1), gen(3)], "after the hold, the record keeps the base");
+  assert.deepEqual(
+    generationsIn(store),
+    [gen(1), gen(3)],
+    "after the hold, the record keeps the base"
+  );
   fs.rmSync(container);
   await collectRepository(store, REPO, ID);
   assert.deepEqual(generationsIn(store), [gen(3)]);
