@@ -3,6 +3,7 @@
 package graph_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -311,4 +312,35 @@ func TestACriterionIsEditedMovedDeletedAndRestoredAsARequirementIs(t *testing.T)
 	if restored[0].State != graphstore.StateSettled || restored[1].State != graphstore.StateSettled {
 		t.Errorf("the restores leave %s and %s, want both settled as before", restored[0].State, restored[1].State)
 	}
+}
+
+// The issue read's conversation_nodes counts a criterion as it counts a requirement or a check: an
+// issue whose only spec node is a criterion holds one, a criterion a person rejected still counts,
+// and a criterion its own writer withdrew does not.
+func TestTheIssueReadCountsACriterionAsANodeOfTheConversation(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	holds := func(when string, want bool) {
+		t.Helper()
+		for _, target := range issueReadsOfConversationNodes(rig.issue) {
+			response := apitest.WantStatus(t, "read "+target, apitest.DispatchRequest(t, rig.handler, http.MethodGet, target, nil, "bob"), http.StatusOK)
+			if wanted, _ := json.Marshal(want); string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["conversation_nodes"]) != string(wanted) {
+				t.Fatalf("%s, GET %s answers conversation_nodes %s, want %s", when, target, response.Body.String(), wanted)
+			}
+		}
+	}
+	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	holds("with only a comment", false)
+	own := rig.criterion("alice", comment, "Writes keep their order.")
+	holds("with a criterion alone", true)
+	if withdrawn := rig.write("alice withdraws her criterion", "alice", nodeOp("delete", own))[0]; withdrawn.State != graphstore.StateGone {
+		t.Fatalf("the withdrawn criterion is %s, want gone", withdrawn.State)
+	}
+	holds("after alice withdraws her criterion", false)
+	proposal := rig.criterion(nodeOperationsAgent, comment, "A reload keeps the order.")
+	holds("after an agent proposes a criterion", true)
+	if rejected := rig.write("alice rejects the proposal", "alice", nodeOp("delete", proposal))[0]; rejected.State != graphstore.StateGone {
+		t.Fatalf("the rejected criterion is %s, want gone", rejected.State)
+	}
+	holds("after alice rejects the agent's criterion", true)
 }
