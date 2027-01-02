@@ -43,7 +43,7 @@ Production serves the three addresses already. Its present commit, `750766b91417
 | | the same held row without the repair | red: 5 of 5 fail and name that read |
 | unit tests | the whole web suite; `packages/contracts`; `e2e/fake`, `e2e/stub` and `scripts` | 25,228, 5,007 and 743 pass, none fails |
 | Go | `internal/dispatch/api/tests/rest`, `internal/dispatch/accesslog`, `internal/contracts` | pass |
-| Go, at the head | `internal/dispatch/api/tests/delivery`, with `bazel test //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test` on the build cluster. This pull request's `ci` does not run that package. On `9d785c11512d`, before its timed read named the new address, it fails. | @@DELIV@@ |
+| Go, at the head | `internal/dispatch/api/tests/delivery`, with `bazel test //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test` on the build cluster. This pull request's `ci` does not run that package. On `9d785c11512d`, before its timed read named the new address, one test of it fails, `TestTheInboxThreadReadsAnswerATimingIDThroughTheServersRoutes`. | pass |
 | types and lint | `bun run typecheck`, `bunx biome check` | clean |
 
 **Opening time.** From the start of the load to the last row, median of 20 loads, in ms. "15 of 20" is the time by which 15 of the 20 old loads were done; the new median must not be above it.
@@ -87,7 +87,7 @@ No contract of the server changes. This is what the page gets at each address:
 
 ## Verification
 
-The rows above ran on `63eda89c1a90`. The head differs from it in `packages/dispatch/e2e/shell.stub.e2e.ts` alone and in one address of a Go test, `packages/envoy/internal/dispatch/api/tests/delivery/timed_thread_reads_test.go` (`git diff --stat 63eda89c1a90 5dfad7f13900`). Each of the two files ran again with its change.
+The rows above ran on `63eda89c1a90`. The head differs from it in `packages/dispatch/e2e/shell.stub.e2e.ts` and in one address of a Go test, `packages/envoy/internal/dispatch/api/tests/delivery/timed_thread_reads_test.go`, and in nothing else (`git fetch origin 63eda89c1a902855c7f03ab8eb481b03dc7da3c0`, then `git diff --stat 63eda89c1a90 5dfad7f13900`). Each of the two files ran again with its change.
 
 ```
 bun run typecheck   (packages/dispatch, packages/contracts)

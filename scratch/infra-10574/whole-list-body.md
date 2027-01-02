@@ -1,6 +1,6 @@
 **Do not merge this before production serves #22747.** The page asks for 5,000 comments at a time, and a server without #22747 refuses that.
 
-Chain: base `legion/INFRA-10574.whole-list.join` at `64e689eaf953`, which is #22695 joined with #22747. Once both are on `main`, the base becomes `main`.
+Chain: base `legion/INFRA-10574.whole-list.join` at `5ed037ef870d`, which is #22695 joined with #22747. Once both are on `main`, the base becomes `main`.
 
 ## Outcome
 
@@ -42,7 +42,7 @@ This merges after production serves #22747, not only after #22747 is on `main`: 
 | browser tests | the 25 files that read or answer a comment list, in Chromium, iPhone size, WebKit and Firefox, against a real server | 657 and 5 pass, none fails |
 | | the changed test files in their old form, with the new page | red: 15 fail |
 | rows that replay a recording | all | 176 pass |
-| unit tests | the whole web suite; `packages/contracts`; `e2e/fake`, `e2e/stub` and `scripts` | @@UNIT@@, 5,007 and 743 pass, none fails |
+| unit tests | the whole web suite; `packages/contracts`; `e2e/fake`, `e2e/stub` and `scripts` | 25,248, 5,007 and 743 pass, none fails |
 | Go | `internal/dispatch/api/tests/rest` and `tests/delivery`, `internal/dispatch/accesslog`, `internal/contracts` | @@GO@@ |
 | types and lint | `bun run typecheck`, `bunx biome check` | clean |
 | the page with the old addresses switched off | 138 browser test files on `55337f18cd2a`, this change joined with #22806. The server answers `410` to each browser call to an old address of comments, messages, deliveries or broadcasts. | 2,779 pass, 22 fail; none of the 22 is a page of the new build that needs an old address |
@@ -54,13 +54,13 @@ The 22 rows of the last line:
 - One row of `web-writers.e2e.ts` waited for an old address by name. It is repaired here.
 - `issue-page-q.e2e.ts:699`, two times, fails for a fault of the Plan view that `main` repaired in #22754.
 
-**The same rows, as fast.** One Chromium loads each page 20 times from a server of the old build and from one of the new build, in turn, each with its own copy of one database. The script compares every row's text and order. "As fast" means that the new median is not above the time by which 15 of the 20 old loads were done. Where it is above, the script loads the page 20 times more and that reading decides. This happened for one page, the thread in the Inbox: 702 ms against a bound of 689 ms, then 701 ms against 709 ms.
+**The same rows, as fast.** One Chromium loads each page 20 times from a server of the old build and from one of the new build, in turn, each with its own copy of one database. The script compares every row's text and order. A time is from the start of the load until the page has drawn its last row. The long conversation draws its first rows after 744 ms with the old build and after 749 ms with the new one. "As fast" means that the new median is not above the time by which 15 of the 20 old loads were done. Where it is above, the script loads the page 20 times more and that reading decides. This happened for one page, the thread in the Inbox: 702 ms against a bound of 689 ms, then 701 ms against 709 ms.
 
 | Page | Rows | Old median | New median |
 |---|---|---|---|
 | outline of an issue with 15,916 comments | 2,980, the same | 3,332 ms | 3,200 ms |
 | the same, 50 ms added to each call | 2,980, the same | 4,475 ms | 4,465 ms |
-| conversation of that issue | @@CONV@@ |
+| conversation of that issue | 11,362, the same | 41,179 ms | 41,203 ms |
 | the same, 50 ms added to each call | @@CONV50@@ |
 | its threads beside the outline | 20, the same | 438 ms | 432 ms |
 | its Threads tab | 20, the same | 679 ms | 677 ms |
@@ -93,6 +93,11 @@ No contract of the server changes here.
 
 ## Verification
 
-@@VERIFY@@
+The rows above ran on `12ad175164ea`, the two Go packages `tests/rest` and `tests/delivery` on `78563d892f4e`. The head differs from `12ad175164ea` in tests and one README alone (`git diff --stat 12ad175164ea 927de3b1217a`, 6 files):
 
-Checks: `dispatch results --issue INFRA-10574` at `12ad175164ea28028420c104764181b763689fb4`
+- Two Go tests timed a whole list at its old address. They name the new one, and both packages ran again with that change.
+- `web-writers.e2e.ts`, `issue-page-threads.e2e.ts` and `issue-threads-tab.e2e.ts` named old addresses. The three files ran again: 91 pass. With the old form of `web-writers.e2e.ts`, 1 of its 14 rows fails.
+
+This pull request's `ci` does not run `tests/delivery`. The Go packages and the browser tests ran on the build cluster, the Go ones with `bazel test` on `//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test` and `//packages/envoy/internal/dispatch/api/tests/rest:rest_test`.
+
+Checks: `dispatch results --issue INFRA-10574` at `927de3b1217ad6e3a3656217fad3f16e36b102b1`
