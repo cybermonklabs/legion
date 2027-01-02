@@ -197,6 +197,18 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		return false
 	}
 	repo := placement.Repository
+	if joined := w.joinedBasisForPlacement(a, placement); joined.Attempt != "" {
+		if joined.Pull == nil {
+			visit(repo, nil, 0)
+			return true
+		}
+		pull := w.ObservedJoinedPull(joined.Pull)
+		if pull == nil {
+			return false
+		}
+		visit(w.pullCheckRepository(pull), pull, pull.Number)
+		return true
+	}
 	if number := placement.PullRequest; number > 0 {
 		pull := w.Pull(repo, number)
 		if pull != nil {
@@ -204,6 +216,10 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		}
 		visit(repo, pull, number)
 		return true
+	}
+	if joinedRepo, _ := w.JoinedCheckRepository(a); joinedRepo != "" &&
+		!report.InputRevisionCovers(a.Inputs, repo, head, w.testingInputRevision) {
+		return false
 	}
 	hasProducer, hasUndelivered := false, false
 	var producers []*TaskAttempt

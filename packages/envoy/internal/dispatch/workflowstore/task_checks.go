@@ -35,6 +35,14 @@ func (w *TaskWorkflow) CompletionHead(placement *report.Placement, commit string
 	return TestedHead(placement, commit)
 }
 
+// TestingReportHead uses the joined launch's checkout, not a later pull head.
+func (w *TaskWorkflow) TestingReportHead(a *TaskAttempt, placement *report.Placement, commit string) string {
+	if w.joinedBasisForPlacement(a, placement).Attempt != "" {
+		return TestedHead(placement, commit)
+	}
+	return w.CompletionHead(placement, commit)
+}
+
 // testedHead is the commit whose checks decide a's stored report. A report stored before Dispatch
 // recorded that commit falls back to TestedHead.
 func testedHead(a *TaskAttempt, placement *report.Placement) string {

@@ -112,8 +112,13 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 }
 
 func launchReady(slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, team string) bool {
-	return slot.LaunchReady && slot.ClosedAt == nil && !slot.Cancelled && team != "" && slot.TeamRun == team &&
-		attempt.TeamRun == team && attempt.TaskKey == slot.Key && attempt.Report == nil
+	return slot.ClosedAt == nil && !slot.Cancelled && team != "" && slot.TeamRun == team &&
+		attempt.TeamRun == team && attempt.TaskKey == slot.Key &&
+		(slot.LaunchReady && attempt.Report == nil || needsJoinedCheckRetirement(attempt))
+}
+
+func needsJoinedCheckRetirement(attempt dispatch.WorkflowAttempt) bool {
+	return attempt.Current && attempt.Report != nil && attempt.JoinedInputAttempt != ""
 }
 
 // taskWorkHold names what holds an issue's task work back.
@@ -846,6 +851,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
+	if needsJoinedCheckRetirement(attempt) && (!found || !attempt.Report.ForLaunch(launch.Issue, launch.Attempt, launch.Launch, launch.Session)) {
+		return nil
+	}
 	var queued store.LegacyTaskDelivery
 	if issue == snapshot.Issue {
 		queued, err = w.importedQueuedTaskDelivery(ctx, snapshot.Issue, attempt.ID)
@@ -1255,6 +1263,14 @@ func taskBindingRoleType(task dispatch.WorkflowTask, roleType string) string {
 	return roleType
 }
 
+func taskJoinedRevision(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
+	joining, ok := taskAttemptOf(snapshot, attempt.JoinedInputAttempt)
+	if !ok || joining.Report == nil || !preparedCommit(joining.Report.Commit) {
+		return ""
+	}
+	return joining.Report.Commit
+}
+
 func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) (report.Binding, error) {
 	b := report.Binding{TeamRun: saved.TeamRun, BindingID: saved.BindingID, ReadinessRevision: slot.ReadinessRevision, AgentKey: agent}
 	opening := openingPullForDefaultCheck(snapshot, attempt)
@@ -1284,6 +1300,13 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	}
 	if b.Repository == "" && snapshot.Repository != nil {
 		b.Repository = *snapshot.Repository
+	}
+	if opening == nil && attempt.JoinedInputAttempt != "" {
+		b.Revision = taskJoinedRevision(snapshot, attempt)
+		if b.Revision == "" {
+			return b, errors.New("Dispatch did not include the report for the selected joined checkout")
+		}
+		return b, nil
 	}
 	if prepared := attempt.PreparedPlacement; prepared != nil {
 		pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening, false)

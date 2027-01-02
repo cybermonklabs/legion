@@ -60,6 +60,7 @@ It checks that Dispatch stores the event's repository ID, pull request ID and he
 `review-pass-merge-only` checks that merge-only checks can remain pending while the authored pass releases owner acceptance.
 `review-pass-ci-ok` and `review-pass-ci-ok-after-merge` require the same authored pass to stand only after `ci-ok` succeeds, including when the pull request has already merged.
 `nested-join` binds a parent task to a child issue whose two independent tasks start at once under the child's own team, and whose third task joins both on a protected pull request.
+One review needs the join, attests both original input attempts at their recorded revisions, and launches at the joined head.
 The parent's waiting task must stay unready through the protected merge, then start after the child's verified close in a worktree placed at the protected head that holds the joined head and both inputs.
 `pod-plan-to-close` runs one issue from its owner plan to the daemon's close on a pod runtime that keeps the sandbox runtime's launcher-slot rules.
 A planner, an implementer, a reviewer, the generated merger and the generated production tester each report at once, and no claim may start while its earlier process runs.

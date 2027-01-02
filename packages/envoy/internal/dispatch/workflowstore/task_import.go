@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -98,6 +99,33 @@ type TaskWorkflowImportReceipt struct {
 // writes nothing: it answers the saved receipt, or refuses another import.
 func HasTaskImport(ctx context.Context, tx pgx.Tx, issue string) (imported bool, err error) {
 	err = tx.QueryRow(ctx, `select exists (select 1 from workflow_task_imports where issue_key = $1)`, issue).Scan(&imported)
+	return imported, err
+}
+
+// ImportedTaskWorktreePlacement identifies a launch preserved by a supported legacy import.
+func ImportedTaskWorktreePlacement(ctx context.Context, q store.Queryer, issue, attempt string, place *report.Placement) (bool, error) {
+	if place == nil || place.Workspace != "worktree" || place.PlaceKey == "" || place.Repository == "" {
+		return false, nil
+	}
+	placement := *place
+	placement.RepositoryID, placement.PullID = 0, 0
+	var imported bool
+	err := q.QueryRow(ctx, `select exists (
+		select from (
+			select imported.attempt
+			from workflow_task_imports i
+			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
+			where i.issue_key = $1
+			union all
+			select c.contents->'attempt'
+			from workflow_task_import_continuations c
+			where c.issue_key = $1 and c.run_id = $2::uuid
+		) saved(attempt)
+		cross join lateral jsonb_array_elements(saved.attempt->'launches') l(launch)
+		where saved.attempt->>'id' = $2::uuid::text
+		  and saved.attempt->>'legacy_task' <> '' and (saved.attempt->>'legacy_place')::int > 0
+		  and ((l.launch->'placement') - array['repository_id', 'pull_id']) = $3::jsonb
+	)`, issue, attempt, placement).Scan(&imported)
 	return imported, err
 }
 

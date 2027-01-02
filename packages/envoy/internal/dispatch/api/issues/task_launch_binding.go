@@ -43,14 +43,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	if slot == nil || input.ReadinessRevision != slot.ReadinessRevision {
 		return nil, core.ErrReportStale
 	}
-	if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, write.tx, workflow, a); err != nil {
-		return nil, err
-	}
-	teamIssue := a.TeamIssue
-	if teamIssue == "" {
-		teamIssue = write.Issue
-	}
-	if err := legionkit.RequireUnstoppedTaskLaunch(ctx, write.tx, write.RunReportTarget, number, teamIssue); err != nil {
+	if err := legionkit.RequireTaskLaunchAuthority(ctx, write.tx, workflow, a, number); err != nil {
 		return nil, err
 	}
 	plan := workflow.Plan
@@ -78,7 +71,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	if err != nil {
 		return nil, err
 	}
-	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, turn, opening, write.defaultHead,
+	placement, joined, err := selectTaskLaunchPlacement(ctx, write.tx, workflow, a, input, turn, opening, write.defaultHead,
 		func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
 			return readLockedTaskPullHeadForPull(ctx, write.tx, pull)
 		})
@@ -86,7 +79,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 		return nil, err
 	}
 	task, _ := workflowstore.TaskForLaunch(a, input.RoleType)
-	if !workflow.CheckInputRevisionMatches(a, placement, task) {
+	if joined.Attempt == "" && !workflow.CheckInputRevisionMatches(a, placement, task) {
 		return nil, core.ErrReportStale
 	}
 	if input.Session != "" {
@@ -100,7 +93,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 			return nil, err
 		}
 	}
-	placement, err = write.confirmReviewPullPlacement(ctx, workflow, a, turn, placement, opening)
+	placement, err = write.confirmReviewPullPlacement(ctx, workflow, a, turn, placement, opening, joined)
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +140,9 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	}
 	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
 	if err != nil {
+		return nil, legionkit.TaskWriteError(err)
+	}
+	if err := workflow.RecordJoinedLaunchBasis(ctx, write.tx, a, number, joined); err != nil {
 		return nil, legionkit.TaskWriteError(err)
 	}
 	if input.Session != "" && !legionkit.HasBoundTaskSession(a, number) && workflow.StandaloneTestingBasis(a, placement) {

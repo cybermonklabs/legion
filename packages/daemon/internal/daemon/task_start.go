@@ -596,6 +596,9 @@ func (s *taskStart) checkConfirmed(ctx context.Context) error {
 	renamed := s.attempt.PreparedPlacement == nil && p.Repository != "" &&
 		(opening != nil && opening.RepositoryID > 0 && opening.PullID > 0 || byIdentity && p.RepositoryID > 0 && p.PullID > 0)
 	revisionMatches := p.Revision == s.binding.Revision
+	if s.attempt.JoinedInputAttempt != "" && !revisionMatches {
+		return store.ErrTaskCustodyChanged
+	}
 	if s.binding.Revision == "" && byIdentity {
 		revisionMatches = preparedCommit(p.Revision)
 	}

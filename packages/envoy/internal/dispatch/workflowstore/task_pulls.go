@@ -112,7 +112,7 @@ type ReviewPullIdentity struct {
 // ReviewLaunchPullIdentity binds a comparison to the known current observation.
 // Posting also requires the original assignment's immutable identity.
 func (w *TaskWorkflow) ReviewLaunchPullIdentity(ctx context.Context, q store.Queryer, review *TaskAttempt,
-	placement *report.Placement, opening *report.ResultPullRequest) (*ReviewPullIdentity, error) {
+	placement *report.Placement, opening *report.ResultPullRequest, joined JoinedLaunchBasis) (*ReviewPullIdentity, error) {
 	if placement.PullRequest <= 0 || !commitid.Valid(placement.Revision) || commitid.Zero(placement.Revision) {
 		return nil, nil
 	}
@@ -128,6 +128,8 @@ func (w *TaskWorkflow) ReviewLaunchPullIdentity(ctx context.Context, q store.Que
 	current := ReportPullIdentity{RepositoryID: facts.repositoryID, PullID: facts.pullRequestID}
 	var original ReportPullIdentity
 	switch {
+	case joined.Pull != nil:
+		original = ReportPullIdentity{RepositoryID: joined.Pull.RepositoryID, PullID: joined.Pull.PullID}
 	case opening != nil:
 		original = ReportPullIdentity{RepositoryID: opening.RepositoryID, PullID: opening.PullID}
 	case review.Definition.PullRequest > 0:

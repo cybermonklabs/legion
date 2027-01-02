@@ -74,6 +74,7 @@ type StartLeft struct {
 	// EndTold says that Dispatch has the end of the launch, and ReportsOwed that its launcher still sends a report.
 	EndTold, ReportsOwed bool
 	Moves                bool
+	JoinedSuccessor      Answer
 }
 
 func settles(do StartAction) (StartStep, bool) { return StartStep{Do: do}, true }
@@ -118,6 +119,11 @@ func nextSettle(f StartFacts) (StartStep, bool) {
 		return blocks(MissingReports)
 	case l.Found && f.Launch.Ended && !l.EndTold:
 		return settles(TellLaunchEnd)
+	case l.JoinedSuccessor != Unread && !f.Launch.Ended:
+		if l.JoinedSuccessor == No {
+			return blocks(MissingTurnEnd)
+		}
+		return settles(ReplaceJoinedAssignment)
 	case !l.Found && l.ImportOpen:
 		return blocks(MissingOtherEnd)
 	case !l.Found || f.Launch.Ended:
