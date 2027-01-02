@@ -45,6 +45,7 @@ func (w *workflowRuntime) defaultTasksWaiting(ctx context.Context, snapshot disp
 	w.defaultPlanWaits.Store(issue, true)
 	slices.Sort(ready)
 	var waits, offered, unheard bool
+	var told time.Time
 	var architects []record.HolderClaim
 	var reported map[claim.Token]bool
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -70,7 +71,6 @@ func (w *workflowRuntime) defaultTasksWaiting(ctx context.Context, snapshot disp
 		if err != nil {
 			return err
 		}
-		var told time.Time
 		err = tx.QueryRow(ctx, `select processed_at from processed_events where source = $1 and event_id = $2`, defaultPlanToldSource, key).Scan(&told)
 		if errors.Is(err, pgx.ErrNoRows) {
 			waits = true
@@ -98,7 +98,7 @@ func (w *workflowRuntime) defaultTasksWaiting(ctx context.Context, snapshot disp
 		w.log.Info(defaultTasksWaitLine, "issue", issue, "tasks", ready)
 	}
 	if unheard {
-		w.readLater(snapshot)
+		w.readAtTurnWaitEnd(issue, told)
 	}
 	if !waits && !w.helperWorks(ctx, snapshot, architects, reported) {
 		w.defaultPlanWaits.Delete(issue)
@@ -180,10 +180,17 @@ func lastTurnOf(c record.HolderClaim) (ended time.Time, atWork bool) {
 	return c.LastTurnEnd, false
 }
 
-func (w *workflowRuntime) readLater(snapshot dispatch.WorkflowSnapshot) {
-	if w.taskIssues != nil {
-		w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+func (w *workflowRuntime) readAtTurnWaitEnd(issue string, told time.Time) {
+	if w.taskIssues == nil {
+		return
 	}
+	if _, set := w.defaultPlanTurnWaits.LoadOrStore(issue, true); set {
+		return
+	}
+	w.refresherClock().AfterFunc(told.Add(defaultPlanTurnWait).Sub(w.clockNow()), func() {
+		w.defaultPlanTurnWaits.Delete(issue)
+		w.readAdmittedTask(issue)
+	})
 }
 
 func reportedBackgroundWork(ctx context.Context, tx pgx.Tx, architects []record.HolderClaim) (map[claim.Token]bool, error) {
@@ -218,7 +225,9 @@ func (w *workflowRuntime) helperWorks(ctx context.Context, snapshot dispatch.Wor
 			continue
 		}
 		if w.launcherSaysWork(ctx, launcherAgent{token: c.Token, run: run}) != claim.WorkSettled {
-			w.readLater(snapshot)
+			if w.taskIssues != nil {
+				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+			}
 			return true
 		}
 	}

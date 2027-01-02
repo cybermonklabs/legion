@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -70,8 +71,7 @@ type defaultPlanRig struct {
 	listener  *holderPublisher
 	team      string
 	architect supervise.Claim
-	mu        sync.Mutex
-	clock     time.Time
+	clock     *clocktest.Fake
 }
 
 func newDefaultPlanRig(t *testing.T) *defaultPlanRig {
@@ -99,31 +99,23 @@ func newDefaultPlanRig(t *testing.T) *defaultPlanRig {
 	}))
 	t.Cleanup(server.Close)
 	board := &defaultPlanBoard{HTTPClient: dispatch.New(server.URL, 1, server.Client().Transport)}
-	r := &defaultPlanRig{t: t, st: st, board: board, team: take.TeamRun, clock: time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Microsecond),
+	r := &defaultPlanRig{t: t, st: st, board: board, team: take.TeamRun, clock: clocktest.New(time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Microsecond)),
 		architect: supervise.Claim{Token: token, Project: "legion", Tree: custodyTestIssue, Issue: custodyTestIssue,
 			Role: claim.RoleArchitect, Generation: 1, Session: "ses-architect"}}
 	r.w = &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: board, dispatchProject: "LEGION",
-		projectID: "legion", log: quietLogger(), now: r.now}
+		projectID: "legion", log: quietLogger(), now: r.clock.Now, refreshClock: r.clock}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, false)
 	r.listener = &holderPublisher{}
 	r.outbox = &outbox{log: quietLogger(), pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", notices: r.listener, supervisor: sup,
-		project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.now, now: r.now,
+		project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now, now: r.clock.Now,
 		wakeFoldTasks: func(string) { r.apply() }}
 	return r
 }
 
-func (r *defaultPlanRig) now() time.Time {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.clock
-}
-
 func (r *defaultPlanRig) passes(d time.Duration) time.Time {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.clock = r.clock.Add(d)
-	return r.clock
+	r.clock.Advance(d)
+	return r.clock.Now()
 }
 
 func (r *defaultPlanRig) putArchitect(state supervise.ClaimState) {
@@ -397,12 +389,13 @@ func TestTheArchitectDecidesOnTheDefaultPlanInATurnThatHadTheNotice(t *testing.T
 		r.sendsNotices()
 		r.wantTold(2)
 		r.wantTaken("once the next daemon had recorded the delivery")
-		if !r.w.taskIssues.owesRetry() {
-			t.Fatal("the daemon owes no further read of the issue, and the architect has had its turn")
-		}
-		r.passes(defaultPlanTurnWait)
+		r.passes(10*time.Minute - time.Second)
 		r.apply()
-		r.wantTaken("with no turn of the architect for that time", "default/implementer")
+		r.wantTaken("a second before the ten minutes were over")
+		r.passes(time.Second)
+		testwait.Eventually(t, "the daemon to take the default implementer ten minutes after the delivery", func() bool {
+			return slices.Equal(r.board.takes(), []string{"default/implementer"})
+		})
 	})
 	t.Run("another attempt takes the notice before it is sent", func(t *testing.T) {
 		t.Parallel()
