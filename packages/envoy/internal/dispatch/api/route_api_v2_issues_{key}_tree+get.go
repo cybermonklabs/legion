@@ -46,7 +46,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and the requirements under it below it; a criterion counts as a requirement does where a root with no under is listed. " +
 			"Without include=criteria no criterion is listed, and each node under one is listed in the criterion's place, " +
 			"under the criterion's own parent, so an issue with no criterion reads the same with it and without it. " +
-			"A cursor of a page read with include=criteria is refused without it, and the other way round. " +
+			"Where the issue holds a criterion, a cursor of a page read with include=criteria is refused without it, and the other way round. " +
 			"The roots, and the children of each node, stand in one order: by rank where the writer gave a place, " +
 			"else by when each was made, so a new node comes last and no node moves. " +
 			"A thread nothing places in the tree, such as an agent's status post or a person's thread with no requirement, is not in it. " +

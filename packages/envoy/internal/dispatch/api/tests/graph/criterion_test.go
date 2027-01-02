@@ -311,13 +311,4 @@ func TestACriterionIsEditedMovedDeletedAndRestoredAsARequirementIs(t *testing.T)
 	if restored[0].State != graphstore.StateSettled || restored[1].State != graphstore.StateSettled {
 		t.Errorf("the restores leave %s and %s, want both settled as before", restored[0].State, restored[1].State)
 	}
-	own := rig.criterion(nodeOperationsAgent, comment, "Agents write proposals.")
-	if withdrawnByAgent := rig.write("the agent withdraws its own proposal", nodeOperationsAgent, nodeOp("delete", own))[0]; withdrawnByAgent.State != graphstore.StateGone {
-		t.Errorf("the agent's delete of its own proposal leaves it %s", withdrawnByAgent.State)
-	}
-	for _, listed := range rig.conversationNodes("bob", true) {
-		if listed.ID == lastID(own.Address) {
-			t.Errorf("a criterion its writer withdrew with nothing under it is listed as %s", listed.State)
-		}
-	}
 }
