@@ -97,7 +97,9 @@ function AskFold({
   const id = useId();
   return (
     <>
-      <div className={`w-fit max-w-full font-medium ${tone}`}>
+      <div
+        className={`w-fit max-w-full font-medium any-pointer-coarse:py-1 md:any-pointer-coarse:py-2 ${tone}`}
+      >
         <PaletteScope name={palette === "page" ? "page" : null}>
           <DisclosureButton
             aria-controls={open ? id : undefined}
