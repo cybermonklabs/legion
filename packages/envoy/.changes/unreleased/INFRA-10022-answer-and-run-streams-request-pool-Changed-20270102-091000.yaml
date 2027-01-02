@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Three routes of the command bar run on the server's request pool (`OnRequestPool`), all under `/api/v2`. `GET /going-requests/{id}/stream` and `PUT /going-requests/{id}/cancellation` read and end the caller's own answer there as the tables' owner, under their owner rules, because one item that the caller no longer sees would hide the whole answer from them. `GET /going-runs/{id}/events` reads the run in the role of requests. Both streams read their caller again after each wait, before they show something new, so the row policies judge by what the caller sees then. No answer changes.
+time: 2027-01-02T09:10:00Z
+custom:
+  Issue: INFRA-10022

@@ -316,7 +316,7 @@ func (s *Server) ReadGoingStreamAt(ctx context.Context, requestID string, after 
 func (s *Server) goingWithdrawal(ctx context.Context, requestID string, state GoingRunState) (core.GoingEvent, error) {
 	ending := state.Terminal
 	if ending == 0 {
-		stored, err := endGoingRun(ctx, s.Deps.Store.Pool, requestID, graphstore.RunWithdrawal)
+		stored, err := endGoingRun(store.WithSystemWork(ctx), s.Deps.Store.Pool, requestID, graphstore.RunWithdrawal)
 		if err != nil {
 			return core.GoingEvent{}, err
 		}

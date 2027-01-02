@@ -17,3 +17,8 @@ const OwnerReadsGoingRunGrant ownerrule.Rule = "validate an admitted command-bar
 // OwnerReadsOwnAnswer reads the question that the caller asked and the frames of its answer, from rows that one hidden item among
 // the answer's sources hides from a request. The caller then gets the notice of a withdrawn answer in place of the frames.
 const OwnerReadsOwnAnswer ownerrule.Rule = "read the caller's own question and the frames of its answer"
+
+// OwnerEndsOwnAnswer stores the ending of an answer that its asker stops, and when they stopped it. It tells them only that
+// time. One hidden item among the answer's sources hides the question and its frames from a request, and a stop has to end such
+// an answer too.
+const OwnerEndsOwnAnswer ownerrule.Rule = "end the caller's own answer when they stop it"

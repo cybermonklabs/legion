@@ -347,10 +347,11 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer check.Stop()
 	callerCheck := clock.NewTicker(waits, goingRunCallerCheck, false)
 	defer callerCheck.Stop()
+	ctx := r.Context()
 	pass := func() bool {
 		woken, done := s.GoingRunEvents.Wait(id)
 		defer done()
-		state, frames, err := goingrun.Frames(r.Context(), s.StoreOf(r.Context()).Pool, id, caller, after)
+		state, frames, err := goingrun.Frames(ctx, s.StoreOf(ctx).Pool, id, caller, after)
 		if err != nil {
 			return false
 		}
@@ -394,5 +395,8 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for pass() {
+		if ctx, err = s.CallerAfterWait(r.Context()); err != nil {
+			return
+		}
 	}
 }
