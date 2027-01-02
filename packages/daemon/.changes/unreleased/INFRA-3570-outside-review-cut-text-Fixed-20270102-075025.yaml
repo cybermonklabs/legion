@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When Dispatch has only the first part of an outside review's text, the review notice now says that the text is cut
+  and names the review and its pull request, so the recipient can read the rest on GitHub.
+time: 2027-01-02T07:50:25Z
+custom:
+  Issue: INFRA-3570
