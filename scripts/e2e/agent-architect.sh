@@ -330,6 +330,7 @@ another() {
 
 plan_registered() { events_of "$1" | jq -e 'any(.[]; .type == "plan.recorded" and .payload.source == "owner")' >/dev/null; }
 # of_plan FILTER: an attempt of the registered plan of the issue for which FILTER is true.
+# shellcheck disable=SC2120
 of_plan() { staging read "$issue" work | jq -e '.plan as $plan | $plan.source == "owner" and any(.attempts[]; .plan_id == $plan.id and .plan_version == $plan.version and ('"$1"'))' >/dev/null; }
 # tell TEXT: writes to the architect. The judges then read only what comes after it.
 tell() {
