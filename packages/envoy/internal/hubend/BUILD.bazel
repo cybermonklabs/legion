@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hubend",
+    srcs = ["hubend.go"],
+    importpath = "github.com/sjawhar/envoy/internal/hubend",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/natscred",
+    ],
+)
+
+go_test(
+    name = "hubend_test",
+    size = "small",
+    srcs = ["hubend_test.go"],
+    deps = [
+        ":hubend",
+        "@com_github_stretchr_testify//require",
+    ],
+)
