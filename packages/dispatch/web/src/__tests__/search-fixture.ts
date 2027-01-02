@@ -1,13 +1,13 @@
-import type { CollaboratorV2, IssueCollaboratorsV2 } from "@legion/contracts/dispatch-api-v2";
-
+import type { Agent } from "@legion/contracts";
 import type {
-  Agent,
   ArchitectureTree,
-  CollaboratorList,
+  CollaboratorV2,
+  IssueCollaboratorsV2,
   SearchOwner,
   SearchResult,
   SearchResultsV2,
-} from "../api/types";
+} from "@legion/contracts/dispatch-api-v2";
+import type { CollaboratorList } from "../api/types";
 
 export const RELAY_OWNER: SearchOwner = {
   key: "CORE-2",
