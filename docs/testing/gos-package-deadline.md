@@ -21,6 +21,8 @@ A new test of a subject that has more than one goes to the one of its topic:
 |`projects`|projects, priorities and ranks|
 |`rest`|the server beside its subjects: turns, rooms, sockets and answers|
 |`writes`|what each write does for each caller and each state of its target, the room state that it leaves, and the broker and the listener|
+|`routes`|the routes: their lists, documents, callers and tours; an issue's timeline and the speed of the feeds|
+|`requests`|what a request does on any route: its caller, its key, its reads and writes|
 
 A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.
 Every command that runs one of these packages whole, by name or in a pattern, passes `-timeout 20m`:
