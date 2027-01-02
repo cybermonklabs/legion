@@ -1,0 +1,21 @@
+{
+  "name": "record-plugin-data-blank",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": " \t"
+  },
+  "note": "spec 3.1 row 3: CLAUDE_PLUGIN_DATA of white space is unset: no handoff",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

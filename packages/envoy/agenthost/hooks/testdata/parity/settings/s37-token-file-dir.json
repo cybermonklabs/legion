@@ -1,0 +1,51 @@
+{
+  "name": "s37-token-file-dir",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_KEY_DIR": "${ROOT}/keys",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "token-file",
+    "AGENT_SECRETS_SESSION": "s-1",
+    "CIPHER_TOKEN_FILE": "${ROOT}/cipher/token.json",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "cipher/token.json",
+      "dir": true
+    },
+    {
+      "path": "keys/key.pem",
+      "text": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgtu17c0LT/9YkcKMY\nuq2F6jJE86P+hmE2QMcgrGWF8X6hRANCAARejNgMMf7dJUE1M44dMJIcuAaDE8Ea\n0bpo1YpziRyDOnwy4ydbsWWlJJDsoiiYx+cSIyx3gkQdLcF4GY2SO/eM\n-----END PRIVATE KEY-----\n",
+      "mode": "600"
+    }
+  ],
+  "requestHeaders": [
+    "DPoP",
+    "Content-Type",
+    "Authorization"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    },
+    {
+      "pattern": "re:trading again in \\d+ s",
+      "replace": "trading again in <n> s"
+    }
+  ],
+  "note": "S37: the token file is a directory.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: read token file CIPHER_TOKEN_FILE: EISDIR\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

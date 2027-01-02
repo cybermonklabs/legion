@@ -1,0 +1,41 @@
+{
+  "name": "sources-clear-served",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"22222222-2222-4222-8222-222222222222\",\"source\":\"clear\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\",\"transcript_path\":\"${ROOT}/cfg/projects/p/22222222-2222-4222-8222-222222222222.jsonl\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "pd/sessions/${PPID}/session-id",
+      "text": "11111111-1111-4111-8111-111111111111\n",
+      "mode": "0600"
+    },
+    {
+      "path": "cfg/projects/p/11111111-1111-4111-8111-111111111111.envoy-sources.ndjson",
+      "text": "{\"session\":\"11111111-1111-4111-8111-111111111111\",\"complete\":true,\"sources\":[\"33333333-3333-4333-8333-333333333333\"]}\n"
+    }
+  ],
+  "note": "claude-transcript-sources.ts:188: a /clear with no copied rows names the session the process served",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "cfg/projects/p/22222222-2222-4222-8222-222222222222.envoy-sources.ndjson": {
+        "text": "{\"session\":\"22222222-2222-4222-8222-222222222222\",\"complete\":true,\"sources\":[\"11111111-1111-4111-8111-111111111111\",\"33333333-3333-4333-8333-333333333333\"]}\n",
+        "mode": "0600"
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "22222222-2222-4222-8222-222222222222\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

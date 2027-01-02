@@ -1,0 +1,140 @@
+{
+  "name": "s37-device-login-refresh-refused",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_MACHINE_IDENTITY": "device-login",
+    "AGENT_SECRETS_URL": "${DISPATCH_URL}",
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "home/.config/legion",
+      "mode": "0700",
+      "dir": true
+    },
+    {
+      "path": "home/.config/legion/device-login.json",
+      "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGM9Wvw+tQXOzaVM97PD+LVCIB7wB78SaIfS6bsGREJahRANCAAQWpEyxYrKC2BRu/uiyIWZoH+746DWOU6ajxFly1tF3AJqIsi2DfGhJVcccLRQLIdqnjWtcGfOIpVDnYmpuhbJQ\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"${TIME:+30d}\",\"broker\":\"${DISPATCH_URL}\",\"access_life_seconds\":900,\"access_token\":\"device-access-token-0001\",\"access_expires_at\":\"${TIME:-1m}\"}",
+      "mode": "0600"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "POST",
+      "path": "/v1/oauth/token",
+      "status": 400,
+      "body": {
+        "error": "invalid_grant",
+        "error_description": "the refresh token is revoked or has expired"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/s-1/answers",
+      "status": 200,
+      "body": {
+        "session_id": "s-1",
+        "since": "2026-12-29T12:00:00.000Z",
+        "total": 0,
+        "items": []
+      }
+    }
+  ],
+  "requestHeaders": [
+    "DPoP",
+    "Content-Type",
+    "Accept",
+    "User-Agent"
+  ],
+  "settleMs": 500,
+  "awaitGone": [
+    "state/sessions/s-1/answers-refresh.lock",
+    "home/.config/legion/device-login.json.lock"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    },
+    {
+      "pattern": "re:since=\\d{4}-\\d{2}-\\d{2}T\\d{2}%3A\\d{2}%3A\\d{2}\\.\\d{3}Z",
+      "replace": "since=SINCE"
+    },
+    {
+      "pattern": "re:\"read_at\":\"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z\"",
+      "replace": "\"read_at\":\"READ_AT\""
+    },
+    {
+      "pattern": "re:\"finished_at\":\\d+",
+      "replace": "\"finished_at\":FINISHED_AT"
+    },
+    {
+      "pattern": "re:\"started_at\":\\d+",
+      "replace": "\"started_at\":STARTED_AT"
+    },
+    {
+      "pattern": "re:\"access_expires_at\":\"[^\"]+\"",
+      "replace": "\"access_expires_at\":\"ACCESS_EXPIRES_AT\""
+    },
+    {
+      "pattern": "re:\"now\":\\d+",
+      "replace": "\"now\":NOW"
+    }
+  ],
+  "note": "S37 device login: the refresh is refused invalid_grant, which is DeviceLoginEndedError's text.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: the secrets broker no longer honours this machine's device login (the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json)): it was revoked or ran out; run: dispatch login --device\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "state": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1/answers-refresh.json": {
+        "text": "{\"finished_at\":FINISHED_AT,\"dispatch_url\":\"${DISPATCH_URL}\",\"text\":\"[Dispatch: people's answers from the last 72 hours could not be read (the secrets broker no longer honours this machine's device login (the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json)): it was revoked or ran out; run: dispatch login --device); run `dispatch answers`.]\",\"notice\":null,\"snapshot\":null,\"reason\":\"the secrets broker no longer honours this machine's device login (the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json)): it was revoked or ran out; run: dispatch login --device\",\"open_asks\":{\"failure\":\"the secrets broker no longer honours this machine's device login (the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json)): it was revoked or ran out; run: dispatch login --device\",\"started_at\":STARTED_AT}}",
+        "mode": "0600"
+      }
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/oauth/token",
+        "headers": {
+          "Accept": "application/json",
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+          "Dpop": "<dpop-proof>",
+          "User-Agent": "openid-client/v6.8.7"
+        },
+        "body": "refresh_token=device-refresh-token-0001&grant_type=refresh_token&client_id=agent-secrets-helper",
+        "matched": true
+      }
+    ]
+  }
+}

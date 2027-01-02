@@ -1,0 +1,44 @@
+{
+  "name": "env-file-relative-xdg",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_ENV_FILE": "${ROOT}/env",
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd",
+    "XDG_CONFIG_HOME": "relative/config"
+  },
+  "note": "open-asks-hook.test.ts:934: a relative XDG_CONFIG_HOME hands on no envoy.json and says why Dispatch is unavailable",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: XDG_CONFIG_HOME is relative/config, which is not an absolute path\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "env": {
+        "text": "export DISPATCH_HOST=claude\n",
+        "mode": "0644"
+      },
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

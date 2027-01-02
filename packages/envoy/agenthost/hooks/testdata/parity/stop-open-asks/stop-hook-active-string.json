@@ -1,0 +1,21 @@
+{
+  "name": "stop-hook-active-string",
+  "hook": "stop-open-asks",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\",\"stop_hook_active\":\"true\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state"
+  },
+  "note": "spec 6.5 row 7: stop_hook_active \"true\" is no true, so the hook goes on; no Dispatch, so silent (stop-open-asks-hook.test.ts:398)",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "name": "h40-encoding-list-identity",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "probe-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s1",
+      "status": 200,
+      "headers": {
+        "Content-Encoding": " Identity , BR ",
+        "Content-Type": "application/json"
+      },
+      "bodyBase64": "CwqAeyJjb3VudCI6MCwiYXNrcyI6W119Aw=="
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "Accept-Encoding",
+    "User-Agent"
+  ],
+  "note": "identity beside one encoding, in another case and with spaces",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s1",
+        "headers": {
+          "Accept": "application/json",
+          "Accept-Encoding": "gzip, deflate, br, zstd",
+          "Authorization": "Bearer probe-token-0001",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

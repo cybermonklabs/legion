@@ -1,0 +1,93 @@
+{
+  "name": "sanitize-control",
+  "hook": "stop-open-asks",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "session_id": "s-1",
+        "as_of": "2026-09-14T00:00:00Z",
+        "opened_since": false,
+        "count": 1,
+        "waiting_on_human": 1,
+        "waiting_on_agent": 0,
+        "asks": [
+          {
+            "id": "ask-9",
+            "ref": "/issues/LEGION-9#ask-9",
+            "question": "\t Ship\u0001thebundle?  \u0007",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90000,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "\u0000Bun\tdle﻿"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          }
+        ]
+      }
+    }
+  ],
+  "requestHeaders": [
+    "User-Agent",
+    "Accept"
+  ],
+  "note": "spec 6.5 row 13: controls become spaces and the head is JS-trimmed (envoy-client stale-asks.test.ts:136)",
+  "recorded": {
+    "stdout": "{\"decision\":\"block\",\"reason\":\"Before you end this turn, check the old asks you have open in Dispatch. Of the 1 open ask this session authored, 1 is at least 1d old and due for a check: for each, decide whether to rewrite it, hand it back, close it or leave it open, following the cases its tag names below.\\n\\nDue for a check, each tagged with the cases below that apply to it:\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9:  Bun dle · \\\"Ship the bundle ?\\\" · ask ask-9 · ${DISPATCH_URL}/issues/LEGION-9#ask-9\\n\\n[QUESTION] A question: check whether the facts it rests on still hold. If they changed, rewrite it in place with `dispatch edit-ask --ask <id>` and at least one changed field: `--question '<text>'`, `--option '<label>: <description>'` (once per option) or `--options-json '<json>'`, or `--urgency low|med|high|blocking`. If it is no longer needed, close it with `dispatch resolve-ask --ask <id> --kind resolved|retracted --reason '<why>'`: resolved where you found the answer, retracted where it is moot. If its facts still hold, leave it open.\\n\\nAn ask you leave open because its facts still hold is named here again only after another 1d. This list holds only the asks this session authored.\"}",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "state": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1/stale-asks.json": {
+        "text": "{\"prompted\":{\"ask-9\":\"2026-09-14T00:00:00.000Z\"}}",
+        "mode": "0600"
+      }
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

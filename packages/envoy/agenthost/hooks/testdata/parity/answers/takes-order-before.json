@@ -1,0 +1,903 @@
+{
+  "name": "takes-order-before",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"resume\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd",
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp_parity_token_0123456789",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "pd/turns/11111111-2222-4333-8444-555555555555.taken/t1.taken",
+      "mode": "0700",
+      "dir": true
+    },
+    {
+      "path": "pd/turns/11111111-2222-4333-8444-555555555555.json",
+      "text": "not JSON",
+      "mode": "0600"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+      "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+      "status": 200,
+      "headers": {
+        "Dispatch-As-Of": "2026-12-31T12:00:00.000000Z"
+      },
+      "body": {
+        "session_id": "11111111-2222-4333-8444-555555555555",
+        "since": "2026-12-28T12:00:00.000Z",
+        "total": 26,
+        "items": [
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a0",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a0",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a1",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a1",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a2",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a2",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a3",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a3",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a4",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a4",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a5",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a5",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a6",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a6",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a7",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a7",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a8",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a8",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a9",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a9",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a10",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a10",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a11",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a11",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a12",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a12",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a13",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a13",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a14",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a14",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a15",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a15",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a16",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a16",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a17",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a17",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a18",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a18",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a19",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a19",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a20",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a20",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a21",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a21",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a22",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a22",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a23",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a23",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "t1",
+            "at": "2026-12-31T11:58:00.000Z",
+            "text": "t1",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "u1",
+            "at": "2026-12-31T11:57:00.000Z",
+            "text": "u1",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": false
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+      "status": 200,
+      "headers": {
+        "Dispatch-As-Of": "2026-12-31T12:00:00.000000Z"
+      },
+      "body": {
+        "session_id": "11111111-2222-4333-8444-555555555555",
+        "since": "2026-12-28T12:00:00.000Z",
+        "total": 26,
+        "items": [
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a0",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a0",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a1",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a1",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a2",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a2",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a3",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a3",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a4",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a4",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a5",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a5",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a6",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a6",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a7",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a7",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a8",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a8",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a9",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a9",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a10",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a10",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a11",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a11",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a12",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a12",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a13",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a13",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a14",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a14",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a15",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a15",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a16",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a16",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a17",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a17",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a18",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a18",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a19",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a19",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a20",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a20",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a21",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a21",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a22",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a22",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "a23",
+            "at": "2026-12-31T11:59:00.000Z",
+            "text": "a23",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "t1",
+            "at": "2026-12-31T11:58:00.000Z",
+            "text": "t1",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "u1",
+            "at": "2026-12-31T11:57:00.000Z",
+            "text": "u1",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": false
+          }
+        ]
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "User-Agent"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:since=\\d{4}-\\d{2}-\\d{2}T\\d{2}%3A\\d{2}%3A\\d{2}\\.\\d{3}Z",
+      "replace": "since=SINCE"
+    },
+    {
+      "pattern": "re:\"read_at\":\"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z\"",
+      "replace": "\"read_at\":\"READ_AT\""
+    }
+  ],
+  "note": "The marker read checks 24 absent markers before the one that is a directory: the damaged turns file, read beside them, ends first, so its line prints before the takes line.",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\\n\\n2026-12-31T11:57:00.000Z · user person@example.com · sent you a message\\nDirect message u1, on no issue\\nu1\"}}",
+    "stderr": "envoy: ${ROOT}/pd/turns/11111111-2222-4333-8444-555555555555.json is damaged, so it counts as missing — JSON Parse error: Unexpected identifier \"not\"\nenvoy: could not read message takes; targeted messages without a final command outcome left out — the take marker ${ROOT}/pd/turns/11111111-2222-4333-8444-555555555555.taken/t1.taken cannot be read\n",
+    "exit": 0,
+    "files": {
+      "state": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/11111111-2222-4333-8444-555555555555": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/11111111-2222-4333-8444-555555555555/answers.json": {
+        "text": "{\"dispatch_url\":\"${DISPATCH_URL}\",\"read_at\":\"READ_AT\",\"total\":26,\"items\":[{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a0\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a0\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a1\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a1\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a2\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a2\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a3\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a3\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a4\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a4\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a5\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a5\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a6\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a6\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a7\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a7\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a8\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a8\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a9\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a9\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a10\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a10\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a11\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a11\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a12\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a12\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a13\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a13\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a14\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a14\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a15\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a15\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a16\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a16\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a17\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a17\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a18\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a18\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a19\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a19\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a20\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a20\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a21\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a21\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a22\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a22\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"a23\",\"at\":\"2026-12-31T11:59:00.000Z\",\"text\":\"a23\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"t1\",\"at\":\"2026-12-31T11:58:00.000Z\",\"text\":\"t1\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"u1\",\"at\":\"2026-12-31T11:57:00.000Z\",\"text\":\"u1\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":false}],\"as_of\":\"2026-12-31T12:00:00.000000Z\"}",
+        "mode": "0600"
+      }
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "query": "since=SINCE&max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

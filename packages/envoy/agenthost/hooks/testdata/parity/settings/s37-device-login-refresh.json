@@ -1,0 +1,199 @@
+{
+  "name": "s37-device-login-refresh",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_MACHINE_IDENTITY": "device-login",
+    "AGENT_SECRETS_URL": "${DISPATCH_URL}",
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "home/.config/legion",
+      "mode": "0700",
+      "dir": true
+    },
+    {
+      "path": "home/.config/legion/device-login.json",
+      "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGM9Wvw+tQXOzaVM97PD+LVCIB7wB78SaIfS6bsGREJahRANCAAQWpEyxYrKC2BRu/uiyIWZoH+746DWOU6ajxFly1tF3AJqIsi2DfGhJVcccLRQLIdqnjWtcGfOIpVDnYmpuhbJQ\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"${TIME:+30d}\",\"broker\":\"${DISPATCH_URL}\",\"access_life_seconds\":900,\"access_token\":\"device-access-token-0001\",\"access_expires_at\":\"${TIME:-1m}\"}",
+      "mode": "0600"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "POST",
+      "path": "/v1/oauth/token",
+      "status": 200,
+      "body": {
+        "access_token": "device-access-token-0002",
+        "token_type": "DPoP",
+        "expires_in": 900,
+        "refresh_token": "device-refresh-token-0002",
+        "scope": "machine",
+        "credential_id": "cred-device-1",
+        "credential_expires_at": "2027-02-01T00:00:00Z"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/oauth/token",
+      "status": 200,
+      "body": {
+        "access_token": "broker-access-0001",
+        "token_type": "DPoP",
+        "expires_in": 3600
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/s-1/answers",
+      "status": 200,
+      "body": {
+        "session_id": "s-1",
+        "since": "2026-12-29T12:00:00.000Z",
+        "total": 0,
+        "items": []
+      }
+    }
+  ],
+  "requestHeaders": [
+    "DPoP",
+    "Content-Type",
+    "Accept",
+    "User-Agent"
+  ],
+  "settleMs": 500,
+  "awaitGone": [
+    "state/sessions/s-1/answers-refresh.lock",
+    "home/.config/legion/device-login.json.lock"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    },
+    {
+      "pattern": "re:since=\\d{4}-\\d{2}-\\d{2}T\\d{2}%3A\\d{2}%3A\\d{2}\\.\\d{3}Z",
+      "replace": "since=SINCE"
+    },
+    {
+      "pattern": "re:\"read_at\":\"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z\"",
+      "replace": "\"read_at\":\"READ_AT\""
+    },
+    {
+      "pattern": "re:\"finished_at\":\\d+",
+      "replace": "\"finished_at\":FINISHED_AT"
+    },
+    {
+      "pattern": "re:\"started_at\":\\d+",
+      "replace": "\"started_at\":STARTED_AT"
+    },
+    {
+      "pattern": "re:\"access_expires_at\":\"[^\"]+\"",
+      "replace": "\"access_expires_at\":\"ACCESS_EXPIRES_AT\""
+    },
+    {
+      "pattern": "re:\"now\":\\d+",
+      "replace": "\"now\":NOW"
+    }
+  ],
+  "note": "S37 device login: an expired access token is refreshed with the refresh_token grant, the login file is rewritten 0600, then traded and read.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "home/.config/legion/device-login.json": {
+        "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGM9Wvw+tQXOzaVM97PD+LVCIB7wB78SaIfS6bsGREJahRANCAAQWpEyxYrKC2BRu/uiyIWZoH+746DWOU6ajxFly1tF3AJqIsi2DfGhJVcccLRQLIdqnjWtcGfOIpVDnYmpuhbJQ\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0002\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"${DISPATCH_URL}\",\"access_token\":\"device-access-token-0002\",\"access_expires_at\":\"ACCESS_EXPIRES_AT\",\"access_life_seconds\":900}",
+        "mode": "0600"
+      },
+      "state": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1/answers-refresh.json": {
+        "text": "{\"finished_at\":FINISHED_AT,\"dispatch_url\":\"${DISPATCH_URL}\",\"text\":null,\"notice\":null,\"snapshot\":{\"items\":[],\"options\":{\"now\":NOW,\"total\":0},\"shown\":[]},\"reason\":null,\"open_asks\":{\"snapshot\":{\"count\":0,\"asks\":[]},\"as_of\":null,\"started_at\":STARTED_AT}}",
+        "mode": "0600"
+      },
+      "state/sessions/s-1/answers.json": {
+        "text": "{\"dispatch_url\":\"${DISPATCH_URL}\",\"read_at\":\"READ_AT\",\"total\":0,\"items\":[]}",
+        "mode": "0600"
+      }
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/s-1/answers",
+        "query": "since=SINCE&max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "DPoP broker-access-0001",
+          "Dpop": "<dpop-proof>",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "DPoP broker-access-0001",
+          "Dpop": "<dpop-proof>",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      },
+      {
+        "method": "POST",
+        "path": "/v1/oauth/token",
+        "headers": {
+          "Accept": "application/json",
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+          "Dpop": "<dpop-proof>",
+          "User-Agent": "openid-client/v6.8.7"
+        },
+        "body": "refresh_token=device-refresh-token-0001&grant_type=refresh_token&client_id=agent-secrets-helper",
+        "matched": true
+      },
+      {
+        "method": "POST",
+        "path": "/v1/oauth/token",
+        "headers": {
+          "Accept": "application/json",
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+          "Dpop": "<dpop-proof>",
+          "User-Agent": "openid-client/v6.8.7"
+        },
+        "body": "subject_token=device-access-token-0002&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token&session=s-1&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&client_id=dispatch-token-exchange",
+        "matched": true
+      }
+    ]
+  }
+}

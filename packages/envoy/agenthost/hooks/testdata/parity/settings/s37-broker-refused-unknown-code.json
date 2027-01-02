@@ -1,0 +1,73 @@
+{
+  "name": "s37-broker-refused-unknown-code",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+    "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+    "AGENT_SECRETS_URL": "${DISPATCH_URL}",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "k8s",
+      "text": "k8s-subject-token-0001\n"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "POST",
+      "path": "/v1/oauth/token",
+      "status": 403,
+      "body": {
+        "error": "weird_code_0001"
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "Accept-Encoding",
+    "User-Agent",
+    "Content-Type",
+    "Content-Length",
+    "DPoP",
+    "DPoP-Holder",
+    "Authorization",
+    "Dispatch-As-Of"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    }
+  ],
+  "note": "S37: a refusal with an OAuth error code outside the known set; the code is shown by its length.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: the secrets broker refused the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names: HTTP 403 unrecognised error code (15 chars)\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/oauth/token",
+        "headers": {
+          "Accept": "application/json",
+          "Accept-Encoding": "gzip, deflate, br, zstd",
+          "Content-Length": "267",
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+          "Dpop": "<dpop-proof>",
+          "User-Agent": "openid-client/v6.8.7"
+        },
+        "body": "subject_token=k8s-subject-token-0001&subject_token_type=urn%3Aenvoy%3Aparams%3Aoauth%3Atoken-type%3Akubernetes-service-account&session=s-1&launcher_credential=false&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&client_id=dispatch-token-exchange",
+        "matched": true
+      }
+    ]
+  }
+}

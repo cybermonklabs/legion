@@ -1,0 +1,70 @@
+{
+  "name": "own-fork-chain",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"01a2c32f-9b42-7360-9595-3af3bd55be90\",\"cwd\":\"/w\",\"transcript_path\":\"${ROOT}/home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-02-01a2c32f-9b42-7360-9595-3af3bd55be90.jsonl\",\"source\":\"fork\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    },
+    {
+      "path": "home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl",
+      "text": "{\"type\":\"session_meta\",\"payload\":{\"id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"cli_version\":\"0.180.0\"}}\n{\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"turn_attribution\":{\"turn_id\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"turn_trigger\":\"user\"}}}\n"
+    },
+    {
+      "path": "home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-02-01a2c32f-9b42-7360-9595-3af3bd55be90.jsonl",
+      "text": "{\"type\":\"session_meta\",\"payload\":{\"id\":\"01a2c32f-9b42-7360-9595-3af3bd55be90\",\"cli_version\":\"0.180.0\",\"forked_from_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"history_base\":{\"thread_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\"}}}\n{\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"turn_attribution\":{\"turn_id\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"turn_trigger\":\"user\"}}}\n"
+    },
+    {
+      "path": "pd/sessions/${PPID}/session-id",
+      "text": "01a2c32f-41ea-7930-af61-c1b043981a73\n"
+    },
+    {
+      "path": "pd/codex-sessions/${PPID}.json",
+      "text": "{\"codex_executable\":null,\"codex_home\":\"${ROOT}/home/.codex\",\"codex_started\":\"${PARENT_START}\",\"cwd\":\"/w\",\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"source\":\"startup\",\"transcript_path\":\"${ROOT}/home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl\"}"
+    },
+    {
+      "path": "home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.envoy-sources.ndjson",
+      "text": "{\"session\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"complete\":true,\"sources\":[]}\n"
+    }
+  ],
+  "note": "spec-codex S15: transcript-sources-codex.test.ts, codex-no-proc.test.ts:333: a fork of the served session records forked-from, the left session and a complete sources line",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-02-01a2c32f-9b42-7360-9595-3af3bd55be90.envoy-sources.ndjson": {
+        "text": "{\"session\":\"01a2c32f-9b42-7360-9595-3af3bd55be90\",\"complete\":true,\"sources\":[\"01a2c32f-41ea-7930-af61-c1b043981a73\"]}\n",
+        "mode": "0600"
+      },
+      "pd/codex-sessions/${PPID}.json": {
+        "text": "{\"codex_executable\":\"${SELF}\",\"codex_home\":\"${ROOT}/home/.codex\",\"codex_started\":\"${PARENT_START}\",\"cwd\":\"/w\",\"session_id\":\"01a2c32f-9b42-7360-9595-3af3bd55be90\",\"source\":\"fork\",\"transcript_path\":\"${ROOT}/home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-02-01a2c32f-9b42-7360-9595-3af3bd55be90.jsonl\"}",
+        "mode": "0600"
+      },
+      "pd/sessions/${PPID}/01a2c32f-9b42-7360-9595-3af3bd55be90.left": {
+        "text": "01a2c32f-41ea-7930-af61-c1b043981a73\n",
+        "mode": "0600"
+      },
+      "pd/sessions/${PPID}/forked-from": {
+        "text": "01a2c32f-9b42-7360-9595-3af3bd55be90\n01a2c32f-41ea-7930-af61-c1b043981a73\n",
+        "mode": "0600"
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "01a2c32f-9b42-7360-9595-3af3bd55be90\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

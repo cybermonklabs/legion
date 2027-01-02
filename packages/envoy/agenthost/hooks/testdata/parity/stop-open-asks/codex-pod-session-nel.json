@@ -1,0 +1,26 @@
+{
+  "name": "codex-pod-session-nel",
+  "hook": "stop-open-asks",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks",
+    "--host",
+    "codex"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SESSION_OMP_ID": "omp-1 ",
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "note": "registeredCodexSession (dispatch-session-directory.ts:19): JS trim keeps U+0085, so the pod session is U+0085 omp-1",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: the turn-end stale-ask check sent no reminder — dispatch: the session id \"omp-1\" is not 1-128 letters, digits, \".\", \"_\" or \"-\"\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

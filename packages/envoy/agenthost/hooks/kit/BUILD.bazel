@@ -1,0 +1,46 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "kit",
+    srcs = [
+        "fetch.go",
+        "held.go",
+        "js.go",
+        "jsdate.go",
+        "jsnumber.go",
+        "jsonparse.go",
+        "jstext.go",
+        "jsvalue.go",
+        "logtext.go",
+        "parse.go",
+        "rm.go",
+        "takesparse.go",
+        "utf8text.go",
+        "whatwgurl.go",
+        "zod.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agenthost/hooks/kit",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_andybalholm_brotli//:brotli",
+        "@com_github_klauspost_compress//zstd",
+        "@org_golang_x_net//idna",
+    ],
+)
+
+go_test(
+    name = "kit_test",
+    srcs = [
+        "fetch_test.go",
+        "held_test.go",
+        "jsdate_test.go",
+        "jsonparse_test.go",
+        "jstext_test.go",
+        "mkdir_test.go",
+        "takesparse_test.go",
+        "utf8text_test.go",
+        "whatwgurl_test.go",
+        "zod_test.go",
+    ],
+    embed = [":kit"],
+)

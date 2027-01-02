@@ -1,0 +1,30 @@
+{
+  "name": "missing-event",
+  "hook": "dispatch-first",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "dispatch-first"
+  ],
+  "stdin": "{\"cwd\":5}",
+  "env": {
+    "CLAUDE_PLUGIN_ROOT": "${ROOT}/plugin",
+    "DISPATCH_TOKEN": "env-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "plugin/skills/dispatch-first/SKILL.md",
+      "text": "---\nname: x\n---\n\n# Dispatch first\n\nBody <&> \u2028 é \"q\" \\ \t\n"
+    }
+  ],
+  "stderrCrash": true,
+  "note": "hook_event_name absent and cwd a number: two issues",
+  "recorded": {
+    "stdout": "",
+    "stderr": "ZodError: [\n  {\n    \"code\": \"invalid_value\",\n    \"values\": [\n      \"SessionStart\",\n      \"SubagentStart\"\n    ],\n    \"path\": [\n      \"hook_event_name\"\n    ],\n    \"message\": \"Invalid option: expected one of \\\"SessionStart\\\"|\\\"SubagentStart\\\"\"\n  },\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"cwd\"\n    ],\n    \"message\": \"Invalid input: expected string, received number\"\n  }\n]\n",
+    "exit": 1,
+    "files": {},
+    "requests": null
+  }
+}

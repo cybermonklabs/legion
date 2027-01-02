@@ -1,0 +1,48 @@
+{
+  "name": "sources-transcript-dir",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"resume\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\",\"transcript_path\":\"${ROOT}/cfg/projects/p/s-1.jsonl\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "cfg/projects/p/s-1.jsonl",
+      "dir": true
+    }
+  ],
+  "note": "claude-transcript-sources.ts readToEnd: the transcript path is a directory, so reading it fails and the failure is reported",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: could not record from which sessions this transcript comes — EISDIR: illegal operation on a directory, read\n",
+    "exit": 0,
+    "files": {
+      "cfg/projects/p/s-1.envoy-sources.ndjson": {
+        "text": "{\"session\":\"s-1\",\"complete\":false,\"sources\":[]}\n",
+        "mode": "0600"
+      },
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

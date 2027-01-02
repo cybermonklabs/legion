@@ -1,0 +1,95 @@
+{
+  "name": "s37-identity-person-no-client-machine",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+    "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+    "AGENT_SECRETS_SIGNIN_DIR": "${ROOT}/signins",
+    "AGENT_SECRETS_URL": "${DISPATCH_URL}",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "k8s",
+      "text": "k8s-subject-token-0001\n"
+    },
+    {
+      "path": "signins/alice.json",
+      "text": "{\"person\": \"alice@example.com\", \"issuer\": \"https://accounts.google.com\", \"client_id\": \"client-0001\", \"refresh_token\": \"refresh-token-0001-a\", \"box_key\": \"-----BEGIN PRIVATE KEY-----\\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgtu17c0LT/9YkcKMY\\nuq2F6jJE86P+hmE2QMcgrGWF8X6hRANCAARejNgMMf7dJUE1M44dMJIcuAaDE8Ea\\n0bpo1YpziRyDOnwy4ydbsWWlJJDsoiiYx+cSIyx3gkQdLcF4GY2SO/eM\\n-----END PRIVATE KEY-----\\n\", \"thumbprint\": \"thumbprint-0123456789abcdef\", \"enrollment_id\": \"\", \"signed_in_at\": \"2026-12-01T00:00:00Z\"}",
+      "mode": "600"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "POST",
+      "path": "/v1/oauth/token",
+      "status": 200,
+      "body": {
+        "access_token": "broker-access-0001",
+        "token_type": "DPoP",
+        "expires_in": 3600
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      }
+    }
+  ],
+  "requestHeaders": [
+    "DPoP",
+    "Content-Type",
+    "Authorization"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    },
+    {
+      "pattern": "re:trading again in \\d+ s",
+      "replace": "trading again in <n> s"
+    }
+  ],
+  "note": "S37: a sign-in with no enrollment and no sign-in client passes over to the machine's own trade.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Authorization": "DPoP broker-access-0001",
+          "Dpop": "<dpop-proof>"
+        },
+        "matched": true
+      },
+      {
+        "method": "POST",
+        "path": "/v1/oauth/token",
+        "headers": {
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+          "Dpop": "<dpop-proof>"
+        },
+        "body": "subject_token=k8s-subject-token-0001&subject_token_type=urn%3Aenvoy%3Aparams%3Aoauth%3Atoken-type%3Akubernetes-service-account&session=s-1&launcher_credential=false&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&client_id=dispatch-token-exchange",
+        "matched": true
+      }
+    ]
+  }
+}

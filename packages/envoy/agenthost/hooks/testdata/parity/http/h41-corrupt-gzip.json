@@ -1,0 +1,67 @@
+{
+  "name": "h41-corrupt-gzip",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "probe-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s1",
+      "status": 200,
+      "headers": {
+        "Content-Encoding": "gzip",
+        "Content-Type": "application/json"
+      },
+      "bodyBase64": "bm90IGd6aXAgYXQgYWxs",
+      "repeat": true
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "Accept-Encoding",
+    "User-Agent"
+  ],
+  "note": "a gzip body that does not decode: the body read fails, and the read is sent once more",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: ZlibError fetching \"${DISPATCH_URL}/api/v1/asks/open?author_session=s1\". For more information, pass `verbose: true` in the second argument to fetch()\n",
+    "stderr": "Decompression error: ZlibError\nDecompression error: ZlibError\n",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s1",
+        "headers": {
+          "Accept": "application/json",
+          "Accept-Encoding": "gzip, deflate, br, zstd",
+          "Authorization": "Bearer probe-token-0001",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s1",
+        "headers": {
+          "Accept": "application/json",
+          "Accept-Encoding": "gzip, deflate, br, zstd",
+          "Authorization": "Bearer probe-token-0001",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

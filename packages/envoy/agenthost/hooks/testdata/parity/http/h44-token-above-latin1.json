@@ -1,0 +1,28 @@
+{
+  "name": "h44-token-above-latin1",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "abc-☃-synthetic",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "Accept-Encoding",
+    "User-Agent"
+  ],
+  "note": "a token with a character above U+00FF: fetch refuses the header before it sends",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: Dispatch at ${DISPATCH_URL} is unreachable: TypeError (message withheld). If the Dispatch URL changed, restart this agent process so it picks up the new configuration.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

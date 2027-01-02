@@ -1,0 +1,70 @@
+{
+  "name": "dispatch-summary-stdout-full",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"s1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "probe-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:(?m)^      at .*\n",
+      "replace": ""
+    },
+    {
+      "pattern": "re:(?m)^\\d+ \\|.*\n",
+      "replace": ""
+    },
+    {
+      "pattern": "re:(?m)^ +\\^\n",
+      "replace": ""
+    },
+    {
+      "pattern": "re:\\bfd: \\d+,",
+      "replace": "fd: ${FD},"
+    }
+  ],
+  "stdoutFull": true,
+  "note": "stdout is /dev/full: the Dispatch note and the summary both fail to print; Bun reports ENOSPC as an uncaught error once the hook next waits",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: PLUGIN_DATA is unset, so this session's id was not recorded\nerror: ENOSPC: no space left on device, write\n",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer probe-token-0001",
+          "User-Agent": "codex-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

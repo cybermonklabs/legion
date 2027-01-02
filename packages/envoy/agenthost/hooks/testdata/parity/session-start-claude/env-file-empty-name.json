@@ -1,0 +1,46 @@
+{
+  "name": "env-file-empty-name",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_ENV_FILE": "",
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd",
+    "LEGION_STATE_DIR": "${ROOT}/state"
+  },
+  "files": [
+    {
+      "path": "state",
+      "dir": true
+    }
+  ],
+  "note": "session-hook.ts:253: CLAUDE_ENV_FILE of the empty string writes no env line",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

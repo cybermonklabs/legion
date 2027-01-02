@@ -1,0 +1,19 @@
+{
+  "name": "crash-null",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "null",
+  "stderrCrash": true,
+  "note": "spec 1.3: null input gives invalid_type received null",
+  "recorded": {
+    "stdout": "",
+    "stderr": "ZodError: [\n  {\n    \"expected\": \"object\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected object, received null\"\n  }\n]\n",
+    "exit": 1,
+    "files": {},
+    "requests": null
+  }
+}

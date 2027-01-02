@@ -1,0 +1,42 @@
+{
+  "name": "record-fork-chain",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"fork\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "pd/sessions/${PPID}/session-id",
+      "text": "s-0\n",
+      "mode": "0600"
+    },
+    {
+      "path": "pd/sessions/${PPID}/forked-from",
+      "text": "s-0\ns-9\n",
+      "mode": "0600"
+    }
+  ],
+  "note": "session-identity.ts takeSessionHandoff: a fork of a fork keeps the earlier sources after its own",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "pd/sessions/${PPID}/forked-from": {
+        "text": "s-1\ns-0\ns-9\n",
+        "mode": "0600"
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

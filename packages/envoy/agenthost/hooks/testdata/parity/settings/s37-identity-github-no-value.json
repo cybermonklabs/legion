@@ -1,0 +1,63 @@
+{
+  "name": "s37-identity-github-no-value",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "gh-request-token-0001",
+    "ACTIONS_ID_TOKEN_REQUEST_URL": "${DISPATCH_URL}/oidc?api-version=2.0&audience=old",
+    "AGENT_SECRETS_MACHINE_AUDIENCE": "https://broker.example",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "github-actions",
+    "AGENT_SECRETS_URL": "${DISPATCH_URL}",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/oidc",
+      "query": "api-version=2.0&audience=https%3A%2F%2Fbroker.example",
+      "status": 200,
+      "body": {
+        "value": ""
+      }
+    }
+  ],
+  "requestHeaders": [
+    "DPoP",
+    "Content-Type",
+    "Authorization"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    },
+    {
+      "pattern": "re:trading again in \\d+ s",
+      "replace": "trading again in <n> s"
+    }
+  ],
+  "note": "S37: GitHub answers an empty value.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: the trade of this GitHub Actions run's OIDC token for https://broker.example (AGENT_SECRETS_MACHINE_AUDIENCE), asked for at the URL ACTIONS_ID_TOKEN_REQUEST_URL names with the token ACTIONS_ID_TOKEN_REQUEST_TOKEN names could not be made: ask GitHub for this run's OIDC token at the URL ACTIONS_ID_TOKEN_REQUEST_URL names: the answer holds no value, and the trade is being retried in the background\n",
+    "stderr": "the trade of this GitHub Actions run's OIDC token for https://broker.example (AGENT_SECRETS_MACHINE_AUDIENCE), asked for at the URL ACTIONS_ID_TOKEN_REQUEST_URL names with the token ACTIONS_ID_TOKEN_REQUEST_TOKEN names could not be made: ask GitHub for this run's OIDC token at the URL ACTIONS_ID_TOKEN_REQUEST_URL names: the answer holds no value; trading again in <n> s (1 failed, the first 0 s ago)\n",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/oidc",
+        "query": "api-version=2.0&audience=https%3A%2F%2Fbroker.example",
+        "headers": {
+          "Authorization": "bearer gh-request-token-0001"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

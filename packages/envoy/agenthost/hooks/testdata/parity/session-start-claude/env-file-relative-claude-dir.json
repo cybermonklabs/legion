@@ -1,0 +1,44 @@
+{
+  "name": "env-file-relative-claude-dir",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "rel",
+    "CLAUDE_ENV_FILE": "${ROOT}/env",
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "note": "spec 6.1 row 31: a relative CLAUDE_CONFIG_DIR hands on no envoy.json",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: CLAUDE_CONFIG_DIR is rel, which is not an absolute path\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "env": {
+        "text": "export DISPATCH_HOST=claude\n",
+        "mode": "0644"
+      },
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

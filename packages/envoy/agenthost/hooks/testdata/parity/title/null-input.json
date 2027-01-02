@@ -1,0 +1,19 @@
+{
+  "name": "null-input",
+  "hook": "title",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-title-hook.ts"
+  ],
+  "stdin": "null",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/plugin-data"
+  },
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: could not record the session title — expected a JSON object, received null\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

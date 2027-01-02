@@ -1,0 +1,32 @@
+{
+  "name": "s15-origin-mismatch",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_URL": "https://other.example"
+  },
+  "files": [
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\"dispatch\":{\"serverUrl\":\"https://d.example\",\"token\":\"tok-literal-0001\"}}"
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S15: DISPATCH_URL on another origin than the file's token",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: DISPATCH_URL names https://other.example, but ${ROOT}/home/.config/legion/envoy.json's dispatch.token is for https://d.example; set DISPATCH_TOKEN or DISPATCH_TOKEN_FILE for it\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

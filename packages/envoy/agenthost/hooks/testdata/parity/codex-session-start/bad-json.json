@@ -1,0 +1,29 @@
+{
+  "name": "bad-json",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "nope",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    }
+  ],
+  "note": "spec-codex S1: JSON.parse fails; codex-hook prints its mode error and exits 0",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: codex-hook: JSON Parse error: Unexpected identifier \"nope\"\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

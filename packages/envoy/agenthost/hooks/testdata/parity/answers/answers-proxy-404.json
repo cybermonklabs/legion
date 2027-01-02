@@ -1,0 +1,56 @@
+{
+  "name": "answers-proxy-404",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"startup\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp_parity_token_0123456789",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+      "status": 404,
+      "headers": {
+        "Content-Type": "text/html"
+      },
+      "bodyText": "<html><body><h1>404 Not Found</h1><hr>nginx</body></html>"
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "User-Agent"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:since=\\d{4}-\\d{2}-\\d{2}T\\d{2}%3A\\d{2}%3A\\d{2}\\.\\d{3}Z",
+      "replace": "since=SINCE"
+    }
+  ],
+  "note": "C4; AHT \"a 200 that is no answers list, and a proxy's 404 page\" (answers-hook.test.ts:264).",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: people's answers from the last 72 hours could not be read (HTTP_404: GET ${DISPATCH_URL}/api/v1/agents/11111111-2222-4333-8444-555555555555/answers?since=SINCE&max_chars=8000&command_outcomes=true&targeted_comments=true answered 404 Not Found with a body that is not Dispatch's error JSON (\\\"404 Not Found nginx\\\"), which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry gets the same answer until the Dispatch URL, or whatever answers in its place, is fixed.); run `dispatch answers`.]\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "query": "since=SINCE&max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

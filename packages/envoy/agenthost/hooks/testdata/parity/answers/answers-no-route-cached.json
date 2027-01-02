@@ -1,0 +1,65 @@
+{
+  "name": "answers-no-route-cached",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"resume\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp_parity_token_0123456789",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555",
+      "mode": "0700",
+      "dir": true
+    },
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555/answers.json",
+      "text": "{\"dispatch_url\":\"${DISPATCH_URL}\",\"read_at\":\"2026-12-31T11:58:00.000Z\",\"total\":3,\"items\":[{\"kind\":\"answer\",\"relation\":\"answered_your_ask\",\"id\":\"ask-1\",\"at\":\"2026-12-31T11:55:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"alice@example.com\"},\"text\":\"DISTINCTIVE-ANSWER-7141\",\"selected\":[\"The second way\"],\"ask\":{\"id\":\"ask-1\",\"question\":\"Which way should the fix go?\"},\"owner\":{\"issue\":{\"key\":\"LEGION-1\",\"title\":\"The work\"}},\"ref\":\"dispatch://LEGION-1/ask/ask-1\",\"href\":\"/issues/LEGION-1#ask-ask-1\"}],\"as_of\":\"2026-12-31T12:00:00.000000Z\"}",
+      "mode": "0600"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+      "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+      "status": 404,
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for GET /api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "hint": "GET /api/v1 lists every route"
+      },
+      "repeat": true
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "D5; a no-route 404 carries the saved list with \"this read failed: this Dispatch build has no answers route.\", a left-out line without the command (total 3), and the stderr notice.",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\\nAs read at 2026-12-31T11:58:00.000Z; this read failed: this Dispatch build has no answers route.\\n\\n2026-12-31T11:55:00.000Z · user alice@example.com · answered your ask\\ndispatch://LEGION-1/ask/ask-1 · LEGION-1: The work\\nQuestion: Which way should the fix go?\\nSelected: The second way\\nDISTINCTIVE-ANSWER-7141\\n\\n2 older items left out to stay under 8,000 characters.\"}}",
+    "stderr": "envoy: Dispatch at ${DISPATCH_URL} has no answers route (its build is older than the route), so people's answers cannot be read from it\n",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

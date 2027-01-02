@@ -1,0 +1,60 @@
+{
+  "name": "parent-startup-flag-value",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\",\"transcript_path\":\"${ROOT}/cfg/projects/p/s-1.jsonl\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "parent": {
+    "name": "claude",
+    "args": [
+      "--verbose=1"
+    ]
+  },
+  "note": "claude-launch.ts readOption: a flag written with =value is refused",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "cfg": {
+        "mode": "0700",
+        "dir": true
+      },
+      "cfg/projects": {
+        "mode": "0700",
+        "dir": true
+      },
+      "cfg/projects/p": {
+        "mode": "0700",
+        "dir": true
+      },
+      "cfg/projects/p/s-1.envoy-sources.ndjson": {
+        "text": "{\"session\":\"s-1\",\"complete\":false,\"sources\":[]}\n",
+        "mode": "0600"
+      },
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

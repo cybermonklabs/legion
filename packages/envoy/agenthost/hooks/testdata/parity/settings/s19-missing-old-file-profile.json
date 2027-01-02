@@ -1,0 +1,31 @@
+{
+  "name": "s19-missing-old-file-profile",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "${ROOT}/claude"
+  },
+  "files": [
+    {
+      "path": "home/.config/opencode/envoy.json",
+      "text": "{}\n"
+    },
+    {
+      "path": "claude",
+      "dir": true
+    }
+  ],
+  "note": "S19: CLAUDE_CONFIG_DIR names a directory without envoy.json, the old user file present.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: no envoy.json at ${ROOT}/claude/envoy.json: Dispatch is off; ${ROOT}/home/.config/opencode/envoy.json is not read for this profile; copy or link it to ${ROOT}/claude/envoy.json, or write that file\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

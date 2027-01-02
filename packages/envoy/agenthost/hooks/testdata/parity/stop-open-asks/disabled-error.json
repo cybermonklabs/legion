@@ -1,0 +1,22 @@
+{
+  "name": "disabled-error",
+  "hook": "stop-open-asks",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "XDG_CONFIG_HOME": "relative/config"
+  },
+  "note": "spec 6.5 row 18: a relative XDG_CONFIG_HOME turns Dispatch off with an error (stop-open-asks-hook.test.ts:398)",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: the turn-end stale-ask check has no Dispatch — XDG_CONFIG_HOME is relative/config, which is not an absolute path\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

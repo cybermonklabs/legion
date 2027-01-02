@@ -1,0 +1,51 @@
+{
+  "name": "h19-userinfo-url",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "probe-token-0001",
+    "DISPATCH_URL": "http://user:long-password-1@${DISPATCH_HOST}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s1",
+      "status": 502,
+      "headers": {
+        "Content-Type": "text/html"
+      },
+      "bodyText": "<html>Bad gateway for user:long-password-1</html>"
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "spec-settings 6.2 H19",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: HTTP_502: GET the configured Dispatch URL (not printed: it carries a credential or is not a plain http(s) URL) answered 502 Bad Gateway with a body that is not Dispatch's error JSON (\"Bad gateway for <withheld>\"), which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer probe-token-0001",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

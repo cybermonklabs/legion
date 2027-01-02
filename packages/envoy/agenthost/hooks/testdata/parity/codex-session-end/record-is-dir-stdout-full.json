@@ -1,0 +1,29 @@
+{
+  "name": "record-is-dir-stdout-full",
+  "hook": "session-end",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-end"
+  ],
+  "stdin": "{\"session_id\": \"01a2c32f-41ea-7930-af61-c1b043981a73\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "pd/codex-sessions/${PPID}.json",
+      "dir": true
+    }
+  ],
+  "stdoutFull": true,
+  "note": "stdout is /dev/full on a path that prints: session-end writes only to stderr, so nothing changes",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: codex-hook: EISDIR: illegal operation on a directory, read\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

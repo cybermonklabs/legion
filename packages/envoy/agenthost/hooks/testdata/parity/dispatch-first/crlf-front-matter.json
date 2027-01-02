@@ -1,0 +1,29 @@
+{
+  "name": "crlf-front-matter",
+  "hook": "dispatch-first",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "dispatch-first"
+  ],
+  "stdin": "{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_PLUGIN_ROOT": "${ROOT}/plugin",
+    "DISPATCH_TOKEN": "env-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "plugin/skills/dispatch-first/SKILL.md",
+      "text": "---\r\nname: x\r\n---\r\nbody\r\n"
+    }
+  ],
+  "note": "6.3 row 7: a CRLF front matter is not stripped",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"<dispatch-first-skill>\\nThis session has Dispatch, so the dispatch-first skill is loaded for it. Follow it.\\n\\n---\\r\\nname: x\\r\\n---\\r\\nbody\\n</dispatch-first-skill>\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "s28-checkout-command",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "work/.envoy/envoy.json",
+      "text": "{\"dispatch\":{\"serverUrl\":\"https://repo.example\",\"token\":\"!printf x\"}}"
+    }
+  ],
+  "note": "S28: a checkout token that is a command.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: ${ROOT}/work/.envoy/envoy.json: dispatch.token is a command, which a checkout's envoy.json cannot run\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

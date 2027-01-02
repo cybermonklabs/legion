@@ -1,0 +1,29 @@
+{
+  "name": "s36-identity-pool-missing",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pool",
+    "AGENT_SECRETS_MACHINE_TOKEN_FILE": "/x",
+    "AGENT_SECRETS_URL": "https://broker.example",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S36: pool names its first missing variable",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: AGENT_SECRETS_MACHINE_AUDIENCE is required by AGENT_SECRETS_MACHINE_IDENTITY=pool\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "name": "codex-host",
+  "hook": "stop-open-asks",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks",
+    "--host",
+    "codex"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "session_id": "s-1",
+        "as_of": "2026-09-14T00:00:00Z",
+        "opened_since": false,
+        "count": 1,
+        "waiting_on_human": 1,
+        "waiting_on_agent": 0,
+        "asks": [
+          {
+            "id": "ask-9",
+            "ref": "/issues/LEGION-9#ask-9",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90000,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          }
+        ]
+      }
+    }
+  ],
+  "requestHeaders": [
+    "User-Agent",
+    "Accept"
+  ],
+  "note": "spec 6.5 row 10: --host codex adds the Codex note paragraph; the read still sends the Claude user agent (envoy-client stale-asks.test.ts:316)",
+  "recorded": {
+    "stdout": "{\"decision\":\"block\",\"reason\":\"Before you end this turn, check the old asks you have open in Dispatch. Of the 1 open ask this session authored, 1 is at least 1d old and due for a check: for each, decide whether to rewrite it, hand it back, close it or leave it open, following the cases its tag names below.\\n\\nThis Codex session runs Dispatch through the `dispatch` tool of the `envoy` MCP server, not a shell command. Wherever this text shows `dispatch <command> <flags>`, call the `dispatch` tool with `args` set to the words after `dispatch`, as a list: `dispatch resolve-ask --ask <id> --kind retracted --reason '<why>'` is `args: [\\\"resolve-ask\\\", \\\"--ask\\\", \\\"<id>\\\", \\\"--kind\\\", \\\"retracted\\\", \\\"--reason\\\", \\\"<why>\\\"]`.\\n\\nDue for a check, each tagged with the cases below that apply to it:\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-9 · ${DISPATCH_URL}/issues/LEGION-9#ask-9\\n\\n[QUESTION] A question: check whether the facts it rests on still hold. If they changed, rewrite it in place with `dispatch edit-ask --ask <id>` and at least one changed field: `--question '<text>'`, `--option '<label>: <description>'` (once per option) or `--options-json '<json>'`, or `--urgency low|med|high|blocking`. If it is no longer needed, close it with `dispatch resolve-ask --ask <id> --kind resolved|retracted --reason '<why>'`: resolved where you found the answer, retracted where it is moot. If its facts still hold, leave it open.\\n\\nAn ask you leave open because its facts still hold is named here again only after another 1d. This list holds only the asks this session authored.\"}",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "state": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1/stale-asks.json": {
+        "text": "{\"prompted\":{\"ask-9\":\"2026-09-14T00:00:00.000Z\"}}",
+        "mode": "0600"
+      }
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

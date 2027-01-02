@@ -1,0 +1,49 @@
+{
+  "name": "device-login-outcome-started-finite",
+  "hook": "stop-open-asks",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_DEVICE_LOGIN_FILE": "${ROOT}/home/.config/legion/device-login.json",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "device-login",
+    "AGENT_SECRETS_URL": "http://127.0.0.1:9",
+    "CLAUDE_ENVOY_OPEN_ASKS_TIMEOUT_MS": "200",
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "state/sessions/s-1/answers-refresh.lock",
+      "text": "junk",
+      "mode": "0600"
+    },
+    {
+      "path": "state/sessions/s-1/answers-refresh.json",
+      "text": "{\"finished_at\":${MS:+5m},\"dispatch_url\":\"${DISPATCH_URL}\",\"text\":null,\"open_asks\":{\"snapshot\":{\"session_id\":\"s-1\",\"as_of\":\"2026-09-14T00:00:00Z\",\"opened_since\":false,\"count\":1,\"waiting_on_human\":1,\"waiting_on_agent\":0,\"asks\":[{\"id\":\"ask-9\",\"ref\":\"/issues/LEGION-9#ask-9\",\"question\":\"Ship the bundle?\",\"kind\":\"decision\",\"urgency\":\"med\",\"created_at\":\"2026-09-14T00:00:00Z\",\"age_seconds\":90000,\"priority\":1,\"owner\":{\"issue\":{\"key\":\"LEGION-9\",\"title\":\"Bundle\"}},\"human_replied\":false,\"last_reply\":null,\"waiting_on\":\"human\"}]},\"as_of\":null,\"started_at\":${MS:+1m}}}",
+      "mode": "0600"
+    }
+  ],
+  "normalize": [
+    {
+      "pattern": "re:had not finished \\d+ ms",
+      "replace": "had not finished N ms"
+    }
+  ],
+  "note": "detached-reader.ts:24-34: the control for device-login-outcome-started-infinite: a finite started_at after the hook started, so the hook takes the reader's open asks",
+  "recorded": {
+    "stdout": "{\"decision\":\"block\",\"reason\":\"Before you end this turn, check the old asks you have open in Dispatch. Of the 1 open ask this session authored, 1 is at least 1d old and due for a check: for each, decide whether to rewrite it, hand it back, close it or leave it open, following the cases its tag names below.\\n\\nDue for a check, each tagged with the cases below that apply to it:\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-9 · ${DISPATCH_URL}/issues/LEGION-9#ask-9\\n\\n[QUESTION] A question: check whether the facts it rests on still hold. If they changed, rewrite it in place with `dispatch edit-ask --ask <id>` and at least one changed field: `--question '<text>'`, `--option '<label>: <description>'` (once per option) or `--options-json '<json>'`, or `--urgency low|med|high|blocking`. If it is no longer needed, close it with `dispatch resolve-ask --ask <id> --kind resolved|retracted --reason '<why>'`: resolved where you found the answer, retracted where it is moot. If its facts still hold, leave it open.\\n\\nAn ask you leave open because its facts still hold is named here again only after another 1d. This list holds only the asks this session authored.\"}",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "state/sessions/s-1/stale-asks.json": {
+        "text": "{\"prompted\":{\"ask-9\":\"2026-09-14T00:00:00.000Z\"}}",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

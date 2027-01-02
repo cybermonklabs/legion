@@ -1,0 +1,71 @@
+{
+  "name": "no-transcript-dispatch-stdout-full",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"s1\",\"cwd\":\"${ROOT}/work\",\"transcript_path\":null}",
+  "env": {
+    "DISPATCH_TOKEN": "probe-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:(?m)^      at .*\n",
+      "replace": ""
+    },
+    {
+      "pattern": "re:(?m)^\\d+ \\|.*\n",
+      "replace": ""
+    },
+    {
+      "pattern": "re:(?m)^ +\\^\n",
+      "replace": ""
+    },
+    {
+      "pattern": "re:\\bfd: \\d+,",
+      "replace": "fd: ${FD},"
+    }
+  ],
+  "stdoutFull": true,
+  "note": "stdout is /dev/full: the no-transcript note fails before the settings wait and the Dispatch note before the open-asks wait; Bun reports ENOSPC at each wait",
+  "recorded": {
+    "stdout": "",
+    "stderr": "error: ENOSPC: no space left on device, write\nerror: ENOSPC: no space left on device, write\n",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer probe-token-0001",
+          "User-Agent": "codex-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

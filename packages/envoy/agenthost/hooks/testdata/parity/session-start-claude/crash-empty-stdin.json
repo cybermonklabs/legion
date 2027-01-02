@@ -1,0 +1,19 @@
+{
+  "name": "crash-empty-stdin",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "",
+  "stderrCrash": true,
+  "note": "spec 1.3: an empty stdin is Unexpected EOF",
+  "recorded": {
+    "stdout": "",
+    "stderr": "SyntaxError: JSON Parse error: Unexpected EOF\n",
+    "exit": 1,
+    "files": {},
+    "requests": null
+  }
+}

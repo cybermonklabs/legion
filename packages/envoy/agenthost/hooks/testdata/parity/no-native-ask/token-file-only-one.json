@@ -1,0 +1,22 @@
+{
+  "name": "token-file-only-one",
+  "hook": "no-native-ask",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "no-native-ask"
+  ],
+  "stdin": "{\"tool_name\":\"AskUserQuestion\",\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_BROKER_TOKEN_FILE": "${ROOT}/t",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "note": "6.4: one token file alone",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

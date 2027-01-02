@@ -1,0 +1,100 @@
+{
+  "name": "s37-broker-k8s-read-trade",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+    "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+    "AGENT_SECRETS_URL": "${DISPATCH_URL}",
+    "DISPATCH_TOKEN_BROKER_AS_OF": "2026-01-01T00:00:00Z",
+    "DISPATCH_TOKEN_BROKER_READ": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "k8s",
+      "text": "k8s-subject-token-0001\n"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "POST",
+      "path": "/v1/oauth/token",
+      "status": 200,
+      "body": {
+        "access_token": "broker-read-access-0001",
+        "token_type": "DPoP",
+        "expires_in": 3600,
+        "scope": "read"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "Accept-Encoding",
+    "User-Agent",
+    "Content-Type",
+    "Content-Length",
+    "DPoP",
+    "DPoP-Holder",
+    "Authorization",
+    "Dispatch-As-Of"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    }
+  ],
+  "note": "S37: a read trade at a cut (scope read, as_of, a DPoP-Holder proof).",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Accept": "application/json",
+          "Accept-Encoding": "gzip, deflate, br, zstd",
+          "Authorization": "DPoP broker-read-access-0001",
+          "Dpop": "<dpop-proof>",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      },
+      {
+        "method": "POST",
+        "path": "/v1/oauth/token",
+        "headers": {
+          "Accept": "application/json",
+          "Accept-Encoding": "gzip, deflate, br, zstd",
+          "Content-Length": "309",
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+          "Dpop": "<dpop-proof>",
+          "User-Agent": "openid-client/v6.8.7"
+        },
+        "body": "subject_token=k8s-subject-token-0001&subject_token_type=urn%3Aenvoy%3Aparams%3Aoauth%3Atoken-type%3Akubernetes-service-account&session=s-1&scope=read&as_of=2026-01-01T00%3A00%3A00Z&launcher_credential=false&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&client_id=dispatch-token-exchange",
+        "matched": true
+      }
+    ]
+  }
+}

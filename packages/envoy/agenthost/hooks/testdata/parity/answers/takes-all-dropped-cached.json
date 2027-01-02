@@ -1,0 +1,63 @@
+{
+  "name": "takes-all-dropped-cached",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"resume\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp_parity_token_0123456789",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555",
+      "mode": "0700",
+      "dir": true
+    },
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555/answers.json",
+      "text": "{\"dispatch_url\":\"${DISPATCH_URL}\",\"read_at\":\"2026-12-31T11:58:00.000Z\",\"total\":1,\"items\":[{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"t1\",\"at\":\"2026-12-31T11:57:00.000Z\",\"text\":\"t1\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true}],\"as_of\":\"2026-12-31T12:00:00.000000Z\"}",
+      "mode": "0600"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+      "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+      "status": 500,
+      "body": {
+        "code": "INTERNAL",
+        "error": "database is down"
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "G7; a carried list whose only item is held back becomes the failure line (sessionAnswersTextOrFailure, session-answers.ts:268).",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: people's answers from the last 72 hours could not be read (INTERNAL: database is down); run `dispatch answers`.]\"}}",
+    "stderr": "envoy: could not read message takes; targeted messages without a final command outcome left out — the plugin's state directory is unset\n",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

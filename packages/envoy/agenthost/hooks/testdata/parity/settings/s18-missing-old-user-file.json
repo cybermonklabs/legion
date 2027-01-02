@@ -1,0 +1,24 @@
+{
+  "name": "s18-missing-old-user-file",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "home/.config/opencode/envoy.json",
+      "text": "{}\n"
+    }
+  ],
+  "note": "S18: no chosen file, the OpenCode-era user file present: missingConfigNotice with the move.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: no envoy.json at ${ROOT}/home/.config/legion/envoy.json: Dispatch is off; ${ROOT}/home/.config/opencode/envoy.json is not read: mkdir -p ~/.config/legion && mv ~/.config/opencode/envoy.json ~/.config/legion/\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

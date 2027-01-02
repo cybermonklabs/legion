@@ -1,0 +1,39 @@
+{
+  "name": "refresher-lock-junk-finite-outcome",
+  "hook": "answers",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers",
+    "--host",
+    "codex"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"startup\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state"
+  },
+  "files": [
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\"dispatch\": {\"serverUrl\": \"${DISPATCH_URL}\", \"token\": \"!printf dsp_command_token_0123456789\"}}"
+    },
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555/answers-refresh.lock",
+      "text": "junk",
+      "mode": "0600"
+    },
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555/answers-refresh.json",
+      "text": "{\"finished_at\":${MS:+5m},\"dispatch_url\":\"${DISPATCH_URL}\",\"text\":\"VALID-OUTCOME\"}",
+      "mode": "0600"
+    }
+  ],
+  "note": "detached-reader.ts:36-44: the control for refresher-lock-junk-infinite-outcome: a finite finished_at, so the hook takes the outcome text",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"VALID-OUTCOME\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -1,0 +1,125 @@
+{
+  "name": "takes-order-after-settle",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"resume\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd",
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp_parity_token_0123456789",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555",
+      "mode": "0700",
+      "dir": true
+    },
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555/answers.json",
+      "text": "{\"dispatch_url\":\"${DISPATCH_URL}\",\"read_at\":\"2026-12-31T11:58:00.000Z\",\"total\":2,\"items\":[{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"t1\",\"at\":\"2026-12-31T11:58:00.000Z\",\"text\":\"t1\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"u1\",\"at\":\"2026-12-31T11:57:00.000Z\",\"text\":\"u1\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":false}],\"as_of\":\"2026-12-31T12:00:00.000000Z\"}",
+      "mode": "0600"
+    },
+    {
+      "path": "pd/turns/11111111-2222-4333-8444-555555555555.taken/t1.taken",
+      "mode": "0700",
+      "dir": true
+    },
+    {
+      "path": "pd/turns/11111111-2222-4333-8444-555555555555.json",
+      "text": "not JSON",
+      "mode": "0600"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+      "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+      "status": 200,
+      "headers": {
+        "Dispatch-As-Of": "2026-12-31T12:00:00.000000Z"
+      },
+      "body": {
+        "session_id": "11111111-2222-4333-8444-555555555555",
+        "since": "2026-12-28T12:00:00.000Z",
+        "total": 2,
+        "items": [
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "t1",
+            "at": "2026-12-31T11:58:00.000Z",
+            "text": "t1",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "u1",
+            "at": "2026-12-31T11:57:00.000Z",
+            "text": "u1",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": false
+          }
+        ]
+      },
+      "delayMs": 2000
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "User-Agent"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:since=\\d{4}-\\d{2}-\\d{2}T\\d{2}%3A\\d{2}%3A\\d{2}\\.\\d{3}Z",
+      "replace": "since=SINCE"
+    },
+    {
+      "pattern": "re:\"read_at\":\"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z\"",
+      "replace": "\"read_at\":\"READ_AT\""
+    },
+    {
+      "pattern": "re:within \\d+ ms",
+      "replace": "within N ms"
+    }
+  ],
+  "note": "The marker read fails at its first step while Dispatch still holds the read: the hook waits out the settle, so the damaged turns line, whose read ends after the failure, prints after the takes line.",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\\nAs read at 2026-12-31T11:58:00.000Z; this read failed: Dispatch did not answer within N ms.\\n\\n2026-12-31T11:57:00.000Z · user person@example.com · sent you a message\\nDirect message u1, on no issue\\nu1\"}}",
+    "stderr": "envoy: could not read message takes; targeted messages without a final command outcome left out — the take marker ${ROOT}/pd/turns/11111111-2222-4333-8444-555555555555.taken/t1.taken cannot be read\nenvoy: ${ROOT}/pd/turns/11111111-2222-4333-8444-555555555555.json is damaged, so it counts as missing — JSON Parse error: Unexpected identifier \"not\"\n",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

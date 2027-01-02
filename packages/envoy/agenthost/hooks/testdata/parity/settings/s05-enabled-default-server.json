@@ -1,0 +1,29 @@
+{
+  "name": "s05-enabled-default-server",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\"dispatch\":{\"enabled\":true,\"token\":\"tok-literal-0001\"}}"
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "S5: enabled true with no server reads Dispatch's default URL (nothing listens on 8766)",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: Dispatch at http://localhost:8766 is unreachable: ECONNREFUSED. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -1,0 +1,118 @@
+{
+  "name": "shared-owner-stopping",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${ROOT}/plugin/dist/codex-hook.js",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"cwd\":\"/w\",\"transcript_path\":\"${ROOT}/t.json\",\"source\":\"startup\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd",
+    "PLUGIN_ROOT": "${ROOT}/plugin"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    },
+    {
+      "path": "plugin/dist/envoy-channel.js",
+      "text": "import { readFileSync, readlinkSync, rmSync, writeFileSync } from \"node:fs\"\nimport { dirname, join } from \"node:path\"\nconst stat = readFileSync(\"/proc/self/stat\", \"utf8\")\nconst fields = stat.slice(stat.lastIndexOf(\")\") + 2).split(\" \")\nconst fds = [0, 1, 2].map((fd) => {\n  try {\n    return readlinkSync(`/proc/self/fd/${fd}`)\n  } catch (error) {\n    return String(error.code)\n  }\n})\nconst env = Object.keys(process.env)\n  .sort()\n  .map((name) => `${name}=${process.env[name]}`)\nconst seen = {\n  execPath: process.execPath,\n  argv: process.argv.slice(1),\n  cwd: process.cwd(),\n  sessionLeader: Number(fields[3]) === process.pid,\n  fds,\n  env,\n}\nconst root = dirname(process.env.PLUGIN_DATA)\nwriteFileSync(join(root, \"standby-seen.json\"), `${JSON.stringify(seen, null, 2)}\\n`)\nrmSync(join(root, \"standby-pending\"), { force: true })\n"
+    },
+    {
+      "path": "standby-pending",
+      "text": ""
+    }
+  ],
+  "awaitGone": [
+    "standby-pending"
+  ],
+  "ignore": [
+    "plugin/dist/codex-hook.js",
+    "bin/bun"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+      "replace": "${UUID}"
+    },
+    {
+      "pattern": "re:PATH=\\$\\{ROOT\\}/bin:[^\"]*",
+      "replace": "PATH=${ROOT}/bin:${PATH}"
+    },
+    {
+      "pattern": "re:\"execPath\": \"[^\"]*\"",
+      "replace": "\"execPath\": \"${BUN}\""
+    }
+  ],
+  "parent": {
+    "name": "codex",
+    "args": [
+      "app-server"
+    ],
+    "setup": "[ -d \"${REPO}/packages\" ] && { mkdir -p ${ROOT}/plugin/dist && bun build --target=bun --outfile=${ROOT}/plugin/dist/codex-hook.js ${REPO}/packages/claude-envoy/hooks/codex-hook.ts >/dev/null 2>&1; } || true\nmkdir -p ${ROOT}/pd/codex-servers/${PPID} && printf '%s' '{\"pid\":${PPID},\"started\":\"${PARENT_START}\"}' > ${ROOT}/pd/codex-servers/${PPID}/1.json && : > ${ROOT}/pd/codex-servers/${PPID}/1.${PPID}.stopping"
+  },
+  "codex": {
+    "fakeBun": true
+  },
+  "note": "codex-owner.ts:318: an owner that is stopping does not accept, so the standby starts. On replay a fake bun (the test binary, linked as ${ROOT}/bin/bun) writes standby-seen.json as the stub does under the real bun",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "pd": {
+        "mode": "0755",
+        "dir": true
+      },
+      "pd/codex-servers": {
+        "mode": "0755",
+        "dir": true
+      },
+      "pd/codex-servers/${PPID}": {
+        "mode": "0755",
+        "dir": true
+      },
+      "pd/codex-servers/${PPID}/1.${PPID}.stopping": {
+        "text": "",
+        "mode": "0644"
+      },
+      "pd/codex-servers/${PPID}/1.json": {
+        "text": "{\"pid\":${PPID},\"started\":\"${PARENT_START}\"}",
+        "mode": "0644"
+      },
+      "pd/codex-servers/${PPID}/mutations-${PARENT_START}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-servers/${PPID}/standby.log": {
+        "text": "",
+        "mode": "0600"
+      },
+      "pd/codex-sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-sessions/${PPID}/01a2c32f-41ea-7930-af61-c1b043981a73.json": {
+        "text": "{\"codex_executable\":\"${SELF}\",\"codex_home\":\"${ROOT}/home/.codex\",\"codex_started\":\"${PARENT_START}\",\"cwd\":\"/w\",\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"source\":\"startup\",\"transcript_path\":\"${ROOT}/t.json\",\"generation\":\"${UUID}\"}",
+        "mode": "0600"
+      },
+      "standby-pending": {
+        "mode": "",
+        "deleted": true
+      },
+      "standby-seen.json": {
+        "text": "{\n  \"execPath\": \"${BUN}\",\n  \"argv\": [\n    \"${ROOT}/plugin/dist/envoy-channel.js\",\n    \"--codex-standby\",\n    \"${PPID}\",\n    \"${PARENT_START}\",\n    \"--from-hook\"\n  ],\n  \"cwd\": \"${ROOT}/plugin\",\n  \"sessionLeader\": true,\n  \"fds\": [\n    \"/dev/null\",\n    \"/dev/null\",\n    \"${ROOT}/pd/codex-servers/${PPID}/standby.log\"\n  ],\n  \"env\": [\n    \"CODEX_HOME=${ROOT}/home/.codex\",\n    \"ENVOY_CONFIG_FILE=${ROOT}/off.json\",\n    \"HOME=${ROOT}/home\",\n    \"PATH=${ROOT}/bin:${PATH}\",\n    \"PLUGIN_DATA=${ROOT}/pd\",\n    \"TMPDIR=${ROOT}/tmp\"\n  ]\n}\n",
+        "mode": "0644"
+      }
+    },
+    "requests": null
+  }
+}

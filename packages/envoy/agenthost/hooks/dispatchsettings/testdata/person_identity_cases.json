@@ -1,0 +1,3354 @@
+[
+ {
+  "name": "renew-ok",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "token": "${ID_TOKEN}",
+     "tokenType": "urn:envoy:params:oauth:token-type:person-google-identity"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-ok-twice",
+  "reads": 2,
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "token": "${ID_TOKEN}",
+     "tokenType": "urn:envoy:params:oauth:token-type:person-google-identity"
+    },
+    {
+     "token": "${ID_TOKEN}",
+     "tokenType": "urn:envoy:params:oauth:token-type:person-google-identity"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-no-email",
+  "record": {
+   "person": "not-an-email"
+  },
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 400,
+   "body": "{\"error\":\"invalid_grant\"}"
+  },
+  "describe": "a sign-in that names no email address on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "${ORIGIN}/issuer no longer honours a sign-in that names no email address on this machine; run: agent-secrets login",
+     "class": "SignInEndedError"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-ended-400",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 400,
+   "body": "{\"error\":\"invalid_grant\",\"error_description\":\"gone\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "${ORIGIN}/issuer no longer honours alice@example.com's sign-in on this machine; run: agent-secrets login",
+     "class": "SignInEndedError"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-ended-401",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 401,
+   "body": "{\"error\":\"invalid_grant\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "${ORIGIN}/issuer no longer honours alice@example.com's sign-in on this machine; run: agent-secrets login",
+     "class": "SignInEndedError"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-invalid-grant-403",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 403,
+   "body": "{\"error\":\"invalid_grant\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: HTTP 403 invalid_grant",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-invalid-client",
+  "reads": 2,
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 401,
+   "body": "{\"error\":\"invalid_client\",\"error_description\":\"bad secret\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: HTTP 401 invalid_client: (its text is withheld)",
+     "class": "Error"
+    },
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: HTTP 401 invalid_client: (its text is withheld)",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-description-null",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 400,
+   "body": "{\"error\":\"invalid_request\",\"error_description\":null}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: HTTP 400 invalid_request",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-description-empty",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 400,
+   "body": "{\"error\":\"invalid_request\",\"error_description\":\"\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: HTTP 400 invalid_request",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-description-number",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 400,
+   "body": "{\"error\":\"invalid_request\",\"error_description\":0}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: HTTP 400 invalid_request: (its text is withheld)",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-unknown-code",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 400,
+   "body": "{\"error\":\"weird_code\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: HTTP 400 unrecognised error code (10 chars)",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-400-text",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 400,
+   "contentType": "text/plain",
+   "body": "no"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: HTTP 400: OAUTH_RESPONSE_IS_NOT_JSON",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-400-json-no-error",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 400,
+   "body": "{\"error\":\"\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: HTTP 400: OAUTH_RESPONSE_IS_NOT_CONFORM",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-500",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 500,
+   "body": "{\"error\":\"server_error\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: HTTP 500: OAUTH_RESPONSE_IS_NOT_CONFORM",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-challenge",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 401,
+   "headers": {
+    "www-authenticate": "Bearer error=\"invalid_token\""
+   },
+   "body": "{\"error\":\"invalid_token\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: HTTP 401: OAUTH_WWW_AUTHENTICATE_CHALLENGE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-200-text",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "contentType": "text/plain",
+   "body": "ok"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: HTTP 200: OAUTH_RESPONSE_IS_NOT_JSON",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-200-parse",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_PARSE_ERROR: OAUTH_PARSE_ERROR",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-200-array",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "[]"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-no-id-token",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "${ORIGIN}/issuer answered no id_token: the sign-in asked for the \"openid\" scope and must be answered one",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-id-token-empty",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"id_token\":\"\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-id-token-null",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"id_token\":null}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-token-type-mac",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"mac\",\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_UNSUPPORTED_OPERATION: OAUTH_UNSUPPORTED_OPERATION",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "renew-no-access-token",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"token_type\":\"Bearer\",\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-other-iss",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"https://other.example\",\"aud\":\"client-1\",\"sub\":\"1\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_JWT_CLAIM_COMPARISON_FAILED: OAUTH_JWT_CLAIM_COMPARISON_FAILED",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-other-aud",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-2\",\"sub\":\"1\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_JWT_CLAIM_COMPARISON_FAILED: OAUTH_JWT_CLAIM_COMPARISON_FAILED",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-aud-array-one",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":[\"client-1\"],\"sub\":\"1\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "token": "${ID_TOKEN}",
+     "tokenType": "urn:envoy:params:oauth:token-type:person-google-identity"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-aud-array-two",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":[\"client-1\",\"x\"],\"sub\":\"1\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_JWT_CLAIM_COMPARISON_FAILED: OAUTH_JWT_CLAIM_COMPARISON_FAILED",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-aud-array-azp-other",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":[\"client-1\",\"x\"],\"azp\":\"x\",\"sub\":\"1\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_JWT_CLAIM_COMPARISON_FAILED: OAUTH_JWT_CLAIM_COMPARISON_FAILED",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-aud-array-azp",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":[\"x\",\"client-1\"],\"azp\":\"client-1\",\"sub\":\"1\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "token": "${ID_TOKEN}",
+     "tokenType": "urn:envoy:params:oauth:token-type:person-google-identity"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-aud-object",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":{},\"sub\":\"1\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-expired",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1\",\"iat\":${NOW-900},\"exp\":${NOW-100}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_JWT_TIMESTAMP_CHECK_FAILED: OAUTH_JWT_TIMESTAMP_CHECK_FAILED",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-expired-tolerated",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1\",\"iat\":${NOW-900},\"exp\":${NOW-10}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "token": "${ID_TOKEN}",
+     "tokenType": "urn:envoy:params:oauth:token-type:person-google-identity"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-exp-string",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1\",\"iat\":${NOW},\"exp\":\"soon\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-iat-string",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1\",\"iat\":\"now\",\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-iss-number",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":1,\"aud\":\"client-1\",\"sub\":\"1\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-nbf-future",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600},\"nbf\":${NOW+100}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_JWT_TIMESTAMP_CHECK_FAILED: OAUTH_JWT_TIMESTAMP_CHECK_FAILED",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-nbf-tolerated",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600},\"nbf\":${NOW+20}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "token": "${ID_TOKEN}",
+     "tokenType": "urn:envoy:params:oauth:token-type:person-google-identity"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-nbf-string",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600},\"nbf\":\"x\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-no-sub",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-no-iat",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-no-exp",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-no-aud",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-no-iss",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-sub-number",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":7,\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-sub-null",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":null,\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-auth-time-negative",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600},\"auth_time\":-1}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-auth-time-ok",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600},\"auth_time\":${NOW}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "token": "${ID_TOKEN}",
+     "tokenType": "urn:envoy:params:oauth:token-type:person-google-identity"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-alg-hs256",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"HS256\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-alg-listed",
+  "discovery": {
+   "body": "{\"issuer\":\"${ORIGIN}/issuer\",\"token_endpoint\":\"${ORIGIN}/token\",\"id_token_signing_alg_values_supported\":[\"ES256\"]}"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"ES256\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "token": "${ID_TOKEN}",
+     "tokenType": "urn:envoy:params:oauth:token-type:person-google-identity"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-alg-not-listed",
+  "discovery": {
+   "body": "{\"issuer\":\"${ORIGIN}/issuer\",\"token_endpoint\":\"${ORIGIN}/token\",\"id_token_signing_alg_values_supported\":[\"ES256\"]}"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-crit",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"crit\":[\"x\"]}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_UNSUPPORTED_OPERATION: OAUTH_UNSUPPORTED_OPERATION",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-header-array",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "[1]",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-claims-array",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "[1]"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-claims-not-json",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_PARSE_ERROR: OAUTH_PARSE_ERROR",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-two-parts",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idTokenRaw": "a.b",
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-five-parts",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idTokenRaw": "a.b.c.d.e",
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_UNSUPPORTED_OPERATION: OAUTH_UNSUPPORTED_OPERATION",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-bad-base64",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idTokenRaw": "e30+.e30.c2ln",
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_PARSE_ERROR: OAUTH_PARSE_ERROR",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "idtoken-padded",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_PARSE_ERROR: OAUTH_PARSE_ERROR",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}",
+   "headerSuffix": "="
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-404",
+  "reads": 2,
+  "discovery": {
+   "status": 404,
+   "body": "{}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer ${ORIGIN}/issuer: HTTP 404: OAUTH_RESPONSE_IS_NOT_CONFORM",
+     "class": "Error"
+    },
+    {
+     "error": "read the sign-in issuer ${ORIGIN}/issuer: HTTP 404: OAUTH_RESPONSE_IS_NOT_CONFORM",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-text",
+  "discovery": {
+   "contentType": "text/html",
+   "body": "<html>"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer ${ORIGIN}/issuer: HTTP 200: OAUTH_RESPONSE_IS_NOT_JSON",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-parse",
+  "discovery": {
+   "body": "{"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer ${ORIGIN}/issuer: OAUTH_PARSE_ERROR: OAUTH_PARSE_ERROR",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-array",
+  "discovery": {
+   "body": "[]"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-no-issuer",
+  "discovery": {
+   "body": "{}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-issuer-empty",
+  "discovery": {
+   "body": "{\"issuer\":\"\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-issuer-number",
+  "discovery": {
+   "body": "{\"issuer\":5}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer ${ORIGIN}/issuer: OAUTH_INVALID_RESPONSE: OAUTH_INVALID_RESPONSE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-other-issuer",
+  "discovery": {
+   "body": "{\"issuer\":\"https://other.example/issuer\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer ${ORIGIN}/issuer: OAUTH_JSON_ATTRIBUTE_COMPARISON_FAILED",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-bad-issuer",
+  "discovery": {
+   "body": "{\"issuer\":\"::\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer ${ORIGIN}/issuer: ERR_INVALID_URL",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-issuer-normalized",
+  "issuer": "${ORIGIN}/issuer",
+  "discovery": {
+   "body": "{\"issuer\":\"${ORIGIN}/./issuer\",\"token_endpoint\":\"${ORIGIN}/token\"}"
+  },
+  "token": {
+   "status": 400,
+   "body": "{\"error\":\"invalid_grant\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "${ORIGIN}/issuer no longer honours alice@example.com's sign-in on this machine; run: agent-secrets login",
+     "class": "SignInEndedError"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-root",
+  "issuer": "${ORIGIN}",
+  "discovery": {
+   "body": "{\"issuer\":\"${ORIGIN}\",\"token_endpoint\":\"${ORIGIN}/token\"}"
+  },
+  "token": {
+   "status": 400,
+   "body": "{\"error\":\"invalid_grant\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "${ORIGIN} no longer honours alice@example.com's sign-in on this machine; run: agent-secrets login",
+     "class": "SignInEndedError"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-query",
+  "issuer": "${ORIGIN}/issuer?tenant=1",
+  "discovery": {
+   "status": 404,
+   "body": "{}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer AGENT_SECRETS_SIGNIN_ISSUER (not printed: it carries a credential or is not a plain http(s) URL): HTTP 404: OAUTH_RESPONSE_IS_NOT_CONFORM",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration?tenant=1",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-well-known",
+  "issuer": "${ORIGIN}/meta/.well-known/openid-configuration",
+  "discovery": {
+   "body": "{\"issuer\":\"https://elsewhere.example\",\"token_endpoint\":\"${ORIGIN}/token\"}"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"https://elsewhere.example\",\"aud\":\"client-1\",\"sub\":\"1\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "token": "${ID_TOKEN}",
+     "tokenType": "urn:envoy:params:oauth:token-type:person-google-identity"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/meta/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-upper-http",
+  "issuer": "HTTP://${HOSTPORT}/issuer",
+  "discovery": {
+   "body": "BASE"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer HTTP://${HOSTPORT}/issuer: OAUTH_HTTP_REQUEST_FORBIDDEN: OAUTH_HTTP_REQUEST_FORBIDDEN",
+     "class": "Error"
+    }
+   ],
+   "requests": []
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-redirect",
+  "discovery": {
+   "status": 302,
+   "headers": {
+    "location": "/elsewhere"
+   },
+   "body": ""
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer ${ORIGIN}/issuer: HTTP 302: OAUTH_RESPONSE_IS_NOT_CONFORM",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "discovery-unreachable",
+  "issuer": "${DEAD}/issuer",
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "read the sign-in issuer ${DEAD}/issuer: ECONNREFUSED",
+     "class": "Error"
+    }
+   ],
+   "requests": []
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "token-endpoint-missing",
+  "discovery": {
+   "body": "{\"issuer\":\"${ORIGIN}/issuer\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_MISSING_SERVER_METADATA: OAUTH_MISSING_SERVER_METADATA",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "token-endpoint-null",
+  "discovery": {
+   "body": "{\"issuer\":\"${ORIGIN}/issuer\",\"token_endpoint\":null}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_SERVER_METADATA: OAUTH_INVALID_SERVER_METADATA",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "token-endpoint-bad",
+  "discovery": {
+   "body": "{\"issuer\":\"${ORIGIN}/issuer\",\"token_endpoint\":\"not a url\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_INVALID_SERVER_METADATA: OAUTH_INVALID_SERVER_METADATA",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "token-endpoint-ftp",
+  "discovery": {
+   "body": "{\"issuer\":\"${ORIGIN}/issuer\",\"token_endpoint\":\"ftp://${HOSTPORT}/token\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: OAUTH_REQUEST_PROTOCOL_FORBIDDEN: OAUTH_REQUEST_PROTOCOL_FORBIDDEN",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "token-endpoint-unreachable",
+  "discovery": {
+   "body": "{\"issuer\":\"${ORIGIN}/issuer\",\"token_endpoint\":\"${DEAD}/token\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: ECONNREFUSED",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "token-endpoint-normalized",
+  "discovery": {
+   "body": "{\"issuer\":\"${ORIGIN}/issuer\",\"token_endpoint\":\"${ORIGIN}/a/../token?x=1#frag\"}"
+  },
+  "token": {
+   "status": 400,
+   "body": "{\"error\":\"invalid_grant\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "${ORIGIN}/issuer no longer honours alice@example.com's sign-in on this machine; run: agent-secrets login",
+     "class": "SignInEndedError"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token?x=1",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "client-secret-empty",
+  "clientSecret": "",
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: ERR_INVALID_ARG_VALUE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "refresh-token-empty",
+  "record": {
+   "refresh_token": ""
+  },
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "body": "{\"access_token\":\"at-1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"id_token\":\"${ID_TOKEN}\"}"
+  },
+  "idToken": {
+   "header": "{\"alg\":\"RS256\",\"typ\":\"JWT\"}",
+   "claims": "{\"iss\":\"${ORIGIN}/issuer\",\"aud\":\"client-1\",\"sub\":\"1234\",\"iat\":${NOW},\"exp\":${NOW+600}}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "renew alice@example.com's sign-in at ${ORIGIN}/issuer: ERR_INVALID_ARG_VALUE",
+     "class": "Error"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "refresh-token-form",
+  "record": {
+   "refresh_token": "a b+c/é"
+  },
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 400,
+   "body": "{\"error\":\"invalid_grant\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "${ORIGIN}/issuer no longer honours alice@example.com's sign-in on this machine; run: agent-secrets login",
+     "class": "SignInEndedError"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=a+b%2Bc%2F%C3%A9&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "other-client",
+  "record": {
+   "client_id": "client-9"
+  },
+  "describe": "",
+  "want": {
+   "results": [
+    {
+     "thrown": "alice@example.com signed in with another client than this machine now has (client-9), so their sign-in cannot be renewed; run: agent-secrets login"
+    }
+   ],
+   "requests": []
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ },
+ {
+  "name": "same-client",
+  "record": {
+   "client_id": "client-1"
+  },
+  "discovery": {
+   "body": "BASE"
+  },
+  "token": {
+   "status": 400,
+   "body": "{\"error\":\"invalid_grant\"}"
+  },
+  "describe": "alice@example.com's sign-in on this machine",
+  "want": {
+   "results": [
+    {
+     "error": "${ORIGIN}/issuer no longer honours alice@example.com's sign-in on this machine; run: agent-secrets login",
+     "class": "SignInEndedError"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "path": "/issuer/.well-known/openid-configuration",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json"
+     },
+     "body": ""
+    },
+    {
+     "method": "POST",
+     "path": "/token",
+     "headers": {
+      "user-agent": "openid-client/v6.8.7",
+      "accept": "application/json",
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+     },
+     "body": "refresh_token=refresh-1&grant_type=refresh_token&client_id=client-1&client_secret=secret-1"
+    }
+   ]
+  },
+  "source": "packages/cipher-client/src/person-identity.ts personIdentity"
+ }
+]

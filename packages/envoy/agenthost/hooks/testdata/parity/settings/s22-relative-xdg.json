@@ -1,0 +1,26 @@
+{
+  "name": "s22-relative-xdg",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "XDG_CONFIG_HOME": "rel"
+  },
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "a relative XDG_CONFIG_HOME",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: XDG_CONFIG_HOME is rel, which is not an absolute path\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

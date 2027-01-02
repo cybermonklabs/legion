@@ -1,0 +1,52 @@
+{
+  "name": "s37-broker-connection-refused",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+    "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+    "AGENT_SECRETS_URL": "http://127.0.0.1:9",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "k8s",
+      "text": "k8s-subject-token-0001\n"
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "Accept-Encoding",
+    "User-Agent",
+    "Content-Type",
+    "Content-Length",
+    "DPoP",
+    "DPoP-Holder",
+    "Authorization",
+    "Dispatch-As-Of"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    },
+    {
+      "pattern": "re:trading again in \\d+ s",
+      "replace": "trading again in <n> s"
+    }
+  ],
+  "note": "S37: nothing listens at AGENT_SECRETS_URL; the connection failure and the retry.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: trade the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names at http://127.0.0.1:9/v1/oauth/token: ECONNREFUSED, and the trade is being retried in the background\n",
+    "stderr": "trade the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names at http://127.0.0.1:9/v1/oauth/token: ECONNREFUSED; trading again in <n> s (1 failed, the first 0 s ago)\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

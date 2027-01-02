@@ -1,0 +1,42 @@
+{
+  "name": "record-clear",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"clear\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "pd/sessions/${PPID}/session-id",
+      "text": "s-0\n",
+      "mode": "0600"
+    },
+    {
+      "path": "pd/sessions/${PPID}/forked-from",
+      "text": "s-0\ns-9\n",
+      "mode": "0600"
+    }
+  ],
+  "note": "open-asks-hook.test.ts:593: a /clear names no source, so forked-from goes",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "pd/sessions/${PPID}/forked-from": {
+        "mode": "",
+        "deleted": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

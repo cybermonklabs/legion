@@ -2,473 +2,367 @@ package hooks
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
+	"math"
 	"strings"
-	"syscall"
+	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/agentsession"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/agenthost/hooks/dispatchsettings"
+	"github.com/sjawhar/envoy/agenthost/hooks/kit"
 )
 
 const (
-	answersWindow    = 72 * time.Hour
-	answersMax       = 8000
-	answersMarker    = "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]"
-	refreshTimeout   = 12 * time.Second
-	refreshStale     = 30 * time.Second
-	refreshLock      = "answers-refresh.lock"
-	refreshOutcome   = "answers-refresh.json"
-	answersCacheFile = "answers.json"
+	answersByMs         = 800
+	answersLeastWaitMs  = 150
+	answersStopBeforeMs = 130
+	answersSaveBeforeMs = 80
+	answersLeastReadMs  = 80
+	answersTimingFile   = "ENVOY_ANSWERS_TIMING_FILE"
+	answersBangWhat     = `a "!" command in envoy.json`
+	answersOldRelease   = "the refresher's list came from an earlier release and could not be checked against this session's takes"
 )
 
-type answerItem struct {
-	Kind          string       `json:"kind"`
-	Relation      string       `json:"relation"`
-	ID            string       `json:"id"`
-	At            string       `json:"at"`
-	EditedAt      string       `json:"edited_at"`
-	DeletedAt     string       `json:"deleted_at"`
-	DeletedBy     *model.Actor `json:"deleted_by"`
-	Author        model.Actor  `json:"author"`
-	Text          string       `json:"text"`
-	DispatchWords string       `json:"dispatch_words"`
-	Selected      []string     `json:"selected"`
-	Replaced      bool         `json:"replaced"`
-	Ask           *struct {
-		Question *string `json:"question"`
-	} `json:"ask"`
-	Owner          *owner  `json:"owner"`
-	Ref            *string `json:"ref"`
-	CommandOutcome string  `json:"command_outcome"`
-	Targeted       bool    `json:"targeted"`
+func init() {
+	register(Duty{
+		Name:  "answers",
+		Short: "Add what people wrote to this session in Dispatch (SessionStart, SubagentStart)",
+		Hosts: []Host{Claude, Codex},
+		Run:   runAnswers,
+	})
 }
 
-type answerList struct {
-	Total *int              `json:"total"`
-	Items []json.RawMessage `json:"items"`
+var answersInputSchema = []zodField{
+	{Key: "hook_event_name", Enum: []string{"SessionStart", "SubagentStart"}},
+	{Key: "session_id", Min: 1},
+	{Key: "cwd", Optional: true},
 }
 
-type answersCache struct {
-	URL    string `json:"dispatch_url"`
-	ReadAt string `json:"read_at"`
-	AsOf   string `json:"as_of,omitempty"`
-	answerList
+type answersTiming struct {
+	run       *Invocation
+	file      string
+	on        bool
+	mu        sync.Mutex
+	waits     []any
+	refresher any
 }
 
-func (h hook) answers(ctx context.Context) error {
-	input, err := decodeInput[event](h.in)
+func newAnswersTiming(run *Invocation) *answersTiming {
+	file, on := run.Lookup(answersTimingFile)
+	return &answersTiming{run: run, file: file, on: on}
+}
+
+func (t *answersTiming) now() float64 { return answersMs(t.run.SinceStart()) }
+
+func (t *answersTiming) armed(kind string, limit, capMs, leastMs, at float64) float64 {
+	ms := math.Max(leastMs, math.Min(capMs, math.Max(0, answersRound(limit-at))))
+	if t.on {
+		t.mu.Lock()
+		t.waits = append(t.waits, kit.Object{{Key: "kind", Value: kind}, {Key: "at", Value: at}, {Key: "ms", Value: ms}, {Key: "limit", Value: limit}})
+		t.mu.Unlock()
+	}
+	return ms
+}
+
+func (t *answersTiming) nameRefresher(pid int) {
+	if !t.on {
+		return
+	}
+	var started any
+	if ticks, ok := t.run.ProcStarted(pid); ok {
+		started = ticks
+	}
+	t.mu.Lock()
+	t.refresher = kit.Object{{Key: "pid", Value: float64(pid)}, {Key: "started", Value: started}}
+	t.mu.Unlock()
+	t.write(kit.Object{})
+}
+
+func (t *answersTiming) write(fields kit.Object) {
+	if !t.on {
+		return
+	}
+	t.mu.Lock()
+	waits := append([]any{}, t.waits...)
+	refresher := t.refresher
+	t.mu.Unlock()
+	timing := append(append(kit.Object{}, fields...), kit.Field{Key: "waits", Value: waits}, kit.Field{Key: "refresher", Value: refresher})
+	_ = answersWriteAtomically(t.file, kit.StringifyValue(timing))
+}
+
+type answersDeadlines struct {
+	by   float64
+	stop float64
+	save float64
+}
+
+func answersDeadlinesFor(began float64) answersDeadlines {
+	by := math.Max(answersByMs, began+answersLeastWaitMs)
+	stop := math.Max(by-answersStopBeforeMs, began+answersLeastReadMs)
+	return answersDeadlines{by: by, stop: stop, save: math.Max(by-answersSaveBeforeMs, stop)}
+}
+
+func answersReadDeadline(by, now float64) float64 {
+	return math.Max(answersLeastWaitMs, answersRound(by-now))
+}
+
+func runAnswers(ctx context.Context, run *Invocation) int {
+	timing := newAnswersTiming(run)
+	began := timing.now()
+	deadlines := answersDeadlinesFor(began)
+	by := deadlines.by
+	process := &answersProcess{run: run}
+	var printed any
+	if err := answersHook(ctx, run, process, timing, deadlines, &printed); err != nil {
+		run.Err("envoy: people's answers were not added — " + run.Held.MessageFor(err) + "\n")
+	}
+	process.close()
+	timing.write(kit.Object{
+		{Key: "began", Value: began},
+		{Key: "printed", Value: printed},
+		{Key: "ended", Value: timing.now()},
+		{Key: "deadline", Value: by},
+	})
+	return 0
+}
+
+func answersHook(ctx context.Context, run *Invocation, process *answersProcess, timing *answersTiming, deadlines answersDeadlines, printed *any) error {
+	value, err := run.ParseInput()
 	if err != nil {
 		return err
 	}
-	if err := requireSession(input.Session); err != nil {
-		return err
-	}
-	if input.Name != "SessionStart" && input.Name != "SubagentStart" {
-		return errors.New("invalid hook input: hook_event_name must be SessionStart or SubagentStart")
-	}
-	session := h.resolvedSession(input.Session)
-	dir, err := h.stateDirectory(session)
+	object, err := parseZodObject(value, answersInputSchema)
 	if err != nil {
 		return err
 	}
-	cwd := h.directory(input.Cwd)
-	d, settingsErr := h.dispatchSettings(cwd, session)
-	if settingsErr == nil && !d.enabled() {
-		return nil
+	event, _ := optionalString(object, "hook_event_name")
+	session, _ := optionalString(object, "session_id")
+	var cwd *string
+	if text, ok := optionalString(object, "cwd"); ok {
+		cwd = &text
 	}
-	cache, reason, missing := h.readAnswersWithFallback(ctx, d, settingsErr, session, dir)
-	if reason != "" && !missing && d.base != "" {
-		if err := h.startRefresh(dir, session, cwd); err != nil {
-			h.warn("could not start answers-refresh — %v", err)
-		}
+	if pod, ok := run.podSession(); ok {
+		session = pod
 	}
-	if missing {
-		h.warn("Dispatch at %s has no answers route (its build is older than the route), so people's answers cannot be read from it", d.public)
+	directory := run.projectDirectory(run.cwdOr(cwd))
+	message := answersMessage(ctx, run, process, timing, session, directory, deadlines)
+	if message.err != nil {
+		return message.err
 	}
-	text := h.renderAnswers(cache, session, reason, missing)
-	if text == "" {
-		return nil
+	if message.notice != nil {
+		run.Err("envoy: " + *message.notice + "\n")
 	}
-	return h.context(input.Name, text)
+	if message.text != nil {
+		run.OutRaw(kit.StringifyValue(kit.Object{{Key: "hookSpecificOutput", Value: kit.Object{
+			{Key: "hookEventName", Value: event},
+			{Key: "additionalContext", Value: *message.text},
+		}}}))
+	}
+	*printed = timing.now()
+	settle := timing.armed("settle", deadlines.save, math.Inf(1), 0, timing.now())
+	timer := time.NewTimer(answersDuration(settle))
+	defer timer.Stop()
+	select {
+	case <-process.settled():
+	case <-timer.C:
+	}
+	return nil
 }
 
-func readAnswers(ctx context.Context, d dispatchTarget, session string) (answersCache, error) {
-	const asOfHeader = "Dispatch-As-Of"
-	var list answerList
-	query := url.Values{"max_chars": {"8000"}, "command_outcomes": {"true"}, "targeted_comments": {"true"}}
-	if d.asOf == "" {
-		query.Set("since", jsTime(time.Now().Add(-answersWindow)))
-	}
-	path := "/api/v1/agents/" + url.PathEscape(session) + "/answers"
-	result, err := d.read(ctx, path, query, &list)
-	if err != nil {
-		return answersCache{}, err
-	}
-	cut := result.Get(asOfHeader)
-	if list.Items == nil || list.Total == nil || *list.Total < 0 {
-		absent := strings.Split(result.Get("Dispatch-As-Of-Absent"), ",")
-		omitted := map[string]bool{}
-		for _, key := range absent {
-			omitted[strings.TrimSpace(key)] = true
-		}
-		if cut != "" && omitted["/items"] && omitted["/total"] {
-			return answersCache{URL: d.base, ReadAt: jsTime(time.Now()), AsOf: cut}, nil
-		}
-		return answersCache{}, errors.New("Dispatch answered with something that is not an answers list")
-	}
-	return answersCache{URL: d.base, ReadAt: jsTime(time.Now()), AsOf: cut, answerList: list}, nil
+type answersLeft struct {
+	url         string
+	what        string
+	deviceLogin bool
 }
 
-func (h hook) readAnswersWithFallback(ctx context.Context, d dispatchTarget, settingsErr error, session, dir string) (answersCache, string, bool) {
-	cache := answersCache{}
-	err := settingsErr
-	if err == nil && d.enabled() {
-		cache, err = readAnswers(ctx, d, session)
-		if err == nil {
-			if cache.Total != nil {
-				if err := saveAnswersCache(ctx, dir, cache); err != nil && ctx.Err() == nil {
-					h.warn("could not save answers.json — %v", err)
-				}
-			} else if kept := loadAnswersCache(dir, d.base); kept.ReadAt != "" {
-				_ = removeFile(filepath.Join(dir, answersCacheFile))
-			}
-			return cache, "", false
-		}
-	}
-	if d.base != "" {
-		cache = loadAnswersCache(dir, d.base)
-	}
-	if err == nil {
-		return cache, "", false
-	}
-	var refusal *dispatchRefusal
+func answersMessage(ctx context.Context, run *Invocation, process *answersProcess, timing *answersTiming, session, directory string, deadlines answersDeadlines) answersRead {
+	env := run.SettingsEnv()
+	file := dispatchsettings.SessionConfigFile(string(run.Host), env)
+	result := dispatchsettings.Resolve(ctx, file, env, dispatchsettings.Options{
+		Cwd:      directory,
+		Session:  session,
+		Commands: func() dispatchsettings.CommandMode { return dispatchsettings.KeepCommands },
+		Held:     &run.Held,
+		Stderr:   run.Held.Writer(run.Stderr),
+	})
+	dispatch := result.Dispatch
+	var left *answersLeft
 	switch {
-	case errors.As(err, &refusal) && refusal.missing:
-		return cache, "this Dispatch build has no answers route", true
-	case errors.Is(err, context.DeadlineExceeded):
-		return cache, fmt.Sprintf("Dispatch did not answer within %d ms", hookBudget.Milliseconds()), false
-	case errors.Is(err, context.Canceled):
-		return cache, "the request was cancelled before Dispatch answered", false
-	default:
-		return cache, err.Error(), false
-	}
-}
-
-func loadAnswersCache(dir, base string) answersCache {
-	var cache answersCache
-	if readJSON(filepath.Join(dir, answersCacheFile), &cache) != nil || cache.URL != base || cache.ReadAt == "" || cache.Total == nil || cache.Items == nil {
-		return answersCache{}
-	}
-	return cache
-}
-
-func saveAnswersCache(ctx context.Context, dir string, cache answersCache) error {
-	file := filepath.Join(dir, answersCacheFile)
-	unlock, err := lockFile(ctx, file+".lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	kept := loadAnswersCache(dir, cache.URL)
-	if kept.ReadAt > cache.ReadAt {
-		return nil
-	}
-	return writeState(file, cache)
-}
-
-func refreshHeld(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil {
-		return !errors.Is(err, os.ErrNotExist)
-	}
-	if time.Since(info.ModTime()) > refreshStale {
-		return false
-	}
-	data, err := readLimited(path)
-	if err != nil {
-		return !errors.Is(err, os.ErrNotExist)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	return err != nil || pid <= 0 || processExists(pid)
-}
-
-func (h hook) startRefresh(directory, session, cwd string) error {
-	if refreshHeld(filepath.Join(directory, refreshLock)) {
-		return nil
-	}
-	bin, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	child := exec.Command(bin, "hook", "session-hook", "answers-refresh", session, cwd, "--host", string(h.host))
-	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := child.Start(); err != nil {
-		return err
-	}
-	return child.Process.Release()
-}
-
-func (h hook) refreshAnswers(ctx context.Context, session, cwd string) error {
-	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
-	defer cancel()
-	dir, err := h.stateDirectory(session)
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(dir, refreshLock)
-	gate, err := lockFile(ctx, path+".guard")
-	if err != nil {
-		return err
-	}
-	ours, err := claimRefresh(path)
-	gate()
-	if err != nil || ours == nil {
-		return err
-	}
-	defer func() {
-		if info, err := os.Stat(path); err == nil && os.SameFile(ours, info) {
-			_ = removeFile(path)
+	case dispatch.Enabled:
+		if dispatch.Broker != nil && dispatch.Broker.DeviceLogin {
+			left = &answersLeft{url: dispatch.URL, what: DeviceLoginRead, deviceLogin: true}
 		}
-	}()
-	d, err := h.dispatchSettings(cwd, session)
-	cache, reason, missing := h.readAnswersWithFallback(ctx, d, err, session, dir)
-	text := h.renderAnswers(cache, session, reason, missing)
-	return writeState(filepath.Join(dir, refreshOutcome), struct {
-		Finished int64   `json:"finished_at"`
-		URL      *string `json:"dispatch_url"`
-		Text     *string `json:"text"`
-		Notice   *string `json:"notice"`
-		Reason   *string `json:"reason"`
-	}{time.Now().UnixMilli(), nullable(d.base), nullable(text), nil, nullable(reason)})
+	case dispatch.Error != nil:
+		url, ok := dispatchsettings.ResolveURL(ctx, file, env, dispatchsettings.Options{
+			Cwd:    directory,
+			Held:   &run.Held,
+			Stderr: run.Held.Writer(run.Stderr),
+		})
+		if ok {
+			left = &answersLeft{url: url, what: answersBangWhat}
+		}
+	}
+	var leftURL *string
+	if left != nil {
+		leftURL = &left.url
+		refreshed, reason := answersRefreshed(ctx, run, timing, session, directory, left, deadlines)
+		if reason == "" {
+			return answersAfterTakes(run, refreshed, session)
+		}
+		dispatch = dispatchsettings.Settings{Error: &reason}
+	}
+	now := timing.now()
+	deadline := answersReadDeadline(deadlines.by, now)
+	wait := timing.armed("read", deadlines.stop, math.Inf(1), 0, now)
+	read := process.readSessionAnswers(ctx, answersReadOptions{
+		session:         session,
+		dispatch:        dispatch,
+		dispatchURL:     leftURL,
+		deadlineMs:      deadline,
+		waitMs:          wait,
+		includeSnapshot: true,
+	})
+	return answersAfterTakes(run, read, session)
 }
 
-func claimRefresh(path string) (os.FileInfo, error) {
-	if refreshHeld(path) {
-		return nil, nil
+func answersRefreshed(ctx context.Context, run *Invocation, timing *answersTiming, session, directory string, left *answersLeft, deadlines answersDeadlines) (answersRead, string) {
+	outcome, reason := AwaitReader(ctx, run, ReaderRequest{
+		Session:     session,
+		Cwd:         directory,
+		DispatchURL: left.url,
+		What:        left.what,
+		DeviceLogin: left.deviceLogin,
+		By:          answersDuration(deadlines.by),
+		Until:       answersDuration(deadlines.stop),
+		Since:       ProcessStarted(),
+		Started:     timing.nameRefresher,
+		Pause: func(now time.Duration) time.Duration {
+			return answersDuration(timing.armed("refresher", deadlines.stop, readerPollMs, 0, answersMs(now)))
+		},
+	})
+	if outcome == nil {
+		return answersRead{}, reason
 	}
-	if err := removeFile(path); err != nil {
-		return nil, err
+	read := answersRead{text: outcome.Text, notice: outcome.Notice, reason: outcome.Reason}
+	if read.reason == nil && read.text != nil {
+		read.reason = answersReadLineFailure(*read.text)
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if errors.Is(err, os.ErrExist) {
-		return nil, nil
+	if outcome.Snapshot != kit.Undefined || read.text == nil || !strings.HasPrefix(*read.text, sessionAnswersMarker) {
+		if snapshot, ok := answersSnapshotOf(outcome.Snapshot); ok {
+			read.snapshot = snapshot
+		}
+		return read, ""
 	}
+	snapshot := answersRecoverSnapshot(run, *read.text, session, left.url, read.reason)
+	if snapshot == nil {
+		return answersRead{}, answersOldRelease
+	}
+	read.snapshot = snapshot
+	return read, ""
+}
+
+func answersRecoverSnapshot(run *Invocation, text, session, url string, reason *string) *answersSnapshot {
+	directory, err := run.SessionDirectory(session)
 	if err != nil {
-		return nil, err
-	}
-	_, writeErr := fmt.Fprint(file, os.Getpid())
-	info, statErr := file.Stat()
-	if err := errors.Join(writeErr, statErr, file.Close()); err != nil {
-		_ = removeFile(path)
-		return nil, err
-	}
-	return info, nil
-}
-
-func nullable(value string) *string {
-	if value == "" {
 		return nil
 	}
-	return &value
+	cache := answersReadCache(directory, url)
+	if cache == nil {
+		return nil
+	}
+	process := &answersProcess{run: run}
+	options := kit.Object{
+		{Key: "now", Value: process.windowEnd(cache.asOf)},
+		{Key: "total", Value: cache.total},
+	}
+	if cache.asOf != nil {
+		options = append(options, kit.Field{Key: "asOf", Value: *cache.asOf})
+	}
+	if reason != nil {
+		options = append(options, kit.Field{Key: "cached", Value: kit.Object{{Key: "readAt", Value: cache.readAt}, {Key: "reason", Value: *reason}}})
+	}
+	withoutCommand := reason != nil && (*reason == noAnswersRouteReason || *reason == noAnswersRouteReason+".")
+	options = append(options, kit.Field{Key: "withoutCommand", Value: withoutCommand})
+	rendered, shown, err := answersRender(cache.items, answersOptions{object: options})
+	if err != nil || rendered == nil || *rendered != text {
+		return nil
+	}
+	return &answersSnapshot{items: cache.items, options: answersOptions{object: options}, shown: shown}
 }
 
-func (h hook) renderAnswers(cache answersCache, session, reason string, noRoute bool) string {
-	var rows []answerItem
-	asOf, err := time.Parse(time.RFC3339Nano, cache.AsOf)
-	if err != nil {
-		asOf = time.Now()
+func answersAfterTakes(run *Invocation, read answersRead, session string) answersRead {
+	if read.err != nil || read.snapshot == nil {
+		return read
 	}
-	for _, raw := range cache.Items {
-		var item answerItem
-		if json.Unmarshal(raw, &item) != nil {
+	printed, err := answersPrintedTargeted(read.snapshot)
+	if err != nil {
+		return answersRead{err: err}
+	}
+	var candidates []any
+	var owners []int
+	for position, item := range printed {
+		final, err := answerHasFinalOutcome(item)
+		if err != nil {
+			return answersRead{err: err}
+		}
+		if final {
 			continue
 		}
-		at, err := time.Parse(time.RFC3339Nano, item.At)
-		if err == nil && !at.Before(asOf.Add(-answersWindow)) {
-			rows = append(rows, item)
+		if id := answerField(item, "id"); !answersCandidate(candidates, id) {
+			candidates = append(candidates, id)
+			owners = append(owners, position)
 		}
 	}
-	originalCount := len(rows)
-	if originalCount == len(cache.Items) && cache.Total != nil {
-		originalCount = max(originalCount, *cache.Total)
+	if len(candidates) == 0 {
+		return read
 	}
-	if originalCount == 0 {
-		if cache.AsOf != "" && cache.Total == nil && reason == "" {
-			return answersMarker + "\n\nThe list was left out at " + cache.AsOf + ". Do not use an earlier list as the answer at this cut."
+	takes := takenMessages(run, session, candidates)
+	taken := func(int, any) bool { return false }
+	if takes.err != nil {
+		takes.print(run, func(at takesStep) bool { return at.before(takes.failed) })
+		run.Err("envoy: could not read message takes; targeted messages without a final command outcome left out — " + run.Held.MessageFor(takes.err) + "\n")
+		if read.pending {
+			takes.print(run, func(at takesStep) bool { return !at.before(takes.failed) })
 		}
-		if reason != "" && !noRoute {
-			return "[Dispatch: people's answers from the last 72 hours could not be read (" + reason + "); run `dispatch answers`.]"
-		}
-		return ""
+	} else {
+		takes.print(run, func(takesStep) bool { return true })
+		taken = answersTaken(takes, candidates, owners)
 	}
-	header := answersMarker
-	if reason != "" && cache.ReadAt != "" {
-		reason = strings.Join(strings.Fields(reason), " ")
-		end := "."
-		if strings.HasSuffix(reason, ".") || strings.HasSuffix(reason, "?") || strings.HasSuffix(reason, "!") {
-			end = ""
-		}
-		header += "\nAs read at " + cache.ReadAt + "; this read failed: " + reason + end
+	filtered, err := answersTakesFilter(read, taken)
+	if err != nil {
+		return answersRead{err: err}
 	}
-	shown := []string{header}
-	length, n := utf16len(header), 0
-	takes := h.answerTakes(session)
-	for _, item := range rows {
-		block := item.render(cache.AsOf)
-		left := originalCount - n - 1
-		needed := length + 2 + utf16len(block)
-		if left > 0 {
-			needed += 2 + utf16len(olderAnswers(left, noRoute))
-		}
-		if needed >= answersMax {
-			break
-		}
-		n++
-		length += 2 + utf16len(block)
-		if !item.Targeted || item.CommandOutcome == "ran" || item.CommandOutcome == "refused" || item.CommandOutcome == "not_sent" || takes[item.ID] {
-			shown = append(shown, block)
-		}
-	}
-	if n < originalCount {
-		shown = append(shown, olderAnswers(originalCount-n, noRoute))
-	}
-	if len(shown) == 1 && n == originalCount {
-		if reason != "" && !noRoute {
-			return "[Dispatch: people's answers from the last 72 hours could not be read (" + reason + "); run `dispatch answers`.]"
-		}
-		return ""
-	}
-	return strings.Join(shown, "\n\n")
+	return filtered
 }
 
-func olderAnswers(n int, noRoute bool) string {
-	note := fmt.Sprintf("%d older %s left out to stay under 8,000 characters", n, plural(n, "item"))
-	if noRoute {
-		return note + "."
+func answersCandidate(candidates []any, id any) bool {
+	for _, candidate := range candidates {
+		if jsStrictEqual(candidate, id) {
+			return true
+		}
 	}
-	return note + ": run `dispatch answers` to read every one in full."
+	return false
 }
 
-var answerRelations = map[string]string{
-	"answered_your_ask": "answered your ask", "answered_an_ask": "answered an ask",
-	"declined_your_ask": "declined to answer your ask", "declined_an_ask": "declined to answer an ask",
-	"replied_on_your_ask": "replied on your ask", "replied_in_a_comment_thread": "replied in a comment thread",
-	"commented_on_a_document": "commented on a document", "commented_on_an_issue": "commented on an issue",
-	"mentioned_you": "mentioned you", "sent_you_a_message": "sent you a message", "replied_to_your_message": "replied to your message",
-}
-
-func formatActor(a model.Actor) string {
-	text := a.Kind + " " + a.ID
-	if a.Kind == "user" && a.Act != nil {
-		switch {
-		case a.Act.Agent == "command-bar":
-			text += " (via the command bar)"
-		case a.Act.TokenName != "":
-			text += " (via token " + a.Act.TokenName + ")"
-		case a.Act.Session != "":
-			text += " (via session " + a.Act.Session + ")"
-		}
-	} else if a.Kind == "session" && a.Service != nil {
-		text += " (as " + *a.Service + ")"
-	}
-	return text
-}
-
-func (a answerItem) render(asOf string) string {
-	user := a.Author
-	user.Kind = "user"
-	if a.CommandOutcome != "" {
-		outcome := strings.ReplaceAll(a.CommandOutcome, "_", " ")
-		if a.CommandOutcome == "not_known" {
-			outcome = "not known (the session recorded no outcome)"
-		}
-		return strings.Join([]string{a.At + " · " + formatActor(user) + " · sent a command", "Command history " + a.ID + ", on no issue · outcome: " + outcome, "Command line:", "    " + strings.ReplaceAll(a.Text, "\n", "\n    ")}, "\n")
-	}
-	relation := first(answerRelations[a.Relation], a.Relation)
-	if a.Replaced {
-		relation += " (replaces an earlier answer)"
-	}
-	head := []string{a.At, formatActor(user), relation}
-	if a.EditedAt != "" {
-		head = append(head, "edited "+a.EditedAt)
-	}
-	if a.DeletedAt != "" {
-		who := "its author"
-		if a.DeletedBy != nil {
-			who = formatActor(*a.DeletedBy)
-		}
-		head = append(head, "Deleted by "+who+" at "+a.DeletedAt)
-	}
-	where := "Direct message " + a.ID + ", on no issue"
-	if a.Ref != nil {
-		where = *a.Ref
-		if a.Owner != nil {
-			where += " · " + a.Owner.title()
+func answersTaken(takes *takesRead, candidates []any, owners []int) func(int, any) bool {
+	positions := map[int]bool{}
+	var values []any
+	for _, index := range takes.marked {
+		switch candidates[index].(type) {
+		case string:
+		case kit.Object, []any:
+			positions[owners[index]] = true
+		default:
+			values = append(values, candidates[index])
 		}
 	}
-	lines := []string{strings.Join(head, " · "), where}
-	if a.Ask != nil {
-		question := "left out"
-		if asOf != "" {
-			question += " at " + asOf
-		}
-		if a.Ask.Question != nil {
-			question = cutUTF16(strings.Join(strings.Fields(*a.Ask.Question), " "), 200)
-		}
-		lines = append(lines, "Question: "+question)
-	}
-	if a.Kind == "answer" {
-		lines = append(lines, "Selected: "+first(strings.Join(a.Selected, ", "), "none"))
-	}
-	if a.DispatchWords != "" {
-		lines = append(lines, "Dispatch's words: "+a.DispatchWords)
-	}
-	if a.Text != "" {
-		lines = append(lines, a.Text)
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (h hook) answerTakes(session string) map[string]bool {
-	seen := map[string]bool{}
-	base := h.pluginData()
-	if base == "" || !validSession(session) {
-		return seen
-	}
-	turns := filepath.Join(base, "turns")
-	name := encodedSegment(session)
-	entries, _ := os.ReadDir(filepath.Join(turns, name+".taken"))
-	for _, entry := range entries {
-		if raw, ok := strings.CutSuffix(entry.Name(), ".taken"); ok && entry.Type().IsRegular() {
-			if info, err := entry.Info(); err == nil && info.Size() == 0 && info.Mode().Perm()&0400 != 0 {
-				if id, err := url.PathUnescape(raw); err == nil {
-					seen[id] = true
-				}
-			}
+	return func(position int, item any) bool {
+		switch id := answerField(item, "id").(type) {
+		case string:
+			return takes.ids[id]
+		case kit.Object, []any:
+			return positions[position]
+		default:
+			return answersCandidate(values, id)
 		}
 	}
-	var legacy struct {
-		Rows []struct {
-			Message string `json:"message_id"`
-		} `json:"rows"`
-	}
-	if readJSON(filepath.Join(turns, name+".json"), &legacy) == nil {
-		for _, row := range legacy.Rows {
-			seen[row.Message] = true
-		}
-	}
-	file := filepath.Join(first(h.env("CLAUDE_CONFIG_DIR"), filepath.Join(h.home(), ".claude")), "envoy-host-records-"+session+".ndjson")
-	if h.host == agentsession.Codex {
-		file = codexHostRecords(base, session)
-	}
-	readRecordTakes(file, session, seen)
-	return seen
 }

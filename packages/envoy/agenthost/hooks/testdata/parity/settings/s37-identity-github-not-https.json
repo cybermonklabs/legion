@@ -1,0 +1,42 @@
+{
+  "name": "s37-identity-github-not-https",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "gh-request-token-0001",
+    "ACTIONS_ID_TOKEN_REQUEST_URL": "http://runner.example/oidc",
+    "AGENT_SECRETS_MACHINE_AUDIENCE": "https://broker.example",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "github-actions",
+    "AGENT_SECRETS_URL": "${DISPATCH_URL}",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "requestHeaders": [
+    "DPoP",
+    "Content-Type",
+    "Authorization"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    },
+    {
+      "pattern": "re:trading again in \\d+ s",
+      "replace": "trading again in <n> s"
+    }
+  ],
+  "note": "S37: ACTIONS_ID_TOKEN_REQUEST_URL is http to a host off loopback.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: the trade of this GitHub Actions run's OIDC token for https://broker.example (AGENT_SECRETS_MACHINE_AUDIENCE), asked for at the URL ACTIONS_ID_TOKEN_REQUEST_URL names with the token ACTIONS_ID_TOKEN_REQUEST_TOKEN names could not be made: ACTIONS_ID_TOKEN_REQUEST_URL is not an https URL: the request token is sent there, so it takes https, or http to 127.0.0.1, ::1 or localhost, and the trade is being retried in the background\n",
+    "stderr": "the trade of this GitHub Actions run's OIDC token for https://broker.example (AGENT_SECRETS_MACHINE_AUDIENCE), asked for at the URL ACTIONS_ID_TOKEN_REQUEST_URL names with the token ACTIONS_ID_TOKEN_REQUEST_TOKEN names could not be made: ACTIONS_ID_TOKEN_REQUEST_URL is not an https URL: the request token is sent there, so it takes https, or http to 127.0.0.1, ::1 or localhost; trading again in <n> s (1 failed, the first 0 s ago)\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

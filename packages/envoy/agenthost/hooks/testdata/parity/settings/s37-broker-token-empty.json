@@ -1,0 +1,52 @@
+{
+  "name": "s37-broker-token-empty",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+    "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+    "AGENT_SECRETS_URL": "${DISPATCH_URL}",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "k8s",
+      "text": " \n"
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "Accept-Encoding",
+    "User-Agent",
+    "Content-Type",
+    "Content-Length",
+    "DPoP",
+    "DPoP-Holder",
+    "Authorization",
+    "Dispatch-As-Of"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    },
+    {
+      "pattern": "re:trading again in \\d+ s",
+      "replace": "trading again in <n> s"
+    }
+  ],
+  "note": "S37: the projected token file holds only white space; the empty text and the retry.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: the trade of the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names could not be made: the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names is empty, and the trade is being retried in the background\n",
+    "stderr": "the trade of the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names could not be made: the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names is empty; trading again in <n> s (1 failed, the first 0 s ago)\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

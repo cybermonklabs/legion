@@ -1,0 +1,81 @@
+{
+  "name": "managed-generation-unset",
+  "hook": "tool",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-tool-hook.ts"
+  ],
+  "stdin": "{\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"turn_id\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"transcript_path\":\"${ROOT}/home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl\",\"tool_use_id\":\"call-1\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "LEGION_CODEX_THREAD_FILE": "${ROOT}/marker",
+    "LEGION_GENERATION": "${UNSET}",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "home/.codex",
+      "dir": true
+    },
+    {
+      "path": "marker",
+      "json": {
+        "threadId": "01a2c32f-41ea-7930-af61-c1b043981a73",
+        "transcriptPath": "${ROOT}/home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl"
+      },
+      "mode": "0600"
+    },
+    {
+      "path": "marker.role",
+      "json": {
+        "threadId": "01a2c32f-41ea-7930-af61-c1b043981a73",
+        "claimToken": "claim-1"
+      },
+      "mode": "0600"
+    },
+    {
+      "path": "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/waiting/000000000000001-aaaaaaaa.json",
+      "json": {
+        "content": "Ship it.",
+        "dispatchMessageId": "m-1",
+        "take": {
+          "sessionId": "01a2c32f-41ea-7930-af61-c1b043981a73",
+          "messageId": "m-1"
+        }
+      }
+    }
+  ],
+  "ignore": [
+    "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite",
+    "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite-journal",
+    "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite-wal",
+    "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite-shm"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+      "replace": "${UUID}"
+    },
+    {
+      "pattern": "re:\"hook\":\\{\"pid\":([0-9]+),\"started\":\"[0-9]+\"\\}",
+      "replace": "\"hook\":{\"pid\":$1,\"started\":\"${HOOK_START}\"}"
+    },
+    {
+      "pattern": "re:\\{\"at\":[0-9]+\\}",
+      "replace": "{\"at\":${MS}}"
+    }
+  ],
+  "codex": {
+    "sqlite": [
+      "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite"
+    ]
+  },
+  "note": "an unset LEGION_GENERATION is Number(undefined), NaN",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: codex-tool-hook: The Codex hook has no current parent role receipt\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

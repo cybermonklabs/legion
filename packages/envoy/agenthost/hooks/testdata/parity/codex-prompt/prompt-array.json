@@ -1,0 +1,34 @@
+{
+  "name": "prompt-array",
+  "hook": "prompt",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-prompt-hook.ts"
+  ],
+  "stdin": "[]",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "normalize": [
+    {
+      "pattern": "re:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+      "replace": "${UUID}"
+    },
+    {
+      "pattern": "re:(\"hook\":\\{\"pid\":\\d+,\"started\":\")\\d+\"",
+      "replace": "$1${HOOK_START}\""
+    },
+    {
+      "pattern": "re:\\{\"at\":\\d+\\}",
+      "replace": "{\"at\":${MS}}"
+    }
+  ],
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: could not read what Codex says about this prompt — [\n  {\n    \"expected\": \"object\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected object, received array\"\n  }\n]\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

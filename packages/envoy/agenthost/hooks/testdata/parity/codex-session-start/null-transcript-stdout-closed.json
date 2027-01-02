@@ -1,0 +1,48 @@
+{
+  "name": "null-transcript-stdout-closed",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"cwd\":\"/w\",\"transcript_path\":null,\"source\":\"startup\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    }
+  ],
+  "normalize": [
+    {
+      "pattern": "re:(?m)^      at .*\n",
+      "replace": ""
+    },
+    {
+      "pattern": "re:(?m)^\\d+ \\|.*\n",
+      "replace": ""
+    },
+    {
+      "pattern": "re:(?m)^ +\\^\n",
+      "replace": ""
+    },
+    {
+      "pattern": "re:\\bfd: \\d+,",
+      "replace": "fd: ${FD},"
+    }
+  ],
+  "stdoutClosed": true,
+  "note": "stdout is a pipe with no reader: process.stdout.write fails with EPIPE, reported as an uncaught error once the hook next waits",
+  "recorded": {
+    "stdout": "",
+    "stderr": "EPIPE: broken pipe, write\n      fd: ${FD},\n syscall: \"write\",\n   errno: -32,\n    code: \"EPIPE\"\n\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
