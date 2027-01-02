@@ -478,10 +478,9 @@ func TestADelegatedGenerationIsKeptWhileIdle(t *testing.T) {
 // idle entry while a test drives its checks by hand.
 type quietLog struct {
 	Log
-	launchTickets
 }
 
-func quietFeed(p *pgLog) Log { return quietLog{Log: p, launchTickets: p} }
+func quietFeed(p *pgLog) Log { return quietLog{Log: p} }
 
 // takeDue marks the session's entry as taken by the sweep, as dueIdle does, and answers the work
 // the sweep would hand to a check.
