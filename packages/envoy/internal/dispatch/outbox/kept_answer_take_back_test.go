@@ -37,7 +37,11 @@ func TestATakeBackReachesTheSessionThatTookAKeptAnswer(t *testing.T) {
 	}
 	t.Run("expiry retry delivered the answer", func(t *testing.T) {
 		t.Parallel()
-		requireExpiredAnswerTakeBack(t)
+		requireDispatchKeptAnswerTakeBack(t, false)
+	})
+	t.Run("outbox lost the inline handover acknowledgement", func(t *testing.T) {
+		t.Parallel()
+		requireDispatchKeptAnswerTakeBack(t, true)
 	})
 }
 
@@ -187,8 +191,13 @@ func requireKeptAnswerTakeBack(t *testing.T, late, lostAck bool) {
 	if len(notices) != 1 {
 		t.Fatalf("the kept answer has %d forward notices, want one", len(notices))
 	}
+	invalid := append(bytes.Clone(notices[0].Data[:len(notices[0].Data)-1]), `,"ignored":"\u0000"}`...)
+	bad, err := rig.client.PublishRetained(ctx, bus.KeptAnswerForwardSubject, invalid, "invalid-kept-answer-notice")
+	if err != nil || bad.Sequence <= notices[0].Sequence {
+		t.Fatalf("store a notice that PostgreSQL cannot represent as JSON text: %+v (%v)", bad, err)
+	}
 	replayed, err := rig.client.PublishRetained(ctx, bus.KeptAnswerForwardSubject, notices[0].Data, "replayed-kept-answer-notice")
-	if err != nil || replayed.Sequence <= notices[0].Sequence {
+	if err != nil || replayed.Sequence <= bad.Sequence {
 		t.Fatalf("store the identical receipt at a different sequence: %+v (%v)", replayed, err)
 	}
 	readNotices()
@@ -219,7 +228,7 @@ func keptAnswerCopies(t *testing.T, rig *roleRig, session string, eventID int64)
 	return count
 }
 
-func requireExpiredAnswerTakeBack(t *testing.T) {
+func requireDispatchKeptAnswerTakeBack(t *testing.T, lostAck bool) {
 	t.Helper()
 	const (
 		issue   = "T-1"
@@ -239,20 +248,44 @@ func requireExpiredAnswerTakeBack(t *testing.T) {
 	answered := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(issue), Type: "ask.answered", Actor: alice, Payload: answeredPayload(ask),
 	})
-	outbox := holding(t, rig.deps())
+	deps := rig.deps()
+	claimed := make(chan error, 1)
+	if lostAck {
+		publisher := noInlineForwardAck{Publisher: rig.client, target: contracts.LegacyAgentSubject(former)}
+		deps.Publisher = claimedUnderTheKeep(publisher, func() {
+			claimed <- rig.claimUnder(role, former, roleresolution.SessionEntry{SelfSubscribed: true})
+		})
+		deps.clock = roleRigNow
+	}
+	outbox := holding(t, deps)
 	outbox.scan(ctx, unfenced{})
 	kept := keptLane(t, rig.client, role)
-	if len(kept) != 1 || keptAnswerCopies(t, rig, former, answered.ID) != 0 {
-		t.Fatalf("want one kept answer and no copies for the future holder, got kept=%+v", kept)
+	if len(kept) != 1 {
+		t.Fatalf("want one kept answer, got %+v", kept)
 	}
-	rig.claim(t, role, former, roleresolution.SessionEntry{SelfSubscribed: true})
-	expire(t, rig.client, role, kept[0])
-	if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
-		t.Fatal("the expiry pass failed")
+	if lostAck {
+		if err := testwait.Receive(t, "the claim made while keeping the answer", claimed); err != nil {
+			t.Fatal(err)
+		}
+		if got := roleHolders(t, rig.database, answered.ID)[role]; got != "" {
+			t.Fatalf("the batch recorded holder %s despite the missing forward acknowledgement", got)
+		}
+	} else {
+		if got := keptAnswerCopies(t, rig, former, answered.ID); got != 0 {
+			t.Fatalf("want no answer before the expiry, got %d copies", got)
+		}
+		rig.claim(t, role, former, roleresolution.SessionEntry{SelfSubscribed: true})
+		expire(t, rig.client, role, kept[0])
+		if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
+			t.Fatal("the expiry pass failed")
+		}
+		rows := expiryRows(t, rig.database, answered.ID, role)
+		if len(rows) != 1 || !rows[0].settled || rows[0].outcome == nil || *rows[0].outcome != "forwarded" {
+			t.Fatalf("the outbox did not settle the expired answer as forwarded: %+v", rows)
+		}
 	}
-	rows := expiryRows(t, rig.database, answered.ID, role)
-	if len(rows) != 1 || !rows[0].settled || rows[0].outcome == nil || *rows[0].outcome != "forwarded" || keptAnswerCopies(t, rig, former, answered.ID) != 1 {
-		t.Fatalf("the outbox did not forward and settle the expired answer for %s: %+v", former, rows)
+	if got := keptAnswerCopies(t, rig, former, answered.ID); got != 1 || publishedAt(t, rig.database, answered.ID) == nil {
+		t.Fatalf("the outbox published %d copies of the answer to the former holder, want one", got)
 	}
 	rig.release(t, role, former)
 	rig.claim(t, role, current, roleresolution.SessionEntry{SelfSubscribed: true})
@@ -266,8 +299,42 @@ func requireExpiredAnswerTakeBack(t *testing.T) {
 	if got := keptAnswerCopies(t, rig, current, withdrawn.ID); got != 1 || publishedAt(t, rig.database, withdrawn.ID) == nil {
 		t.Fatalf("the published take-back reached the current holder %d times, want once", got)
 	}
+	if lostAck {
+		if got := keptAnswerCopies(t, rig, former, withdrawn.ID); got != 0 {
+			t.Fatalf("the outbox sent %d copies of the take-back before verifying the unacknowledged forward", got)
+		}
+		if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
+			t.Fatal("the kept-copy notice pass failed")
+		}
+	}
 	if got := keptAnswerCopies(t, rig, former, withdrawn.ID); got != 1 {
-		t.Fatalf("the take-back reached the former expiry-retry holder %d times, want once (recorded answer holder: %q)",
+		t.Fatalf("the take-back reached the former outbox handover holder %d times, want once (recorded answer holder: %q)",
 			got, roleHolders(t, rig.database, answered.ID)[role])
 	}
+}
+
+type noInlineForwardAck struct {
+	Publisher
+	target string
+}
+
+func (p noInlineForwardAck) WindowUntil(deadline func() time.Time) bus.Sender {
+	return noInlineForwardAckWindow{Sender: p.Publisher.WindowUntil(deadline), target: p.target}
+}
+
+type noInlineForwardAckWindow struct {
+	bus.Sender
+	target string
+}
+
+func (w noInlineForwardAckWindow) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+	reply := w.Sender.Request(subject, item, opts)
+	if subject != w.target {
+		return reply
+	}
+	err := <-reply
+	if err == nil {
+		err = bus.ErrNotAcknowledged
+	}
+	return answered(err)
 }
