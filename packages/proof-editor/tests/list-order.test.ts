@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { Node } from "@milkdown/kit/prose/model";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { yDocToProsemirrorJSON } from "y-prosemirror";
 import * as Y from "yjs";
 import type { ProofEditorHandle } from "../src/lib";
 import { moveOutlineRange } from "../src/outliner-structure";
@@ -130,13 +131,17 @@ for (const [place, { at, markdown, typed }] of Object.entries(STORED)) {
   test(`a stored bullet list ${place} whose first item is numbered takes a letter from each of two pages at once, and no other block changes`, async () => {
     await withTwoEditors(
       markdown,
-      ({ alice, aliceHandle, bob, bobHandle, sync }) => {
+      ({ alice, aliceHandle, bob, bobHandle, server, sync }) => {
         const ids = blockIds(alice.state.doc);
         typeAfter(alice, "last", "A");
         typeAfter(bob, "two", "B");
         sync();
         for (const handle of [aliceHandle, bobHandle]) expect(words(handle)).toBe(typed);
-        for (const { state } of [alice, bob]) expect(blockIds(state.doc)).toEqual(ids);
+        const shared = alice.state.schema.nodeFromJSON(yDocToProsemirrorJSON(server));
+        for (const doc of [alice.state.doc, bob.state.doc]) {
+          expect(blockIds(doc)).toEqual(ids);
+          expect(doc.toJSON()).toEqual(shared.toJSON());
+        }
       },
       {
         ...SHARED_UNDO,
