@@ -1386,6 +1386,23 @@
       ]
     },
     {
+      "name": "K25: the look comes beside a claim whose answer is lost, and the next claim keeps its time",
+      "events": [
+        "other takes",
+        "other releases",
+        "take blind",
+        "read served",
+        "time",
+        "read served",
+        "connection",
+        "beat",
+        "claim answer lost",
+        "time",
+        "time",
+        "read told to wait for a holder in doubt"
+      ]
+    },
+    {
       "name": "K13, eleventh run: a claim is refused in a third name after a look, and before its answer",
       "events": [
         "want",

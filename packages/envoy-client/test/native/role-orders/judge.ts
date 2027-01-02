@@ -537,10 +537,11 @@ export class RoleJudge {
     word.isByForce = false;
     if (!this.isBlind || word.isLeftToKnown || word.isHeldOpen) return () => {};
     word.mustLook = false;
-    if (isOwn || this.#calls.of("claim").some(isOut)) word.kind = "want";
+    const isBeside = this.#calls.of("claim").some(isOut);
+    if (isOwn || isBeside) word.kind = "want";
     else word.seen = epoch;
     return () => {
-      if (this.endedAt !== undefined) return;
+      if (this.endedAt !== undefined || isBeside) return;
       const isResting = this.restsUntil !== undefined && now < this.restsUntil;
       if (word.claims === claims && this.#canClaim(now) && !isResting)
         this.fail("a look names the epoch of a holder in doubt, and no claim goes at once");
