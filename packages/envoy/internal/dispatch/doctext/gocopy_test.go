@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -512,6 +513,109 @@ func TestAStartIsAByteOfTheGivenMarkdown(t *testing.T) {
 				if start := read.Starts[index]; start < 0 || !strings.HasPrefix(markdown[start:], want) {
 					t.Errorf("%q, source %d: block %d starts at %d, want the byte of %q", markdown, source, index, start, want)
 				}
+			}
+		}
+	}
+}
+
+func TestTheSourceHasThePlacesOfTheWriter(t *testing.T) {
+	t.Parallel()
+	codec := doctext.Go()
+	checked := 0
+	for name, markdown := range corpus(t, "corpus") {
+		doc, err := pmdoc.ParseRenderingWithBlockIDs(markdown, counter())
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		written := writeOne(t, codec, doctext.Run{Blocks: doc.Children, Place: doctext.Whole})
+		places := map[string]pmdoc.BlockOffset{}
+		for _, offset := range written.Offsets {
+			places[offset.ID] = offset
+		}
+		ids := map[string]string{}
+		pathsOf(doc.Children, "", ids)
+		for _, text := range []string{written.Markdown, strings.ReplaceAll(written.Markdown, "\n", "\r\n")} {
+			moved := func(offset int) int {
+				if len(text) > len(written.Markdown) {
+					return offset + strings.Count(written.Markdown[:offset], "\n")
+				}
+				return offset
+			}
+			read := readOne(t, codec, doctext.Piece{Markdown: text, Source: doctext.Stored, Place: doctext.Whole})
+			if !strings.Contains(text, "\r") && (read.Refused != nil || len(read.Starts) != len(doc.Children)) {
+				t.Errorf("%s: %d blocks start at %v, refused %v", name, len(doc.Children), read.Starts, read.Refused)
+				continue
+			}
+			for _, block := range read.Source {
+				want, placed := places[ids[block.Path]]
+				if !placed || want.From == want.To && !strings.Contains(block.Path, ".") {
+					continue
+				}
+				checked++
+				if block.Type == "blockquote" && block.From >= 0 && block.From < moved(want.From) && strings.Trim(text[block.From:moved(want.From)], "> \r\n") == "" {
+					block.From = moved(want.From)
+				}
+				if block.From != moved(want.From) || block.To != moved(want.To) {
+					t.Errorf("%s: block %s, a %s, stands at %d to %d, want %d to %d, %q", name, block.Path, block.Type, block.From, block.To, moved(want.From), moved(want.To), written.Markdown[want.From:want.To])
+				}
+			}
+		}
+	}
+	if checked < 2000 {
+		t.Errorf("%d places were checked, want 2000 or more", checked)
+	}
+}
+
+func pathsOf(blocks []*pmdoc.Node, within string, ids map[string]string) {
+	for index, block := range blocks {
+		path := within + strconv.Itoa(index)
+		ids[path] = block.ID()
+		pathsOf(block.Children, path+".", ids)
+	}
+}
+
+func TestEachBlockOfASourceHasItsPlace(t *testing.T) {
+	t.Parallel()
+	const markdown = "---\ntitle: a\n---\n\n> - one\n>   two\n\n- [x] done\n- \n\nTitle\n===\n\n| a | b |\n| - | - |\n| c |  |\n\n```go\nx\n```\n\n:::callout{kind=\"note\"}\nInside\n:::\n\n[^n]: note\n\n    more\n"
+	want := map[string]string{
+		"0":     "---\ntitle: a\n---",
+		"1":     "> - one\n>   two",
+		"1.0":   "- one\n>   two",
+		"1.0.0": "- one\n>   two", "1.0.0.0": "one\n>   two",
+		"2":   "- [x] done\n- ",
+		"2.0": "- [x] done", "2.0.0": "done", "2.1": "- ", "2.1.0": "",
+		"3":   "Title\n===",
+		"4":   "| a | b |\n| - | - |\n| c |  |",
+		"4.0": "| a | b |", "4.0.0": "a", "4.0.0.0": "a", "4.0.1": "b", "4.0.1.0": "b",
+		"4.1": "| c |  |", "4.1.0": "c", "4.1.0.0": "c",
+		"5":   "```go\nx\n```",
+		"6":   ":::callout{kind=\"note\"}\nInside\n:::",
+		"6.0": "Inside",
+		"7":   "[^n]: note\n\n    more", "7.0": "note", "7.1": "more",
+	}
+	absent := []string{"4.1.1", "4.1.1.0"}
+	for _, text := range []string{markdown, "\ufeff" + strings.ReplaceAll(markdown, "\n", "\r\n")} {
+		for _, source := range []doctext.Source{doctext.Sent, doctext.Stored} {
+			read := readOne(t, doctext.Go(), doctext.Piece{Markdown: text, Source: source, Place: doctext.Whole})
+			if read.Refused != nil && (source == doctext.Sent || text == markdown) {
+				t.Fatalf("source %d: %v", source, read.Refused)
+			}
+			got := map[string]string{}
+			for _, block := range read.Source {
+				if slices.Contains(absent, block.Path) {
+					if block.From != -1 || block.To != -1 {
+						t.Errorf("source %d: block %s stands at %d to %d, want none", source, block.Path, block.From, block.To)
+					}
+					continue
+				}
+				if block.From < 0 || block.To < block.From || block.To > len(text) {
+					t.Errorf("source %d: block %s, a %s, stands at %d to %d of %d bytes", source, block.Path, block.Type, block.From, block.To, len(text))
+					continue
+				}
+				got[block.Path] = strings.ReplaceAll(text[block.From:block.To], "\r\n", "\n")
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("source %d: the blocks stand at\n%q, want\n%q", source, got, want)
 			}
 		}
 	}

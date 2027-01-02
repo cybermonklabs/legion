@@ -120,12 +120,13 @@ func (form PieceForm) read(markdown string) PieceReading {
 	}
 	doc, err := parseMarkdown(reader, given, fromStart, form.leading(), form.atDocumentStart(), form.Parent, budget,
 		func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
-			at := storedOffsets(markdown, given, 0, offsets)
-			read.Starts = pieceStarts(doc, root, source, rest)
-			for index, start := range read.Starts {
-				read.Starts[index] = at(start)
+			text := sourceText{markdown: markdown, root: root, source: source, rest: rest, stored: storedOffsets(markdown, given, rest, offsets)}
+			read.Source = sourceBlocks(doc, text)
+			for _, block := range read.Source {
+				if !strings.Contains(block.Path, ".") {
+					read.Starts = append(read.Starts, block.From)
+				}
 			}
-			read.Source = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, given, rest, offsets))
 			read.Open = form.reachesPast(root, rest == 0 && form.opensFrontmatter(source))
 		})
 	if err == nil && !form.Stored {
@@ -152,27 +153,13 @@ func (form PieceForm) storedSource(markdown string) []SourceBlock {
 	normalized := LineFeeds(markdown)
 	var blocks []SourceBlock
 	_, err := parseMarkdown(storedVersionReader, normalized, fromStart, form.leading(), form.atDocumentStart(), form.Parent, readBackBudget(),
-		func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
-			blocks = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, normalized, rest, offsets))
+		func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
+			blocks = sourceBlocks(doc, sourceText{markdown: markdown, root: root, source: source, rest: rest, stored: storedOffsets(markdown, normalized, rest, offsets)})
 		})
 	if err != nil {
 		return nil
 	}
 	return blocks
-}
-
-func pieceStarts(doc *Node, root ast.Node, source []byte, rest int) []int {
-	starts := sourceStarts(doc, root, rest)
-	index := 0
-	if rest > 0 {
-		index = 1
-	}
-	for block := root.FirstChild(); block != nil && index < len(starts); index, block = index+1, block.NextSibling() {
-		if start := pieceStart(block, source); start >= 0 {
-			starts[index] = rest + start
-		}
-	}
-	return starts
 }
 
 func pieceStart(block ast.Node, source []byte) int {

@@ -181,6 +181,7 @@ go_library(
         "served_schema.go",
         "settle_derived.go",
         "source_lines.go",
+        "source_places.go",
         "splice.go",
         "table.go",
         "table_rows.go",
