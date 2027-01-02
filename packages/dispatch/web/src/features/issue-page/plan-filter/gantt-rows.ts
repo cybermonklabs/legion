@@ -112,6 +112,8 @@ export interface GanttBars {
   readonly row: GanttRow;
   readonly late?: boolean;
   readonly planned?: GanttSpan;
+  /** A heading between rows: its label only, with no track, and on a phone no card. */
+  readonly heading?: boolean;
 }
 
 /** An arrow from the end of the row depended on to the start of the dependent. One the chart

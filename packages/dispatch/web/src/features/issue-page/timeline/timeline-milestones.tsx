@@ -2,7 +2,12 @@ import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { issueRing } from "@legion/design/forms";
 import { DisclosureButton } from "@legion/design/ui";
 
-import { pageGanttPlanned, pageTimelineLate, pageTimelineUsed } from "../../../theme/classes";
+import {
+  pageGanttPlanned,
+  pageMarkBg,
+  pageTimelineLate,
+  pageTimelineUsed,
+} from "../../../theme/classes";
 import { actorLabelText } from "../../refs/AgentName";
 import { pageChrome } from "../page-marks";
 import { iso } from "../plan-filter/GanttTimeMarks";
@@ -244,7 +249,7 @@ function Diamond({ frame, item }: { frame: Frame; item: MilestoneItem }) {
         style={{ gridTemplateColumns: `${place}% minmax(0, 1fr)` }}
       >
         <span
-          className="min-w-0 max-w-full font-semibold break-words"
+          className={`min-w-0 max-w-full font-semibold break-words ${pageMarkBg}`}
           data-timeline-milestone-due-label=""
           style={{ gridColumn: place < 50 ? 2 : 1, justifySelf: place < 50 ? "start" : "end" }}
           {...pageChrome}

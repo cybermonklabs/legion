@@ -842,6 +842,7 @@ function TimelineChart({
         return {
           kind: "row",
           row: { dependsOn: [], key: row.key, label: "" },
+          ...("heading" in row ? { heading: true } : {}),
           ...(shows ? { late: late.has(row.key), planned: bar } : {}),
         };
       }),

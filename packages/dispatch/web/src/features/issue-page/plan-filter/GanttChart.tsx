@@ -538,7 +538,7 @@ function BarRow({
   open: boolean;
   tabStop: boolean;
 }): ReactNode {
-  const { late = false, planned, row } = bars;
+  const { heading = false, late = false, planned, row } = bars;
   const ref = useRef<HTMLDivElement | null>(null);
   const press = useRowOnScreen(ref, focused);
   const down = useRef<
@@ -551,9 +551,11 @@ function BarRow({
     <div
       aria-labelledby={`${nameId}-words ${nameId}-facts`}
       aria-level={1}
-      className={`${CHART_COLUMNS} min-h-[54px] cursor-pointer items-stretch border-t outline-none max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-2 max-[761px]:gap-y-1 max-[761px]:rounded-lg max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-page-step max-[761px]:px-3 max-[761px]:py-2 ${pageLineBorder} ${
-        focused ? pageFocusedRow : ""
-      }`}
+      className={`${CHART_COLUMNS} ${
+        heading
+          ? "min-h-9 items-end border-t outline-none max-[761px]:mt-4 max-[761px]:block max-[761px]:border-t-0"
+          : "min-h-[54px] cursor-pointer items-stretch border-t outline-none max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-2 max-[761px]:gap-y-1 max-[761px]:rounded-lg max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-page-step max-[761px]:px-3 max-[761px]:py-2"
+      } ${pageLineBorder} ${focused ? pageFocusedRow : ""}`}
       {...marks}
       data-plan-bar-row={row.key}
       onClick={(event) => {
@@ -611,27 +613,36 @@ function BarRow({
           </div>
         )}
       </div>
-      <div
-        className="relative min-h-[54px] min-w-0 overflow-x-clip max-[761px]:-order-1 max-[761px]:my-1 max-[761px]:h-auto max-[761px]:min-h-7 max-[761px]:basis-full max-[761px]:rounded-md max-[761px]:bg-page-mark"
-        data-plan-track=""
-      >
-        <AxisGrid axis={axis} />
-        {planned === undefined || plannedStyle === undefined ? null : (
-          <span
-            aria-hidden="true"
-            className={`absolute top-[14px] block h-2.5 rounded-xs ${
-              late ? pageTimelineLate : `border-[1.5px] border-solid ${pageGanttPlanned}`
-            } max-[761px]:top-1`}
-            data-from={iso(planned.from)}
-            data-plan-bar={row.key}
-            {...(late ? { "data-plan-late": "" } : {})}
-            data-to={iso(planned.to)}
-            style={plannedStyle}
+      {heading ? null : (
+        <div
+          className="relative min-h-[54px] min-w-0 overflow-x-clip max-[761px]:-order-1 max-[761px]:my-1 max-[761px]:h-auto max-[761px]:min-h-7 max-[761px]:basis-full max-[761px]:rounded-md max-[761px]:bg-page-mark"
+          data-plan-track=""
+        >
+          <AxisGrid axis={axis} />
+          {planned === undefined || plannedStyle === undefined ? null : (
+            <span
+              aria-hidden="true"
+              className={`absolute top-[14px] block h-2.5 rounded-xs ${
+                late ? pageTimelineLate : `border-[1.5px] border-solid ${pageGanttPlanned}`
+              } max-[761px]:top-1`}
+              data-from={iso(planned.from)}
+              data-plan-bar={row.key}
+              {...(late ? { "data-plan-late": "" } : {})}
+              data-to={iso(planned.to)}
+              style={plannedStyle}
+            />
+          )}
+          {draw({ kind: "track", row })}
+          <TimeMarks
+            axis={axis}
+            band={band}
+            due={due}
+            dueDate={dueDate}
+            finish={finish}
+            now={now}
           />
-        )}
-        {draw({ kind: "track", row })}
-        <TimeMarks axis={axis} band={band} due={due} dueDate={dueDate} finish={finish} now={now} />
-      </div>
+        </div>
+      )}
     </div>
   );
 }
