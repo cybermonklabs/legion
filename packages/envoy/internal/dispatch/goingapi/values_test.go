@@ -12,7 +12,7 @@ func TestARowShowsEachValueInWordsAndLetsThePersonEditWhatItsSchemaTypes(t *test
 	state := Operation{
 		Name: "PUT /api/v2/asks/{id}/state", Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state",
 		Description: "Move an ask to a state, its body by state (answered or declined). An answer needs the person scope.",
-		Picks:       map[string]any{"state": "answered"},
+		Picks:       map[string]any{"state": "answered"}, Arm: "state",
 		Body: json.RawMessage(`{"type":"object","properties":{
 			"state":{"type":"string","enum":["answered","declined"]},
 			"selected":{"type":"array","items":{"type":"string"}},
