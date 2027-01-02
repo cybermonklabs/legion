@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { DispatchEvent, SearchResponse } from "@legion/contracts";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { until } from "@legion/test-fixtures/wait";
 import {
   type CreatedIssue,
@@ -44,7 +43,6 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
   let stack: DispatchStack | undefined;
   let client: DispatchClient;
   let issue: CreatedIssue;
-  let document: string;
 
   const { asPerson, asMachine, createIssue, runAs } = dispatchCliLive({
     stack: () => stack,
@@ -66,12 +64,18 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
     asPerson("POST", `/api/v1/issues/${issue.key}/comments`, { body });
 
   beforeAll(async () => {
-    useRowGuard(600_000);
     stack = await startDispatchStack({ work: directories.stack });
     client = new DispatchClient(stack.url, bearerCredential(stack.token), watchedFetch);
     await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: "Lamp project" });
     issue = await createIssue(PROJECT, "Light the astrolabe lamp");
     await createIssue(PROJECT, "Mend the astrolabe railing");
+  });
+
+  afterAll(async () => {
+    await stack?.stop();
+  });
+
+  test("each page of a log holds the events that the v1 route answers, and whether an issue is eligible", async () => {
     for (let count = 1; count <= 6; count++)
       await comment(`The astrolabe lamp burned night ${count}.`);
     const uploaded = await asPerson<{ artifact: { id: string } }>(
@@ -79,15 +83,8 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
       `/api/v1/projects/${PROJECT}/artifacts`,
       { name: "runbook.md", content: "# Runbook\n\nTrim the astrolabe wick.\n" }
     );
-    document = uploaded.artifact.id;
+    const document = uploaded.artifact.id;
     await asPerson("POST", `/api/v1/artifacts/${document}/comments`, { body: "Trim it twice." });
-  }, 600_000);
-
-  afterAll(async () => {
-    await stack?.stop();
-  }, 60_000);
-
-  test("each page of a log holds the events that the v1 route answers, and whether an issue is eligible", async () => {
     asked.length = 0;
     for (const [path, read] of [
       [

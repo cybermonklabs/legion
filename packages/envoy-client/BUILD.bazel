@@ -738,7 +738,7 @@ envoy_bun_test(
         bun_args = ([
             "--timeout",
             "30000" if lane == "meaning_check" else "60000",
-        ] if lane in ("conversation_nodes", "meaning_check") else []) + [test],
+        ] if lane in ("conversation_nodes", "log_and_search", "meaning_check") else []) + [test],
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
         env = _STALL_ENV,
