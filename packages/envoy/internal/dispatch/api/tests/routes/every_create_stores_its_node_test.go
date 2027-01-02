@@ -42,21 +42,6 @@ func everyCreateStoresItsNode(t *testing.T, inventory routeInventory) {
 	})
 }
 
-// createsStoreTheirNodes sends each call on a server that holds one row of every kind, wants no row
-// left without its node in its project, and fails naming each composed route of inClass that calls
-// holds no request for.
-//
-// A route that can create an issue, a document, an ask or a message gets a body that makes one,
-// which the test holds to a 2xx: a create gets the body that makes its object, and a write of a
-// document's text - a document edit, a suggestion's accept, the rebuild of a document whose stored
-// history does not load - writes a new ask block, whose ask the document's settlement opens. The
-// rig's own document service never settles a document of itself inside the test, so the test
-// settles every document the calls left owing a settlement at once, and requires each new block's
-// ask before it reads the census. Every route that can create nothing of these kinds gets the empty
-// body, and the test does not read its answer.
-//
-// The control is the node write of an opened ask skipped (asks.Open): either way the test fails, naming the
-// ask the create left without a node.
 func createsStoreTheirNodes(t *testing.T, inventory routeInventory, calls map[string]createCall, inClass func(core.ApiRouteForTest) bool) {
 	t.Helper()
 	storetest.SkipWithoutDatabase(t)

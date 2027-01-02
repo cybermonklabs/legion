@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-// v2CreatesBesidePosts names the /api/v2 writes that are no POST and can still create a row, apart
-// from their requests, so that the walk misses the route whose request is deleted.
 var v2CreatesBesidePosts = []string{"PATCH /api/v2/issues/{key}", "PUT /api/v2/comments/{id}/state", "PUT /api/v2/issues/{key}/state"}
 
 func TestEveryV2CreateStoresItsNode(t *testing.T) {

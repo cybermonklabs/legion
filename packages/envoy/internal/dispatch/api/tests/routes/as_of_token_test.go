@@ -28,14 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// cutTokenRoutes are one route of each API version and one case of a route with cases. What a cut
-// token's as_of does is decided once, before any route's handler.
 var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/me/inbox", testserver.MadeUpReadingOfAnIssue}
 
-// aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with seven forms of as_of to
-// cutTokenRoutes, a case at the address of its route, or to the module's own routes where the
-// inventory holds a module's. It holds every other route of kind answers to a read in the harness,
-// whose test reads each with a cut token.
 func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, inventory routeInventory) {
 	rig := inventory.asOfRig(t, testserver.TestServerOptions{})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
@@ -210,8 +204,6 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 		t.Fatalf("the table holds %d routes, want every one of the %d the server mounts", len(table), mounted)
 	}
 	table = core.RoutesAndEntries(table)
-	// The chain that every row shares answers a cut token, so one row of each class and API version
-	// stands for its class under each as_of that the token may send.
 	samples := map[string]core.ApiRouteForTest{}
 	for _, route := range table {
 		class := fmt.Sprintf("%s on /api/v%d", cutClassOf(credential, route), route.Version)
