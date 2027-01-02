@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -1249,8 +1248,6 @@ func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string,
 	return version.Markdown
 }
 
-const registeredVersionForms = 2
-
 func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1260,10 +1257,6 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	env[blockIndexWakeSetting] = "1"
 	builds.startPrevious(t, env)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
-	previousForms := "no row"
-	if hasTable(t, builds.database, "server_process_version_forms") {
-		previousForms = strconv.Itoa(registeredVersionForms)
-	}
 	builds.migrateLane(t, builds.executable)
 	builds.startCurrent(t, env)
 	sides := builds.documentSides(t)
@@ -1349,34 +1342,6 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 			t.Errorf("%s version %d, written by %s through %s, records the schema version %s; want %s",
 				version.document.name, version.number, writer, version.how, schemaVersionText(recorded), schemaVersionText(want))
 		}
-	}
-
-	forms := map[string][]string{}
-	rows, err := builds.database.Pool.Query(ctx, `
-		select coalesce(p.commit, ''), coalesce(f.version_forms::text, 'no row')
-		  from server_processes p left join server_process_version_forms f on f.instance = p.instance
-		 order by p.started_at`)
-	if err != nil {
-		t.Fatalf("read the registered server processes: %v", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var commit, form string
-		if err := rows.Scan(&commit, &form); err != nil {
-			t.Fatalf("read a registered server process: %v", err)
-		}
-		forms[commit] = append(forms[commit], form)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the registered server processes: %v", err)
-	}
-	if got, want := forms[builds.executable.stamp], []string{strconv.Itoa(registeredVersionForms)}; !slices.Equal(got, want) {
-		t.Errorf("the %s's process, registered with commit %q, registers version forms %v in server_process_version_forms; want %v: %v",
-			builds.currentName(), builds.executable.stamp, got, want, forms)
-	}
-	if got, want := forms[builds.build.commit], []string{previousForms}; !slices.Equal(got, want) {
-		t.Errorf("the %s's process, registered with commit %s, registers version forms %v in server_process_version_forms; want %v: %v",
-			builds.previousName(), builds.build.commit, got, want, forms)
 	}
 
 	for _, group := range []struct {
@@ -1511,20 +1476,7 @@ func waitForVersionPass(t *testing.T, database *store.Store) {
 	var owed int
 	var swept bool
 	left := lazyText(func() string {
-		t.Helper()
-		rows, err := database.Pool.Query(ctx, `
-			select coalesce(nullif(p.commit, ''), 'no commit') || ' (' || coalesce(f.version_forms::text, 'no row') || ')'
-			  from server_processes p left join server_process_version_forms f on f.instance = p.instance
-			 where f.version_forms is distinct from $1`, registeredVersionForms)
-		if err != nil {
-			t.Fatalf("read the registered processes' version forms: %v", err)
-		}
-		lacking, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the registered processes' version forms: %v", err)
-		}
-		return fmt.Sprintf("%d documents owed, the sweep finished: %t; the registered processes whose version forms are not %d, for which the pass writes no delta row: %q",
-			owed, swept, registeredVersionForms, lacking)
+		return fmt.Sprintf("%d documents owed, the sweep finished: %t", owed, swept)
 	})
 	testwait.UntilPolling(t, 200*time.Millisecond, "the version pass to leave no document owed and to finish its sweep", func() (lazyText, bool) {
 		if err := database.Pool.QueryRow(ctx, `
@@ -2088,24 +2040,6 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 	return cliReads
 }
 
-func requireReadingBuildReadsDeltas(t *testing.T, builds *twoBuilds) {
-	t.Helper()
-	forms := testwait.Until(t, "the "+builds.previousName()+" to register its process (its version forms)", func() (string, bool) {
-		found := queryRows(t, builds, "read the previous build's version forms", `
-			select coalesce(f.version_forms::text, 'no row')
-			  from server_processes p left join server_process_version_forms f on f.instance = p.instance
-			 where p.commit = $1`, builds.build.commit)
-		if len(found) == 0 {
-			return "no registered process", false
-		}
-		return found[0], true
-	})
-	if forms != strconv.Itoa(registeredVersionForms) {
-		t.Fatalf("the %s, commit %s, registers version forms %s in server_process_version_forms, want %d: it reads a delta row as a file version, so it is no reading build. The previous build must carry the version-form migrations.",
-			builds.previousName(), builds.build.commit, forms, registeredVersionForms)
-	}
-}
-
 func requireRunMembers(t *testing.T, builds *twoBuilds, document *passDocument, top int) {
 	t.Helper()
 	members := queryRows(t, builds, "read the run's members", `
@@ -2134,7 +2068,6 @@ func readingBuildWritesAndReads(t *testing.T, key string, document *passDocument
 	dispatchSlots.reserve(t, 2)
 	began := time.Now()
 	reading := passBuild{name: builds.previousName(), process: builds.startPrevious(t, versionPassEvery200ms()), cli: builds.previousCLI()}
-	requireReadingBuildReadsDeltas(t, builds)
 	current := passBuild{name: builds.currentName(), process: builds.startCurrent(t, versionPassEvery200ms()), cli: builds.currentCLI(t)}
 
 	project := uniqueProjectKey(t, key)
@@ -2150,9 +2083,9 @@ func readingBuildWritesAndReads(t *testing.T, key string, document *passDocument
 }
 
 // The previous build, the reading build, and this tree's server serve the lane's database, which
-// they migrated in production's order, each with its version pass calling each 200 ms. The
-// reading build registered version forms registeredVersionForms, so the pass writes delta rows
-// beside it (requireReadingBuildReadsDeltas). The two builds in turn write run.md,
+// they migrated in production's order, each with its version pass calling each 200 ms. Every
+// build from the rollback floor on reads a delta row, so the pass writes them beside the reading
+// build. The two builds in turn write run.md,
 // passDocumentVersions versions whose versions 1 to 20 hold one text, through uploads and
 // unchanged named saves (writePassVersions): half before the pass has nothing left
 // (waitForVersionPass), and half into a document its sweep has passed, which the insert trigger

@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The six tables that said what each server process can do are gone: `server_process_rank_lock_order`, `server_process_keyword_spec_vectors`, `server_process_version_forms`, `server_process_fence_protocols`, `server_process_excerpts_owed_by_document` and `server_process_mergeable_barriers`, with the trigger that filled them and the trigger that asked about the Legion fence. A build before cybermonklabs/legion#20148 still asks them, so deploy a release with that change to every serving Dispatch process before you deploy this version. One migration waits at each try half a second at most for `server_processes`.
+time: 2027-01-02T04:08:00Z
+custom:
+  Issue: INFRA-10507

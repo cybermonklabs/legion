@@ -29,8 +29,7 @@ func TestTheKeywordTableHasNoForeignKey(t *testing.T) {
 		select conrelid::regclass::text || ' ' || conname from pg_constraint
 		 where contype = 'f'
 		   and conrelid in ('public.search_text_versions'::regclass, 'public.search_text_versions_fill'::regclass,
-		                    'public.search_text_versions_spec'::regclass,
-		                    'public.server_process_keyword_spec_vectors'::regclass)`)
+		                    'public.search_text_versions_spec'::regclass)`)
 	if err != nil {
 		t.Fatalf("read the keyword tables' foreign keys: %v", err)
 	}

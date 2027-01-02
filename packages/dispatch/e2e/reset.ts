@@ -416,26 +416,6 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v2/dashboard-builds reads the builds the live ones serve from it",
   },
-  server_process_excerpts_owed_by_document: {
-    class: "server",
-    reason:
-      "a row of each live server process that the database keeps with its server_processes row for an older build that serves beside it (migration 20270101033000): emptied, each version that owes its document would also set every mention row null in that build",
-  },
-  server_process_fence_protocols: {
-    class: "server",
-    reason:
-      "a row of each live server process that the database keeps with its server_processes row for an older build that serves beside it (migration 20270101033000): emptied, every raise of a fence would answer 503 FENCE_NOT_CHECKED in that build",
-  },
-  server_process_keyword_spec_vectors: {
-    class: "server",
-    reason:
-      "a row of each live server process that the database keeps with its server_processes row for an older build that serves beside it (migration 20270101033000): emptied, the keyword table's pass would narrow nothing in that build",
-  },
-  server_process_rank_lock_order: {
-    class: "server",
-    reason:
-      "a row of each live server process that the database keeps with its server_processes row for an older build that serves beside it (migration 20270101033000): emptied, each move between equal neighbours would answer 409 RANK_CONTENDED in that build",
-  },
   server_process_search_upkeep: {
     class: "server",
     reason:
@@ -455,16 +435,6 @@ const kept: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "the one progress row of the repair of inherited windows, which its migration inserts: the reset deletes each owner and its debt together, so a finished repair stays finished, and emptied, the repair would find no row to read",
-  },
-  server_process_mergeable_barriers: {
-    class: "server",
-    reason:
-      "the mergeability cutoff that a live server process of an older build registers at boot for its enabled merge bot, which the database deletes with that process's server_processes row (migration 20270101033000)",
-  },
-  server_process_version_forms: {
-    class: "server",
-    reason:
-      "a row of each live server process that the database keeps with its server_processes row for an older build that serves beside it (migration 20270101033000): emptied, the version pass would store no delta row in that build",
   },
   workflow_task_readiness_repositories: {
     class: "server",
