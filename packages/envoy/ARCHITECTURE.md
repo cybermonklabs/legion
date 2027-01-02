@@ -5639,6 +5639,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The one exception is a token that says that the session's path has ended: no record names that end, and no path serves the session after it, so this word comes before every record.
   What is kept, until the record changes and for at most 24 hours, is that a token named another path, since a repair and a relay have no token to ask by.
   The listener that hears this word need not be the one that delivers, so it marks the session's registration entry (`session.SessionEntry.ElsewhereAdmission`), which every listener watches, and each of them then stops serving the session.
+  Where the word is that the path has ended, a second mark says so (`EndedAdmission`), and every reader counts the entry as gone at once: no program keeps it any more, and it would else hold the session's messages and roles back from Legion's daemon for up to an hour.
   A listener whose last look at the records failed cannot tell whether a record says otherwise, so it stops at its next complete look.
   The mark also outlasts a record that the listener reads and that names no change, since such a record says nothing of the path.
   The mark names the registration that it follows and counts for that one alone, so the next registration that a listener accepts ends it everywhere, also where an older build copies the field into the new entry.

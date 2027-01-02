@@ -137,7 +137,7 @@ func (m *sessionDelivery) heardSide(sessionID string, answer sessionpath.Answer)
 	if m.configuredNoGrant() {
 		return
 	}
-	if answer.Delete || m.createFailureOf(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) || answer.Word && m.untold(sessionID) != "" {
+	if answer.Delete || m.createFailureOf(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) || answer.Word && m.untold(sessionID, answer.Ended) != "" {
 		m.handedOver.begin(sessionID, m.settleHandedOver)
 	}
 }
@@ -174,11 +174,11 @@ func (m *sessionDelivery) pathMoved(sessionID string) {
 	m.heardSide(sessionID, answer)
 }
 
-func (m *sessionDelivery) untold(sessionID string) (admission string) {
+func (m *sessionDelivery) untold(sessionID string, ended bool) (admission string) {
 	if m.sessions == nil {
 		return ""
 	}
-	if entry, _ := m.sessions.Lookup(sessionID); !entry.ServedElsewhere() {
+	if entry, _ := m.sessions.Lookup(sessionID); !entry.ServedElsewhere() || ended && !entry.PathEnded() {
 		return entry.AdmissionToken
 	}
 	return ""
@@ -401,8 +401,12 @@ func (m *sessionDelivery) settleHandedOverOnce(ctx context.Context, sessionID st
 	}
 	if !answer.Delete {
 		var told error
-		if admission := m.untold(sessionID); answer.Word && admission != "" {
-			told = m.sessions.MarkServedElsewhere(locked, sessionID, admission, sentSeries(m.checkCounters.EdgeSessionWrites, "kind", "elsewhere_mark"))
+		if admission := m.untold(sessionID, answer.Ended); answer.Word && admission != "" {
+			mark := m.sessions.MarkServedElsewhere
+			if answer.Ended {
+				mark = m.sessions.MarkPathEnded
+			}
+			told = mark(locked, sessionID, admission, sentSeries(m.checkCounters.EdgeSessionWrites, "kind", "elsewhere_mark"))
 		}
 		noted, err := m.consumers.NoteStart(locked, sessionID, m.createFailureOf(sessionID).start)
 		if noted {

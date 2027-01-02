@@ -102,6 +102,7 @@ type SessionEntry struct {
 	// does not know into the entry of the next registration.
 	KeylessAdmission   string           `json:"keyless_admission,omitempty"`
 	ElsewhereAdmission string           `json:"elsewhere_admission,omitempty"`
+	EndedAdmission     string           `json:"ended_admission,omitempty"`
 	RepositoryGap      string           `json:"repository_gap,omitempty"`
 	ToldResumeGap      *ToldResumePoint `json:"told_resume_gap,omitempty"`
 	ConfirmsGap        bool             `json:"confirms_gap,omitempty"`
@@ -1720,14 +1721,34 @@ func (e SessionEntry) ServedElsewhere() bool {
 	return e.AdmissionToken != "" && e.ElsewhereAdmission == e.AdmissionToken
 }
 
+// PathEnded reports whether the session's path has ended since the registration that wrote the entry. Its
+// program gets no message then and never registers on that path again, so StateOf counts the session as gone.
+// The mark counts only for the registration that it names, as that of ServedElsewhere does.
+func (e SessionEntry) PathEnded() bool {
+	return e.AdmissionToken != "" && e.EndedAdmission == e.AdmissionToken
+}
+
 // MarkServedElsewhere says on sessionID's entry, and so to every listener, that the session's program has
 // named another path since the registration of admission. It changes no entry of a later registration.
 func (r *SessionRegistry) MarkServedElsewhere(ctx context.Context, sessionID, admission string, sent bus.Sent) error {
-	_, err := r.rewriteStoredEntry(ctx, sessionID, "mark that another path serves it", nil, func(entry *SessionEntry) bool {
-		if entry.AdmissionToken != admission || entry.ServedElsewhere() {
+	return r.markEntry(ctx, sessionID, admission, "mark that another path serves it", SessionEntry.ServedElsewhere, sent, func(entry *SessionEntry) {
+		entry.ElsewhereAdmission = admission
+	})
+}
+
+// MarkPathEnded is MarkServedElsewhere for a session whose path has ended, and no other path serves it.
+func (r *SessionRegistry) MarkPathEnded(ctx context.Context, sessionID, admission string, sent bus.Sent) error {
+	return r.markEntry(ctx, sessionID, admission, "mark that its path has ended", SessionEntry.PathEnded, sent, func(entry *SessionEntry) {
+		entry.ElsewhereAdmission, entry.EndedAdmission = admission, admission
+	})
+}
+
+func (r *SessionRegistry) markEntry(ctx context.Context, sessionID, admission, what string, marked func(SessionEntry) bool, sent bus.Sent, mark func(*SessionEntry)) error {
+	_, err := r.rewriteStoredEntry(ctx, sessionID, what, nil, func(entry *SessionEntry) bool {
+		if entry.AdmissionToken != admission || marked(*entry) {
 			return false
 		}
-		entry.ElsewhereAdmission = admission
+		mark(entry)
 		return true
 	}, sent)
 	return err

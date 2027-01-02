@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A message to a session whose old mail path has ended reaches Legion's daemon at once. Before, the session's registration stood for up to an hour after its last renewal, and until then the listener stored the message where no program reads it, and Legion was not told. The same holds for a message to a role that the session held.
+time: 2027-01-02T08:40:00Z
+custom:
+  Issue: INFRA-9590

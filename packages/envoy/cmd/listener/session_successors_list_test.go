@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -190,6 +192,8 @@ func TestTheSuccessorsRouteGoesByTheRecordOfAMoveBeforeTheList(t *testing.T) {
 	rig.stores(t, moved, handedTo(rights, heir))
 	rig.stores(t, heir, ownList(rights))
 
+	rig.requireSuccessors(t, back, verified, fresh)
+	records.delivery.askSide(testwait.Context(t), back, &sessionpath.Told{Path: "ended"})
 	rig.requireSuccessors(t, back, verified, fresh)
 	rig.requireSuccessors(t, unlisted, verified, follow)
 	rig.requireSuccessors(t, moved, verified, heir)

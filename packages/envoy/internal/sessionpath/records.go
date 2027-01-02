@@ -31,7 +31,8 @@ const (
 // place of its own. Delete says that the session's open record permits the delete
 // of the old consumer. HandedOver says that it permits that delete or that the last move ended on the new
 // side: no consumer then tells the listener what the session has read, and the move cannot go back. Word
-// says that the session's program has itself named another path, which the other listeners do not hear.
+// says that the session's program has itself named another path, which the other listeners do not hear, and Ended
+// that this word is the end of the session's path.
 // CameBack says that the session's last change took it back to the old side and is complete, also where that
 // path has ended since. GoesBack says that an open move takes the session back to the old side, which then follows the topics that the
 // session had on the new side. Lack says what is missing where Side is NotKnown, or is NotOld from an earlier read.
@@ -46,6 +47,7 @@ type Answer struct {
 	Delete     bool
 	HandedOver bool
 	Word       bool
+	Ended      bool
 	CameBack   bool
 	GoesBack   bool
 	Lack       Lack
@@ -88,6 +90,7 @@ type known struct {
 	found
 	last        Side
 	elsewhere   bool
+	ended       bool
 	heard       time.Time
 	learned, in uint64
 }
@@ -225,6 +228,7 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 	if told != nil {
 		held.heard = r.clock.Now()
 		held.elsewhere = side != Old && (held.elsewhere || side == NotOld && (read.noChange() || told.ended()))
+		held.ended = held.elsewhere && (held.ended || told.ended())
 	}
 	if held.record || held.elsewhere {
 		r.sessions[sessionID] = held
@@ -241,6 +245,7 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 		Delete:     read.Delete,
 		HandedOver: read.Delete || read.Found == Recorded && !read.Open && read.Change == native.SideNative,
 		Word:       side == NotOld && held.elsewhere,
+		Ended:      side == NotOld && held.ended,
 		CameBack:   read.Found == Recorded && !read.Open && read.Change == native.SideLegacy,
 		GoesBack:   read.Found == Recorded && read.GoesBack,
 	}
@@ -261,7 +266,7 @@ func (r *Records) Hear(sessionID string, elsewhere bool) bool {
 	if held.elsewhere == elsewhere {
 		return false
 	}
-	held.elsewhere = elsewhere
+	held.elsewhere, held.ended = elsewhere, false
 	if !elsewhere {
 		held.last = NotKnown
 	}
@@ -292,7 +297,7 @@ func (r *Records) take(sessionID string, got found) {
 	if !changed {
 		return
 	}
-	held.elsewhere = false
+	held.elsewhere, held.ended = false, false
 	if side, _ := Decide(got.read, nil, Seen{Answered: true, Record: true}); side != NotKnown {
 		held.last = side
 	}

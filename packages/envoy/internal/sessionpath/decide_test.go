@@ -232,11 +232,16 @@ func TestTheWordThatAnotherListenerHeardCountsHere(t *testing.T) {
 	back := h.Ask(h.ctx, "ses_back", nil)
 	require.Equal(t, sessionpath.Old, back.Side)
 	over := back
-	over.Side, over.Word = sessionpath.NotOld, true
+	over.Side, over.Word, over.Ended = sessionpath.NotOld, true, true
 	require.Equal(t, over, h.Ask(h.ctx, "ses_back", moved("ended", 1)), "no move records the end of its path")
 	require.Equal(t, over, h.Ask(h.ctx, "ses_back", nil), "a repair and a relay go by the word")
 	require.Equal(t, over.Side, h.Last("ses_back", nil).Side)
 	require.Equal(t, back, h.Ask(h.ctx, "ses_back", moved("legacy", 1)), "the end was taken back")
+
+	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld, Word: true, Ended: true}, h.Ask(h.ctx, "ses_never_moved", path("ended")))
+	require.True(t, h.Ask(h.ctx, "ses_never_moved", nil).Ended, "what tells the other listeners asks without a token")
+	require.True(t, h.Hear("ses_never_moved", false), "a registration is accepted again")
+	require.False(t, h.Ask(h.ctx, "ses_never_moved", path("native")).Ended, "the end was of the registration before")
 
 	h.putRecord(session)
 	open := sessionpath.Answer{Side: sessionpath.NotOld, Moved: true}

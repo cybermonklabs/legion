@@ -171,3 +171,39 @@ func TestTheWordOnAnotherPathEndsWithTheNextRegistration(t *testing.T) {
 	registers("", "")
 	after("a registration that names no admission", "", false)
 }
+
+func TestASessionWhosePathHasEndedIsGoneUntilItsNextRegistration(t *testing.T) {
+	t.Parallel()
+	reg := openBindingRegistry(t, setupNATS(t))
+	const id = "ses_path_ended"
+	registers := func(admission, copied string) {
+		t.Helper()
+		if err := reg.Put(id, SessionEntry{MachineID: "listener", AdmissionToken: admission, EndedAdmission: copied}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is := func(when string, want State) {
+		t.Helper()
+		entry, err := reg.Refresh(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, cached := reg.Lookup(id); cached != want || reg.EntryState(entry) != want || entry.ServedElsewhere() != (want == Gone) {
+			t.Errorf("%s: the entry %+v is %s and %s in the cache, want %s", when, entry, reg.EntryState(entry), cached, want)
+		}
+	}
+	registers("first", "")
+	if err := reg.MarkServedElsewhere(t.Context(), id, "first", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.MarkPathEnded(t.Context(), id, "first", nil); err != nil {
+		t.Fatal(err)
+	}
+	is("once its path has ended, after the word of another path", Gone)
+	registers("second", "first")
+	is("after a registration of a build that copies the field", Live)
+	if err := reg.MarkPathEnded(t.Context(), id, "first", nil); err != nil {
+		t.Fatal(err)
+	}
+	is("after a late word on the registration before", Live)
+}

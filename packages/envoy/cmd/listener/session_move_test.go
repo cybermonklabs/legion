@@ -411,10 +411,10 @@ func TestAListenerWhoseLookFailedStopsForAPathThatAnotherHeardOnceItsLooksAreGoo
 	look("a look that fails", true)
 
 	sessions := rig.deps.sessions
-	if err := sessions.MarkServedElsewhere(testwait.Context(t), session, records.delivery.untold(session), nil); err != nil {
+	if err := sessions.MarkServedElsewhere(testwait.Context(t), session, records.delivery.untold(session, false), nil); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the word of another listener", func() bool { return records.delivery.untold(session) == "" })
+	waitFor(t, "the word of another listener", func() bool { return records.delivery.untold(session, false) == "" })
 	rig.noneThroughMarker(t, standIn, session)
 
 	look("a good look", false)

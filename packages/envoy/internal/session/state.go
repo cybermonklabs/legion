@@ -22,7 +22,7 @@ const (
 )
 
 func StateOf(entry SessionEntry, now time.Time, live, horizon time.Duration) State {
-	if entry.UpdatedAt <= 0 {
+	if entry.UpdatedAt <= 0 || entry.PathEnded() {
 		return Gone
 	}
 	switch age := now.Sub(time.UnixMilli(entry.UpdatedAt)); {

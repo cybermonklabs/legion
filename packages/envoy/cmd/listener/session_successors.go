@@ -176,7 +176,7 @@ func (l sessionLists) last(ctx context.Context, sessionID string) (listedSession
 		switch {
 		case side.Lack == sessionpath.LacksRead:
 			return listedSession{}, fmt.Errorf("read which path serves session %s: %w", sessionID, &sideNotKnownError{lack: side.Lack})
-		case side.Moved && side.Side == sessionpath.Old:
+		case side.CameBack:
 			listed.node.OnNewPath, listed.node.To = false, ""
 		default:
 			rights, err := entry.rights(sessionID)
