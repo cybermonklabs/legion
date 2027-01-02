@@ -793,13 +793,8 @@ func (t *taskwayRuns) forgetStarted(token claim.Token) {
 // bound to its session and process. A launch that an idle agent has not begun holds nothing: in a
 // project release no agent hears of its task, so that hold would never end.
 func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
-	// Read before the started launch, which TurnEnded keeps before it takes the turn's end as told.
 	turnOpen := c.State == supervise.StateWorking || !t.stateTold(c.Token, c.Generation) || t.owesTurnEnd(c.Token, c.Generation)
-	t.mu.RLock()
-	started, held := t.started[c.Token]
-	t.mu.RUnlock()
-	return held && started.generation == c.Generation && !ends.ended(started.launch) || turnOpen && ends.boundOpen(c) ||
-		ends.boundWaiting(c)
+	return turnOpen && ends.boundOpen(c) || ends.boundWaiting(c)
 }
 
 type agentWay struct{ program, oldPod string }
