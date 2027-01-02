@@ -3,6 +3,7 @@
 #   Runs one case of agent-restart.sh, agent-stop.sh, agent-tasks.sh or agent-report.sh on a copy of the whole system
 #   that it makes for itself: Legion's daemon, its controller and the pods of the issues in a kind cluster with gVisor,
 #   and Dispatch, Envoy, PostgreSQL, a stand-in for GitHub and a scripted model beside it on this machine.
+#   --case SCRIPT/CASE  a case whose name two scripts have, for example agent-recovery/lost-disk
 #   --run RUN      one run of a case that has several
 #   --patch FILE   builds the system from this checkout with that patch, for a control that must fail
 #   --case up      runs no case: the system starts, and one agent takes its task and answers
@@ -47,14 +48,16 @@ for tool in docker go git kubectl curl jq bun openssl zstd tar; do
 done
 [ -d "$root/node_modules" ] || fail "run \`bun install --frozen-lockfile\` at the checkout's root first"
 
-script='' steps=''
+script='' steps='' scripts='agent-*'
+case $case in */*) scripts=${case%%/*} case=${case#*/} ;; esac
 if [ "$case" != up ]; then
-  line=$(sed -n "s/^alone //; / --program $program / { / --case $case\( \|\$\)/p; }" "$root"/scripts/e2e/agent-*.runs |
+  line=$(sed -n "s/^alone //; / --program $program / { / --case $case\( \|\$\)/p; }" "$root"/scripts/e2e/$scripts.runs |
     { if [ -n "$run" ]; then grep -E -- " --run $run( |\$)"; else sed -n 1p; fi; } | sed -n 1p)
   [ -n "$line" ] || fail "no file scripts/e2e/agent-*.runs has the case $case${run:+ with the run $run} for $program"
   script=${line%% *}
   spec=$(sed -n 's/.* --spec-file \([^ ]*\).*/\1/p' <<<"$line")
   for steps in "$root/scripts/e2e/${script%.sh}-steps/${run:-$case}-$program.json" "$root/scripts/e2e/${script%.sh}-steps/${run:-$case}.json" \
+    "$root/scripts/e2e/${script%.sh}-steps/$(basename "${spec%.md}").json" \
     "$root/scripts/e2e/${spec%.md}.model.json"; do
     [ ! -r "$steps" ] || break
   done

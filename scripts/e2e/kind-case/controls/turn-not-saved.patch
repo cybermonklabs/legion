@@ -1,0 +1,17 @@
+--- a/packages/daemon/internal/agentrun/journal/save.go
++++ b/packages/daemon/internal/agentrun/journal/save.go
+@@ -361,7 +361,13 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	err = j.save(data)
++	disk := next
++	disk.Open = nil
++	unsaid, err := json.Marshal(disk)
++	if err != nil {
++		return err
++	}
++	err = j.save(unsaid)
+ 	if onDisk(err) {
+ 		j.state, j.data = written, data
+ 	}

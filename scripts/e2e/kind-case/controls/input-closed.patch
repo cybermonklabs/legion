@@ -1,0 +1,40 @@
+--- a/packages/daemon/internal/launcher/launcher.go
++++ b/packages/daemon/internal/launcher/launcher.go
+@@ -434,6 +434,10 @@
+ 		}
+ 		if acknowledged {
+ 			failed.Connected()
++			if input := agentInput.Load(); input != nil {
++				m.logf("launcher: control: the daemon ended, so the input of the agent closes")
++				_ = input.Close()
++			}
+ 		}
+ 		switch failed.Failed(clk.Now(), err) {
+ 		case redial.Failure:
+--- a/packages/daemon/internal/launcher/agentrun.go
++++ b/packages/daemon/internal/launcher/agentrun.go
+@@ -13,6 +13,7 @@
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"syscall"
+ 	"time"
+ 
+@@ -141,6 +142,8 @@
+ 	}
+ }
+ 
++var agentInput atomic.Pointer[os.File]
++
+ type agentHost struct {
+ 	m          *manager
+ 	generation uint64
+@@ -227,6 +230,7 @@
+ 		}
+ 	}
+ 	close(h.active.agentSpawned)
++	agentInput.Store(write)
+ 	return running, nil
+ }
+ 

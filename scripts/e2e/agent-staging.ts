@@ -1825,9 +1825,7 @@ async function killAfterWrite({ dirs, step, signal, pids, seconds }: Watched) {
     if (step === "wait" || step === "report") {
       let names: string[] = [];
       try {
-        names = readdirSync(`${dir}/saved`).filter((name) =>
-          /^(?!task\.|.*\.answer\.).*\.json$/.test(name)
-        );
+        names = readdirSync(`${dir}/saved`).filter((name) => name.endsWith(".json"));
       } catch {}
       for (const name of names)
         if (!requests.has(name)) {
@@ -2732,7 +2730,7 @@ async function selfTest() {
       for (const kind of ["wait", "report"]) {
         rmSync(join(watchedDisk, `saved/${kind[0]}2.json`), { force: true });
         write(`saved/${kind[0]}1.json`, { kind });
-        write(`saved/${kind[0]}1.answer.json`, { kind });
+        write(`saved/${kind[0]}1.answer.json`, { status: 201 });
       }
       const target = Bun.spawn(["sleep", "60"]);
       const watched: Watched = {

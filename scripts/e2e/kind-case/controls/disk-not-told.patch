@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentrun/insert.go
++++ b/packages/daemon/internal/agentrun/insert.go
+@@ -50,7 +50,7 @@
+ 	made := r.settings.NewWorkspace.UTC().Format(time.RFC3339)
+ 	note := journal.Held{ID: "workspace:" + made, State: journal.HeldWorkspace, Name: NewWorkspaceNote + made +
+ 		". The files and commits that you had not pushed before are gone, whatever this conversation says of them. Look at what is there before you go on."}
+-	if r.settings.NewWorkspace.IsZero() || r.saved[note.ID] {
++	if note.ID != "" {
+ 		return nil
+ 	}
+ 	if known, _ := r.journal.Conversation(); known.ID != r.settings.Conversation {
