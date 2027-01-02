@@ -61,6 +61,7 @@ var envelopeWireShape = envelopeShape{kind: "object", fields: []envelopeShape{
 	{key: "supersedes", kind: "string", text: true},
 	{key: "urgency", kind: "string", values: []string{"\"low\"", "\"med\"", "\"high\"", "\"blocking\""}},
 	{key: "expects_reply", kind: "enum", values: []string{"false", "\"optional\"", "\"required\""}, oldForms: map[string]string{"\"none\"": "false", "null": ""}},
+	{key: "wake", kind: "boolean"},
 	{key: "github_event", kind: "string", text: true},
 	{key: "github_body", kind: "string", text: true, minLength: 2},
 	{key: "github_body_omitted", kind: "object", fields: []envelopeShape{
@@ -171,6 +172,11 @@ func (s envelopeShape) read(raw json.RawMessage) (json.RawMessage, string) {
 			return nil, " " + s.rule
 		}
 		return strconv.AppendInt(nil, int64(value), 10), ""
+	case "boolean":
+		if string(raw) != "true" && string(raw) != "false" {
+			return nil, " is no boolean"
+		}
+		return raw, ""
 	case "array":
 		var values []json.RawMessage
 		if json.Unmarshal(raw, &values) != nil {

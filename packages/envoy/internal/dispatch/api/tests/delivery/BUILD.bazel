@@ -113,6 +113,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/poolguard",
         "//packages/envoy/roundtrip",

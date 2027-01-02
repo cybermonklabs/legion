@@ -202,6 +202,7 @@ func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequ
 			Supersedes:    stated(envelope.Supersedes),
 			Urgency:       stated(envelope.Urgency),
 			ExpiresAt:     envelope.ExpiresAt,
+			Wake:          envelope.Wake,
 		},
 		Topic: envelope.Topic,
 	}

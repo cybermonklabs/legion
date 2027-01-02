@@ -240,6 +240,42 @@
       "status": "malformed"
     },
     {
+      "name": "a wake of false",
+      "with": {
+        "wake": "false"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "wake": false
+      }
+    },
+    {
+      "name": "a wake of true",
+      "with": {
+        "wake": "true"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "wake": true
+      }
+    },
+    {
+      "name": "a null wake",
+      "with": {
+        "wake": "null"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a wake of \"false\"",
+      "with": {
+        "wake": "\"false\""
+      },
+      "status": "malformed"
+    },
+    {
       "name": "a null role",
       "with": {
         "role": "null"

@@ -455,7 +455,7 @@ func TestAHandOverWithoutACompleteVerifiedCallerIsRefusedBeforeTheRouteRuns(t *t
 	hand(t, caller(nil)).require(t, "the control, a complete caller that names the project", http.StatusAccepted)
 }
 
-var passTakenFields = []string{"Source", "SourceSession", "Topic", "DedupeKey", "ExpiresAt", "PayloadSummary", "Payload", "InReplyTo", "Supersedes", "Urgency", "ExpectsReply"}
+var passTakenFields = []string{"Source", "SourceSession", "Topic", "DedupeKey", "ExpiresAt", "PayloadSummary", "Payload", "InReplyTo", "Supersedes", "Urgency", "ExpectsReply", "Wake"}
 
 var passWrittenFields = []string{
 	"IgnoredFormat", "Format", "EventID", "SourceEventID", "SourceDedupeKey", "IssuedAt", "KeptAt", "HolderEpoch", "MentionDedupeKeys", "Role",

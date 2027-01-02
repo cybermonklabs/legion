@@ -50,6 +50,8 @@ func refusedWith(answer *ResolvedMention) SendOutcome {
 	return SendOutcome{failure: answer.ResolveError, refused: answer}
 }
 
+// resolvedDelivery is one delivery that the relay resolved. wake is the wake flag the delivery
+// carries (model.DeliveryWake); nil writes no field, which the recipient reads as wake.
 type resolvedDelivery struct {
 	project        string
 	private        bool
@@ -61,6 +63,7 @@ type resolvedDelivery struct {
 	urgency        *string
 	wanted         contracts.ExpectsReply
 	frame          []byte
+	wake           *bool
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
 	deadline       func() time.Time
@@ -206,7 +209,7 @@ func (s *Server) sendPrepared(ctx context.Context, d PreparedDelivery) SendOutco
 		input.Role = routeRole(d.route)
 	}
 	input.DirectSend, input.Project, input.Private = d.directSend, d.project, d.private
-	input.LimitPassed = d.sendLimitPassed
+	input.LimitPassed, input.Wake = d.sendLimitPassed, d.wake
 	sentAt := time.Now()
 	send, err := s.Deps.Envoy.Send(ctx, input)
 	roundTrip := time.Since(sentAt)
@@ -302,6 +305,7 @@ func (s *Server) publishForRole(ctx context.Context, d PreparedDelivery) SendOut
 		Urgency:        core.Deref(d.urgency),
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
 		LimitPassed:    d.sendLimitPassed,
+		Wake:           d.wake,
 	})
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
 		return SendOutcome{notSent: true}

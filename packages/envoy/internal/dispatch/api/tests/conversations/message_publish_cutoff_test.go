@@ -56,6 +56,7 @@ type listenerSendBody struct {
 	IdempotencyKey string          `json:"idempotency_key"`
 	Urgency        string          `json:"urgency"`
 	ExpectsReply   json.RawMessage `json:"expects_reply"`
+	Wake           *bool           `json:"wake"`
 }
 
 func (body listenerSendBody) envelope() (contracts.Envelope, error) {
@@ -65,6 +66,7 @@ func (body listenerSendBody) envelope() (contracts.Envelope, error) {
 	}
 	return contracts.AgentSendEnvelope(body.TargetSession, body.IdempotencyKey, contracts.Message{
 		Source: body.Source, Text: body.Message, Payload: body.Payload, Urgency: body.Urgency, ExpectsReply: expectsReply,
+		Wake: body.Wake,
 	}), nil
 }
 

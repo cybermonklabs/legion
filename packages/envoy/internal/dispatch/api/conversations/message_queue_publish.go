@@ -27,6 +27,7 @@ func (s *Server) mayQueueForUnknownSessionOf(target, attemptSessionID string, co
 type QueuedSend struct {
 	project, sessionID, delivery, body string
 	urgency                            *string
+	wake                               *bool
 	frame                              []byte
 	anyPrivate                         bool
 	protected                          access.ProtectedProjects
@@ -39,7 +40,9 @@ func (s *Server) QueueForUnknownSession(
 	if err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	envelope := queuedEnvelope(listenerSendInput(send.sessionID, send.delivery, send.body, key, send.urgency, wanted, frame, false))
+	input := listenerSendInput(send.sessionID, send.delivery, send.body, key, send.urgency, wanted, frame, false)
+	input.Wake = send.wake
+	envelope := queuedEnvelope(input)
 	if err := envelope.Validate(); err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
