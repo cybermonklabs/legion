@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/dispatchops/knownsessions",
         "//packages/envoy/dispatchops/priorities",
         "//packages/envoy/dispatchops/speccheckresults",
+        "//packages/envoy/dispatchops/supersessions",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/internal/dispatch/app/humaconfig",

@@ -17,6 +17,7 @@ go_library(
         "modules_testhooks.go",
         "openapi.go",
         "priorities.go",
+        "result_supersessions.go",
         "sets.go",
         "spec_check_results.go",
         "table_testhooks.go",

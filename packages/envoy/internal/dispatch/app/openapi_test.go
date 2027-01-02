@@ -170,13 +170,127 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 		}
 		for name, schema := range before.Components.Schemas {
 			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient")
-			if now := after.Components.Schemas[name]; !shared && !sameJSON(t, schema, now) {
+			now := withoutRecipientsOfAMovedWrite(t, before, after, name)
+			if !shared && !sameJSON(t, schema, now) {
 				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, schema)
 			}
-			if differences := routing.ClientShapeDiff(schema, after.Components.Schemas[name]); len(differences) > 0 {
+			if differences := routing.ClientShapeDiff(schema, now); len(differences) > 0 {
 				t.Errorf("the schema %s differs in the joined document: %v", name, differences)
 			}
 		}
+	}
+}
+
+// withoutRecipientsOfAMovedWrite is the schema name of the joined document, without write_recipients where a
+// write that the rows do not hold answers it. The answer of a write states that member. So a schema that is also
+// a part of other answers loses it in the rows' document when its one write becomes an operation, and the joined
+// document states it as before. A schema that differs in anything else stays whole.
+func withoutRecipientsOfAMovedWrite(t *testing.T, rows, joined statedDocument, name string) json.RawMessage {
+	t.Helper()
+	const member = "write_recipients"
+	now := joined.Components.Schemas[name]
+	before, after := objectOf(t, rows.Components.Schemas[name]), objectOf(t, now)
+	was, _ := before["properties"].(map[string]any)
+	is, _ := after["properties"].(map[string]any)
+	if was[member] != nil || !reflect.DeepEqual(is[member], map[string]any{"$ref": "#/components/schemas/WriteRecipients"}) {
+		return now
+	}
+	delete(is, member)
+	if !reflect.DeepEqual(before, after) || !aMovedWriteAnswers(t, rows, joined, name) {
+		return now
+	}
+	rest, err := json.Marshal(after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rest
+}
+
+func aMovedWriteAnswers(t *testing.T, rows, joined statedDocument, name string) bool {
+	t.Helper()
+	for path, methods := range joined.Paths {
+		for method, raw := range methods {
+			if method == "get" || rows.Paths[path][method] != nil {
+				continue
+			}
+			var operation struct {
+				Responses map[string]struct {
+					Content map[string]struct {
+						Schema struct {
+							Ref string `json:"$ref"`
+						} `json:"schema"`
+					} `json:"content"`
+				} `json:"responses"`
+			}
+			if err := json.Unmarshal(raw, &operation); err != nil {
+				t.Fatal(err)
+			}
+			for status, answer := range operation.Responses {
+				for _, content := range answer.Content {
+					if strings.HasPrefix(status, "2") && content.Schema.Ref == "#/components/schemas/"+name {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func objectOf(t *testing.T, raw json.RawMessage) map[string]any {
+	t.Helper()
+	if raw == nil {
+		return nil
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatal(err)
+	}
+	object, _ := value.(map[string]any)
+	return object
+}
+
+// TestASchemaMayGainOnlyTheRecipientsOfAMovedWrite holds what TestTheJoinedDocumentHoldsEachOperationOnce lets
+// a schema of the rows differ in.
+func TestASchemaMayGainOnlyTheRecipientsOfAMovedWrite(t *testing.T) {
+	t.Parallel()
+	const (
+		read       = `"/paints/{name}":{"get":{"responses":{"200":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Paint"}}}}}}}`
+		write      = `"/paints":{"put":{"responses":{"200":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Paint"}}}}}}}`
+		refusal    = `"/paints":{"put":{"responses":{"409":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Paint"}}}}}}}`
+		shade      = `"shade":{"type":"string"}`
+		recipients = `"write_recipients":{"$ref":"#/components/schemas/WriteRecipients"}`
+	)
+	document := func(paths, properties string) statedDocument {
+		return readDocument(t, []byte(`{"paths":{`+paths+`},"components":{"schemas":{"Paint":{"type":"object","properties":{`+properties+`}}}}}`))
+	}
+	for _, row := range []struct {
+		name                     string
+		rows, joined             string
+		rowsMembers, joinMembers string
+		same                     bool
+	}{
+		{"the recipients, and a write that no row states", "", write, shade, shade + "," + recipients, true},
+		{"nothing", "", write, shade, shade, true},
+		{"another member beside the recipients", "", write, shade, shade + "," + recipients + `,"coats":{"type":"integer"}`, false},
+		{"another member alone", "", write, shade, shade + `,"coats":{"type":"integer"}`, false},
+		{"the recipients, and no write", "", "", shade, shade + "," + recipients, false},
+		{"the recipients, and a read alone", "", read, shade, shade + "," + recipients, false},
+		{"the recipients, and a write of the rows", write, write, shade, shade + "," + recipients, false},
+		{"the recipients, and a write that answers the schema as a refusal alone", "", refusal, shade, shade + "," + recipients, false},
+		{"recipients of another form", "", write, shade, shade + `,"write_recipients":{"type":"object"}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rows, joined := document(row.rows, row.rowsMembers), document(row.joined, row.joinMembers)
+			now := withoutRecipientsOfAMovedWrite(t, rows, joined, "Paint")
+			if same := sameJSON(t, rows.Components.Schemas["Paint"], now); same != row.same {
+				t.Errorf("the schema is the rows' own: %t, want %t: %s", same, row.same, now)
+			}
+			if differences := routing.ClientShapeDiff(rows.Components.Schemas["Paint"], now); (len(differences) == 0) != row.same {
+				t.Errorf("the schema has the differences %v, want none: %t", differences, row.same)
+			}
+		})
 	}
 }
 

@@ -4,6 +4,7 @@
 # part when one of these packages changes.
 packages/envoy/dispatchops/priorities
 packages/envoy/dispatchops/speccheckresults
+packages/envoy/dispatchops/supersessions
 packages/envoy/dispatchwire/documents
 packages/envoy/dispatchwire/issues
 packages/envoy/dispatchwire/legion
