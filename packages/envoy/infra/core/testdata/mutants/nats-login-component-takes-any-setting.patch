@@ -1,0 +1,13 @@
+# nats-login-component-takes-any-setting: the component of envoy-login takes a setting that the program does not know, so a misspelt one does nothing and nobody hears of it.
+# package: ./infra/core/
+# must fail: TestALoginSetupRefusesAWrongSettingByItsName
+--- a/packages/envoy/infra/core/envoy_login.go
++++ b/packages/envoy/infra/core/envoy_login.go
+@@ -228,7 +228,6 @@
+ 		case written:
+ 			return InputErrorf("settings", "settings.%s: the component writes this setting from %s", name, input)
+ 		case !slices.Contains(known, name):
+-			return InputErrorf("settings", "settings.%s is no setting of %s", name, envoyLoginProgram)
+ 		}
+ 	}
+ 	for _, name := range []string{envoyLoginProjects, envoyLoginListeners} {
