@@ -89,6 +89,14 @@ func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID
 	return s.endUnclassifiedStaging(ctx, repo, id, expected.Push, expected.Run, mergebot.StagingStalled, reason, nil, mode, &expected, issues)
 }
 
+// EndFullStaging ends staging id stalled, with the cooldown of EndStalledStaging, at push n of run:
+// a build Job of the push that the build service did not admit within its limit. The end comes from
+// the push's recorded result, so it checks the push, as EndStaging does, and not the push's progress,
+// which a read of the build stamps (RecordBuildRead).
+func (s *Store) EndFullStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason, mode string, issues map[int]string) (bool, error) {
+	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingStalled, reason, nil, mode, nil, issues)
+}
+
 func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason string, namesOnlyMembers *bool, mode string, expected *mergebot.StagingProgress, issues map[int]string) (bool, error) {
 	if reason == "" {
 		return false, errors.New("unclassified staging needs a reason")

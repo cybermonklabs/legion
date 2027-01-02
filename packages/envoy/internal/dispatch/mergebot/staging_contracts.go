@@ -49,6 +49,9 @@ type StagingStore interface {
 	EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict StagingVerdict, left []StagingLeft, halves [][]int, mode string) (bool, error)
 	EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string, namesOnlyMembers bool, mode string, issues map[int]string) (bool, error)
 	EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected StagingProgress, reason, mode string, issues map[int]string) (bool, error)
+	// EndFullStaging ends staging id stalled at push expectPush of run expectRun, whose build Job
+	// the build service did not admit within its limit, with the cooldown of EndStalledStaging.
+	EndFullStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason, mode string, issues map[int]string) (bool, error)
 	NextHalf(ctx context.Context, repo string, inspect StagingPullReader) (split Staging, members []int, ok bool, err error)
 	RecordedStagingPull(ctx context.Context, repo string, number int) (StagingPullFact, error)
 	// RetireStagingHalf retires an obsolete half and records, in the same transaction, the drop of
