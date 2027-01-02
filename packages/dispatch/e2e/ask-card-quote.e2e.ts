@@ -2133,7 +2133,12 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
     await expect(landed).toHaveText(
       mode === "saved" ? "The ledger moves first." : "The ledger waits for the mirror."
     );
-    await expect(editor.getByText(preceding)).toBeVisible();
+    await expect(landed).toBeVisible();
+    if (mode === "saved") await expect(editor.getByText(preceding)).toBeVisible();
+    else {
+      await expect(editor.getByText(preceding)).toBeHidden();
+      await expect(page.locator("[data-outline-crumbs]")).toBeVisible();
+    }
   });
 }
 
@@ -2164,13 +2169,23 @@ for (const saved of [false, true]) {
     if (!saved) await expect(page).toHaveURL(whole);
     const link = await postedSourceLink(page, comment.id);
     await expect(block).toBeVisible();
+    const filler = editor.getByText("Filler 1.", { exact: true });
     const scrollAway = async () => {
+      if (!saved) {
+        await expect(filler, "the live document opens zoomed to the linked block").toBeHidden();
+        await page.locator("[data-outline-crumbs] a").first().click();
+        await expect(page).toHaveURL(path);
+      }
       await editor.getByText("Filler 60.", { exact: true }).scrollIntoViewIfNeeded();
       await expect(block).not.toBeInViewport();
       await pulses.forget();
     };
     for (const press of ["first", "second"]) {
-      await scrollAway();
+      if (saved || press === "first") await scrollAway();
+      else {
+        await expect(page, "the second press is at the address the first opened").toHaveURL(whole);
+        await pulses.forget();
+      }
       await link.dispatchEvent("click");
       await expect(block, `the ${press} press left the block off the screen`).toBeInViewport();
       await pulses.expectOn(id);
@@ -2179,7 +2194,12 @@ for (const saved of [false, true]) {
     await page.goBack();
     await expect(page).toHaveURL(whole);
     await nextFrames(page);
-    await expect(block).not.toBeInViewport();
+    if (saved) await expect(block).not.toBeInViewport();
+    else {
+      await expect(block, "Back returns to the zoom of the linked block").toBeVisible();
+      await expect(filler).toBeHidden();
+      await expect(page.locator("[data-outline-crumbs]")).toBeVisible();
+    }
     expect(await pulses.seen()).toEqual([]);
   });
 }

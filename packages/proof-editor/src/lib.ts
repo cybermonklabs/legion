@@ -145,7 +145,8 @@ import {
 } from "./file-insertion";
 import { firstTextTimingPlugin } from "./first-text-timing";
 import { saveInputBeforeTeardown } from "./flush-input";
-import { foldAnchor, openSourceAround, scrollAnchorIntoView } from "./fold-anchor";
+import { focusView } from "./focus-view";
+import { foldAnchor, openSourceAround, scrollAnchorIntoView, zoomHides } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
@@ -176,6 +177,18 @@ import {
   revealFoldsAt,
 } from "./outliner-folds";
 import { outlinerRowsPlugin } from "./outliner-rows";
+import {
+  type OutlineZoom,
+  outlinerZoomPlugin,
+  revealZoomAt,
+  settleZoom,
+  setZoomDocumentName,
+  zoomActive,
+  zoomedBlockId,
+  zoomedRange,
+  zoomShows,
+  zoomToAddress,
+} from "./outliner-zoom";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,
@@ -350,6 +363,7 @@ export interface CreateProofEditorOptions {
   documentRef?: string;
   outlineRows?: boolean;
   outlineFoldStore?: OutlineFoldStore;
+  outlineZoom?: OutlineZoom;
   drawMermaid?: MermaidDrawer;
   highlightCode?: CodeHighlighter;
   drawLinkPreview?: LinkPreviewDrawer;
@@ -397,7 +411,12 @@ export interface ProofEditorHandle extends TypedBlockCommands {
     quote: string;
   }): void;
   focusMark(markId: string, options?: { reveal?: boolean }): boolean;
-  focusBlock(blockId: string, options?: { reveal?: boolean }): boolean;
+  focusBlock(blockId: string, options?: { reveal?: boolean; scroll?: boolean }): boolean;
+  zoom(address: string | null): string | null;
+  zoomedBlock(): string | null;
+  zoomActive(): boolean;
+  zoomShows(blockId: string | null, markId: string | null): boolean;
+  setDocumentName(name: string): void;
   setActiveMarks(markIds: readonly string[]): void;
   setActiveBlocks(blockIds: readonly string[]): void;
   setBlockMarks(marks: readonly BlockMark[]): void;
@@ -470,10 +489,10 @@ function cssEscapeAttrValue(value: string): string {
   return value.replace(/["\\]/g, "\\$&");
 }
 
-function drawnBlock(view: EditorView, blockId: string): HTMLElement | null {
+function drawnBlock(view: EditorView, blockId: string): Element | null {
   const found = findBlock(view.state.doc, blockId);
   const dom = found === null ? null : view.nodeDOM(found.pos);
-  return dom?.nodeType === 1 ? (dom as HTMLElement) : null;
+  return dom?.nodeType === 1 ? (dom as Element) : null;
 }
 
 function installSelfHealingParser(ctx: Ctx): void {
@@ -702,6 +721,9 @@ async function theConstruction(
     .use(opts.outlineRows ? [rowSelectionPlugin, documentRowKeysPlugin] : [])
     .use(listTabPlugin)
     .use(tabStaysPlugin)
+    .use(
+      opts.outlineRows && opts.outlineZoom !== undefined ? outlinerZoomPlugin(opts.outlineZoom) : []
+    )
     .use(outlinerFoldsPlugin)
     .use(opts.outlineRows ? outlinerRowsPlugin : [])
     .use(outlinerActionsPlugin(opts.blockSchema, opts.outlineRows))
@@ -844,7 +866,7 @@ async function theConstruction(
       const rootTop = root.getBoundingClientRect().top;
       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
         const id = span.dataset.id;
-        if (id && !offsets.has(id)) {
+        if (id && !offsets.has(id) && !zoomHides(span)) {
           const anchor = shownTableAnchor(foldAnchor(span));
           offsets.set(id, anchor.getBoundingClientRect().top - rootTop);
         }
@@ -909,39 +931,66 @@ async function theConstruction(
       if (position !== undefined) {
         view.dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(position))));
       }
-      if (!view.editable) {
-        if (!view.dom.hasAttribute("tabindex")) view.dom.tabIndex = -1;
-        view.dom.focus({ preventScroll: true });
-      }
-      view.focus();
+      focusView(view);
     },
     focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
       if (view.isDestroyed) return false;
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
-      if (elements.length === 0) return false;
+      const element = [...elements].find((candidate) => !zoomHides(candidate)) ?? elements[0];
+      if (element === undefined) return false;
       if (reveal) {
-        revealFoldsAt(view, elements[0]);
-        openSourceAround(elements[0]);
-        revealTableRowsAt(elements[0]);
+        revealZoomAt(view, element);
+        if (!zoomActive(view.state)) revealFoldsAt(view, element);
+        openSourceAround(element);
+        revealTableRowsAt(element);
       }
       // `features/doc/refocus-when-settled.ts`).
-      scrollAnchorIntoView(shownTableAnchor(elements[0]));
+      scrollAnchorIntoView(shownTableAnchor(element));
       pulseHighlight(view, "mark", markId);
       return true;
     },
-    focusBlock(blockId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
+    focusBlock(
+      blockId: string,
+      { reveal = true, scroll = true }: { reveal?: boolean; scroll?: boolean } = {}
+    ): boolean {
       if (view.isDestroyed) return false;
       const element = drawnBlock(view, blockId);
       if (element === null) return false;
       if (reveal) {
-        revealFoldsAt(view, element);
+        revealZoomAt(view, element);
+        if (!zoomActive(view.state)) revealFoldsAt(view, element);
         revealTableRowsAt(element);
       }
       // The editor's own focus scroll again, for a block, at its fold where one still hides it.
-      scrollAnchorIntoView(shownTableAnchor(element));
+      if (scroll) {
+        if (zoomedRange(view.state) === undefined) scrollAnchorIntoView(shownTableAnchor(element));
+        else
+          shownTableAnchor(foldAnchor(element)).scrollIntoView({
+            behavior: "auto",
+            block: "nearest",
+          });
+      }
       pulseHighlight(view, "block", blockId);
       return true;
+    },
+    zoom(address: string | null): string | null {
+      const linked = zoomToAddress(view, address);
+      const element = linked === null ? null : drawnBlock(view, linked);
+      if (element !== null) revealTableRowsAt(element);
+      return linked;
+    },
+    zoomedBlock(): string | null {
+      return zoomedBlockId(view.state);
+    },
+    zoomActive(): boolean {
+      return !view.isDestroyed && zoomActive(view.state);
+    },
+    zoomShows(blockId: string | null, markId: string | null): boolean {
+      return view.isDestroyed || zoomShows(view.state, blockId, markId);
+    },
+    setDocumentName(name: string): void {
+      setZoomDocumentName(view, name);
     },
     setActiveMarks(markIds: readonly string[]): void {
       setActiveHighlights(view, "mark", markIds);
@@ -1065,6 +1114,7 @@ async function theConstruction(
       throw error;
     }
     if (!alive) return handle;
+    settleZoom(view);
     if (store && folds) {
       (finishFolds ?? attachReaderFolds(view, store, folds))();
     }

@@ -5,7 +5,7 @@ import { ySyncPluginKey } from "y-prosemirror";
 
 import type { DocumentJSON } from "./document-json";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
-import { PENDING_PICTURE_SETTLE_META } from "./file-insertion";
+import { PENDING_PICTURE_SETTLE_META } from "./picture-settle-meta";
 
 export function holdEditsToBlock(
   view: EditorView,

@@ -4,6 +4,7 @@ import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { runtimeWithBlocks } from "../../__tests__/document-runtime";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -502,6 +503,36 @@ test("the open-decision link names its block as encodeBlockId writes it, in its 
   } finally {
     window.history.replaceState(null, "", originalHash || "/");
     listIssueAsks.mockRestore();
+    view.unmount();
+  }
+});
+
+test("the open-decision strip stays whole while the document is zoomed elsewhere, and its link zooms to the decision", async () => {
+  const user = userEvent.setup();
+  const decision: Ask = { ...blockAsk, block_id: "shipit" };
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["asks", "CORE-1"], [decision]);
+  issueAskRows = [{ ...decision, last_reply: null }];
+  const originalHash = window.location.hash;
+  window.history.replaceState(null, "", "/#b-harbour");
+  const { editors, sync, view } = renderProofDocument({
+    fake: runtimeWithBlocks(["harbour", "shipit"]),
+    queryClient,
+  });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors[0]?.zoomed).toBe("harbour"));
+    const nav = await within(view.container).findByRole("navigation", { name: "Open decisions" });
+    await user.click(within(nav).getByRole("link", { name: "Should we ship?" }));
+    expect(window.location.hash).toBe("#b-shipit");
+    await waitFor(() => expect(editors[0]?.zoomed).toBe("shipit"));
+    expect(editors[0]?.focusedBlocks.at(-1)).toBe("shipit");
+    expect(
+      within(view.container).getByRole("navigation", { name: "Open decisions" })
+    ).toBeDefined();
+  } finally {
+    window.history.replaceState(null, "", originalHash || "/");
     view.unmount();
   }
 });

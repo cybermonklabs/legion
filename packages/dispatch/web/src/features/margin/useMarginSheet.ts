@@ -89,6 +89,7 @@ export function useMarginSheet(
     clearBlockFilter,
     composes,
     documentBridge,
+    zoomFilter,
     focusBlock,
     focusRequest,
     grantComposeFocus,
@@ -297,6 +298,7 @@ export function useMarginSheet(
     issueClosed: issue.data?.closed,
     newPage,
     pathname,
+    zoom: zoomFilter,
   });
   const { onEdit, savingCommentEditId } = useMarginCommentEdit(editComment);
 

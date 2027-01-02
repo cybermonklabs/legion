@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A reader can zoom into one row of a Dispatch document: the row and the rows
+  under it fill the page, with the path of its parents above. The address of a
+  block opens the document zoomed to it. The full stop goes in, the comma key
+  goes out one level, a crumb goes out to its level, and Back and reload keep
+  each level.
+time: 2027-01-02T07:59:05Z
+custom:
+    Issue: INFRA-1253

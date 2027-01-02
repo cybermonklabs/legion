@@ -181,7 +181,7 @@ test("outline rows fold and save the selected row's foldable children with Shift
   await expect(editor.getByText("Seedlings")).toBeVisible();
 });
 
-test("outline rows clear saved folds with Shift+Right after a block link reveals them @phone", async ({
+test("outline rows clear saved folds with Shift+Right after a block link's zoom leaves them as they were @phone", async ({
   page,
 }) => {
   const { editor, issue } = await openOutline(
@@ -207,7 +207,11 @@ test("outline rows clear saved folds with Shift+Right after a block link reveals
   await page.goto(`/issues/${issue.key}/spec#b-${encodeURIComponent(address)}`);
   await expect(needles).toBeInViewport();
   const folded = editor.locator("[data-outline-folded]");
-  await expect(folded).toHaveText(["Boughs", "Oaks"]);
+  await expect(folded).toHaveText(["Pines", "Shoots", "Boughs", "Oaks"]);
+  const whole = page.locator("[data-outline-crumbs] a:not([hidden])").first();
+  await (test.info().project.use.hasTouch === true ? whole.tap() : whole.click());
+  await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
+  await expect(needles).toBeHidden();
   await placeCaret(page, "after", "Pines");
   await pressAndSeeRow(page, editor, "Escape", "Pines");
   await pressAndPaint(page, editor, "Shift+ArrowRight", "[data-outline-folded]", ["Oaks"]);

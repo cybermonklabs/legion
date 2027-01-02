@@ -32,7 +32,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { versionsNewestFirst } from "../../api/artifact-version";
 import {
   api,
@@ -88,7 +88,7 @@ import { AskCard } from "../inbox/AskCard";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
-import { useMargin } from "../margin/margin-context";
+import { useMargin, type ZoomFilter } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
 import { canOpenLink, useLinkOpener } from "../refs/link-open";
@@ -98,8 +98,8 @@ import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, type DocumentOwner, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
-import { theReaderCameBack } from "../shell/PlaceAfterBack";
+import { documentSourceOf } from "../refs/text-references";
+import { entryNow, theReaderCameBack } from "../shell/PlaceAfterBack";
 import {
   DOCUMENT_PLACE,
   heldKeysNow,
@@ -115,7 +115,6 @@ import { AnchoredThread } from "./AnchoredThread";
 import { AskBlockCard } from "./AskBlockCard";
 import { aDialogIsOpen, afterTheLastDialog } from "./after-dialogs";
 import type { RequirementBlockHost } from "./ask-block";
-import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { useBuildBehind } from "./build-behind";
 import { ChangeView } from "./ChangeView";
@@ -169,12 +168,35 @@ const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
 
 export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
 
-function wholeBlockId(root: HTMLElement, prefix: string): string | undefined {
-  const ids: string[] = [];
-  for (const element of root.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)) {
-    ids.push(element.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "");
-  }
-  return uniquePrefixMatch(ids, prefix);
+function linkedBlock(hash: string): string | undefined {
+  return hash.startsWith("#b-") ? decodeBlockId(hash.slice(3)) : undefined;
+}
+
+const READER_ZOOM = { readerZoom: true } as const;
+
+function isReaderZoom(state: unknown): boolean {
+  return (
+    typeof state === "object" &&
+    state !== null &&
+    "readerZoom" in state &&
+    state.readerZoom === true
+  );
+}
+
+function editorZoom(handle: EditorHandle): ZoomFilter | undefined {
+  if (!handle.zoomActive()) return undefined;
+  return { shows: (blockId, markId) => handle.zoomShows(blockId, markId) };
+}
+
+function followedAddress(hash: string): string | undefined {
+  const entry = entryNow();
+  return entry === undefined ? undefined : `${entry} ${hash}`;
+}
+
+const AWAITED_ZOOM: ZoomFilter = { shows: () => false };
+
+function addressZoom(live: boolean): ZoomFilter | undefined {
+  return live && linkedBlock(window.location.hash) !== undefined ? AWAITED_ZOOM : undefined;
 }
 
 const CONTROL_CHARACTERS = /\p{Cc}/gu;
@@ -448,8 +470,13 @@ export function ProofDocument({
   );
   const { openTableFrames, tables } = useEditorTableFrames(artifact.id);
   const openLink = useLinkOpener();
-  const { search } = useLocation();
+  const { search, state: addressState } = useLocation();
   const followed = useFollowedHash();
+  const navigate = useNavigate();
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  const zoomedByReaderRef = useRef(false);
+  zoomedByReaderRef.current = isReaderZoom(addressState);
   const documentRef = buildDispatchReference(documentRoute(artifact));
   const quoteReply = useDocumentQuoteReply(
     artifact,
@@ -755,44 +782,90 @@ export function ProofDocument({
   const followedHashRef = useRef<string | undefined>(undefined);
   const showsLive = useRef(version === undefined);
   showsLive.current = version === undefined;
+  const [zoomFilter, setZoomFilter] = useState<ZoomFilter>();
+  const showZoom = useCallback((filter: ZoomFilter | undefined) => {
+    setZoomFilter(filter);
+  }, []);
+  const outlineZoom = useCallback((): NonNullable<EditorOptions["outlineZoom"]> => {
+    const { hash } = window.location;
+    const address = showsLive.current ? linkedBlock(hash) : undefined;
+    const fragment = (blockId: string | null) => (blockId === null ? "" : blockFragment(blockId));
+    return {
+      address,
+      documentName: artifactRef.current.name,
+      href: (blockId) => `${window.location.pathname}${window.location.search}${fragment(blockId)}`,
+      onZoom: (blockId, how) => {
+        zoomedByReaderRef.current = true;
+        navigateRef.current(
+          { hash: fragment(blockId), search: window.location.search },
+          { replace: how === "replace", state: READER_ZOOM }
+        );
+      },
+      onShown: () => {
+        const handle = editorRef.current;
+        if (handle !== undefined) showZoom(editorZoom(handle));
+      },
+    };
+  }, [showZoom]);
+  const followedAddresses = useRef(new Set<string>());
   const followBlockHash = useCallback(
-    (handle: EditorHandle) => {
-      const blockLink = window.location.hash;
-      if (!showsLive.current || blockLink === followedHashRef.current || theReaderCameBack()) {
+    (handle: EditorHandle, blockLink: string, { highlight }: { highlight: boolean }) => {
+      if (!showsLive.current) return;
+      const linkedBlockId = linkedBlock(blockLink);
+      if (
+        !highlight ||
+        linkedBlockId === undefined ||
+        zoomedByReaderRef.current ||
+        blockLink === followedHashRef.current ||
+        theReaderCameBack()
+      ) {
+        handle.zoom(linkedBlockId ?? null);
         return;
       }
       followedHashRef.current = blockLink;
-      if (!blockLink.startsWith("#b-")) return;
-      const linkedBlockId = decodeBlockId(blockLink.slice(3));
-      if (linkedBlockId === undefined) {
-        return;
-      }
       let linkHash = blockLink;
       focusInEditor((reveal) => {
         if (!showsLive.current || window.location.hash !== linkHash) {
           return false;
         }
-        const whole = isIdPrefix(linkedBlockId)
-          ? wholeBlockId(handle.view.dom, linkedBlockId)
-          : linkedBlockId;
-        if (whole === undefined) {
+        const zoomed = handle.zoom(linkedBlockId);
+        const whole = isIdPrefix(linkedBlockId) ? zoomed : linkedBlockId;
+        if (whole === null) {
           return false;
         }
         if (whole !== linkedBlockId) {
           linkHash = blockFragment(whole);
           followedHashRef.current = linkHash;
           window.history.replaceState(window.history.state, "", linkHash);
+          const address = followedAddress(linkHash);
+          if (address !== undefined) followedAddresses.current.add(address);
         }
-        return handle.focusBlock(whole, { reveal });
+        return handle.focusBlock(whole, { reveal, scroll: false });
       });
     },
     [focusInEditor]
   );
+  useLayoutEffect(() => {
+    if (!page) return;
+    showZoom(addressZoom(showsLive.current));
+    return () => showZoom(undefined);
+  }, [page, showZoom]);
+  useLayoutEffect(() => {
+    if (!page) return;
+    marginRef.current.setZoomFilter(version === undefined ? zoomFilter : undefined);
+    return () => marginRef.current.setZoomFilter(undefined);
+  }, [page, version, zoomFilter]);
+  useEffect(() => {
+    editorRef.current?.setDocumentName(artifact.name);
+  }, [artifact.name]);
   useEffect(() => {
     followedHashRef.current = undefined;
     const handle = editorRef.current;
-    if (!page || version !== undefined || followed.hash === "" || handle === undefined) return;
-    followBlockHash(handle);
+    if (!page || version !== undefined || handle === undefined) return;
+    const address = followedAddress(followed.hash);
+    const returned = address !== undefined && followedAddresses.current.has(address);
+    if (address !== undefined) followedAddresses.current.add(address);
+    followBlockHash(handle, followed.hash, { highlight: !returned });
   }, [followBlockHash, followed, page, version]);
   const editingSelection = () => {
     const view = editorRef.current?.view;
@@ -1009,7 +1082,16 @@ export function ProofDocument({
       handle.setActiveMarks(activeMarkIdRef.current === undefined ? [] : [activeMarkIdRef.current]);
       handle.setBlockMarks(blockMarksRef.current);
       let bound = true;
-      if (page && leftCursor(handle.view.dom) === undefined) followBlockHash(handle);
+      if (page) {
+        const address = followedAddress(window.location.hash);
+        followBlockHash(handle, window.location.hash, {
+          highlight:
+            leftCursor(handle.view.dom) === undefined &&
+            (address === undefined || !followedAddresses.current.has(address)),
+        });
+        if (address !== undefined) followedAddresses.current.add(address);
+        showZoom(editorZoom(handle));
+      }
       if (page) {
         marginRef.current.registerDocument({
           artifactId: artifact.id,
@@ -1089,6 +1171,7 @@ export function ProofDocument({
         fragment.unobserveDeep(publishPlacements);
         if (page) {
           marginRef.current.registerDocument(undefined);
+          showZoom(addressZoom(showsLive.current));
         }
       };
     };
@@ -1312,6 +1395,7 @@ export function ProofDocument({
                 documentRef,
                 outlineRows: true,
                 outlineFoldStore: documentFoldStore(foldEntry),
+                outlineZoom: page ? outlineZoom() : undefined,
                 beforeBuild: (view) => {
                   if (mounted && document === connection) {
                     handedOver = true;
@@ -1384,12 +1468,14 @@ export function ProofDocument({
     liveAccess,
     loadTransport,
     openLink,
+    outlineZoom,
     page,
     openTableFrames,
     pendingWaiter,
     queryClient,
     quoteReply,
     returnTheCursor,
+    showZoom,
     undo,
     whenSent,
   ]);
@@ -1703,7 +1789,11 @@ export function ProofDocument({
             <PaletteScope name={palette}>
               <ul>
                 {blockReferencesQuery.data
-                  .filter((block) => block.references.comments + block.references.asks > 0)
+                  .filter(
+                    (block) =>
+                      block.references.comments + block.references.asks > 0 &&
+                      (zoomFilter?.shows(block.id, null) ?? true)
+                  )
                   .map((block) => {
                     const count = block.references.comments + block.references.asks;
                     return (

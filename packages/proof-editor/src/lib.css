@@ -3,6 +3,7 @@
  * Host applications import this file alongside the browser entry point.
  */
 @import "./outliner.css";
+@import "./outliner-zoom.css";
 @import "./nesting-room.css";
 
 .proof-editor {

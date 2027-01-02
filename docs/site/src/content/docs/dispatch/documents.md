@@ -451,8 +451,35 @@ The architect can use `dispatch request-approval` to ask the person to approve t
 
 Every paragraph, list, and other block in a document has a stable link. Put your cursor in a
 block and choose **Copy link to block** above the text on the Spec tab. The link ends in
-`#b-` and the block's id. Opening it scrolls to that block and highlights it briefly. Dispatch
-gives each block its id.
+`#b-` and the block's id.
+In the live document, opening it zooms to that block:
+the page shows the block and the rows under it,
+with the path of headings and items that hold it above them,
+and highlights the block briefly.
+A table cell's link shows its whole table,
+and a link to a paragraph inside a callout shows the whole callout.
+A row you zoom into shows its rows even when you folded it,
+and your folds are as before when you zoom out.
+Each name in the path zooms out to its level,
+and the first, the document's name, shows the whole document.
+When the path is longer than its line,
+its middle folds into one "…",
+which names the rows it holds and zooms to the nearest of them.
+The zoom is yours alone:
+other readers see the whole document,
+and what you type in a zoom reaches them as any edit does.
+The page's address follows each zoom,
+so Back, Forward and a reload return to the level you were at.
+When someone deletes the row you are zoomed into,
+the page goes to the nearest row above it that remains.
+A link whose block the document no longer holds opens the whole document.
+The margin shows no comment on words outside the zoom.
+The link to open decisions above the text counts every open ask block in the document,
+and it zooms to the one it names.
+An Undo or Redo that changes rows outside the zoom shows the whole document,
+and Back returns to the zoom.
+In a saved version, opening the link scrolls to the block and highlights it briefly.
+Dispatch gives each block its id.
 Markdown an agent writes can name one as `{#id}`. Dispatch stores an id of any length, but a block
 whose id is longer than 256 bytes is left out of the links between documents: text that links it
 is no link, and nothing lists what cites it. A block link names its block only while the

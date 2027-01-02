@@ -305,6 +305,7 @@ These work in an issue's documents and in a project's documents.
 | `Ctrl+Alt+M` | Comment on the selected text |
 | `Ctrl+Alt+Y` | Define the selected words, while you edit the document |
 | `d` | Define the selected words of a document you are reading |
+| `.` / `,` | With a row selected, zoom into the row / zoom out one level |
 
 `Ctrl+Alt+M` is the shortcut Google Docs uses. It does what the selection bar's **Comment** does:
 it opens a comment on the text you selected and puts the cursor in it. It works while the cursor is

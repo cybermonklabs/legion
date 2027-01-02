@@ -78,6 +78,23 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   The reader's row selection and folds make no collaborative edits.
   Structural keys act through document transactions, which the editor shares and records for undo.
 
+- A zoom (`src/outliner-zoom.ts`) shows one row and the rows under it, and hides the rest with decorations in the reader's own editor.
+  It writes nothing to the shared document: other readers see nothing of it, and Undo has no step for it.
+  The root marks that a zoom is on, and the zoom keeps the range of rows it shows.
+  A block inside a row, such as a list item's second paragraph, a callout's paragraph or a table cell, zooms to the nearest row that holds it, and a heading holds the rows of its section; the `.` key and a block address use this one rule, so a reload shows the zoom the key made.
+  A heading's zoom is its section as the document holds it after each change, so a row that anyone adds before the next heading is in it.
+  For any other row, a change from a peer maps the range so that a row the peer adds at its edge stays outside, and the decorations are drawn again after any change that is not inside one text.
+  The reader's own edits map the range so that a row the reader adds at its edge stays inside, and an edit of the reader's that reaches outside the range is refused.
+  A fix-up that a plugin appends to an edit is not refused, and Undo or Redo is never refused: when it changes rows outside the zoom, the zoom ends and the host hears it, so the reader sees what changed and Back returns to the zoom.
+  After an Undo or Redo the zoom finds its rows again by block id: the zoomed row, the rows it showed, and next to them any row it showed when that row was deleted; a heading's zoom ends at its section's end as the document then holds it.
+  The zoom stays only when every row the change touched is among those rows: a row, a block with an id other than a list, is touched when its id comes or goes or its own attributes or text change, so an Undo that puts the zoomed row back in its list keeps the zoom, and a row put back beside it that this zoom never showed ends it.
+  When a peer deletes the zoomed row, the zoom goes to the nearest row above it that remains; then, and when an Undo or Redo moves the zoom between a row and its list item, the host hears it so that the address follows.
+  Folds that hold the zoomed row are open in the drawing only: the zoom writes no fold, so the reader's folds are as before when the zoom ends, and a fold inside the zoom still hides its rows.
+  The line of the zoom's path is the editor's own element, drawn in the same update as the zoom, so it is there at the first paint.
+  It stays one line at every width: each crumb truncates with an ellipsis and names its row in full as its title, and when the crumbs still do not fit, those nearest the document fold into one "…" crumb that names them in its title and zooms to the deepest of them; the document's crumb and the nearest crumb always stay.
+  An editor gets the zoom only when the host gives it zoom settings (the document's name and the links of its crumbs; an address among them sets the first zoom, and a table row that the address names is shown from the first frame), so an editor without them, such as an Inbox pane, leaves `.` and `,` alone.
+  The zoom keys act on a selected row also in a document the reader cannot edit, and never while the reader composes text.
+
 - In a text that takes keys, Tab changes a heading's level, converts adjacent outline paragraphs to nested list items, moves a list item (`src/list-tab.ts`) or goes from cell to cell.
   Where Tab can move nothing, the editor keeps it and names the way out (`src/tab-stays.ts`), because the next keys would act on the host's page.
   Control+M and then Tab leaves every text alike (`src/list-tab-exit.ts`), so a person with a keyboard alone gets out.

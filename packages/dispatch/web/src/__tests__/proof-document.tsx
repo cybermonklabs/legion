@@ -21,6 +21,7 @@ import {
   MarginProvider,
   useMargin,
   useMarginHover,
+  type ZoomFilter,
 } from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
@@ -145,6 +146,7 @@ interface ProbedMargin {
   hoveredMarkId: string | undefined;
   markPlacements: ReadonlyMap<string, MarkPlacement>;
   placementsReported: boolean;
+  zoomFilter: ZoomFilter | undefined;
   composes: ReadonlyMap<
     string,
     {

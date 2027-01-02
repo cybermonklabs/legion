@@ -80,6 +80,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/agent-live-layout.e2e.ts",
             "e2e/broadcast.e2e.ts",
+            "e2e/outliner-zoom.e2e.ts",
             "e2e/outliner.e2e.ts",
             "e2e/poll-cut-count.e2e.ts",
             "e2e/poll-cut-drawn-read.e2e.ts",

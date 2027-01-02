@@ -1,3 +1,4 @@
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import type {
   BlockMark,
   CursorPlace,
@@ -21,7 +22,6 @@ import type {
   RefusalOutcome,
   SaveOutcome,
 } from "@legion/proof-editor/transport";
-
 import { installTypedBlocks } from "../features/doc/ask-block";
 import type { ConnectDocument } from "../features/doc/connection";
 import type {
@@ -33,6 +33,7 @@ import type {
 } from "../features/doc/editor";
 import { editorAttributes } from "../features/doc/editor-attributes";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
+import { uniquePrefixMatch } from "../features/refs/text-references";
 
 const viewSchemas = new WeakMap<EditorOptions["blockSchema"], Promise<Schema>>();
 
@@ -67,6 +68,7 @@ export interface FakeEditor {
   selectionEmpty: boolean;
   selectedBlock: string | null;
   viewProps: Record<string, unknown>;
+  zoomed: string | null;
 }
 
 interface FakeConnection extends DocumentConnection {
@@ -194,6 +196,7 @@ export function fakeDocumentRuntime(
       selectionEmpty: true,
       selectedBlock: null,
       viewProps: { nodeViews: {} },
+      zoomed: null,
     };
     const takeText = () => {
       if (seed.editableText !== true) return;
@@ -243,6 +246,30 @@ export function fakeDocumentRuntime(
       markOffsets() {
         return new Map<string, number>();
       },
+      zoom(address: string | null) {
+        const ids = [...root.querySelectorAll<HTMLElement>("[data-block-id]")].map(
+          (element) => element.dataset.blockId ?? ""
+        );
+        editor.zoomed =
+          address === null
+            ? null
+            : isIdPrefix(address)
+              ? (uniquePrefixMatch(ids, address) ?? null)
+              : ids.includes(address)
+                ? address
+                : null;
+        return editor.zoomed;
+      },
+      zoomedBlock() {
+        return editor.zoomed;
+      },
+      zoomActive() {
+        return editor.zoomed !== null;
+      },
+      zoomShows(blockId: string | null) {
+        return editor.zoomed === null || blockId === editor.zoomed;
+      },
+      setDocumentName() {},
       removeMark() {},
       remarkMark() {
         return { refused: "gone" as const };
@@ -418,5 +445,21 @@ export function fakeDocumentRuntime(
       }
     },
     text: seed.text ?? "",
+  };
+}
+
+export function runtimeWithBlocks(blockIds: readonly string[]): FakeDocumentRuntime {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const createEditor = fake.runtime.createEditor;
+  return {
+    ...fake,
+    runtime: {
+      ...fake.runtime,
+      createEditor: async (root, options) => {
+        const handle = await createEditor(root, options);
+        root.innerHTML = blockIds.map((id) => `<p data-block-id="${id}">a block</p>`).join("");
+        return handle;
+      },
+    },
   };
 }

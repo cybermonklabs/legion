@@ -1422,7 +1422,8 @@ for (const cause of ["block link", "caret entry", "peer edit"] as const) {
       await expect(heading).not.toBeInViewport();
       const foldedHeading = await heading.elementHandle();
       await page.goto(new URL(`#b-${encodeURIComponent(id)}`, page.url()).href);
-      expect(await heading.evaluate((row, before) => row === before, foldedHeading)).toBe(true);
+      const headingRow = editor.locator("h1", { hasText: "Garden wall" });
+      expect(await headingRow.evaluate((row, before) => row === before, foldedHeading)).toBe(true);
       await foldedHeading.dispose();
       await expect(hidden).toBeInViewport();
     } else if (cause === "caret entry") {

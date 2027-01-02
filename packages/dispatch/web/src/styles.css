@@ -883,7 +883,11 @@ html[data-issue-page-drawn]
   .editor
   :is(ul, ol)
   > li:not(:where([data-outline-row], .not-prose, .not-prose *)),
-.dispatch-doc .milkdown .editor [data-outline-child]:is(ul, ol) > li[data-outline-row] {
+.dispatch-doc
+  .milkdown
+  .editor
+  [data-outline-child]:is(ul, ol)
+  > li[data-outline-row]:not([data-outline-zoom-path]) {
   /* biome-ignore lint/plugin: the step back is the indent of the list, and both are measured from the text. */
   margin-left: clamp(-1.5em, calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000), 0px);
   /* biome-ignore lint/plugin: the step back is the indent of the list, and both are measured from the text. */

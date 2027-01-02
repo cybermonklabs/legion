@@ -4,8 +4,8 @@ import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/pro
 import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
-import { PENDING_PICTURE_SETTLE_META } from "../src/file-insertion";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
+import { PENDING_PICTURE_SETTLE_META } from "../src/picture-settle-meta";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
 import { typeText, withMarksEditor } from "./marks-editor";
 import { SHARED_UNDO, withTwoEditors } from "./two-editors";

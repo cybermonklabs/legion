@@ -41,7 +41,7 @@ import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/pag
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
-import { heldMarginReply } from "./margin-context";
+import { heldMarginReply, type ZoomFilter } from "./margin-context";
 import { type MarginAsksRead, useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
@@ -276,6 +276,20 @@ function anchorPlacement(
   return markPlacements.get(anchor.mark_id);
 }
 
+function zoomShowsAnchor(
+  anchor: Anchor | null,
+  zoom: ZoomFilter | undefined,
+  markPlacements: ReadonlyMap<string, MarkPlacement>,
+  blockPlacements: ReadonlyMap<string, MarkPlacement>
+): boolean {
+  if (zoom === undefined || anchor === null) return true;
+  if (anchor.orphaned && anchor.block_id === null) return true;
+  const shown = anchor.orphaned
+    ? zoom.shows(anchor.block_id, null)
+    : zoom.shows(anchor.block_id, anchor.mark_id);
+  return shown && anchorPlacement(anchor, markPlacements, blockPlacements) !== undefined;
+}
+
 function isInBlock(anchor: Anchor | null, blockFilterId: string | undefined): boolean {
   return blockFilterId === undefined || anchor?.block_id === blockFilterId;
 }
@@ -400,6 +414,7 @@ export function useMarginItems(
     issueClosed,
     newPage = false,
     pathname = "",
+    zoom,
   }: {
     readonly asksRead?: MarginAsksRead;
     readonly documentShown?: boolean;
@@ -409,6 +424,7 @@ export function useMarginItems(
     readonly issueClosed?: boolean;
     readonly newPage?: boolean;
     readonly pathname?: string;
+    readonly zoom?: ZoomFilter;
   } = {}
 ) {
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
@@ -598,9 +614,12 @@ export function useMarginItems(
   const anchoredAsks = useMemo(
     () =>
       answeredAsks.asks.filter(
-        (ask) => ask.state !== "open" && isInBlock(ask.anchor, blockFilterId)
+        (ask) =>
+          ask.state !== "open" &&
+          isInBlock(ask.anchor, blockFilterId) &&
+          zoomShowsAnchor(ask.anchor, zoom, markPlacements, blockPlacements)
       ),
-    [answeredAsks.asks, blockFilterId]
+    [answeredAsks.asks, blockFilterId, blockPlacements, markPlacements, zoom]
   );
   const ownerKind = owner?.kind;
   const allThreads = useMemo(() => {
@@ -621,8 +640,13 @@ export function useMarginItems(
     [blockPlacements, markPlacements]
   );
   const sortedThreads = useMemo(
-    () => [...allThreads].sort(compareThreads),
-    [allThreads, compareThreads]
+    () =>
+      allThreads
+        .filter(({ root }) =>
+          zoomShowsAnchor(root.comment.anchor, zoom, markPlacements, blockPlacements)
+        )
+        .sort(compareThreads),
+    [allThreads, blockPlacements, compareThreads, markPlacements, zoom]
   );
   const [heldPlacement, setHeldPlacement] = useState(NO_PLACEMENTS);
   const placement = useMemo(() => {
@@ -667,7 +691,11 @@ export function useMarginItems(
       // kept for one release: compat-objects
       const documentId = decisionDocumentId(issue, decision);
       return [...nodes]
-        .filter(([, blockId]) => blockFilterId === undefined || blockId === blockFilterId)
+        .filter(
+          ([, blockId]) =>
+            (blockFilterId === undefined || blockId === blockFilterId) &&
+            (zoom === undefined || (zoom.shows(blockId, null) && blockPlacements.has(blockId)))
+        )
         .map(([node, blockId]) => ({
           blockId,
           decision,
@@ -690,6 +718,7 @@ export function useMarginItems(
     markPlacements,
     showsDecisions,
     specRefKey,
+    zoom,
   ]);
   const items = useMemo<MarginItem[]>(() => {
     const commentItems = sortedThreads.map(({ root }) => ({

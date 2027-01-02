@@ -70,6 +70,7 @@ const webkitPhoneRows = [
   /outline rows .* @phone$/,
   /a row keeps its ID when split at its start .* @phone$/,
   /selected rows hand link focus back and accept page chords @phone$/,
+  /the zoom .* @phone$/,
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
@@ -221,7 +222,7 @@ const parallelProjects = [
     testMatch: [
       /\/(?:agent-view|agent-view-settings|phone|phone-conversation|live-socket|inbox-phone|inbox|inbox-ask-card|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
-      /\/outliner\.e2e\.ts$/,
+      /\/outliner(?:-zoom)?\.e2e\.ts$/,
       /\/document-row-keys\.e2e\.ts$/,
     ],
     grep: webkitPhoneRows,

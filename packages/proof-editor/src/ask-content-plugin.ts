@@ -6,7 +6,7 @@ import { type EditorState, Plugin, TextSelection, type Transaction } from "@milk
 import { dropPoint } from "@milkdown/prose/transform";
 import type { EditorProps, EditorView } from "@milkdown/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
-import { PENDING_PICTURE_SETTLE_META } from "./file-insertion";
+import { PENDING_PICTURE_SETTLE_META } from "./picture-settle-meta";
 
 function inBrokenAsk($pos: ResolvedPos): boolean {
   for (let depth = $pos.depth; depth > 0; depth--) {

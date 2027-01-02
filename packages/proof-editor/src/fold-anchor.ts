@@ -1,6 +1,18 @@
 export const OUTLINE_HIDDEN_ATTR = "data-outline-hidden";
+export const OUTLINE_ZOOMED_ATTR = "data-outline-zoomed";
+export const OUTLINE_ZOOM_IN_ATTR = "data-outline-zoom-in";
+export const OUTLINE_ZOOM_OUT_ATTR = "data-outline-zoom-out";
 
 const HIDDEN = `[${OUTLINE_HIDDEN_ATTR}]`;
+
+export function zoomHides(element: Element): boolean {
+  if (element.closest(`[${OUTLINE_ZOOM_OUT_ATTR}]`) !== null) return true;
+  const zoomed = element.closest(`[${OUTLINE_ZOOMED_ATTR}]`);
+  if (zoomed === null || zoomed === element) return false;
+  let top = element;
+  while (top.parentElement !== null && top.parentElement !== zoomed) top = top.parentElement;
+  return !top.hasAttribute(OUTLINE_ZOOM_IN_ATTR);
+}
 
 const START_TO_END = 1;
 const END_TO_START = 3;

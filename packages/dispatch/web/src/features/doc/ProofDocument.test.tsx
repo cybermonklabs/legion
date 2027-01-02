@@ -13,7 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { Link } from "react-router-dom";
 import { fileVersion } from "../../__tests__/document-rows";
-import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { fakeDocumentRuntime, runtimeWithBlocks } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -1580,22 +1580,6 @@ const WHOLE_BLOCK = "2a7f1c90-7d5e-4a21-9b3c-6f0e5d4c3b2a";
 const OTHER_BLOCK = "2a7f1c90-0000-4000-8000-000000000000";
 const SHORT_BLOCK = "2a7f1c90";
 
-function runtimeWithBlocks(blockIds: readonly string[]): FakeDocumentRuntime {
-  const fake = fakeDocumentRuntime({ text: "The live document" });
-  const createEditor = fake.runtime.createEditor;
-  return {
-    ...fake,
-    runtime: {
-      ...fake.runtime,
-      createEditor: async (root, options) => {
-        const handle = await createEditor(root, options);
-        root.innerHTML = blockIds.map((id) => `<p data-block-id="${id}">a block</p>`).join("");
-        return handle;
-      },
-    },
-  };
-}
-
 test("ProofDocument focuses the whole block a hash names short and replaces the address with it", async () => {
   const originalHash = window.location.hash;
   window.history.replaceState({ idx: 3 }, "", `#b-${SHORT_BLOCK}`);
@@ -1669,6 +1653,123 @@ test("a link that names the whole block brings a document opened by the short on
     await userEvent.click(link);
     expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK, WHOLE_BLOCK]);
   } finally {
+    window.history.replaceState(null, "", originalHash || "/");
+    view.unmount();
+  }
+});
+
+test("Back to a block address the document already followed zooms to it with no second highlight", async () => {
+  const originalHash = window.location.hash;
+  window.history.replaceState(null, "", "/");
+  const { editors, sync, view } = renderProofDocument({
+    fake: runtimeWithBlocks([WHOLE_BLOCK]),
+  });
+  const visit = async (entry: { idx: number; key: string }, address: string) => {
+    await act(async () => {
+      window.history.replaceState({ ...entry, usr: null }, "", address);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+  };
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await visit({ idx: 1, key: "linked" }, `/#b-${WHOLE_BLOCK}`);
+    await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
+    await visit({ idx: 2, key: "whole" }, "/");
+    await waitFor(() => expect(editors[0]?.zoomed).toBeNull());
+    await visit({ idx: 1, key: "linked" }, `/#b-${WHOLE_BLOCK}`);
+    await waitFor(() => expect(editors[0]?.zoomed).toBe(WHOLE_BLOCK));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]);
+  } finally {
+    window.history.replaceState(null, "", originalHash || "/");
+    view.unmount();
+  }
+});
+
+test("Back to a short block address the document already followed and named in full zooms to it with no second highlight", async () => {
+  const originalHash = window.location.hash;
+  window.history.replaceState(null, "", "/");
+  const { editors, sync, view } = renderProofDocument({
+    fake: runtimeWithBlocks([WHOLE_BLOCK]),
+  });
+  const visit = async (entry: { idx: number; key: string }, address: string) => {
+    await act(async () => {
+      window.history.replaceState({ ...entry, usr: null }, "", address);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+  };
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await visit({ idx: 1, key: "linked" }, `/#b-${SHORT_BLOCK}`);
+    await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
+    expect(window.location.hash).toBe(`#b-${WHOLE_BLOCK}`);
+    await visit({ idx: 2, key: "whole" }, "/");
+    await waitFor(() => expect(editors[0]?.zoomed).toBeNull());
+    await visit({ idx: 1, key: "linked" }, `/#b-${WHOLE_BLOCK}`);
+    await waitFor(() => expect(editors[0]?.zoomed).toBe(WHOLE_BLOCK));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]);
+  } finally {
+    window.history.replaceState(null, "", originalHash || "/");
+    view.unmount();
+  }
+});
+
+test("a saved version's margin is not filtered by the live zoom, and the live document's margin is again", async () => {
+  const originalHash = window.location.hash;
+  window.history.replaceState(null, "", `/#b-${WHOLE_BLOCK}`);
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "Historical document",
+    named: false,
+    number: 1,
+    summary: null,
+  });
+  const { editors, margin, rerender, sync, view } = renderProofDocument({
+    fake: runtimeWithBlocks([WHOLE_BLOCK]),
+    queryClient,
+  });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors[0]?.zoomed).toBe(WHOLE_BLOCK));
+    await waitFor(() => expect(margin.current?.zoomFilter).toBeDefined());
+    rerender({ version: 1 });
+    await within(view.container).findByTestId("version-view");
+    expect(margin.current?.zoomFilter).toBeUndefined();
+    rerender({ version: undefined });
+    await waitFor(() => expect(margin.current?.zoomFilter).toBeDefined());
+  } finally {
+    window.history.replaceState(null, "", originalHash || "/");
+    view.unmount();
+  }
+});
+
+test("a zoomed document whose editor is torn down keeps the margin waiting for the address's zoom", async () => {
+  const originalHash = window.location.hash;
+  window.history.replaceState(null, "", `/#b-${WHOLE_BLOCK}`);
+  const { editors, margin, refuse, sync, view } = renderProofDocument({
+    fake: runtimeWithBlocks([WHOLE_BLOCK]),
+  });
+  const refusedRead = spyOn(api, "getArtifactText");
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors[0]?.zoomed).toBe(WHOLE_BLOCK));
+    await waitFor(() => expect(margin.current?.zoomFilter?.shows(WHOLE_BLOCK, null)).toBe(true));
+    refusedRead.mockRejectedValue(new ApiError(409, { code: "DOC_SCHEMA", error: "Refused." }));
+    act(() => refuse());
+    await waitFor(() => expect(editors[0]?.destroyed).toBe(true));
+    expect(margin.current?.zoomFilter?.shows(WHOLE_BLOCK, null)).toBe(false);
+  } finally {
+    refusedRead.mockRestore();
     window.history.replaceState(null, "", originalHash || "/");
     view.unmount();
   }

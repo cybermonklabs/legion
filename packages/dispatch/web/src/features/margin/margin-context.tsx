@@ -167,6 +167,10 @@ interface HeldCompose extends DocumentCompose {
   readonly open: OpenCompose | undefined;
 }
 
+export interface ZoomFilter {
+  shows(blockId: string | null, markId: string | null): boolean;
+}
+
 interface MarginContextValue {
   anchorRefusal: AnchorRefusal | undefined;
   blockFilterId: string | undefined;
@@ -181,6 +185,7 @@ interface MarginContextValue {
   composeForMark(request: MarkComposeRequest): Promise<void>;
   composes: ReadonlyMap<string, DocumentCompose>;
   documentBridge: DocumentBridge | undefined;
+  zoomFilter: ZoomFilter | undefined;
   filterToBlock(blockId: string): void;
   focusBlock(blockId: string): void;
   focusItemForMark(markId: string): void;
@@ -195,6 +200,7 @@ interface MarginContextValue {
   selectItem(id: string): void;
   selectedItemId: string | undefined;
   setBlockPlacements(placements: ReadonlyMap<string, MarkPlacement>): void;
+  setZoomFilter(filter: ZoomFilter | undefined): void;
   setHoveredItemId(id: string | undefined): void;
   setMarkItemIds(markItemIds: ReadonlyMap<string, string>): void;
   setMarkPlacements(placements: ReadonlyMap<string, MarkPlacement>): void;
@@ -217,6 +223,7 @@ const MarginContext = createContext<MarginContextValue>({
   composeForMark: unavailableMargin,
   composes: new Map(),
   documentBridge: undefined,
+  zoomFilter: undefined,
   filterToBlock: unavailableMargin,
   focusBlock: unavailableMargin,
   focusItemForMark: unavailableMargin,
@@ -231,6 +238,7 @@ const MarginContext = createContext<MarginContextValue>({
   selectItem: unavailableMargin,
   selectedItemId: undefined,
   setBlockPlacements: unavailableMargin,
+  setZoomFilter: unavailableMargin,
   setHoveredItemId: unavailableMargin,
   setMarkItemIds: unavailableMargin,
   setMarkPlacements: unavailableMargin,
@@ -286,6 +294,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   const [blockFilterId, setBlockFilterId] = useState<string>();
   const [blockPlacements, setBlockPlacements] = useState(NO_PLACEMENTS);
   const [documentBridge, setDocumentBridge] = useState<DocumentBridge>();
+  const [zoomFilter, setZoomFilter] = useState<ZoomFilter>();
   const [focusRequest, setFocusRequest] = useState<{ markId: string; seq: number }>();
   const [hoveredItemId, setHoveredItemId] = useState<string>();
   const [hoveredMarkId, setHoveredMarkId] = useState<string>();
@@ -646,6 +655,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       composeFocus,
       composes,
       documentBridge,
+      zoomFilter,
       filterToBlock,
       focusBlock,
       focusItemForMark,
@@ -660,6 +670,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       selectItem: setSelectedItemId,
       selectedItemId,
       setBlockPlacements: publishBlockPlacements,
+      setZoomFilter,
       setHoveredItemId: selectHoveredItem,
       setMarkItemIds,
       setMarkPlacements: publishMarkPlacements,
@@ -677,6 +688,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       composeForMark,
       composes,
       documentBridge,
+      zoomFilter,
       filterToBlock,
       focusBlock,
       focusItemForMark,

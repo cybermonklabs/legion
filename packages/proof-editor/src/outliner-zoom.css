@@ -1,0 +1,81 @@
+.proof-editor .ProseMirror[data-outline-zoomed] > :not([data-outline-zoom-in]),
+.proof-editor .ProseMirror[data-outline-zoomed] [data-outline-zoom-out] {
+  display: none;
+}
+
+.proof-editor .ProseMirror[data-outline-zoomed] [data-outline-depth] {
+  --outline-indent: calc(
+    var(--outline-step) *
+    max(0, var(--outline-depth) - var(--outline-zoom-depth, 0))
+  );
+}
+
+.proof-editor .ProseMirror[data-outline-zoomed] [data-outline-zoom-path] {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  list-style: none;
+}
+
+.proof-editor .ProseMirror[data-outline-zoomed] [data-outline-zoom-path]::before,
+.proof-editor .ProseMirror[data-outline-zoomed] [data-outline-zoom-path]::after,
+.proof-editor .ProseMirror[data-outline-zoomed] [data-outline-zoom-path] > .proof-task-checkbox {
+  display: none;
+}
+
+.proof-editor .ProseMirror[data-outline-zoomed] [data-outline-zoom-row] {
+  --outline-body-offset: 0px;
+  margin-top: 0;
+}
+
+.proof-editor .ProseMirror[data-outline-zoomed] [data-outline-zoom-path] > [data-outline-zoom-in] {
+  --outline-body-offset: 0px;
+}
+
+.proof-editor
+  .ProseMirror[data-outline-zoomed]
+  [data-outline-zoom-row][data-outline-folded]::before {
+  background-color: transparent;
+}
+
+.proof-editor
+  .ProseMirror[data-outline-zoomed]
+  [data-outline-zoom-row][data-outline-foldable]::after {
+  display: none;
+}
+
+.proof-outline-crumbs {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  padding-inline-start: calc(var(--outline-fold-column) + var(--outline-bullet-column));
+  color: var(--color-page-quiet);
+  font-size: var(--text-xs);
+  line-height: var(--outline-control-height);
+  white-space: nowrap;
+}
+
+.proof-outline-crumbs[hidden],
+.proof-outline-crumbs > [hidden] {
+  display: none;
+}
+
+.proof-outline-crumbs a {
+  flex: 0 1 auto;
+  min-width: 0.75rem;
+  max-width: 14rem;
+  overflow: hidden;
+  color: inherit;
+  text-decoration: underline;
+  text-overflow: ellipsis;
+}
+
+.proof-outline-crumbs > span {
+  flex-shrink: 0;
+}
+
+.proof-outline-crumbs a:last-of-type {
+  flex-shrink: 0.25;
+}

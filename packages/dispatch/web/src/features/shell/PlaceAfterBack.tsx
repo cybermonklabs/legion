@@ -31,9 +31,11 @@ interface Landing {
 
 let cameBackTo: string | undefined;
 
-function entryNow(): string | undefined {
-  const { idx, key } = window.history.state ?? {};
-  return idx === undefined ? undefined : `${idx} ${key}`;
+export function entryNow(): string | undefined {
+  const state: unknown = window.history.state;
+  if (typeof state !== "object" || state === null || !("idx" in state) || state.idx === undefined)
+    return undefined;
+  return `${state.idx} ${"key" in state ? state.key : undefined}`;
 }
 
 export function theReaderCameBack(): boolean {

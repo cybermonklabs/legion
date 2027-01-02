@@ -17,6 +17,7 @@ import { isListTabExit } from "./list-tab-exit";
 import {
   canFold,
   changeRowFolds,
+  foldHides,
   outlineFoldsKey,
   toggleFold,
   visibleSiblings,
@@ -24,6 +25,7 @@ import {
 import { moveDirection } from "./outliner-keys";
 import { firstChildRow, OUTLINE_ROW_ATTR, outlineRowAt } from "./outliner-row-types";
 import { moveSelectedOutline, sectionEnd, selectedOutlineNodes } from "./outliner-structure";
+import { zoomKeepsRow } from "./outliner-zoom";
 import { readThePage } from "./progressive-build";
 import { asElement } from "./record-mark-target";
 import { rowKeys } from "./row-keys";
@@ -65,7 +67,6 @@ function select(view: EditorView, rows: readonly DocumentRow[], scroll = false):
 
 function visibleRows(view: EditorView): DocumentRow[] {
   const { state } = view;
-  const folds = outlineFoldsKey.getState(state);
   const block = `[${BLOCK_ID_DOM_ATTR}]`;
   const concealment = `:is([hidden], [${OUTLINE_HIDDEN_ATTR}])`;
   const hidden = new Set(
@@ -75,7 +76,8 @@ function visibleRows(view: EditorView): DocumentRow[] {
     )
   );
   return rowIndex(state.doc).rows.filter(
-    ({ node, pos }) => !folds?.decorations.hides(pos) && !hidden.has(blockIdOf(node))
+    ({ node, pos }) =>
+      zoomKeepsRow(state, pos) && !foldHides(state, pos) && !hidden.has(blockIdOf(node))
   );
 }
 
@@ -133,7 +135,7 @@ function editRow(view: EditorView, row: DocumentRow): void {
       ? undefined
       : Selection.findFrom(doc.resolve(pos + 1), 1, true)?.$from.end();
   if (inside === undefined || inside >= pos + node.nodeSize) return;
-  if (outlineFoldsKey.getState(view.state)?.decorations.hides(inside)) return;
+  if (foldHides(view.state, inside)) return;
   const tr = view.state.tr.setSelection(TextSelection.create(doc, inside));
   view.dispatch(setRowSelection(tr, []).setMeta("addToHistory", false).scrollIntoView());
   view.focus();

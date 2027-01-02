@@ -16,6 +16,7 @@ import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
+import { fragmentDiff, isInlineChange } from "./fragment-diff";
 import { firstChildRow, outlineRowAt, ownsOutlineRows } from "./outliner-row-types";
 import { hasOutlineRows } from "./outliner-rows";
 import {
@@ -25,8 +26,10 @@ import {
   type SiblingView,
   sectionEnd,
 } from "./outliner-structure";
+import { type ZoomRange, zoomActive, zoomedRange, zoomKeepsRow } from "./outliner-zoom";
 import { BUILD_BATCH_META, domObserverOf } from "./progressive-build";
 import { selectedRows, setRowSelection } from "./row-selection";
+import { syncSkipsViewState } from "./sync-view-states";
 
 interface FoldRange {
   from: number;
@@ -54,7 +57,6 @@ type FoldChange =
   | { finish: true };
 const noPendingFolds: ReadonlySet<string> = new Set();
 export const outlineFoldsKey = new PluginKey<FoldState>("outline-folds");
-const guardedSyncViews = new WeakSet<Plugin>();
 const readerFoldStores = new WeakMap<EditorView, OutlineFoldStore>();
 
 function firstFoldedChild(node: Node, outlined: boolean): number | undefined {
@@ -299,20 +301,10 @@ function foldDecorations(doc: Node, hidden: readonly (readonly OutlineNode[])[])
 function keptFolds(tr: Transaction, previous: FoldState, before: Node): FoldState | undefined {
   const after = tr.doc;
   let kept = previous;
-  const from = tr.docChanged ? before.content.findDiffStart(after.content) : null;
-  const end = from === null ? null : before.content.findDiffEnd(after.content);
-  if (from !== null && end !== null) {
-    const overlap = Math.max(from - Math.min(end.a, end.b), 0);
-    const to = end.a + overlap;
-    const toAfter = end.b + overlap;
-    const $from = before.resolve(from);
-    const $fromAfter = after.resolve(from);
-    const inline =
-      $from.parent.isTextblock &&
-      $from.sameParent(before.resolve(to)) &&
-      $fromAfter.parent.isTextblock &&
-      $fromAfter.sameParent(after.resolve(toAfter)) &&
-      blockIdOf($fromAfter.parent) === blockIdOf($from.parent);
+  const diff = tr.docChanged ? fragmentDiff(before.content, after.content) : null;
+  if (diff !== null) {
+    const { start: from, endA: to, endB: toAfter } = diff;
+    const inline = isInlineChange(before, after, from, to, toAfter);
     if (!inline && !outsideEveryFold(previous.ends, from, to)) return undefined;
     let moves = false;
     for (const at of previous.ends.values()) moves ||= at > from;
@@ -359,13 +351,65 @@ function grownByBatch(
   return grown;
 }
 
+const shownByZoom = new WeakMap<
+  FoldState,
+  {
+    readonly row: number;
+    readonly from: number;
+    readonly to: number;
+    readonly shown: DecorationSet;
+  }
+>();
+
+function zoomOpening(zoom: ZoomRange | undefined, fold: number): ZoomRange | undefined {
+  return zoom !== undefined && (fold === zoom.row || fold < zoom.from) ? zoom : undefined;
+}
+
+function zoomOpens(zoom: ZoomRange | undefined, fold: number, from: number, to: number): boolean {
+  const opening = zoomOpening(zoom, fold);
+  return opening !== undefined && from < opening.to && to > opening.from;
+}
+
+function shownFolds(state: EditorState): DecorationSet {
+  const folds = outlineFoldsKey.getState(state);
+  if (folds === undefined) return DecorationSet.empty;
+  const zoom = zoomedRange(state);
+  if (zoom === undefined) return folds.decorations;
+  const cached = shownByZoom.get(folds);
+  if (cached?.row === zoom.row && cached.from === zoom.from && cached.to === zoom.to)
+    return cached.shown;
+  let opened = false;
+  const hidden: OutlineNode[][] = [];
+  const outlined = hasOutlineRows(state);
+  for (const [pos, holds] of folds.folds) {
+    const end = folds.ends.get(pos) ?? foldEnd(state.doc, pos, outlined);
+    const blocks = hiddenBlocks(state.doc, pos, holds, outlined, end);
+    const kept = blocks.filter(
+      (block) => !zoomOpens(zoom, pos, block.pos, block.pos + block.node.nodeSize)
+    );
+    opened ||= kept.length !== blocks.length;
+    hidden.push(kept);
+  }
+  const shown = opened ? foldDecorations(state.doc, hidden) : folds.decorations;
+  shownByZoom.set(folds, { row: zoom.row, from: zoom.from, to: zoom.to, shown });
+  return shown;
+}
+
+export function foldHides(state: EditorState, pos: number): boolean {
+  const shown = shownFolds(state);
+  if (shown instanceof FoldDecorations) return shown.hides(pos);
+  return shown.find(pos, pos).some((hidden) => hidden.from <= pos && pos < hidden.to);
+}
+
 export function visibleSiblings(state: EditorState): SiblingView {
   const folds = outlineFoldsKey.getState(state)?.folds;
+  const zoom = zoomedRange(state);
   const hidden = new Set<number>();
   for (const [fold, holds] of folds ?? []) {
     if (!holds) continue;
-    for (const block of hiddenBlocks(state.doc, fold, holds, hasOutlineRows(state)))
-      hidden.add(block.pos);
+    for (const block of hiddenBlocks(state.doc, fold, holds, hasOutlineRows(state))) {
+      if (!zoomOpens(zoom, fold, block.pos, block.pos + block.node.nodeSize)) hidden.add(block.pos);
+    }
   }
   return { hidden: (pos) => hidden.has(pos), folded: (pos) => folds?.has(pos) ?? false };
 }
@@ -659,7 +703,7 @@ export const outlinerFoldsPlugin = $prose(
           decorations: noHiddenBlocks,
           pending: noPendingFolds,
         }),
-        apply(tr, previous, oldState) {
+        apply(tr, previous, oldState, newState) {
           const change = tr.getMeta(outlineFoldsKey) as FoldChange | undefined;
           if (!tr.docChanged && !tr.selectionSet && !change) return previous;
           const batch = !change && tr.getMeta(BUILD_BATCH_META) === true;
@@ -729,7 +773,10 @@ export const outlinerFoldsPlugin = $prose(
           }
           const reveal = change && "reveal" in change ? change.reveal : undefined;
           const caret =
-            tr.selection.empty && (tr.selectionSet || tr.docChanged || restoring || finishing)
+            !zoomActive(newState) &&
+            !zoomActive(oldState) &&
+            tr.selection.empty &&
+            (tr.selectionSet || tr.docChanged || restoring || finishing)
               ? tr.selection.from
               : undefined;
           const kept = new Map<number, ReadonlySet<string> | undefined>();
@@ -780,34 +827,48 @@ export const outlinerFoldsPlugin = $prose(
           };
         },
       },
-      appendTransaction(_transactions, _oldState, state) {
+      appendTransaction(_transactions, oldState, state) {
         const folds = outlineFoldsKey.getState(state);
+        if (!folds?.folds.size) return;
         const rows = selectedRows(state);
-        if (!folds?.folds.size || rows.length === 0) return;
-        const visible = rows.filter(({ pos }) => !folds.decorations.hides(pos));
-        if (visible.length === rows.length) return;
-        return setRowSelection(state.tr, visible).setMeta("addToHistory", false);
+        const visible = rows.filter(({ pos }) => !foldHides(state, pos));
+        const trimming = visible.length < rows.length;
+        const zoomed = zoomActive(oldState) || zoomActive(state);
+        if (trimming && (!zoomed || visible.length > 0))
+          return setRowSelection(state.tr, visible).setMeta("addToHistory", false);
+        if (!zoomed) return;
+        const { anchor, head } = state.selection;
+        const hidden = [head, anchor].find((pos) => foldHides(state, pos));
+        if (hidden === undefined)
+          return trimming
+            ? setRowSelection(state.tr, visible).setMeta("addToHistory", false)
+            : null;
+        const hides = (pos: number) => foldHides(state, pos) || !zoomKeepsRow(state, pos);
+        const zoom = zoomedRange(state);
+        for (const [pos, holds] of folds.folds) {
+          if (hides(pos)) continue;
+          const blocks = hiddenBlocks(
+            state.doc,
+            pos,
+            holds,
+            hasOutlineRows(state),
+            folds.ends.get(pos)
+          );
+          const hidesSelection = blocks.some(({ node, pos: at }) => {
+            const end = at + node.nodeSize;
+            return hidden >= at && hidden < end && !zoomOpens(zoom, pos, at, end);
+          });
+          if (!hidesSelection) continue;
+          const node = state.doc.nodeAt(pos);
+          if (node === null) continue;
+          const selection = selectionOnFold(state.doc, pos, node, false, hides);
+          if (!selection.eq(state.selection))
+            return state.tr.setSelection(selection).setMeta("addToHistory", false);
+        }
+        if (trimming) return setRowSelection(state.tr, visible).setMeta("addToHistory", false);
       },
       view(view) {
-        const sync = ySyncPluginKey.get(view.state);
-        const createSyncView = sync?.spec.view;
-        if (sync && createSyncView && !guardedSyncViews.has(sync)) {
-          guardedSyncViews.add(sync);
-          sync.spec.view = (editor) => {
-            const synced = createSyncView(editor);
-            return {
-              ...synced,
-              update(updated, previous) {
-                if (
-                  updated.state.doc === previous.doc &&
-                  outlineFoldsKey.getState(updated.state) !== outlineFoldsKey.getState(previous)
-                )
-                  return;
-                synced.update?.(updated, previous);
-              },
-            };
-          };
-        }
+        syncSkipsViewState(view, outlineFoldsKey);
         return {
           update(updated) {
             drawWholeSelectionAtText(updated);
@@ -831,7 +892,9 @@ export const outlinerFoldsPlugin = $prose(
         },
         decorations: (state) => {
           const set = outlineFoldsKey.getState(state)?.decorations;
-          return set && (set.top.length > 0 || set.nested !== DecorationSet.empty) ? set : null;
+          return set && (set.top.length > 0 || set.nested !== DecorationSet.empty)
+            ? shownFolds(state)
+            : null;
         },
         handleDOMEvents: {
           beforematch(view, event) {

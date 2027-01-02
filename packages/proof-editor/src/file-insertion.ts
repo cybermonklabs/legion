@@ -15,6 +15,7 @@ import {
   ySyncPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
+import { PENDING_PICTURE_SETTLE_META } from "./picture-settle-meta";
 import { dispatchAsOwnUndoStep, separateUndoStep } from "./shared-undo";
 
 export interface PendingPicture {
@@ -148,8 +149,6 @@ export const fileIntakePlugin = $prose(
       },
     })
 );
-
-export const PENDING_PICTURE_SETTLE_META = "pending-picture-settle";
 
 function picturePositions(doc: Node, address: string): number[] {
   const positions: number[] = [];
