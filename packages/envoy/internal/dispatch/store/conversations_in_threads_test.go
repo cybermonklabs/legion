@@ -10,7 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const conversationsVersion = 20270102062003
+const (
+	conversationsVersion     = 20270102062003
+	conversationsLastVersion = 20270102062005
+)
 
 func writeConversation(t *testing.T, database *store.Store, statement string, args ...any) {
 	t.Helper()
@@ -58,7 +61,7 @@ func TestDismissedConversationsMoveIntoThreads(t *testing.T) {
 	}
 	older := queryOne[[]string](t, ctx, database, "the older rows", `select array_agg(to_jsonb(d)::text order by d.comment_id) from user_agent_comment_thread_dismissed d`)
 	threads := queryOne[[]string](t, ctx, database, "the threads", `select array_agg((to_jsonb(u) || '{"agent_session_id":null}')::text order by u.thread_id) from user_threads u`)
-	if err := database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, conversationsLastVersion); err != nil {
 		t.Fatal(err)
 	}
 

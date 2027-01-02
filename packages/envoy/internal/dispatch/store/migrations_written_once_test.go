@@ -97,6 +97,7 @@ var writtenAgain = map[string]string{
 	"function dispatch_viewer_parties":                               "the first one gives fewer names of a reader, and no row keeps what it answered",
 	"function dispatch_viewer_projects":                              "the first one gives a reader no mark for the rows of every project, and a row keeps only whether the list holds the project of its writer's session, which the mark never is",
 	"function messages_row_security_stamp":                           "the first one names fewer readers of a message to an agent that its writer may not see, and nobody writes one before a project is private or a person is limited",
+	"function messages_row_security_propagate":                       "the first one also passes a message's keys on to user_agent_thread_dismissed, which the releases before still read, and the later one only leaves that out",
 	"function dispatch_privacy_active":                               "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
 	"function dispatch_session_reader_person":                        "the first one gives a session no reader, and a row that it stamped stays closed to a limited person",
 	"function dispatch_session_hidden":                               "no row keeps what the first one answered, and only for a limited member does the later one hide more",

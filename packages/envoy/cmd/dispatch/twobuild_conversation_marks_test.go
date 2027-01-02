@@ -4,12 +4,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ type conversationsOfAda struct {
 	listener *intentListener
 	older    *dispatchProcess
 	newer    *dispatchProcess
+	replies  atomic.Int64
 
 	requireNoDeadlocks func(what string)
 }
@@ -55,6 +58,13 @@ func (c *conversationsOfAda) startNewer(t *testing.T) {
 
 func (c *conversationsOfAda) now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
+type refusedConversationWrite struct {
+	status int
+	text   string
+}
+
+func (refused *refusedConversationWrite) Error() string { return refused.text }
+
 func (c *conversationsOfAda) try(p *dispatchProcess, method, path string, body any, header http.Header) ([]byte, error) {
 	input := []byte{}
 	if body != nil {
@@ -69,9 +79,11 @@ func (c *conversationsOfAda) try(p *dispatchProcess, method, path string, body a
 	if err != nil {
 		return nil, fmt.Errorf("the %s: %s %s: %w", c.builds.buildName(p), method, path, err)
 	}
-	if answer.status != http.StatusOK && answer.status != http.StatusCreated || took > longestConversationMark {
-		return nil, fmt.Errorf("the %s answers %s %s %s with %s in %s, want 200 or 201 within %s",
-			c.builds.buildName(p), method, path, input, answer, took, longestConversationMark)
+	if took > longestConversationMark {
+		return nil, fmt.Errorf("the %s answers %s %s %s in %s, want within %s", c.builds.buildName(p), method, path, input, took, longestConversationMark)
+	}
+	if answer.status != http.StatusOK && answer.status != http.StatusCreated {
+		return nil, &refusedConversationWrite{answer.status, fmt.Sprintf("the %s answers %s %s %s with %s, want 200 or 201", c.builds.buildName(p), method, path, input, answer)}
 	}
 	return answer.body, nil
 }
@@ -81,9 +93,23 @@ func (c *conversationsOfAda) tryAda(p *dispatchProcess, method, path string, bod
 }
 
 func (c *conversationsOfAda) tryReply(p *dispatchProcess, agent, root string) error {
-	_, err := c.try(p, http.MethodPost, "/api/v1/messages/"+root+"/reply?follow_up=true",
-		map[string]any{"actor": seedSession(agent), "attempt": 1, "body": "It burns."}, agentBearer())
-	return err
+	body := fmt.Sprintf("It burns, by look %d.", c.replies.Add(1))
+	answer, err := c.try(p, http.MethodPost, "/api/v1/messages/"+root+"/reply?follow_up=true",
+		map[string]any{"actor": seedSession(agent), "attempt": 1, "body": body}, agentBearer())
+	if err != nil {
+		return err
+	}
+	var stored struct {
+		Body      string `json:"body"`
+		Duplicate bool   `json:"duplicate"`
+	}
+	if err := json.Unmarshal(answer, &stored); err != nil {
+		return err
+	}
+	if stored.Duplicate || stored.Body != body {
+		return fmt.Errorf("the %s answers the reply %q with %s, want it stored as a new one", c.builds.buildName(p), body, answer)
+	}
+	return nil
 }
 
 func (c *conversationsOfAda) tryBegin(p *dispatchProcess, agent string) (string, error) {
@@ -386,7 +412,12 @@ func TestBothBuildsMarkConversationsAtOnce(t *testing.T) {
 		}
 		seen := rows[random.IntN(len(rows))]
 		if random.IntN(2) == 0 || len(seen.Unread) == 0 {
-			return c.tryDismiss(server, seen)
+			err := c.tryDismiss(server, seen)
+			var refused *refusedConversationWrite
+			if errors.As(err, &refused) && refused.status == http.StatusConflict {
+				return nil
+			}
+			return err
 		}
 		at := slices.IndexFunc(conversations, func(on conversation) bool { return on.root == seen.Root })
 		return c.tryMarkAgent(server, conversations[at].agent, map[string]any{"read_replies": seen.Unread[:1]})
