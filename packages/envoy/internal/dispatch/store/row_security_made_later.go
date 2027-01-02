@@ -27,8 +27,7 @@ func contentBeforeMadeLater() RowSecurityList {
 
 // RowSecurityMadeLaterSQL gives the new table name its keys, their stamp and its policies, and has its
 // parents pass their keys on to it. The key fill takes the table as a step of its own behind those of its
-// parents, since a row that is copied before them has no keys to take. That step is new to a fill that has
-// begun, and the migration pauses such a fill (FillKeysInBackground).
+// parents, since a row that is copied before them has no keys to take.
 func RowSecurityMadeLaterSQL(name, head string) (string, error) {
 	index := slices.Index(contentMadeLater, name)
 	if index < 0 {
@@ -55,12 +54,8 @@ func RowSecurityMadeLaterSQL(name, head string) (string, error) {
 		return "", err
 	}
 	return head + "insert into public.key_fills (table_name) values (" + QuoteLiteral(name) + ") on conflict (table_name) do nothing;\n" +
-		keys.Columns[name] + keys.Grants + passes + stamp + policies + pauseABegunKeyFill, nil
+		keys.Columns[name] + keys.Grants + passes + stamp + policies, nil
 }
-
-const pauseABegunKeyFill = `update public.key_fill_control set paused = true
-where exists (select from public.key_fills where started_at is not null and done_at is distinct from started_at);
-`
 
 // RowSecurityMadeLaterDownSQL takes the keys of the table name, their stamp and its policies away, and
 // has its parents pass their keys on as before.
@@ -113,10 +108,7 @@ const textEditionsKeysHead = `-- 20270101220101_text_editions_keys.up.sql: a row
 -- text_editions. It locks no table that stood before.
 --
 -- The key fill gives the rows their keys that are copied before their comment or their question has any. That is a step of
--- its own, and its row in key_fills is unfinished, so that no build takes the key fill for done before the step has run. A
--- key fill that has begun waits after this file until somebody lets it go on, because nobody watches over a new step of a
--- fill that has ended. A row of key_fills with one time for its start and its end is no begun fill: the migration that made
--- its table stored it.
+-- its own, and its row in key_fills is unfinished, so that no build takes the key fill for done before the step has run.
 set local lock_timeout = '500ms';
 `
 
