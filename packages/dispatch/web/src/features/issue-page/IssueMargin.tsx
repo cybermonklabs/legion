@@ -5,7 +5,6 @@ import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "r
 import { Link } from "react-router-dom";
 import { apiErrorMessage, isAgentListRefilling } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
-import { issuePriority } from "../../components/list/issue-priority";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
 import { ListMoreControl } from "../../components/ShowMore";
@@ -25,6 +24,7 @@ import {
   componentChipIds,
   IssueComponentsLine,
 } from "../issue/IssueComponentsLine";
+import { issuePriority } from "../issue/issue-priority";
 import { stateForIssue } from "../issue/pins";
 import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";

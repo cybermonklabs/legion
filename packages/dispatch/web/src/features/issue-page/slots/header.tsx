@@ -3,7 +3,7 @@ import { memo, type ReactNode } from "react";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { userStateQuery } from "../../../api/queries";
-import { issuePriority } from "../../../components/list/issue-priority";
+import { issuePriority } from "../../issue/issue-priority";
 import { stateForIssue } from "../../issue/pins";
 import { useIssuePriority } from "../../issue/useIssuePriority";
 import { PlannedChanges } from "../../refs/Planned";
