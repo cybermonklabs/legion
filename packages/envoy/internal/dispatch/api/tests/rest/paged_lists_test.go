@@ -148,7 +148,7 @@ var listsPagedByOffsetAlone = []string{
 
 func declaredLists(t *testing.T) map[string]core.ApiRouteForTest {
 	t.Helper()
-	return listsOf(t, api.OpenAPIRoutesForTest(core.ApiV2ForTest, apptest.Composed(false)))
+	return listsOf(t, requestkit.ServedAtForTest(core.ApiV2ForTest, apptest.Table(false)))
 }
 
 func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]core.ApiRouteForTest {
@@ -158,7 +158,7 @@ func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]core.ApiRou
 		if route.Method != http.MethodGet || route.Query == nil || !route.Decoded() {
 			continue
 		}
-		query, err := core.CompileV2Query(route.Query)
+		query, err := route.QuerySchema()
 		if err != nil {
 			t.Fatalf("GET %s: %v", route.Pattern, err)
 		}
