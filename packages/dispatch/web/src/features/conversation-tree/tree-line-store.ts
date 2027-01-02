@@ -14,7 +14,7 @@ import { askSignInAgain, readAfresh } from "../../api/query-client";
 import { newSendKey } from "../../lib/send-key";
 import { endedWithoutVerdict, isKeyOfAnotherRequest } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree, type TreeRow } from "./assemble";
-import { conversationTreeKey, nodeChangedOf } from "./conversation-wire";
+import { conversationTreeKey, needsARevision, nodeChangedOf } from "./conversation-wire";
 import {
   type AnsweredWords,
   answeredEntry,
@@ -26,7 +26,14 @@ import {
   madeRowOf,
   onKeptLinesSignedOut,
 } from "./kept-lines";
-import { isKnownYoung, type KeptSend, keptSend, rowShows, type WhyHeld } from "./kept-send";
+import {
+  doubtLeftBy,
+  type KeptSend,
+  keptSend,
+  namesRevision,
+  rowShows,
+  type WhyHeld,
+} from "./kept-send";
 import { mayBeAnotherRow, mayGoAgain, refusalWords } from "./refused-by-closing";
 import { withAnswered } from "./tree-answered";
 import {
@@ -137,9 +144,12 @@ interface HeldStore extends TreeLineStore {
   readonly end: () => void;
 }
 
-type Answer =
-  | { readonly made: StoredNode | undefined; readonly body: unknown }
-  | { readonly error: unknown };
+interface Refused {
+  readonly error: unknown;
+  readonly sentAt: number;
+}
+
+type Answer = { readonly made: StoredNode | undefined; readonly body: unknown } | Refused;
 
 type IsReadSince = (readAt: number) => boolean;
 
@@ -622,7 +632,8 @@ function createStore(login: string, issueKey: string): HeldStore {
             respondsToAddress(issueKey, line, place.row, tree)
           );
     if (built === undefined) {
-      patch(line.key, { failed: TREE_WORDS.notes.nowhere });
+      if ((page()?.readAt ?? lastReadAt) === 0) doubts.set(line.key, readSinceNow());
+      else patch(line.key, { failed: TREE_WORDS.notes.nowhere });
       return undefined;
     }
     const create = {
@@ -974,11 +985,13 @@ function createStore(login: string, issueKey: string): HeldStore {
       return;
     }
     const startedAt = Date.now();
+    let sentAt = startedAt;
     const goesOn = () => {
       sync();
       const isStillRead = isReadSince && Date.now() - startedAt < READ_COUNTS_MS;
       const now = judged(key, write, isStillRead);
       if ("held" in now || now.go.key !== write.key) throw new HeldBackError();
+      sentAt = Date.now();
     };
     flight(key, true);
     api.send(write.request, { goesOn, key: write.key, login }).then(
@@ -987,7 +1000,7 @@ function createStore(login: string, issueKey: string): HeldStore {
           body: answer,
           made: storedFrom(creating ? kindSentIn(write.request) : line.kind, answer),
         }),
-      (error: unknown) => answered(key, write, creating, { error })
+      (error: unknown) => answered(key, write, creating, { error, sentAt })
     );
   };
 
@@ -1025,14 +1038,16 @@ function createStore(login: string, issueKey: string): HeldStore {
     });
   };
 
-  const saveBelow = (key: string) => {
-    const waiting = lines().filter(
+  const waitingFor = (key: string) =>
+    lines().filter(
       (each) =>
         (each.parent === key || each.after === key) &&
         each.stored === undefined &&
         !isLive(each.key)
     );
-    for (const each of waiting) save(each.key);
+
+  const saveBelow = (key: string) => {
+    for (const each of waitingFor(key)) save(each.key);
   };
 
   const goOn = (key: string, askedAgain: boolean) => {
@@ -1065,12 +1080,12 @@ function createStore(login: string, issueKey: string): HeldStore {
     key: string,
     frozen: FrozenWrite,
     creating: boolean,
-    error: unknown,
+    { error, sentAt }: Refused,
     askedAgain: boolean
   ) => {
     const outright = refusedOutright(error);
     const changed = nodeChangedOf(error);
-    const isInDoubt = outright && !isKnownYoung(frozen, Date.now());
+    const doubted = outright ? doubtLeftBy(error, frozen, sentAt) : undefined;
     const before = creating ? undefined : (frozen as FrozenEdit).clashed;
     const heldBack = (line: Line): Partial<Line> =>
       changed === undefined
@@ -1095,12 +1110,12 @@ function createStore(login: string, issueKey: string): HeldStore {
       failed: changed === undefined ? why : TREE_WORDS.notes.textChanged,
       unsure: undefined,
       ...(outright ? { [creating ? "create" : "edit"]: undefined, ...heldBack(line) } : {}),
-      doubted: isInDoubt && changed === undefined ? frozen : undefined,
+      doubted: changed === undefined ? doubted : undefined,
       ...(changed === undefined || line.stored === undefined
         ? {}
         : { stored: { ...line.stored, revision: changed.current_revision } }),
       ...(outright &&
-      !isInDoubt &&
+      doubted === undefined &&
       changed !== undefined &&
       !creating &&
       (frozen as FrozenEdit).secondTry !== true
@@ -1126,16 +1141,21 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (!creating) readAfterLoss(key, frozen.key);
   };
 
-  const keyTaken = (key: string, frozen: FrozenWrite, creating: boolean) => {
+  const holdMarked = (
+    key: string,
+    frozen: FrozenWrite,
+    creating: boolean,
+    mark: Pick<FrozenEdit, "mustName" | "reused">
+  ) => {
     retries.delete(key);
-    const reused = { ...frozen, reused: true as const };
+    const marked = { ...frozen, ...mark };
     patch(
       key,
       creating
-        ? { create: reused }
-        : { edit: reused as FrozenEdit, failed: undefined, putBack: undefined }
+        ? { create: marked }
+        : { edit: marked as FrozenEdit, failed: undefined, putBack: undefined }
     );
-    saveOrHold(key, reused);
+    saveOrHold(key, marked);
   };
 
   const edited = (key: string, edit: FrozenEdit | undefined, answer?: unknown) => {
@@ -1143,9 +1163,11 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (edit !== undefined && line !== undefined) page()?.onEdited?.(line, edit, answer);
   };
 
-  const answeredAway = (line: Line, made: StoredNode | undefined, error: unknown) => {
+  const answeredAway = (line: Line, frozen: FrozenWrite | undefined, answer: Answer) => {
     const { key } = line;
     const client = page()?.client;
+    const made = frozen !== undefined && "made" in answer ? answer.made : undefined;
+    const error = "error" in answer ? answer.error : undefined;
     if (client !== undefined && isNotTheirSignIn(error)) void askSignInAgain(client);
     if (made !== undefined) keepMadeRow(login, issueKey, key, made);
     const now = putAwayHere(line, { made });
@@ -1162,7 +1184,11 @@ function createStore(login: string, issueKey: string): HeldStore {
       !landedBefore(error) &&
       !isKeyOfAnotherRequest(error)
     ) {
-      patch(key, { create: undefined });
+      const doubted =
+        frozen === undefined || !("error" in answer)
+          ? undefined
+          : doubtLeftBy(error, frozen, answer.sentAt);
+      patch(key, { create: undefined, doubted });
     }
     page()?.readAgain();
   };
@@ -1176,7 +1202,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const made = creating && "made" in answer ? answer.made : undefined;
     if (putAway.has(key) && line !== undefined) {
       if ("error" in answer || !sameWords(line, frozen)) {
-        answeredAway(line, made, "error" in answer ? answer.error : undefined);
+        answeredAway(line, creating ? frozen : undefined, answer);
         return;
       }
       putAway.delete(key);
@@ -1184,7 +1210,12 @@ function createStore(login: string, issueKey: string): HeldStore {
     const edit = creating ? undefined : line?.edit;
     const held = creating ? (line?.stored === undefined ? line?.create : undefined) : edit;
     const isPutBack = !creating && line?.putBack === frozen.key;
-    if (held?.key !== frozen.key && !isPutBack) {
+    const isStoredAfterAll =
+      made !== undefined &&
+      line !== undefined &&
+      line.stored === undefined &&
+      line.create === undefined;
+    if (held?.key !== frozen.key && !isPutBack && !isStoredAfterAll) {
       if (made !== undefined && made.id === line?.stored?.id) page()?.onCreated?.(key, made);
       const isLeft = line?.stored !== undefined && unsaved(line) && !isLive(key);
       if (askedAgain && line?.edit === undefined) save(key);
@@ -1198,7 +1229,11 @@ function createStore(login: string, issueKey: string): HeldStore {
         return;
       }
       if (isKeyOfAnotherRequest(answer.error)) {
-        keyTaken(key, frozen, creating);
+        holdMarked(key, frozen, creating, { reused: true });
+        return;
+      }
+      if (!creating && needsARevision(answer.error) && !namesRevision(frozen)) {
+        holdMarked(key, frozen, creating, { mustName: true });
         return;
       }
       if (answer.error instanceof HeldBackError) {
@@ -1209,7 +1244,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (!landedBefore(answer.error)) {
         const unanswered = isPutBack && !refusedOutright(answer.error);
         if (unanswered) patch(key, { edit: frozen as FrozenEdit, putBack: undefined });
-        if (!isPutBack || unanswered) failed(key, frozen, creating, answer.error, askedAgain);
+        if (!isPutBack || unanswered) failed(key, frozen, creating, answer, askedAgain);
         else if (askedAgain) save(key);
         return;
       }
@@ -1261,6 +1296,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   };
 
   const remove = (key: string) => {
+    const waiting = waitingFor(key);
     putAway.delete(key);
     clashOnLeave.delete(key);
     storedAt.delete(key);
@@ -1269,6 +1305,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     window.clearTimeout(pauses.get(key));
     window.clearTimeout(retries.get(key)?.timer);
     commit((before) => withoutLine(before, key));
+    for (const each of waiting) save(each.key);
   };
 
   const takeUpEarlier = () => {
@@ -1385,18 +1422,19 @@ function createStore(login: string, issueKey: string): HeldStore {
       }
       if (line?.create === undefined) continue;
       const more = saysMore(line, line.create) || line.kind !== kindSentIn(line.create.request);
-      const next = nextOf(key);
       if (more || isLive(key) || lines().some((each) => each.parent === key)) {
+        const next = nextOf(key);
         keepBesideRow(line, line.create);
+        saveEach(next);
       } else remove(key);
-      saveEach(next);
     }
     for (const [key, isSince] of doubts) {
       if (!isSince(readAt)) continue;
       doubts.delete(key);
       const line = lineOf(key);
-      const frozen = line?.stored === undefined ? line?.create : line.edit;
-      if (frozen !== undefined) save(key, { isReadSince: true, resumed: true });
+      if (line !== undefined && (line.stored === undefined || line.edit !== undefined)) {
+        save(key, { isReadSince: true, resumed: true });
+      }
     }
   };
 

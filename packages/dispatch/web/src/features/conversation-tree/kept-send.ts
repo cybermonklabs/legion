@@ -1,6 +1,7 @@
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 
 import { keyMintedAt, newSendKey } from "../../lib/send-key";
+import { refusedByItsHandler } from "../writes/keyed-write";
 import type { AssembledTree, TreeRow } from "./assemble";
 import {
   type FrozenEdit,
@@ -54,12 +55,29 @@ export function rowShows(
   return holds(edit);
 }
 
-function namesRevision({ request }: FrozenEdit): boolean {
+export function namesRevision({ request }: FrozenWrite): boolean {
   return request.method !== "PATCH" || "words_revision" in Object(request.body);
 }
 
-function anewOver({ request, ...edit }: FrozenEdit, words_revision: string): FrozenEdit {
-  const { sentAs: _, ...sent } = request;
+function underNewKey(write: FrozenWrite, now: number): FrozenWrite {
+  const { sentAs: _, ...request } = write.request;
+  return { ...write, key: newSendKey(), request, triedAt: knownSince(write, now) ?? 0 };
+}
+
+export function doubtLeftBy(
+  error: unknown,
+  write: FrozenWrite,
+  now: number
+): FrozenWrite | undefined {
+  if (!refusedByItsHandler(error)) return write;
+  return isKnownYoung(write, now) ? undefined : underNewKey(write, now);
+}
+
+function anewOver(
+  { mustName: _, request, ...edit }: FrozenEdit,
+  words_revision: string
+): FrozenEdit {
+  const { sentAs: _sentAs, ...sent } = request;
   return {
     ...edit,
     key: newSendKey(),
@@ -88,7 +106,8 @@ function editSend(edit: FrozenEdit, line: Line, state: KeptState): KeptSend {
   if (!isReadSince) return { held: "unread" };
   if (edit.reused === true) return { held: "maybeSaved" };
   const isOver = row !== undefined && edit.over.some((words) => rowHolds(row, words, edit.clashed));
-  if (isKnownYoung(edit, now)) return isOver ? { go: edit } : { held: "changed" };
+  if (edit.mustName !== true && isKnownYoung(edit, now))
+    return isOver ? { go: edit } : { held: "changed" };
   const revision = isOver ? revisionOf(row) : undefined;
   return revision !== undefined && Number(revision) <= 1
     ? { go: anewOver(edit, revision) }

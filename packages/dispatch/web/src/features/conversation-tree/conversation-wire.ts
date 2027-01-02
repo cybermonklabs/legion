@@ -83,6 +83,10 @@ export type NodeOperationsAnswer = NodeOperationsWritten;
 
 const NODE_CHANGED = "NODE_CHANGED";
 
+const PRECONDITION_FAILED = "PRECONDITION_FAILED";
+
+const PRECONDITION_REQUIRED = "PRECONDITION_REQUIRED";
+
 const REQUIREMENT_HAS_CHECKS = "REQUIREMENT_HAS_CHECKS";
 
 function refusalBody(error: unknown, code: string): Readonly<Record<string, unknown>> | undefined {
@@ -96,14 +100,19 @@ function isString(value: unknown): value is string {
 export function nodeChangedOf(
   error: unknown
 ): Partial<Pick<NodeChangedBody, "node" | "current_revision">> | undefined {
-  const body = refusalBody(error, NODE_CHANGED);
+  const body = refusalBody(error, NODE_CHANGED) ?? refusalBody(error, PRECONDITION_FAILED);
   if (body === undefined) return undefined;
-  const { current_revision, current_words_revision, node } = body;
-  const current = isString(current_revision) ? current_revision : current_words_revision;
+  const { current, current_revision, current_words_revision, node } = body;
+  const words_revision: unknown = Reflect.get(Object(current), "words_revision");
+  const revision = [current_revision, current_words_revision, words_revision].find(isString);
   return {
-    ...(isString(current) ? { current_revision: current } : {}),
+    ...(revision === undefined ? {} : { current_revision: revision }),
     ...(isString(node) ? { node } : {}),
   };
+}
+
+export function needsARevision(error: unknown): boolean {
+  return refusalBody(error, PRECONDITION_REQUIRED) !== undefined;
 }
 
 export function hasChecksOf(

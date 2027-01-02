@@ -6,6 +6,7 @@ import {
 import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
 import { type Query, QueryObserver, type QueryObserverResult } from "@tanstack/react-query";
 
+import { ApiError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import { newSendKey } from "../../lib/send-key";
 import { type AssembledTree, assembleTree } from "./assemble";
@@ -58,9 +59,11 @@ const STEPS = [
   "day",
   "end the first address",
   "fail the read",
+  "have edits name a revision",
   "hear",
   "hide",
   "hour",
+  "leave the line",
   "leave the outline and come back",
   "load again",
   "load again from the cache",
@@ -73,7 +76,10 @@ const STEPS = [
   "read",
   "read",
   "read late",
+  "refuse it before the key",
+  "refuse the read",
   "remove",
+  "remove in another tab",
   "somebody writes",
   "somebody writes the same",
   "take it back",
@@ -152,16 +158,30 @@ async function turns(count = 12): Promise<void> {
   for (let turn = 0; turn < count; turn += 1) await Promise.resolve();
 }
 
-const refusal = (status: number, code: string, more: object = {}) =>
-  Response.json({ code, error: code, ...more }, { status });
+const NAMES_THE_KEY = { [IDEMPOTENCY_KEY_HEADER]: "named" };
+
+const refusal = (status: number, code: string, more: object = {}, headers = NAMES_THE_KEY) =>
+  Response.json({ code, error: code, ...more }, { headers, status });
+
+const BEFORE_THE_KEY = "FORBIDDEN";
+const refusedBeforeTheKey = (status = 403, code = BEFORE_THE_KEY) =>
+  refusal(status, code, {}, {} as never);
 
 function serverOf(faults: string[]) {
   const rows = new Map<string, Row>();
-  const keys = new Map<string, { readonly answer: string; readonly asked: Asked; at: number }>();
+  const keys = new Map<
+    string,
+    {
+      readonly answer: Response;
+      readonly asked: Asked;
+      readonly at: number;
+      readonly id?: string;
+    }
+  >();
   const may = new Map<string, number>();
   const held = new Set<string>();
   const written: string[] = [];
-  const state = { closed: false, ended: false, reused: false };
+  const state = { closed: false, ended: false, namesRevisions: false, reused: false };
 
   const effect = (sentAs: LineKind, text: string, row: Row | undefined) => {
     const what = `${sentAs}: ${text}`;
@@ -179,12 +199,18 @@ function serverOf(faults: string[]) {
     if (first !== undefined && Date.now() - first.at < DAY) {
       const { body, method, path } = first.asked;
       if (body === asked.body && method === asked.method && path === asked.path) {
-        return Response.json(JSON.parse(first.answer));
+        return first.answer.clone();
       }
       state.reused = true;
       return refusal(422, IDEMPOTENCY_KEY_REUSED);
     }
-    if (state.closed) return refusal(409, "ISSUE_CLOSED");
+    const refuse = (...why: Parameters<typeof refusal>) => {
+      const answer = refusal(...why);
+      const isReleased = asked.path.endsWith("/node-operations");
+      if (!isReleased) keys.set(asked.key, { answer: answer.clone(), asked, at: Date.now() });
+      return answer;
+    };
+    if (state.closed) return refuse(409, "ISSUE_CLOSED");
     const sent: SentBody = JSON.parse(asked.body);
     const { ops = [] } = sent;
     const text = wordsOf(sent);
@@ -198,9 +224,17 @@ function serverOf(faults: string[]) {
       if (row === undefined) return refusal(404, "NOT_FOUND");
       const now = String(row.revision);
       const over = [...ops.map(({ revision }) => revision), sent.words_revision];
+      const isStrict =
+        state.namesRevisions && !isNode(sentAs) && !asked.path.startsWith("/api/v1/");
+      if (isStrict && sent.words_revision === undefined) {
+        return refuse(428, "PRECONDITION_REQUIRED");
+      }
       if (over.some((each) => each !== undefined && each !== now)) {
+        if (isStrict) {
+          return refuse(409, "PRECONDITION_FAILED", { current: { words_revision: now } });
+        }
         const current = isNode(sentAs) ? "current_revision" : "current_words_revision";
-        return refusal(409, "NODE_CHANGED", { [current]: now });
+        return refuse(409, "NODE_CHANGED", { [current]: now });
       }
     }
     if (row?.text !== text) effect(sentAs, text, row);
@@ -218,8 +252,9 @@ function serverOf(faults: string[]) {
     const answer = isNode(sentAs)
       ? { nodes: [{ address: `dispatch://${STORED[sentAs]}/${id}`, revision }] }
       : { id, ...(isCreate ? {} : { words_revision: revision }) };
-    keys.set(asked.key, { answer: JSON.stringify(answer), asked, at: Date.now() });
-    return Response.json(answer);
+    const stored = Response.json(answer);
+    keys.set(asked.key, { answer: stored.clone(), asked, at: Date.now(), id });
+    return stored;
   };
 
   const tree = () => {
@@ -246,7 +281,7 @@ function serverOf(faults: string[]) {
       ),
     ];
   };
-  return { handle, held, may, rows, state, tree, written };
+  return { handle, held, keys, may, rows, state, tree, written };
 }
 
 type Server = ReturnType<typeof serverOf>;
@@ -370,11 +405,13 @@ function openPage(server: Server, cached?: { readonly at: number; readonly nodes
     hear: () => heard[0]?.(new StorageEvent("storage", { key: keptLinesEntry(READER.id, KEY) })),
     lines,
     query: (): Query | undefined => client.getQueryCache().find({ queryKey }),
-    read: async (how: "fail" | "late" | "now") => {
+    read: async (how: "fail" | "late" | "now" | "refuse") => {
       if (reads.length === 0) void client.refetchQueries({ queryKey });
       await turns();
       const read = reads.shift();
       if (how === "fail") read?.reject(new TypeError("Failed to fetch"));
+      else if (how === "refuse")
+        read?.reject(new ApiError(403, { code: "FORBIDDEN", error: "No." }));
       else if (read !== undefined) {
         seenAt = how === "late" ? read.at : Date.now();
         read.resolve(how === "late" ? read.nodes : server.tree());
@@ -389,7 +426,7 @@ function openPage(server: Server, cached?: { readonly at: number; readonly nodes
 async function walk(start: Start, steps: readonly Step[]) {
   resetTreeLineStores();
   window.localStorage.clear();
-  const { age, arrived, beside, kind, what } = start;
+  const { age, arrived, beside, by, kind, what } = start;
   const begunAt = Date.now();
   const faults: string[] = [];
   const said: string[] = [];
@@ -481,12 +518,21 @@ async function walk(start: Start, steps: readonly Step[]) {
     here()
       .lines.snapshot()
       .lines.find((line) => line.key === of);
+  const isHolding = () => {
+    const line = lineOf();
+    return line !== undefined && line.stored === undefined && line.unsure !== true;
+  };
+  let isDraft = false;
   const closeAll = () => {
     allArrive();
+    isDraft ||= !isHolding() && lineOf(second.key)?.create === undefined;
     for (const page of pages.splice(0)) page.close();
+    pending.length = 0;
   };
+  const rowId = () => (isEdit ? ROW : (server.keys.get(askedBy(kept).key)?.id ?? ""));
+  const mayChange = isEdit || by !== "an earlier page";
   const somebody = (text: string) => {
-    const row = server.rows.get(ROW);
+    const row = mayChange ? server.rows.get(rowId()) : undefined;
     if (row === undefined || row.text === text) return;
     troubled = true;
     server.held.add(text);
@@ -505,9 +551,10 @@ async function walk(start: Start, steps: readonly Step[]) {
     jest.setSystemTime(Date.now() + ms);
   };
   const answerOf = (asked: Pending) => asked.arrived ?? server.handle(asked);
+  const lineShown = () => (isRemoved || here().snapshot().readAt === 0 ? undefined : lineOf());
   const writeAnew = (text: string, change: (line: Line) => void) => {
-    const line = lineOf();
-    if (line === undefined || isRemoved) return;
+    const line = lineShown();
+    if (line === undefined) return;
     troubled = true;
     allow(text, line.stored === undefined ? line.kind : kindStoredAs(line.stored));
     here().show(key);
@@ -522,6 +569,15 @@ async function walk(start: Start, steps: readonly Step[]) {
     if (outcome instanceof Error) asked.answer.reject(outcome);
     else asked.answer.resolve(outcome);
   };
+  const isBeforeTheKey = ({ failed }: Line) => failed === BEFORE_THE_KEY;
+  const sendWaiting = () => {
+    const { lines, snapshot } = here();
+    if (server.state.closed || snapshot().readAt === 0) return;
+    for (const line of lines.snapshot().lines) {
+      const isLeft = isDraft && line.key === second.key;
+      if (refusedByClosing(line) || isBeforeTheKey(line) || isLeft) lines.leave(line.key);
+    }
+  };
   const lost = new TypeError("Failed to fetch");
 
   const act: Record<Step, () => unknown> = {
@@ -533,7 +589,7 @@ async function walk(start: Start, steps: readonly Step[]) {
     },
     answer: () => end(answerOf),
     "change its kind": () => {
-      const line = lineOf();
+      const line = lineShown();
       if (line === undefined || line.stored !== undefined || isNode(line.kind)) return;
       const next = line.kind === "post" ? "question" : "post";
       allow(line.text, next);
@@ -545,17 +601,34 @@ async function walk(start: Start, steps: readonly Step[]) {
       troubled = true;
     },
     cut: () => end(() => lost),
+    "refuse it before the key": () => {
+      troubled = true;
+      end((asked) => {
+        if (asked.arrived !== undefined) return asked.arrived;
+        const isNameless = asked.method === "PATCH" && !asked.body.includes("words_revision");
+        return server.state.namesRevisions && isNameless
+          ? refusedBeforeTheKey(428, "PRECONDITION_REQUIRED")
+          : refusedBeforeTheKey();
+      });
+    },
+    "leave the line": () => {
+      if (here().snapshot().readAt > 0) here().lines.leave(key);
+    },
     day: () => pass(DAY),
     "end the first address": () => {
       server.state.ended = true;
     },
     "fail the read": () => Promise.all(pages.map((page) => page.read("fail"))),
+    "have edits name a revision": () => {
+      allArrive();
+      server.state.namesRevisions = true;
+    },
     hear: () => {
       for (const page of pages) page.hear();
     },
     hide: () => {
-      const row = server.rows.get(ROW);
-      if (!isEdit || row === undefined) return;
+      const row = mayChange ? server.rows.get(rowId()) : undefined;
+      if (row === undefined) return;
       troubled = true;
       row.hidden = !row.hidden;
     },
@@ -584,8 +657,7 @@ async function walk(start: Start, steps: readonly Step[]) {
     "open the issue": () => {
       allArrive();
       server.state.closed = false;
-      const line = lineOf();
-      if (line !== undefined && refusedByClosing(line)) here().lines.leave(key);
+      sendWaiting();
     },
     press: () => {
       const line = lineOf();
@@ -597,22 +669,28 @@ async function walk(start: Start, steps: readonly Step[]) {
     "put back": () => somebody(OLD),
     read: () => Promise.all(pages.map((page) => page.read("now"))),
     "read late": () => Promise.all(pages.map((page) => page.read("late"))),
+    "refuse the read": () => Promise.all(pages.map((page) => page.read("refuse"))),
     remove: () => {
       if (lineOf() === undefined || (isEdit && lineOf()?.stored !== undefined)) return;
       isRemoved = true;
       here().lines.remove(key);
     },
+    "remove in another tab": () => {
+      if (beside !== "none" || lineOf() === undefined || lineOf()?.stored !== undefined) return;
+      isRemoved = true;
+      window.localStorage.removeItem(keptLinesEntry(READER.id, KEY));
+    },
     "somebody writes": () => somebody("Somebody's."),
     "somebody writes the same": () => somebody(MINE),
     "take it back": () => {
-      if (!isEdit || lineOf()?.stored === undefined) return;
+      if (!isEdit || lineShown()?.stored === undefined) return;
       mine = OLD;
       writeAnew(OLD, () => here().lines.type(key, OLD));
       server.written.push(OLD);
     },
     wait: () => undefined,
     "write on": () => {
-      if (lineOf() === undefined) return;
+      if (lineShown() === undefined) return;
       mine = `Mine, ${server.written.length + 1}.`;
       writeAnew(mine, () => here().lines.type(key, mine));
       server.written.push(mine);
@@ -637,6 +715,7 @@ async function walk(start: Start, steps: readonly Step[]) {
     for (const row of server.rows.values()) row.hidden = false;
     for (let round = 0; round < 5; round += 1) {
       for (const step of ["hear", "read", "wait"] as const) await run(step);
+      sendWaiting();
       for (let left = 20; left > 0 && pending.length > 0; left -= 1) await run("answer");
       await run("read");
     }
@@ -660,6 +739,25 @@ async function walk(start: Start, steps: readonly Step[]) {
       faults.push("nothing stood in the way of the words, and they are not simply stored");
     }
     const stands = [...server.rows.values()].map(({ text }) => text);
+    if (beside === "after" || beside === "under") {
+      const which = `the line ${beside} the kept one`;
+      const isStoredToo = stands.includes(BESIDE);
+      const besides = lineOf(second.key);
+      const isHeld = !isRemoved && line !== undefined && line.stored === undefined;
+      const waits = isHolding() || (beside === "under" && isHeld);
+      if (beside === "under" && isStoredToo && isHeld) faults.push(`${which} is stored before it`);
+      if (!isStoredToo && besides === undefined) faults.push(`${which} is gone`);
+      if (!isStoredToo && !waits && besides !== undefined && noteOf(besides) === undefined) {
+        faults.push(`${which} is not stored and does not say so`);
+      }
+      if (!isStoredToo && isSmooth && youngTillNow) faults.push(`${which} is not simply stored`);
+    }
+    if (isTwin && !isRemoved) {
+      const unstored = here()
+        .lines.snapshot()
+        .lines.filter(({ stored }) => stored === undefined);
+      if (stands.length + unstored.length < 2) faults.push("one of two lines is gone");
+    }
     return { fault: faults[0], note, requests, said: said.join("\n"), stands };
   } finally {
     closeAll();
@@ -672,6 +770,9 @@ const { changeMaybeSaved, firstChangeMaybeSaved, firstMaybeSaved, maybeSaved, te
 
 const NEW_POST = { age: HOUR, arrived: false, beside: "none", kind: "post", what: "new" } as const;
 const EDIT = { ...NEW_POST, what: "edit" } as const;
+
+const firstTries = (kind: LineKind) =>
+  (kind === "post" ? ["v1", "v2"] : ["v2"]).map((at) => `${at}, first key: Mine.`);
 
 const CASES: readonly {
   readonly note?: string;
@@ -748,6 +849,69 @@ const CASES: readonly {
     steps: ["read", "change its kind", "answer"],
     what: "a comment that may be saved already, and that the person makes a question, is saved as a new row",
   },
+  {
+    requests: ["v2, new key: Mine."],
+    stands: [MINE],
+    start: { ...EDIT, arrived: true, by: "an earlier page" },
+    steps: ["put back", "read", "read", "press"],
+    what: "an edit that may have been saved goes out at a press of Save it",
+  },
+  {
+    note: maybeSaved,
+    requests: [],
+    stands: [MINE],
+    start: { ...NEW_POST, age: DAY + HOUR, arrived: true, by: "an earlier page" },
+    steps: ["refuse the read", "refuse the read", "wait"],
+    what: "a read that Dispatch refuses is no read for a new comment that waits for one",
+  },
+  {
+    requests: ["v1, first key: Mine."],
+    stands: [],
+    start: { ...NEW_POST, by: "an earlier page with dated keys" },
+    steps: ["end the first address", "remove in another tab", "answer"],
+    what: "a new comment that another tab removes while its first address answers does not go on, before this tab hears of it",
+  },
+  {
+    requests: ["v2, first key: Mine.", "v2, first key: Mine."],
+    stands: [MINE, BESIDE],
+    start: { ...NEW_POST, beside: "after", by: "this page", kind: "question" },
+    steps: ["load again", "answer", "wait"],
+    what: "a line whose neighbour is stored before the outline is first read waits for that read",
+  },
+  {
+    requests: ["v1, first key: Mine.", "v2, new key: Mine."],
+    stands: [MINE],
+    start: { ...NEW_POST, by: "an earlier page" },
+    steps: ["close the issue", "read", "read", "day", "answer"],
+    what: "a new comment whose young key a closed issue refused, and whose refusal comes a day later, is saved once the issue is open",
+  },
+  {
+    requests: ["v2, first key: Mine.", "v2, first key: Mine.", "v2, first key: Mine."],
+    stands: [MINE],
+    start: { ...NEW_POST, by: "an earlier page", kind: "check" },
+    steps: [
+      "hear",
+      "leave the line",
+      "read",
+      "open a second tab",
+      "read",
+      "cut",
+      "close the issue",
+      "read late",
+      "open the issue",
+      "wait",
+      "answer",
+      "answer",
+    ],
+    what: "a new check that a closed issue refused to one tab, and that another tab's try then stored, is saved and not sent again",
+  },
+  {
+    requests: [],
+    stands: [MINE, BESIDE],
+    start: { ...NEW_POST, arrived: true, beside: "after", by: "an earlier page" },
+    steps: ["remove"],
+    what: "the removal of a line sends the line that waited for it",
+  },
   ...(["an earlier page", "this page"] as const).flatMap((by) =>
     KINDS.map((kind) => ({
       note: by === "this page" || isNode(kind) ? textChanged : changeMaybeSaved,
@@ -760,7 +924,7 @@ const CASES: readonly {
   ),
   ...KINDS.map((kind) => ({
     note: textChanged,
-    requests: ["v2, first key: Mine.", "v2, first key: Mine."],
+    requests: ["v2, first key: Mine.", "v2, new key: Mine."],
     stands: [OLD],
     start: { ...EDIT, arrived: true, by: "this page", kind } as const,
     steps: [
@@ -772,8 +936,84 @@ const CASES: readonly {
       "answer",
       "open the issue",
     ] as const,
-    what: `an edit of a ${kind} refused by a closed issue while its first try is in doubt goes out again under its first key, and is not stored a second time`,
+    what: `an edit of a ${kind} refused by a closed issue while its first try is in doubt goes out again as it was, under a key that holds no refusal, and is not stored a second time`,
   })),
+  ...KINDS.map((kind) => ({
+    requests: ["v2, first key: Mine.", "v2, first key: Mine."],
+    stands: [MINE],
+    start: { ...NEW_POST, arrived: true, by: "this page", kind } as const,
+    steps: ["refuse it before the key", "leave the line", "answer"] as const,
+    what: `a new ${kind} that is stored already, and then refused before Dispatch looks its key up, goes out again under that key`,
+  })),
+  ...(["post", "question"] as const).flatMap((kind) => [
+    {
+      requests: [...firstTries(kind), "v2, new key: Mine."],
+      stands: [MINE],
+      start: { ...EDIT, by: "an earlier page with dated keys", kind } as const,
+      steps: [
+        "have edits name a revision",
+        "end the first address",
+        "read",
+        "read",
+        "answer",
+        "answer",
+        "read",
+      ] as const,
+      what: `an edit of a ${kind} that Dispatch refuses because it names no revision goes out once more over words that nobody changed, and names theirs`,
+    },
+    {
+      note: changeMaybeSaved,
+      requests: firstTries(kind),
+      stands: ["Somebody's."],
+      start: { ...EDIT, by: "an earlier page with dated keys", kind } as const,
+      steps: [
+        "have edits name a revision",
+        "end the first address",
+        "read",
+        "read",
+        "somebody writes",
+        "answer",
+        "answer",
+        "read",
+      ] as const,
+      what: `an edit of a ${kind} that Dispatch refuses because it names no revision does not go out over words that somebody changed`,
+    },
+    {
+      requests: ["v2, first key: Mine.", "v2, new key: Mine."],
+      stands: [MINE],
+      start: { ...EDIT, by: "this page", kind } as const,
+      steps: [
+        "have edits name a revision",
+        "somebody writes",
+        "put back",
+        "read",
+        "read",
+        "answer",
+        "read",
+      ] as const,
+      what: `an edit of a ${kind} refused in the later form because its words changed goes out once more over the old words`,
+    },
+  ]),
+  {
+    note: changeMaybeSaved,
+    requests: ["v2, first key: Mine."],
+    stands: [OLD],
+    start: {
+      ...EDIT,
+      arrived: true,
+      by: "an earlier page with dated keys",
+      kind: "question",
+    },
+    steps: [
+      "put back",
+      "have edits name a revision",
+      "read",
+      "read",
+      "refuse it before the key",
+      "read",
+    ],
+    what: "an edit that was stored and put back, and that Dispatch then refuses because it names no revision, before it looks the key up, may have been saved",
+  },
   ...(["post", "question"] as const).map((kind) => ({
     note: firstMaybeSaved,
     requests: [],
@@ -808,15 +1048,17 @@ const FIRST: readonly (readonly Step[])[] = [
   ["put back", "day", "read", "read", "answer", "read", "load again"],
 ];
 
+let forms = 0;
 for (const kind of KINDS) {
   for (const what of ["new", "edit"] as const) {
     for (const by of ["an earlier page", "an earlier page with dated keys", "this page"] as const) {
+      const form = forms++;
       test(`whatever happens after ${by} kept ${what === "new" ? "a new" : "an edit of a"} ${kind} without an answer, its words are stored once or stay, and go over nobody's`, async () => {
         jest.useFakeTimers();
         try {
           const shortest = new Map<string, string>();
           for (let seed = FIRST_SEED; seed < FIRST_SEED + WALKS; seed += 1) {
-            const roll = dice(seed * 7_919);
+            const roll = dice((seed + form * 100_000) * 7_919);
             const start: Start = {
               age: AGES[roll(AGES.length)] as number,
               arrived: roll(2) === 0,

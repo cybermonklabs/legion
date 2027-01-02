@@ -155,8 +155,15 @@ Each concern goes through one module (paths under `web/src/`):
 
   - After `KEY_REUSED` Dispatch has run the first try, so nothing goes out again by itself.
 
-  - A refusal for another reason, such as a closed issue, says nothing of an earlier try whose key may be forgotten.
+  - After `PRECONDITION_REQUIRED` an edit goes by the rule for a key that is no longer known, at any age: a new key and the revision of a read, or not at all.
+
+  - Another refusal, such as a closed issue, settles the line only where its handler gave it and the key was known at the send (`doubtLeftBy`).
+    A refusal from before the key lookup, or under a key that may be forgotten, says nothing of an earlier try.
     The line then keeps that first request (`Line.doubted`), and the next send repeats it by this same rule.
+    It repeats it under a new key where a handler refused it, with the age of the first one, since Dispatch keeps a refusal of a comment or a question under its key and would give it again for a day.
+
+  - A line that waits for the line beside it goes out once that one is stored, may have been saved, or is removed.
+    Before the first read of the outline its place is unknown, so it waits for that read.
 
   A line that the rule holds back says that it may have been saved, and keeps its words.
   An edit offers one press that saves it over the words that stand there; a new line is saved as a new row once the person changes it.

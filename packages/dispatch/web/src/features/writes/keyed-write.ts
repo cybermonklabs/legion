@@ -143,7 +143,7 @@ export function isKeyOfAnotherRequest(error: unknown): boolean {
   return error instanceof ApiError && error.code === IDEMPOTENCY_KEY_REUSED;
 }
 
-function refusedByItsHandler(ending: Error): boolean {
+export function refusedByItsHandler(ending: unknown): boolean {
   return ending instanceof ApiError && !ending.beforeKey && ending.code !== undefined;
 }
 

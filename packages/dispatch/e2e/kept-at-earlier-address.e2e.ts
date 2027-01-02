@@ -54,6 +54,7 @@ interface Pressed {
   readonly now: Sent;
   readonly once: unknown;
   readonly press: (page: Page) => Promise<void>;
+  readonly goesAnew?: boolean;
   readonly says?: (page: Page) => Promise<void>;
   readonly settledByItsRead?: true;
 }
@@ -227,6 +228,7 @@ async function outlineLine(what: "edit" | "new", lacks: readonly LineMark[]): Pr
       }
       await page.keyboard.press("Escape");
     },
+    goesAnew: edit && lacks.includes("revision"),
     ...(edit
       ? { settledByItsRead: true }
       : {
@@ -420,7 +422,7 @@ for (const [what, seed] of Object.entries(PRESSED)) {
       browser,
     }) => {
       const pressed = await seed();
-      const { held, now, once, says, settledByItsRead } = pressed;
+      const { goesAnew = false, held, now, once, says, settledByItsRead } = pressed;
       const alice = await asUser(browser, "alice");
       try {
         const page = await alice.newPage();
@@ -433,12 +435,14 @@ for (const [what, seed] of Object.entries(PRESSED)) {
         const expected =
           arrived && settledByItsRead === true
             ? []
-            : address === "alive"
-              ? [{ ...toEarlier, status: expect.any(Number) }]
-              : [
-                  { ...toEarlier, status: 410 },
-                  { key, ...now, status: arrived ? 422 : expect.any(Number) },
-                ];
+            : goesAnew
+              ? [{ key: expect.not.stringContaining(key), ...now, status: 200 }]
+              : address === "alive"
+                ? [{ ...toEarlier, status: expect.any(Number) }]
+                : [
+                    { ...toEarlier, status: 410 },
+                    { key, ...now, status: arrived ? 422 : expect.any(Number) },
+                  ];
         await expect
           .poll(() => answers.length, { message: "the page sent too little" })
           .toBeGreaterThanOrEqual(expected.length);
@@ -569,6 +573,7 @@ test("a new line of the outline that the person takes back while the address of 
     await asked.promise;
     const line = page.locator("[data-tree-line]").filter({ hasText: WORDS });
     await line.click();
+    await page.keyboard.press("Enter");
     await page.locator("[data-tree-line] textarea").fill("");
     await page.keyboard.press("Escape");
     await expect(page.locator("[data-tree-line]")).toHaveCount(0);

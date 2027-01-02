@@ -154,6 +154,7 @@ const SAME_WORDS: Readonly<Record<string, Rows>> = {
   "a row that turns a day old in five minutes": [
     { made_at: new Date(NOW - DAY + 5 * 60_000).toISOString() },
   ],
+  "a row with no time": [{ made_at: undefined }],
   "no row": [],
 };
 
@@ -203,6 +204,7 @@ test("a new line whose key tells no age waits for a read, which shows by the per
       whatever("goes", {
         "a row of a day ago": "maybeSaved",
         "a row of an hour ago and one of a day ago": "maybeSaved",
+        "a row with no time": "maybeSaved",
         "a row that turns a day old in five minutes": "maybeSaved",
       })
     );
