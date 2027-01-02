@@ -253,6 +253,20 @@ function* tryOrder(list, head, root, fetch) {
   yield* others;
 }
 
+// Each candidate to try, one per generation and source, in tryOrder and then source order: { generation, commit, kind
+// ("store" or "bucket"), bucket, region, entry, base (the store's, for kind store) }. A generation whose commit the
+// checkout lacks after a fetch is refused once, as commit-missing, and yields none.
+function* tries(list, head, root, fetch, refused) {
+  for (const g of tryOrder(list, head, root, fetch)) {
+    if (!fetch(g.entry.commit)) {
+      refused.push({ generation: g.generation, reason: "commit-missing" });
+      continue;
+    }
+    for (const source of g.sources)
+      yield { generation: g.generation, commit: g.entry.commit, ...source };
+  }
+}
+
 function hasCommit(root, commit) {
   return git(root, ["cat-file", "-e", `${commit}^{commit}`]).status === 0;
 }
@@ -504,13 +518,13 @@ function publishIndex(staging, indexDir) {
   if (moved) fs.rmSync(aside, { recursive: true, force: true });
 }
 
-// Installs candidate c into the checkout: copies the base into a staging index directory beside the index directory
-// (a name of one component under .codegraph-, which CodeGraph's scan skips), aligns it, runs stock sync there through
-// CODEGRAPH_DIR, writes the receipt that finish(fields) returns, and renames the directory into place. So the index
-// directory holds no index or a ready one, never a base that sync has not finished. Returns the receipt, or throws an
-// Outcome.
-async function install({ c, where, env, t, root, indexDir, finish }) {
-  const d = await t.step("differences", () => differences(root, c.entry.commit));
+// Installs the store's base where.db, of commit, into the checkout: copies it into a staging index directory beside the
+// index directory (a name of one component under .codegraph-, which CodeGraph's scan skips), aligns it, runs stock sync
+// there through CODEGRAPH_DIR, writes the receipt that finish(fields) returns, and renames the directory into place. So
+// the index directory holds no index or a ready one, never a base that sync has not finished. Returns the receipt, or
+// throws an Outcome.
+async function install({ commit, where, env, t, root, indexDir, finish }) {
+  const d = await t.step("differences", () => differences(root, commit));
   fs.mkdirSync(indexDir, { recursive: true });
   if (!fs.existsSync(path.join(indexDir, ".gitignore")))
     fs.writeFileSync(path.join(indexDir, ".gitignore"), GITIGNORE);
@@ -603,74 +617,67 @@ export async function prepare(dir, env = process.env) {
           })
         );
         if (list.length === 0) return { ...receipt, state: "base-missing", timesMs: t.total() };
-        const fetch = fetcher(where.root, env);
-        for (const c of tryOrder(list, head, where.root, fetch)) {
-          if (!fetch(c.entry.commit)) {
-            refused.push({ generation: c.generation, reason: "commit-missing" });
-            continue;
-          }
-          for (const s of c.sources) {
-            const reserve = env.CODEGRAPH_BASES_RESERVE_BYTES
-              ? Number(env.CODEGRAPH_BASES_RESERVE_BYTES)
-              : RESERVE;
-            const need = s.entry.raw.size + reserve;
-            const volumes = s.kind === "store" ? [where.root] : [where.root, repoDir];
-            if (volumes.some((v) => freeBytes(v) < need))
-              return { ...receipt, state: "disk-low", needBytes: need, timesMs: t.total() };
-            try {
-              const stored =
-                s.kind === "store"
-                  ? s.base
-                  : await t.step("download", () =>
-                      download({
-                        backend,
-                        bucket: s.bucket,
-                        repo: where.repo,
-                        engineHash: engine.hash,
-                        entry: s.entry,
-                        repoDir,
-                      })
-                    );
-              const names = objectNames(where.repo, where.repositoryId, engine.hash, c.generation);
-              const ready = await install({
-                c,
-                where: stored,
-                env,
-                t,
-                root: where.root,
-                indexDir: where.indexDir,
-                finish: (fields) => {
-                  Object.assign(receipt, {
-                    state: "ready",
-                    source: s.kind,
-                    bucket: s.bucket,
-                    region: s.region,
-                    object: names.database,
-                    objectGeneration: s.entry.database.objectGeneration,
-                    compressedSha256: s.entry.database.sha256,
-                    rawSha256: s.entry.raw.sha256,
-                    rawSize: s.entry.raw.size,
-                    generation: c.generation,
-                    baseCommit: c.entry.commit,
-                    ...fields,
-                  });
-                  receipt.timesMs = t.total();
-                  return receipt;
-                },
-              });
-              retainNewest(repoDir, { protect: [c.generation] });
-              return ready;
-            } catch (error) {
-              if (!(error instanceof Outcome)) throw error;
-              if (error.state !== "refused")
-                return { ...receipt, state: error.state, ...error.fields, timesMs: t.total() };
-              refused.push({
-                generation: c.generation,
-                source: s.kind,
-                bucket: s.bucket,
-                ...error.fields,
-              });
-            }
+        for (const c of tries(list, head, where.root, fetcher(where.root, env), refused)) {
+          const reserve = env.CODEGRAPH_BASES_RESERVE_BYTES
+            ? Number(env.CODEGRAPH_BASES_RESERVE_BYTES)
+            : RESERVE;
+          const need = c.entry.raw.size + reserve;
+          const volumes = c.kind === "store" ? [where.root] : [where.root, repoDir];
+          if (volumes.some((v) => freeBytes(v) < need))
+            return { ...receipt, state: "disk-low", needBytes: need, timesMs: t.total() };
+          try {
+            const stored =
+              c.kind === "store"
+                ? c.base
+                : await t.step("download", () =>
+                    download({
+                      backend,
+                      bucket: c.bucket,
+                      repo: where.repo,
+                      engineHash: engine.hash,
+                      entry: c.entry,
+                      repoDir,
+                    })
+                  );
+            const names = objectNames(where.repo, where.repositoryId, engine.hash, c.generation);
+            const ready = await install({
+              commit: c.commit,
+              where: stored,
+              env,
+              t,
+              root: where.root,
+              indexDir: where.indexDir,
+              finish: (fields) => {
+                Object.assign(receipt, {
+                  state: "ready",
+                  source: c.kind,
+                  bucket: c.bucket,
+                  region: c.region,
+                  object: names.database,
+                  objectGeneration: c.entry.database.objectGeneration,
+                  compressedSha256: c.entry.database.sha256,
+                  rawSha256: c.entry.raw.sha256,
+                  rawSize: c.entry.raw.size,
+                  generation: c.generation,
+                  baseCommit: c.commit,
+                  ...fields,
+                });
+                receipt.timesMs = t.total();
+                return receipt;
+              },
+            });
+            retainNewest(repoDir, { protect: [c.generation] });
+            return ready;
+          } catch (error) {
+            if (!(error instanceof Outcome)) throw error;
+            if (error.state !== "refused")
+              return { ...receipt, state: error.state, ...error.fields, timesMs: t.total() };
+            refused.push({
+              generation: c.generation,
+              source: c.kind,
+              bucket: c.bucket,
+              ...error.fields,
+            });
           }
         }
         return {
