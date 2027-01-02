@@ -59,6 +59,7 @@ export class View {
   earlier: string | null = null;
   refused: string | null = null;
   private replayed = false;
+  private conversation: AgentStreamReplay["conversation"];
   private readonly told = new Map<string, number>();
   private socket: WebSocket | null = null;
   private readonly watchers = new Set<() => void>();
@@ -168,12 +169,23 @@ export class View {
     }
     if (said.event === "replay") {
       const replay = said.data as AgentStreamReplay;
+      if (!this.follows(replay.conversation)) return;
       this.replayed = true;
       this.earlier = replay.earlier ?? null;
       for (const frame of replay.frames)
         if (frame.kind === "context-cleared") this.forget(frame.seq);
       for (const frame of replay.frames) this.add(frame, true, true);
     }
+  }
+
+  /** As the page does: a replay of another conversation takes the place of all that came before it. */
+  private follows(next: AgentStreamReplay["conversation"]): boolean {
+    const now = this.conversation;
+    if (!next) return true;
+    if (now && next.seq < now.seq) return false;
+    this.conversation = next;
+    if (now ? next.id !== now.id : next.changed === true) this.forget(next.seq);
+    return true;
   }
 
   private forget(through: number): void {
@@ -323,6 +335,7 @@ async function selfTest(): Promise<void> {
   });
   const room = 2;
   let open = 0;
+  let starts = 0;
   let orders: string[] = [];
   let socket: Bun.ServerWebSocket<unknown> | undefined;
   const event = (name: string, data: AgentStreamFrame | AgentStreamReplay | Json) =>
@@ -375,9 +388,10 @@ async function selfTest(): Promise<void> {
         const replay: AgentStreamReplay = {
           v: 1,
           session_id: session,
+          conversation: { v: 1, kind: "conversation", seq: starts * 10, id: `log:${starts}` },
           earlier: "old",
           frames: [
-            row("c", 3),
+            row(starts === 0 ? "c" : `c${starts}`, starts * 10 + 3),
             { v: 1, kind: "turn", seq: 4, running: true, turnId: "t7", stoppable: true },
           ],
         };
@@ -408,6 +422,24 @@ async function selfTest(): Promise<void> {
   await emptied();
   const read = (await run(person, ["read", session])) as ReturnType<View["shown"]>;
   is("read", [read.state, read.rows.map(({ id }) => id)], ["live", ["c"]]);
+  await emptied();
+  const watching = new View(person, session);
+  await watching.opened();
+  const shownBy = () => watching.shown().rows.map(({ id }) => id);
+  const ended = () => {
+    open--;
+    socket?.send(JSON.stringify({ type: "ended", sub: "person" }));
+  };
+  ended();
+  await watching.until(() => watching.state === "connecting", 1000);
+  await watching.until(() => watching.state === "live", 1000);
+  is("the same conversation again", shownBy(), ["c"]);
+  starts = 1;
+  ended();
+  await watching.until(() => watching.rows.has("c1"), 1000);
+  is("another conversation", shownBy(), ["c1"]);
+  watching.close();
+  starts = 0;
   await emptied();
   is("rows of a named person", await run({ ...person, token: "user ada" }, ["rows", session]), 3);
   const nobody = await refusal(["rows", session], { ...person, token: "user bob" });
