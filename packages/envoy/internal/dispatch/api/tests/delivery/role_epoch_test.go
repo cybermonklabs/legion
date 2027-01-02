@@ -209,30 +209,10 @@ func TestARoleReplyRaisesTheEpoch(t *testing.T) {
 				post := rig.deliver(t, kind, formerHolder, 5)
 				rig.older = append(rig.older, post.ID)
 				rig.exec(t, `update comment_deliveries set holder_epoch = null where comment_id = $1`, post.ID)
-				rig.exec(t, `update message_deliveries set holder_epoch = null where message_id = $1`, post.ID)
 				rig.acts(t, laterHolder, 6)
 				requireAnswer(t, "the answer to an older build's attempt", rig.reply(t, post, formerHolder, 1, map[string]any{"body": "Done."}), http.StatusCreated, "")
 				rig.requireEpoch(t, 6)
 			})
-
-			if kind == listenerwire.DispatchPostMessage {
-				run("a Retry in another mode copied a former holder's attempt", func(t *testing.T) {
-					rig.reads.setAt(holds(formerHolder, "steer", "aside"), 5)
-					rig.sender.tell(unavailable)
-					post := rig.seed(t, kind)
-					requireRelayed(t, rig.server, post.ID)
-					rig.exec(t, `update message_deliveries set claimed_at = now() - interval '1 hour' where message_id = $1`, post.ID)
-					response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+post.ID+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
-					requireAnswer(t, "the Retry", response, http.StatusCreated, "")
-					if got := attemptOfPost(t, rig.database, post, 2); got.session != formerHolder {
-						t.Fatalf("the copied attempt is %+v, want the session of the first", got)
-					}
-					rig.exec(t, `update message_deliveries set state = 'sent' where message_id = $1 and attempt = 2`, post.ID)
-					rig.exec(t, `update delivery_intents set state = 'sent', settled_at = now() where post_id = $1`, post.ID)
-					rig.acts(t, laterHolder, 6)
-					rig.requireSuperseded(t, post, formerHolder, 2)
-				})
-			}
 		})
 	}
 }
@@ -259,8 +239,8 @@ func TestALateAnswerNamesNoFormerHolder(t *testing.T) {
 			}
 			var naming int
 			if err := rig.database.Pool.QueryRow(t.Context(), `
-				select count(*) from events where payload->>$1 = $2 and type = $3 and payload->>'session_id' = $4
-			`, kind+"_id", post.ID, kind+".delivery", formerHolder).Scan(&naming); err != nil {
+				select count(*) from events where payload->>'comment_id' = $1 and type = 'comment.delivery' and payload->>'session_id' = $2
+			`, post.ID, formerHolder).Scan(&naming); err != nil {
 				t.Fatalf("read the receipts of the %s: %v", kind, err)
 			}
 			if naming != 0 {

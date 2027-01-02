@@ -51,13 +51,9 @@ func (rig *servedRig) requireNoMoreTold(t *testing.T, when string) {
 
 func (rig *servedRig) requireAttempt(t *testing.T, post sentPost, state string) {
 	t.Helper()
-	table, key := "comment_deliveries", "comment_id"
-	if post.kind == "message" {
-		table, key = "message_deliveries", "message_id"
-	}
 	var got string
 	if err := rig.database.Pool.QueryRow(t.Context(),
-		`select state from `+table+` where `+key+` = $1 order by attempt desc limit 1`, post.id).Scan(&got); err != nil {
+		`select state from comment_deliveries where comment_id = $1 order by attempt desc limit 1`, post.id).Scan(&got); err != nil {
 		t.Fatalf("read the attempt of the %s: %v", post.kind, err)
 	}
 	if got != state {

@@ -37,6 +37,7 @@ func TestAnUndeliveredEventIsNamedByItsReference(t *testing.T) {
 		want  string
 	}{
 		{"an issue's comment", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "comment.created", IssueKey: issue, PostID: "c1"}), "`comment.created` about dispatch://T-1/comment/c1"},
+		{"an older build's message on an issue", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "message.created", IssueKey: issue, PostID: "m1"}), "`message.created` about dispatch://T-1/comment/m1"},
 		{"an issue's suggestion", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "suggestion.accepted", IssueKey: issue, PostID: "c2"}), "`suggestion.accepted` about dispatch://T-1/comment/c2"},
 		{"an issue's answer", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "ask.answered", IssueKey: issue, PostID: "a1"}), "`ask.answered` about dispatch://T-1/ask/a1"},
 		{"a project document's comment", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "comment.created", ArtifactID: document, PostID: "c3", Document: notes}),
@@ -260,72 +261,6 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 	}
 }
 
-func TestNoCommentTellsOfAnEventWhileALaterReleaseSendsItsPost(t *testing.T) {
-	t.Parallel()
-	const pair = `
-		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
-		select 'message', post_id, target, attempt, addressee, reason, delivery, dedupe_id from delivery_intents where post_id = $1`
-	carriedAndRetried := []string{
-		`insert into comments (id, issue_key, author, body) select id, issue_key, author, body from messages where id = $1`,
-		`insert into comment_mentions (comment_id, target, delivery) select id, target, 'steer' from messages where id = $1`,
-		`insert into comment_deliveries (comment_id, target, attempt, delivery, state) select id, target, 2, 'steer', 'pending' from messages where id = $1`,
-		`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'steer', '', 'pending')`,
-		`insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
-			select 'comment', post_id, target, 2, addressee, reason, delivery, dedupe_id || ':2' from delivery_intents where post_id = $1`,
-	}
-	const comment, message = listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage
-	for _, row := range []struct {
-		name, kind string
-		arrange    []string
-		comments   int
-	}{
-		{"no later release sends the mention", comment, nil, 1},
-		{"a later release sends the mention", comment, []string{pair}, 0},
-		{"the later release's attempt failed", comment, []string{pair, `update comment_deliveries set state = 'failed' where comment_id = $1`}, 1},
-		{"no later release sends the message", message, nil, 1},
-		{"a later release sends the message that it carried", message, carriedAndRetried, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPostRig(t)
-			post := rig.Seed(t, row.kind)
-			for _, statement := range row.arrange {
-				rig.Exec(t, statement, post.ID)
-			}
-			tx, err := rig.database.Pool.Begin(t.Context())
-			if err != nil {
-				t.Fatalf("begin the end of the event's copy: %v", err)
-			}
-			defer tx.Rollback(t.Context())
-			var payload any = model.CommentEventPayload{Comment: model.Comment{ID: post.ID}}
-			if row.kind == message {
-				payload = model.MessageEventPayload{Message: model.Message{ID: post.ID}}
-			}
-			event, err := (*api.ServerDepsForTest(rig.server)).Events.Append(t.Context(), tx,
-				core.OwnerEventForTest(core.IssueOwnerForTest(rig.issue), row.kind+".created", model.Actor{Kind: "user", ID: "alice"}, payload))
-			if err != nil {
-				t.Fatalf("append the event of the %s: %v", row.kind, err)
-			}
-			commit, err := api.ServerQueueUndeliveredForTest(rig.server, t.Context(), tx,
-				rolesend.End{Role: servedRole, Known: rolesend.TellExpiry("", false), EventID: event.ID})
-			if err != nil {
-				t.Fatalf("end the copy of the event: %v", err)
-			}
-			if commit == nil {
-				err = tx.Commit(t.Context())
-			} else {
-				_, err = commit(t.Context(), func(context.Context, pgx.Tx) error { return nil })
-			}
-			if err != nil {
-				t.Fatalf("commit the end of the copy: %v", err)
-			}
-			if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != row.comments {
-				t.Errorf("the end left the undelivered comments %q, want %d", comments, row.comments)
-			}
-		})
-	}
-}
-
 // TestNoCommentTellsASenderOfARoleThatTheyMayNotSee ends deliveries to a role of project OTHER, each written or asked for by a person
 // who is not on its list. Dispatch comments on each while every project is public, on none while OTHER is private, and on each again once
 // that person is on the list.
@@ -341,9 +276,9 @@ func TestNoCommentTellsASenderOfARoleThatTheyMayNotSee(t *testing.T) {
 	}
 	written, sent, again, sentAgain := post(listenerwire.DispatchPostComment), post(listenerwire.DispatchPostMessage), post(listenerwire.DispatchPostComment), post(listenerwire.DispatchPostMessage)
 	rig.Exec(t, `update comments set author = $2::text::jsonb where id = $1`, written.ID, sender)
-	rig.Exec(t, `update messages set author = $2::text::jsonb where id = $1`, sent.ID, sender)
+	rig.Exec(t, `update comments set author = $2::text::jsonb where id = $1`, sent.ID, sender)
 	rig.Exec(t, `update comment_deliveries set requested_by = $2::text::jsonb where comment_id = $1`, again.ID, sender)
-	rig.Exec(t, `update message_deliveries set requested_by = $2::text::jsonb where message_id = $1`, sentAgain.ID, sender)
+	rig.Exec(t, `update comment_deliveries set requested_by = $2::text::jsonb where comment_id = $1`, sentAgain.ID, sender)
 	var event int64
 	if err := rig.database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
 		values ($1, 1000, 'issue.updated', $2::text::jsonb, '{}', false) returning id`, rig.issue, sender).Scan(&event); err != nil {

@@ -252,7 +252,7 @@ func (p *rolePrograms) awaitSent(t *testing.T, sent rolePost, session string) {
 	t.Helper()
 	testwait.Until(t, "the "+sent.kind+" to be sent to "+session, func() (string, bool) {
 		var state, holder string
-		err := p.database.Pool.QueryRow(t.Context(), `select state, coalesce(session_id, '') from `+sent.kind+`_deliveries where `+sent.kind+`_id = $1`, sent.id).
+		err := p.database.Pool.QueryRow(t.Context(), `select state, coalesce(session_id, '') from comment_deliveries where comment_id = $1`, sent.id).
 			Scan(&state, &holder)
 		return fmt.Sprintf("%s to %q (%v)", state, holder, err), err == nil && state == model.DeliveryStateSent && holder == session
 	})
@@ -282,7 +282,7 @@ func (p *rolePrograms) written(t *testing.T) string {
 	if err := p.database.Pool.QueryRow(t.Context(), `
 		select format('%s comments, %s messages, %s events, %s answered attempts',
 			(select count(*) from comments), (select count(*) from messages), (select count(*) from events),
-			(select count(*) from comment_deliveries where reply_id is not null) + (select count(*) from message_deliveries where reply_id is not null))
+			(select count(*) from comment_deliveries where reply_id is not null))
 	`).Scan(&rows); err != nil {
 		t.Fatalf("count what Dispatch wrote: %v", err)
 	}

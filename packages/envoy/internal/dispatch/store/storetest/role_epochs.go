@@ -14,12 +14,8 @@ import (
 func RequireEpochOfEachRoleSession(t testing.TB, database *store.Store, older ...string) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select 'comment ' || comment_id || ', attempt ' || attempt || ', ' || session_id from comment_deliveries
+		select comment_id || ', attempt ' || attempt || ', ' || session_id from comment_deliveries
 		where target like 'role:%' and session_id is not null and holder_epoch is null and comment_id::text <> all($1)
-		union all
-		select 'message ' || d.message_id || ', attempt ' || d.attempt || ', ' || d.session_id
-		from message_deliveries d join messages m on m.id = d.message_id
-		where m.target like 'role:%' and d.session_id <> '' and d.holder_epoch is null and d.message_id::text <> all($1)
 	`, append([]string{}, older...))
 	if err != nil {
 		t.Fatalf("read the roles' attempts: %v", err)
