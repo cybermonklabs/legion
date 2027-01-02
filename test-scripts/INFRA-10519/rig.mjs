@@ -44,6 +44,13 @@ export const appEnv = { DISPATCH_APP_CLIENT_ID: "Iv1.tester", DISPATCH_APP_PEM_B
 export const raw = (subject, body) => new Promise((res, rej) => { const u = new URL(NATS), s = net.connect(+u.port, u.hostname), b = Buffer.from(body); let out = ""; s.on("data", (x) => { out += x; if (/PONG/.test(out)) { s.end(); res("published"); } else if (/-ERR/.test(out)) { s.end(); rej(new Error(out)); } }); s.on("error", rej); s.on("connect", () => { s.write(`CONNECT {"verbose":false,"pedantic":false,"name":"tst"}\r\nPUB ${subject} ${b.length}\r\n`); s.write(b); s.write("\r\nPING\r\n"); }); });
 let n = 0; const run = Date.now().toString(36);
 export const publish = async (subject, payload, id = `tst-${run}-${++n}`) => { await raw(subject, JSON.stringify({ event_id: id, source: "github", source_event_id: id, topic: subject, dedupe_key: id, issued_at: Date.now(), payload_summary: "test", payload: JSON.stringify(payload), trace_id: "tst" })); return id; };
+// A request to JetStream, and its answer.
+export const ask = (subject, body = "") => new Promise((res, rej) => { const u = new URL(NATS), s = net.connect(+u.port, u.hostname), b = Buffer.from(body), inbox = "_INBOX.tst." + run + "." + ++n; let out = ""; const t = setTimeout(() => { s.destroy(); rej(new Error("no answer to " + subject + ": " + out.slice(0, 300))); }, 15000);
+  s.on("error", rej); s.on("data", (x) => { out += x; const m = out.match(/MSG \S+ 1 (\d+)\r\n/); if (!m) return; const got = out.slice(m.index + m[0].length); if (Buffer.byteLength(got) < +m[1]) return; clearTimeout(t); s.end(); res(JSON.parse(Buffer.from(got).subarray(0, +m[1]).toString())); });
+  s.on("connect", () => { s.write(`CONNECT {"verbose":false,"pedantic":false,"name":"tst"}\r\nSUB ${inbox} 1\r\nPUB ${subject} ${inbox} ${b.length}\r\n`); s.write(b); s.write("\r\n"); }); });
+// Takes the events of a subject off every stream that holds it, and answers how many went.
+export const purge = async (filter) => { let gone = 0; const names = (await ask("$JS.API.STREAM.NAMES", JSON.stringify({ subject: filter }))).streams ?? []; if (!names.length) throw new Error("no stream holds " + filter);
+  for (const x of names) { const r = await ask("$JS.API.STREAM.PURGE." + x, JSON.stringify({ filter })); if (!r.success) throw new Error("purge " + x + ": " + JSON.stringify(r)); gone += r.purged; } return gone; };
 export const token = () => stack("dispatch").DISPATCH_AGENT_TOKEN;
 export const CLI = { older: T + "/cli-older/node_modules/@sjawhar/pi-envoy/bin/dispatch", newer: T + "/cli-newer/node_modules/@sjawhar/pi-envoy/bin/dispatch" };
 export const cli = async (s, which, args, { session = "tst-session-1", tok } = {}) => { const env = { PATH: process.env.PATH, HOME: T + "/clihome", TMPDIR: process.env.TMPDIR, DISPATCH_URL: s.url, DISPATCH_TOKEN: tok ?? token(), DISPATCH_SESSION_ID: session, DISPATCH_HOST: "omp", ENVOY_URL: `http://127.0.0.1:${LISTENER}` }; return new Promise((res) => { const p = cp.spawn(CLI[which], args, { env, cwd: T + "/clihome" }); let out = "", err = ""; p.stdout.on("data", (d) => out += d); p.stderr.on("data", (d) => err += d); p.on("close", (code) => res({ code, out: out.trim(), err: err.trim() })); }); };
@@ -57,11 +64,11 @@ export const headRow = (db, n) => psql(db, `select coalesce((select format('%s a
 export const setup = async (s, project) => {
   const ada = await signIn(s, "ada@example.com");
   await must(s, ada, "POST", "/api/v1/projects", { key: project, name: "Widgets" });
-  const repo = await api(s, ada, "PUT", `/api/v2/projects/${project}/default-repository`, { repository: REPO });
+  const repo = await must(s, ada, "PUT", `/api/v1/projects/${project}/default-repository`, { repo: REPO });
   const made = await must(s, ada, "POST", "/api/v1/issues", { project, title: "The widget turns", status: "in_progress" });
   const key = made.key ?? made.issue.key;
   const tok = await api(s, ada, "POST", "/api/v2/me/agent-tokens", { name: "t" + Date.now(), scopes: ["person", "settings"] });
-  return { ada, key, tok: tok.body.token ?? tok.body.secret ?? tok.body.value, repo: `${repo.status} ${JSON.stringify(repo.body).slice(0, 160)}` };
+  return { ada, key, tok: tok.body.token ?? tok.body.secret ?? tok.body.value, repo: repo.repo };
 };
 
 // Takes the eleven tables and the functions that name them out of a database. After drop-tables a migration does it, and this finds nothing.
