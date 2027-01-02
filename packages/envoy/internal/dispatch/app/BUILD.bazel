@@ -41,6 +41,7 @@ go_test(
     srcs = [
         "absent_fields_test.go",
         "call_test.go",
+        "checked_text_test.go",
         "declared_test.go",
         "document_members_test.go",
         "huma_test.go",
