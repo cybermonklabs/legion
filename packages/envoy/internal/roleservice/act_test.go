@@ -119,23 +119,26 @@ func TestAWrongClockStopsNothingThatAListenerServes(t *testing.T) {
 
 func TestAnAnswerAboutTheGroupsCountsForTenSeconds(t *testing.T) {
 	s := plainScene(t)
-	claim := func() string { return s.claim(agent(sessionA), native.RoleClaimModeSoft, "").Result }
-	first := claim()
+	s.holds(agent(sessionA))
+	receipt := func() string { return s.receipt(agent(sessionA)).Result }
+	first := receipt()
 	s.world.Serve(roleservice.Groups{})
 	s.world.Pass(10*time.Second - 1)
-	within := claim()
+	within := receipt()
 	s.world.Pass(1)
-	if after := claim(); first != native.RoleClaimResultHeld || within != native.RoleClaimResultHeld || after != native.RoleClaimResultUnavailable {
-		t.Errorf("claims = %s, within 10 seconds %s, after them %s", first, within, after)
+	if after := receipt(); first != native.RoleEndResultDone || within != native.RoleEndResultDone || after != native.RoleEndResultUnavailable {
+		t.Errorf("receipts = %s, within 10 seconds %s, after them %s", first, within, after)
 	}
 }
 
 func TestAnActEndsThirtySecondsAfterThatAnswer(t *testing.T) {
 	s := plainScene(t)
 	var end, called time.Time
-	s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(ctx context.Context, _ storetest.Call, do func() error) error {
-		end, _ = ctx.Deadline()
-		called = time.Now()
+	s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(ctx context.Context, call storetest.Call, do func() error) error {
+		if call.Name != "Groups.Read" {
+			end, _ = ctx.Deadline()
+			called = time.Now()
+		}
 		return do()
 	}))
 	s.holds(agent(sessionA))

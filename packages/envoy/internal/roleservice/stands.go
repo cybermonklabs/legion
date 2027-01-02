@@ -60,11 +60,11 @@ type standingMail struct {
 	stands standing
 }
 
-func (m standingMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
+func (m standingMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte, read rolemailbox.Cutoff) error {
 	if err := m.stands.orEnded(); err != nil {
 		return err
 	}
-	return m.Store.Put(ctx, subject, meta, body)
+	return m.Store.Put(ctx, subject, meta, body, read)
 }
 
 func (m standingMail) End(ctx context.Context, subject string, sequence uint64) error {

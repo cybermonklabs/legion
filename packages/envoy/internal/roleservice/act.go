@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -33,9 +36,25 @@ type kept[T any] struct {
 	now       func() time.Time
 	turn      chan struct{}
 
-	last    T
+	asks atomic.Uint64
+	last atomic.Pointer[keptAnswer[T]]
+
+	mu     sync.Mutex
+	next   *asking[T]
+	asking bool
+}
+
+type keptAnswer[T any] struct {
+	answer  T
 	askedAt time.Time
 	clockOK bool
+	nth     uint64
+}
+
+type asking[T any] struct {
+	done   chan struct{}
+	answer T
+	err    error
 }
 
 func keptGroups(stores Stores, now func() time.Time) *kept[Groups] {
@@ -67,17 +86,70 @@ func (k *kept[T]) read(ctx context.Context) (answer T, asked time.Time, clockOK 
 	case <-ctx.Done():
 		return answer, time.Time{}, false, context.Cause(ctx)
 	}
-	before := k.now()
-	if age := before.Sub(k.askedAt); !k.askedAt.IsZero() && age >= 0 && age < answerAge {
-		return k.last, k.askedAt, k.clockOK, nil
+	said := k.last.Load()
+	if said != nil {
+		if age := k.now().Sub(said.askedAt); age >= 0 && age < answerAge {
+			return said.answer, said.askedAt, said.clockOK, nil
+		}
 	}
-	if answer, err = k.ask(ctx); err != nil {
+	if said, err = k.askNow(ctx); err != nil {
 		return answer, time.Time{}, false, err
 	}
-	after := k.now()
-	k.last, k.askedAt = answer, before
-	k.clockOK = ClockAgrees(k.storeTime(answer), before, after)
-	return k.last, k.askedAt, k.clockOK, nil
+	return said.answer, said.askedAt, said.clockOK, nil
+}
+
+func (k *kept[T]) askNow(ctx context.Context) (*keptAnswer[T], error) {
+	said := &keptAnswer[T]{nth: k.asks.Add(1), askedAt: k.now()}
+	var err error
+	if said.answer, err = k.ask(ctx); err != nil {
+		return nil, err
+	}
+	said.clockOK = ClockAgrees(k.storeTime(said.answer), said.askedAt, k.now())
+	for {
+		last := k.last.Load()
+		if last != nil && last.nth > said.nth || k.last.CompareAndSwap(last, said) {
+			return said, nil
+		}
+	}
+}
+
+func (k *kept[T]) atLeader(ctx context.Context) (T, error) {
+	k.mu.Lock()
+	if k.next == nil {
+		k.next = &asking[T]{done: make(chan struct{})}
+	}
+	next := k.next
+	if !k.asking {
+		k.asking = true
+		go k.answerAll(context.WithoutCancel(ctx))
+	}
+	k.mu.Unlock()
+	select {
+	case <-next.done:
+		return next.answer, next.err
+	case <-ctx.Done():
+		var none T
+		return none, context.Cause(ctx)
+	}
+}
+
+func (k *kept[T]) answerAll(ctx context.Context) {
+	for {
+		k.mu.Lock()
+		now := k.next
+		k.next, k.asking = nil, now != nil
+		k.mu.Unlock()
+		if now == nil {
+			return
+		}
+		limited, cancel := context.WithTimeout(ctx, answerAge)
+		said, err := k.askNow(limited)
+		cancel()
+		if now.err = err; err == nil {
+			now.answer = said.answer
+		}
+		close(now.done)
+	}
 }
 
 // ClockAgrees says whether the time of a store that was asked between before and after differs from those by no
@@ -89,9 +161,18 @@ func ClockAgrees(store, before, after time.Time) bool {
 // Of is the group of a role.
 func (g Groups) Of(role rolelease.Role) Group {
 	if g.InSmall[role.Key()] {
-		return g.Small
+		return g.named(contracts.CutoffSmall)
 	}
-	return g.Rest
+	return g.named(contracts.CutoffRest)
+}
+
+func (g Groups) named(name contracts.CutoffGroup) Group {
+	group := g.Rest
+	if name == contracts.CutoffSmall {
+		group = g.Small
+	}
+	group.name = name
+	return group
 }
 
 func (e *Engine) begin(ctx context.Context, role rolelease.Role, usesTime bool) (context.Context, context.CancelFunc, Group, error) {

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/rolelease"
@@ -39,6 +40,10 @@ func Around(stores roleservice.Stores, hook Hook) roleservice.Stores {
 	stores.Presence = aroundPresence{stores.Presence, hook}
 	stores.Projects = aroundProjects{stores.Projects, hook}
 	stores.Notices = aroundNotices{stores.Notices, hook}
+	cutoff := stores.LeasesCutoff
+	stores.LeasesCutoff = func(ctx context.Context, group contracts.CutoffGroup) (rolelease.Cutoff, error) {
+		return around(ctx, hook, Call{"Leases.Cutoff", contracts.CutoffKey(group)}, func() (rolelease.Cutoff, error) { return cutoff(ctx, group) })
+	}
 	if ask := stores.LeasesTime; ask != nil {
 		stores.LeasesTime = func(ctx context.Context) (time.Time, error) {
 			return around(ctx, hook, Call{Name: "Leases.Time"}, func() (time.Time, error) { return ask(ctx) })
@@ -95,8 +100,12 @@ func (m aroundMail) Identity(ctx context.Context, of rolemailbox.Name) (string, 
 	return around(ctx, m.hook, Call{"Mail.Identity", string(of)}, func() (string, error) { return m.Store.Identity(ctx, of) })
 }
 
-func (m aroundMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
-	return m.hook(ctx, Call{"Mail.Put", subject}, func() error { return m.Store.Put(context.WithoutCancel(ctx), subject, meta, body) })
+func (m aroundMail) Cutoff(ctx context.Context, of rolemailbox.Name, group contracts.CutoffGroup) (rolemailbox.Cutoff, error) {
+	return around(ctx, m.hook, Call{"Mail.Cutoff", string(of)}, func() (rolemailbox.Cutoff, error) { return m.Store.Cutoff(ctx, of, group) })
+}
+
+func (m aroundMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte, read rolemailbox.Cutoff) error {
+	return m.hook(ctx, Call{"Mail.Put", subject}, func() error { return m.Store.Put(context.WithoutCancel(ctx), subject, meta, body, read) })
 }
 
 func (m aroundMail) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {

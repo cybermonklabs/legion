@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
@@ -43,6 +44,8 @@ type Engine struct {
 	mail    *rolemailbox.Box
 	wake    wakeSecret
 
+	mailCutoffs sync.Map
+
 	passEvery time.Duration
 }
 
@@ -59,20 +62,37 @@ func New(stores Stores, options Options) *Engine {
 	}
 }
 
-func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role) (rolelease.Facts, uint64, error) {
+func (e *Engine) read(ctx context.Context, act rolelease.Act, group Group, role rolelease.Role) (rolelease.Facts, uint64, sight, error) {
+	lease, record, err := e.lease(ctx, role)
+	if err != nil {
+		return rolelease.Facts{}, 0, sight{}, err
+	}
+	seen, err := e.goesOnByLease(ctx, act, role, group)
+	if err != nil {
+		return rolelease.Facts{}, 0, sight{}, err
+	}
+	return e.factsOn(ctx, seen.group, lease, record), record.Revision, seen, nil
+}
+
+func (e *Engine) facts(ctx context.Context, group Group, role rolelease.Role) (rolelease.Facts, uint64, error) {
 	lease, record, err := e.lease(ctx, role)
 	if err != nil {
 		return rolelease.Facts{}, 0, err
 	}
+	return e.factsOn(ctx, group, lease, record), record.Revision, nil
+}
+
+func (e *Engine) factsOn(ctx context.Context, group Group, lease rolelease.Lease, record Record) rolelease.Facts {
+	var err error
 	f := rolelease.Facts{Lease: lease, LeasesLostAt: rolelease.Latest(group.LeasesLostAt, record.LostAt), RestoredAt: group.RestoredAt}
 	if holder := lease.Holder; holder != nil {
 		if f.Presence, err = e.stores.Presence.Read(ctx, holder.Session, holder.Process); err != nil {
 			f.Presence = rolelease.Presence{}
-			e.logger.WarnContext(ctx, "a presence cannot be read", "role", role.Key(), "session", holder.Session, "error", err)
+			e.logger.WarnContext(ctx, "a presence cannot be read", "role", lease.Role.Key(), "session", holder.Session, "error", err)
 		}
 	}
 	f.Now = e.now()
-	return f, record.Revision, nil
+	return f
 }
 
 func (e *Engine) public(ctx context.Context) rolelease.Public {

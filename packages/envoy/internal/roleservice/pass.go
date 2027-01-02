@@ -171,14 +171,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	var expired error
 	var untold int
 	if box.Due {
-		end, side := e.mail.Expire, group.Side
-		if !group.StartedAt.IsZero() {
-			end = e.mail.FinishEnds
-		}
-		if side == SideMoving {
-			end, side = e.mail.FinishEnds, group.From
-		}
-		untold, expired = end(ctx, box.Name, e.ender(role, side))
+		untold, expired = e.endDue(ctx, group, role, box.Name)
 	}
 	if box.Due && group.Side == SideService {
 		var err error
@@ -203,7 +196,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 			sight.first = c.First
 		}
 	}
-	f, _, err := e.read(ctx, group, role)
+	f, _, err := e.facts(ctx, group, role)
 	if err != nil {
 		return sight, errors.Join(expired, err)
 	}
@@ -216,6 +209,25 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	return sight, errors.Join(expired, e.nudge(ctx, f, mail))
 }
 
+func (e *Engine) endDue(ctx context.Context, group Group, role rolelease.Role, of rolemailbox.Name) (unreadable int, err error) {
+	cutoff, unread := e.stores.LeasesCutoff(ctx, group.name)
+	seen := sight{role: role, group: group, cutoff: cutoff}.rules()
+	may := func(byMover bool) bool { return rolelease.MayEndForAge(rolelease.SideService, byMover, seen) }
+	ends := e.ender(role, group.leads())
+	switch {
+	case unread != nil || !may(false):
+		unreadable, err = e.mail.FinishEnds(ctx, of, ends)
+	case !may(true):
+		unreadable, err = e.mail.ExpireBut(ctx, of, ends, func(c rolemailbox.Copy) bool {
+			record, err := copyRecord(c)
+			return err == nil && record.Move > 0
+		})
+	default:
+		unreadable, err = e.mail.Expire(ctx, of, ends)
+	}
+	return unreadable, errors.Join(err, unread)
+}
+
 func (e *Engine) passGaps(ctx context.Context, groups Groups, held []rolelease.Lease) error {
 	now := e.now()
 	held = slices.DeleteFunc(slices.Clone(held), func(l rolelease.Lease) bool {
@@ -224,7 +236,7 @@ func (e *Engine) passGaps(ctx context.Context, groups Groups, held []rolelease.L
 	return e.each(ctx, len(held), func(i int) error {
 		role := held[i].Role
 		return e.serve(ctx, role, func(ctx context.Context, group Group) error {
-			f, _, err := e.read(ctx, group, role)
+			f, _, err := e.facts(ctx, group, role)
 			if err != nil {
 				return err
 			}

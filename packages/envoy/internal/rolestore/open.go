@@ -99,7 +99,7 @@ func (s servers) open(ctx context.Context, calls *nats.Conn, seen *Seen, signals
 
 func (s servers) openHalves(ctx context.Context, calls *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	if s[topology.NativeServers].conn == nil {
-		stores := roleservice.Stores{Leases: away{}, Links: away{}, Outcomes: away{}, Held: away{}, Mail: mailAway{}, LeasesTime: away{}.time}
+		stores := roleservice.Stores{Leases: away{}, Links: away{}, Outcomes: away{}, Held: away{}, Mail: mailAway{}, LeasesTime: away{}.time, LeasesCutoff: away{}.cutoff}
 		err := s.openLog(ctx, &stores, calls, seen, signals, logger)
 		return stores, func() {}, err
 	}
@@ -155,7 +155,9 @@ func (s servers) openNative(ctx context.Context, signals *roleservice.Signals, l
 		return roleservice.Stores{}, nil, err
 	}
 	leases = buckets[bus.RoleLeasesBucket]
-	return roleservice.Stores{Leases: leases, Links: buckets[bus.RoleSuccessionBucket], Outcomes: buckets[bus.RoleOutcomesBucket], Mail: mail}, leases, nil
+	return roleservice.Stores{
+		Leases: leases, Links: buckets[bus.RoleSuccessionBucket], Outcomes: buckets[bus.RoleOutcomesBucket], Mail: mail, LeasesCutoff: leases.cutoff,
+	}, leases, nil
 }
 
 func (s servers) openLog(ctx context.Context, stores *roleservice.Stores, calls *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) error {
