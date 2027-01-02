@@ -14,6 +14,7 @@ import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import { readAppStyles } from "../../../theme/read-app-styles";
 import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
+import type { RunLevel } from "../../going/run-states";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { KEPT_SEND_RESUME_MS } from "../../writes/write-storage";
 import { STOPPING_LABEL } from "../../writes/write-words";
@@ -38,7 +39,6 @@ import { changePlan, changeRun, commentCall, planRow } from "../plan-card/plan-f
 import { APPROVAL_KEPT } from "../plan-card/result-words";
 import type { ChangeRun, RunContext } from "../plan-card/run-api";
 import { keptRun } from "../plan-card/run-store";
-import type { RunLevel } from "../run-states";
 import { PANEL_AT_SIDE, PANEL_COVERS_QUERY, SHELL_BESIDE_PANEL } from "./panel-covers";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
 

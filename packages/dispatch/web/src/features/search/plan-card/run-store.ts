@@ -1,4 +1,5 @@
 import { api, isRefusal, writeRequest } from "../../../api/client";
+import { goingBounds } from "../../going/going-store";
 import {
   entriesOf,
   forgetGoingDraft,
@@ -7,7 +8,6 @@ import {
   resetGoingDrafts,
 } from "../../writes/going-drafts";
 import { shape } from "../../writes/tab-storage";
-import { goingBounds } from "../going-store";
 import { type Choices, choicePlan } from "./plan-review";
 import type { TurnFacts } from "./plan-turns";
 import { type ChangePlan, type ChangeRun, type RunPlace, runGone } from "./run-api";

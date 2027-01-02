@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import { refusedOutright } from "../../api/client";
 import { planSizeWords } from "../../api/waiting-plans";
 import { newSendKey } from "../../lib/send-key";
+import { isKeyOfAnotherRequest } from "../writes/keyed-write";
 import {
   type FilingBody,
   type FilingOut,
@@ -12,11 +13,10 @@ import {
   keepFilingOut,
   keepFilingSending,
   subscribeFiling,
-} from "../going/page/filing-store";
-import type { RunContext } from "../going/plan-card/run-api";
-import { type ChangeRun, startChangeRun } from "../going/plan-card/run-api";
-import { type ApprovalMode, MODE_LABELS } from "../going/RunControls";
-import { isKeyOfAnotherRequest } from "../writes/keyed-write";
+} from "./page/filing-store";
+import type { RunContext } from "./plan-card/run-api";
+import { type ChangeRun, startChangeRun } from "./plan-card/run-api";
+import { type ApprovalMode, MODE_LABELS } from "./RunControls";
 
 export interface NewIssueWrite {
   readonly context: RunContext;

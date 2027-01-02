@@ -1,7 +1,7 @@
+import { RUN_STATE_WORDS } from "../../going/run-states";
 import type { ChangeRun } from "../plan-card/run-api";
 import { runEnded } from "../plan-card/run-api";
 import { phaseOf } from "../plan-card/useRun";
-import { RUN_STATE_WORDS } from "../run-states";
 
 export type ChipKind = keyof typeof RUN_STATE_WORDS;
 
