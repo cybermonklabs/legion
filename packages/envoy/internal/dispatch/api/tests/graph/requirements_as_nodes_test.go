@@ -114,7 +114,7 @@ func TestTheMarkIsRefusedWhileARequirementOrCheckBlockIsLeft(t *testing.T) {
 	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "delete", "block": "r1"}})
 	apitest.RequireRefused(t, markRequirementsAsNodes(handler, issue.Key),
 		http.StatusConflict, "ISSUE_HOLDS_REQUIREMENT_BLOCKS", check)
-	if edited := apitest.ApplyOp(t, handler, checks.Artifact.ID, map[string]any{"op": "delete", "block": "c1"}); edited.Code != http.StatusOK {
+	if edited := apitest.ApplyOpFrom(t, handler, checks.Artifact.ID, apitest.UploadBase(t, handler, checks.Artifact.ID), map[string]any{"op": "delete", "block": "c1"}); edited.Code != http.StatusOK {
 		t.Fatalf("take c1 out of checks.md: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	if marked := markRequirementsAsNodes(handler, issue.Key); marked.Code != http.StatusOK {
