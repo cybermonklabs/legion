@@ -36,6 +36,8 @@ var filteredSights = map[string]string{
 	"GET /api/v2/settings/new-issue":                  filteredBefore,
 	"GET /api/v2/snippets":                            "it answers what GET /api/v2/repositories/{owner}/{repo}/snippet answers, by the same function",
 	"GET /api/v2/workflow-changes":                    filteredBefore,
+	"PATCH /api/v2/deliveries/{id}":                   "the handler asks first whether they may read the comment, and answers a hidden one as an id of none",
+	"POST /api/v2/deliveries/{id}/attempts":           "the handler asks first whether they may read the comment, and answers a hidden one as an id of none",
 	"POST /api/v2/delivery-rank":                      filteredBefore,
 	"POST /api/v2/going-requests":                     filteredBefore,
 	"POST /api/v2/search-records/{id}/opened-hits":    filteredBefore,

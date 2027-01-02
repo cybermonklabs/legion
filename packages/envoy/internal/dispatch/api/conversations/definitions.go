@@ -1,6 +1,7 @@
 package conversations
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,15 +61,13 @@ func (s *Server) requireAskedSession(w http.ResponseWriter, r *http.Request, rou
 	return false
 }
 
-func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, body *string) bool {
+func (s *Server) answerSideQuestion(ctx context.Context, id string, actor model.Actor, body *string) (*definitionAnswerRead, error) {
 	if s.Deps.Store == nil {
-		return false
+		return nil, nil
 	}
-	id := r.PathValue("id")
 	if _, err := uuid.Parse(id); err != nil {
-		return false
+		return nil, nil
 	}
-	ctx := r.Context()
 	var (
 		writer, question, answer string
 		open                     bool
@@ -78,31 +77,24 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 			created_at + $2::interval > now()
 		from definitions where id = $1::uuid`, id, conversationkit.IntervalOf(core.SideQuestionWait)).Scan(&writer, &question, &answer, &open)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false
+		return nil, nil
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return true
+		return nil, err
 	}
 	switch {
 	case question == "" || writer != actor.ID:
-		core.WriteError(w, r, apicode.ReplyForbidden, notTheDefinitionsWriter)
-		return true
+		return nil, core.Errorf(apicode.ReplyForbidden, "%s", notTheDefinitionsWriter)
 	case answer != "":
-		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: answer})
-		return true
+		return &definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: answer}, nil
 	case !open:
-		core.WriteError(w, r, apicode.DefinitionAnswerLate,
-			"the side question's wait has ended: a definition takes the agent's answer for "+core.SideQuestionWait.String())
-		return true
+		return nil, core.Errorf(apicode.DefinitionAnswerLate, "%s", "the side question's wait has ended: a definition takes the agent's answer for "+core.SideQuestionWait.String())
 	case body == nil:
-		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentWaiting})
-		return true
+		return &definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentWaiting}, nil
 	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return true
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	var kept string
@@ -114,19 +106,15 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		err = tx.QueryRow(ctx, `select coalesce(agent_answer, '') from definitions where id = $1::uuid`, id).Scan(&kept)
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return true
+		return nil, err
 	}
 	if kept == "" {
-		core.WriteError(w, r, apicode.ReplyForbidden, notTheDefinitionsWriter)
-		return true
+		return nil, core.Errorf(apicode.ReplyForbidden, "%s", notTheDefinitionsWriter)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return true
+		return nil, err
 	}
-	routing.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: kept})
-	return true
+	return &definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: kept}, nil
 }
 
 func (s *Server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) bool {

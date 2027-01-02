@@ -11,6 +11,7 @@ go_library(
         "checks.go",
         "coverage.go",
         "decisions.go",
+        "delivery_item.go",
         "deploys.go",
         "display_tree.go",
         "issue_tree.go",

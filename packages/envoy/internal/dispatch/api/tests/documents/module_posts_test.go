@@ -136,6 +136,10 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 				return apitest.BearerRequest(t, f.handler, http.MethodPut, "/api/v2/comments/"+f.directPost(t)+"/deliveries/1/state",
 					map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "state": "accepted"})
 			}},
+			{"PATCH /api/v2/deliveries/{id}", f.threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+				return apitest.BearerRequest(t, f.handler, http.MethodPatch, "/api/v2/deliveries/"+f.directPost(t)+":session:"+apitest.TourRecipient,
+					map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "attempt": 1, "state": "accepted"})
+			}},
 			{"PUT /api/v2/comments/{id}/followers/{session_id}", f.threads.ID, http.StatusOK,
 				f.request(http.MethodPut, "/api/v2/comments/"+f.followedThread+"/followers/"+f.threadFollower, nil)},
 			{"DELETE /api/v2/comments/{id}/followers/{session_id}", f.threads.ID, http.StatusNoContent,

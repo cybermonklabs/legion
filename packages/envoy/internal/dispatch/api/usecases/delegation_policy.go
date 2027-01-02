@@ -190,7 +190,7 @@ func readDelegatedV1Body(r *http.Request, route core.ApiRoute) (any, error) {
 
 func (s *Server) listenedReplierRefusal(r *http.Request, actor model.Actor, delivery requestkit.DelegatedDelivery) error {
 	defer core.AuthTimeOf(r.Context()).Span()()
-	principal, err := s.CallerPrincipal(r)
+	principal, err := core.CallerPrincipal(r.Context())
 	if err != nil {
 		return err
 	}

@@ -62,11 +62,19 @@ const MaxPluginReceiptToAcceptMS = 60_000
 var envoyStoreTimeRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 func acceptTimingOf(envoyStoredAt, pluginReceiptToAcceptMS json.RawMessage) (time.Time, float64) {
-	if len(envoyStoredAt) == 0 || len(pluginReceiptToAcceptMS) == 0 {
+	var stamp string
+	if json.Unmarshal(envoyStoredAt, &stamp) != nil {
 		return time.Time{}, 0
 	}
-	var stamp string
-	if json.Unmarshal(envoyStoredAt, &stamp) != nil || !envoyStoreTimeRFC3339.MatchString(stamp) {
+	elapsedMs, err := strconv.ParseFloat(string(pluginReceiptToAcceptMS), 64)
+	if err != nil {
+		return time.Time{}, 0
+	}
+	return acceptTiming(stamp, elapsedMs)
+}
+
+func acceptTiming(stamp string, elapsedMs float64) (time.Time, float64) {
+	if !envoyStoreTimeRFC3339.MatchString(stamp) || !(elapsedMs >= 0 && elapsedMs <= MaxPluginReceiptToAcceptMS) {
 		return time.Time{}, 0
 	}
 	storedAt, err := time.Parse(time.RFC3339Nano, stamp)
@@ -75,10 +83,6 @@ func acceptTimingOf(envoyStoredAt, pluginReceiptToAcceptMS json.RawMessage) (tim
 	}
 	storedAt = storedAt.UTC()
 	if year := storedAt.Year(); year < 0 || year > 9999 {
-		return time.Time{}, 0
-	}
-	elapsedMs, err := strconv.ParseFloat(string(pluginReceiptToAcceptMS), 64)
-	if err != nil || !(elapsedMs >= 0 && elapsedMs <= MaxPluginReceiptToAcceptMS) {
 		return time.Time{}, 0
 	}
 	return storedAt, elapsedMs
