@@ -44,7 +44,9 @@ import (
 // check stands under. Below a node stand its replies (reply_to, answers, ask_id) and the asks,
 // comments, requirements and checks whose current part_of names it. With include=criteria the
 // criteria of the issue stand there too, and a root may be one a criterion stands under; without
-// it a node under a criterion stands in the criterion's place under the criterion's parent.
+// it a node under a criterion stands in the criterion's place under the criterion's parent. A
+// criterion whose ask or comment the reader may not see is not listed either way, and neither is
+// a node under it.
 // The roots, and the children of each node, stand in one order: by rank where the writer gave a
 // place, else by when each was made. A thread no such place reaches is not in the read. MayWrite
 // is whether the issue is open and the reader's credential would be admitted by a write of the
