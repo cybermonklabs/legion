@@ -3,7 +3,7 @@ body: |-
   The published document of Dispatch's API says more about the priorities. `GET /api/v2/openapi.json`
   gives the bounds of a priority's title and id, says what each query key of the list does and what
   the list answers in each of its members, and says what an edit's `expected` is compared with.
-  `GET /api/v1/openapi.json` gives the bounds of a priority's title in `PATCH /api/v1/priorities/{id}`.
+  `GET /api/v1/openapi.json` gives the same bounds and texts where it holds the same schemas.
   The server refused by those bounds before, and no answer changes. The document also says what
   `actor` is in each request that names nothing but who acts, such as the delete of a comment.
 time: 2027-01-02T02:10:00Z
