@@ -996,7 +996,7 @@ func renderedMarkdownQuote(quote string) (flattenedText, bool) {
 		return flattenedText{}, false
 	}
 	rendered := buildFlattenedText(parsed, true)
-	if rendered.value == quote || !hasInlineMarkup(rendered.marks) && !holdsCharacterReference(quote) {
+	if rendered.value == quote || !hasInlineMarkup(rendered.marks) && !holdsCharacterReference(quote) && !holdsEscape(quote) {
 		return flattenedText{}, false
 	}
 	return rendered, true
@@ -1013,6 +1013,15 @@ func holdsCharacterReference(value string) bool {
 		}
 		offset += at + 1
 	}
+}
+
+func holdsEscape(value string) bool {
+	for index := range len(value) - 1 {
+		if value[index] == '\\' && isASCIIPunctuation(value[index+1]) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasInlineMarkup(marks []inlineMarkup) bool {
