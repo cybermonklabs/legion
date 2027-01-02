@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A generated merger for a task plan waits for the first design approval in Dispatch, then starts
+  on the same attempt and pull request. A stale local copy of the gate no longer delays the start.
+time: 2027-01-02T05:15:02Z
+custom:
+  Issue: INFRA-3570

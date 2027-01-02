@@ -595,6 +595,60 @@ func TestJoinedPullBindingUsesTheReportedOrAssignedPull(t *testing.T) {
 	}
 }
 
+func TestRetiredMergeReceiptFollowsProviderIdentityRatherThanHeadOrName(t *testing.T) {
+	t.Parallel()
+	const repository, number = "example-org/source", 17
+	const head = "2222222222222222222222222222222222222222"
+	for _, tc := range []struct {
+		name, repo           string
+		repositoryID, pullID int64
+		receipt              string
+		want                 bool
+	}{
+		{"original pull", repository, 501, 9001, "launch", true},
+		{"same pull after rename", "example-org/renamed", 501, 9001, "launch", true},
+		{"different pull at the same head and name", repository, 501, 9002, "launch", false},
+		{"different repository at the same head and name", repository, 502, 9001, "launch", false},
+		{"imported report only", repository, 501, 9001, "report", true},
+		{"imported report followed by a rename", "example-org/renamed", 501, 9001, "report", true},
+		{"imported report cannot qualify a replacement", repository, 501, 9002, "report", false},
+		{"native check without saved IDs cannot qualify a pull", repository, 501, 9001, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := PlanTask{ID: "accept", Role: "acceptance", Repository: repository, PullRequest: number, Merges: new(true)}
+			placement := &report.Placement{Repository: repository, PullRequest: number, Revision: head}
+			facts := report.Facts{Verdict: "pass", Commit: head}
+			switch tc.receipt {
+			case "report":
+				facts.PullRequest = &report.ResultPullRequest{Repository: repository, Number: number, RepositoryID: 501, PullID: 9001}
+			case "launch":
+				placement.RepositoryID, placement.PullID = 501, 9001
+			}
+			w := &TaskWorkflow{
+				TaskWorkflow: report.TaskWorkflow{
+					Issue: "EXAMPLE-1", Open: true,
+					Tasks: []TaskSlot{{ID: task.ID, Key: task.TaskKey()}},
+					Attempts: []TaskAttempt{{
+						ID: "review", Task: task.ID, TaskKey: task.TaskKey(), Definition: report.AttemptPlanTask(task), PassStands: true,
+						Report:   &report.Receipt{ID: "receipt", Issue: "EXAMPLE-1", Run: "review", Launch: 1, Session: "reviewer", Facts: facts},
+						Launches: []AttemptLaunch{{Number: 1, Session: "reviewer", Retired: true, Placement: placement}},
+					}},
+				},
+				Plan:      &Plan{Tasks: []PlanTask{task}},
+				byTaskKey: map[string]taskSlotState{task.TaskKey(): {index: 0, resultAttempt: "review"}},
+				byAttempt: map[string]taskAttemptState{"review": {index: 0}},
+			}
+			w.addPull(TaskPull{Repository: tc.repo, Number: number, Head: head, State: "open"}, taskPullState{
+				repositoryID: tc.repositoryID, pullRequestID: tc.pullID, latest: true,
+				namedObservationOnly: tc.repositoryID != 501 || tc.pullID != 9001,
+			})
+			if got := w.MergeProducer(tc.repo, number); (got != nil) != tc.want || got != nil && got.ID != "review" {
+				t.Fatalf("merge owner of %s#%d at %s = %v, want the retired launch's result to bind: %t", tc.repo, number, head, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDuplicateBindingNamesTheCurrentTaskAfterTransfer(t *testing.T) {
 	const head = "2222222222222222222222222222222222222222"
 	const current = "example-org/source"

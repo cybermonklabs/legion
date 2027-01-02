@@ -21,6 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+// MergeGateReader reads the fixture's work with the same dependencies as its Dispatch server.
+func (rig TaskWorkflowRig) MergeGateReader() *delivery.GateReader {
+	return delivery.NewGateReader(*api.ServerDepsForTest(rig.Served), nil)
+}
+
 type TaskSettlementFixture struct {
 	TaskWorkflowRig
 	Settler *delivery.CheckStatesSettlerForTest

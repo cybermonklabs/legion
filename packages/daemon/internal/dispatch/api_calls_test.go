@@ -879,6 +879,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"WorkflowWait task_wait",
 			"WorkflowWaitRead acknowledged_event_id attempt deadline disposition task_key task_wait",
 		},
+		"only a workflow with a launch-ready generated merger includes it":          {"IssueWorkflowSnapshot first_merge_approval"},
 		"only an answer at a past time leaves it out, and the daemon asks for none": {"ArtifactBlock id"},
 		"only a close read that asks for verification returns the projection":       {"IssueCloseState verification"},
 		"only delivery-specific blockers name checks":                               {"IssueCloseBlocker checks"},

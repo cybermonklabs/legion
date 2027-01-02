@@ -793,6 +793,26 @@ func TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved(t *testing.T) 
 
 	apitest.ApproveVersion(t, handler, document, "alice", 2)
 	assertStanding("approved-v2", model.PassStandsNo, true)
+
+	for _, p := range passes {
+		fresh := apitest.WantStatus(t, "record a fresh pass of the approved check", testserver.RecordResult(t, handler, issue.Key,
+			apitest.ResultBody(checkID, "pass", p.head, map[string]any{"role": p.role})), http.StatusCreated)
+		result := apitest.DecodeBody[apitest.RecordedResult](t, fresh).Result
+		if result.ID == "" || result.ID == p.result.ID || result.CheckVersion != 2 || result.CheckSHA256 == p.result.CheckSHA256 {
+			t.Fatalf("fresh result = %+v; want a distinct pass of the changed check at %s", result, p.head)
+		}
+		p.result = result
+	}
+	current := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), checkID).PassStands
+	for _, p := range passes {
+		if !slices.ContainsFunc(current.Subjects, func(subject model.PassStandsSubject) bool {
+			return subject.Basis.PullRequest != nil && *subject.Basis.PullRequest == p.pull &&
+				subject.Basis.Commit == p.head && subject.Answer == "yes" &&
+				slices.Equal(subject.Results, []string{p.result.ID})
+		}) {
+			t.Fatalf("fresh pass %s of pull %d at unchanged head %s does not stand: %+v", p.result.ID, p.pull, p.head, current)
+		}
+	}
 }
 
 func TestVerificationResultsWithAndWithoutAnApprovalRequirement(t *testing.T) {

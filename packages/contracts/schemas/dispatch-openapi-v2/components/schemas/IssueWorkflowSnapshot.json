@@ -49,6 +49,10 @@
       },
       "type": "array"
     },
+    "first_merge_approval": {
+      "description": "Whether every currently required design document has received its first authorized approval. Set for launch-ready generated mergers.",
+      "type": "boolean"
+    },
     "issue": {
       "type": "string"
     },
