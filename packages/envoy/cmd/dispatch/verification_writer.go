@@ -26,7 +26,7 @@ type verificationWriterRun interface {
 // canonical origin to link each stored decision.
 func (state *startupState) verificationWriter(gitHub *githubapp.Client) (*verification.Writer, string) {
 	boot := state.boot
-	if !boot.Verification || len(boot.VerificationRepos) == 0 || !state.runner.allows(jobVerificationWriter) {
+	if len(boot.VerificationRepos) == 0 || !state.runner.allows(jobVerificationWriter) { // FAULT setting-ignored
 		return nil, ""
 	}
 	switch {

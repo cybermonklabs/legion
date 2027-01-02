@@ -118,7 +118,7 @@ func (state *startupState) configureWakes() {
 	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
 	upkeepWake := wakeFor(jobSearchUpkeep, upkeep.Channel)
 	var verificationOwedWake <-chan struct{}
-	if boot.Verification && len(boot.VerificationRepos) > 0 {
+	if len(boot.VerificationRepos) > 0 { // FAULT setting-ignored
 		verificationOwedWake = wakeFor(jobVerificationWriter, verification.OwedChannel)
 	}
 	state.wakes = startupWakes{
