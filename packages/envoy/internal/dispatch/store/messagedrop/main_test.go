@@ -11,8 +11,8 @@ import (
 
 const (
 	theFillOfPosts     = 20270101140100
-	beforeTheMigration = 20270101224547
-	theMigration       = 20270102001000
+	beforeTheMigration = 20270102005539
+	theMigration       = 20270102020000
 )
 
 func TestMain(m *testing.M) {

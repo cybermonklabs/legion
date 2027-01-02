@@ -131,9 +131,20 @@ func CommentClause(alias, ownedClause, viewerParam string) string {
 		else `+ownedClause+` end)`)
 }
 
-// DirectPostClause passes the post idExpr of a direct conversation by its parties (CommentPartiesSQL).
+// DirectPostClause passes the post idExpr of a direct conversation by its parties (CommentPartiesSQL). A viewer who is not open
+// also has to see the project that the post stands in (DirectProjectClause).
 func DirectPostClause(idExpr, viewerParam string) string {
-	return partiesClause(CommentPartiesSQL(idExpr), viewerParam)
+	return `(` + partiesClause(CommentPartiesSQL(idExpr), viewerParam) + ` and ` + DirectProjectClause(idExpr, viewerParam) + `)`
+}
+
+// DirectProjectClause passes the direct post idExpr, a uuid, unless the viewer is not open and the post stands in a project that
+// they do not see. A post stands in the project of its writer, or of the agent that it is addressed to. An open viewer is judged by
+// the agents of the conversation alone, which a private project hides.
+func DirectProjectClause(idExpr, viewerParam string) string {
+	return clause("DirectProjectClause", `(`+ViewerFlag(viewerParam, "open")+` or not exists (
+		select from comments placed
+		where placed.id = (`+idExpr+`) and placed.project_key is not null and not `+ProjectClause("placed.project_key", viewerParam)+`
+		offset 0))`)
 }
 
 // PostClause is CommentClause of a comment of any kind, with ItemClause as its owner's rule.

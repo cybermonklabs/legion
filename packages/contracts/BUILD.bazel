@@ -571,6 +571,7 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/notify:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
         "//packages/envoy/internal/store:__pkg__",
     ],
 )
@@ -752,7 +753,7 @@ exports_files(
 # keep
 exports_files(
     [
-        "fixtures/base-dispatch-frame-schema.json",
+        "fixtures/base-dispatch-frame-schema.json.txt",
     ],
     visibility = ["//packages/envoy/internal/contracts:__pkg__"],
 )

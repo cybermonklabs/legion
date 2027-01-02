@@ -1,5 +1,5 @@
 import type { CommentWithTrees, MessageDeliveryMode } from "@legion/contracts";
-import { Listbox, ListboxOption, PaletteScope } from "@legion/design/ui";
+import { Listbox, ListboxOption, PaletteScope, useListbox } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { issueCollaboratorsQuery } from "../../api/queries";
@@ -30,22 +30,34 @@ export function NewMessageThread({
   const live = useAgentRows();
   const collaborators = useQuery({ ...issueCollaboratorsQuery(issueKey), ...EVENT_FRESH });
   const [chosen, setChosen] = useState<string>();
-  const [filter, setFilter] = useState("");
   const listId = useId();
   const settled = !live.isPending && !collaborators.isPending;
   const options = useMemo(() => mentionOptions(live.agents, text), [live.agents, text]);
-  const parties = useMemo((): readonly Party[] => {
-    if (!settled) return [];
+  const parties = useMemo((): ReadonlyMap<string, Party> => {
+    if (!settled) return new Map();
     const stopped = live.current
       ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
       : [];
-    return [
+    const listed: readonly Party[] = [
       ...options.map((option) => ({ delivery: plainDelivery([option.capabilities]), option })),
       ...stopped.map((option) => ({ delivery: "aside" as const, option })),
     ];
+    return new Map(listed.map((one) => [one.option.target, one]));
   }, [collaborators.data, live.agents, live.current, options, settled, text]);
-  const party = parties.find((one) => one.option.target === chosen);
-  const needle = filter.trim().toLocaleLowerCase();
+  const party = chosen === undefined ? undefined : parties.get(chosen);
+  const rowId = (target: string) => `${listId}-option-${encodeURIComponent(target)}`;
+  const list = useListbox({
+    labelOf: (target) => {
+      const option = parties.get(target)?.option;
+      return option === undefined ? target : `${option.title}\n${option.detail}`;
+    },
+    normalize: (words) => words.toLocaleLowerCase(),
+    onMark: (target) =>
+      document.getElementById(rowId(target))?.scrollIntoView({ block: "nearest" }),
+    onPick: setChosen,
+    options: [...parties.keys()],
+    startOn: null,
+  });
 
   return (
     <div className="flex min-w-0 flex-col gap-3" data-new-thread="">
@@ -58,13 +70,19 @@ export function NewMessageThread({
           {MESSAGE_WORDS.agent}
         </span>
         <SearchBox
-          combobox={{ controls: listId, expanded: true }}
+          combobox={{
+            activeId: list.active === undefined ? undefined : rowId(list.active),
+            controls: listId,
+            expanded: true,
+          }}
           label={MESSAGE_WORDS.agent_filter}
           maxLength={null}
-          onChange={setFilter}
+          onBlur={() => list.setActive(null)}
+          onChange={list.search}
+          onKeyDown={list.keys}
           placeholder={MESSAGE_WORDS.agent_filter}
           size="compact"
-          value={filter}
+          value={list.query}
         />
         <PaletteScope name="page">
           <Listbox
@@ -72,17 +90,14 @@ export function NewMessageThread({
             className="max-h-72 min-w-0 scroll-p-1 overflow-y-auto p-1"
             id={listId}
           >
-            {parties
-              .filter(
-                ({ option }) =>
-                  needle === "" ||
-                  option.title.toLocaleLowerCase().includes(needle) ||
-                  option.detail.toLocaleLowerCase().includes(needle)
-              )
-              .map(({ option }) => (
+            {list.visible.map((target) => {
+              const option = parties.get(target)?.option;
+              if (option === undefined) return null;
+              return (
                 <ListboxOption
-                  active={false}
+                  active={option.target === list.active}
                   data-thread-party={option.target}
+                  id={rowId(option.target)}
                   key={option.target}
                   mark="check"
                   onClick={() => setChosen(option.target)}
@@ -97,7 +112,8 @@ export function NewMessageThread({
                     </span>
                   </span>
                 </ListboxOption>
-              ))}
+              );
+            })}
           </Listbox>
         </PaletteScope>
       </div>

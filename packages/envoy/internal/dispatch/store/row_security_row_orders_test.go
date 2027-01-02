@@ -116,7 +116,7 @@ func proveRestampOrder(t *testing.T, rows restampedRows, ordered bool) {
 		carol   = `{"kind":"user","id":"carol"}`
 	)
 	ctx := testwait.Context(t)
-	database, classes := openTestStoreWithMessages(t), contentSQLRegistry()
+	database, classes := openTestStoreWithMessages(t), contentFinalRegistry()
 	facts.LoadHandWrittenRows(t, database.Pool)
 	if !ordered {
 		class := classes[rows.table]

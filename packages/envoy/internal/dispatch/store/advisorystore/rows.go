@@ -274,9 +274,9 @@ const (
 	select receipt from unnest($1::text[]) as r(receipt)
 	where pg_try_advisory_xact_lock(hashtextextended('ci-loss:' || receipt, 0))`
 	mergeWindowPostBudgetSQL      = `select pg_advisory_xact_lock($1,hashtext($2))`
-	gitHubGraphQLSlotKey          = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
-	gitHubGraphQLSlotSQL          = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
-	gitHubGraphQLSlotUnlock       = `select pg_advisory_unlock(` + gitHubGraphQLSlotKey + `)`
+	GitHubGraphQLSlotKey          = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
+	gitHubGraphQLSlotSQL          = `select pg_advisory_lock(` + GitHubGraphQLSlotKey + `)`
+	gitHubGraphQLSlotUnlock       = `select pg_advisory_unlock(` + GitHubGraphQLSlotKey + `)`
 	goingAgentSQL                 = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
 	goingRunsSQL                  = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingRunsTry                  = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`

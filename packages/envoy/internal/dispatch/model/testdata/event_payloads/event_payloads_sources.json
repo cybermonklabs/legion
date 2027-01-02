@@ -3202,6 +3202,19 @@
       "source_symbol": "server.recordWithdrawals"
     },
     {
+      "file": "milestone.recorded-writer.json",
+      "event_type": "milestone.recorded",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/milestones.go",
+      "source_symbol": "Server.commitMilestones",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/work_event_payloads.go",
+          "symbol": "MilestoneRecordedEventPayload"
+        }
+      ]
+    },
+    {
       "file": "node.changed-writer.json",
       "event_type": "node.changed",
       "construction": "manually_constructed_from_writer",
@@ -4496,9 +4509,7 @@
     },
     {
       "event_type": "check_in.changed",
-      "files": [
-        "check_in.changed-writer.json"
-      ],
+      "files": ["check_in.changed-writer.json"],
       "payload_members": [
         "change",
         "check_in_id",
@@ -4511,9 +4522,7 @@
     },
     {
       "event_type": "check_in.reminded",
-      "files": [
-        "check_in.reminded-writer.json"
-      ],
+      "files": ["check_in.reminded-writer.json"],
       "payload_members": [
         "check_in_id",
         "due_at",
@@ -4542,9 +4551,7 @@
     },
     {
       "event_type": "comment.accepted",
-      "files": [
-        "comment.accepted-writer.json"
-      ],
+      "files": ["comment.accepted-writer.json"],
       "payload_members": [
         "accepted_as",
         "attempt",
@@ -4951,9 +4958,7 @@
     },
     {
       "event_type": "comment.withdrawn",
-      "files": [
-        "comment.withdrawn-writer.json"
-      ],
+      "files": ["comment.withdrawn-writer.json"],
       "payload_members": [
         "attempt",
         "comment_id",
@@ -5522,6 +5527,11 @@
       "event_type": "message.withdrawn",
       "files": ["message.withdrawn-writer.json"],
       "payload_members": ["attempt", "message_id", "session_id", "target", "turn_id"]
+    },
+    {
+      "event_type": "milestone.recorded",
+      "files": ["milestone.recorded-writer.json"],
+      "payload_members": ["id", "issue", "removed"]
     },
     {
       "event_type": "node.changed",

@@ -41,13 +41,13 @@ func TestATaskStartThatWaitsForAReportOfTheRunBeforeIsHeldAndChargesNothing(t *t
 	h.start(c)
 	h.rt.ScriptSpawn(reportsWait, reportsWait)
 	for n := 1; n <= 2; n++ {
-		if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); !errors.Is(err, runtime.ErrReportsWait) {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); !errors.Is(err, runtime.ErrReportsWait) {
 			t.Fatalf("start %d answered %v, want the wait for the report", n, err)
 		}
 		h.wantState(StateQueued)
 		h.wantBudgets(Budgets{})
 	}
-	if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); err != nil || h.claim().Locator == nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil || h.claim().Locator == nil {
 		t.Fatalf("the start after the answer gave %v and the process %v", err, h.claim().Locator)
 	}
 }

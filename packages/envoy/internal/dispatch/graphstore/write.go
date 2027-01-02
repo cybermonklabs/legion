@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strconv"
@@ -40,6 +41,18 @@ func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 	})
 }
 
+// WriteCounted is Write, and answers how many rows its tuples and its nodes' base attributes added to
+// graph_tuples: one that is stored already adds none. The rows of a node that keeps its cause and of a
+// lens's document are written by statements of their own, which it does not count.
+func WriteCounted(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) (int64, error) {
+	var appended int64
+	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queueConversationEnd(b, queueWrite(b, nodes, tuples, &appended))
+		return nil
+	})
+	return appended, err
+}
+
 // WriteFunc is one write of WriteEach: a Write but for the end, which WriteEach judges once.
 type WriteFunc func(nodes []Node, tuples []Tuple) error
 
@@ -52,7 +65,7 @@ func WriteEach(ctx context.Context, tx pgx.Tx, writes func(write WriteFunc) erro
 	var changed []conversationChange
 	if err := writes(func(nodes []Node, tuples []Tuple) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			changed = append(changed, queueWrite(b, nodes, tuples)...)
+			changed = append(changed, queueWrite(b, nodes, tuples, nil)...)
 			return nil
 		})
 	}); err != nil {
@@ -92,10 +105,10 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 }
 
 func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
-	queueConversationEnd(b, queueWrite(b, nodes, tuples))
+	queueConversationEnd(b, queueWrite(b, nodes, tuples, nil))
 }
 
-func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) []conversationChange {
+func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple, appended *int64) []conversationChange {
 	if err := checkBaseValues(nodes, tuples, nil); err != nil {
 		queueRefusal(b, err)
 		return nil
@@ -117,7 +130,7 @@ func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) []conversatio
 	check.queue(b)
 	queueLensArtifactIDs(b, tuples)
 	queueAppend(b, appending{
-		tuples: len(tuples), tuple: func(index int) Tuple { return tuples[index] }, nodes: nodes, mark: mark,
+		tuples: len(tuples), tuple: func(index int) Tuple { return tuples[index] }, nodes: nodes, mark: mark, appended: appended,
 		run: b.Run(), changes: changedByRunMarks(b.Run(), nodes, nil, tuples),
 	})
 	queueConversationShape(b, conversation)
@@ -401,7 +414,7 @@ func queueNodeRows(b *store.WriteBatch, nodes []Node, mark int64, stated int, tu
 		if keepsCause {
 			provenance = args[6:9:9]
 		}
-		return append(args, mark, placedBlocks(nodes, stated, tuple), blockDocuments(nodes)), nil
+		return append(args, mark, placedBlocks(nodes, stated, tuple), BlockDocuments(blockIDs(nodes))), nil
 	})
 	if slices.ContainsFunc(nodes, func(node Node) bool { return node.Project != "" }) {
 		b.QueueBuilt("write graph nodes", `
@@ -520,12 +533,25 @@ func placedBlocks(nodes []Node, stated int, tuple func(index int) Tuple) []bool 
 	return placed
 }
 
-func blockDocuments(nodes []Node) []string {
+func blockIDs(nodes []Node) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for index := range nodes {
+			if nodes[index].Type.Kind() == blockKind && !yield(nodes[index].ID) {
+				return
+			}
+		}
+	}
+}
+
+// BlockDocuments is the ref_key of the document that each block node id of ids names, each once: the
+// part of the id before its first '#', since a ref_key holds none. An id without a '#' is no block's
+// address and names none.
+func BlockDocuments(ids iter.Seq[string]) []string {
 	documents := []string{}
 	named := map[string]struct{}{}
-	for index := range nodes {
-		document, _, ok := strings.Cut(nodes[index].ID, "#")
-		if nodes[index].Type.Kind() != blockKind || !ok {
+	for id := range ids {
+		document, _, isBlock := strings.Cut(id, "#")
+		if !isBlock {
 			continue
 		}
 		if _, held := named[document]; !held {
@@ -600,8 +626,7 @@ var nodeMove, keptCauseNodeMove = func() (string, string) {
 			) as attribute(bit, ordinal, kind, value, kept)
 			where moved.keeps_cause and attribute.value is distinct from attribute.kept and attribute.value is not null
 			  and moved.skip & attribute.bit = 0`, projectInRow) + `
-		order by position, ordinal
-		on conflict do nothing
+		order by position, ordinal` + repeatKey + `
 	`
 }()
 

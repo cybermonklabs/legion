@@ -3,7 +3,7 @@
  * server's ranking and its ts_headline snippet
  */
 import { answerAsk, createAsk, createComment, createMessage } from "./api";
-import { openIssueDetails } from "./issue-details";
+import { issueFootReferences } from "./issue-details";
 import { modKey } from "./keyboard-palette";
 import {
   expectReadsForms,
@@ -258,10 +258,9 @@ test("referenced-by-excerpt: a backlink's excerpt draws every form of a stored r
   });
 
   await page.goto(`/issues/${world.addressed.key}`);
-  await openIssueDetails(page);
-  const header = page.getByTestId("issue-header");
-  await header.getByRole("button", { name: /^Referenced by/ }).click();
-  const panel = header.getByRole("region", { name: "Referenced by" });
+  const foot = issueFootReferences(page);
+  await foot.getByRole("button", { name: /^Referenced by/ }).click();
+  const panel = foot.getByRole("region", { name: "Referenced by" });
   await expect(panel).toContainText(`Comment · ${world.host.key}`);
   const commentExcerpt = panel.locator(".dispatch-markdown").filter({ hasText: READING_LEAD });
   await expectReadsReferences(commentExcerpt, world, "link");
