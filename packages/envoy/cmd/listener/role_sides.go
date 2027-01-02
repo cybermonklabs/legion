@@ -469,7 +469,7 @@ func (n roleKeysNow) keyOf(role string) (key roleKey, of contracts.CutoffGroup, 
 	case why != "" || n.small.none:
 		return n.small, contracts.CutoffRest, why
 	case slices.Contains(n.small.group.Roles, role):
-		return n.small, contracts.CutoffSmall, ""
+		return n.rest, contracts.CutoffRest, ""
 	}
 	if why = n.rest.unfitByAge(n.at); why == "" && n.rest.none {
 		why = roleKeyMissing
