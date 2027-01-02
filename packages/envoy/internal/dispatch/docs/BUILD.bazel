@@ -382,14 +382,19 @@ _LARGE_TEXTS = [
 
 # The race detector makes these many times slower.
 # keep
-_WHOLE_DOCUMENTS = [
-    "TestAPasteOfManyShortBoldRunsIsNotCountedAsContentTheTextHides",
-    "TestAStartWhoseRestCannotBeStoredIsRefusedBeforeItCommits",
-    "TestAWordDeletedInEveryParagraphIsSavedWithTheTextTypedAfterIt",
-    "TestAWordReplacedInTooManyParagraphsIsRefusedAndTheNextEditSaved",
-    "TestAnUndoOfAWholeDeletionThatWaitsForAnotherEditIsSaved",
-    "TestEditsOfAWholeDocumentAreSaved",
-]
+_WHOLE_DOCUMENT_GROUPS = {
+    "docs_norace_whole_document_test": [
+        "TestAPasteOfManyShortBoldRunsIsNotCountedAsContentTheTextHides",
+        "TestAStartWhoseRestCannotBeStoredIsRefusedBeforeItCommits",
+        "TestAWordDeletedInEveryParagraphIsSavedWithTheTextTypedAfterIt",
+        "TestAWordReplacedInTooManyParagraphsIsRefusedAndTheNextEditSaved",
+    ],
+    "docs_norace_whole_document_edits_test": ["TestEditsOfAWholeDocumentAreSaved"],
+    "docs_norace_whole_document_undo_test": ["TestAnUndoOfAWholeDeletionThatWaitsForAnotherEditIsSaved"],
+}
+
+# keep
+_WHOLE_DOCUMENTS = [case for cases in _WHOLE_DOCUMENT_GROUPS.values() for case in cases]
 
 # keep
 _REFUSED_EDIT_HEAP = ["TestARefusedPageUpdateLeavesNoMemoryInTheOpenDocument"]
@@ -1325,16 +1330,22 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "docs_norace_whole_document_test",
-    of = "docs_norace_test",
-    args = [
-        "-test.run",
-        anchored(_WHOLE_DOCUMENTS),
-        "-test.v",
-    ],
-    shared = True,
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "docs_norace_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+            "-test.v",
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, cases in _WHOLE_DOCUMENT_GROUPS.items()
+]
 
 # keep
 go_test_part(
