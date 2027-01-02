@@ -1,0 +1,17 @@
+`TestTheNewServersStop` and `TestTodaysServersStop` pass at 48f48106791c. The test starts two clusters of three NATS servers. "Today's servers" hold the log of messages and the records that say whether the service or a listener serves a role. "The new servers" hold the leases and the mail of the roles. In each scene one of the two sets stops and comes back. These are not the production servers.
+
+Run 1, the Bazel run:
+
+| Scene | Messages kept | Time from when the set was ready again until more than 50 calls were served and each sender had a new message accepted | New messages accepted in that time |
+| --- | --- | --- | --- |
+| The new servers stop, and the service is due to change its connections every 4 seconds (`8s`) | 43 | 3.2 s | 9 of the daemon, 11 of the session |
+| The new servers stop, and no change of connections is due (`1h0m0s`) | 219 | 0.7 s | 9 of the daemon, 11 of the session |
+| Today's servers stop, and a change is due every 4 seconds | 44 | 4.3 s | 10 of the daemon, 11 of the session |
+
+In the three other runs without a fault all nine scenes pass too: 42 to 47 messages kept in each, and no data race. So there are 12 scenes in all.
+
+- **Kept messages:** "kept" counts a message whose sender heard `delivered` or `stored`. The test looks for the id of each one in what the holder read, and none is missing. In 3 scenes the holder read one message more than was kept (45 for 44, 45 for 44, 220 for 219). The test allows that: a message can be stored although its sender heard `unavailable`. The logs don't show what these senders heard.
+- **Each sender goes on after the return:** at least 4 new messages from each sender in each scene. That was the [condition](dispatch://INFRA-8535/comment/fd12d055-9095-485f-9aed-e6836d6cbab0) of INFRA-7055's architect. The daemon sends over today's servers, the session over the new ones.
+- **One holder:** the second session sends soft claims during the whole scene, and the test fails if it ever hears that it holds the role. It also fails if the first session, which keeps repeating its claim, hears anything but `unavailable` or its own epoch. Neither happened. A hard claim takes a role by design, and the test sends none.
+- **By itself:** nothing restarts the service. Two replicas run from the start, and where the new servers stop, a third one starts while they are away. After the return the test waits until every replica is connected to both sets again.
+- **Not shown here:** a set is away for seconds only. And nearly all kept messages were accepted before the stop or after the return, so this says little about a message that is accepted just as a set goes down.
