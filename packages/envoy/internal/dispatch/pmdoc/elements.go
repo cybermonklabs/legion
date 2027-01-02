@@ -244,6 +244,25 @@ func (p *parseCount) weigh(root ast.Node, source []byte) {
 	}
 }
 
+func (p *parseCount) made() int {
+	if p == nil {
+		return 0
+	}
+	return p.write.made
+}
+
+func (p *parseCount) takeBack(node ast.Node, source []byte) {
+	if p != nil {
+		p.write.made -= nodeWeight(node, source)
+	}
+}
+
+func (p *parseCount) keepMost(made int) {
+	if p != nil {
+		p.write.made = max(p.write.made, made)
+	}
+}
+
 func (p *parseCount) refusal(source []byte, firstLine int) error {
 	if p == nil || !p.passed() {
 		return nil

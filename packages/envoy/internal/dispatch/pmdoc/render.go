@@ -494,7 +494,7 @@ func (r *renderer) list(n *Node, prefix string) {
 			children = children[1:]
 		}
 		r.enterItem(item, indent, readsLoose)
-		if marker == "- " && emptyBulletsUnder(item) > 1 {
+		if marker == "- " && nestsEmptyBullets(item) {
 			r.writeSyntax("\n" + indent)
 		}
 		r.itemBlocks(children, listSpread(item).Value(), prefix, indent, skipped && marker != "* ")
@@ -526,16 +526,13 @@ func opensWithUnwrittenParagraph(item *Node) bool {
 	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
 }
 
-func emptyBulletsUnder(item *Node) int {
+func nestsEmptyBullets(item *Node) bool {
 	levels := 0
 	for opensWithUnwrittenParagraph(item) && item.Children[1].Type == "bullet_list" {
 		item = item.Children[1].Children[0]
 		levels++
 	}
-	if !holdsOnlyAnEmptyParagraph(item) {
-		return 0
-	}
-	return levels
+	return levels > 1 && holdsOnlyAnEmptyParagraph(item)
 }
 
 func opensWithEmptyParagraph(item *Node) bool {

@@ -153,8 +153,11 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 		}
 	}
 	from := 0
-	spelled, _ := uses.settle(source)
-	for _, definition := range spelled {
+	spelled := uses.spelledInline()
+	for _, definition := range uses.definitions {
+		if !spelled[definition] {
+			continue
+		}
 		lines := definition.Lines()
 		read.left = append(read.left, source[from:lineStart(source, lines.At(0).Start)]...)
 		from = lines.At(lines.Len() - 1).Stop
@@ -165,6 +168,7 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 		}
 	}
 	read.left = append(read.left, source[from:]...)
+	settleDefinitions(uses.definitions, source, func(definition *ast.LinkReferenceDefinition) bool { return spelled[definition] })
 	return read, nil
 }
 
@@ -196,18 +200,25 @@ func definitionUsesIn(root ast.Node, source []byte) definitionUses {
 	return uses
 }
 
-func (u definitionUses) settle(source []byte) (spelled []*ast.LinkReferenceDefinition, written []*ast.Paragraph) {
+func (u definitionUses) spelledInline() map[*ast.LinkReferenceDefinition]bool {
+	spelled, taken := map[*ast.LinkReferenceDefinition]bool{}, map[string]bool{}
 	for _, definition := range u.definitions {
-		label := util.ToLinkReference(definition.Label)
-		if !u.labels[label] {
-			written = append(written, writeAsText(definition, source))
-			continue
+		if label := util.ToLinkReference(definition.Label); u.labels[label] && !taken[label] {
+			spelled[definition], taken[label] = true, true
 		}
-		u.labels[label] = false
-		spelled = append(spelled, definition)
-		definition.Parent().RemoveChild(definition.Parent(), definition)
 	}
-	return spelled, written
+	return spelled
+}
+
+func settleDefinitions(definitions []*ast.LinkReferenceDefinition, source []byte, spelled func(*ast.LinkReferenceDefinition) bool) (written []*ast.Paragraph) {
+	for _, definition := range definitions {
+		if spelled(definition) {
+			definition.Parent().RemoveChild(definition.Parent(), definition)
+		} else {
+			written = append(written, writeAsText(definition, source))
+		}
+	}
+	return written
 }
 
 func writeAsText(definition *ast.LinkReferenceDefinition, source []byte) *ast.Paragraph {

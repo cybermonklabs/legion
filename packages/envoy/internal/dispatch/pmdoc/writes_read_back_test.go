@@ -47,3 +47,22 @@ func TestWritesReadBack(t *testing.T) {
 		})
 	}
 }
+
+func TestCodeWhoseFenceOpensNoBlockKeepsIt(t *testing.T) {
+	t.Parallel()
+	for _, markdown := range []string{
+		"x ```a ``\n    ``` y\n",
+		"- x ```a ``\n      ``` y\n",
+		"````  ``` \n ````**`y`**\n",
+		"- [x] ```a\n`` b```\n",
+		"```a `` b\nc``` d\n",
+		"x ``` ``a\n ```<!-- ` -->\n",
+		"x ``` ``a\n ``` [c](/a \"q ` r\")\n",
+		"x [``` ``a\n ```](/a \"q ` r\")\n",
+		"x ``` ``a\n ``` ![c](/a \"q ` r\")\n",
+	} {
+		if written := mustRender(t, parseFixture(t, markdown)); written != markdown {
+			t.Errorf("%q is written as %q", markdown, written)
+		}
+	}
+}

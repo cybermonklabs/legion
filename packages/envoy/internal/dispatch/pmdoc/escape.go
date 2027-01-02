@@ -275,6 +275,10 @@ func taskCheckboxText(value string, offset int) bool {
 		(len(rest) == 3 || strings.IndexByte(" \t\n", rest[3]) >= 0)
 }
 
+func checkboxTab(before string) bool {
+	return columnOf([]byte(before))%4 == 3
+}
+
 func closesTypedBlock(line, prefix string) bool {
 	return text.ClosingColons(strings.TrimPrefix(line, prefix)) == 3
 }
