@@ -1,0 +1,34 @@
+{"id": "r0", "md": "[\f][x]\n\n[x]: /u"}
+{"id": "r1", "md": "[\u000b][x]\n\n[x]: /u"}
+{"id": "r2", "md": "> [\f][x]\n>\n> [x]: /u"}
+{"id": "r3", "md": "[ \u000b ][x]\n\n[x]: /u"}
+{"id": "r4", "md": "[\f![a](/i.png)][x]\n\n[x]: /u"}
+{"id": "r5", "md": "[x]:  \nu"}
+{"id": "r6", "md": "[x]: u  \n't'"}
+{"id": "r7", "md": "[x]: u 'a  \nb'"}
+{"id": "r8", "md": "[x]: u 'a   \r\nb'"}
+{"id": "r9", "md": "[x]: u 'a \t\nb'"}
+{"id": "r10", "md": "[x]: u 'a\t\t\nb'"}
+{"id": "r11", "md": "[x]: u 'a \nb'"}
+{"id": "r12", "md": "[x]: u 'a\\\nb'"}
+{"id": "r13", "md": "[x]: u 'a  \\\nb'"}
+{"id": "r14", "md": "> [x]: u 'a  \n> b'"}
+{"id": "r15", "md": "- [x]: u 'a  \n  b'"}
+{"id": "r16", "md": "[x]: u 'a  \nb  \nc'"}
+{"id": "r17", "md": "[x]:  \n  https://a.test  \n  'www.b.test'"}
+{"id": "r18", "md": "[x]: u 'a&#32;&#32;\nb'"}
+{"id": "r19", "md": "[x]: u 'a  \n  b'"}
+{"id": "r20", "md": "[x]: u  "}
+{"id": "r21", "md": "[x]: u 'a&nbsp;  \nb'"}
+{"id": "r22", "md": "[x\n  y]: u  \n\nb"}
+{"id": "r23", "md": "[x]: u 'a\f  \nb'"}
+{"id": "r24", "md": "[x  \ny]: u"}
+{"id": "r25", "md": "- [\\\n  ][x]\n\n  [x]: /u"}
+{"id": "r26", "md": "[\\\n][x]\n\n[x]: /u"}
+{"id": "r27", "md": "- [  \n  ][x]\n\n  [x]: /u"}
+{"id": "r28", "md": "- [\\\n  ](/u)\n\n  b"}
+{"id": "r29", "md": "- :::callout{#c1 kind=\"note\" title=\"N\"}\n  [x]: u\n  b\n  :::"}
+{"id": "r30", "md": "- a\n  :::callout[l]{#c1 kind=\"note\" title=\"N\"}\n  [x]: u\n  :::"}
+{"id": "r31", "md": "- :::callout[l]{#c1 kind=\"note\" title=\"N\"}\n  [x]: u\n  :::"}
+{"id": "r32", "md": "- a\n  <!-- c -->\n  b\n\n[z](/u)"}
+{"id": "r33", "md": "- a\n  <!-- c -->\n  b\n\n[z][r]\n\n[r]: /u"}

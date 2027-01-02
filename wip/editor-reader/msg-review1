@@ -1,0 +1,15 @@
+fix(proof-editor): a hard break in an unused definition stays, and a definition elsewhere spaces no item (INFRA-10563)
+
+Three places where the editor still read a definition otherwise than Go:
+
+- Two or more spaces at the end of a definition's line are a hard break in Go, as in any paragraph. The
+  editor joined the lines with a space.
+- A vertical tab and a form feed are text in Go. The editor took a link that holds only them for an empty
+  one, so it kept the text of a definition that the link uses.
+- One definition anywhere sent every list item through the spacing rule. Now only an item that held one
+  itself, at any depth, goes through it.
+
+The planted fault of the task_form test quotes a line of lib.ts that this branch changed, so it applies again.
+
+Omp-Session: 01a2d464-ed50-76b4-bffd-7ba954562808
+Legion-Role: implementer

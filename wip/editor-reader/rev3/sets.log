@@ -1,0 +1,197 @@
+== hand
+    153 base: diff
+    117 base: same
+      6 base: spread
+      1 head: diff
+    275 head: same
+     17 refused by Go
+    293 texts
+{'ENGINE NOW THROWS (Go refuses too)': 3, 'still diff': 1}
+
+still diff hand#290 "- [x]: u\n  -\n"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph["[x]: u"] bullet_list[list_item[paragraph[]]]]]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["[x]: u"] paragraph["-"]]]]
+   base  doc[bullet_list[list_item[paragraph["-"]]]]
+
+ENGINE NOW THROWS (Go refuses too) hand#161 "[x]: u '\n::::\n'"
+   go    outside Proof schema: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported
+   head  Error: line 2: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported
+   base  doc[paragraph[]]
+
+ENGINE NOW THROWS (Go refuses too) hand#159 "[x]: u '\n:::foo bar\n'"
+   go    outside Proof schema: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported
+   head  Error: line 2: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported
+   base  doc[paragraph[]]
+
+ENGINE NOW THROWS (Go refuses too) hand#163 "[x]: u 'a\n:::callout{} b\n'"
+   go    outside Proof schema: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported
+   head  Error: line 2: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported
+   base  doc[paragraph[]]
+== h2
+     16 base: diff
+      7 base: same
+     23 head: same
+     23 texts
+{}
+== c1
+   2327 base: diff
+   2543 base: same
+    120 base: spread
+      1 head: diff
+   4989 head: same
+     10 refused by Go
+   5000 texts
+{'still diff': 1}
+
+still diff c4405 "[dispatch://INFRA-1\\  \n\\][x]\n\n[x]: /u"
+   go    doc[paragraph["dispatch://INFRA-1\\"(/u) hardbreak[] "\\"(/u)]]
+   head  doc[paragraph["[dispatch://INFRA-1\\" hardbreak[] "]" "x"(/u)]]
+   base  doc[paragraph["[dispatch://INFRA-1\\" hardbreak[] "]" "x"(/u)]]
+== c12
+   2430 base: diff
+   2449 base: same
+    104 base: spread
+   4983 head: same
+     17 refused by Go
+   5000 texts
+{}
+== g1
+   1967 base: diff
+    682 base: same
+     29 base: spread
+    150 head: diff
+   2522 head: same
+      6 head: spread
+    322 refused by Go
+   3000 texts
+{'still diff': 150, 'still spread': 6}
+
+still diff gen1#1556 "a\r\nb\n\n\n[ ] t\n\n[r]: \n/u 'a\n b'\n\n[r]"
+   go    doc[paragraph["a b"] paragraph["[ ] t"] paragraph["r"(/u "a\n b")]]
+   head  doc[paragraph["a b"] paragraph["[ ] t"] paragraph["r"(/u "a\nb")]]
+   base  doc[paragraph["a\r b"] paragraph["[ ] t"] paragraph["r"(/u "a\nb")]]
+
+still diff gen1#85 "---\n[r]: \n/u 'a\n b'\n\n-   a&#13;b\n\n[r] [s]"
+   go    doc[hr[] paragraph["-   a\rb"] paragraph["r"(/u "a\n b") " [s]"]]
+   head  doc[hr[] paragraph["-   a\rb"] paragraph["r"(/u "a\nb") " [s]"]]
+   base  doc[hr[] paragraph["-   a\rb"] paragraph["r"(/u "a\nb") " [s]"]]
+
+still diff gen1#2504 "\n- [r]: a\\_b 'a\n   b'\n  -   [ ][r]\n\n\n  a <b\n    c> d"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph["[r]: a_b 'a b'"] bullet_list[list_item[paragraph[" "(a_b "a\n b")]]] paragraph["a " html{"value": "<b\nc>"}[] " d"]]]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["[r]: a_b 'a b'"] bullet_list[list_item[paragraph[" "(a_b "a\nb")]]] paragraph["a " html{"value": "<b\nc>"}[] " d"]]]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[" "(a_b "a\nb")]]] paragraph["a " html{"value": "<b\nc>"}[] " d"]]]]
+
+still diff gen1#2015 "1. [x]: /u\n   [r]: u&amp;v\n   [s]: /u\n   [x] t\n\n[s]\n\n[s]"
+   go    doc[ordered_list[list_item{"spread": true}[paragraph["[r]: u&v"] paragraph["x"(/u) " t"]]] paragraph["s"(/u)] paragraph["s"(/u)]]
+   head  doc[ordered_list[list_item{"spread": true}[paragraph["[x]: /u"] paragraph["[r]: u&v"] paragraph["[x] t"]]] paragraph["s"(/u)] paragraph["s"(/u)]]
+   base  doc[ordered_list[list_item[paragraph["[x] t"]]] paragraph["s"(/u)] paragraph["s"(/u)]]
+
+still diff gen1#1981 "[x] t\n\n\n- [ ] [r] [s]\n\n[r]: \n/u 'a\n b'\n[r]: www.a.test 't' z"
+   go    doc[paragraph["[x] t"] bullet_list[list_item[paragraph["r"(/u "a\n b") " [s]"]]] paragraph["r"(/u "a\n b") ": " "www.a.test"(http://www.a.test) " 't' z"]]
+   head  doc[paragraph["[x] t"] bullet_list[list_item[paragraph["r"(/u "a\nb") " [s]"]]] paragraph["r"(/u "a\nb") ": " "www.a.test"(http://www.a.test) " 't' z"]]
+   base  doc[paragraph["[x] t"] bullet_list[list_item[paragraph["r"(/u "a\nb") " [s]"]]] paragraph["r"(/u "a\nb") ": " "www.a.test"(http://www.a.test) " 't' z"]]
+
+still diff gen1#1144 "- [ ] [![i](/p)][r]\n\n  [r]: u&amp;v 'a\n   b'\n\n  [s]\n---\n\n[ ][r]"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph[image{"alt": "i", "link": "u&v", "linkTitle": "a\n b", "src": "/p"}[]] paragraph["[s]"]]] hr[] paragraph[" "(u&v "a\n b")]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph[image{"alt": "i", "link": "u&v", "linkTitle": "a\nb", "src": "/p"}[]] paragraph["[s]"]]] hr[] paragraph[" "(u&v "a\nb")]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph[image{"alt": "i", "link": "u&v", "linkTitle": "a\nb", "src": "/p"}[]] paragraph["[s]"]]] hr[] paragraph[" "(u&v "a\nb")]]
+
+still diff gen1#392 "- [ ] [r]: u&amp;v (t)\n  [a b]: <w>\n  [r]: /v  \n\n  [a b]: /u 'a\n   b'"
+   go    doc[bullet_list[list_item[paragraph["[r]: u&v (t) " "a b"(/u "a\n b") ": " html{"value": "<w>"}[] " [r]: /v"]]]]
+   head  doc[bullet_list[list_item[paragraph["[r]: u&v (t) " "a b"(/u "a\nb") ": " html{"value": "<w>"}[] " [r]: /v"]]]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph["[r]: u&v (t) " "a b"(/u "a\nb") ": " html{"value": "<w>"}[] " [r]: /v"]]]]
+
+still diff gen1#2191 "-   [r]: \n    /u 'a\n     b'\n\n\n    1. [![i](/p)][r]\n    - ---\n\na&#13;b"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph[] ordered_list[list_item[paragraph[image{"alt": "i", "link": "/u", "linkTitle": "a\n b", "src": "/p"}[]]]] hr[]]] paragraph["a\rb"]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph[] ordered_list[list_item[paragraph[image{"alt": "i", "link": "/u", "linkTitle": "a\nb", "src": "/p"}[]]]] hr[]]] paragraph["a\rb"]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph[] ordered_list[list_item[paragraph[image{"alt": "i", "link": "/u", "linkTitle": "a\nb", "src": "/p"}[]]]] hr[]]] paragraph["a\rb"]]
+
+still diff gen1#2584 "[^f]: [a b]: /u\n    [r]: /v 'a\n     b'\n    [a b]: www.a.test\n\n![i][r]"
+   go    doc[footnote_definition[paragraph["[a b]: /u"] paragraph["[a b]: " "www.a.test"(http://www.a.test)]] paragraph[image{"alt": "i", "src": "/v", "title": "a\n b"}[]]]
+   head  doc[footnote_definition[paragraph["[a b]: /u"] paragraph["[a b]: " "www.a.test"(http://www.a.test)]] paragraph[image{"alt": "i", "src": "/v", "title": "a\nb"}[]]]
+   base  doc[footnote_definition[paragraph[]] paragraph[image{"alt": "i", "src": "/v", "title": "a\nb"}[]]]
+
+still diff gen1#1738 "[x]\n\n\n- [ ][r]\n\n\n  [r]: u&amp;v 'a\n   b'\n  [r]: https://a.test\n\n![i][r]"
+   go    doc[paragraph["[x]"] bullet_list[list_item{"spread": true}[paragraph[" "(u&v "a\n b")] paragraph["[r]: " "https://a.test"(https://a.test)]]] paragraph[image{"alt": "i", "src": "u&v", "title": "a\n b"}[]]]
+   head  doc[paragraph["[x]"] bullet_list[list_item{"spread": true}[paragraph[" "(u&v "a\nb")] paragraph["[r]: " "https://a.test"(https://a.test)]]] paragraph[image{"alt": "i", "src": "u&v", "title": "a\nb"}[]]]
+   base  doc[paragraph["[x]"] bullet_list[list_item{"spread": true}[paragraph[" "(u&v "a\nb")]]] paragraph[image{"alt": "i", "src": "u&v", "title": "a\nb"}[]]]
+
+still diff gen1#548 "1. | a | [r] |\n   | - | - |\n   | b | c |\n\n\n[r]: www.a.test 'a\n b'\n\n[a][r]"
+   go    doc[ordered_list[list_item[paragraph[] table[table_header_row[table_header{"colspan": 1, "rowspan": 1}[paragraph["a"]] table_header{"colspan": 1, "rowspan": 1}[paragraph["r"(www.a.test "a\n b")]]] table_row[table_cell{"colspan": 1, "rowspan": 1}[paragraph["b"]] table_cell{"colspan": 1, "rowspan": 1}[paragraph["c"]]]]]] paragraph["a"(www.a.test "a\n b")]]
+   head  doc[ordered_list[list_item[paragraph[] table[table_header_row[table_header{"colspan": 1, "rowspan": 1}[paragraph["a"]] table_header{"colspan": 1, "rowspan": 1}[paragraph["r"(www.a.test "a\nb")]]] table_row[table_cell{"colspan": 1, "rowspan": 1}[paragraph["b"]] table_cell{"colspan": 1, "rowspan": 1}[paragraph["c"]]]]]] paragraph["a"(www.a.test "a\nb")]]
+   base  doc[ordered_list[list_item[paragraph[] table[table_header_row[table_header{"colspan": 1, "rowspan": 1}[paragraph["a"]] table_header{"colspan": 1, "rowspan": 1}[paragraph["r"(www.a.test "a\nb")]]] table_row[table_cell{"colspan": 1, "rowspan": 1}[paragraph["b"]] table_cell{"colspan": 1, "rowspan": 1}[paragraph["c"]]]]]] paragraph["a"(www.a.test "a\nb")]]
+
+still diff gen1#1257 "[^f]: > [r]: https://a.test 'a\n    >  b'\n    > \n    > \n    > *[r]*\n\n[a][r]"
+   go    doc[footnote_definition[blockquote[paragraph["r"(https://a.test "a\n b"){emphasis}]]] paragraph["a"(https://a.test "a\n b")]]
+   head  doc[footnote_definition[blockquote[paragraph["r"(https://a.test "a\nb"){emphasis}]]] paragraph["a"(https://a.test "a\nb")]]
+   base  doc[footnote_definition[blockquote[paragraph["r"(https://a.test "a\nb"){emphasis}]]] paragraph["a"(https://a.test "a\nb")]]
+== g2
+   1910 base: diff
+    749 base: same
+     22 base: spread
+    133 head: diff
+   2546 head: same
+      2 head: spread
+    319 refused by Go
+   3000 texts
+{'still diff': 133, 'still spread': 2}
+
+still diff gen2#1198 "[s]: www.a.test 'a\n b'\n\n[a][s]"
+   go    doc[paragraph["a"(www.a.test "a\n b")]]
+   head  doc[paragraph["a"(www.a.test "a\nb")]]
+   base  doc[paragraph["a"(www.a.test "a\nb")]]
+
+still diff gen2#2346 "[s]: https://a.test 'a\n b'\n\n\n2) [r] [s]"
+   go    doc[ordered_list[list_item[paragraph["[r] " "s"(https://a.test "a\n b")]]]]
+   head  doc[ordered_list[list_item[paragraph["[r] " "s"(https://a.test "a\nb")]]]]
+   base  doc[ordered_list[list_item[paragraph["[r] " "s"(https://a.test "a\nb")]]]]
+
+still diff gen2#1327 "[r]: /v 'a\n b'\n[r]: u&amp;v\n't'\n[a b]: a\\_b (t)\n\n*[r]*"
+   go    doc[paragraph["[r]: u&v 't'"] paragraph["[a b]: a_b (t)"] paragraph["r"(/v "a\n b"){emphasis}]]
+   head  doc[paragraph["[r]: u&v 't'"] paragraph["[a b]: a_b (t)"] paragraph["r"(/v "a\nb"){emphasis}]]
+   base  doc[paragraph["r"(/v "a\nb"){emphasis}]]
+
+still diff gen2#586 "[ ] t\n- [ ] b c\n\n\n  a [r] b\n\n  [r]: \n  /u 'a\n   b'\n\na\rb"
+   go    doc[paragraph["[ ] t"] bullet_list[list_item{"spread": true}[paragraph["b c"] paragraph["a " "r"(/u "a\n b") " b"]]] paragraph["a b"]]
+   head  doc[paragraph["[ ] t"] bullet_list[list_item{"spread": true}[paragraph["b c"] paragraph["a " "r"(/u "a\nb") " b"]]] paragraph["a b"]]
+   base  doc[paragraph["[ ] t"] bullet_list[list_item{"spread": true}[paragraph["b c"] paragraph["a " "r"(/u "a\nb") " b"]]] paragraph["a\rb"]]
+
+still diff gen2#1770 "[https://a.test]: a\\_b\n[r]: www.a.test 'a\n b'\n[a b]: /v\n\n[r]"
+   go    doc[paragraph["[" "https://a.test"(https://a.test) "]: a_b"] paragraph["[a b]: /v"] paragraph["r"(www.a.test "a\n b")]]
+   head  doc[paragraph["[" "https://a.test"(https://a.test) "]: a_b"] paragraph["[a b]: /v"] paragraph["r"(www.a.test "a\nb")]]
+   base  doc[paragraph["r"(www.a.test "a\nb")]]
+
+still diff gen2#2471 "[https://a.test]: /u\n[s]: /v\n[r]: www.a.test 'a\n b'\n\na [r] b"
+   go    doc[paragraph["[" "https://a.test"(https://a.test) "]: /u"] paragraph["[s]: /v"] paragraph["a " "r"(www.a.test "a\n b") " b"]]
+   head  doc[paragraph["[" "https://a.test"(https://a.test) "]: /u"] paragraph["[s]: /v"] paragraph["a " "r"(www.a.test "a\nb") " b"]]
+   base  doc[paragraph["a " "r"(www.a.test "a\nb") " b"]]
+
+still diff gen2#293 "- [r]: <w> 'a\n   b'\n  > [https://a.test]: \n  > /u\n  > \n  > ![i][r]"
+   go    doc[bullet_list[list_item[paragraph[] blockquote[paragraph["[" "https://a.test"(https://a.test) "]: /u"] paragraph[image{"alt": "i", "src": "w", "title": "a\n b"}[]]]]]]
+   head  doc[bullet_list[list_item[paragraph[] blockquote[paragraph["[" "https://a.test"(https://a.test) "]: /u"] paragraph[image{"alt": "i", "src": "w", "title": "a\nb"}[]]]]]]
+   base  doc[bullet_list[list_item[paragraph[] blockquote[paragraph[image{"alt": "i", "src": "w", "title": "a\nb"}[]]]]]]
+
+still diff gen2#2396 "> [r]: /v 'a\n>  b'\n> \n> \n> [a b]: a\\_b 'a\n>  b'\n\n\n    k\n\n[r]\n\n[r] [s]"
+   go    doc[blockquote[paragraph["[a b]: a_b 'a b'"]] code_block["k"] paragraph["r"(/v "a\n b")] paragraph["r"(/v "a\n b") " [s]"]]
+   head  doc[blockquote[paragraph["[a b]: a_b 'a b'"]] code_block["k"] paragraph["r"(/v "a\nb")] paragraph["r"(/v "a\nb") " [s]"]]
+   base  doc[blockquote[paragraph[]] code_block["k"] paragraph["r"(/v "a\nb")] paragraph["r"(/v "a\nb") " [s]"]]
+
+still diff gen2#2698 "[a][s]\n\n[^f]: [r]: <w> 'a\n     b'\n\n\n    -   a [r] b\n\n\n        # [ ][r]"
+   go    doc[paragraph["[a][s]"] footnote_definition[bullet_list[list_item{"spread": true}[paragraph["a " "r"(w "a\n b") " b"] heading[" "(w "a\n b")]]]]]
+   head  doc[paragraph["[a][s]"] footnote_definition[bullet_list[list_item{"spread": true}[paragraph["a " "r"(w "a\nb") " b"] heading[" "(w "a\nb")]]]]]
+   base  doc[paragraph["[a][s]"] footnote_definition[bullet_list[list_item{"spread": true}[paragraph["a " "r"(w "a\nb") " b"] heading[" "(w "a\nb")]]]]]
+
+still diff gen2#754 "[r]: <https://a.test/x y> 'a\r\n b'\r\n[r]: \r\n/u 't' z\r\n\r\n[a][r]\r\n[a b]: /u"
+   go    doc[paragraph["r"(https://a.test/x y "a\n b") ": /u 't' z"] paragraph["a"(https://a.test/x y "a\n b") " [a b]: /u"]]
+   head  doc[paragraph["r"(https://a.test/x y "a\nb") ": /u 't' z"] paragraph["a"(https://a.test/x y "a\nb") " [a b]: /u"]]
+   base  doc[paragraph["r"(https://a.test/x y "a\r\nb") ":\r /u 't' z"] paragraph["a"(https://a.test/x y "a\r\nb") "\r [a b]: /u"]]
+
+still diff gen2#1943 "- [r]: https://a.test 't'\n  [s]: /v 'a\n   b'\n  [r]: www.a.test\n**a** [s]"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph["[r]: " "https://a.test"(https://a.test) " 't'"] paragraph["[r]: " "www.a.test"(http://www.a.test)] paragraph["a"{strong} " " "s"(/v "a\n b")]]]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["[r]: " "https://a.test"(https://a.test) " 't'"] paragraph["[r]: " "www.a.test"(http://www.a.test)] paragraph["a"{strong} " " "s"(/v "a\nb")]]]]
+   base  doc[bullet_list[list_item[paragraph["a"{strong} " " "s"(/v "a\nb")]]]]
+
+still diff gen2#1374 ":::callout{}\n[x]: /u 'a\n b'\n[r]: a\\_b 't' z\n[x]: /v\n[a b]: u&amp;v\n't'\n:::"
+   go    doc[callout{"kind": "note"}[paragraph["[r]: a_b 't' z " "x"(/u "a\n b") ": /v [a b]: u&v 't'"]]]
+   head  doc[callout{"kind": "note"}[paragraph["[r]: a_b 't' z " "x"(/u "a\nb") ": /v [a b]: u&v 't'"]]]
+   base  doc[callout{"kind": "note"}[paragraph["[r]: a_b 't' z " "x"(/u "a\nb") ": /v [a b]: u&v 't'"]]]
