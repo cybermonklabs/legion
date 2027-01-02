@@ -21,6 +21,7 @@ go_test(
     srcs = [
         "groups_test.go",
         "order_test.go",
+        "program_test.go",
         "start_test.go",
         "told_test.go",
     ],

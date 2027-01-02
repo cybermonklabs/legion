@@ -41,7 +41,9 @@ type Program struct {
 	// Tests are the functions that run for the name of a test. More than one package of a program can have a test of one name.
 	Tests map[string][]string
 	// at are the declarations in each file by the names that a process can be told of it, and begins those that run before the first test.
-	at     map[string][]span
+	at map[string][]span
+	// main is the import path of a plain program's own package, which the compiler knows by the name main alone.
+	main   string
 	begins []string
 }
 
@@ -68,7 +70,7 @@ func Own(b *analysis.Binary) func(path string) bool {
 	for _, one := range b.Packages {
 		own[one.Path] = own[one.Path] || one.Own
 	}
-	return func(path string) bool { return own[path] }
+	return func(path string) bool { return own[path] || b.Program && path == "main" }
 }
 
 // Comes gives what the compiler made of the declarations, where it is told which of them can hold a function (compiled.Program.Say).
@@ -82,6 +84,9 @@ const uncoded = "no code"
 // compiler made of them.
 func Of(b *analysis.Binary, started []string, comes Comes) (*Program, error) {
 	p := &Program{Unknown: b.Unknown, Build: b.Build, Code: make(map[string]string, len(b.Uses)), Tests: map[string][]string{}}
+	if b.Program {
+		p.main = b.Path
+	}
 	p.stand(b)
 	for _, u := range b.Uses {
 		p.Code[u.ID] = uncoded
@@ -113,6 +118,9 @@ func Of(b *analysis.Binary, started []string, comes Comes) (*Program, error) {
 	// A package from outside is in the order by its name alone: what it runs is fixed by its version, which Build covers.
 	every := []string{"go-start/v3"}
 	for _, path := range started {
+		if path == "main" && p.main != "" {
+			path = p.main
+		}
 		every = append(every, path)
 		if !own(path) {
 			continue
@@ -146,6 +154,9 @@ func (p *Program) home(f *compiled.Function) (ids []string) {
 			}
 			if name == "" {
 				name = bare(f.Name)
+				if rest, is := strings.CutPrefix(name, "main."); is && p.main != "" {
+					name = bare(p.main) + "." + rest
+				}
 			}
 			if named(name, s.id) {
 				ids = append(ids, s.id)
