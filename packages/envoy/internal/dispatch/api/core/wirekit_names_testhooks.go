@@ -19,7 +19,6 @@ type (
 	BroadcastExclusionForTest         = wirekit.BroadcastExclusionForTest
 	BroadcastRecoveryForTest          = wirekit.BroadcastRecoveryForTest
 	CommentInputForTest               = wirekit.CommentInputForTest
-	CreateMessageInputForTest         = wirekit.CreateMessageInputForTest
 	EditLostErrorForTest              = wirekit.EditLostErrorForTest
 	GoingAnswerItemsFieldsForTest     = wirekit.GoingAnswerItemsFieldsForTest
 	KeySettlementForTest              = wirekit.KeySettlementForTest

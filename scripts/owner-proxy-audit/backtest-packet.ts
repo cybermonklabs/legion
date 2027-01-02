@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { asOfNotice, omittedMember } from "../owner-proxy/graph/as-of-notice.ts";
 import { graphAskLine } from "../owner-proxy/graph/ask-marker.ts";
 import { askRef, type GhGet, readOpenAsks } from "../owner-proxy/graph/coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx } from "../owner-proxy/graph/ctx.ts";
@@ -39,7 +40,15 @@ const MAX_THREADS = 12;
 const MAX_ISSUES = 10;
 const MAX_GITHUB = 10;
 const PAGE = 100;
-const LEFT_OUT = /^Left out at (\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})):/m;
+const HISTORICAL_ISSUE_MEMBERS = [
+  "/title",
+  "/description",
+  "/status",
+  "/created_at",
+  "/open_asks",
+  "/open_asks/*/question",
+  "/open_asks/*/waiting_on_person",
+];
 const REPLAYED = [
   "closed",
   "reopened",
@@ -163,13 +172,17 @@ export async function buildPacket(
   for (const key of keys) {
     const read = await deps.dispatchRead(key, asOf);
     if (!read.ok) return { dir, excluded: `dispatch read --issue ${key}: ${read.text.trim()}` };
+    if (asOf !== null) {
+      const notice = asOfNotice(read.text.split(/\r?\n/, 1)[0] ?? "");
+      const omitted = omittedMember(notice?.absent ?? [], HISTORICAL_ISSUE_MEMBERS);
+      if (omitted !== undefined)
+        return { dir, excluded: `dispatch read --issue ${key} left out ${omitted} at the cut` };
+    }
     await writeFile(join(dir, `dispatch-${key}.md`), read.text);
   }
 
   for (const id of facts.asks) {
-    skipped.push(
-      `ask ${id}: not read, since Dispatch cannot read an ask's state and answer as of the cut`
-    );
+    skipped.push(`ask ${id}: the backtest reads ask evidence through project open-ask lists`);
   }
 
   const projects = new Set([
@@ -213,7 +226,12 @@ export async function buildPacket(
   let readOfNoTime = false;
   try {
     for (const project of projects) {
-      const { items, asOf: readAt } = await readOpenAsks(deps.dispatchGet, project, asOf);
+      const { items, asOf: readAt } = await readOpenAsks(deps.dispatchGet, project, asOf, [
+        "waiting_on_person",
+        "ref",
+        "question",
+        "created_at",
+      ]);
       if (readAt === null) readOfNoTime = true;
       else readTimes.push(readAt);
       for (const row of items) {
@@ -272,7 +290,7 @@ export async function packetViolations(dir: string, cut: string): Promise<Packet
         check(at, `${name}: the ${stringField(event, "event")} event of ${String(at)}`);
       }
     } else if (/^dispatch-.+\.md$/.test(name)) {
-      const asOf = LEFT_OUT.exec(text)?.[1];
+      const asOf = asOfNotice(text)?.at;
       if (asOf === undefined)
         dating.undated.push(`${name}: read as of no time, so as Dispatch stands now`);
       else check(asOf, `${name}: read as of ${asOf}`);
