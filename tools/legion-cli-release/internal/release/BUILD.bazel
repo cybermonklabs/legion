@@ -48,4 +48,5 @@ go_test(
         "LEGION_SHIP_FIXTURE": "$(rlocationpath //tools/legion-cli-release/internal/shipfixture)",
     },  # keep
     tools = ["bun"],  # keep
+    deps = ["//packages/envoy/agentsession"],
 )
