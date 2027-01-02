@@ -107,7 +107,11 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 	if len(losses) == 0 {
 		return nil
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	pool, err := s.besides(Beside.ForLosses)
+	if err != nil {
+		return fmt.Errorf("end what a loss names: %w", err)
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("end what a loss names: %w", err)
 	}
@@ -272,7 +276,11 @@ const unwrittenEnds = `select id::text, tokens from access_losses where tokens <
 // UnwrittenEnds answers each loss whose tokens' connections no copy of the broker has asked yet to be
 // cut (EndsWritten).
 func (s *Store) UnwrittenEnds(ctx context.Context) ([]LossEnds, error) {
-	rows, err := s.pool.Query(ctx, unwrittenEnds)
+	pool, err := s.besides(Beside.ForEndedRights)
+	if err != nil {
+		return nil, fmt.Errorf("read the tokens that losses named: %w", err)
+	}
+	rows, err := pool.Query(ctx, unwrittenEnds)
 	if err != nil {
 		return nil, fmt.Errorf("read the tokens that losses named: %w", err)
 	}
@@ -285,7 +293,11 @@ func (s *Store) UnwrittenEnds(ctx context.Context) ([]LossEnds, error) {
 
 // EndsWritten forgets the tokens of losses, once the ends of each stand in the login's database.
 func (s *Store) EndsWritten(ctx context.Context, losses []string) error {
-	if _, err := s.pool.Exec(ctx, `update access_losses set tokens = '{}' where id = any($1)`, losses); err != nil {
+	pool, err := s.besides(Beside.ForEndedRights)
+	if err != nil {
+		return fmt.Errorf("forget the tokens that losses named: %w", err)
+	}
+	if _, err := pool.Exec(ctx, `update access_losses set tokens = '{}' where id = any($1)`, losses); err != nil {
 		return fmt.Errorf("forget the tokens that losses named: %w", err)
 	}
 	return nil

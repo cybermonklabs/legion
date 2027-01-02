@@ -324,6 +324,7 @@ func (p *Provider) delegationActor(ctx context.Context, token string) (oauth2.Ac
 
 func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 	ctx := accesscount.Track(r.Context())
+	r = r.WithContext(ctx)
 	actor, err := p.delegationActor(ctx, r.PostForm.Get("actor_token"))
 	if err != nil {
 		p.writeDelegationError(w, r, nil, nil, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
@@ -381,6 +382,10 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
+	if err := accesscount.From(ctx).Unread(); err != nil {
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))

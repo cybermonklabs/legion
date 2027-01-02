@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -42,6 +43,17 @@ func servingRigOn(t *testing.T, svc *Service) servingRig {
 		clock: &ServingClock{Enrollments: svc, Interval: servingInterval, NotServingAfter: notServingAfter, Clock: clocktest.New(servingStart)},
 		cred:  mintCredential(t, svc, str("ada@example.com"), nil, "devbox"),
 	}
+}
+
+// otherBroker is the service of a second broker on the same database. Each broker has one connection to beat over.
+func (r servingRig) otherBroker(t *testing.T) *Service {
+	t.Helper()
+	st, err := store.Open(context.Background(), r.svc.Store.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the other broker's store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	return serviceOn(t, st)
 }
 
 func (r servingRig) enroll(t *testing.T, runtimeID string) string {
@@ -276,7 +288,7 @@ func TestTheTimeNoBrokerServedIsGivenBackToTheLeasesItRanOut(t *testing.T) {
 func TestTwoBeatsAtOnceGiveTheTimeBackOnce(t *testing.T) {
 	r := newServingRig(t)
 	ctx := context.Background()
-	other := &ServingClock{Enrollments: r.svc, Interval: servingInterval, NotServingAfter: notServingAfter, Clock: r.clock.Clock}
+	other := &ServingClock{Enrollments: r.otherBroker(t), Interval: servingInterval, NotServingAfter: notServingAfter, Clock: r.clock.Clock}
 	r.beat(t)
 	if err := other.Beat(ctx); err != nil {
 		t.Fatalf("Beat of the other broker: %v", err)
@@ -401,7 +413,7 @@ func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing
 	ctx := context.Background()
 	stuckTimers, servingTimers := clocktest.New(servingStart), clocktest.New(servingStart)
 	stuck := &ServingClock{Enrollments: r.svc, Interval: servingInterval, NotServingAfter: notServingAfter, Clock: stuckTimers}
-	serving := &ServingClock{Enrollments: r.svc, Interval: servingInterval, NotServingAfter: notServingAfter, Clock: servingTimers}
+	serving := &ServingClock{Enrollments: r.otherBroker(t), Interval: servingInterval, NotServingAfter: notServingAfter, Clock: servingTimers}
 	for _, clock := range []*ServingClock{stuck, serving} {
 		if err := clock.Beat(ctx); err != nil {
 			t.Fatalf("Beat: %v", err)

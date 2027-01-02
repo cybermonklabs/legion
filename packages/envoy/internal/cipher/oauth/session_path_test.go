@@ -480,6 +480,36 @@ func TestATokenWhosePathCannotBeWrittenIsNoOldProgramsToken(t *testing.T) {
 	f.carriesPath(t, token, oauthwire.SessionPath{})
 }
 
+// TestATokenRequestIsAnsweredWhileTheFactsAreLocked holds the lock under which the facts of ended tokens are written, as
+// a sweep of many tokens holds it.
+func TestATokenRequestIsAnsweredWhileTheFactsAreLocked(t *testing.T) {
+	t.Parallel()
+	var question pathQuestion
+	f := newExchangeFixture(t, question.configure)
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+	key := newKey(t)
+	question.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
+	holder, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `select pg_advisory_xact_lock(hashtextextended('oauth token facts', 0))`); err != nil {
+		t.Fatalf("hold the lock of the facts: %v", err)
+	}
+	form := f.podPathForm(t, "pod-uid-1", "implementer-g1", url.Values{"envoy_paths": {"native"}})
+	proof := dpopProof(t, key, f.url+"/token")
+	answers := make(chan tokenAnswer, 1)
+	go func() { answers <- postToken(f.url+"/token", form, proof) }()
+	got := testwait.Receive(t, "the answer to the token request", answers)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	token := accessTokenOf(t, got.status, got.body)
+	answersPath(t, got.body, map[string]any{"envoy_path": "native"})
+	f.carriesPath(t, token, oauthwire.SessionPath{Path: "native", Programs: []string{"native"}})
+}
+
 // TestATokenOfAnotherBuildIntrospects reads a token's row as a broker from before the path claims
 // wrote it, and one that holds a claim and a path of a later broker.
 func TestATokenOfAnotherBuildIntrospects(t *testing.T) {

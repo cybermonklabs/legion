@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -229,8 +230,9 @@ type Deps struct {
 	// operator and the move tool call (SessionPaths). Every Deps mounts them; the zero SessionPaths
 	// refuses every caller 403 not_operator, as the zero NATSHold does.
 	SessionPaths SessionPaths
-	// DatabasePing is the Postgres ping GET /healthz answers from; nil means Enroll.Store.Pool.Ping.
-	// RegisterEdge sets the edge's to a one-second cache over it (cachedPing).
+	// DatabasePing is the Postgres ping GET /healthz answers from, through a one-second cache at each
+	// listener (cachedPing); nil means one over the store's connections for short reads, so that token
+	// requests that hold each connection of its pool take no pod out of service.
 	DatabasePing func(context.Context) error
 	// EdgeListeners is each edge listener's entry of BROKER_NATS_SERVICES
 	// (config.NATSCallout.EdgeListeners): GET /v1/project-repositories answers the account an entry
@@ -255,12 +257,12 @@ type Deps struct {
 	beforeLiveGrants func(context.Context, string)
 }
 
-// pingDatabase pings Postgres: DatabasePing when set, and the store's pool otherwise.
+// pingDatabase pings Postgres: DatabasePing when set, and over the connections for short reads otherwise.
 func (d Deps) pingDatabase(ctx context.Context) error {
 	if d.DatabasePing != nil {
 		return d.DatabasePing(ctx)
 	}
-	return d.Enroll.Store.Pool.Ping(ctx)
+	return d.Enroll.Store.PoolFor(oauthstore.WithShortReads(ctx)).Ping(ctx)
 }
 
 // timers is Clock, or clock.Real() when it names none.
@@ -317,10 +319,6 @@ type server struct {
 	// BROKER_MACHINE_LOGIN_URL on the broker's own address (oauth.Provider.VerificationURL), and
 	// BROKER_EDGE_MACHINE_LOGIN_URL at its edge.
 	verificationURI string
-	// pingLogsItself is whether deps.DatabasePing writes its own line for a failed ping, so GET
-	// /healthz writes none: at the edge, whose DatabasePing is a cachedPing, so a caller on the
-	// internet writes no line of its own (RegisterEdge sets the two together).
-	pingLogsItself bool
 	// repositoryCalls counts each edge listener's calls of GET /v1/project-repositories still
 	// waiting on Dispatch, at most maxRepositoryCallsInFlight each.
 	repositoryCalls *callsInFlight
@@ -381,6 +379,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.IntrospectionLimit != nil {
 		introspection = *deps.IntrospectionLimit
 	}
+	deps.DatabasePing = (&cachedPing{ping: deps.pingDatabase, now: time.Now, port: answer.PortMain, timers: deps.timers()}).result
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
 		deps:                 deps,
@@ -498,7 +497,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
-		return s.serviceCaller(w, r)
+		return s.serviceCaller(w, r, route)
 	case authOperator:
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
@@ -892,7 +891,7 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 // A verified account mapped to a person, or a role-pod account with no exact service-login entry,
 // is 403 PERSON_ACCOUNT, whether its token is bound to a pod or not. A token of a pod that the
 // operator has ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE while that cannot be read.
-func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
+func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
 	keysDeadline, release := identityKeysContext(r.Context())
 	defer release()
 	ctx := oidc.WithKeysDeadline(r.Context(), keysDeadline)
@@ -925,6 +924,10 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT",
 			fmt.Sprintf("BROKER_POD_OPERATORS maps the ServiceAccount %s to a person, or it is a person's pod's, and a person's account calls no service route", account.Subject))
 		return caller{}, false
+	}
+	if route.Pattern == accessLossesPath {
+		// A loss has to get in while token requests hold each connection of the shared pool.
+		r = r.WithContext(oauthstore.WithShortReads(r.Context()))
 	}
 	if s.refuseServiceEnded(w, r, serviceends.Origin{Pod: account.PodUID}) {
 		return caller{}, false
@@ -1186,11 +1189,8 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.deps.pingDatabase(r.Context()); err != nil {
-		if s.pingLogsItself {
-			answerUnavailable(w, "DATABASE_UNAVAILABLE", "ping Postgres")
-			return
-		}
-		writeUnavailable(w, "DATABASE_UNAVAILABLE", "ping Postgres", err)
+		// The ping has written its line (cachedPing).
+		answerUnavailable(w, "DATABASE_UNAVAILABLE", "ping Postgres")
 		return
 	}
 	if s.deps.PolicyReady != nil {
@@ -1212,28 +1212,28 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, healthResponse{Status: "ok"})
 }
 
-// healthCacheFor is how long the edge's GET /healthz answers from one Postgres ping: the load
+// healthCacheFor is how long a listener's GET /healthz answers from one Postgres ping: the load
 // balancer's health check asks every few seconds, so a second is fresh enough for it, and a caller
-// on the internet who asks at any rate costs the database at most one ping a second per pod.
+// who asks at any rate costs the database at most one ping a second per pod and listener.
 const healthCacheFor = time.Second
 
-// healthPingTimeout bounds one ping of the edge's health cache (cachedPing): a database that
+// healthPingTimeout bounds one ping of a listener's health cache (cachedPing): a database that
 // answers no ping in two seconds is one the load balancer should take the pod out for, and the
 // caller that runs the ping waits no longer than that after its own request ends.
 const healthPingTimeout = 2 * time.Second
 
-// cachedPing is a Postgres ping whose result is kept for healthCacheFor: the edge's
-// Deps.DatabasePing (RegisterEdge). At most one ping runs at a time, on a context of its own
+// cachedPing is a Postgres ping whose result is kept for healthCacheFor: the Deps.DatabasePing of each
+// listener (Register, RegisterEdge). At most one ping runs at a time, on a context of its own
 // (context.WithoutCancel of the caller's, with timeout), so a caller that leaves mid-ping neither
 // cancels it, which in pgx closes the pool's connection, nor keeps its result from the next
 // caller. Its result is kept and, when it failed, logged with one ERROR line naming port
-// (answer.PortEdge), whoever waited for it: a failing or hung database writes one line a ping, at
+// (answer.PortMain, answer.PortEdge), whoever waited for it: a failing or hung database writes one line a ping, at
 // most one per healthCacheFor plus timeout per pod, whatever the number of callers. A caller that
 // asks while a ping runs waits for it, and leaves as soon as its own request ends.
 type cachedPing struct {
 	ping func(context.Context) error
 	now  func() time.Time
-	// port is the value of the port field the line of a failed ping names (answer.PortEdge).
+	// port is the value of the port field the line of a failed ping names.
 	port string
 	// timeout bounds one ping; zero means healthPingTimeout.
 	timeout time.Duration

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -238,7 +239,7 @@ func (c *Client) keepPerson(ctx context.Context, person string, answer cachedPer
 	}
 	go func() {
 		defer c.kept.unstored.Release(1)
-		c.storePerson(ctx, person, answer, c.kept.keepInTurn)
+		c.storePerson(oauthstore.WithSharedPool(ctx), person, answer, c.kept.keepInTurn)
 	}()
 }
 

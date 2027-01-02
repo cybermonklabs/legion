@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The auth service keeps Postgres connections of its own for the end of rights: one for a loss of access that
+  Dispatch tells, one for the look that finds ended rights, one for its beat, and two for what a sign-in at the
+  Envoy hub reads and for `GET /healthz`. Count eight connections per pod beside the pool, three before. They open
+  when they are first needed, and there is no setting for them. The pool itself holds ten connections where
+  `BROKER_DATABASE_URL` names no `pool_max_conns`; before, the number of processors decided.
+  Writing a token's mail path no longer takes the lock that the clean-up of tokens takes, since it changes none of
+  the facts that the broker keeps of a token.
+  A token request that cannot read how often access was lost is refused at once, with 503
+  `temporarily_unavailable` and "How often access was lost could not be read; try again.", before it asks Dispatch
+  anything.
+  `GET /healthz` answers from one ping of Postgres for a second at the broker's own address too, and the line of a
+  failed ping there names `port=main`.
+time: 2027-01-02T10:00:00.000000Z
+custom:
+  Issue: INFRA-9351

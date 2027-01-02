@@ -19,7 +19,7 @@ func callerOrigin(who identity.Caller) serviceends.Origin {
 }
 
 func (s *server) serviceEnded(ctx context.Context, origin serviceends.Origin) (bool, error) {
-	ended, err := serviceends.Store{Pool: s.deps.Enroll.Store.Pool}.Ended(ctx, origin)
+	ended, err := serviceends.Store{Pool: s.deps.Enroll.Store.PoolFor(ctx)}.Ended(ctx, origin)
 	return err == nil && ended[0], err
 }
 
