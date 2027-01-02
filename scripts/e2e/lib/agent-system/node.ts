@@ -154,10 +154,9 @@ class Container {
 
   /** Runs the container once and gives its exit code. */
   async run(): Promise<number> {
-    const { directory } = this.pod;
     const env = await this.env();
     const cwd = this.spec.workingDir ?? env.HOME ?? "/";
-    const at = join(directory, "containers", `${this.spec.name}-${this.restarts}`);
+    const at = join(this.pod.directory, "containers", `${this.spec.name}-${this.restarts}`);
     mkdirSync(at, { recursive: true });
     writeFileSync(join(at, "mounts"), this.mounts());
     const words = [...(this.spec.command ?? this.entrypoint()), ...(this.spec.args ?? [])];
@@ -204,7 +203,8 @@ class Container {
         const named = (port: unknown) =>
           this.spec.ports?.find(({ name }: Kube) => name === port)?.containerPort ?? port;
         if (httpGet) {
-          const url = `http://127.0.0.1:${named(httpGet.port)}${httpGet.path ?? "/"}`;
+          const host = httpGet.host ?? "127.0.0.1";
+          const url = `http://${host}:${named(httpGet.port)}${httpGet.path ?? "/"}`;
           good = (await fetch(url, { signal: AbortSignal.timeout(2000) })).status < 400;
         } else if (tcpSocket) {
           const socket = await Bun.connect({

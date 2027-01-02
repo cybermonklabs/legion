@@ -1,5 +1,6 @@
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 
 export type Start = {
@@ -36,17 +37,35 @@ export const answers = (url: string, init?: RequestInit) => async () => {
   return true;
 };
 
-export function freePort(host = "127.0.0.1"): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer().once("error", reject);
-    server.listen(0, host, () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
+/** The address of this machine that is no loopback address. */
+export function ownAddress(): string {
+  const [own] = Object.values(networkInterfaces())
+    .flatMap((each) => each ?? [])
+    .filter(({ family, internal }) => family === "IPv4" && !internal);
+  if (!own) throw new Error("this machine has no address of its own");
+  return own.address;
 }
 
-/** Programs that run beside this one, each with a log of its own. */
+const taken = new Set([13370, 13371]);
+
+/** A port below those that the system gives to outgoing connections, which could take it before its
+ * program listens. gVisor's begin at 16000. */
+export async function freePort(host = "127.0.0.1"): Promise<number> {
+  const opens = (port: number) =>
+    new Promise<boolean>((resolve) => {
+      const server = createServer();
+      server.on("error", () => resolve(false));
+      server.listen(port, host, () => server.close(() => resolve(true)));
+    });
+  for (let tries = 0; tries < 200; tries++) {
+    const port = 10_000 + Math.floor(Math.random() * 6000);
+    if (taken.has(port)) continue;
+    taken.add(port);
+    if (await opens(port)) return port;
+  }
+  throw new Error("no port is free");
+}
+
 export class Processes {
   private readonly running = new Map<string, Running>();
   private ending = false;
