@@ -15,7 +15,7 @@ type EditReadBack struct {
 
 func ApplyEdit(t *testing.T, handler http.Handler, artifactID string, body map[string]any) EditReadBack {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", body, "alice")
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", body, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("edit: status=%d body=%s", response.Code, response.Body.String())
 	}

@@ -52,7 +52,7 @@ type Agent struct {
 //
 // Directory is the directory that the agent works in. Environment is the whole environment of the one
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
-// skills of RoleType before each start of the program.
+// skills of RoleType before each start of the program. It is empty where the program has them without it.
 //
 // NewTries is how many times in a row the runner tries again after a model error. Limits say when the
 // runner cancels a turn because of a call in it that has not ended.

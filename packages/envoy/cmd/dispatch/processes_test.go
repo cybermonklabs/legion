@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -222,6 +223,114 @@ func asReaderOfAsks(login string) http.Header {
 	header := asUser(login)
 	header.Set(contracts.DispatchAsksHeader, "1")
 	return header
+}
+
+const (
+	outboxLogPrefix = "dispatch outbox: "
+	tookHold        = "took the publisher hold"
+	releasedHold    = "released the publisher hold"
+	lostHold        = "lost the publisher hold"
+)
+
+type healthReport struct {
+	NATS            *bool     `json:"nats"`
+	OutboxInbox     *string   `json:"outbox_inbox"`
+	MissingStreams  *[]string `json:"missing_streams"`
+	OutboxPublisher *bool     `json:"outbox_publisher"`
+}
+
+func (r healthReport) publishing() bool { return r.OutboxPublisher != nil && *r.OutboxPublisher }
+
+func (r healthReport) String() string {
+	if r.OutboxPublisher == nil {
+		return "no outbox_publisher field"
+	}
+	return fmt.Sprintf("outbox_publisher %v", *r.OutboxPublisher)
+}
+
+func (p *dispatchProcess) readHealthReport(ctx context.Context) (healthReport, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
+	if err != nil {
+		return healthReport{}, err
+	}
+	response, err := dispatchTestClient.Do(request)
+	if err != nil {
+		return healthReport{}, err
+	}
+	defer response.Body.Close()
+	var report healthReport
+	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
+		return healthReport{}, fmt.Errorf("decode /healthz (status %d): %w", response.StatusCode, err)
+	}
+	return report, nil
+}
+
+type outboxLine struct {
+	at        time.Time
+	message   string
+	instance  string
+	reason    string
+	started   time.Time
+	stopped   time.Time
+	stoppedBy time.Time
+	text      string
+}
+
+func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
+	t.Helper()
+	var lines []outboxLine
+	for _, logged := range p.linesMatching(logLineStarting(outboxLogPrefix)) {
+		line := outboxLine{
+			at: lineTime(t, logged), message: strings.TrimPrefix(logged.Message, outboxLogPrefix), text: logged.Raw,
+		}
+		line.instance, _ = logged.Field("instance")
+		line.reason, _ = logged.Field("reason")
+		moment := func(key string, required bool) time.Time {
+			value, ok := logged.Field(key)
+			if !ok {
+				if required {
+					t.Fatalf("the line %q carries no %s, so the publishing period it bounds cannot be read", logged.Raw, key)
+				}
+				return time.Time{}
+			}
+			at, err := time.Parse(time.RFC3339Nano, value)
+			if err != nil {
+				t.Fatalf("read the %s of the line %q: %v", key, logged.Raw, err)
+			}
+			return at
+		}
+		ends := line.message == releasedHold || line.message == lostHold
+		line.started = moment("started", line.message == tookHold)
+		line.stopped = moment("stopped", ends)
+		line.stoppedBy = moment("stopped_by", ends)
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+type publishingPeriod struct {
+	instance                    string
+	from, to                    time.Time
+	started, stopped, stoppedBy time.Time
+	open                        bool
+}
+
+func publishingPeriods(lines []outboxLine) []publishingPeriod {
+	var periods []publishingPeriod
+	for _, line := range lines {
+		switch line.message {
+		case tookHold:
+			periods = append(periods, publishingPeriod{
+				instance: line.instance, from: line.at, started: line.started, open: true,
+			})
+		case releasedHold, lostHold:
+			if last := len(periods) - 1; last >= 0 && periods[last].open {
+				periods[last].to, periods[last].open = line.at, false
+				periods[last].stopped, periods[last].stoppedBy = line.stopped, line.stoppedBy
+			}
+		}
+	}
+	return periods
 }
 
 const unpublishedEventPredicate = `published_at is null and (payload ->> 'pending') is distinct from 'true'`
