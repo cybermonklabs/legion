@@ -49,7 +49,8 @@ func (decisions IssueDecisions) NameUnindexed(names map[refs.Target]refs.TargetN
 		if _, named := names[target]; named {
 			continue
 		}
-		names[target] = refs.TargetName{Name: refs.BlockExcerpt(entry.Text, origins), Piece: true, Node: model.GraphNode{
+		line, _ := refs.Title(entry.Text, origins)
+		names[target] = refs.TargetName{Name: refs.BlockExcerpt(entry.Text, origins), Piece: true, Line: line, LinePiece: true, Node: model.GraphNode{
 			Kind: entry.Node.Kind, ID: entry.Node.ID, Ref: entry.Ref, IssueKey: &decisions.key, State: entry.State,
 		}}
 	}
@@ -98,7 +99,7 @@ func (entry decisionEntry) node() *ops.Decision {
 		KeptBy: entry.KeptBy, KeptTextSum: entry.KeptTextSum,
 		Replaced: entry.Replaced, Kept: entry.Kept, WaitingReview: entry.WaitingReview,
 		ChangedVersion: entry.ChangedVersion, ChangedAt: entry.ChangedAt, Shaped: entry.Shaped, FromAsk: entry.FromAsk,
-		NamedDocument: entry.NamedDocument, Readings: make([]ops.Reading, len(entry.Readings)),
+		QuestionDocument: ops.TextScope{TextScope: entry.QuestionDocument}, Readings: make([]ops.Reading, len(entry.Readings)),
 	}
 	for index, reading := range entry.Readings {
 		decision.Readings[index] = ops.Reading{

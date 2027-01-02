@@ -141,7 +141,7 @@ func (s *Server) ListPersonNodes(ctx context.Context, credential, who model.Acto
 		list.Targets = append(list.Targets, node.target())
 		list.Relations[node.target()] = node.relations
 	}
-	list.Names, err = refs.TargetNames(ctx, read.tx, who, list.Targets, s.Deps.Origins)
+	list.Names, err = refs.TargetNamesInScope(ctx, read.tx, who, list.Targets, s.Deps.Origins)
 	return list, err
 }
 

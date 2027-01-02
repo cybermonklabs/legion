@@ -33,5 +33,6 @@ type ListInput struct {
 	On      string   `query:"on" doc:"The dispatch:// address of a node: lists the lenses that stand on it."`
 	Person  string   `query:"person" doc:"The login of a person: lists what they wrote, and what reached a session of theirs. Needs the person scope."`
 	Project []string `query:"project,explode" doc:"With person alone: keeps the nodes of these projects."`
+	Include []string `query:"include" enum:"made_by" doc:"made_by adds to each node the member made_by: who wrote it, whole."`
 	Offset  int      `query:"offset" minimum:"0" doc:"With person alone, and without page_token: how many nodes to pass over. Send the address in next instead."`
 }

@@ -5,6 +5,8 @@ package nodes
 import (
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -24,7 +26,7 @@ type Node struct {
 	Kind       string                   `json:"kind"`
 	ID         string                   `json:"id"`
 	Address    string                   `json:"address" doc:"The node's dispatch:// address."`
-	Title      string                   `json:"title" doc:"The first line of the node's text, or its name."`
+	Title      string                   `json:"title" doc:"The first line of the node's text, or its name. It ends with … where it is cut."`
 	TitleTree  displaymodel.DisplayTree `json:"title_tree,omitempty"`
 	State      string                   `json:"state" enum:"live,gone,proposed,settled,overtaken" doc:"gone, too, for an address that names nothing."`
 	Visibility string                   `json:"visibility,omitempty" enum:"project,author"`
@@ -36,10 +38,13 @@ type Node struct {
 	EditedAt   *time.Time               `json:"edited_at,omitempty"`
 	DeletedAt  *time.Time               `json:"deleted_at,omitempty"`
 	DeletedBy  *model.Actor             `json:"deleted_by,omitempty"`
+	MadeBy     *model.Actor             `json:"made_by,omitempty" doc:"With include=made_by alone: who wrote the node, whole. Left out where its record names nobody, and on a node that is gone."`
 
 	Ref       string   `json:"ref,omitempty" doc:"With ref alone: the address as the request sent it."`
 	Ambiguous bool     `json:"ambiguous,omitempty" doc:"With ref alone: two nodes carry the short id that the address names."`
 	Relations []string `json:"relations,omitempty" enum:"authored_by,delivered_to" doc:"With person alone: how the person is tied to the node."`
+
+	QuestionDocument TextScope `json:"question_document,omitzero" doc:"With person alone, on a comment: the id of the document that an address such as #q1 in its text is of, or null where it is of none."`
 
 	Constraint *Constraint `json:"constraint,omitempty"`
 	Lens       *Lens       `json:"lens,omitempty"`
@@ -49,6 +54,15 @@ type Node struct {
 	Issue      *Issue      `json:"issue,omitempty"`
 	Block      *Block      `json:"block,omitempty"`
 	Ask        *Ask        `json:"ask,omitempty"`
+}
+
+// TextScope is the id of the document that the bare addresses of a text are of, null where they are of
+// none, and left out where no read named it.
+type TextScope struct{ model.TextScope }
+
+// Schema states the JSON that the scope is written as.
+func (TextScope) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeString, Nullable: true}
 }
 
 // Author is the person or the agent session that wrote a node.
@@ -172,7 +186,8 @@ type Decision struct {
 	Shaped         []displaymodel.DecisionLink `json:"shaped"`
 	FromAsk        []string                    `json:"from_ask"`
 	Readings       []Reading                   `json:"readings"`
-	model.NamedDocument
+
+	QuestionDocument TextScope `json:"question_document,omitzero"`
 }
 
 // Decider is the person or the agent session that decided, with the title that a session gave itself.

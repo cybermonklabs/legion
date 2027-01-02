@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -500,7 +499,7 @@ func personNodeListOf(t *testing.T, answer *httptest.ResponseRecorder) (list per
 		if row.Kind == graphstore.KindLensBlock {
 			row.Kind = "finding"
 		}
-		row.Title, row.TitlePiece, row.NamedDocument = text.HeadRunes(row.Title, 100), false, model.NamedDocument{}
+		row.TitlePiece = false
 	}
 	if read.Next != nil {
 		list.next = *read.Next

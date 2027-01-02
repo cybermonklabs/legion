@@ -82,11 +82,15 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // Piece is that Name starts inside the target's text rather than at its start, so a U+FEFF it
 // starts with is its first character and no byte order mark.
 //
+// Line is the first line of that text (Title), and LinePiece is for it what Piece is for Name.
+//
 // Node is the target's whole graph node, as Nodes answers it, and the zero value on a Gone entry.
 type TargetName struct {
 	Node         model.GraphNode
 	Name         string
 	Piece        bool
+	Line         string
+	LinePiece    bool
 	Gone         bool
 	EditedAt     *time.Time
 	DeletedAt    *time.Time
@@ -129,7 +133,17 @@ type TargetName struct {
 // does not name too, costs one statement more per kind of post, which reads whether its post was
 // deleted.
 func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
-	nodes, err := resolveTargets(ctx, q, who, true, targets)
+	return targetNames(ctx, q, who, noScopes, targets, origins)
+}
+
+// TargetNamesInScope is TargetNames with the document that each text's own addresses resolve against, in
+// Node (model.NamedDocument).
+func TargetNamesInScope(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
+	return targetNames(ctx, q, who, allScopes, targets, origins)
+}
+
+func targetNames(ctx context.Context, q store.Queryer, who model.Actor, scopes nodeScopes, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
+	nodes, err := resolveTargetsWith(ctx, q, who, true, scopes, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +154,8 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Piece: node.piece,
 			Node: node.GraphNode,
 		}
+		name.Line, name.LinePiece = Title(node.text, origins)
+		name.LinePiece = name.LinePiece || node.piece
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
 		}
@@ -199,11 +215,15 @@ func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets 
 // is the one read Nodes, ExcerptedNodes, TargetNames and TargetNodes each make their answer from,
 // keyed by each target's kind and id.
 func resolveTargets(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, targets []Target) (map[[2]string]resolvedNode, error) {
+	return resolveTargetsWith(ctx, q, who, byRefKey, noScopes, targets)
+}
+
+func resolveTargetsWith(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, targets []Target) (map[[2]string]resolvedNode, error) {
 	rows := make([]edgeRow, len(targets))
 	for index, target := range targets {
 		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
 	}
-	return resolveNodes(ctx, q, who, byRefKey, noScopes, rows)
+	return resolveNodes(ctx, q, who, byRefKey, scopes, rows)
 }
 
 // itemTarget reports whether kind, the kind a target is stored under (TargetOf), is an item's,

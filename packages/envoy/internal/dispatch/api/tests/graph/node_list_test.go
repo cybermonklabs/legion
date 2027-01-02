@@ -5,11 +5,70 @@ package graph_test
 import (
 	"net/http"
 	"net/url"
+	"reflect"
+	"strings"
 	"testing"
 
+	ops "github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+func requireTheNodeListHoldsEachTarget(t *testing.T, handler http.Handler, references []string, targets []displaymodel.ReferenceTarget) {
+	t.Helper()
+	address := "/api/v2/nodes?include=made_by&limit=200&" + url.Values{"ref": references}.Encode()
+	answer := apitest.DispatchRequest(t, handler, http.MethodGet, address, nil, "alice")
+	apitest.WantStatus(t, "list the nodes of the references", answer, http.StatusOK)
+	list := apitest.DecodeBody[struct {
+		Items []ops.Node `json:"items"`
+		Total int        `json:"total"`
+	}](t, answer)
+	if len(list.Items) != len(targets) || list.Total != len(targets) {
+		t.Errorf("the list holds %d of %d nodes for %d references", len(list.Items), list.Total, len(targets))
+	}
+	items := map[string]ops.Node{}
+	for _, item := range list.Items {
+		items[item.Ref] = item
+	}
+	for _, target := range targets {
+		item, listed := items[target.Ref]
+		if !listed {
+			t.Errorf("the list holds no node for %s", target.Ref)
+			continue
+		}
+		got := displaymodel.ReferenceTarget{
+			Ref: item.Ref, Kind: target.Kind, Name: target.Name, NameTree: target.NameTree, TextTree: target.TextTree, DocumentName: target.DocumentName,
+			Gone: item.State == graphstore.StateGone, Ambiguous: item.Ambiguous,
+			EditedAt: item.EditedAt, DeletedAt: item.DeletedAt, DeletedBy: item.DeletedBy, Author: item.MadeBy,
+		}
+		if block := item.Block; block != nil {
+			got.IndexOwed, got.Pin = block.IndexOwed, block.Pin
+			got.Gone = got.Gone || block.IndexOwed && target.Gone
+		}
+		if item.Issue != nil {
+			got.Status = item.Issue.Status
+		}
+		if item.Ask != nil {
+			got.AskPart = item.Ask.Part
+		}
+		if target.Author == nil {
+			got.Author = nil
+		}
+		if !reflect.DeepEqual(got, target) {
+			t.Errorf("the list holds %s as %s, and the references' read as %s", target.Ref, apitest.AsJSON(t, got), apitest.AsJSON(t, target))
+		}
+		if line, _ := refs.Title(target.Name, text.Origins{}); strings.TrimSuffix(item.Title, "…") != strings.TrimSuffix(line, "…") {
+			t.Errorf("the list titles %s %q, and the references' read names it %q", target.Ref, item.Title, target.Name)
+		}
+		if name := target.DocumentName; name != "" && (item.Document == nil || item.Document.Name != name) {
+			t.Errorf("the list holds %s in the document %s, want %s", target.Ref, apitest.AsJSON(t, item.Document), name)
+		}
+	}
+}
 
 func TestANodeListIsAskedForInExactlyOneWay(t *testing.T) {
 	t.Parallel()
@@ -32,6 +91,7 @@ func TestANodeListIsAskedForInExactlyOneWay(t *testing.T) {
 		{"a kind with no issue", on + "&kind=lens", "kind"},
 		{"a state with no issue", person + "&state=proposed", "state"},
 		{"a project with no person", issue + "&kind=lens&project=RSN", "project"},
+		{"a member that it does not add", issue + "&kind=lens&include=author", "include"},
 		{"an offset with no person", issue + "&kind=lens&offset=1", "offset"},
 	} {
 		answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?"+asked.query, nil, "alice")

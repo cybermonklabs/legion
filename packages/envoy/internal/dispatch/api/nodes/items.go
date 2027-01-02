@@ -2,6 +2,7 @@ package nodes
 
 import (
 	"context"
+	"slices"
 
 	ops "github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/dispatchwire"
@@ -15,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
+
+const includeMadeBy = "made_by"
 
 type row struct {
 	target refs.Target
@@ -126,7 +129,10 @@ func (read reading) items(ctx context.Context, rows []row) ([]ops.Node, error) {
 
 func (read reading) item(ctx context.Context, r row) (item ops.Node, piece bool) {
 	node, answer := r.name.Node, r.answer
-	title, cut := refs.FirstLineWithin(answer.Name, read.Deps.Origins, refs.BlockExcerptRunes)
+	title, piece := r.name.Line, r.name.LinePiece
+	if answer.Name != r.name.Name {
+		title, piece = refs.Title(answer.Name, read.Deps.Origins)
+	}
 	item = ops.Node{
 		Kind: r.kind(), ID: r.id(), Address: node.Ref, Title: title, State: node.State, Visibility: node.Visibility,
 		IssueKey: node.IssueKey, EditedAt: answer.EditedAt, DeletedAt: answer.DeletedAt,
@@ -145,7 +151,14 @@ func (read reading) item(ctx context.Context, r row) (item ops.Node, piece bool)
 		item.CreatedAt = &made
 	}
 	if len(node.MadeBy) > 0 {
-		item.Author = authorOf(core.VisibleActor(ctx, node.Project, node.MadeBy[0]))
+		made := core.VisibleActor(ctx, node.Project, node.MadeBy[0])
+		item.Author = authorOf(made)
+		if slices.Contains(read.in.Include, includeMadeBy) {
+			item.MadeBy = &made
+		}
+	}
+	if read.in.Person != "" && item.Kind == graphstore.KindComment {
+		item.QuestionDocument = ops.TextScope{TextScope: node.QuestionDocument}
 	}
 	switch {
 	case item.Kind == graphstore.KindIssue && answer.Status != "":
@@ -160,7 +173,7 @@ func (read reading) item(ctx context.Context, r row) (item ops.Node, piece bool)
 	}
 	r.markAsked(&item)
 	item.Href = hrefOf(item.Address, item.IssueKey)
-	return item, cut || r.name.Piece
+	return item, piece
 }
 
 func authorOf(actor model.Actor) *ops.Author {
