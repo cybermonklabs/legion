@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -85,9 +86,8 @@ func treeNodeOf(issue, address string) (nodeKey, bool) {
 	kind := graphstore.PostKind(ref.Kind)
 	switch kind {
 	case graphstore.KindAsk, graphstore.KindComment:
-		if ref.IssueKey != issue {
-			return nodeKey{}, false
-		}
+		id, ok := access.CanonicalID(ref.ID)
+		return nodeKey{kind: kind, id: id}, ok && ref.IssueKey == issue
 	case graphstore.KindConstraint:
 	default:
 		return nodeKey{}, false

@@ -8,7 +8,8 @@ body: |-
   NODE_CHANGED`. An operation that names `state`, `action`, `to` or `from` and does not take it is
   `400 NODE_OPERATION_INPUT`. A repeat under one `Idempotency-Key` gets the kept answer while its
   caller may read each node that the answer names, else `ANSWER_NOT_KEPT`, and the repeat of a
-  refused request runs again.
+  refused request runs again. A `move` of a question or a comment whose id is no UUID is `400
+  NODE_OPERATION_INPUT`, where it was `500`.
 time: 2027-01-02T12:00:00Z
 custom:
   Issue: INFRA-10573

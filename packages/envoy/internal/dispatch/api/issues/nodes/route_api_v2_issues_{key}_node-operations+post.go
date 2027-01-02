@@ -60,10 +60,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"replace the text, a field or the serves a person last wrote with approve: read the node and send its revision. " +
 			"A move under the node itself, or under any node that stands beneath it, ask and comment included, is 409 " +
 			"NODE_UNDER_ITSELF. A move also takes as node an ask or a root comment of the issue that every reader of the issue " +
-			"sees, dispatch://{key}/ask/<uuid> or dispatch://{key}/comment/<uuid>, and gives it a new place in the tree; no other " +
-			"op takes one (400 NODE_OPERATION_INPUT). Its under is the issue itself, dispatch://{key}, for the top of the tree, or " +
-			"a requirement or a check of the issue, or an ask or a comment of the issue, each one that every reader sees, and no " +
-			"deleted comment; any other under is 400 UNDER_INPUT. An address dispatch://{key}/message/<uuid> names the comment " +
+			"sees, dispatch://{key}/ask/<uuid> or dispatch://{key}/comment/<uuid>, and gives it a new place in the tree; text, " +
+			"set, settle, unsettle, delete and restore take none (400 NODE_OPERATION_INPUT). Its under is the issue itself, " +
+			"dispatch://{key}, for the top of the tree, or a requirement or a check of the issue, or an ask or a comment of the " +
+			"issue, each one that every reader sees, and no deleted comment; any other under is 400 UNDER_INPUT. An address dispatch://{key}/message/<uuid> names the comment " +
 			"with that id, in every op. A comment written under an ask or a comment is a reply to it; a comment moved under one is only " +
 			"a place there: the move writes no reply, leaves its thread as it was, wakes nobody, and it moves out again. A move " +
 			"of a reply, or of an ask or a comment on a document's text, is 400 " +

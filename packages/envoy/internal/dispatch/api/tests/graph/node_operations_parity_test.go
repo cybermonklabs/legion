@@ -4,6 +4,7 @@ package graph_test
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -47,6 +48,7 @@ var (
 	anyUUID   = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	anyTime   = regexp.MustCompile(`\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d[0-9.]*(Z|[+-]\d\d(:?\d\d)?)?`)
 	opWords   = regexp.MustCompile(`^op 1 \((state|pointers)\): `)
+	opMember  = strings.NewReplacer("ops[0].node holds", "path parameter id holds", "ops[0].", "", "ops.0.", "")
 	lensKinds = [...]string{"trade-off", "conway", "botec"}
 )
 
@@ -54,6 +56,7 @@ type likeAnswer struct {
 	status                      int
 	code, words, address, state string
 	rows                        []string
+	led                         bool
 }
 
 type likeRig struct {
@@ -121,7 +124,7 @@ func (r *likeRig) seed() *likeIssue {
 	issue := apitest.CreatedIssue(r.t, "file a like issue", filed)
 	apitest.AwaitIndexedAskBlock(r.t, r.people, issue.PrimaryArtifactID, "q1", question)
 	like := &likeIssue{key: issue.Key, nodes: map[string]string{}}
-	under, spec := "/api/v1/issues/"+issue.Key, "dispatch://"+issue.Key+"/spec"
+	under, v2, spec := "/api/v1/issues/"+issue.Key, "/api/v2/issues/"+issue.Key, "dispatch://"+issue.Key+"/spec"
 	like.alike = append(like.alike, issue.PrimaryArtifactID, "<the spec>", apitest.BlockAskID(r.t, r.people, issue.Key, "q1"), "<the block's ask>")
 	like.nodes["the issue"], like.nodes["the spec"] = "dispatch://"+issue.Key, spec
 	like.nodes["a requirement block"], like.nodes["an ask block"] = refs.BlockRef(spec, "r1"), refs.BlockRef(spec, "q1")
@@ -140,17 +143,17 @@ func (r *likeRig) seed() *likeIssue {
 	like.holds("a pre-mortem", premortem.Address)
 	like.nodes["a finding"] = premortem.Findings[0].Address
 	like.alike = append(like.alike, premortem.Findings[0].BlockID, "<the finding's block>")
-	like.holds("a risk", r.created("a risk", "alice", under+"/risks", map[string]any{
+	like.holds("a risk", r.created("a risk", "alice", v2+"/risks", map[string]any{
 		"lens": premortem.Address, "heading": "The cache fills the disk.", "early_warning": "The disk alarm fires.", "prevention": "Cap the cache.",
 	}))
 	whole := r.lens(issue.Key, spec, graphstore.LensKindPreMortem, "alice", map[string]any{"findings": []string{"The queue backs up."}})
 	like.holds("a pre-mortem whose nodes are live", whole.Address)
 	like.alike = append(like.alike, whole.Findings[0].BlockID, "<the live finding's block>")
-	like.holds("a live risk", r.created("a live risk", "alice", under+"/risks", map[string]any{
+	like.holds("a live risk", r.created("a live risk", "alice", v2+"/risks", map[string]any{
 		"lens": whole.Address, "heading": "The queue backs up.", "early_warning": "The depth grows.", "prevention": "Bound the queue.",
 	}))
 	for _, name := range []string{"a constraint", "another constraint"} {
-		like.holds(name, r.created(name, "alice", under+"/constraints", map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}))
+		like.holds(name, r.created(name, "alice", v2+"/constraints", map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}))
 	}
 	like.holds("an ask", "dispatch://"+issue.Key+"/ask/"+apitest.CreateIssueAsk(r.t, r.people, issue.Key, "Is the cache on?"))
 	comment := apitest.CreateThreadComment(r.t, r.people, issue.Key, map[string]any{"body": "The first remark.\n\nThe second remark."}, "alice").ID
@@ -213,7 +216,8 @@ func (r *likeRig) answer(like *likeIssue, send func() *httptest.ResponseRecorder
 		answer.address, answer.state = like.read(written.Node.Address), written.Node.State
 	} else {
 		refusal := apitest.DecodeBody[apitest.RefusalAnswer](r.t, response)
-		answer.code, answer.words = refusal.Code, like.read(opWords.ReplaceAllString(refusal.Error, ""))
+		answer.led = opWords.MatchString(refusal.Error)
+		answer.code, answer.words = refusal.Code, like.read(opMember.Replace(opWords.ReplaceAllString(refusal.Error, "")))
 	}
 	rows, err := r.Database.Pool.Query(r.t.Context(), `
 		select 'tuple ' || (to_jsonb(written) - 'seq' - 'at')::text from graph_tuples written where written.seq > $1
@@ -242,6 +246,12 @@ func (r *likeRig) answer(like *likeIssue, send func() *httptest.ResponseRecorder
 	return answer
 }
 
+var ofTheWholeRequest = []string{
+	apicode.NULCharacter.Name(), apicode.ActorKind.Name(), apicode.InvalidJSON.Name(),
+	apicode.SignInRequired.Name(), apicode.ReadOnlyToken.Name(), apicode.ApproveOnlyToken.Name(),
+	apicode.ResultsOnlyToken.Name(), apicode.DelegationOnlyToken.Name(),
+}
+
 func (r *likeRig) compare(class apitest.CredentialClass, what string, old func(like *likeIssue) (method, path string, body map[string]any), op func(like *likeIssue) map[string]any) likeAnswer {
 	r.t.Helper()
 	method, path, body := old(r.pair[0])
@@ -255,6 +265,9 @@ func (r *likeRig) compare(class apitest.CredentialClass, what string, old func(l
 	}
 	if routed.status >= http.StatusBadRequest && len(operated.rows) > 0 {
 		r.t.Errorf("%s, %s: the refused operation wrote %v", class.Name, what, operated.rows)
+	}
+	if operated.status >= http.StatusBadRequest && operated.led == slices.Contains(ofTheWholeRequest, operated.code) {
+		r.t.Errorf("%s, %s: the refusal %s names its operation: %t, want it of each refusal but one of the whole request", class.Name, what, operated.code, operated.led)
 	}
 	r.seen[routed.code] = true
 	return routed
@@ -393,6 +406,155 @@ func TestAStateOrPointersOperationDoesWhatItsRouteDoes(t *testing.T) {
 
 	rig.sawRefused(apicode.NotFound, apicode.NodeGone, apicode.ArtifactDeleted, apicode.InvalidAttributeValue, apicode.NodeNotProposed,
 		apicode.NodeStateNotWritable, apicode.AskHoldsState, apicode.PointerInput, apicode.InvalidPointer, apicode.PointerAlreadyAsserted)
+}
+
+func (l *likeIssue) misspells() []string {
+	var names []string
+	add := func(name, address string) {
+		l.nodes[name] = address
+		names = append(names, name)
+	}
+	for _, held := range []string{
+		"an ask", "a comment", "a message", "a comment's block", "a lens", "a finding", "a risk", "a constraint", "a result",
+		"a conversation's requirement", "a conversation's check", "a supersession",
+	} {
+		id := anyUUID.FindString(l.nodes[held])
+		capitals, bare, short := strings.ToUpper(id), strings.ReplaceAll(id, "-", ""), id[:8]
+		l.alike = append(l.alike, capitals, "<"+held+" in capitals>", bare, "<"+held+" without hyphens>", short, "<the start of "+held+">")
+		for index, spelling := range []struct{ name, id string }{
+			{"whose id is no uuid", "not-a-uuid"}, {"as a URN", "urn:uuid:" + id}, {"in capitals", capitals}, {"without hyphens", bare},
+			{"in braces", "{" + id + "}"}, {"cut short", short}, {"a digit too long", id + "0"}, {"with a NUL", id + "\x00"}, {"with no id", ""},
+		} {
+			if index < 2 || held == "a comment" || held == "a lens" {
+				add(held+" "+spelling.name, strings.Replace(l.nodes[held], id, spelling.id, 1))
+			}
+		}
+	}
+	issue, lens := "dispatch://"+l.key, l.nodes["a lens"]
+	l.alike = append(l.alike, strings.ToLower(l.key), "<the issue in small letters>")
+	add("the scheme alone", "dispatch://")
+	add("a kind with no id", issue+"/comment")
+	add("a kind nobody knows", issue+"/thought/"+anyUUID.FindString(lens))
+	add("an empty block", issue+"/spec#b-")
+	add("a block nobody wrote", issue+"/spec#b-nope")
+	add("a block of a document nobody wrote", issue+"/artifact/nope#b-k1")
+	add("an issue nobody filed", "dispatch://NOPE-404/comment/"+anyUUID.FindString(l.nodes["a comment"]))
+	add("an issue key in small letters", strings.ToLower(issue)+"/comment/"+anyUUID.FindString(l.nodes["a comment"]))
+	add("a node of an earlier op", "op:1")
+	add("a web page", "https://example.com/spec")
+	add("a store address", strings.TrimPrefix(lens, "dispatch://"))
+	add("a store address whose id is no uuid", "comment/not-a-uuid")
+	add("a lens after a space", " "+lens)
+	add("a lens before a space", lens+" ")
+	add("a NUL", "\x00")
+	add("a long word", strings.Repeat("x", 5000))
+	return names
+}
+
+func (r *likeRig) raw(class apitest.CredentialClass, name, op string, body map[string]any) likeAnswer {
+	r.t.Helper()
+	return r.compare(class, fmt.Sprintf("%s %v of %s", op, body, name), func(like *likeIssue) (string, string, map[string]any) {
+		method, route := http.MethodPut, "state"
+		if op == conversationnodes.OpPointers {
+			method, route = http.MethodPost, "pointers"
+		}
+		return method, "/api/v2/issues/" + like.key + apitest.NodePath(like.nodes[name], route), body
+	}, func(like *likeIssue) map[string]any {
+		sent := map[string]any{"op": op, "node": like.nodes[name]}
+		maps.Copy(sent, body)
+		return sent
+	})
+}
+
+// TestAStateOrPointersOperationRefusesAMisspelledAddressAsItsRouteDoes compares the same two ways for a
+// node and for each end of a pointer whose address is misspelled.
+func TestAStateOrPointersOperationRefusesAMisspelledAddressAsItsRouteDoes(t *testing.T) {
+	t.Parallel()
+	rig := newLikeRig(t)
+	browser := rig.Class(t, "browser")
+	const has, triggered, constrained, prevented = graphstore.TupleHasKind, graphstore.TupleTriggeredBy, graphstore.TupleConstrainedBy, graphstore.TuplePreventedBy
+	const appends, retargets = issuekit.PointerAppend, issuekit.PointerRetarget
+
+	rig.pair[0].misspells()
+	misspelled := rig.pair[1].misspells()
+	for _, name := range misspelled {
+		rig.state(browser, name, graphstore.StateOvertaken)
+		rig.pointer(browser, name, likePointer{has, retargets, "botec", "conway"})
+	}
+	for _, name := range misspelled {
+		switch {
+		case strings.HasPrefix(name, "a constraint"):
+			rig.pointer(browser, "a requirement block", likePointer{constrained, appends, name, ""})
+		case strings.HasPrefix(name, "a comment"), strings.HasPrefix(name, "an ask"), strings.HasPrefix(name, "a message"):
+			rig.pointer(browser, "a risk", likePointer{prevented, appends, name, ""})
+		default:
+			rig.pointer(browser, "a lens", likePointer{triggered, appends, name, ""})
+			rig.pointer(browser, "a lens", likePointer{triggered, retargets, "an earlier lens", name})
+		}
+	}
+
+	rig.sawRefused(apicode.NotFound, apicode.NULCharacter)
+}
+
+// TestAStateOrPointersOperationRefusesAMisspelledMemberAsItsRouteDoes compares the same two ways for a
+// state and for each member of a pointer. A revision, which no old route takes, is refused as one that
+// is not current.
+func TestAStateOrPointersOperationRefusesAMisspelledMemberAsItsRouteDoes(t *testing.T) {
+	t.Parallel()
+	rig := newLikeRig(t)
+	browser := rig.Class(t, "browser")
+	const has, triggered, prevented = graphstore.TupleHasKind, graphstore.TupleTriggeredBy, graphstore.TuplePreventedBy
+	const appends, retargets = issuekit.PointerAppend, issuekit.PointerRetarget
+
+	long := strings.Repeat("x", 5000)
+	for _, name := range []string{"a lens", "a comment", "a requirement block"} {
+		for _, asked := range []string{"LIVE", " live", "live ", "\x00", "live\x00", "live,gone", long} {
+			rig.state(browser, name, asked)
+		}
+	}
+	for _, pointer := range []likePointer{
+		{"", appends, "an earlier lens", ""}, {" ", appends, "an earlier lens", ""}, {"HAS_KIND", appends, "botec", ""}, {"\x00", appends, "an earlier lens", ""},
+		{triggered, "", "an earlier lens", ""}, {triggered, "APPEND", "an earlier lens", ""}, {triggered, "\x00", "an earlier lens", ""},
+		{triggered, appends, "", ""}, {has, retargets, "\x00", "conway"}, {has, retargets, "botec", "\x00"}, {has, retargets, long, "conway"},
+	} {
+		rig.pointer(browser, "a lens", pointer)
+	}
+	for _, row := range []struct {
+		op   string
+		body map[string]any
+	}{
+		{conversationnodes.OpState, map[string]any{}},
+		{conversationnodes.OpState, map[string]any{"state": nil}},
+		{conversationnodes.OpState, map[string]any{"state": 5}},
+		{conversationnodes.OpState, map[string]any{"state": []string{"live"}}},
+		{conversationnodes.OpState, map[string]any{"state": "live", "colour": "red"}},
+		{conversationnodes.OpPointers, map[string]any{}},
+		{conversationnodes.OpPointers, map[string]any{"kind": 5, "action": appends, "to": "botec"}},
+		{conversationnodes.OpPointers, map[string]any{"kind": triggered, "action": appends, "to": 5}},
+		{conversationnodes.OpPointers, map[string]any{"kind": has, "action": retargets, "to": "botec", "from": 5}},
+		{conversationnodes.OpPointers, map[string]any{"kind": has, "action": retargets, "to": "botec", "from": ""}},
+		{conversationnodes.OpPointers, map[string]any{"kind": has, "action": appends, "to": "botec", "from": ""}},
+		{conversationnodes.OpPointers, map[string]any{"kind": has, "action": retargets, "to": "botec", "from": nil}},
+	} {
+		rig.raw(browser, "a lens", row.op, row.body)
+	}
+	for _, revision := range []string{"x", " ", "-1", "0x10", "99999999999999999999999", long} {
+		for name, op := range map[string]map[string]any{
+			"a lens":    {"op": conversationnodes.OpState, "state": graphstore.StateOvertaken},
+			"a comment": {"op": conversationnodes.OpState, "state": graphstore.StateOvertaken},
+			"a risk":    {"op": conversationnodes.OpPointers, "kind": prevented, "action": appends, "to": rig.pair[1].nodes["a check block"]},
+		} {
+			op["node"], op["revision"] = rig.pair[1].nodes[name], revision
+			answer := rig.answer(rig.pair[1], func() *httptest.ResponseRecorder {
+				return rig.as(browser, http.MethodPost, "/api/v2/issues/"+rig.pair[1].key+"/node-operations", map[string]any{"ops": []map[string]any{op}})
+			})
+			if answer.status != http.StatusConflict || answer.code != apicode.NodeChanged.Name() || len(answer.rows) > 0 {
+				t.Errorf("%v of %s at the revision %.30q answers %+v, want 409 NODE_CHANGED and nothing written", op["op"], name, revision, answer)
+			}
+		}
+	}
+
+	rig.sawRefused(apicode.NULCharacter, apicode.InvalidJSON, apicode.InvalidAttributeValue, apicode.PointerInput, apicode.InvalidPointer)
 }
 
 // TestAStateOrPointersOperationAnswersEachCredentialAsItsRouteDoes compares the same two ways for

@@ -63,7 +63,7 @@ const (
 // write created, N counting from 1, so one write proposes a requirement and the check that serves it.
 // A move also takes, as its node, an ask or a root comment of the issue that every reader of the
 // issue sees (dispatch://ISSUE/ask/<uuid>, dispatch://ISSUE/comment/<uuid>), and gives it a new
-// place in the tree (movePost): no other op takes one.
+// place in the tree (movePost): text, set, settle, unsettle, delete and restore take none.
 // A create of a supersession (graphstore.KindSupersession) takes kind, under and of alone. under is the
 // head of the branch it supersedes, an ask or a comment of the issue that every reader sees,
 // and of, answer, makes the head the current answer of the ask under names. It is written proposed for

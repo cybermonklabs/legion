@@ -39,7 +39,12 @@ func opRefusal(index int, op NodeOperation, err error) error {
 		named.Message = fmt.Sprintf("op %d (%s): %s", index+1, op.Op, refused.Message)
 		return &named
 	}
-	return fmt.Errorf("op %d (%s): %w", index+1, op.Op, err)
+	lead := fmt.Sprintf("op %d (%s): ", index+1, op.Op)
+	var led interface{ Led(lead string) error }
+	if errors.As(err, &led) {
+		return led.Led(lead)
+	}
+	return fmt.Errorf("%s%w", lead, err)
 }
 
 // StoreRefusal is err as a refusal of its caller's where the store's writer refused a write of a
