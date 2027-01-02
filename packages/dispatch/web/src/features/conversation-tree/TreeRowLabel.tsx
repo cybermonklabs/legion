@@ -37,8 +37,8 @@ const LABEL_PLACE: RowLabelPlace = {
 /**
  * The Answer button hangs at the right end of a question's label. A narrow tree draws it over the
  * kind, which stands last there, so the state beside it stays in sight; a wide tree draws it under
- * the state, beside the answer's field. The kind's line is as wide as the button at its widest,
- * "Answering…" by touch.
+ * the state, beside the answer's field. The kind's line, with the gap beside it, has room for the
+ * button at its widest, "Answering…" by touch.
  */
 const QUESTION_PLACE: RowLabelPlace = {
   ...LABEL_PLACE,
