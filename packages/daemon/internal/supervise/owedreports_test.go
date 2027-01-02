@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 type reported struct {
@@ -179,6 +180,55 @@ func TestAnEndIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
 			}
 			requireOverReport(t, reports(), done)
 		})
+	}
+}
+
+// TestTheDaemonsEndOverAProcessItFoundGoneIsReportedWhereItLeavesTheClaimOver: the daemon's end of a session over a
+// process the daemon already found gone (deadEnd) leaves the claim queued with no process, as the daemon's other end
+// does. The process is found gone by a death whose take-back the store did not write (the death then reported
+// nothing), or by a read of the process that no death judged. On a done issue the end reports the queued state with
+// the over mark, so the daemon's task observation can wake the issue's task reconcile; on an open issue it reports
+// nothing.
+func TestTheDaemonsEndOverAProcessItFoundGoneIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
+	t.Parallel()
+	for _, found := range []struct {
+		name string
+		gone func(t *testing.T) *harness
+	}{
+		{"a death whose take-back the store did not write", func(t *testing.T) *harness {
+			h, _ := workingOverADeadProcessTheTakeBackMissed(t)
+			return h
+		}},
+		{"a read that found the process gone", func(t *testing.T) *harness {
+			h := newHarness(t)
+			h.reach(StateWorking)
+			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			if got := h.m.ReadProcess(h.ctx); got != ProcessGone {
+				t.Fatalf("the read of the claim's process answered %q, want %q", got, ProcessGone)
+			}
+			return h
+		}},
+	} {
+		for _, done := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, issue done %t", found.name, done), func(t *testing.T) {
+				t.Parallel()
+				h := found.gone(t)
+				if done {
+					h.store.leaveWorkflow(h.claim().Issue)
+				}
+				if !h.m.deadTurn() {
+					t.Fatalf("the claim is %s over a process gone %t, want a turn over a process the daemon found gone",
+						h.claim().State, h.m.processGone)
+				}
+				reports := watchReports(h)
+				h.must(RequestEnd{Claim: h.token, Reason: "the issue left the workflow"})
+				h.wantState(StateQueued)
+				if c := h.claim(); c.Locator != nil {
+					t.Fatalf("the ended claim records the process %+v, want it let go", c.Locator)
+				}
+				requireOverReport(t, reports(), done)
+			})
+		}
 	}
 }
 
