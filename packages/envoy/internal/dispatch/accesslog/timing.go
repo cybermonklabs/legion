@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -68,6 +69,7 @@ type Timing struct {
 	outside         atomic.Bool
 	unbounded       atomic.Bool
 	refusedWait     atomic.Bool
+	refusal         refusal
 
 	outer *Timing
 }
@@ -182,11 +184,30 @@ func (t *Timing) Unbounded() bool {
 	return t != nil && (t.unbounded.Load() || t.Committed() || t.outer.Unbounded())
 }
 
+type refusal struct {
+	make, close sync.Once
+	came        chan struct{}
+}
+
+func (r *refusal) signal() chan struct{} {
+	r.make.Do(func() { r.came = make(chan struct{}) })
+	return r.came
+}
+
 // NoteRefusedWait notes that a wait of the request for a pooled connection was refused.
 func (t *Timing) NoteRefusedWait() {
 	if t != nil {
 		t.refusedWait.Store(true)
+		t.refusal.close.Do(func() { close(t.refusal.signal()) })
 	}
+}
+
+// Refusal is closed once a wait of the request for a pooled connection was refused. It is nil for a nil t.
+func (t *Timing) Refusal() <-chan struct{} {
+	if t == nil {
+		return nil
+	}
+	return t.refusal.signal()
 }
 
 // RefusedWait reports whether a wait of the request for a pooled connection was refused.

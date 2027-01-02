@@ -413,6 +413,66 @@ func TestOnlyARefusedWaitEndsTheWorkBesideItAsRefused(t *testing.T) {
 	})
 }
 
+func TestARequestWaitsForItsRecordOnlyUntilAWaitOfItIsRefused(t *testing.T) {
+	t.Parallel()
+	refuse := func(ctx context.Context) { _ = connwait.Refuse(ctx, true) }
+	for name, row := range map[string]struct {
+		before, during func(ctx context.Context)
+		leaves         bool
+		onItsOwn       bool
+		waits          time.Duration
+	}{
+		"no wait is refused":                          {waits: 3 * time.Second},
+		"a wait was refused before":                   {before: refuse},
+		"another wait is refused meanwhile":           {during: refuse, waits: time.Second},
+		"another wait of a part is refused meanwhile": {during: func(ctx context.Context) { refuse(connwait.Apart(ctx)) }, waits: 3 * time.Second},
+		"the client leaves":                           {leaves: true, waits: 3 * time.Second},
+		"the server admits no more work":              {before: refuse, onItsOwn: true, waits: 3 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, leave := context.WithCancel(requestOn(t.Context()))
+				defer leave()
+				ctx = connwait.WithRecordsBeside(ctx, func(record func()) bool {
+					if !row.onItsOwn {
+						go record()
+					}
+					return !row.onItsOwn
+				})
+				if row.before != nil {
+					row.before(ctx)
+				}
+				if row.during != nil {
+					time.AfterFunc(time.Second, func() { row.during(ctx) })
+				}
+				if row.leaves {
+					time.AfterFunc(time.Second, leave)
+				}
+				began, kept := time.Now(), make(chan error, 1)
+				ended := connwait.KeepRecord(ctx, func(record context.Context) {
+					if accesslog.TimingOf(record) != nil {
+						kept <- errors.New("the record's waits have the bounds of its request")
+						return
+					}
+					select {
+					case <-record.Done():
+						kept <- record.Err()
+					case <-time.After(3 * time.Second):
+						kept <- nil
+					}
+				})
+				if waited := time.Since(began); waited != row.waits || ended != (row.waits == 3*time.Second) {
+					t.Errorf("the request waited %s for its record, which had ended: %t, want %s", waited, ended, row.waits)
+				}
+				if err := <-kept; err != nil {
+					t.Errorf("the record was not made: %v", err)
+				}
+			})
+		})
+	}
+}
+
 func TestEachRequestThatJoinsASharedReadHasItsOwnBound(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

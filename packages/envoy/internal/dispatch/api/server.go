@@ -48,6 +48,7 @@ import (
 	apiusecases "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -858,7 +859,10 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 // that read's route and on the context the read of several made, so each record is answered by
 // the layers and the handler that answer its single read.
 func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
-	return requestkit.AnswerRefusedWait(s.throughLayers(routeLayerTable(), route))
+	answer := s.throughLayers(routeLayerTable(), route)
+	return requestkit.AnswerRefusedWait(func(w http.ResponseWriter, r *http.Request) {
+		answer(w, r.WithContext(connwait.WithRecordsBeside(r.Context(), func(record func()) bool { return s.Detached.Go(record) })))
+	})
 }
 
 func (s *server) answers(route core.ApiRoute) http.HandlerFunc {

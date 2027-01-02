@@ -101,6 +101,44 @@ func EndedOnRefusal(ctx context.Context) error {
 	return nil
 }
 
+type recordsBesideKey struct{}
+
+// WithRecordsBeside is ctx for a request that does not wait for its records once it is refused
+// (KeepRecord). start runs work beside the request, and reports false where the server admits no more.
+func WithRecordsBeside(ctx context.Context, start func(work func()) bool) context.Context {
+	return context.WithValue(ctx, recordsBesideKey{}, start)
+}
+
+// KeepRecord runs record, a write that ctx's request owes every process, such as that of a limit that
+// GitHub answered. Neither the request's end nor its bounds end the record's waits, so record bounds
+// itself. The request waits for it, but only until a wait of the request is refused: what is left of the
+// record then runs beside the request (WithRecordsBeside), since it would hold the refusal back. KeepRecord
+// reports whether record has ended.
+func KeepRecord(ctx context.Context, record func(ctx context.Context)) bool {
+	timing, outlasting := accesslog.TimingOf(ctx), accesslog.Detached(context.WithoutCancel(ctx))
+	start, _ := ctx.Value(recordsBesideKey{}).(func(func()) bool)
+	ended := make(chan struct{})
+	if timing == nil || start == nil || !start(func() {
+		defer close(ended)
+		record(outlasting)
+	}) {
+		record(outlasting)
+		return true
+	}
+	over := ctx.Done()
+	for RefusedBefore(ctx) == nil && EndedOnRefusal(ctx) == nil {
+		select {
+		case <-ended:
+			return true
+		case <-timing.Refusal():
+			return false
+		case <-over:
+			over = nil
+		}
+	}
+	return false
+}
+
 type apartKey struct{}
 
 // Apart is ctx for a wait that its request can go without, or for one of several reads that the

@@ -79,9 +79,8 @@ func MarkClientEnded(ctx context.Context) {
 // (usecases.WhileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
 // does so on it: the line names the caller the request was admitted as, and a check that resolves
 // only the bearer's credential would otherwise replace the session the request named. A record that a
-// request makes for every process runs on it too, where the request's own bounds on a wait for a
-// pooled connection (connwait) must not lose it: the record of a limit that GitHub answered, and the
-// give-back of a GitHub permit that no request used.
+// request owes every process runs on it too (connwait.KeepRecord), since the request's own bounds on a
+// wait for a pooled connection must not lose it.
 func Detached(ctx context.Context) context.Context {
 	return context.WithValue(context.WithValue(ctx, callerKey{}, (*recorder)(nil)), socketEndKey{}, nil)
 }
