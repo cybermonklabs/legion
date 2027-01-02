@@ -1,13 +1,11 @@
 //packages/envoy/cmd/listener:listener_publish_order_delivery_model_test
 //packages/envoy/internal/dispatch/outbox:formal_model_publish_order
+//packages/envoy/internal/dispatch/outbox:formal_model_publish_order_changes
+//packages/envoy/internal/dispatch/outbox:formal_model_publish_order_changes_typecheck
 //packages/envoy/internal/dispatch/outbox:formal_model_publish_order_delivery
 //packages/envoy/internal/dispatch/outbox:formal_model_publish_order_delivery_replay_typecheck
 //packages/envoy/internal/dispatch/outbox:formal_model_publish_order_delivery_scripted_typecheck
 //packages/envoy/internal/dispatch/outbox:formal_model_publish_order_delivery_typecheck
-//packages/envoy/internal/dispatch/outbox:formal_model_publish_order_handover
-//packages/envoy/internal/dispatch/outbox:formal_model_publish_order_lookup
-//packages/envoy/internal/dispatch/outbox:formal_model_publish_order_lookup_typecheck
-//packages/envoy/internal/dispatch/outbox:formal_model_publish_order_release
 //packages/envoy/internal/dispatch/outbox:formal_model_publish_order_role_service
 //packages/envoy/internal/dispatch/outbox:formal_model_publish_order_role_service_scripted_typecheck
 //packages/envoy/internal/dispatch/outbox:formal_model_publish_order_role_service_typecheck

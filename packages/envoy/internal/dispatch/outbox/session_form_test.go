@@ -44,25 +44,17 @@ func recordedOn(t *testing.T, rig *roleRig, event model.Event) []string {
 // TestEachCopyForASessionGoesWhereTheSwitchPlacesIt sends one event down each of the outbox's paths
 // to a session: the batch's own copy, a role's forward, and the forward of a copy whose keep ended.
 // The switch moves the copy and what the event records, and moves neither its message id nor, for a
-// role, its topic, nor the addressee that the event's row names, whether the event's write recorded
-// that row or the outbox did.
+// role, its topic, nor the addressee that the event's row names.
 func TestEachCopyForASessionGoesWhereTheSwitchPlacesIt(t *testing.T) {
 	t.Parallel()
 	for _, path := range roomPaths() {
 		if !path.toSession {
 			continue
 		}
-		for _, set := range []struct {
-			form     subjectnames.SessionCopyForm
-			recorded bool
-		}{{false, false}, {true, false}, {false, true}, {true, true}} {
-			form := set.form
-			t.Run(fmt.Sprintf("%s, the form %t, recorded at commit %t", path.name, form, set.recorded), func(t *testing.T) {
+		for _, form := range []subjectnames.SessionCopyForm{false, true} {
+			t.Run(fmt.Sprintf("%s, the form %t", path.name, form), func(t *testing.T) {
 				t.Parallel()
 				rig := newRoomRig(t, path, form)
-				if !set.recorded {
-					rig.broker.LeaveRecipients()
-				}
 				s := rig.owe(t, 1, 100)
 				path.send(t, s)
 
@@ -89,13 +81,13 @@ func TestEachCopyForASessionGoesWhereTheSwitchPlacesIt(t *testing.T) {
 				if got := recordedOn(t, rig.roleRig, s.event); !slices.Contains(got, recorded) {
 					t.Errorf("the event records %q, want %q among them", got, recorded)
 				}
-				want := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: s.holder, AtCommit: set.recorded}
+				want := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: s.holder}
 				if !path.session {
 					want.Kind, want.Addressee = model.RecipientKindRole, s.role
 				}
 				rows := storetest.ReadRecipientRows(t, rig.database, []int64{s.event.ID})[s.event.ID]
-				if len(rows) != 1 || rows[0].Kind != want.Kind || rows[0].Addressee != want.Addressee || rows[0].AtCommit != want.AtCommit {
-					t.Errorf("the event's recipient rows are %+v, want one that names %s %s, written at the commit %t", rows, want.Kind, want.Addressee, want.AtCommit)
+				if len(rows) != 1 || rows[0].Kind != want.Kind || rows[0].Addressee != want.Addressee || !rows[0].AtCommit {
+					t.Errorf("the event's recipient rows are %+v, want one that names %s %s, written at the commit", rows, want.Kind, want.Addressee)
 				}
 			})
 		}
@@ -108,17 +100,10 @@ func TestEachCopyForASessionGoesWhereTheSwitchPlacesIt(t *testing.T) {
 func TestACopyStoredBeforeTheSwitchTurnedIsNotStoredAgain(t *testing.T) {
 	t.Parallel()
 	for _, path := range roomPaths()[:2] {
-		for _, set := range []struct {
-			before   subjectnames.SessionCopyForm
-			recorded bool
-		}{{false, false}, {true, false}, {false, true}, {true, true}} {
-			before := set.before
-			t.Run(fmt.Sprintf("%s, the form %t before, recorded at commit %t", path.name, before, set.recorded), func(t *testing.T) {
+		for _, before := range []subjectnames.SessionCopyForm{false, true} {
+			t.Run(fmt.Sprintf("%s, the form %t before", path.name, before), func(t *testing.T) {
 				t.Parallel()
 				rig := newRoomRig(t, path, !before)
-				if !set.recorded {
-					rig.broker.LeaveRecipients()
-				}
 				s := rig.owe(t, 1, 100)
 				item, err := envelope(s.event, "", nil)
 				if err != nil {

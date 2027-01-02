@@ -740,7 +740,7 @@ func coveredRefusal(what string) string {
 
 // CoveredFilesRemedy says, inside a sentence, which steps give database the work of the covered files that this build lacks.
 func CoveredFilesRemedy(database string) string {
-	return fmt.Sprintf("if a release before legion-envoy-v79.6.0 created %s, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, search_upkeep_state.activated_at holds a time and event_delivery_rollout.seeded is true, then legion-envoy-v102.3.0 on every server, then legion-envoy-v107.3.1 on every server", database, ReleasesWithCoveredFiles)
+	return fmt.Sprintf("take the steps of \"To upgrade an existing database\" in the guide Running Dispatch, without steps 3 and 4 if legion-envoy-v79.6.0 or a later release created %s; step 5 runs release %s until the database owes no index build, search_upkeep_state.activated_at holds a time and event_delivery_rollout.seeded is true, step 6 runs legion-envoy-v102.7.0 on every server until that step says to go on, and step 7 runs legion-envoy-v107.3.1 on every server", database, ReleasesWithCoveredFiles)
 }
 
 func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Migration, recorded map[int]bool) error {
