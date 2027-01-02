@@ -1371,9 +1371,9 @@ type stopNoticeHistory struct {
 	after int64
 }
 
-// WithStopNoticeHistory records that no move away from done waits before this notice: the issue
-// worker found none through the event before it, starting at the record's cursor, or the recipient is
-// a root without its legion label, which no such move starts.
+// WithStopNoticeHistory records that no move that could start the recipient waits before this notice:
+// the issue worker found none through the event before it, starting at the record's cursor, or the
+// recipient is a root that Dispatch shows without its legion label.
 func WithStopNoticeHistory(ctx context.Context, notice intake.StopReached, after int64) context.Context {
 	history := stopNoticeHistory{issue: notice.Issue, seq: notice.Seq, after: after}
 	return context.WithValue(ctx, stopNoticeHistoryKey{}, history)
