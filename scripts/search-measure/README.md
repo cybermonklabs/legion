@@ -37,7 +37,7 @@ A mode without a mark needs `--no-mark REASON`, which the gate prints and its re
 Where no header turns the change on, build two servers, one without and one with the change, each stamped with its own commit (`-ldflags "-X main.buildCommit=<commit>"`; without it `/healthz` names no commit).
 Run them one at a time over one fresh copy of production's database, the one without the change first: a server migrates the database when it starts, and the change may hold a migration that the other side must not read.
 Start each with production's embedder settings, with `DISPATCH_NATS_DISABLED=1`, and without production's GitHub App key (`DISPATCH_APP_PEM_B64`) and push key (`DISPATCH_PUSH_VAPID_KEY`), so that it writes nothing to GitHub and pushes nothing to people's devices.
-Make one run of each mode on each server with `--commit` and a `--bearer-file` that holds a token of the copy that sees every project; without it the searches go through `dispatch proxy` to `DISPATCH_URL`, and the session's credential must see every project and must not be a restricted member's.
+Make one run of each mode on each server with `--commit` and a `--bearer-file` that holds a token of the copy that sees every project and is no restricted member's; without it the searches go through `dispatch proxy` to `DISPATCH_URL`, and the session's credential must see every project and must not be a restricted member's.
 `DISPATCH_URL` stays production, because the gate reads the set, the grades and the item texts there, so the copy keeps production's item ids.
 Give the gate `--commit` with the commit of the change's build, and a `--mark` for what the change shows in the records, or `--no-mark`; a mode without a mark needs two sides with different `pipeline_version` values, which builds of different commits give.
 
@@ -138,7 +138,7 @@ CHANGE_ISSUE=ACME-2 RECORD_ISSUE=ACME-3 AIMS=(--aim short --aim question)
    The mark lines name `$MARK`, and the keyword-only mode prints none.
    A search that answered 5xx and was asked again has no search record, so `472 of 473` is also well.
    On the change's side the mark must work in most full searches; if it works in none, production ignores the header and the gate will refuse the runs.
-   If a mode is refused because a record is missing, or because a read of the records or of the coverage failed, run that mode again; if it is refused because the credential does not see every project, run it again with one that does; if `/healthz` names another commit than step 2, start again at step 2.
+   If a mode is refused because a record is missing, or because a read of the records or of the coverage failed, run that mode again; if it is refused because the credential does not see every project or is a restricted member's, run it again with one that sees every project and is no restricted member's; if `/healthz` names another commit than step 2, start again at step 2.
 
 5. Dry-run the gate, then run it.
    The gate grades with the judge, through the model gateway that `--gateway-url` names, each item in a run's first ten that the set has no grade for.
