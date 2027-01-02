@@ -1,0 +1,51 @@
+{
+  "name": "h22-codex-user-agent",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"s1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "probe-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "spec-settings 6.2 H22; the codex session-start duty is the Codex task's",
+  "recorded": {
+    "stdout": "This Codex session reaches Dispatch through the `dispatch` tool of the `envoy` MCP server, not a shell command: Codex puts no plugin command on the shell's PATH, and its sandbox keeps shell commands off the network. Wherever a skill shows `dispatch <command> <flags>`, call the `dispatch` tool with `args` set to the words after `dispatch`, as a list, and `stdin` set to what the command would read on standard input (a here-document's text). It runs the same command, as this session, and answers with what the command prints and its exit code.\n\nDispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.\n",
+    "stderr": "envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer probe-token-0001",
+          "User-Agent": "codex-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "name": "h20-timeout-var",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_ENVOY_OPEN_ASKS_TIMEOUT_MS": "5000",
+    "DISPATCH_TOKEN": "probe-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      },
+      "delayMs": 5000
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "spec-settings 6.2 H20",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: The operation timed out.\n",
+    "stderr": "envoy: CLAUDE_ENVOY_OPEN_ASKS_TIMEOUT_MS=5000 is no whole number of milliseconds from 1 to 3000 written in digits, so the wait stays 3000 ms\n",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer probe-token-0001",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

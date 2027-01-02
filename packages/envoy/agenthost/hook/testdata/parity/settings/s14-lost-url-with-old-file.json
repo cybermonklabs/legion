@@ -1,0 +1,35 @@
+{
+  "name": "s14-lost-url-with-old-file",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN_FILE": "${ROOT}/tok"
+  },
+  "files": [
+    {
+      "path": "tok",
+      "text": "file-token-0001\n"
+    },
+    {
+      "path": "home/.config/opencode/envoy.json",
+      "text": "{}\n"
+    },
+    {
+      "path": "home/.config/legion/envoy.json",
+      "symlink": "${ROOT}/gone.json"
+    }
+  ],
+  "note": "S14: DISPATCH_TOKEN_FILE without DISPATCH_URL, the chosen file a dangling link and the old user file present: the lost-URL notice ends with the old file's notice, so it prints.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: DISPATCH_TOKEN_FILE is set and DISPATCH_URL is not, so Dispatch is off: this shell lost the DISPATCH_URL it started with. Export DISPATCH_URL again, set to the Dispatch server that token is for; ${ROOT}/home/.config/legion/envoy.json is a link to ${ROOT}/gone.json, which does not exist; ${ROOT}/home/.config/opencode/envoy.json is not read: mkdir -p ~/.config/legion && mv ~/.config/opencode/envoy.json ~/.config/legion/\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

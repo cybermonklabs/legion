@@ -1,0 +1,50 @@
+{
+  "name": "h25-gateway-json-500-no-error",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "probe-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s1",
+      "status": 500,
+      "body": {
+        "message": "nope"
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "a 5xx JSON without an error string is a gateway answer",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: HTTP_500: GET ${DISPATCH_URL}/api/v1/asks/open?author_session=s1 answered 500 Internal Server Error with a body that is not Dispatch's error JSON (\"{ \\\"message\\\": \\\"nope\\\" }\"), which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer probe-token-0001",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

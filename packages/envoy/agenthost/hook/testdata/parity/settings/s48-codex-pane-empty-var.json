@@ -1,0 +1,22 @@
+{
+  "name": "s48-codex-pane-empty-var",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"01900000-0000-7000-b000-000000000001\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "LEGION_CODEX_PANE_RECEIPT": "",
+    "LEGION_GENERATION": "5"
+  },
+  "note": "S48: LEGION_CODEX_PANE_RECEIPT is set and empty.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: the Codex pane requires its own thread, generation and absolute broker receipt path\n",
+    "stderr": "envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
