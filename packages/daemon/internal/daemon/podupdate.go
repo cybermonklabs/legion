@@ -590,6 +590,11 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 			"issue", issue, "round", round, "pod", pod, "reading", int(reading.wait))
 		return
 	}
+	if reader, ok := s.runtime.(runtime.PodWorkspaceReader); ok {
+		if work, err := reader.PodWorkspaceWork(ctx, issue, nil); err == nil && work.Changed {
+			s.log.Info("supervise: this update round's pod has uncommitted work", "issue", issue, "pod", pod)
+		}
+	}
 	s.replaceForRound(ctx, replace, at, group, workflows, roundCall{
 		name:   "replacement through a process",
 		notDue: "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open",
