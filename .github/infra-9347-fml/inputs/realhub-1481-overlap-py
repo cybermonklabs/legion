@@ -15,11 +15,24 @@ why, and the arms that produce the overlapping reading with every tag and target
   c2-siblings      the two siblings, started together in two Bazel servers after a warm-up build.
 
 Every invocation keeps its Build Event Protocol file (progress events dropped, everything else kept, with a
-count per event key). A remote attempt's BEP holds no hostname, so each attempt's worker is read from Bazel's
-gRPC log instead: ActionResult.execution_metadata holds the worker and the execution clock, and the BEP takes
-a remote attempt's start and duration from that clock, so the two join exactly. Worker names leave the run
+count per event key). A remote attempt's BEP holds no hostname, so the workers are read from Bazel's gRPC log:
+ActionResult.execution_metadata holds the worker and the worker's execution clock. Worker names leave the run
 only as hashes with a salt the run keeps in memory, as the brief's measure.py did, because this repository
 is public. --only picks the arms.
+
+Correction (version 4; version 3 said the opposite): a start-time join CANNOT identify a test attempt's
+worker. Bazel 8.4.0 StandaloneTestStrategy takes the BEP attempt start from the CLIENT clock before the
+spawn is sent (line 325) and takes only the DURATION from the worker's result (line 736). In run
+53265037758 name_attempt_workers matched no attempt, so each attempt's worker reads UNKNOWN. The attribution
+of each test to a worker was deliberately not pursued: arm d-warm-three's gRPC log held exactly 3
+executions, on 3 different workers on 3 different nodes, so realhub_test shared no worker and no node with
+the tests it overlapped, and a per-test hash would change no decision.
+
+Finding on what serialized the brief's command: build order, not a scheduler rule. Only 1 of 4 cold runs
+overlapped (53249660064, 53257189635 arm a, 53260622213, 53265037758 arm a). --remote_accept_cached=false
+forces a from-scratch build, and run 53260622213's console shows listener_serverchange_test still compiling
+and linking while realhub_test was testing. CI accepts cached builds, so arm d-warm-three is the placement
+CI sees: in run 53265037758 the three tests started within 0.2 s of each other and realhub overlapped both.
 
   realhub-1481-overlap.py --inputs /work/in --out /work/tmp/art/realhub-1481-overlap [--only ARM,...]
 """
@@ -193,7 +206,7 @@ def timestamp_ms(blob):
 def execution_metadata(blob, found=None, depth=0):
     """Finds every ActionResult.execution_metadata (field 9) in BLOB, at any depth, as
     {worker, start_ms, end_ms}: ExecutedActionMetadata's worker (1), execution_start (7) and
-    execution_completed (8). Bazel's BEP takes a remote test attempt's start and duration from 7 and 8."""
+    execution_completed (8). The BEP takes only a remote attempt's duration from 7 and 8, not its start."""
     found = [] if found is None else found
     parsed = parse_message(blob) if depth < 24 else None
     if not parsed:
@@ -231,11 +244,13 @@ def node_of(worker):
 
 
 def name_attempt_workers(rows, entries, salt, tolerance_ms=5):
-    """Gives each BEP attempt the worker whose execution clock matches its start and duration.
+    """Tries to give each BEP attempt the worker whose execution clock matches its start and duration.
 
-    The names are published only as hashes with a salt this run keeps in memory, as the brief's own
-    measure.py did, because this repository is public: two attempts with the same hash ran on the same
-    worker, and the same node hash means the same machine. An attempt with no single match says UNKNOWN.
+    This join cannot work: the BEP attempt start comes from the client clock before the spawn is sent
+    (Bazel 8.4.0 StandaloneTestStrategy line 325), not from the worker, so no execution matches and each
+    attempt reads UNKNOWN, as every attempt of run 53265037758 did. It is kept unchanged, not fixed: a
+    join on duration alone was deliberately not pursued (see the module docstring). Names are published
+    only as salted hashes, because this repository is public.
     """
     named = []
     for row in rows:
