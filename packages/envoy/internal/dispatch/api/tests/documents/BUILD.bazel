@@ -20,7 +20,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -75,6 +75,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/docs/roomowner",
+        "//packages/envoy/internal/dispatch/doctext",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",

@@ -45,7 +45,7 @@ func (rig *ReleaseOneRig) PassEachJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the reviewer's subject of an ask: %v", err)
 	}
-	if _, err := reviewer.BuildRecord(ctx, rig.Database, subject); err != nil {
+	if _, err := reviewer.BuildRecord(ctx, rig.Database, documents.Codec(), subject); err != nil {
 		t.Errorf("the reviewer's record: %v", err)
 	}
 	if err := filltest.ToHorizon(ctx, rig.Database, events.NewHorizon(rig.Database.Pool), versions.HeadForm); err != nil {

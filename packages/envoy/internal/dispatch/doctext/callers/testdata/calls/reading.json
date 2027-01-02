@@ -1,36 +1,4 @@
 {
-	"internal/dispatch/api/issues/issue_as_of.go": {
-		"Server.TasksAtTheCut": [
-			"pmdoc.CountTasksMarkdown"
-		]
-	},
-	"internal/dispatch/decisionread/decisions.go": {
-		"ownWords": [
-			"pmdoc.Render"
-		],
-		"walker.changed": [
-			"pmdoc.ParseRendering"
-		]
-	},
-	"internal/dispatch/docs/approval_carry.go": {
-		"carryNewestApproval": [
-			"pmdoc.ParseRendering"
-		]
-	},
-	"internal/dispatch/docs/approval_carry_cases.go": {
-		"carryVerdictOver": [
-			"pmdoc.Render"
-		],
-		"provedByItsText": [
-			"pmdoc.ParseRendering"
-		],
-		"renderSame": [
-			"pmdoc.Render"
-		],
-		"untypedBlockMarkdown": [
-			"pmdoc.Render"
-		]
-	},
 	"internal/dispatch/docs/ask_text.go": {
 		"Service.askedFrom": [
 			"docs.renderDocumentTree",
@@ -43,11 +11,6 @@
 		],
 		"renderBeforeClose": [
 			"docs.renderTreeWithOffsets"
-		]
-	},
-	"internal/dispatch/docs/closed_version_blocks.go": {
-		"closedVersionBlocks": [
-			"pmdoc.ParseRendering"
 		]
 	},
 	"internal/dispatch/docs/document_reads.go": {
@@ -152,16 +115,6 @@
 			"docs.renderFragmentMarkdown"
 		]
 	},
-	"internal/dispatch/docs/storedorder.go": {
-		"renderStoredFold": [
-			"docs.renderFragmentMarkdown"
-		]
-	},
-	"internal/dispatch/docs/task_progress.go": {
-		"Service.countTaskProgress": [
-			"pmdoc.CountTasksMarkdown"
-		]
-	},
 	"internal/dispatch/docs/tree.go": {
 		"askRefusalInstead": [
 			"pmdoc.Parse"
@@ -188,51 +141,12 @@
 			"pmdoc.RenderWithBlockOffsets"
 		]
 	},
-	"internal/dispatch/docs/version_reads.go": {
-		"VersionBlocks": [
-			"pmdoc.ParseVersionRendering"
-		],
-		"VersionRenderingBlocks": [
-			"pmdoc.ParseRenderingWithBlockIDs"
-		]
-	},
-	"internal/dispatch/docs/version_task_identities.go": {
-		"checkTaskRunText": [
-			"pmdoc.VersionSource"
-		],
-		"planTaskVersionSource": [
-			"pmdoc.VersionSource"
-		]
-	},
 	"internal/dispatch/docs/version_writes.go": {
 		"Service.snapshotVersion": [
 			"pmdoc.OtherRenderer"
 		],
 		"queueVersionInsert": [
 			"pmdoc.Layout.ReadingRecord"
-		]
-	},
-	"internal/dispatch/docs/window_source.go": {
-		"windowSource.windowText": [
-			"pmdoc.AdmitDeclared"
-		]
-	},
-	"internal/dispatch/refs/blocks.go": {
-		"versionBlockOffsets": [
-			"pmdoc.RenderWithBlockOffsets"
-		]
-	},
-	"internal/dispatch/specform/extract.go": {
-		"ExtractDocument": [
-			"pmdoc.ParseRendering"
-		],
-		"ExtractStoredDocument": [
-			"pmdoc.AdmitDeclared"
-		]
-	},
-	"internal/dispatch/versions/task_runs.go": {
-		"StoredPlanTaskIDs": [
-			"pmdoc.VersionSource"
 		]
 	},
 	"internal/dispatch/versions/versions.go": {

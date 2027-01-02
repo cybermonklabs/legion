@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -230,7 +231,9 @@ func (s *Service) readEditNotice(ctx context.Context, q store.Queryer, artifactI
 		return editNotice{}, false, err
 	}
 	if beforeFound && afterFound {
-		notice.serverStateOnly = serverStateOnly(before, after)
+		if notice.serverStateOnly, err = serverStateOnly(ctx, s.codec, before, after); err != nil {
+			return editNotice{}, false, NoAnswer(artifactID, err)
+		}
 		if !notice.serverStateOnly {
 			notice.payload.Diff, notice.payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)
 		}
@@ -328,20 +331,20 @@ func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID st
 	return true, nil
 }
 
-func serverStateOnly(before, after versions.Stored) bool {
-	beforeTree, err := before.Tree()
+func serverStateOnly(ctx context.Context, codec doctext.Codec, before, after versions.Stored) (bool, error) {
+	beforeTree, err := before.TreeWith(ctx, codec)
 	if err != nil {
-		return false
+		return false, doctext.Unanswered(ctx, err)
 	}
-	afterTree, err := after.Tree()
+	afterTree, err := after.TreeWith(ctx, codec)
 	if err != nil {
-		return false
+		return false, doctext.Unanswered(ctx, err)
 	}
 	pmdoc.StripServerOwnedAttrs(beforeTree)
 	pmdoc.StripServerOwnedAttrs(afterTree)
 	stripListSpread(beforeTree)
 	stripListSpread(afterTree)
-	return beforeTree.Equal(afterTree)
+	return beforeTree.Equal(afterTree), nil
 }
 
 func stripListSpread(node *pmdoc.Node) {

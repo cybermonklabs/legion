@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -57,7 +58,7 @@ func (s *Server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changes, err := compareVersions(r.Context(), before, after, comparisonHooks{})
+	changes, err := compareVersions(r.Context(), s.Deps.Text, artifactID, before, after, comparisonHooks{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -138,15 +139,15 @@ type cutBlock struct {
 	node *pmdoc.Node
 }
 
-func compareVersions(ctx context.Context, before, after versions.Stored, hooks comparisonHooks) (documents.ArtifactChanges, error) {
+func compareVersions(ctx context.Context, codec doctext.Codec, artifactID string, before, after versions.Stored, hooks comparisonHooks) (documents.ArtifactChanges, error) {
 	changes := documents.ArtifactChanges{Sections: []documents.ArtifactSectionChange{}, Blocks: []documents.ArtifactBlockChange{}}
 	if before.Text != after.Text {
 		read, _, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) ([2]cutVersion, error) {
-			earlier, err := readCutVersion(before, hooks)
+			earlier, err := readCutVersion(ctx, codec, artifactID, before, hooks)
 			if err != nil {
 				return [2]cutVersion{}, err
 			}
-			later, err := readCutVersion(after, hooks)
+			later, err := readCutVersion(ctx, codec, artifactID, after, hooks)
 			return [2]cutVersion{earlier, later}, err
 		})
 		if err != nil {
@@ -221,8 +222,8 @@ func keyRuns(earlier, later []cutUnit) {
 	}
 }
 
-func readCutVersion(stored versions.Stored, hooks comparisonHooks) (cutVersion, error) {
-	tree, err := docs.ReadStoredVersion(stored)
+func readCutVersion(ctx context.Context, codec doctext.Codec, artifactID string, stored versions.Stored, hooks comparisonHooks) (cutVersion, error) {
+	tree, err := docs.ReadStoredVersion(ctx, codec, artifactID, stored)
 	if err != nil {
 		return cutVersion{}, err
 	}

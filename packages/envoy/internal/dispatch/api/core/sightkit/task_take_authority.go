@@ -13,6 +13,7 @@ import (
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -100,12 +101,12 @@ func RequireActiveTaskIssue(ctx context.Context, q store.Queryer, issue string) 
 	return err
 }
 
-func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workflowstore.PlanDocument) (map[string][]text.Ref, error) {
+func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, codec doctext.Codec, document workflowstore.PlanDocument) (map[string][]text.Ref, error) {
 	_, stored, err := versions.Version(ctx, q, document.ArtifactID, document.Version)
 	if err != nil {
 		return nil, err
 	}
-	_, blocks, err := docs.VersionBlocks(document.ArtifactID, stored)
+	_, blocks, err := docs.VersionBlocks(ctx, codec, document.ArtifactID, stored)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +177,7 @@ func ReadExactTaskApprovalBasis(ctx context.Context, q store.Queryer, artifact s
 	return basis, err
 }
 
-func TaskApprovalReviewChanged(ctx context.Context, tx pgx.Tx, artifact string, version int, state string, requested bool) error {
+func TaskApprovalReviewChanged(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifact string, version int, state string, requested bool) error {
 	basis, err := ReadTaskApprovalBasis(ctx, tx, artifact)
 	if err != nil {
 		return err
@@ -189,7 +190,7 @@ func TaskApprovalReviewChanged(ctx context.Context, tx pgx.Tx, artifact string, 
 	if version > basis.Version && !standing {
 		return nil
 	}
-	return AdvanceTaskApprovalBasis(ctx, tx, artifact, TaskApprovalReadinessChange{
+	return AdvanceTaskApprovalBasis(ctx, tx, codec, artifact, TaskApprovalReadinessChange{
 		Standing: standing, version: version, approved: approved,
 	})
 }
@@ -200,7 +201,7 @@ type TaskApprovalReadinessChange struct {
 	approved bool
 }
 
-func AdvanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, artifact string, change TaskApprovalReadinessChange) error {
+func AdvanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifact string, change TaskApprovalReadinessChange) error {
 	var issue, refKey string
 	err := tx.QueryRow(ctx, `select coalesce(issue_key, ''), coalesce(ref_key, '') from artifacts where id = $1 and kind = 'doc'`,
 		artifact).Scan(&issue, &refKey)
@@ -239,11 +240,11 @@ func AdvanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, artifact string, c
 	if _, specRequired := configured[model.GatedStepSpec]; plan.Document == nil || available && !specRequired {
 		return nil
 	}
-	return advanceCitedTaskApprovalBasis(ctx, tx, plan, artifact, refKey, change)
+	return advanceCitedTaskApprovalBasis(ctx, tx, codec, plan, artifact, refKey, change)
 }
 
-func advanceCitedTaskApprovalBasis(ctx context.Context, tx pgx.Tx, plan *workflowstore.Plan, artifact, refKey string, change TaskApprovalReadinessChange) error {
-	citations, err := ReadTaskSpecCitations(ctx, tx, *plan.Document)
+func advanceCitedTaskApprovalBasis(ctx context.Context, tx pgx.Tx, codec doctext.Codec, plan *workflowstore.Plan, artifact, refKey string, change TaskApprovalReadinessChange) error {
+	citations, err := ReadTaskSpecCitations(ctx, tx, codec, *plan.Document)
 	if err != nil {
 		return err
 	}

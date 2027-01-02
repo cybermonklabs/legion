@@ -374,14 +374,14 @@ func TestTheRefusalHeadCountsTheTextsThatBreak(t *testing.T) {
 }
 
 func TestADefinitionLineInAnotherFormIsNotPassedInSilence(t *testing.T) {
-	control, err := ExtractDocument("terms.md", 1, "# Terms\n\n- **beacon**: A seamless signal that each session spins up; it repeats. It stops. It starts.\n")
+	control, err := extractDocument("terms.md", 1, "# Terms\n\n- **beacon**: A seamless signal that each session spins up; it repeats. It stops. It starts.\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := check(planted(), Input{Texts: control.Texts, Proposed: control.Terms}); len(got) == 0 {
 		t.Fatalf("control: the same definition in the form of a term line gives no finding")
 	}
-	extracted, err := ExtractDocument("terms.md", 1, "# Terms\n\n- **lease**: The time for which a session holds an issue.\n"+
+	extracted, err := extractDocument("terms.md", 1, "# Terms\n\n- **lease**: The time for which a session holds an issue.\n"+
 		"- **beacon** — A seamless signal that each session spins up; it repeats. It stops. It starts.\n"+
 		"- **drift:** The slow change of the clock of one machine; it is robust.\n")
 	if err != nil {

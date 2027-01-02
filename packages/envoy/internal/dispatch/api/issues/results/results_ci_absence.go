@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -38,7 +39,7 @@ func (s *Server) resolveResultCommit(ctx context.Context, check ResolvedCheck, c
 	if err := s.RequireCIAbsence(ctx, check, tested); err != nil {
 		return resolution, err
 	}
-	if err := RefuseSupersededCIResult(ctx, s.Deps.Store.Pool, check, tested.Repo, sha); err != nil {
+	if err := RefuseSupersededCIResult(ctx, s.Deps.Store.Pool, s.Deps.Text, check, tested.Repo, sha); err != nil {
 		return resolution, err
 	}
 	resolution.commitRepo = &tested.Repo
@@ -174,12 +175,12 @@ func resultCheckWords(check ResolvedCheck) displaymodel.CheckBlock {
 	return displaymodel.CheckBlock{ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256}
 }
 
-func RefuseSupersededCIResult(ctx context.Context, q core.Queryer, check ResolvedCheck, repo, sha string) error {
+func RefuseSupersededCIResult(ctx context.Context, q core.Queryer, codec doctext.Codec, check ResolvedCheck, repo, sha string) error {
 	if cichecks.IsWholeSuiteJob(check.Attributes.CICheck) {
 		return nil
 	}
 	words := resultCheckWords(check)
-	state, err := checkkit.ReadCISupersession(ctx, q, &words, repo, sha)
+	state, err := checkkit.ReadCISupersession(ctx, q, codec, &words, repo, sha)
 	if err != nil {
 		return err
 	}

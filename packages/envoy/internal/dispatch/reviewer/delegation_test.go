@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -55,7 +56,7 @@ func TestDelegatedSessionRemainsTheReviewerWriter(t *testing.T) {
 		{"s-other", []string{"comment, the writer agent: Another agent's comment."}},
 		{"legion-daemon:PRJ", nil},
 	} {
-		record, err := BuildRecord(t.Context(), database, Subject{IssueKey: "PRJ-1", Writer: test.writer, At: recordAt})
+		record, err := BuildRecord(t.Context(), database, doctext.Go(), Subject{IssueKey: "PRJ-1", Writer: test.writer, At: recordAt})
 		if err != nil {
 			t.Fatal(err)
 		}

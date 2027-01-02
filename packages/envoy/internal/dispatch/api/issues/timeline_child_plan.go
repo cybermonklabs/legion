@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -86,7 +88,7 @@ var timelineChildPlanHistory = `
 			where artifact_id = w.artifact and created_at <= w.selected_at order by number desc limit 1), 1)
 		and v.number < w.newest`
 
-func readTimelineChildGeneratedTasks(ctx context.Context, q pgx.Tx, selected map[string]*workflowstore.MadePlan,
+func readTimelineChildGeneratedTasks(ctx context.Context, q pgx.Tx, codec doctext.Codec, selected map[string]*workflowstore.MadePlan,
 	documents map[string]*timelineChildPlanDocument) (map[string]map[string]bool, error) {
 	generated := make(map[string]map[string]bool)
 	historical := make(map[string]map[string]bool)
@@ -142,7 +144,11 @@ func readTimelineChildGeneratedTasks(ctx context.Context, q pgx.Tx, selected map
 					return nil
 				}
 				version.Text = *markdown
-				if err := removeAuthoredTimelineTasks(version, candidates); err != nil {
+				err := removeAuthoredTimelineTasks(ctx, codec, version, candidates)
+				if failed := doctext.Unanswered(ctx, err); failed != nil {
+					return docs.NoAnswer(artifact, failed)
+				}
+				if err != nil {
 					slog.WarnContext(ctx, "dispatch: unreadable earlier plan version in descendant timeline", "artifact", artifact, "version", version.Number, "error", err)
 					clear(candidates)
 				}
@@ -176,11 +182,11 @@ func readTimelineChildGeneratedTasks(ctx context.Context, q pgx.Tx, selected map
 	return generated, nil
 }
 
-func removeAuthoredTimelineTasks(version versions.Stored, candidates map[string]bool) error {
-	if err := version.Admit(); err != nil {
+func removeAuthoredTimelineTasks(ctx context.Context, codec doctext.Codec, version versions.Stored, candidates map[string]bool) error {
+	if err := version.AdmitWith(ctx, codec); err != nil {
 		return err
 	}
-	ids, err := versions.StoredPlanTaskIDs(version.Text)
+	ids, err := versions.StoredPlanTaskIDs(ctx, codec, version.Text)
 	if err != nil {
 		return err
 	}

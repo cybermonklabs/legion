@@ -2,6 +2,7 @@ package specform
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -73,15 +75,10 @@ func (e *UnreadableError) Finding() Finding {
 	}
 }
 
-func ExtractDocument(document string, version int, markdown string) (Extracted, error) {
-	if !utf8.ValidString(markdown) {
-		return Extracted{}, &UnreadableError{document, version, errors.New("it is not valid UTF-8")}
-	}
-	tree, err := pmdoc.ParseRendering(markdown)
-	if err != nil {
-		return Extracted{}, &UnreadableError{document, version, err}
-	}
-	return extractTree(tree, fmt.Sprintf("%s version %d", document, version)), nil
+// ExtractDocument reads the texts of The Spec in markdown with codec. The error is an UnreadableError
+// where the text is refused, and otherwise that of codec.
+func ExtractDocument(ctx context.Context, codec doctext.Codec, document string, version int, markdown string) (Extracted, error) {
+	return ExtractStoredDocument(ctx, codec, document, version, markdown, 0)
 }
 
 func extractTree(tree *pmdoc.Node, where string) Extracted {
@@ -116,11 +113,23 @@ func SameTermDefinitions(first, second *pmdoc.Node) bool {
 	})
 }
 
-func ExtractStoredDocument(document string, version int, markdown string, declared int) (Extracted, error) {
-	if err := pmdoc.AdmitDeclared(declared, markdown); err != nil {
+// ExtractStoredDocument is ExtractDocument for a version that declares a schema version.
+func ExtractStoredDocument(ctx context.Context, codec doctext.Codec, document string, version int, markdown string, declared int) (Extracted, error) {
+	if !utf8.ValidString(markdown) {
+		return Extracted{}, &UnreadableError{document, version, errors.New("it is not valid UTF-8")}
+	}
+	var tree *pmdoc.Node
+	err := doctext.Admit(ctx, codec, declared, markdown)
+	if err == nil {
+		tree, _, err = doctext.ReadStored(ctx, codec, markdown, nil)
+	}
+	if failed := doctext.Unanswered(ctx, err); failed != nil {
+		return Extracted{}, failed
+	}
+	if err != nil {
 		return Extracted{}, &UnreadableError{document, version, err}
 	}
-	return ExtractDocument(document, version, markdown)
+	return extractTree(tree, fmt.Sprintf("%s version %d", document, version)), nil
 }
 
 func (e *extraction) readFootnotes(tree *pmdoc.Node) {

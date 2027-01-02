@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -30,6 +31,7 @@ type askBlock struct {
 }
 
 type settlementReconciliation struct {
+	codec            doctext.Codec
 	wordings         []wordingRepair
 	repairs          []blockRepair
 	events           []settlementEvent
@@ -466,7 +468,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	reconciled := settlementReconciliation{wordings: wordings, sources: credit.askSources, askAuthors: map[string]model.Actor{}}
+	reconciled := settlementReconciliation{codec: s.codec, wordings: wordings, sources: credit.askSources, askAuthors: map[string]model.Actor{}}
 	for _, invalid := range invalidBlocks {
 		reason := invalid.reason.Error()
 		ask, indexed := rows[invalid.id]

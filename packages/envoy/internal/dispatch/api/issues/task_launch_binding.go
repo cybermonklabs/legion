@@ -56,7 +56,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	plan := workflow.Plan
 	changedPlan := plan != nil && (plan.ID != a.PlanID || plan.Document != nil && plan.Document.Version != a.PlanVersion)
 	if !legionkit.HasBoundTaskSession(a, number) || changedPlan {
-		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, write.tx, workflow, slot, a); err != nil {
+		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, write.tx, s.Deps.Text, workflow, slot, a); err != nil {
 			return nil, err
 		}
 	}

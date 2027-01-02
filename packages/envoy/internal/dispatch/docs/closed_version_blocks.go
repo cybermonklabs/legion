@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,30 +38,60 @@ func indexedBlocks(ctx context.Context, q store.Queryer, artifactID string) ([]i
 	return indexed, nil
 }
 
-func closedVersionBlocks(stored, live string, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) (markdown string, blocks []pmdoc.BlockOffset, unnamed int, err error) {
-	tree, err := pmdoc.ParseRendering(stored)
+func closedVersionBlocks(ctx context.Context, codec doctext.Codec, stored, live string, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) (blocks []pmdoc.BlockOffset, unnamed int, err error) {
+	tree, offsets, err := storedOffsets(ctx, codec, stored)
 	if err != nil {
-		return "", nil, 0, err
-	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
-	if err != nil {
-		return "", nil, 0, err
+		return nil, 0, err
 	}
 	// A row keeps the marker that its list had when its words last changed.
-	firstMarker := refs.FirstMarkerSum(markdown, offsets)
+	firstMarker := refs.FirstMarkerSum(stored, offsets)
 	for at := range indexed {
 		indexed[at].sum = firstMarker(indexed[at].sum)
 	}
-	match := newVersionMatch(markdown, offsets, liveBlocks, indexed, firstMarker)
+	match := newVersionMatch(stored, offsets, liveBlocks, indexed, firstMarker)
 	if !match.takeRowsOfVersion(indexed) {
 		match.readLive(live, match.matchTypedBlocks())
 		anchors := match.alignRows()
 		match.claimRows(indexed)
 		match.alignGaps(anchors)
 		match.pairLeftovers()
+		if match.pairsRemain() {
+			liveTree, liveOffsets, err := storedOffsets(ctx, codec, live)
+			if failed := doctext.Unanswered(ctx, err); failed != nil {
+				return nil, 0, failed
+			}
+			if err == nil {
+				match.readSums(sumsAt(tree, offsets), sumsAt(liveTree, liveOffsets))
+				match.pairLeftovers()
+			}
+		}
 	}
 	blocks = match.blocks()
-	return markdown, blocks, len(offsets) - len(blocks), nil
+	return blocks, len(offsets) - len(blocks), nil
+}
+
+func storedOffsets(ctx context.Context, codec doctext.Codec, markdown string) (*pmdoc.Node, []pmdoc.BlockOffset, error) {
+	tree, reading, err := doctext.ReadStored(ctx, codec, markdown, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	offsets, err := pmdoc.StoredOffsets(tree, reading.Source)
+	return tree, offsets, err
+}
+
+func sumsAt(tree *pmdoc.Node, offsets []pmdoc.BlockOffset) map[[2]int]string {
+	sums := make(map[string]string, len(offsets))
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.ID() != "" && node.Type != "list_item" {
+			sums[node.ID()] = pmdoc.BlockSum(node)
+		}
+		return node.Type != "table"
+	})
+	at := make(map[[2]int]string, len(offsets))
+	for _, offset := range offsets {
+		at[[2]int{offset.From, offset.To}] = sums[offset.ID]
+	}
+	return at
 }
 
 type versionMatch struct {
@@ -369,6 +400,26 @@ func (m *versionMatch) pairLeftovers() {
 		for step, index := range left {
 			m.take(index, m.liveBlocks[holding[step]].ID)
 		}
+	}
+}
+
+func (m *versionMatch) pairsRemain() bool {
+	versionLeft, liveLeft := m.leftovers()
+	return len(versionLeft) > 0 && len(liveLeft) > 0
+}
+
+func (m *versionMatch) readSums(version, live map[[2]int]string) {
+	key := func(block pmdoc.BlockOffset, sums map[[2]int]string, text string) string {
+		if sum, read := sums[[2]int{block.From, block.To}]; read {
+			return block.Type + "\x00" + sum
+		}
+		return text
+	}
+	for at, index := range m.versionUntyped {
+		m.versionKeys[at] = key(m.offsets[index], version, m.versionKeys[at])
+	}
+	for at, index := range m.liveUntyped {
+		m.liveKeys[at] = key(m.liveBlocks[index], live, m.liveKeys[at])
 	}
 }
 

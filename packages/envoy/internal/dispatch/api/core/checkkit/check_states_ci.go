@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,6 +31,7 @@ type CheckStateHead struct {
 	CiMap        cichecks.Map              `json:"-" dispatch:"private"`
 	KeepExpired  bool                      `json:"-" dispatch:"private"`
 	ResultStore  *store.Pool               `json:"-" dispatch:"private"`
+	Codec        doctext.Codec             `json:"-" dispatch:"private"`
 }
 
 type checkStatePullRequest struct {

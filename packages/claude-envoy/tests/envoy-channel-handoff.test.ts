@@ -52,6 +52,12 @@ afterEach(() => {
   jest.useRealTimers()
 }, 150_000)
 
+const holdsRoleOf = (stateDirectory: string, session: string): Promise<void> =>
+  waitFor(
+    async () => (await readdir(join(stateDirectory, "roles"))).join() === `${session}.json`,
+    `the role file of ${session} alone`,
+  )
+
 test("follows the session id its Claude process hands off: new subject first, the old one dropped before re-registering, then role transfer", async () => {
   const stateDirectory = scratchState()
   const calls: string[] = []
@@ -123,7 +129,7 @@ test("follows the session id its Claude process hands off: new subject first, th
       ),
     ).toMatchObject({ session_id: "ses_new" })
 
-    expect(await readdir(join(stateDirectory, "roles"))).toEqual(["ses_new.json"])
+    await holdsRoleOf(stateDirectory, "ses_new")
 
     calls.length = 0
     await session.shutdown()
@@ -779,7 +785,7 @@ test("a handoff whose first registration under the new id fails takes the role b
       `${expectedRole.trim()} in ${newRoleFile}`,
     )
     expect(calls).toContain("setRole ses_new reviewer soft previous=ses_old")
-    expect(await readdir(join(stateDirectory, "roles"))).toEqual(["ses_new.json"])
+    await holdsRoleOf(stateDirectory, "ses_new")
   } finally {
     await session.shutdown()
   }
@@ -933,7 +939,7 @@ test("two handoffs before a registration succeeds move the role from the first i
       `${expectedRole.trim()} in ${cRoleFile}`,
     )
     expect(calls).toContain("setRole ses_c reviewer soft previous=ses_a")
-    expect(await readdir(join(stateDirectory, "roles"))).toEqual(["ses_c.json"])
+    await holdsRoleOf(stateDirectory, "ses_c")
   } finally {
     await session.shutdown()
   }

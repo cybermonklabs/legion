@@ -21,12 +21,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func ReadStoredVersion(stored versions.Stored) (*pmdoc.Node, error) {
-	tree, err := stored.Tree()
+func ReadStoredVersion(ctx context.Context, codec doctext.Codec, artifactID string, stored versions.Stored) (*pmdoc.Node, error) {
+	tree, _, err := readVersionAndPlaces(ctx, codec, artifactID, stored)
+	return tree, err
+}
+
+func readVersionAndPlaces(ctx context.Context, codec doctext.Codec, artifactID string, stored versions.Stored) (*pmdoc.Node, []pmdoc.SourceBlock, error) {
+	tree, reading, err := stored.ReadWith(ctx, codec)
 	if err != nil {
-		return nil, StoredVersionError(err)
+		return nil, nil, StoredVersionError(NoAnswer(artifactID, err))
 	}
-	return tree, nil
+	pmdoc.EnsureBlockIDs(tree)
+	return tree, reading.Source, nil
 }
 
 // StoredVersionError is why a stored version does not read back. Where a newer build wrote the version, that is
@@ -53,34 +59,35 @@ func repeatableBlockIDs(namespace uuid.UUID, sum [sha256.Size]byte) func() strin
 	}
 }
 
-func VersionRenderingBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error) {
-	if err := stored.Admit(); err != nil {
-		return "", nil, documentSchemaError(err)
-	}
-	tree, err := pmdoc.ParseRenderingWithBlockIDs(pmdoc.LineFeeds(stored.Text),
-		repeatableBlockIDs(versionBlockIDNamespace, sha256.Sum256([]byte(stored.Text))))
-	if err != nil {
-		return "", nil, documentSchemaError(err)
-	}
-	return documentBlocks(tree)
+func VersionRenderingBlocks(ctx context.Context, codec doctext.Codec, artifactID string, stored versions.Stored) (string, []model.ArtifactBlock, error) {
+	mint := repeatableBlockIDs(versionBlockIDNamespace, sha256.Sum256([]byte(stored.Text)))
+	return storedBlocks(ctx, codec, artifactID, stored, func(tree *pmdoc.Node) error {
+		pmdoc.EnsureBlockIDsWith(tree, mint)
+		return nil
+	})
 }
 
-func VersionBlocks(artifactID string, stored versions.Stored) (string, []model.ArtifactBlock, error) {
-	if err := stored.Admit(); err != nil {
-		return "", nil, documentSchemaError(err)
-	}
-	tree, err := pmdoc.ParseVersionRendering(pmdoc.LineFeeds(stored.Text), artifactID)
-	if err != nil {
-		return "", nil, documentSchemaError(err)
-	}
-	markdown, blocks, err := documentBlocks(tree)
-	if err != nil {
-		return "", nil, err
-	}
+func VersionBlocks(ctx context.Context, codec doctext.Codec, artifactID string, stored versions.Stored) (string, []model.ArtifactBlock, error) {
+	markdown, blocks, err := storedBlocks(ctx, codec, artifactID, stored, func(tree *pmdoc.Node) error {
+		return pmdoc.StampVersionBlockIDs(artifactID, tree)
+	})
 	typed := slices.DeleteFunc(blocks, func(block model.ArtifactBlock) bool {
 		return !pmdoc.IsTypedBlock(block.Type)
 	})
-	return markdown, typed, nil
+	return markdown, typed, err
+}
+
+func storedBlocks(ctx context.Context, codec doctext.Codec, artifactID string, stored versions.Stored, stamp func(tree *pmdoc.Node) error) (string, []model.ArtifactBlock, error) {
+	stored.Text = pmdoc.LineFeeds(stored.Text)
+	tree, reading, err := stored.ReadWith(ctx, codec)
+	if err == nil {
+		err = stamp(tree)
+	}
+	if err != nil {
+		return "", nil, documentSchemaError(NoAnswer(artifactID, err))
+	}
+	blocks, err := blocksInPlace(tree, stored.Text, func() ([]pmdoc.BlockOffset, error) { return pmdoc.StoredOffsets(tree, reading.Source) })
+	return stored.Text, blocks, err
 }
 
 func readsAs(stored string, declared int, markdown string) bool {
@@ -100,16 +107,19 @@ func versionHolds(ctx context.Context, codec doctext.Codec, stored versions.Stor
 	switch {
 	case stored.Text == markdown:
 		return true, nil
-	case stored.Admit() != nil, codec.Writer() == doctext.Go().Writer() && !pmdoc.MayHold(stored.RendererVersion, stored.Text, markdown):
+	case codec.Writer() == doctext.Go().Writer() && !pmdoc.MayHold(stored.RendererVersion, stored.Text, markdown):
 		return false, nil
+	}
+	if err := stored.AdmitWith(ctx, codec); err != nil {
+		return false, doctext.Unanswered(ctx, err)
 	}
 	writer := codec.Writer()
 	return doctext.SameDocument(ctx, codec, doctext.Text{Markdown: stored.Text, Writer: stored.RendererVersion}, doctext.Text{Markdown: markdown, Writer: &writer})
 }
 
 func versionReadsBack(ctx context.Context, codec doctext.Codec, stored versions.Stored) (bool, error) {
-	if stored.Admit() != nil {
-		return false, nil
+	if err := stored.AdmitWith(ctx, codec); err != nil {
+		return false, doctext.Unanswered(ctx, err)
 	}
 	_, reading, err := doctext.ReadStored(ctx, codec, stored.Text, nil)
 	if reading.Refused != nil {

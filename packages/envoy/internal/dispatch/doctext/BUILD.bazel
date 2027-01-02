@@ -12,6 +12,7 @@ go_library(
         "splice_blocks.go",
         "splice_parts.go",
         "stored.go",
+        "unanswered.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -29,6 +30,7 @@ go_test(
         "gocopy_test.go",
         "same_document_test.go",
         "splice_test.go",
+        "stored_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep

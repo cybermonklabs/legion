@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A read of an older version with its blocks answers the text that Dispatch stored, with each line break as a line feed, and the blocks' ranges point into that text.
+  It answered the version as the running build would write it, so a version from an earlier release could come back with other bytes than it has without its blocks.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-8402

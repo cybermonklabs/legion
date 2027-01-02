@@ -8,6 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -19,6 +21,7 @@ import (
 type IssueTreeTextSource struct {
 	issuetree.Rows
 	Query store.Queryer `json:"-" dispatch:"private"`
+	Codec doctext.Codec `json:"-" dispatch:"private"`
 	Trees bool          `json:"-" dispatch:"private"`
 	held  heldDocument
 }
@@ -121,11 +124,11 @@ func (s *IssueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 		if err != nil {
 			return nil, false, err
 		}
-		called, placed, err := graphkit.DocumentFootnoteContext(ctx, stored, map[int]graphkit.DrawnText{
+		called, placed, err := graphkit.DocumentFootnoteContext(ctx, s.Codec, stored, map[int]graphkit.DrawnText{
 			0: {Block: block, Text: node.Text, Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced},
 		}, true)
 		if err != nil {
-			return nil, false, err
+			return nil, false, docs.NoAnswer(node.Document.ArtifactID, err)
 		}
 		source = called[0]
 		if prefix, found := placed[0]; found {

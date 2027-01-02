@@ -125,10 +125,10 @@ func (source windowSource) current() bool {
 	return source.indexed != nil && *source.indexed == source.number
 }
 
-func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
+func (source windowSource) windowText(ctx context.Context, codec doctext.Codec) (string, []pmdoc.BlockOffset, error) {
 	if !source.readable || source.live != source.stored {
-		if err := pmdoc.AdmitDeclared(source.declared, source.stored); err != nil {
-			return "", nil, newerContent(err)
+		if err := source.latest().AdmitWith(ctx, codec); err != nil {
+			return "", nil, documentSchemaError(err)
 		}
 	}
 	switch {
@@ -139,7 +139,10 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 	case source.readErr != nil:
 		return source.stored, nil, fmt.Errorf("%w: %w", refusedLoad, source.readErr)
 	}
-	markdown, blocks, unnamed, err := closedVersionBlocks(source.stored, source.live, source.liveBlocks, source.rows)
+	blocks, unnamed, err := closedVersionBlocks(ctx, codec, source.stored, source.live, source.liveBlocks, source.rows)
+	if failed := doctext.Unanswered(ctx, err); failed != nil {
+		return "", nil, failed
+	}
 	if err = documentSchemaError(err); errors.Is(err, ErrDocNewerContent) {
 		return "", nil, err
 	}
@@ -152,11 +155,11 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 	}
 	switch {
 	case source.current() && slices.ContainsFunc(source.rows, func(row indexedBlock) bool { return !named[row.id] }):
-		return markdown, blocks, refusedIndex
+		return source.stored, blocks, refusedIndex
 	case unnamed > 0:
-		return markdown, blocks, refusedUnnamed
+		return source.stored, blocks, refusedUnnamed
 	}
-	return markdown, blocks, nil
+	return source.stored, blocks, nil
 }
 
 // lockWindowSource answers a document's source with the text of its windows made, under the lock of the
@@ -286,8 +289,11 @@ func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveI
 			return windowSource{}, err
 		}
 	}
-	source.text.markdown, source.text.blocks, source.text.err = source.windowText()
-	return source, nil
+	source.text.markdown, source.text.blocks, source.text.err = source.windowText(ctx, s.codec)
+	if errors.Is(source.text.err, doctext.ErrNoAnswer) {
+		return windowSource{}, NoAnswer(artifactID, source.text.err)
+	}
+	return source, ctx.Err()
 }
 
 func (s *Service) lockWindowOwner(ctx context.Context, artifactID, settings string) (source windowSource, err error) {

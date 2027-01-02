@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -91,7 +92,7 @@ func taskAttemptTeamCurrent(ctx context.Context, q store.Queryer, source string,
 	return err
 }
 
-func applyTaskApprovalReadiness(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow) error {
+func applyTaskApprovalReadiness(ctx context.Context, tx pgx.Tx, codec doctext.Codec, workflow *workflowstore.TaskWorkflow) error {
 	var source *taskSourceApproval
 	for i := range workflow.Tasks {
 		slot := &workflow.Tasks[i]
@@ -104,7 +105,7 @@ func applyTaskApprovalReadiness(ctx context.Context, tx pgx.Tx, workflow *workfl
 		}
 		if source == nil {
 			var err error
-			source, err = readTaskSourceApproval(ctx, tx, workflow)
+			source, err = readTaskSourceApproval(ctx, tx, codec, workflow)
 			if err != nil {
 				return err
 			}
@@ -125,11 +126,11 @@ func applyTaskApprovalReadiness(ctx context.Context, tx pgx.Tx, workflow *workfl
 	return nil
 }
 
-func RequireTaskSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask) error {
+func RequireTaskSourceApproval(ctx context.Context, tx pgx.Tx, codec doctext.Codec, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask) error {
 	if !task.RequiresSourceApproval() {
 		return nil
 	}
-	source, err := readTaskSourceApproval(ctx, tx, workflow)
+	source, err := readTaskSourceApproval(ctx, tx, codec, workflow)
 	if err != nil {
 		return err
 	}
@@ -147,6 +148,7 @@ type taskApprovalDocument struct {
 }
 
 type taskSourceApproval struct {
+	codec        doctext.Codec
 	issue        string
 	gates        map[string]string
 	cited        map[string][]text.Ref
@@ -155,7 +157,7 @@ type taskSourceApproval struct {
 	requirements map[taskApprovalDocument]map[string]bool
 }
 
-func readTaskSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow) (*taskSourceApproval, error) {
+func readTaskSourceApproval(ctx context.Context, tx pgx.Tx, codec doctext.Codec, workflow *workflowstore.TaskWorkflow) (*taskSourceApproval, error) {
 	issue := workflow.Issue
 	record, err := ReadDesignGateRecord(ctx, tx, issue)
 	if err != nil {
@@ -167,13 +169,13 @@ func readTaskSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	}
 	maps.Copy(gates, PublishedTaskApprovalDocuments(record.Gates))
 	source := &taskSourceApproval{
-		issue: issue, gates: gates,
+		codec: codec, issue: issue, gates: gates,
 		artifacts:    make(map[string]string),
 		approved:     make(map[taskApprovalDocument]core.TaskApprovalBasis),
 		requirements: make(map[taskApprovalDocument]map[string]bool),
 	}
 	if _, required := gates[model.GatedStepSpec]; required && workflow.Plan != nil && workflow.Plan.Document != nil {
-		source.cited, err = core.ReadTaskSpecCitations(ctx, tx, *workflow.Plan.Document)
+		source.cited, err = core.ReadTaskSpecCitations(ctx, tx, codec, *workflow.Plan.Document)
 	}
 	return source, err
 }
@@ -263,7 +265,7 @@ func (source *taskSourceApproval) approvedRequirements(ctx context.Context, q st
 	if err != nil {
 		return nil, err
 	}
-	_, blocks, err := docs.VersionBlocks(document.artifact, stored)
+	_, blocks, err := docs.VersionBlocks(ctx, source.codec, document.artifact, stored)
 	if err != nil {
 		return nil, err
 	}

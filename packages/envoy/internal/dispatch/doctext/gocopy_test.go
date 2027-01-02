@@ -138,9 +138,9 @@ func checkStoredReading(t *testing.T, name, markdown string, read doctext.Readin
 		}
 		last = max(last, start)
 	}
-	if tasks, err := pmdoc.CountTasksMarkdown(markdown); err == nil && !strings.Contains(markdown, "\r") {
-		if got := pmdoc.CountTasks(documentOf(read.Blocks)); got != tasks {
-			t.Errorf("%s: stored: the blocks hold the tasks %+v, want %+v", name, got, tasks)
+	if got, err := doctext.CountTasks(t.Context(), doctext.Go(), markdown); err == nil {
+		if held := pmdoc.CountTasks(documentOf(read.Blocks)); got != held {
+			t.Errorf("%s: stored: the tasks %+v are counted, want the %+v that the blocks hold", name, got, held)
 		}
 	}
 	if size := pmdoc.MeasureDocument(markdown); size.Counted && read.Counts.Elements != size.Elements {
@@ -347,7 +347,9 @@ func TestANewBlockComesBackWithoutAnID(t *testing.T) {
 
 func TestAnEmptyParagraphHasTheSamePlaceReadAndWritten(t *testing.T) {
 	t.Parallel()
-	for _, markdown := range []string{"", "  - \tx", "- # a\n- \n", "- ***\n", "1. - x\n", "> - ```\n>   x\n>   ```\n", "- - # a\n", "> \n"} {
+	for _, markdown := range []string{"", "  - \tx", "- # a\n- \n", "- ***\n", "1. - x\n", "> - ```\n>   x\n>   ```\n", "- - # a\n", "> \n",
+		":::ask{#a1 multiple=\"false\" state=\"open\" urgency=\"med\"}\n- x\n:::\n", "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  :::\n- a\n\n  :::callout{#c2 kind=\"note\" title=\"T\"}\n  :::\n",
+	} {
 		written := readOne(t, doctext.Go(), doctext.Piece{Markdown: markdown, Source: doctext.Stored, Place: doctext.Whole, WriteBack: true}).Written
 		if written == nil || !written.Same {
 			t.Errorf("%q: written back as %+v", markdown, written)
@@ -495,10 +497,8 @@ func TestAPieceKeepsItsReferencesToFootnotesOutsideIt(t *testing.T) {
 			t.Errorf("%s: %d blocks, %d starts, refused %v", row.name, len(read.Blocks), len(read.Starts), read.Refused)
 			continue
 		}
-		for _, block := range read.Source {
-			if block.Type == "footnote_definition" && !strings.Contains(row.markdown, "]:") {
-				t.Errorf("%s: the places hold the footnote %s, which is not in the piece", row.name, block.Path)
-			}
+		if alone := readOne(t, doctext.Go(), doctext.Piece{Markdown: row.markdown, Source: row.source, Place: doctext.Inside}); !reflect.DeepEqual(read.Source, alone.Source) {
+			t.Errorf("%s: Source is %+v, want that of the piece without footnotes outside it, %+v", row.name, read.Source, alone.Source)
 		}
 		var got []string
 		for _, node := range read.Blocks[0].Children {

@@ -429,7 +429,7 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	if err != nil || newest == nil || newest.State != "approved" || newest.Version >= latest.version.Number {
 		return err
 	}
-	if err := latest.stored.Admit(); err != nil {
+	if err := latest.stored.AdmitWith(ctx, s.codec); err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}
 	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version, renderedTree{markdown: latest.stored.Text}, *newest, eventSink(ctx))

@@ -217,17 +217,25 @@ func rewrittenHistory(versions []storedVersion, first, last, count int64) string
 
 type storedRender struct {
 	markdown string
+	writer   int
 	renders  bool
 }
 
 func (r storedRender) text() doctext.Text {
-	writer := doctext.Go().Writer()
-	return doctext.Text{Markdown: r.markdown, Writer: &writer}
+	return doctext.Text{Markdown: r.markdown, Writer: &r.writer}
 }
 
-func renderStoredFold(doc *crdt.Doc) storedRender {
-	markdown, err := renderFragmentMarkdown(doc.GetXmlFragment(fragmentName))
-	return storedRender{markdown: markdown, renders: err == nil}
+func renderStoredFold(ctx context.Context, codec doctext.Codec, doc *crdt.Doc) (storedRender, error) {
+	tree, err := readFragmentForRendering(doc.GetXmlFragment(fragmentName))
+	if err != nil {
+		return storedRender{}, nil
+	}
+	writings, err := codec.Write(ctx, []doctext.Run{{Blocks: tree.Children, Place: doctext.Whole}})
+	if err != nil {
+		return storedRender{}, fmt.Errorf("write the document that the stored updates make: %w", err)
+	}
+	written := writings[0]
+	return storedRender{markdown: written.Markdown, writer: codec.Writer(), renders: written.Refused == nil || written.Markdown != ""}, nil
 }
 
 func foldStoredOrder(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifactID string, since time.Time, at map[int64][]storedVersion, cuts *guardedCuts, report *StoredOrderReport) error {
@@ -264,7 +272,9 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifa
 		}
 		checked := !base && !createdAt.Before(since)
 		if checked && !rendered {
-			previous = renderStoredFold(doc)
+			if previous, err = renderStoredFold(ctx, codec, doc); err != nil {
+				return err
+			}
 		}
 		update, guarded, err := cuts.split(version, update)
 		if err != nil {
@@ -306,7 +316,9 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifa
 		rendered = checked || len(recorded) > 0
 		var current storedRender
 		if rendered {
-			current = renderStoredFold(doc)
+			if current, err = renderStoredFold(ctx, codec, doc); err != nil {
+				return err
+			}
 		}
 		switch {
 		case base:
@@ -592,7 +604,7 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, codec doctext.Codec,
 		numbers = append(numbers, number)
 	}
 	slices.Sort(numbers)
-	readsAsFold, folded := make(map[int]bool, len(respelled)), storedRender{}.text()
+	readsAsFold, writer := make(map[int]bool, len(respelled)), codec.Writer()
 	query := `
 		select v.number, coalesce(` + versions.TextOf("v") + `, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.renderer_version
 		from artifact_versions v where v.artifact_id = $1 and v.number = any($2::int[])
@@ -608,10 +620,14 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, codec doctext.Codec,
 				rows.Close()
 				return fmt.Errorf("scan a document version's markdown: %w", err)
 			}
-			if version.Admit() != nil {
+			if err := version.AdmitWith(ctx, codec); err != nil {
+				if err := doctext.Unanswered(ctx, err); err != nil {
+					rows.Close()
+					return fmt.Errorf("read version %d of the document again: %w", version.Number, err)
+				}
 				continue
 			}
-			sum, read, err := doctext.DocumentSum(ctx, codec, doctext.Text{Markdown: version.Text, Writer: version.RendererVersion}, folded.Writer)
+			sum, read, err := doctext.DocumentSum(ctx, codec, doctext.Text{Markdown: version.Text, Writer: version.RendererVersion}, &writer)
 			if err != nil {
 				rows.Close()
 				return fmt.Errorf("read version %d of the document again: %w", version.Number, err)

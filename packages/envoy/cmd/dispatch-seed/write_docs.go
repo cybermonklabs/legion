@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -102,7 +103,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	var starts map[string]int
 	drawn, err := r.drawDocument(index, func(number int, markdown string, schemaVersion int) error {
 		if r.form.TaskRunStarts {
-			ids, err := versions.StoredPlanTaskIDs(markdown)
+			ids, err := versions.StoredPlanTaskIDs(ctx, doctext.Go(), markdown)
 			if err != nil {
 				return fmt.Errorf("version %d task run starts: %w", number, err)
 			}

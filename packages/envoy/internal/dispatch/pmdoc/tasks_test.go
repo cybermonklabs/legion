@@ -6,6 +6,14 @@ import (
 	"testing"
 )
 
+func countTasksMarkdown(markdown string) (TaskProgress, error) {
+	read := ReadPiece(markdown, PieceForm{Stored: true, Whole: true})
+	if len(read.Blocks) == 0 {
+		return TaskProgress{}, read.Refused
+	}
+	return CountTasks(documentOf(read.Blocks)), nil
+}
+
 func TestCountTasks(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -33,30 +41,10 @@ func TestCountTasks(t *testing.T) {
 			if got := CountTasks(doc); got != test.want {
 				t.Fatalf("CountTasks = %+v, want %+v", got, test.want)
 			}
-			if got, err := CountTasksMarkdown(test.markdown); err != nil || got != test.want {
-				t.Fatalf("CountTasksMarkdown = %+v, %v; want %+v", got, err, test.want)
+			if got, err := countTasksMarkdown(test.markdown); err != nil || got != test.want {
+				t.Fatalf("countTasksMarkdown = %+v, %v; want %+v", got, err, test.want)
 			}
 		})
-	}
-}
-
-// Not parallel: testing.AllocsPerRun counts the allocations of the whole process.
-func TestADocumentWithoutABoxIsCountedWithoutAParse(t *testing.T) {
-	const paragraphs = 1000
-	plain := strings.Repeat("- A line with a [link](https://example.com) and an array[0].\n\n", paragraphs)
-	allocations := func(markdown string, want TaskProgress) float64 {
-		t.Helper()
-		return testing.AllocsPerRun(5, func() {
-			if got, err := CountTasksMarkdown(markdown); err != nil || got != want {
-				t.Fatalf("CountTasksMarkdown = %+v, %v; want %+v", got, err, want)
-			}
-		})
-	}
-	if parsed := allocations(plain+"- [ ] A task\n", TaskProgress{Total: 1}); parsed < paragraphs {
-		t.Fatalf("the control, a document with a task, took %.0f allocations, want one for each of its %d items at least: it was not parsed", parsed, paragraphs)
-	}
-	if got := allocations(plain, TaskProgress{}); got > 10 {
-		t.Errorf("a document without a box took %.0f allocations, want at most 10: it was parsed", got)
 	}
 }
 
@@ -104,8 +92,8 @@ func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 	if got := CountTasks(back); got != want {
 		t.Fatalf("CountTasks of the rendering %q = %+v, want %+v", markdown, got, want)
 	}
-	if got, err := CountTasksMarkdown(markdown); err != nil || got != want {
-		t.Fatalf("CountTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, want)
+	if got, err := countTasksMarkdown(markdown); err != nil || got != want {
+		t.Fatalf("countTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, want)
 	}
 }
 
@@ -126,12 +114,12 @@ func TestCountTasksMarkdownCountsPastATableTheSchemaRefuses(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "a table row holding 6 cells where its table has 2") {
 		t.Fatalf("ParseRendering refused for another reason: %v", err)
 	}
-	got, err := CountTasksMarkdown(markdown)
+	got, err := countTasksMarkdown(markdown)
 	if err != nil {
-		t.Fatalf("CountTasksMarkdown: %v", err)
+		t.Fatalf("countTasksMarkdown: %v", err)
 	}
 	if got != (TaskProgress{Done: 2, Total: 4}) {
-		t.Fatalf("CountTasksMarkdown = %+v, want 2/4", got)
+		t.Fatalf("countTasksMarkdown = %+v, want 2/4", got)
 	}
 }
 
@@ -156,12 +144,12 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseRendering(%q): %v", markdown, err)
 		}
-		fromMarkdown, err := CountTasksMarkdown(markdown)
+		fromMarkdown, err := countTasksMarkdown(markdown)
 		if err != nil {
-			t.Fatalf("CountTasksMarkdown(%q): %v", markdown, err)
+			t.Fatalf("countTasksMarkdown(%q): %v", markdown, err)
 		}
 		if fromTree := CountTasks(doc); fromMarkdown != fromTree {
-			t.Fatalf("CountTasksMarkdown(%q) = %+v, CountTasks = %+v", markdown, fromMarkdown, fromTree)
+			t.Fatalf("countTasksMarkdown(%q) = %+v, CountTasks = %+v", markdown, fromMarkdown, fromTree)
 		}
 	}
 	for _, fx := range taskFormCorpus(t) {
@@ -170,13 +158,13 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseRendering: %v", err)
 			}
-			fromMarkdown, err := CountTasksMarkdown(fx.Markdown)
+			fromMarkdown, err := countTasksMarkdown(fx.Markdown)
 			if err != nil {
-				t.Fatalf("CountTasksMarkdown: %v", err)
+				t.Fatalf("countTasksMarkdown: %v", err)
 			}
 			fromTree := CountTasks(doc)
 			if fromMarkdown != fromTree {
-				t.Errorf("CountTasksMarkdown = %+v, CountTasks = %+v", fromMarkdown, fromTree)
+				t.Errorf("countTasksMarkdown = %+v, CountTasks = %+v", fromMarkdown, fromTree)
 			}
 			if slices.Contains(taskHeadingBoxFixtures, fx.Name) {
 				if fromMarkdown != (TaskProgress{}) || fromTree != (TaskProgress{}) {
@@ -185,8 +173,8 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 			}
 		})
 	}
-	if _, err := CountTasksMarkdown(strings.Repeat("> ", 200) + "- [x] deep\n"); err == nil {
-		t.Fatal("CountTasksMarkdown read markdown nested past the reader's bound")
+	if _, err := countTasksMarkdown(strings.Repeat("> ", 200) + "- [x] deep\n"); err == nil {
+		t.Fatal("countTasksMarkdown read markdown nested past the reader's bound")
 	}
 }
 
@@ -201,16 +189,16 @@ func TestCountTasksMarkdownDropsOneLeadingByteOrderMark(t *testing.T) {
 		{"\ufeff- [x] x", TaskProgress{}},
 	} {
 		markdown := "\ufeff" + test.markdown
-		got, err := CountTasksMarkdown(markdown)
+		got, err := countTasksMarkdown(markdown)
 		if err != nil || got != test.want {
-			t.Errorf("CountTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, test.want)
+			t.Errorf("countTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, test.want)
 		}
 		doc, err := Parse(markdown)
 		if err != nil {
 			t.Fatalf("Parse(%q): %v", markdown, err)
 		}
 		if fromTree := CountTasks(doc); fromTree != got {
-			t.Errorf("CountTasksMarkdown(%q) = %+v, CountTasks of Parse's tree = %+v", markdown, got, fromTree)
+			t.Errorf("countTasksMarkdown(%q) = %+v, CountTasks of Parse's tree = %+v", markdown, got, fromTree)
 		}
 	}
 }
@@ -227,16 +215,16 @@ func TestCountTasksMarkdownCountsPastOtherSchemaRefusals(t *testing.T) {
 			} else if !strings.Contains(err.Error(), test.refusal) {
 				t.Fatalf("ParseRendering refused for another reason: %v", err)
 			}
-			got, err := CountTasksMarkdown(test.markdown)
+			got, err := countTasksMarkdown(test.markdown)
 			if err != nil {
-				t.Fatalf("CountTasksMarkdown: %v", err)
+				t.Fatalf("countTasksMarkdown: %v", err)
 			}
 			want := TaskProgress{Done: 1, Total: 2}
 			if test.name == "unknown typed block" {
 				want.Total = 3
 			}
 			if got != want {
-				t.Fatalf("CountTasksMarkdown = %+v, want %+v", got, want)
+				t.Fatalf("countTasksMarkdown = %+v, want %+v", got, want)
 			}
 		})
 	}

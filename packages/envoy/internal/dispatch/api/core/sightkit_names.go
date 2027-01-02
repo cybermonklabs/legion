@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -188,8 +189,8 @@ func AdmittedCallerOf(r *http.Request) (model.Actor, bool, bool) {
 	return sightkit.AdmittedCallerOf(r)
 }
 
-func AdvanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, artifact string, change sightkit.TaskApprovalReadinessChange) error {
-	return sightkit.AdvanceTaskApprovalBasis(ctx, tx, artifact, change)
+func AdvanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifact string, change sightkit.TaskApprovalReadinessChange) error {
+	return sightkit.AdvanceTaskApprovalBasis(ctx, tx, codec, artifact, change)
 }
 
 func AgentConversationRootClause(alias string, sessionExpr string, viewerParam string) string {
@@ -516,8 +517,8 @@ func ReadTaskPlanHolder(ctx context.Context, q store.Queryer, issue string) (sig
 	return sightkit.ReadTaskPlanHolder(ctx, q, issue)
 }
 
-func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workflowstore.PlanDocument) (map[string][]text.Ref, error) {
-	return sightkit.ReadTaskSpecCitations(ctx, q, document)
+func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, codec doctext.Codec, document workflowstore.PlanDocument) (map[string][]text.Ref, error) {
+	return sightkit.ReadTaskSpecCitations(ctx, q, codec, document)
 }
 
 func RecordedTaskArchitect(ctx context.Context, q store.Queryer, issue string) (string, bool, error) {
@@ -616,8 +617,8 @@ func StatusProjectSeen(ctx context.Context) func(string) bool {
 	return sightkit.StatusProjectSeen(ctx)
 }
 
-func TaskApprovalReviewChanged(ctx context.Context, tx pgx.Tx, artifact string, version int, state string, requested bool) error {
-	return sightkit.TaskApprovalReviewChanged(ctx, tx, artifact, version, state, requested)
+func TaskApprovalReviewChanged(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifact string, version int, state string, requested bool) error {
+	return sightkit.TaskApprovalReviewChanged(ctx, tx, codec, artifact, version, state, requested)
 }
 
 func TaskPlanHasCustody(ctx context.Context, q store.Queryer, issue string) (bool, error) {

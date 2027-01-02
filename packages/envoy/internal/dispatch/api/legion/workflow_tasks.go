@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -335,14 +336,14 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 			return nil, false, core.Errorf(apicode.RunReportInput, "return=true and retry must be sent together")
 		}
 		if input.Retry != nil {
-			return retryHeldTask(ctx, tx, writer, workflow, task, input)
+			return retryHeldTask(ctx, tx, s.Deps.Text, writer, workflow, task, input)
 		}
 		slot, definition := workflow.MatchTask(task)
 		if slot == nil || definition == nil || slot.Key != definition.TaskKey() {
 			return nil, false, workflowstore.ErrTaskMissing
 		}
 		if input.HeldAttempt != "" {
-			grant, err := observeOutsideTaskGrant(ctx, tx, writer, workflow, slot, input, requireArchitectSession, team.absentWhenLocked)
+			grant, err := observeOutsideTaskGrant(ctx, tx, s.Deps.Text, writer, workflow, slot, input, requireArchitectSession, team.absentWhenLocked)
 			return grant, false, err
 		}
 		var authority workflowstore.TaskAuthority
@@ -356,7 +357,7 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 			writer.ProvesProjectDaemon(held.TeamProject) {
 			authority, err = held.Authority, legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, held)
 		} else {
-			authority, err = authorizeTaskTake(ctx, tx, writer, workflow, *definition, input, &tookNativePlan, requireArchitectSession, team.absentWhenLocked)
+			authority, err = authorizeTaskTake(ctx, tx, s.Deps.Text, writer, workflow, *definition, input, &tookNativePlan, requireArchitectSession, team.absentWhenLocked)
 		}
 		if err != nil {
 			return nil, false, err
@@ -372,7 +373,7 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 		}
 		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject.Key(), input, authority, legacy, legacyRetry, func() error {
 			if legacyRetry != nil {
-				return authorizeTaskReturn(ctx, tx, workflow, held, *definition, input.ArchitectSession, true)
+				return authorizeTaskReturn(ctx, tx, s.Deps.Text, workflow, held, *definition, input.ArchitectSession, true)
 			}
 			if !workflow.Open && held != nil && held.TeamIssue != "" && held.TeamIssue != workflow.Issue {
 				// A closed source can recover a saved outside grant on its executing issue.
@@ -383,7 +384,7 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			if err := legionkit.RequireTaskSourceApproval(ctx, tx, workflow, *definition); err != nil {
+			if err := legionkit.RequireTaskSourceApproval(ctx, tx, s.Deps.Text, workflow, *definition); err != nil {
 				return err
 			}
 			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, *definition)
@@ -419,7 +420,7 @@ type taskReturnRefusal struct {
 	Scope      string `json:"scope,omitempty"`
 }
 
-func authorizeTaskReturn(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt,
+func authorizeTaskReturn(ctx context.Context, tx pgx.Tx, codec doctext.Codec, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt,
 	definition workflowstore.PlanTask, architectSession string, nativeMayOmitArchitect bool,
 ) error {
 	if slices.Contains(model.IssueStatusesParked, workflow.Status) {
@@ -441,13 +442,13 @@ func authorizeTaskReturn(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			return core.Errorf(apicode.RunReportForbidden, "the return needs the executing team's current architect")
 		}
 	}
-	if err := legionkit.RequireTaskSourceApproval(ctx, tx, workflow, definition); err != nil {
+	if err := legionkit.RequireTaskSourceApproval(ctx, tx, codec, workflow, definition); err != nil {
 		return err
 	}
 	return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, definition)
 }
 
-func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow,
+func retryHeldTask(ctx context.Context, tx pgx.Tx, codec doctext.Codec, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow,
 	task string, input report.TaskTake,
 ) (any, bool, error) {
 	encoded, err := json.Marshal(struct {
@@ -490,7 +491,7 @@ func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, work
 	} else {
 		noticeBasis := workflow.TaskNoticeBasis()
 		grant, retryErr := workflow.RetryTask(ctx, tx, task, writer.CallerProject.Key(), input, func(attempt *workflowstore.TaskAttempt, definition workflowstore.PlanTask) error {
-			return authorizeTaskReturn(ctx, tx, workflow, attempt, definition, input.ArchitectSession, false)
+			return authorizeTaskReturn(ctx, tx, codec, workflow, attempt, definition, input.ArchitectSession, false)
 		})
 		if retryErr == nil {
 			return taskReturnGrant{TaskGrant: grant, requestID: input.RequestID, digest: digest,
@@ -522,7 +523,7 @@ func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, work
 	return answer, false, err
 }
 
-func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, slot *workflowstore.TaskSlot, input workflowstore.TaskTake, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskGrant, error) {
+func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, codec doctext.Codec, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, slot *workflowstore.TaskSlot, input workflowstore.TaskTake, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskGrant, error) {
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
 		return workflowstore.TaskGrant{}, core.Errorf(apicode.RunReportInput, "held_attempt requires an outside team")
 	}
@@ -543,7 +544,7 @@ func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer core.IssueWr
 	if !workflow.OutsideGrantRecoverable(attempt) {
 		return workflowstore.TaskGrant{}, workflowstore.ErrTaskStale
 	}
-	if err := legionkit.RequireTaskLaunchSourceApproval(ctx, tx, workflow, slot, attempt); err != nil {
+	if err := legionkit.RequireTaskLaunchSourceApproval(ctx, tx, codec, workflow, slot, attempt); err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
 	return workflowstore.TaskGrant{Task: slot.Key, Attempt: attempt.ID, TeamRun: attempt.TeamRun}, nil

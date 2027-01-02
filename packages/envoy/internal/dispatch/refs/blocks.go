@@ -209,24 +209,23 @@ func indexedBefore(ctx context.Context, q store.Queryer, artifactID string, vers
 	return LatestIndexedBelow(ctx, q, artifactID, version)
 }
 
-// textSince is, for each block whose text this pass records (bodies, its text in this version),
-// the version that text has stood since and that version's time, which the block's row takes as
-// its changed_version and changed_at. It is this version where the pass covers no other. A pass
-// covers more than one where writes left their index, or a build before wrote versions during the
-// roll, and then the text stands since the earliest of
-// the owed versions from which every version up to this one holds a block of that same text, as
-// the renderer cuts the version's stored text (versionBlockTexts), read in form, the database's
-// form (PlanBlocks), through the accessor (Form.TextOf) with the schema version it declares
-// (Form.SchemaVersionOf, 0 for none, as for every version on a schema with no such column). So a
-// version that rewrote a block and a later one that left it alone, indexed in one pass, date the
-// change to the first, and the text-change time a reader takes from the row (c-spec-tie) is that
-// version's. The owed versions are read newest first and only while some block still matches. The
+// textSince is, for each block whose text this pass records (places, where it stands in markdown, this
+// version's text), the version that text has stood since and that version's time, which the block's row
+// takes as its changed_version and changed_at. It is this version where the pass covers no other. A pass
+// covers more than one where writes left their index, or a build before wrote versions during the roll,
+// and then the text stands since the earliest of the owed versions from which every version up to this
+// one holds a block that shows the same, whatever its spelling (blockSums, with codec). A version's text
+// is read in form, the database's form (PlanBlocks), through the accessor (Form.TextOf) with the schema
+// version it declares (Form.SchemaVersionOf, 0 for none, as for every version on a schema with no such
+// column). So a version that rewrote a block and a later one that left it alone, indexed in one pass,
+// date the change to the first, and the text-change time a reader takes from the row (c-spec-tie) is
+// that version's. The owed versions are read newest first and only while some block still matches. The
 // read is the plan's, in its write's read phase.
-func textSince(ctx context.Context, q store.Queryer, form versions.Form, artifactID string, version int, versionAt time.Time, indexedBefore int, bodies []*string) ([]int32, []time.Time, error) {
-	since := make([]int32, len(bodies))
-	at := make([]time.Time, len(bodies))
-	pending := make([]int, len(bodies))
-	for index := range bodies {
+func textSince(ctx context.Context, q store.Queryer, codec doctext.Codec, form versions.Form, artifactID string, version int, versionAt time.Time, indexedBefore int, markdown string, places []blockPlace) ([]int32, []time.Time, error) {
+	since := make([]int32, len(places))
+	at := make([]time.Time, len(places))
+	pending := make([]int, len(places))
+	for index := range places {
 		since[index], at[index], pending[index] = int32(version), versionAt, index
 	}
 	if indexedBefore >= version-1 {
@@ -242,6 +241,7 @@ func textSince(ctx context.Context, q store.Queryer, form versions.Form, artifac
 		return nil, nil, fmt.Errorf("read the versions of %s no pass indexed before %d: %w", artifactID, version, err)
 	}
 	defer rows.Close()
+	var now map[blockPlace]string
 	for len(pending) > 0 && rows.Next() {
 		var number int32
 		var stored versions.Stored
@@ -249,10 +249,23 @@ func textSince(ctx context.Context, q store.Queryer, form versions.Form, artifac
 		if err := rows.Scan(&number, &stored.Text, &stored.SchemaVersion, &created); err != nil {
 			return nil, nil, fmt.Errorf("read a version of %s no pass indexed: %w", artifactID, err)
 		}
-		held := versionBlockTexts(stored)
+		if now == nil {
+			if now, err = blockSums(ctx, codec, versions.Stored{Text: markdown}); err != nil {
+				return nil, nil, fmt.Errorf("read the blocks of version %d of %s: %w", version, artifactID, err)
+			}
+			pending = slices.DeleteFunc(pending, func(index int) bool { return now[places[index]] == "" })
+		}
+		then, err := blockSums(ctx, codec, stored)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the blocks of version %d of %s: %w", number, artifactID, err)
+		}
+		held := make(map[string]struct{}, len(then))
+		for _, sum := range then {
+			held[sum] = struct{}{}
+		}
 		standing := pending[:0]
 		for _, index := range pending {
-			if _, holds := held[*bodies[index]]; holds {
+			if _, holds := held[now[places[index]]]; holds {
 				since[index], at[index] = number, created
 				standing = append(standing, index)
 			}
@@ -264,37 +277,6 @@ func textSince(ctx context.Context, q store.Queryer, form versions.Form, artifac
 		return nil, nil, fmt.Errorf("read the versions of %s no pass indexed before %d: %w", artifactID, version, err)
 	}
 	return since, at, nil
-}
-
-// versionBlockTexts is the text of every block of a version's stored text, as the renderer cuts it
-// for the block index (versionBlockOffsets). A version that does not read back, or declares a
-// schema version this build does not read, holds no block textSince can match.
-func versionBlockTexts(stored versions.Stored) map[string]struct{} {
-	rendered, offsets, err := versionBlockOffsets(stored)
-	if err != nil {
-		return nil
-	}
-	texts := make(map[string]struct{}, len(offsets))
-	for _, offset := range offsets {
-		texts[rendered[offset.From:offset.To]] = struct{}{}
-	}
-	return texts
-}
-
-// versionBlockOffsets is a version's stored text as the renderer cuts it for the block index: the
-// version read back (versions.Stored.Tree, which admits it by the schema version it declares
-// before the parse) and rendered with its block offsets, which index that rendering. A file version
-// holds no text, and so no block. The error says why this build cannot read a version: its declared
-// schema version is one this build does not read, or it does not read back.
-func versionBlockOffsets(stored versions.Stored) (string, []pmdoc.BlockOffset, error) {
-	if stored.File {
-		return "", nil, nil
-	}
-	tree, err := stored.Tree()
-	if err != nil {
-		return "", nil, err
-	}
-	return pmdoc.RenderWithBlockOffsets(tree)
 }
 
 // IndexedVersion is what a version's own row and its document's row say of its block index: the
@@ -324,8 +306,9 @@ type IndexedVersion struct {
 // its time, its markdown, its rendered blocks (Blocks), the Mentions of its text (Located), its
 // `block[]` values (Pointers), and the server's origins its text was read against (Origins),
 // whose dashboard URLs are references and which each block's excerpt is cut around (BlockExcerpt);
-// what the typed-node pass read of the version (Typed, DecisionFacts), and what the caller states
-// beside the pass under the same event (Beside).
+// what the typed-node pass read of the version (Typed, DecisionFacts), what the caller states
+// beside the pass under the same event (Beside), and what reads the versions that no pass indexed
+// (Codec, the Go copy where it is nil).
 type VersionBlocks struct {
 	ArtifactID string
 	Record     IndexedVersion
@@ -338,6 +321,7 @@ type VersionBlocks struct {
 	Origins    text.Origins
 	Typed      TypedFacts
 	Beside     graphstore.Uncaused
+	Codec      doctext.Codec
 	// PublicationSeq is set only by a late index: its own publication event, rather than the
 	// indexed version's cause, supplies the position of a previously unlisted mention.
 	PublicationSeq *int64
@@ -594,7 +578,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 	if version.MostWrites > 0 && indexing.Writes() > version.MostWrites {
 		return BlockIndexing{}, ErrTooManyBlockWrites
 	}
-	if err := indexing.planTextSince(ctx, q, index, version.Ages); err != nil {
+	if err := indexing.planTextSince(ctx, q, index, version, nodes); err != nil {
 		return BlockIndexing{}, err
 	}
 	indexing.planRespellings(index, version.Markdown, nodes)
@@ -783,13 +767,13 @@ func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.Grap
 // block's row and its text are recorded at the version its text stands since (textSince), and a
 // deleted block's text at this version, so the text a reader reads at an indexed version is the
 // latest row at or before it, as ever, and the row a block's changed_version names. It fails with
-// ErrTextAgesMoved where ages are of other versions than index asks for.
+// ErrTextAgesMoved where the ages of version are of other versions than index asks for.
 //
 // A pass in batches can leave a text recorded above the last version that a pass indexed: a
 // deletion, or the text of a batch that a new version overtook. A text that another block has held
 // for longer would be dated below that one, and a reader takes the latest. So a text that is not
 // dated after the last one recorded of its block takes this version and its time.
-func (b *BlockIndexing) planTextSince(ctx context.Context, q store.Queryer, index BlockIndex, ages *TextAges) error {
+func (b *BlockIndexing) planTextSince(ctx context.Context, q store.Queryer, index BlockIndex, version VersionBlocks, nodes versionNodes) error {
 	b.textVersions = make([]int32, len(b.textIDs))
 	for position := range b.textVersions {
 		b.textVersions[position] = int32(b.version)
@@ -801,16 +785,16 @@ func (b *BlockIndexing) planTextSince(ctx context.Context, q store.Queryer, inde
 	if err != nil {
 		return err
 	}
-	texts := b.texts[:len(b.ids)]
+	ages, places := version.Ages, nodes.places(b.ids)
 	switch {
 	case ages == nil:
-		if b.since, b.sinceAt, err = textSince(ctx, q, b.form, b.artifactID, b.version, b.versionAt, before, texts); err != nil {
+		if b.since, b.sinceAt, err = textSince(ctx, q, version.codec(), b.form, b.artifactID, b.version, b.versionAt, before, version.Markdown, places); err != nil {
 			return err
 		}
 	case ages.Before != before || ages.Version != b.version:
 		return ErrTextAgesMoved
 	default:
-		b.since, b.sinceAt = ages.textSince(b.version, b.versionAt, texts)
+		b.since, b.sinceAt = ages.textSince(b.version, b.versionAt, places)
 	}
 	if before < b.version-1 {
 		recorded, err := newestRecordedTexts(ctx, q, b.artifactID, b.ids)

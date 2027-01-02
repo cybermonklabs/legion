@@ -179,6 +179,7 @@ func (startup *startupState) configureRuntime() {
 		AgentStream:    agentStream,
 		AgentRelay:     startup.agentRelay,
 		PostsDepsInput: startup.postsDeps(),
+		EnvoyDirectory: startup.envoyDirectory,
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
