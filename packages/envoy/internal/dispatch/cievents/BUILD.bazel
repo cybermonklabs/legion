@@ -6,6 +6,7 @@ go_library(
     name = "cievents",
     srcs = [
         "apply.go",
+        "apply_group.go",
         "awaited_receipts.go",
         "body_omitted.go",
         "build_target_reports.go",
@@ -84,7 +85,9 @@ go_library(
 go_test(
     name = "cievents_test",
     srcs = [
+        "apply_group_test.go",
         "apply_lock_conflict_test.go",
+        "apply_receipts_test.go",
         "apply_test.go",
         "awaited_receipts_test.go",
         "changed_test.go",
@@ -177,6 +180,7 @@ go_test(
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logging",

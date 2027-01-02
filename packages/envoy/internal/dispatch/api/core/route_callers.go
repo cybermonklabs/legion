@@ -96,7 +96,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 	case routing.CallerAccessAccount:
 		return CallerKindFacts{Name: "callerAccessAccount", Auth: "bearer", code: apicode.AccessAccountRequired, BrowserLate: true,
 			Services: serviceListAccessAccounts, LateRefusesUnlisted: true,
-			Message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers"}
+			Message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers and records a login"}
 	case routing.CallerProjectRepositoryReader:
 		return CallerKindFacts{Name: "callerProjectRepositoryReader", Auth: "any", code: apicode.ProjectRepositoryReaderRequired,
 			Services: serviceListProjectRepositoryReaders, RefusesUnlisted: true,
@@ -216,7 +216,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			LateGate: (*Server).gateTaskCustodyWriter}
 	case routing.CallerIssueCloser:
 		return CallerKindFacts{Name: "callerIssueCloser", Auth: "any", code: apicode.CloseCallerForbidden, Path: "key",
-			Message:  "only the issue's proven project daemon or a person can close an issue on Dispatch's verified basis",
+			Message:  "only the issue's proven project daemon, a proven architect session of its Legion tree or a person can close an issue on Dispatch's verified basis",
 			LateGate: (*Server).gateIssueCloser}
 	case routing.CallerResultSupersession:
 		return CallerKindFacts{Name: "callerResultSupersession", Auth: "any", code: apicode.ResultSupersessionForbidden,

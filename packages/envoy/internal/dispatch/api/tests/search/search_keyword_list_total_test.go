@@ -111,7 +111,7 @@ func TestTheScansCountIsTheCountOfEveryReadableMatch(t *testing.T) {
 		crowd += strings.Repeat(word.word+" ", 3)
 	}
 	for range hidden {
-		rows = append(rows, keywordRow{kind: "message", project: "PRIV", at: keywordRowsEpoch, text: crowd + keywordFiller(2, draw)})
+		rows = append(rows, keywordRow{kind: "comment", project: "PRIV", at: keywordRowsEpoch, text: crowd + keywordFiller(2, draw)})
 	}
 	seedKeywordRows(t, database, rows)
 	served := testserver.DirectServer(deps)
@@ -174,7 +174,7 @@ func TestTheScansCountIsTheCountOfEveryReadableMatch(t *testing.T) {
 			t.Errorf("the first read of %d matching rows has to be sent again: %t, %v; want it to be the only one", most, again, err)
 		}
 	})
-	for _, kinds := range [][]string{{"issue"}, {"comment", "message"}} {
+	for _, kinds := range [][]string{{"issue"}, {"comment", "ask"}} {
 		search := totalSearch{name: fmt.Sprintf("garnet, %v", kinds), served: served, fields: wide, kinds: kinds}
 		search.fields.Text = "garnet"
 		search.requireOldTotal(t)
@@ -241,7 +241,7 @@ func unheldTextWorld(t *testing.T) (*testserver.PrivateProjectRig, model.Viewer)
 	apitest.SeedExec(t, rig.Database, "comments with keys, numbers, hyphens and slashes", `insert into comments (issue_key, author, body, created_at)
 		select $1, '{"kind":"user","id":"alice"}', t, now() from unnest($2::text[]) t`, parent, keywordTexts(comments))
 	apitest.SeedExec(t, rig.Database, "an ask", `insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Which cart carries the gneiss?')`, parent)
-	apitest.SeedExec(t, rig.Database, "a message", `insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'The gneiss waits at the gate')`, parent)
+	apitest.SeedExec(t, rig.Database, "one more comment", `insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'The gneiss waits at the gate')`, parent)
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
 	apitest.ProcessAllPending(t, rig.Database, &nearEmbedder{})
 	apitest.SeedExec(t, rig.Database, "a text too long for its search column", `with made as (
@@ -267,7 +267,7 @@ func keywordTexts(rows []keywordRow) []string {
 // column differ: a document that holds the word in its name alone, beside more of them than a title
 // list takes, whose hundred count and no more; a text whose word lies behind the cut of the column; a title that holds the word inside
 // a file name; a status comment, which a reader finds by the text that they may see; and the
-// spellings that the parser splits. A comment, an ask and a message count by their text in the index alone,
+// spellings that the parser splits. A comment and an ask count by their text in the index alone,
 // so an ask whose text held a word that its search column lacks would count for it. Rows that the search by
 // meaning alone finds count as before.
 func TestTheScanCountsTheRowsThatTheSearchTextHolds(t *testing.T) {
@@ -380,8 +380,8 @@ func TestAKindsScanThatEndsOnDoubledEntriesIsReadAgain(t *testing.T) {
 		return list, open
 	}
 	want, open := read(12, false)
-	if len(want) != 60 || open {
-		t.Fatalf("one entry of each row: a list of %d rows, to be read again: %t; want 60 rows and a settled list", len(want), open)
+	if rows := 12 * len(searchkit.SearchIndexedKinds); len(want) != rows || open {
+		t.Fatalf("one entry of each row: a list of %d rows, to be read again: %t; want %d rows and a settled list", len(want), open, rows)
 	}
 	if _, open := read(12, true); !open {
 		t.Error("twelve entries of six rows settle a list of twelve")
@@ -484,15 +484,23 @@ func TestASearchByAnAuthorListsAndCountsTheirRows(t *testing.T) {
 		table, column, issue, author string
 		count                        int
 	}{
-		{"comments", "body", "HOME-1", "few", 25}, {"messages", "body", "HOME-1", "few", 15}, {"comments", "body", "PRIV-1", "few", 90},
+		{"comments", "body", "HOME-1", "few", 25}, {"asks", "question", "HOME-1", "few", 15}, {"comments", "body", "PRIV-1", "few", 90},
 		{"comments", "body", "HOME-1", "some", 130}, {"asks", "question", "HOME-1", "some", 20},
-		{"comments", "body", "HOME-1", "many", 350}, {"asks", "question", "HOME-1", "many", 400}, {"messages", "body", "HOME-1", "many", 400},
+		{"comments", "body", "HOME-1", "many", 350}, {"asks", "question", "HOME-1", "many", 400},
 	} {
 		apitest.SeedExec(t, database, rows.author+"'s "+rows.table, `
 			insert into `+rows.table+` (issue_key, author, `+rows.column+`, created_at)
 			select $1, jsonb_build_object('kind', 'user', 'id', $2::text), 'aurora entry' || repeat(' aurora', n % 7) || repeat(' tidewater', n % 3) || repeat(' ledger' || n % 5, n % 40),
 			       $3::timestamptz + (n % 50) * interval '1 hour' from generate_series(1, $4::int) n`, rows.issue, rows.author, keywordRowsEpoch, rows.count)
 	}
+	apitest.SeedExec(t, database, "many's documents", `
+		with made as (
+			insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+			select 'HOME', 'doc-' || n, 'r' || n || '.md', 'doc', '{"kind":"user","id":"many"}', $1::timestamptz + (n % 50) * interval '1 hour' from generate_series(1, 400) n
+			returning id, slug)
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		select made.id, 1, 'aurora entry' || repeat(' aurora', n % 7) || repeat(' tidewater', n % 3) || repeat(' ledger' || n % 5, n % 40), '[]'
+		  from generate_series(1, 400) n join made on made.slug = 'doc-' || n`, keywordRowsEpoch)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	spillSearchIndexes(t, database)
 	paths := map[string]int{}
@@ -501,7 +509,7 @@ func TestASearchByAnAuthorListsAndCountsTheirRows(t *testing.T) {
 		total int
 	}{{"few", 40}, {"some", 150}, {"many", searchkit.SearchTotalCapForTest}} {
 		for _, text := range []string{"aurora", keywordListQuery, `"aurora entry" tidewater`} {
-			for _, kinds := range [][]string{nil, {"comment"}, {"ask", "message"}} {
+			for _, kinds := range [][]string{nil, {"comment"}, {"ask", "comment"}} {
 				fields := searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: text, Author: author.name}
 				name := fmt.Sprintf("%s, by %s, %v", text, author.name, kinds)
 				answer := totalSearch{name: name, served: served, fields: fields, kinds: kinds}.requireOldTotal(t)
@@ -549,8 +557,8 @@ func TestAQuotedSearchCountsItsMatchesInItsRead(t *testing.T) {
 	for _, group := range []struct {
 		kind, text string
 		rows       int
-	}{{"comment", "aurora sentinel", 40}, {"message", "aurora sentinel", 20}, {"comment", "tidewater sentinel", searchkit.SearchKeywordListMatches}, {"ask", "tidewater ledger", searchkit.SearchKeywordListMatches + 1},
-		{"comment", "beacon harbour", contracts.SearchTotalCap - 100}, {"message", "beacon harbour", 99}, {"ask", "beacon harbour", 1}, {"comment", "beacon lantern", contracts.SearchTotalCap - 100}, {"message", "beacon lantern", 300}} {
+	}{{"comment", "aurora sentinel", 40}, {"ask", "aurora sentinel", 20}, {"comment", "tidewater sentinel", searchkit.SearchKeywordListMatches}, {"ask", "tidewater ledger", searchkit.SearchKeywordListMatches + 1},
+		{"comment", "beacon harbour", contracts.SearchTotalCap - 100}, {"document", "beacon harbour", 99}, {"ask", "beacon harbour", 1}, {"comment", "beacon lantern", contracts.SearchTotalCap - 100}, {"document", "beacon lantern", 300}} {
 		for at := range group.rows {
 			rows = append(rows, keywordRow{kind: group.kind, project: "HOME", text: group.text, at: keywordRowsEpoch.Add(time.Duration(at) * time.Hour)})
 		}
@@ -563,7 +571,7 @@ func TestAQuotedSearchCountsItsMatchesInItsRead(t *testing.T) {
 	}{
 		{`"aurora sentinel"`, nil, 60}, {`"aurora sentinel"`, []string{"comment"}, 40},
 		{`"tidewater sentinel"`, nil, searchkit.SearchKeywordListMatches}, {`"tidewater ledger"`, nil, searchkit.SearchKeywordListMatches + 1},
-		{`"beacon harbour"`, nil, contracts.SearchTotalCap}, {`"beacon lantern"`, nil, contracts.SearchTotalCap + 1}, {`"beacon lantern"`, []string{"message"}, 300},
+		{`"beacon harbour"`, nil, contracts.SearchTotalCap}, {`"beacon lantern"`, nil, contracts.SearchTotalCap + 1}, {`"beacon lantern"`, []string{"document"}, 300},
 	} {
 		parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", Text: search.text}, kinds: search.kinds}.parameters(t, oneList)
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {

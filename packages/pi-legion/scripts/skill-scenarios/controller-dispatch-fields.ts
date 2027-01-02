@@ -390,6 +390,7 @@ const SCOPED_BODY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
       ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+      ["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"],
     ]),
     fields: exclusions(
       ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
@@ -398,6 +399,10 @@ const SCOPED_BODY = [
         "machine delivery timing (finite elapsed number in ms), not person-written prose",
       ]
     ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"]]),
+    fields: exclusions(["write_receipt", "state or routing tags (required)"]),
   },
   {
     match: routes([
@@ -755,6 +760,7 @@ const SCOPED_BODY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
       ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+      ["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"],
     ]),
     fields: exclusions([
       "first_handling",
@@ -784,6 +790,10 @@ const SCOPED_QUERY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/reply"],
       ["POST", "/api/v2/messages/{id}/replies"],
+      ["POST", "/api/v1/comments/{id}/reply"],
+      ["POST", "/api/v2/comments/{id}/replies"],
+      ["POST", "/api/v1/comments/{id}/direct-replies"],
+      ["POST", "/api/v2/comments/{id}/direct-replies"],
     ]),
     fields: exclusions(["follow_up", "reply routing flag"]),
   },

@@ -39,6 +39,8 @@ const CLAIM = "[A-Za-z0-9_.:-]{1,64}";
 const URI = "[A-Za-z0-9:/._-]{1,200}";
 const ISSUER_NAME = "'[a-z0-9-]{1,64}'";
 const ISSUER_LIST = `\\[${ISSUER_NAME}(?: ${ISSUER_NAME}){0,31}\\]`;
+const DURATION = "[0-9]{1,7}h[0-5]?[0-9]m[0-5]?[0-9](?:\\.[0-9]{1,9})?s";
+const GOOGLE_TOKEN_TIMES = `the Google token(?: names no issue time \\(iat\\)| names no expiry \\(exp\\)|'s issue time \\(iat\\) is still to come| lives ${DURATION} from its issue, and Google issues tokens for ${DURATION} at most)`;
 const SCOPE_WORD = "[a-z][a-z0-9_-]{0,63}";
 const SCOPE_LIST = `${SCOPE_WORD}(?:, ${SCOPE_WORD}){0,7}`;
 const SESSION_RULE =
@@ -313,9 +315,12 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `The Google account this token was minted for no longer holds ${PERSON_SLOT}: another account holds that address now, and the broker takes no sign-in of the account it replaced\\.`,
   "The machine login the subject token belongs to has ended\\.",
   "The machine login has ended\\.",
+  "The operator has ended the pod or the account that this trade comes from: trade from another pod, or with a token that was made since\\.",
+  `The (?:subject|actor) token was refused: ${GOOGLE_TOKEN_TIMES}\\.`,
   "Another live machine login holds the key this proof was signed with\\. A (?:machine makes a key of its own|sign-in makes a box key of its own)\\.",
   "A live read token is bound to the key this proof was signed with\\. Make a new key\\.",
   `The token names a project its person cannot see: ${PROJECT_SLOT}\\.`,
+  `The token names the private project ${PROJECT_SLOT}, and a restricted member's machine login names a public one; set AGENT_SECRETS_PROJECTS to a public project this session works on\\.`,
   `The subject token was refused: its entry names the project ${PROJECT_SLOT}, which its person ${PERSON_SLOT} cannot see\\.`,
   `The subject token was refused: its entry names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them\\.`,
   "Dispatch could not be asked whether the token's person sees the projects it names; try again\\.",

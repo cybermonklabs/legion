@@ -2,7 +2,7 @@
 // clustered hub stack that the held command runs before an apply.
 //
 // The barrier deny's read (Read) passes only when the hub's auth.conf declares a static user, as every
-// hub's render does, and every one refuses both barrier subjects and both flow-control forms
+// hub's render does, and every one refuses every barrier subject and both flow-control forms
 // (condition 1); on a stack with a callout, a census reading of this hub shows every declared server
 // at the login level that the judged denies need, the auth.conf sets that level or a higher one, and
 // no client is left that an older login service may have signed in, except in a hold that is held

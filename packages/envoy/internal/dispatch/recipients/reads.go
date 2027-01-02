@@ -225,7 +225,7 @@ func Recipients(comments string) string {
 // hold many leavers and many replies: written is materialized, as Postgres would otherwise inline
 // it into the rejoin test and read the comments again for each leave. The two times are written on
 // one clock (clock_timestamp()), and a tie keeps the leave, as the API reads it
-// (threadFollowState.leaveStands). It reads no document credit, so no row a credit read refuses
+// (threadFollowState.LeaveStands). It reads no document credit, so no row a credit read refuses
 // can fail it.
 func Leaves(comments string) string {
 	return `
@@ -349,8 +349,9 @@ func RootCommentAuthors(comments string) string {
 	`
 }
 
-// MessageAuthors reads the author of each message of messages (a uuid[] expression): each row is
-// the message's id and its author JSON, and a message that does not exist has no row.
+// MessageAuthors reads the author of each message of messages (a uuid[] expression) from the comment
+// of the same id, which each message is stored as: each row is the message's id and its author JSON,
+// and a message that does not exist has no row.
 func MessageAuthors(messages string) string {
-	return `select id::text, author from messages where id = any(` + messages + `)`
+	return `select id::text, author from comments where id = any(` + messages + `)`
 }

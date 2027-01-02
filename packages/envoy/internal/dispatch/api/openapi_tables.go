@@ -50,8 +50,11 @@ var schemaNames = map[reflect.Type]string{
 
 	reflect.TypeOf(apiissues.IssueSummary{}):                 "IssueReferenceSummary",
 	reflect.TypeOf(askroutes.OpenAskOwner{}):                 "OpenAskItemOwner",
-	reflect.TypeOf(displaymodel.MyAnswerV2{}):                "MyAnswerRow",
-	reflect.TypeOf(core.Page[displaymodel.MyAnswerV2]{}):     "PageOfMyAnswerRow",
+	reflect.TypeOf(askroutes.MyAnswerItemV2{}):               "MyAnswerRow",
+	reflect.TypeOf(core.Page[askroutes.MyAnswerItemV2]{}):    "PageOfMyAnswerRow",
+	reflect.TypeOf(askroutes.MyAnswerV2{}):                   "MyAnswerRowAnswer",
+	reflect.TypeOf(askroutes.MyReplyV2{}):                    "MyAnswerRowReply",
+	reflect.TypeOf(askroutes.MyAgreementV2{}):                "MyAnswerAgreement",
 	reflect.TypeOf(issues.Actor{}):                           "IssueStateActor",
 	reflect.TypeOf(issues.ActorAct{}):                        "IssueStateActorAct",
 	reflect.TypeOf(issues.ActorOrigin{}):                     "IssueStateActorOrigin",
@@ -65,7 +68,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(legionkit.PlanFactsRead{}):                "PlanFacts",
 
 	reflect.TypeOf(conversations.AcceptedComment{}):      "AcceptSuggestionResponse",
-	reflect.TypeOf(conversations.AcceptedDelivery{}):     "AcceptedMessageDelivery",
+	reflect.TypeOf(core.AcceptedDelivery{}):              "AcceptedMessageDelivery",
 	reflect.TypeOf(core.AgentResponse{}):                 "Agent",
 	reflect.TypeOf(core.ClaimAnswer{}):                   "ClaimedIssue",
 	reflect.TypeOf(core.CommentInput{}):                  "CreateCommentInput",
@@ -75,7 +78,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(apiissues.IssueDetail{}):              "IssueDetails",
 	reflect.TypeOf(core.RankInput{}):                     "IssueRankInput",
 	reflect.TypeOf(apiissues.IssueSummaryDocument{}):     "IssueReferenceSummaryDocument",
-	reflect.TypeOf(conversations.ReplyRead{}):            "MessageReplyResult",
+	reflect.TypeOf(core.ReplyRead{}):                     "MessageReplyResult",
 	reflect.TypeOf(checkkit.CheckResultInput{}):          "RecordCheckResultInput",
 	reflect.TypeOf(checkkit.CarryCheckResultInput{}):     "CarryCheckResultInput",
 	reflect.TypeOf(search.RelatedRequest{}):              "RelatedCheckInput",
@@ -89,6 +92,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.AskEditRead{}):              "AskEditWithTrees",
 	reflect.TypeOf(displaymodel.AskEditPreviousRead{}):      "AskEditPreviousWithTrees",
 	reflect.TypeOf(displaymodel.ShapedComment{}):            "CommentWithTrees",
+	reflect.TypeOf(displaymodel.MentionRead{}):              "CommentMentionRead",
 	reflect.TypeOf(displaymodel.SuggestionRead{}):           "SuggestionWithTrees",
 	reflect.TypeOf(core.ShapedMessage{}):                    "MessageWithTrees",
 	reflect.TypeOf(displaymodel.ReplyBlockRead{}):           "ReplyBlockWithTrees",
@@ -244,7 +248,8 @@ type itemUnion struct {
 }
 
 var itemUnions = map[reflect.Type]itemUnion{
-	reflect.TypeOf(apiinbox.MarkItemV2{}): {Key: "kind", Arms: apiinbox.MarkArms},
+	reflect.TypeOf(apiinbox.MarkItemV2{}):      {Key: "kind", Arms: apiinbox.MarkArms},
+	reflect.TypeOf(askroutes.MyAnswerItemV2{}): {Key: "kind", Arms: askroutes.MyAnswerArms()},
 }
 
 var (
