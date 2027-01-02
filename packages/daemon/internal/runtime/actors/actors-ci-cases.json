@@ -55,7 +55,8 @@
     "TestAnUnansweredStartHandsItsStopOrderAStopToSendAgain",
     "TestACodexResumeIntoANewActorIsRefusedAsOnANewVolume",
     "TestUnansweredReportsReadTheRoleLaunchersToldCount",
-    "TestACommitOriginHoldsHoldsNoCleanupOfItsActor"
+    "TestACommitOriginHoldsHoldsNoCleanupOfItsActor",
+    "TestAProjectReleaseSuspendsEachActorAndKeepsItsVolume"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",
