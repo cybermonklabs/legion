@@ -20,17 +20,19 @@ import (
 // Kind is one kind of thing, answered as a T. Path is the address of its list, and one thing is at
 // Path/{id}. Policy says who may call, what a caller must see and what a write belongs to; the
 // operations take from it what their method needs, and a kind that names no Versions is served under
-// /api/v2 alone. ID is why an id of the kind is no uuid, and Missing the refusal where no thing has
-// the id; the list and the create read neither.
+// /api/v2 alone. Pages is how the list names its next page, for a list whose input embeds a TokenPage.
+// ID is why an id of the kind is no uuid, and Missing the refusal where no thing has the id; the list
+// and the create read neither.
 type Kind[T any] struct {
 	Path    string
 	Policy  routing.Policy
+	Pages   Paging
 	ID      string
 	Missing apicode.Refusal
 }
 
-// Page is the part of a list's input that names a page of it. A list's input embeds routing.Chain, a
-// Page and the filters of its kind.
+// Page is the part of a list's input that names a page of it by its offset. A list's input embeds
+// routing.Chain, a Page or a TokenPage, and the filters of its kind.
 type Page struct {
 	Limit  int `query:"limit" minimum:"0" maximum:"200" default:"50" doc:"The most things that the page holds."`
 	Offset int `query:"offset" minimum:"0" default:"0" doc:"How many things stand before the page."`
@@ -85,15 +87,19 @@ var (
 	badOffset     = apicode.Refusal{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset}
 )
 
-// List declares GET of the kind's address. I is its input, and L its answer: a dispatchwire.Page and
-// what stands beside it. A kind whose policy says how it is read keeps that; any other list writes
+// listBounds is what Page and TokenPage state of limit in their tags.
+var listBounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
+
+// List declares GET of the kind's address. I is its input, and L its answer: a dispatchwire.List, or a
+// dispatchwire.Page where it has no next page, and what stands beside it. A kind whose policy says how it is read keeps that; any other list writes
 // nothing and answers no past time.
 func List[I, L, T any](set *routing.Set, kind Kind[T], text string, refusals ...apicode.Refusal) routing.Operation[I, Answer[L]] {
 	policy := kind.collection()
 	policy.Scope, policy.CrossProject = "", true
 	policy.Read = cmp.Or(policy.Read, routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory})
-	policy.List = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
-	policy.Refusals = slices.Concat([]apicode.Refusal{undeclaredKey, badLimit, badOffset}, refusals)
+	policy.List = listBounds
+	policy.Orders = kind.Pages.Orders
+	policy.Refusals = slices.Concat([]apicode.Refusal{undeclaredKey, badLimit}, kind.Pages.refusals(), refusals)
 	return routing.DeclarePlain(set, routing.Operation[I, Answer[L]]{
 		Huma: huma.Operation{Method: http.MethodGet, Path: kind.Path, Description: text}, Policy: policy,
 	})
