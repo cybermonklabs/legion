@@ -91,7 +91,7 @@ func TestOneFreeSlotFollowsOnlyTheRankDispatchCommitted(t *testing.T) {
 				}
 				return rows
 			}
-			read := admission.ReadTaskAdmission(t.Context(), creationOrder)
+			read := readFixtureTaskAdmission(t, pool, admission, t.Context(), creationOrder)
 
 			apply(read, intake.ControllerTick{})
 			if rows := pending(); len(rows) != 0 || !slices.Equal(slottedKeys(t, pool), []string{holder}) {
@@ -123,7 +123,7 @@ func TestOneFreeSlotFollowsOnlyTheRankDispatchCommitted(t *testing.T) {
 				t.Fatalf("the one free slot was reserved for %+v, want %s alone (committed order %v)",
 					reserved, tc.winner, readTestRank(t, pool, admission).Decision.Committed)
 			}
-			checked, err := admission.ReadTaskGrantChecks(read, reserved)
+			checked, err := readFixtureTaskGrantChecks(t, pool, admission, read, reserved)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -582,6 +582,13 @@ func (q *taskIssueQueue) applyTaskTreeEvidence(ctx context.Context, snapshot dis
 	if fact, err = q.work.withCurrentAncestors(ctx, *recorded, fact); err != nil {
 		return err
 	}
+	if fact.QueuesUnderParent(recorded) {
+		read, err := q.work.readPlacementParents(ctx, *recorded)
+		if err != nil {
+			return err
+		}
+		fact.AncestryReads, fact.Ancestry, fact.AncestryComplete = read.Parents, read.Chain, read.Complete
+	}
 	if change.ParentChanged && !fact.StatusChanged {
 		if !snapshot.PositionalPlan() {
 			fact.Blockers = nil
@@ -645,6 +652,7 @@ func (w *workflowRuntime) withCurrentAncestors(ctx context.Context, member recor
 	}
 	parent := intake.ParentKey(shown.Parent)
 	var chain []string
+	edges := []record.DispatchReading{{Key: member.Key, Project: member.Project, Seq: shown.LastSeq, Parent: record.Carry(parent)}}
 	for ancestor := parent; ancestor != "" && ancestor != member.Key && !slices.Contains(chain, ancestor); {
 		chain = append(chain, ancestor)
 		row, err := w.dispatch.IssueRow(ctx, ancestor)
@@ -654,6 +662,8 @@ func (w *workflowRuntime) withCurrentAncestors(ctx context.Context, member recor
 		if err != nil {
 			return issue, fmt.Errorf("read %s from Dispatch, an ancestor of %s, before its event %d moves it out of its tree: %w", ancestor, member.Key, issue.Seq, err)
 		}
+		edges = append(edges, record.DispatchReading{Key: ancestor, Project: string(claim.ProjectOfKey(ancestor)), Seq: row.LastSeq,
+			Parent: record.Carry(intake.ParentKey(row.Parent))})
 		ancestor = intake.ParentKey(row.Parent)
 	}
 	still := parent == issue.Parent
@@ -666,6 +676,8 @@ func (w *workflowRuntime) withCurrentAncestors(ctx context.Context, member recor
 		w.log.Info("workflow: a Dispatch event's ancestors put a member outside its tree and Dispatch's current chain does not, so the event does not move it",
 			"issue", member.Key, "tree", member.Tree, "seq", issue.Seq, "parent", issue.Parent, "ancestors", issue.Ancestors, "current_parent", parent, "current_chain", chain)
 		issue.Ancestors, issue.AncestorsKnown = nil, false
+	} else {
+		issue.Ancestors, issue.AncestryReads, issue.AncestryComplete = chain, edges, true
 	}
 	return issue, nil
 }
@@ -2480,6 +2492,15 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	}
 	if !snapshot.PositionalPlan() {
 		fact.Blockers = nil
+	}
+	if fact.AdmissionBound() {
+		local, err := q.readTaskIssue(ctx, "read placement before taking the Todo transition", fact.Key)
+		if err != nil {
+			return false, err
+		}
+		if fact.QueuesUnderParent(local) {
+			fact = q.work.prepareAncestry(ctx, make(ancestry), fact)
+		}
 	}
 	records := q.work.records
 	var changed []string

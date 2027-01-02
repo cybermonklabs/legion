@@ -1785,9 +1785,7 @@ func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]
 	if !issue.QueuesUnderParent(recorded) {
 		return issue, nil
 	}
-	chain, err := w.chainOf(ctx, walk, issue.Key, issue.Parent)
-	issue.Ancestry = chain
-	return issue, err
+	return w.prepareAncestry(ctx, walk, issue), nil
 }
 
 func (w *workflowRuntime) prepareRecorded(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, boot bool,
@@ -2103,7 +2101,7 @@ func (w *workflowRuntime) listingAncestry(ctx context.Context, listed []dispatch
 	records := recordsByKey(issues)
 	walk := make(ancestry, len(listed))
 	for _, summary := range listed {
-		walk[summary.Key] = intake.ParentKey(summary.Parent)
+		walk[summary.Key] = parentReading{parent: intake.ParentKey(summary.Parent), seq: summary.LastSeq}
 	}
 	return records, walk, nil
 }
@@ -2111,11 +2109,7 @@ func (w *workflowRuntime) listingAncestry(ctx context.Context, listed []dispatch
 func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, reread bool) (intake.DispatchIssue, error) {
 	walk := ancestry{}
 	if issue.QueuesUnderParent(recorded) {
-		chain, err := w.chainOf(ctx, walk, issue.Key, issue.Parent)
-		if err != nil {
-			return issue, err
-		}
-		issue.Ancestry = chain
+		issue = w.prepareAncestry(ctx, walk, issue)
 	}
 	if !reread || recorded != nil && (storetext.Text(issue.Parent) == intake.ParentKey(recorded.Parent) || recorded.Outdates(record.EventSeq, issue.Seq)) {
 		return issue, nil
@@ -2128,48 +2122,90 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 	}); err != nil {
 		return issue, fmt.Errorf("read the queued roots whose chain holds %s: %w", issue.Key, err)
 	}
-	if len(roots) != 0 && recorded != nil {
-		walk[issue.Key] = issue.Parent
-	}
-	for i := range roots {
-		root := &roots[i]
-		chain, err := w.chainOf(ctx, walk, root.Key, intake.ParentKey(root.Parent))
-		if err != nil {
-			w.log.Warn("workflow: a queued root's Dispatch chain was not read again, so its record keeps the one it has",
-				"root", root.Key, "event", issue.Key, "ancestry", root.Ancestry, "error", err)
-			continue
-		}
-		if slices.Equal(storetext.Strings(chain), root.Ancestry) {
-			continue
-		}
-		if issue.Reread == nil {
-			issue.Reread = map[string][]string{}
-		}
-		issue.Reread[root.Key] = chain
-	}
+	issue.Reread = w.readQueuedRootParents(ctx, walk, roots)
 	return issue, nil
 }
 
-type ancestry map[string]string
+func (w *workflowRuntime) readQueuedRootParents(ctx context.Context, walk ancestry, roots []record.Issue) map[string]intake.AncestryRead {
+	if len(roots) == 0 {
+		return nil
+	}
+	reads := make(map[string]intake.AncestryRead, len(roots))
+	for i := range roots {
+		root := &roots[i]
+		reads[root.Key] = intake.AncestryRead{}
+		shown, err := w.dispatch.IssueRow(ctx, root.Key)
+		if err != nil {
+			w.log.Warn("workflow: cannot read the queued root's current parent", "root", root.Key, "error", err)
+			continue
+		}
+		if shown.Key != root.Key || shown.Project != root.Project || shown.Status == "" || record.OutOfWorkflow(shown.Status) ||
+			claim.IsTreeRoot(root.Key, root.Tree) && !shown.HandedOver {
+			continue
+		}
+		reads[root.Key] = w.readAncestry(ctx, walk, root.Key, root.Project, intake.ParentKey(shown.Parent), shown.LastSeq)
+	}
+	return reads
+}
+
+func (w *workflowRuntime) prepareAncestry(ctx context.Context, walk ancestry, issue intake.DispatchIssue) intake.DispatchIssue {
+	read := w.readAncestry(ctx, walk, issue.Key, string(claim.ProjectOfKey(issue.Key)), issue.Parent, issue.Seq)
+	issue.Ancestry, issue.AncestryReads, issue.AncestryComplete = read.Chain, read.Parents, read.Complete
+	return issue
+}
+
+func (w *workflowRuntime) readAncestry(ctx context.Context, walk ancestry, key, project, parent string, seq int64) intake.AncestryRead {
+	chain, err := w.chainOf(ctx, walk, key, parent)
+	if err != nil {
+		w.log.Warn("workflow: cannot read the Dispatch chain", "issue", key, "error", err)
+	}
+	return intake.AncestryRead{
+		Seq: seq, Parent: parent, Chain: chain, Complete: err == nil,
+		Parents: walk.readingsOf(key, project, parent, seq, chain),
+	}
+}
+
+type parentReading struct {
+	parent string
+	seq    int64
+}
+
+type ancestry map[string]parentReading
+
+func (walk ancestry) readingsOf(key, project, parent string, seq int64, chain []string) []record.DispatchReading {
+	reads := make([]record.DispatchReading, 1, len(chain)+1)
+	reads[0] = record.DispatchReading{Key: key, Project: project, Seq: seq, Parent: record.Carry(parent)}
+	for _, ancestor := range chain {
+		edge := walk[ancestor]
+		reads = append(reads, record.DispatchReading{Key: ancestor, Project: project, Seq: edge.seq, Parent: record.Carry(edge.parent)})
+	}
+	return reads
+}
 
 func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, parent string) ([]string, error) {
 	project := claim.ProjectOfKey(key)
 	var chain []string
-	for ancestor := parent; ancestor != "" && ancestor != key && !slices.Contains(chain, ancestor); {
+	for ancestor := parent; ancestor != ""; {
 		if !claim.KeyOfProject(project, ancestor) {
 			break
+		}
+		if ancestor == key || slices.Contains(chain, ancestor) {
+			return chain, fmt.Errorf("the prepared Dispatch ancestry of %s repeats %s", key, ancestor)
 		}
 		chain = append(chain, ancestor)
 		next, ok := walk[ancestor]
 		if !ok {
 			shown, err := w.dispatch.IssueRow(ctx, ancestor)
 			if err != nil {
-				return nil, fmt.Errorf("read %s from Dispatch, an ancestor of %s: %w", ancestor, key, err)
+				return chain[:len(chain)-1], fmt.Errorf("read %s from Dispatch, an ancestor of %s: %w", ancestor, key, err)
 			}
-			next = intake.ParentKey(shown.Parent)
+			if shown.Key != ancestor || shown.LastSeq <= 0 {
+				return chain[:len(chain)-1], fmt.Errorf("Dispatch did not return a current row for ancestor %s of %s", ancestor, key)
+			}
+			next = parentReading{parent: intake.ParentKey(shown.Parent), seq: shown.LastSeq}
 			walk[ancestor] = next
 		}
-		ancestor = next
+		ancestor = next.parent
 	}
 	return chain, nil
 }

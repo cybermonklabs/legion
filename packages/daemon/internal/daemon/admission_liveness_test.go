@@ -68,7 +68,7 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	for _, option := range options {
 		option(r.board)
 	}
-	r.w = &workflowRuntime{pool: pool, admission: a, dispatch: r.board, dispatchProject: livenessProject, bootID: "liveness",
+	r.w = &workflowRuntime{pool: pool, records: records, admission: a, dispatch: r.board, dispatchProject: livenessProject, bootID: "liveness",
 		log: logger, rankClock: clock, owedPasses: newOwedPassTimer(),
 		handlers: append([]intake.Handler{factCount{&r.facts}}, admit.Handlers(records, livenessProject, engine, a)...)}
 	r.w.owedPasses.clock = clock

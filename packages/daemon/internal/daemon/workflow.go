@@ -531,6 +531,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 				return nil, nil, fmt.Errorf("prepare the repository of %s for admission: %w", summary.Key, err)
 			}
 			fact.Ancestry, fact.RepositoryRead = prepared.Ancestry, prepared.RepositoryRead
+			fact.AncestryReads, fact.AncestryComplete = prepared.AncestryReads, prepared.AncestryComplete
 			fact.RepositoryRefusal, fact.RepositoryRefusalKind = prepared.RepositoryRefusal, prepared.RepositoryRefusalKind
 			fact.PreparedAgainst = prepared.PreparedAgainst
 			if recorded := records[summary.Key]; recorded != nil {

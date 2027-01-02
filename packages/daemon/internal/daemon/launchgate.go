@@ -105,16 +105,46 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		}
 	}
 	if issue.Readmitted() == nil && issue.Phase == phase.Admitted && c.ServingGeneration == 0 {
-		stopped, native, err := firstArchitectAdmissionStopped(ctx, w.taskIssues.client, *issue, w.clockNow())
+		var client dispatch.TaskIssueClient
+		if w.taskIssues != nil {
+			client = w.taskIssues.client
+		}
+		stopped, native, revision, err := firstArchitectAdmissionStopped(ctx, client, *issue, w.clockNow())
 		if err != nil {
 			return fmt.Errorf("start the architect of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 		}
 		if stopped {
 			return fmt.Errorf("Dispatch no longer allows the architect of %s to start: %w", c.Issue, supervise.ErrLaunchWaits)
 		}
+		var parents intake.AncestryRead
+		if client != nil {
+			row, err := w.readPlacementIssue(ctx, *issue)
+			if err != nil {
+				return fmt.Errorf("read parentage before starting the architect of %s: %w: %w", issue.Key, supervise.ErrLaunchWaits, err)
+			}
+			if native && row.LastSeq != revision {
+				return fmt.Errorf("the architect of %s waits for a matching Dispatch eligibility and parentage revision (workflow %d, parentage %d): %w",
+					issue.Key, revision, row.LastSeq, supervise.ErrLaunchWaits)
+			}
+			if !native && (!row.HandedOver || row.Status == "" || record.OutOfWorkflow(row.Status)) {
+				return fmt.Errorf("Dispatch no longer allows the architect of %s to start: %w", issue.Key, supervise.ErrLaunchWaits)
+			}
+			parents = w.readAncestry(ctx, make(ancestry), issue.Key, issue.Project, intake.ParentKey(row.Parent), row.LastSeq)
+		}
 		w.admissionWaits.Store(issue.Key, c.Token)
 		allowed, err := store.ReadOnly(ctx, w.pool, "read the architect's current local admission",
 			func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				if client != nil {
+					current, err := w.records.Issue(ctx, tx, c.Issue)
+					if err != nil || current == nil || current.StoppedBy != "" ||
+						current.Tree != issue.Tree || current.Generation != issue.Generation || c.Tree != "" && current.Tree != c.Tree {
+						return false, err
+					}
+					stands, err := w.placementParentsCurrent(ctx, tx, *current, parents)
+					if err != nil || !stands {
+						return false, err
+					}
+				}
 				var allowed bool
 				err := tx.QueryRow(ctx, `select stopped_by = '' and (
 					not $2 or exists (select 1 from slots where issue = issues.key) or
@@ -131,12 +161,12 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		w.admissionWaits.CompareAndDelete(issue.Key, c.Token)
 		return nil
 	}
-	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) || issue.ClosedOnChecksAt == nil || c.ServingGeneration == issue.Generation {
+	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		return nil
 	}
 	readmission := issue.Readmitted()
-	if readmission == nil {
-		return nil
+	if issue.ClosedOnChecksAt == nil || c.ServingGeneration == issue.Generation || readmission == nil {
+		return w.checkRootArchitectStart(ctx, *issue)
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return fmt.Errorf("readmission no longer holds for root %s: %w", c.Issue, supervise.ErrLaunchWaits)
@@ -180,6 +210,42 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		return fmt.Errorf("readmission was superseded for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	return nil
+}
+
+func (w *workflowRuntime) checkRootArchitectStart(ctx context.Context, issue record.Issue) error {
+	if w.taskIssues == nil || w.taskIssues.client == nil {
+		return nil
+	}
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return fmt.Errorf("the architect of %s is no longer its own root architect: %w", issue.Key, supervise.ErrLaunchWaits)
+	}
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue.Key)
+	olderWire := dispatch.NoRouteAtV2(err)
+	if err != nil && !olderWire {
+		return fmt.Errorf("read Dispatch eligibility before starting the architect of %s: %w: %w", issue.Key, supervise.ErrLaunchWaits, err)
+	}
+	row, err := w.readPlacementIssue(ctx, issue)
+	if err != nil {
+		return fmt.Errorf("read Dispatch placement before starting the architect of %s: %w: %w", issue.Key, supervise.ErrLaunchWaits, err)
+	}
+	if !olderWire && (snapshot.Issue != row.Key || snapshot.Project != row.Project || snapshot.Revision != row.LastSeq ||
+		snapshot.Status != row.Status || snapshot.Labeled != row.HandedOver) {
+		return fmt.Errorf("the architect of %s waits for matching Dispatch eligibility and placement: %w", issue.Key, supervise.ErrLaunchWaits)
+	}
+	if row.HandedOver && row.Status != "" && !record.OutOfWorkflow(row.Status) &&
+		(olderWire || snapshot.Open && (snapshot.Lifecycle == nil || snapshot.Lifecycle.Holding == nil)) {
+		return nil
+	}
+	if record.AcceptedStatus(row.Status) {
+		holds, err := w.retroWakeHolds(ctx, issue.Key)
+		if err != nil {
+			return fmt.Errorf("check the retro wake of the architect of %s: %w: %w", issue.Key, supervise.ErrLaunchWaits, err)
+		}
+		if holds {
+			return nil
+		}
+	}
+	return fmt.Errorf("Dispatch no longer allows the architect of %s to start: %w", issue.Key, supervise.ErrLaunchWaits)
 }
 
 func (w *workflowRuntime) stoppedFromAbove(ctx context.Context, root string, after, through int64) (bool, error) {

@@ -70,7 +70,7 @@ func TestATreeWithNoDesignGateRowGoesThroughWhenItsGateIsOffOrDispatchShowsTheAp
 			var issues []record.Issue
 			var slots []record.Slot
 			var facts record.LineFacts
-			ctx := admission.ReadTaskAdmission(t.Context(), []string{root, member})
+			ctx := readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{root, member})
 			if err := store.TransactScoped(ctx, testpg.ForProject(pool), "read the admission line", treelock.Exclusive(),
 				func(ctx context.Context, tx pgx.Tx) error {
 					var err error

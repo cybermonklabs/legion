@@ -294,6 +294,20 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
 		}
 	}
+	preparedParents := make(map[string]bool)
+	for _, fact := range candidates {
+		preparedParents[fact.Key] = len(fact.AncestryReads) != 0
+	}
+	for _, fact := range retained {
+		preparedParents[fact.Key] = len(fact.AncestryReads) != 0
+	}
+	var queued []record.Issue
+	for key := range keys {
+		if issue := records[key]; issue != nil && !preparedParents[key] && needsAdmissionParents(*issue) {
+			queued = append(queued, *issue)
+		}
+	}
+	ctx = admit.WithQueuedRootReads(ctx, w.readQueuedRootParents(ctx, ancestry, queued))
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
 	ctx, err = w.readTaskGrantChecks(ctx)
 	if err != nil {
@@ -584,7 +598,17 @@ func (w *workflowRuntime) readTaskGrantChecks(ctx context.Context) (context.Cont
 	if err != nil {
 		return ctx, err
 	}
-	return w.admission.ReadTaskGrantChecks(ctx, reservations)
+	ctx, advanced, err := w.admission.ReadTaskGrantChecks(ctx, reservations)
+	if err != nil || len(advanced) == 0 {
+		return ctx, err
+	}
+	checked := make([]record.Issue, 0, len(advanced))
+	for _, r := range reservations {
+		if advanced[r.Issue] != 0 {
+			checked = append(checked, record.Issue{Key: r.Issue, Project: r.Project, Tree: r.Tree})
+		}
+	}
+	return admit.WithQueuedRootReads(ctx, w.readQueuedRootParents(ctx, make(ancestry), checked)), nil
 }
 
 func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
@@ -801,11 +825,96 @@ func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.
 	return fact, fact.LabelSetByPerson(), nil
 }
 
+func (w *workflowRuntime) readPlacementParents(ctx context.Context, issue record.Issue) (intake.AncestryRead, error) {
+	row, err := w.readPlacementIssue(ctx, issue)
+	if err != nil {
+		return intake.AncestryRead{}, err
+	}
+	return w.readAncestry(ctx, make(ancestry), issue.Key, issue.Project, intake.ParentKey(row.Parent), row.LastSeq), nil
+}
+
+func (w *workflowRuntime) readPlacementIssue(ctx context.Context, issue record.Issue) (dispatch.Issue, error) {
+	row, err := w.dispatch.IssueRow(ctx, issue.Key)
+	if err != nil {
+		return dispatch.Issue{}, err
+	}
+	if row.Key != issue.Key || row.Project != issue.Project || row.LastSeq < issue.LastDispatchSeq || row.LastSeq <= 0 {
+		return dispatch.Issue{}, fmt.Errorf("Dispatch has not shown the current state of %s at revision %d", issue.Key, issue.LastDispatchSeq)
+	}
+	return row, nil
+}
+
+func (w *workflowRuntime) placementParentsCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, read intake.AncestryRead) (bool, error) {
+	if !read.Complete || read.Seq < issue.LastDispatchSeq || read.Parent != intake.ParentKey(issue.Parent) ||
+		issue.Key != issue.Tree && !slices.Contains(read.Chain, issue.Tree) {
+		return false, nil
+	}
+	return w.records.CheckDispatchParentReads(ctx, tx, read.Parents)
+}
+
+var errReservedParentageUnread = errors.New("the reserved status write waits for current Dispatch parentage")
+
+func (w *workflowRuntime) checkAdmissionMoveParentage(ctx context.Context, r record.SlotReservation) (bool, error) {
+	before, err := w.recordOf(ctx, r.Issue)
+	if err != nil {
+		return false, err
+	}
+	if before == nil || before.Tree != r.Tree || before.Generation != r.Generation || before.StoppedBy != "" {
+		return false, nil
+	}
+	if before.Phase != phase.Admitted || before.Readmitted() != nil {
+		return true, nil
+	}
+	read, err := w.readPlacementParents(ctx, *before)
+	if err != nil {
+		return false, err
+	}
+	if !read.Complete || read.Seq < max(r.Revision, r.LocalRevision) {
+		return false, errReservedParentageUnread
+	}
+	return store.ReadOnly(ctx, w.pool, "check the parentage of the reserved issue before its status write", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		issue, err := w.records.Issue(ctx, tx, r.Issue)
+		if err != nil || issue == nil || issue.StoppedBy != "" || issue.Tree != before.Tree || issue.Generation != before.Generation {
+			return false, err
+		}
+		var reserved bool
+		if err := tx.QueryRow(ctx, `select exists (select from admission_slot_reservations where issue = $1 and id = $2::uuid)`,
+			r.Issue, r.ID).Scan(&reserved); err != nil || !reserved {
+			return false, err
+		}
+		if read.Seq < issue.LastDispatchSeq {
+			return false, errReservedParentageUnread
+		}
+		current, err := w.records.CheckDispatchParentReads(ctx, tx, read.Parents)
+		if err != nil {
+			return false, err
+		}
+		if !current {
+			return false, errReservedParentageUnread
+		}
+		if read.Parent != intake.ParentKey(issue.Parent) || issue.Key != issue.Tree && !slices.Contains(read.Chain, issue.Tree) {
+			return false, nil
+		}
+		if issue.Key != issue.Tree || len(read.Chain) == 0 {
+			return true, nil
+		}
+		chain, err := w.engine.Ancestry(ctx, tx, *issue, read.Chain)
+		if err != nil || len(chain) == 0 {
+			return err == nil, err
+		}
+		live, err := record.LiveAncestor(ctx, w.records, tx, issue.Project, chain, w.gatedSteps)
+		return !live, err
+	})
+}
+
 func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
 	if !r.MoveToActive {
 		return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, false)
 	}
 	if r.LocalRevision > r.Revision {
+		if allowed, err := w.checkAdmissionMoveParentage(ctx, r); err != nil || !allowed {
+			return 0, err
+		}
 		return moveToActive(ctx, client, r)
 	}
 	var revision int64
@@ -814,11 +923,14 @@ func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatc
 		Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
 			Operation: "legion:admission:" + r.ID},
 		RetakesSameWrite: true,
-		Send: func(asker record.OwnWriteAsker, _ bool) (bool, error) {
+		Send: func(asker record.OwnWriteAsker, recorded bool) (bool, error) {
 			if w.beforeAdmissionMove != nil {
 				if err := w.beforeAdmissionMove(ctx, asker.Issue, asker.Operation); err != nil {
 					return false, err
 				}
+			}
+			if allowed, err := w.checkAdmissionMoveParentage(ctx, r); err != nil || !allowed {
+				return recorded, err
 			}
 			var err error
 			revision, err = moveToActive(ctx, client, r)

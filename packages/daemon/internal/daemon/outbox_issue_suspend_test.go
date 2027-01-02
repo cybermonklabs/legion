@@ -918,7 +918,9 @@ func admitTheReenteredChild(t *testing.T, ctx context.Context, pool *store.Pool,
 		}
 		return snapshot, nil
 	}, func(string) {})
-	result, err := intake.ApplyFact(admission.ReadTaskAdmission(ctx, []string{key}), pool, "controller", "tick-after-the-re-entry", intake.ControllerTick{}, engine, admission)
+	keys := []string{key}
+	ctx = admissionFixtureParents(t, admission.ReadTaskAdmission(ctx, keys), pool, keys)
+	result, err := intake.ApplyFact(ctx, pool, "controller", "tick-after-the-re-entry", intake.ControllerTick{}, engine, admission)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("the admission pass after the re-entry of %s = %+v, %v; want it accepted", key, result.Refusal, err)
 	}

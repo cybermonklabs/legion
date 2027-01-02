@@ -196,7 +196,7 @@ func TestAPassThatLeavesAGrantedRootOwesTheNextPass(t *testing.T) {
 			Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
 	}, func(string) {})
 	admission.UseTaskGrantFence(func(context.Context, record.SlotReservation) (int64, error) { return 2, nil })
-	read := admission.ReadTaskAdmission(t.Context(), []string{root})
+	read := readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{root})
 	for _, want := range []int{0, 1} {
 		if err := store.TransactAdmission(read, testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 			return aTick(ctx, tx, admission)

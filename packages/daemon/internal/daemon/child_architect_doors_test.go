@@ -850,7 +850,7 @@ func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
 	if err != nil {
 		r.t.Fatalf("read the rig's issues: %v", err)
 	}
-	views, keys := map[string]dispatch.WorkflowSnapshot{}, []string{}
+	views := map[string]dispatch.WorkflowSnapshot{}
 	for recorded.Next() {
 		var key, parent, status string
 		var generation uint64
@@ -869,14 +869,18 @@ func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
 		if parent != "" {
 			view.Parent = &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/" + key}
 		}
-		views[key], keys = view, append(keys, key)
+		views[key] = view
 	}
 	recorded.Close()
 	if err := recorded.Err(); err != nil {
 		r.t.Fatalf("read the rig's issues: %v", err)
 	}
 	r.views = views
-	return r.admission.ReadTaskAdmission(ctx, keys)
+	checked, err := r.work.readOwedTaskAdmission(ctx)
+	if err != nil {
+		r.t.Fatalf("read the current Dispatch admission and parentage: %v", err)
+	}
+	return checked
 }
 
 // settle pays the admission's owed passes and answers its rank asks, each under the Dispatch

@@ -212,7 +212,7 @@ func TestAMergingIssueStartsItsMerger(t *testing.T) {
 		admission.UseTaskWorkReadiness(func(_ context.Context, view dispatch.WorkflowSnapshot) (bool, error) {
 			return len(view.Tasks) == 1 && view.Tasks[0].Role == "merger" && view.Tasks[0].Ready, nil
 		})
-		ctx := admission.ReadTaskAdmission(t.Context(), []string{root, key})
+		ctx := readFixtureTaskAdmission(t, pool, admission, t.Context(), []string{root, key})
 		if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
 			return err

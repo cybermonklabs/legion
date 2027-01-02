@@ -42,12 +42,12 @@ func TestAnAdmissionCrashAfterTheGrantGivesOneArchitectAndNoSecondGrant(t *testi
 	}
 	pass := func(admission *Admission) {
 		t.Helper()
-		read := admission.ReadTaskAdmission(ctx, []string{key})
+		read := readFixtureTaskAdmission(t, pool, admission, ctx, []string{key})
 		pending, err := store.ReadOnly(ctx, pool, "read pending admission slots", record.NewStore().SlotReservations)
 		if err != nil {
 			t.Fatal(err)
 		}
-		checked, err := admission.ReadTaskGrantChecks(read, pending)
+		checked, err := readFixtureTaskGrantChecks(t, pool, admission, read, pending)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +73,7 @@ func TestAnAdmissionCrashAfterTheGrantGivesOneArchitectAndNoSecondGrant(t *testi
 	if err != nil || len(first) != 1 {
 		t.Fatalf("the first pass stored the reservations %+v (%v), want one", first, err)
 	}
-	if _, err := restart().ReadTaskGrantChecks(ctx, first); err != nil || len(granted) != 1 {
+	if _, err := readFixtureTaskGrantChecks(t, pool, restart(), ctx, first); err != nil || len(granted) != 1 {
 		t.Fatalf("Dispatch was asked %d times (%v), want once before the crash", len(granted), err)
 	}
 

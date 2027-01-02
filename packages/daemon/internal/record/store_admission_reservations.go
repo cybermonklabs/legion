@@ -14,6 +14,8 @@ type SlotReservation struct {
 	Slot
 	ID            string
 	Project       string
+	Tree          string
+	Generation    uint64
 	Revision      int64
 	LocalRevision int64
 	MoveToActive  bool
@@ -24,20 +26,23 @@ func (s *Postgres) SlotReservations(ctx context.Context, tx pgx.Tx) ([]SlotReser
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select r.id::text, i.project, r.issue, r.slot_index, r.reserved_at,
-		r.dispatch_revision, i.last_dispatch_seq, r.move_to_active
+		r.dispatch_revision, i.last_dispatch_seq, r.move_to_active, r.tree, r.generation
 		from admission_slot_reservations r join issues i on i.key = r.issue order by r.slot_index`)
 	if err != nil {
 		return nil, fmt.Errorf("read admission slot reservations: %w", err)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SlotReservation, error) {
 		var r SlotReservation
-		err := row.Scan(&r.ID, &r.Project, &r.Issue, &r.Index, &r.AdmittedAt, &r.Revision, &r.LocalRevision, &r.MoveToActive)
+		var generation int64
+		err := row.Scan(&r.ID, &r.Project, &r.Issue, &r.Index, &r.AdmittedAt, &r.Revision, &r.LocalRevision, &r.MoveToActive, &r.Tree, &generation)
+		r.Generation = uint64(generation)
 		return r, err
 	})
 }
 
 func (s *Postgres) ReserveAdmissionSlot(ctx context.Context, tx pgx.Tx, issue Issue, slot Slot, revision int64, moveToActive bool) (SlotReservation, error) {
-	r := SlotReservation{Slot: slot, Project: issue.Project, Revision: revision, LocalRevision: issue.LastDispatchSeq, MoveToActive: moveToActive}
+	r := SlotReservation{Slot: slot, Project: issue.Project, Revision: revision, LocalRevision: issue.LastDispatchSeq,
+		MoveToActive: moveToActive, Tree: issue.Tree, Generation: issue.Generation}
 	err := tx.QueryRow(ctx, `insert into admission_slot_reservations
 		(issue, tree, generation, dispatch_revision, move_to_active, slot_index, reserved_at)
 		values ($1, $2, $3, $4, $5, $6, $7) returning id::text, reserved_at`,

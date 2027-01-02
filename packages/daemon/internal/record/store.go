@@ -156,7 +156,7 @@ var rootsBeneathSQL builtSQL = `with recursive below as (
 		select ` + issueColumns + ` from issues where project = $1 and key = tree and key in (select key from below) order by key`
 
 var queuedRootsUnderSQL builtSQL = "select " + issueColumns + ` from issues
-		where status = 'todo' and handed_over and key = tree and $1 = any(ancestry)
+		where status = 'todo' and handed_over and key = tree and (parent = $1 or $1 = any(ancestry))
 		order by key`
 
 var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues

@@ -4344,7 +4344,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 			if (!found || !machine.Claim().Launched()) && ordinaryFirstArchitectStart(issue, payload) {
-				stopped, _, err := firstArchitectAdmissionStopped(ctx, r.dispatch, issue, r.now())
+				stopped, _, _, err := firstArchitectAdmissionStopped(ctx, r.dispatch, issue, r.now())
 				if err != nil {
 					return err
 				}
@@ -4840,36 +4840,37 @@ func ordinaryFirstArchitectStart(issue record.Issue, payload record.SuperviseReq
 		!payload.AfterSignOff && payload.RetroRun == 0
 }
 
-func firstArchitectAdmissionStopped(ctx context.Context, client any, issue record.Issue, now time.Time) (stopped, native bool, err error) {
+func firstArchitectAdmissionStopped(ctx context.Context, client any, issue record.Issue, now time.Time) (stopped, native bool, revision int64, err error) {
 	reader, ok := client.(interface {
 		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
 	})
 	if !ok {
-		return false, false, nil
+		return false, false, 0, nil
 	}
 	current, err := reader.WorkflowSnapshot(ctx, issue.Key)
 	switch {
 	case dispatch.NoRouteAtV2(err):
-		return false, false, nil
+		return false, false, 0, nil
 	case dispatch.Missing(err):
-		return true, true, nil
+		return true, true, 0, nil
 	case err != nil:
-		return false, false, fmt.Errorf("check admission before the first architect starts for %s: %w", issue.Key, err)
+		return false, false, 0, fmt.Errorf("check admission before the first architect starts for %s: %w", issue.Key, err)
 	}
 	if current.Issue != issue.Key || current.Project != issue.Project {
-		return false, false, fmt.Errorf("received workflow %s in %s for the first architect of %s in %s",
+		return false, false, 0, fmt.Errorf("received workflow %s in %s for the first architect of %s in %s",
 			current.Issue, current.Project, issue.Key, issue.Project)
 	}
-	if !current.Open || !current.Labeled || record.OutOfWorkflow(current.Status) {
-		return true, true, nil
+	if !current.Open || !current.Labeled || record.OutOfWorkflow(current.Status) ||
+		current.Lifecycle != nil && current.Lifecycle.Holding != nil {
+		return true, true, current.Revision, nil
 	}
 	if current.Revision < issue.LastDispatchSeq || current.Status == "todo" || current.Status == "" {
-		return false, true, wait.Routine(wait.Errorf("the first architect of %s is awaiting current Dispatch admission", issue.Key))
+		return false, true, current.Revision, wait.Routine(wait.Errorf("the first architect of %s is awaiting current Dispatch admission", issue.Key))
 	}
 	if awaitingIssueAnswer(current, now) {
-		return false, true, wait.Routine(wait.Errorf("the architect of %s is waiting on its declared ask", issue.Key))
+		return false, true, current.Revision, wait.Routine(wait.Errorf("the architect of %s is waiting on its declared ask", issue.Key))
 	}
-	return false, true, nil
+	return false, true, current.Revision, nil
 }
 
 func childArchitectFirstStart(issue record.Issue, payload record.SuperviseRequest) bool {

@@ -39,6 +39,57 @@ type DispatchReport struct {
 
 func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }
 
+type AncestryRead struct {
+	Seq      int64
+	Parent   string
+	Chain    []string
+	Parents  []record.DispatchReading
+	Complete bool
+}
+
+// KeepNewerParent preserves the recorded parent without consuming the other fields of a Dispatch fact.
+func (f DispatchIssue) KeepNewerParent(ctx context.Context, tx pgx.Tx, records record.Store, stored *record.Issue) (DispatchIssue, error) {
+	var parent string
+	var storedAncestry []string
+	if stored != nil {
+		parent, storedAncestry = ParentKey(stored.Parent), stored.Ancestry
+	}
+	if f.Seq == 0 {
+		return f, nil
+	}
+	if len(f.AncestryReads) != 0 {
+		held, current, err := records.PutDispatchParentReads(ctx, tx, f.AncestryReads)
+		if err != nil {
+			return f, err
+		}
+		if !current && f.AncestryComplete && f.AncestorsKnown && stored != nil && stored.Tree != stored.Key && stored.StoppedBy == "" {
+			return f, fmt.Errorf("the tree leave of %s at sequence %d needs its current Dispatch chain", f.Key, f.Seq)
+		}
+		f.AncestryComplete = f.AncestryComplete && current
+		if held.Seq > 0 && held.Parent != f.Parent {
+			f.Parent, f.ParentKnown = held.Parent, true
+			f.Ancestors, f.AncestorsKnown = nil, false
+		}
+		if !f.AncestryComplete {
+			f.Ancestry, f.Ancestors, f.AncestorsKnown = nil, nil, false
+			if f.Parent == parent {
+				f.Ancestry = storedAncestry
+			}
+		}
+		return f, nil
+	}
+	held, err := records.DispatchParent(ctx, tx, f.Key)
+	if err != nil || held.Seq == 0 || held.Seq < f.Seq || held.Seq == f.Seq && held.Parent == f.Parent {
+		return f, err
+	}
+	f.Parent, f.ParentKnown, f.Ancestry = held.Parent, true, nil
+	f.Ancestors, f.AncestorsKnown = nil, false
+	if held.Parent == parent {
+		f.Ancestry = storedAncestry
+	}
+	return f, nil
+}
+
 type DispatchIssue struct {
 	Key          string
 	CreatedAt    time.Time
@@ -93,9 +144,11 @@ type DispatchIssue struct {
 
 	PreparedAgainst string
 
-	Ancestry []string
+	Ancestry         []string
+	AncestryReads    []record.DispatchReading
+	AncestryComplete bool
 
-	Reread map[string][]string
+	Reread map[string]AncestryRead
 
 	ClaimedBy  string
 	ClaimKnown bool
@@ -225,8 +278,8 @@ func (i DispatchIssue) AdmissionBound() bool {
 }
 
 func (i DispatchIssue) QueuesUnderParent(recorded *record.Issue) bool {
-	return i.Status == "todo" && i.HandedOver && i.Parent != "" &&
-		(recorded == nil || claim.IsTreeRoot(recorded.Key, recorded.Tree))
+	return i.Status == "todo" && (recorded == nil && (i.HandedOver || i.UnderParentOfItsProject()) ||
+		recorded != nil && i.HandedOver && claim.IsTreeRoot(recorded.Key, recorded.Tree))
 }
 
 func ParentKey(parent *string) string { return deref(parent) }
@@ -1937,6 +1990,7 @@ func deliveredInPlace(view DispatchIssue) (Fact, bool, int64, error) {
 	}
 	delivered := *view.Delivered
 	delivered.Ancestry, delivered.Reread, delivered.PreparedAgainst = view.Ancestry, view.Reread, view.PreparedAgainst
+	delivered.AncestryReads, delivered.AncestryComplete = view.AncestryReads, view.AncestryComplete
 	if strings.EqualFold(delivered.ResolvedRepo, view.ResolvedRepo) {
 		delivered.RepositoryRead, delivered.RepositoryRefusal, delivered.RepositoryRefusalKind =
 			view.RepositoryRead, view.RepositoryRefusal, view.RepositoryRefusalKind

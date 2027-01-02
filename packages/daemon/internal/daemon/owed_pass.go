@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -189,23 +190,35 @@ func (w *workflowRuntime) applyAdmissionFact(ctx context.Context, source, eventI
 }
 
 func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Context, error) {
-	if w.taskIssues == nil {
+	if w.taskIssues == nil && w.dispatch == nil {
 		return ctx, nil
 	}
+	var queued []record.Issue
+	retrying := w.admission.QueuedParentReadsOwed()
 	keys, err := store.ReadOnly(ctx, w.pool, "read the issues of the owed admission pass", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		live, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return nil, err
 		}
+		var keys map[string]struct{}
+		if w.taskIssues != nil {
+			keys = make(map[string]struct{}, len(live))
+		}
+		for _, issue := range live {
+			if w.taskIssues != nil && !record.OutOfWorkflow(issue.Status) {
+				keys[issue.Key] = struct{}{}
+			}
+			if needsAdmissionParents(issue) &&
+				(w.taskIssues != nil || issue.Key == issue.Tree && (issue.Parent != nil || slices.Contains(retrying, issue.Key))) {
+				queued = append(queued, issue)
+			}
+		}
+		if w.taskIssues == nil {
+			return nil, nil
+		}
 		listed, err := w.records.DispatchIssues(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return nil, err
-		}
-		keys := make(map[string]struct{}, len(live))
-		for _, issue := range live {
-			if !record.OutOfWorkflow(issue.Status) {
-				keys[issue.Key] = struct{}{}
-			}
 		}
 		for _, row := range listed {
 			fact := intake.DispatchIssue{
@@ -220,7 +233,18 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 	if err != nil {
 		return ctx, err
 	}
+	if w.dispatch != nil {
+		ctx = admit.WithQueuedRootReads(ctx, w.readQueuedRootParents(ctx, make(ancestry), queued))
+	}
 	return w.admission.ReadTaskAdmission(ctx, keys), nil
+}
+
+func needsAdmissionParents(issue record.Issue) bool {
+	if issue.StoppedBy != "" || issue.Key == issue.Tree && !issue.HandedOver {
+		return false
+	}
+	return issue.Status == "todo" && (issue.Key == issue.Tree || issue.Phase == phase.Admitted) ||
+		issue.Status == "in_progress" && issue.Phase == phase.Admitted
 }
 
 func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {

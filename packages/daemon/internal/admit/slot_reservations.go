@@ -14,10 +14,10 @@ import (
 
 type taskGrantChecksKey struct{}
 
-// ReadTaskGrantChecks checks persisted reservations before an admission transaction opens.
-func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []record.SlotReservation) (context.Context, error) {
+// ReadTaskGrantChecks checks persisted reservations and returns the issues whose status write landed.
+func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []record.SlotReservation) (context.Context, map[string]int64, error) {
 	if a.taskGrantCurrent == nil || len(reservations) == 0 {
-		return ctx, nil
+		return ctx, nil, nil
 	}
 	checked := make(map[string]int64, len(reservations))
 	advanced := make(map[string]int64)
@@ -29,7 +29,7 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 		revision, err := a.taskGrantCurrent(ctx, reservation)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx, ctx.Err()
+				return ctx, nil, ctx.Err()
 			}
 			a.log.Warn("could not check the Dispatch revision of a reserved slot", "issue", reservation.Issue, "error", err)
 			continue
@@ -52,7 +52,7 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 			}
 		}
 	}
-	return context.WithValue(ctx, taskGrantChecksKey{}, checked), nil
+	return context.WithValue(ctx, taskGrantChecksKey{}, checked), advanced, nil
 }
 
 func (a *operation) projectCheckedPromotions(ctx context.Context, issues []record.Issue, pending slotReservations) ([]record.Issue, map[string]record.Issue) {
