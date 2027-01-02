@@ -402,8 +402,7 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	if prev != nil && prev.Tmux != nil && spec.AgentProgram != "" && r.knewNoConversation(*prev) {
 		return runtime.Locator{}, runtime.ErrSessionFileMissing
 	}
-	takenOver := prev != nil && r.foreign(*prev)
-	if prev != nil && !takenOver {
+	if prev != nil {
 		if err := r.awaitGone(ctx, *prev); err != nil {
 			return runtime.Locator{}, err
 		}

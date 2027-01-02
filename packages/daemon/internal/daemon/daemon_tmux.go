@@ -267,7 +267,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		Executable:              func() (string, error) { return paneLegion, nil },
 	}
 	if block := cfg.Runtime.Tmux; block != nil {
-		opts.PaneEnv, opts.PiConfigFiles, opts.TakeOver = block.PaneEnv, block.PiConfigFiles, block.TakeOver
+		opts.PaneEnv, opts.PiConfigFiles = block.PaneEnv, block.PiConfigFiles
 	}
 	opts.ExperimentVariants = experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	return opts

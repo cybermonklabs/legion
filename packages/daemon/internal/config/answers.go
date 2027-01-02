@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	answersKey    = "answers"
-	routesFileKey = answersKey + ".routes_file"
-	webSearchKey  = answersKey + ".web_search"
+	answersKey           = "answers"
+	routesFileKey        = answersKey + ".routes_file"
+	conversationStoreKey = answersKey + ".conversation_store"
+	webSearchKey         = answersKey + ".web_search"
 )
 
 type AnswerProvider string
@@ -111,6 +112,8 @@ type answersFile struct {
 	prices       map[string]AnswerPrice
 	bounds       AnswerBounds
 	webSearch    *AnswerWebSearch
+	storeSet     bool
+	dsnFile      string
 }
 
 type providerKey struct {
@@ -145,6 +148,12 @@ func readAnswers(value *yaml.Node, key string) (*answersFile, error) {
 	}
 	if read.webSearch, err = readAnswerWebSearch(fields["web_search"], key+".web_search", read.providers, read.prices); err != nil {
 		return nil, err
+	}
+	if store := fields["conversation_store"]; store != nil {
+		read.storeSet = true
+		if read.dsnFile, err = readConversationStore(store, key+".conversation_store"); err != nil {
+			return nil, err
+		}
 	}
 	if read.bounds, err = readAnswerBounds(fields["bounds"], key+".bounds"); err != nil {
 		return nil, err
@@ -339,6 +348,17 @@ func readAnswerWebSearch(value *yaml.Node, key string, providers map[AnswerProvi
 	return &AnswerWebSearch{Model: model, PricePerSearch: *price}, nil
 }
 
+func readConversationStore(value *yaml.Node, key string) (dsnFile string, err error) {
+	if value.Kind != yaml.MappingNode {
+		return "", fmt.Errorf("%s must be a mapping", key)
+	}
+	fields, err := describedMembers(value, key, conversationStoreKey)
+	if err != nil {
+		return "", err
+	}
+	return optionalString(fields["dsn_file"], key+".dsn_file")
+}
+
 func readAnswerBounds(value *yaml.Node, key string) (AnswerBounds, error) {
 	bounds := defaultAnswerBounds()
 	if value == nil {
@@ -412,6 +432,10 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 			return err
 		}
 	}
+	store, err := conversationStoreOf(read, cfg.Runtime)
+	if err != nil {
+		return err
+	}
 	off := ""
 	switch {
 	case cfg.DispatchTokenBroker:
@@ -427,7 +451,7 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 		RoutesFile:        routesFile,
 		Providers:         make(map[AnswerProvider]AnswerEndpoint, len(read.providers)),
 		Prices:            read.prices,
-		ConversationStore: ConversationStore{DSNFile: cfg.Runtime.Tmux.SessionDSN()},
+		ConversationStore: store,
 		Bounds:            read.bounds,
 		WebSearch:         read.webSearch,
 	}
@@ -493,6 +517,19 @@ func checkRoutesFile(path string, keys []providerKey) error {
 		return fmt.Errorf("%s is no provider %s names: a key of %s.providers is the name the routes file gives a provider (a key of its providers mapping), since the loop calls only a provider of the agents' routes; remove it, or name the provider as the routes file does", at, routesFileKey, answersKey)
 	}
 	return nil
+}
+
+func conversationStoreOf(read *answersFile, rt Runtime) (ConversationStore, error) {
+	if read.storeSet {
+		if rt.Name == RuntimeActors {
+			return ConversationStore{}, fmt.Errorf("%s is not used under runtime actors yet; remove it", conversationStoreKey)
+		}
+		if rt.Tmux.InDatabase() {
+			return ConversationStore{}, fmt.Errorf("%s is not used under runtime tmux: the daemon reads every conversation from the database %s names; remove it", conversationStoreKey, tmuxSessionDSNFileKey)
+		}
+		return ConversationStore{}, fmt.Errorf("%s is not used under runtime tmux: every conversation is a file on the daemon's own host, which it reads where the pane wrote it; remove it", conversationStoreKey)
+	}
+	return ConversationStore{DSNFile: rt.Tmux.SessionDSN()}, nil
 }
 
 const answersOffWithNoProvider = answersKey + " is set, but the answer loop is off: " + answersKey +

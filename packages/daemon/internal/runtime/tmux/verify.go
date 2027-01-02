@@ -353,9 +353,6 @@ func parseProcStatStartTicks(stat string) (uint64, error) {
 }
 
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
-	if r.foreign(loc) {
-		return r.displacedObservation(loc), nil
-	}
 	if r.isReplacement(loc) {
 		if obs, ended := r.replacementObservation(loc); ended {
 			return obs, nil

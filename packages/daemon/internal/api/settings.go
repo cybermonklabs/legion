@@ -106,7 +106,6 @@ type RuntimeSettings struct {
 type TmuxSettings struct {
 	PaneEnv       []string `json:"pane_env"`
 	PiConfigFiles []string `json:"pi_config_files"`
-	TakeOver      string   `json:"take_over,omitempty"`
 }
 
 type KubernetesSettings struct {
@@ -441,7 +440,7 @@ func tmuxSettingsOf(block *config.Tmux) *TmuxSettings {
 	if block == nil {
 		return nil
 	}
-	return &TmuxSettings{PaneEnv: stringsOf(slices.Sorted(maps.Keys(block.PaneEnv))), PiConfigFiles: stringsOf(block.PiConfigFiles), TakeOver: block.TakeOver}
+	return &TmuxSettings{PaneEnv: stringsOf(slices.Sorted(maps.Keys(block.PaneEnv))), PiConfigFiles: stringsOf(block.PiConfigFiles)}
 }
 
 func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
