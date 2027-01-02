@@ -341,7 +341,8 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     files: ["packages/dispatch/web/src/features/inbox/DonePane.tsx"],
-    reach: "/?show=done, an answered ask opened, an answer's text in Your answers and replies",
+    reach:
+      "/?show=done, an answered ask opened, the text of an answer the card does not show, such as an earlier answer you agreed with, in Your answers and replies",
     record: true,
     rendered: true,
     surface: "answers-answer",
@@ -352,7 +353,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
     ],
     reach:
-      "/?show=done, an answered ask opened, an answer's chosen options in Your answers and replies",
+      "/?show=done, an answered ask opened, the chosen options of an answer the card does not show, such as an earlier answer you agreed with, in Your answers and replies",
     record: true,
     rendered: true,
     surface: "answers-chosen-options",
