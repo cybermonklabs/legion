@@ -3,7 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "dispatchclient",
     srcs = [
+        "client.go",
+        "clock.go",
         "dispatchclient.go",
+        "index.go",
+        "keys.go",
+        "openapi.go",
         "retry.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchclient",
@@ -19,7 +24,6 @@ go_test(
     name = "dispatchclient_test",
     size = "small",
     srcs = [
-        "client_control_test.go",
         "client_test.go",
         "index_test.go",
         "keys_test.go",
