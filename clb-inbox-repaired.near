@@ -1,0 +1,10 @@
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+file keep-program.py c01db513d877117c61af31d716463da2faebb52860dce8f0c615139a73c5b167
+file inbox3.py 7e8f8672f47bf0829e524a6af249a4522c29734aa1aa3e2ac78e829fc86d87df
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_today
+step program today 484557c707175cf9d33324a1f9bddff0db00bd56
+step script keep-program.py keep side=today as=inboxbase
+step program today 5f3ad17f701fa2cb18bb92274fb90775b3f7070c
+step script inbox3.py repaired db=z_own_today side=today beside=inboxbase
+step script inbox3.py was db=z_own_today side=inboxbase
