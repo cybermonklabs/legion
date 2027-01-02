@@ -5,8 +5,6 @@ body: |-
   next heartbeat, up to 90 seconds later by default, and a message of that time could be missing.
   Where Envoy's answer leaves such a topic out, the agent is now told that the session no longer
   follows it. Until now it heard nothing where Envoy gave no reason.
-  A topic that one process of the session left stays ended, also where another process had asked Envoy
-  for it before. Until now the topic could come back without a word to the agent.
 time: 2027-01-02T02:00:00Z
 custom:
   Issue: INFRA-9352
