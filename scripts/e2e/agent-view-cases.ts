@@ -57,6 +57,9 @@ token of the person. Some cases need more:
                                   program (restart, rewind, frozen), replace the computer of the agent (long),
                                   or claim TEXT, which sends TEXT to the agent as another agent and prints the
                                   session of that one (sender)
+  AGENT_VIEW_ROWS_WAIT_FOR        what the program of the agent still needs before the rows of before a new start
+                                  keep their writer, their message and their time: what they lack is then named
+                                  and fails no case (restart, long)
 DIR gets tape.json, which holds what the person did and saw with the time of each. judge reads it again.
 Each run also plants each fault of its case in a copy of the tape, and the judge must see each one.
 
@@ -82,10 +85,10 @@ type Entry =
   | ({ at: number; what: "shown"; viewer: string; steps?: number; first?: number } & Rows);
 type Reply = { body: string; outcome?: unknown };
 type Said<W> = Extract<Entry, { what: W }>;
-type Values = { product: string; word: string; program?: string };
+type Values = { product: string; word: string; program?: string; rowsWaitFor?: string };
 type Tape = { case: string; values: Values; entries: Entry[] };
 type Message = Extract<AgentStreamFrame, { kind: "message" }>;
-type Fault = { name: string; sees: RegExp; plant: (tape: Tape) => Tape };
+type Fault = { name: string; sees: RegExp; plant: (tape: Tape) => Tape; ofRows?: boolean };
 type Case = {
   run: (stage: Stage) => Promise<void>;
   judge: (tape: Tape) => string[];
@@ -960,6 +963,49 @@ const stranger: Case = {
 };
 const strangerText = "A stranger wrote this.";
 
+const sameTime = 2000;
+
+function firstPiece(row: AgentStreamMessage): string | undefined {
+  return pieces(row).find((key) => !key.startsWith("the message "));
+}
+
+function changed(tape: Tape): string[] {
+  const before = said(tape, "shown").find(({ viewer }) => viewer === "before");
+  const old = lasting(before?.rows ?? []).filter(firstPiece);
+  if (!old.some(({ author, dispatchMessageId }) => author?.kind === "user" && dispatchMessageId))
+    return ["UNKNOWN before the start no row of a person has its writer and its message"];
+  return said(tape, "shown")
+    .filter(({ viewer }) => viewer !== "before")
+    .flatMap(({ viewer, rows }) => {
+      const places = new Map<string, AgentStreamMessage[]>();
+      for (const row of lasting(rows))
+        for (const key of new Set(pieces(row))) places.set(key, [...(places.get(key) ?? []), row]);
+      const faults = { writer: [] as string[], message: [] as string[], time: [] as string[] };
+      for (const was of old) {
+        const key = firstPiece(was) ?? "";
+        const is = places.get(key)?.shift();
+        if (!is) continue;
+        const note = (fault: keyof typeof faults, now: string) =>
+          faults[fault].push(`${now}: ${key.replace(/\s+/g, " ").slice(0, 120)}`);
+        const writer = ({ author }: AgentStreamMessage) => `${author?.kind} ${author?.id}`;
+        if (was.author?.kind === "user") {
+          if (writer(is) !== writer(was)) note("writer", writer(is));
+          if (is.dispatchMessageId !== was.dispatchMessageId)
+            note("message", `${is.dispatchMessageId}`);
+        }
+        const moved = Math.round(is.at - was.at);
+        if (Math.abs(moved) > sameTime) note("time", `${moved} ms later`);
+      }
+      return Object.entries(faults).flatMap(([fault, rows]) =>
+        rows.length > 0
+          ? [`${viewer}: after the start ${rows.length} rows have another ${fault}, first ${rows[0]}`]
+          : []
+      );
+    });
+}
+
+const sameRows = (tape: Tape) => (tape.values.rowsWaitFor ? [] : changed(tape));
+
 function kept(tape: Tape): string[] {
   const before = said(tape, "shown").find(({ viewer }) => viewer === "before");
   const ended = said(tape, "ordered")[0]?.at;
@@ -1287,6 +1333,38 @@ const saidAgain: Fault = {
     }),
 };
 
+const ofPerson = (row: AgentStreamMessage) => row.author?.kind === "user";
+
+const changedRows: Fault[] = [
+  {
+    name: "the writer of a person's rows is gone",
+    ofRows: true,
+    sees: /fresh: after the start \d+ rows have another writer, first system/,
+    plant: (tape) =>
+      reshown(tape, "fresh", (rows) =>
+        rows.map((row) =>
+          ofPerson(row) ? { ...row, author: { kind: "system", id: "Unknown writer" } } : row
+        )
+      ),
+  },
+  {
+    name: "a person's rows do not name their message",
+    ofRows: true,
+    sees: /fresh: after the start \d+ rows have another message, first undefined/,
+    plant: (tape) =>
+      reshown(tape, "fresh", (rows) =>
+        rows.map((row) => (ofPerson(row) ? { ...row, dispatchMessageId: undefined } : row))
+      ),
+  },
+  {
+    name: "the earlier rows have a later time",
+    ofRows: true,
+    sees: /fresh: after the start \d+ rows have another time/,
+    plant: (tape) =>
+      reshown(tape, "fresh", (rows) => rows.map((row) => ({ ...row, at: row.at + 5000 }))),
+  },
+];
+
 const warnedTwice: Fault = {
   name: "one notice comes twice",
   sees: /fresh: the view shows 2 times the notice of/,
@@ -1329,12 +1407,13 @@ const long: Case = {
     );
     if (missing.length > 0)
       return [`before the new start the view lacks ${missing.length} of ${filled} messages`];
-    return [...kept(tape), ...alike(tape, 0, ["first", "fresh"])];
+    return [...kept(tape), ...sameRows(tape), ...alike(tape, 0, ["first", "fresh"])];
   },
   faults: [
     lostText,
     saidAgain,
     warnedTwice,
+    ...changedRows,
     {
       name: "the agent never went away",
       sees: /did not lose the agent/,
@@ -1377,13 +1456,19 @@ const restart: Case = {
     const found = [...next.faults];
     if (answers(tape, next.at, tape.values.word).length === 0)
       found.push("the agent does not answer after its new start");
-    return [...found, ...kept(tape), ...alike(tape, from, ["first", "fresh"])];
+    return [
+      ...found,
+      ...kept(tape),
+      ...sameRows(tape),
+      ...alike(tape, from, ["first", "fresh"]),
+    ];
   },
   faults: [
     lostText,
     lostCall,
     saidAgain,
     warnedTwice,
+    ...changedRows,
     {
       name: "the agent never went away",
       sees: /did not lose the agent/,
@@ -1975,7 +2060,9 @@ const ranOut: Fault = {
 
 function verdict(tape: Tape): { code: number; lines: string[] } {
   const judge = (heard: Tape) => [...cases[tape.case].judge(heard), ...unheld(heard)];
-  const faults = [...cases[tape.case].faults, ranOut];
+  const faults = [...cases[tape.case].faults, ranOut].filter(
+    ({ ofRows }) => !ofRows || !tape.values.rowsWaitFor
+  );
   const found = judge(tape);
   if (found.length === 0) {
     const blind = faults.filter(
@@ -2005,6 +2092,11 @@ function verdict(tape: Tape): { code: number; lines: string[] } {
 function report(tape: Tape): number {
   const { code, lines } = verdict(tape);
   for (const line of lines) console.log(line);
+  const { rowsWaitFor } = tape.values;
+  const late = rowsWaitFor ? changed(tape) : [];
+  for (const line of late) console.log(`WAITS for ${rowsWaitFor}: ${line}`);
+  if (rowsWaitFor && late.length === 0)
+    console.log(`NO WAIT for ${rowsWaitFor}: each earlier row has its writer, message and time`);
   return code;
 }
 
@@ -2036,7 +2128,8 @@ function stagehand(play: Play) {
       const id = `m-${name}`;
       play.entries.push({ at: play.at, what: "sent", name, id, text });
       play.at += 200;
-      return row(id, "user", [{ type: "text", text }], { dispatchMessageId: id });
+      const author = { kind: "user", id: "alice" };
+      return row(id, "user", [{ type: "text", text }], { dispatchMessageId: id, author });
     },
     turn(running: boolean, silent = false) {
       const state = running
@@ -2201,7 +2294,7 @@ function pretend(name: string): Tape {
   }
   if (name === "long") {
     const rows = Array.from({ length: filled }, (_, at) => [
-      on.row(`u${at}`, "user", [text(fillText("lumi", at + 1))]),
+      on.say(`u${at}`, fillText("lumi", at + 1)),
       answer(`a${at}`, `lumi${at + 1}`),
     ]).flat();
     on.shown(rows, [], ["before"]);
@@ -2368,6 +2461,7 @@ async function main(): Promise<number> {
     return 2;
   }
   const stage = new Stage(name, person, session);
+  stage.tape.values.rowsWaitFor = process.env.AGENT_VIEW_ROWS_WAIT_FOR || undefined;
   mkdirSync(dir, { recursive: true });
   try {
     await cases[name].run(stage);
