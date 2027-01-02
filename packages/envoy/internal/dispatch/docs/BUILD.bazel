@@ -1101,6 +1101,7 @@ go_test(
         "upload_container_id_test.go",
         "upload_corpus_base_test.go",
         "upload_corpus_test.go",
+        "upload_marks_test.go",
         "upload_orphans_test.go",
         "upload_reach_metrics_test.go",
         "upload_rebuild_hooks_test.go",

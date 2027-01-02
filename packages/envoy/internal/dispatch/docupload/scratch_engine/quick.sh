@@ -12,6 +12,11 @@ echo "== q only go"; /tmp/docupload.quick -test.timeout 3m -test.v -test.run Tes
 for test in TestGeneratedLargeBlocks TestGeneratedLists TestGeneratedSpellings TestGeneratedUploads; do
   echo "== q $test"; /tmp/docupload.quick -test.timeout 3m -test.v -test.run $test -engine -pairs "${QUICK_PAIRS:-150}" > /tmp/quick 2>&1; grep -a '^refused' /tmp/quick | cut -c1-500 | head -8; grep -a -v '^refused\|written alone\|^ *\[{ID' /tmp/quick | cut -c1-1500 | head -c 9000; echo
 done
+cd ../../..
+echo "== q docs"; go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadLeavesAComment|TestTheGoCopyCounts|TestAnUploadFollowsAComment" 2>&1 | grep -v " INFO \| WARN \|storetest: \|testdb: " | cut -c1-900 | head -c 16000
+sed -i 's/^\(\t\tcodec: *\)deps.Text,/\1scratchCodec(deps.Text),/' internal/dispatch/docs/service.go; sed -i 's/editorsCode()}/scratchCodec(doctext.Go())}/' internal/dispatch/docs/upload_marks_test.go
+echo "== q docs as the editor"; DOCS_AS_EDITOR=1 go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadLeavesAComment|TestAnUploadFollowsAComment" 2>&1 | grep -v " INFO \| WARN \|storetest: \|testdb: " | cut -c1-900 | head -c 16000
+git checkout -q internal/dispatch/docs
 cd "$(git rev-parse --show-toplevel)/packages/proof-editor" || exit 1
 echo "== q stretch"; bun run typecheck 2>&1 | tail -20
 bunx biome check --diagnostic-level=warn --max-diagnostics=none src/stretch.ts src/upload-stretches.ts tests/stretch.test.ts src/server-writing.ts tests/server-writing.test.ts src/engine-host.ts tests/engine-piece.test.ts 2>&1 | tail -30
