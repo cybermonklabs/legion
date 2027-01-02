@@ -32,8 +32,10 @@ import (
 type KeyedReplay func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte)
 
 type KeyedRoute struct {
-	Replay  KeyedReplay `json:"-" dispatch:"private"`
-	Resumes bool        `json:"-" dispatch:"private"`
+	Replay     KeyedReplay `json:"-" dispatch:"private"`
+	Resumes    bool        `json:"-" dispatch:"private"`
+	NeedsPoint bool        `json:"-" dispatch:"private"`
+
 	// A mode with its own replay must reach its handler to check current authority.
 	Unkeyed                bool                                                             `json:"-" dispatch:"private"`
 	NeverKeyed             bool                                                             `json:"-" dispatch:"private"`
@@ -173,6 +175,7 @@ type HeldRequestKey struct {
 	Expired          bool                              `json:"-" dispatch:"private"`
 	ChargedSession   string                            `json:"-" dispatch:"private"`
 	Writer           string                            `json:"-" dispatch:"private"`
+	NoPoint          bool                              `json:"-" dispatch:"private"`
 
 	// AnsweredBeforeReadCheck is whether the answer went to somebody who had not been let through to the row of the
 	// path, or from whom the gate had marked it as hidden, so that it tells nothing of that row.
@@ -187,6 +190,8 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return KeyReused
 	case held.Problem != nil && held.atSuccessStatus():
 		return KeyAnswered
+	case route.NeedsPoint && held.Succeeded() && held.Recovery == nil && !held.NoPoint:
+		return KeyCommitted
 	case route.Resumes:
 		return held.resumedState()
 	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):

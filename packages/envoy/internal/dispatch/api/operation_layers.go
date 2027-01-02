@@ -1,7 +1,9 @@
 package api
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 
@@ -53,6 +55,33 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			rule, selected := selects(r.Context(), s.requestValue(r))
 			return core.KeyedRoute{Unkeyed: rule.Unkeyed, NeverKeyed: !rule.KeyedInInvocation}, selected
 		}
+	}
+	if recovery := route.Hooks.Recovery; recovery != nil {
+		route.Recovery.Keyed.NeedsPoint = recovery.Replays == routing.ReplaysEach
+		route.Recovery.Keyed.Resumes, route.Recovery.Keyed.Refuse = recovery.Resumes, recovery.Refuse
+		route.Recovery.Keyed.Replay = s.ReplayFromPoint(recovery.Replays == routing.ReplaysLost, func(w http.ResponseWriter, r *http.Request, point json.RawMessage, stored []byte) {
+			var answer routing.Recovered
+			var refusal error
+			if !humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
+				answer, err = recovery.Answer(ctx, request, point)
+				if recovery.Refuse != nil {
+					refusal, err = err, nil
+				}
+				return err
+			}, s.answersBrokerLookup) {
+				return
+			}
+			if refusal != nil {
+				recovery.Refuse(w, r, refusal, point)
+				return
+			}
+			status := cmp.Or(answer.Status, route.Shape.Status)
+			if recovery.Replays == routing.ReplaysMerged {
+				s.WriteRefreshed(w, r, status, stored, answer.Body)
+				return
+			}
+			routing.WriteJSON(w, status, answer.Body)
+		})
 	}
 	return route
 }
