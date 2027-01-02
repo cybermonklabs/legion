@@ -195,6 +195,10 @@ func (c *pointerCheck) queue(b *store.WriteBatch) {
 	if len(c.visibilityIDs) > 0 {
 		reads = append(reads, c.readVisibility())
 	}
+	store.QueueAsOwner(b, store.OwnerJudgesGraphWrites, func(b *store.WriteBatch) { c.queueReads(b, reads) })
+}
+
+func (c *pointerCheck) queueReads(b *store.WriteBatch, reads []pointerRead) {
 	for index, read := range reads {
 		last := index == len(reads)-1
 		var queued store.Queued

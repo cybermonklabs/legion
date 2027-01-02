@@ -51,7 +51,7 @@ func (b *batch) refuseNoAnswer(ctx context.Context, under string, head nodeKey) 
 		return refuse(apicode.NodeOperationInput, "of answer needs as under an ask, and %s is %s", under, article(head.kind))
 	}
 	var answered bool
-	if err := b.tx.QueryRow(ctx, `
+	if err := b.judged.QueryRow(ctx, `
 		select coalesce((select t.asserted from graph_tuples t
 			where t.from_kind = $1 and t.from_id = $2 and t.kind = $3 and t.to_kind = $4
 			order by t.seq desc limit 1), false)
@@ -87,11 +87,17 @@ var secondSupersessionSQL = `
 
 func (b *batch) refuseSecondSupersession(ctx context.Context, key nodeKey) error {
 	var other string
-	switch err := b.tx.QueryRow(ctx, secondSupersessionSQL, key.id).Scan(&other); {
+	switch err := b.judged.QueryRow(ctx, secondSupersessionSQL, key.id).Scan(&other); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
 		return fmt.Errorf("read the other supersessions of the head of %s: %w", key.id, err)
+	}
+	if shown, err := seenByEveryReader(ctx, b.tx, nodeKey{kind: key.kind, id: other}); err != nil {
+		return err
+	} else if !shown {
+		return refuse(apicode.SupersessionExists,
+			"another supersession stands on this head, and a head takes one that is not gone: whoever reads that one settles it or deletes it first")
 	}
 	return refuse(apicode.SupersessionExists,
 		"the supersession %s stands on this head, and a head takes one that is not gone: settle that one to agree to it, or delete it first",

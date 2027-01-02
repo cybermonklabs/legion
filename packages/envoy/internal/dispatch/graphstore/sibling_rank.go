@@ -31,8 +31,8 @@ func IsTreeUnderKind(kind string) bool {
 }
 
 func treeReplied(kind, id string) string {
-	return `exists (select from comments c where c.id = ` + treePost(kind, id, KindComment) + `
-			and (c.answers is not null or c.reply_to is not null or c.ask_id is not null))`
+	return `exists (select from ` + treePostRow(`comments`, `c`, kind, id, KindComment) + `
+			where (c.answers is not null or c.reply_to is not null or c.ask_id is not null))`
 }
 
 func treePlacedUnder(kind, id string) string {
@@ -47,14 +47,13 @@ func treePlacedUnder(kind, id string) string {
 }
 
 var siblingsSQL = `with below(kind, id, made_at) as (
-	select '` + KindComment + `'::text, r.id::text, r.created_at from comments r
-	where r.answers = ` + treePost("$1::text", "$2::text", KindComment) + `
+	select '` + KindComment + `'::text, r.id::text, r.created_at from ` + store.RowByKey(`comments`, `r`, `answers`, treePost("$1::text", "$2::text", KindComment)) + `
 	union all
-	select '` + KindComment + `', r.id::text, r.created_at from comments r
-	where r.reply_to = ` + treePost("$1::text", "$2::text", KindComment) + ` and r.answers is null
+	select '` + KindComment + `', r.id::text, r.created_at from ` + store.RowByKey(`comments`, `r`, `reply_to`, treePost("$1::text", "$2::text", KindComment)) + `
+	where r.answers is null
 	union all
-	select '` + KindComment + `', r.id::text, r.created_at from comments r
-	where r.ask_id = ` + treePost("$1::text", "$2::text", KindAsk) + ` and r.answers is null and r.reply_to is null
+	select '` + KindComment + `', r.id::text, r.created_at from ` + store.RowByKey(`comments`, `r`, `ask_id`, treePost("$1::text", "$2::text", KindAsk)) + `
+	where r.answers is null and r.reply_to is null
 	union all
 	select '` + KindAsk + `', r.id::text, r.created_at from asks r
 	where $1::text = '` + KindIssue + `' and r.issue_key = $2::text and ` + treePlacedUnder(`'`+KindAsk+`'`, `r.id::text`) + ` is null
@@ -65,8 +64,8 @@ var siblingsSQL = `with below(kind, id, made_at) as (
 		and ` + treePlacedUnder(`'`+KindComment+`'`, `r.id::text`) + ` is null
 	union all
 	select placed.from_kind, placed.from_id, coalesce(
-		(select c.created_at from comments c where c.id = ` + treePost("placed.from_kind", "placed.from_id", KindComment) + `),
-		(select a.created_at from asks a where a.id = ` + treePost("placed.from_kind", "placed.from_id", KindAsk) + `),
+		(select c.created_at from ` + treePostRow(`comments`, `c`, "placed.from_kind", "placed.from_id", KindComment) + `),
+		(select a.created_at from ` + treePostRow(`asks`, `a`, "placed.from_kind", "placed.from_id", KindAsk) + `),
 		(select n.made_at from graph_nodes n where n.kind = placed.from_kind and n.id = placed.from_id))
 	from (
 		select distinct named.from_kind, named.from_id from (

@@ -112,11 +112,10 @@ func writeOfEvent(t *testing.T, database *store.Store, event model.Event) (befor
 }
 
 func explainAfterTheEvent(
-	t *testing.T, database *store.Store, setup func(pgx.Tx), before []explaintest.Statement, statement explaintest.Statement, mode string,
+	t *testing.T, ctx context.Context, writes *store.Store, setup func(pgx.Tx), before []explaintest.Statement, statement explaintest.Statement, mode string,
 ) json.RawMessage {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
+	tx, err := writes.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the write: %v", err)
 	}
@@ -178,7 +177,7 @@ func TestTheWritesStatementReadsNoSpecCreditForARoutedOrClaimedIssue(t *testing.
 			}
 		}
 		for _, mode := range explaintest.PlanCacheModes {
-			plan := explainAfterTheEvent(t, database, setup, before, statement, mode)
+			plan := explainAfterTheEvent(t, context.Background(), database, setup, before, statement, mode)
 			reads, rows := readsOf(t, plan, "artifact_versions")
 			if len(reads) == 0 {
 				t.Fatalf("the write's statement on PP-1 %s under %s holds no read of artifact_versions, so it holds no credits read to check:\n%s",
@@ -239,6 +238,74 @@ func TestTheSessionsOfADocumentAreReadWithoutTheListsIndexUnderTheRowPolicies(t 
 				t.Errorf("%s under %s reads %.0f rows of artifact_versions, want %.0f: %s\n%s",
 					reader.name, mode, versions, reader.versions, strings.Join(reads, "; "), explaintest.Outline(t, plan))
 			}
+		}
+	}
+}
+
+// TestAnEventReachesTheSameSessionsWhenARequestStoresIt stores one event as the tables' owner and one in a request. Each records
+// every session that the issue's spec credits, in the same order. The request's statement finds each version by its document.
+// The owner's, planned in a request, does not: that shows that the plan would tell.
+func TestAnEventReachesTheSameSessionsWhenARequestStoresIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	seedLargeSpec(t, database, "PP-1")
+	seedOneVersionDocuments(t, database, 30000)
+	const comment = "00000000-0000-4000-8000-0000000073e2"
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into comments (id, issue_key, author, body) values ($1, 'PP-1', '{"kind":"user","id":"alice"}', 'Who reads this?')`, comment); err != nil {
+		t.Fatalf("write the comment: %v", err)
+	}
+	settleStatistics(t, database)
+	requests := storetest.Request(t, database)
+	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"PP"}})
+	appendAs := func(name string, writes *store.Store) (sessions []string, sent []explaintest.Statement) {
+		t.Helper()
+		tx, err := writes.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the write of %s: %v", name, err)
+		}
+		defer tx.Rollback(context.WithoutCancel(ctx))
+		recorded := &explaintest.RecordedTx{Tx: tx}
+		event, err := NewBroker().Append(ctx, recordedWrite{recorded}, model.Event{
+			IssueKey: new("PP-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, Body: "Who reads this?"}},
+		})
+		if err != nil {
+			t.Fatalf("append the event as %s: %v", name, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the write of %s: %v", name, err)
+		}
+		intents, _ := readStaticIntents(t, database.Pool, event.ID, "after the write of "+name)
+		for _, intent := range intents {
+			sessions = append(sessions, intent.addressee)
+		}
+		return sessions, recorded.Sent
+	}
+	wholeReads := func(before []explaintest.Statement, statement explaintest.Statement, mode string) (whole []string) {
+		t.Helper()
+		plan := explainAfterTheEvent(t, ctx, requests, func(pgx.Tx) {}, before, statement, mode)
+		for _, read := range explaintest.ScanReads(t, plan) {
+			if read.Relation == "artifact_versions" && !strings.Contains(read.Node.IndexCond+read.Node.RecheckCond, "artifact_id") {
+				whole = append(whole, read.String())
+			}
+		}
+		return whole
+	}
+
+	owners, ownersSent := appendAs("the tables' owner", database)
+	requested, requestSent := appendAs("a request", requests)
+	if len(owners) != specCreditPool || !slices.Equal(requested, owners) {
+		t.Errorf("the event of a request reaches %v, want the %d sessions that the owner's reaches: %v", requested, specCreditPool, owners)
+	}
+	last := len(requestSent) - 1
+	for _, mode := range explaintest.PlanCacheModes {
+		if whole := wholeReads(requestSent[:last], requestSent[last], mode); len(whole) > 0 {
+			t.Errorf("the request's statement under %s reads versions of every document: %s", mode, strings.Join(whole, "; "))
+		}
+		if whole := wholeReads(requestSent[:last], ownersSent[len(ownersSent)-1], mode); len(whole) == 0 {
+			t.Errorf("control: the owner's statement, planned in a request under %s, reads no versions of every document", mode)
 		}
 	}
 }

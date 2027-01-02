@@ -79,7 +79,7 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 	if err != nil {
 		return err
 	}
-	beneath, err := graphstore.StandsUnder(ctx, b.tx, parent.kind, parent.id, key.kind, key.id)
+	beneath, err := graphstore.StandsUnder(ctx, b.judged, parent.kind, parent.id, key.kind, key.id)
 	if err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 			"%[1]s stands beneath the %[2]s %[3]s, or is that %[2]s, and a node cannot stand under itself: name a node that is not beneath it",
 			op.Under, key.kind, address)
 	}
-	placed, err := graphstore.CurrentOut(ctx, b.tx, key.kind, key.id, []string{graphstore.TuplePartOf})
+	placed, err := graphstore.CurrentOut(ctx, b.judged, key.kind, key.id, []string{graphstore.TuplePartOf})
 	if err != nil {
 		return err
 	}

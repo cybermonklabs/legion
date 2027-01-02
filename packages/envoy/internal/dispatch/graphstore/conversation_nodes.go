@@ -123,6 +123,8 @@ func (e *ConversationMoveError) Error() string {
 // the issue; a serves names a requirement of the issue that is not gone. A comment on the text of one
 // of the issue's documents, or in a thread that starts there,
 // is judged by the same rule as any other comment of the issue.
+//
+// ToID is empty where the write names no source and not every reader of the issue sees the one that the node stands under.
 type ConversationLinkError struct{ Kind, ID, Link, ToKind, ToID string }
 
 func (e *ConversationLinkError) Error() string {
@@ -131,12 +133,19 @@ func (e *ConversationLinkError) Error() string {
 	}
 	if e.Kind == KindSupersession {
 		return fmt.Sprintf("a supersession needs as under an ask or a comment of its own issue that every reader "+
-			"of the issue sees, and %s/%s is none; a deleted comment does not count", e.ToKind, e.ToID)
+			"of the issue sees, and %s is none; a deleted comment does not count", e.source())
 	}
-	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment, "+
+	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s is none: an ask a person answered, a person's comment, "+
 		"on a document's text or not, an agent's comment a person replied to, a constraint every reader "+
 		"of the issue sees, or for a check a requirement it serves; a deleted comment does not count",
-		e.Kind, e.ID, e.ToKind, e.ToID)
+		e.Kind, e.ID, e.source())
+}
+
+func (e *ConversationLinkError) source() string {
+	if e.ToID == "" {
+		return "the one it stands under"
+	}
+	return e.ToKind + "/" + e.ToID
 }
 
 var conversationHeldSQL = `
@@ -392,12 +401,14 @@ func queueConversationRules(b *store.WriteBatch, nodes []Node, tuples []Tuple) (
 	if len(changes) > 0 {
 		kinds, ids := conversationKeys(changes)
 		const what = "read the requirements and checks the write changes"
-		b.Queue(what, conversationHeldSQL, kinds, ids).Query(func(rows pgx.Rows) error {
-			held, err := scanConversationHeld(rows)
-			if err != nil {
-				return fmt.Errorf("%s: %w", what, err)
-			}
-			return judgeConversationChanges(changes, held)
+		store.QueueAsOwner(b, store.OwnerJudgesGraphWrites, func(b *store.WriteBatch) {
+			b.Queue(what, conversationHeldSQL, kinds, ids).Query(func(rows pgx.Rows) error {
+				held, err := scanConversationHeld(rows)
+				if err != nil {
+					return fmt.Errorf("%s: %w", what, err)
+				}
+				return judgeConversationChanges(changes, held)
+			})
 		})
 	}
 	if len(links) > 0 {
@@ -483,42 +494,65 @@ func queueConversationShape(b *store.WriteBatch, changes []conversationChange) {
 	}
 	kinds, ids := conversationKeys(changes)
 	const what = "read the parent, the issue and the project of each requirement and check the write changes"
-	b.Queue(what, conversationShapeSQL, kinds, ids).QueryRow(func(row pgx.Row) error {
-		var refused ConversationShapeError
-		switch err := row.Scan(&refused.Kind, &refused.ID, &refused.Parts, &refused.Issues, &refused.Project, &refused.IssueProject); {
-		case errors.Is(err, pgx.ErrNoRows):
-			return nil
-		case err != nil:
-			return fmt.Errorf("%s: %w", what, err)
-		}
-		return &refused
+	store.QueueAsOwner(b, store.OwnerJudgesGraphWrites, func(b *store.WriteBatch) {
+		b.Queue(what, conversationShapeSQL, kinds, ids).QueryRow(func(row pgx.Row) error {
+			var refused ConversationShapeError
+			switch err := row.Scan(&refused.Kind, &refused.ID, &refused.Parts, &refused.Issues, &refused.Project, &refused.IssueProject); {
+			case errors.Is(err, pgx.ErrNoRows):
+				return nil
+			case err != nil:
+				return fmt.Errorf("%s: %w", what, err)
+			}
+			return &refused
+		})
 	})
 }
 
 // CheckUnservedError refuses a write that leaves a check that is not gone standing under a
-// requirement it does not serve: a check stands under a requirement only one it serves.
+// requirement it does not serve: a check stands under a requirement only one it serves. Requirement is empty where not every
+// reader of the check's project sees it.
 type CheckUnservedError struct{ ID, Requirement string }
 
 func (e *CheckUnservedError) Error() string {
-	return fmt.Sprintf("the check %s stands under the requirement %s, which it does not serve: "+
-		"a check stands under a requirement only one it serves", e.ID, e.Requirement)
+	requirement := "a requirement"
+	if e.Requirement != "" {
+		requirement = "the requirement " + e.Requirement
+	}
+	return fmt.Sprintf("the check %s stands under %s, which it does not serve: "+
+		"a check stands under a requirement only one it serves", e.ID, requirement)
 }
 
 // ChecksServingNothingError refuses a write that leaves checks of Issue that are not gone serving
 // no requirement that is not gone, Checks their ids in id order: a requirement goes gone only
 // beside the checks that serve it alone, and such a check comes back only beside a requirement it
-// serves.
+// serves. Withheld says that there are more, which not every reader of the issue sees.
 type ChecksServingNothingError struct {
-	Issue  string
-	Checks []string
+	Issue    string
+	Checks   []string
+	Withheld bool
 }
 
 func (e *ChecksServingNothingError) Error() string {
-	return fmt.Sprintf("the write leaves checks of %s that serve no requirement that is not gone: %s", e.Issue, strings.Join(e.Checks, ", "))
+	return fmt.Sprintf("the write leaves checks of %s that serve no requirement that is not gone: %s", e.Issue, e.Listed(e.Checks))
+}
+
+// Listed is the list of the checks by names, which has one name for each of Checks.
+func (e *ChecksServingNothingError) Listed(names []string) string {
+	if e.Withheld {
+		names = append(slices.Clone(names), "one or more that not every reader of the issue sees")
+	}
+	return strings.Join(names, ", ")
+}
+
+func openInProjectSQL(node, project string) string {
+	return `(` + node + `.visibility = '` + VisibilityProject + `' and coalesce(cardinality(` + node + `.parties), 0) = 0
+		and ` + node + `.project_key = ` + project + `)`
 }
 
 var checksUnservedSQL = `
-	select key.id, placed.to_id
+	select key.id, coalesce((
+		select stood.id from graph_nodes stood
+		where stood.kind = '` + KindRequirement + `' and stood.id = placed.to_id and ` + openInProjectSQL(`stood`, `held.project_key`) + `), '')
 	from unnest($1::text[]) with ordinality as key(id, position)
 	join graph_nodes held on held.kind = '` + KindCheck + `' and held.id = key.id and held.state <> '` + StateGone + `'
 	cross join lateral (
@@ -535,7 +569,7 @@ var checksUnservedSQL = `
 	limit 1`
 
 var conversationStrandedSQL = `
-	select issue.key, stranded.id
+	select issue.key, case when stranded.open then stranded.id else '' end
 	from (
 		select distinct named.to_id as key
 		from unnest($1::text[], $2::text[]) as written(kind, id)
@@ -548,7 +582,7 @@ var conversationStrandedSQL = `
 		) named
 	) issue
 	cross join lateral (
-		select o.from_id as id
+		select o.from_id as id, ` + openInProjectSQL(`held`, `(select i.project_key from issues i where i.key = issue.key)`) + ` as open
 		from graph_tuples o
 		join graph_nodes held on held.kind = '` + KindCheck + `' and held.id = o.from_id and held.state <> '` + StateGone + `'
 		where o.to_kind = '` + KindIssue + `' and o.to_id = issue.key and o.kind = '` + TupleOfIssue + `'
@@ -580,6 +614,10 @@ func queueConversationEnd(b *store.WriteBatch, changes []conversationChange) {
 			checks = append(checks, change.id)
 		}
 	}
+	store.QueueAsOwner(b, store.OwnerJudgesGraphWrites, func(b *store.WriteBatch) { queueEndReads(b, kinds, ids, checks) })
+}
+
+func queueEndReads(b *store.WriteBatch, kinds, ids, checks []string) {
 	if len(checks) > 0 {
 		const what = "read whether each check the write changes serves the requirement it stands under"
 		b.Queue(what, checksUnservedSQL, checks).QueryRow(func(row pgx.Row) error {
@@ -601,7 +639,11 @@ func queueConversationEnd(b *store.WriteBatch, changes []conversationChange) {
 			if refused == nil {
 				refused = &ChecksServingNothingError{Issue: issue}
 			}
-			if issue == refused.Issue {
+			switch {
+			case issue != refused.Issue:
+			case check == "":
+				refused.Withheld = true
+			default:
 				refused.Checks = append(refused.Checks, check)
 			}
 			return nil
@@ -658,9 +700,10 @@ var requirementOfIssueSQL = `exists (
 			where o.from_kind = '` + KindRequirement + `' and o.from_id = q.id and o.kind = '` + TupleOfIssue + `'
 			  and o.to_kind = '` + KindIssue + `' and o.to_id = issue.key and o.asserted))`
 
-func conversationLinksFrom(linked string) string {
+func conversationLinksFrom(linked, named string) string {
+	// The offset 0 has PostgreSQL compute the key of the issue before it compares it, which store.RowByKeys needs of its values too.
 	return `
-	select linked.kind, linked.id, linked.link, linked.to_kind, linked.to_id
+	select linked.kind, linked.id, linked.link, linked.to_kind, ` + named + `
 	from ` + linked + `
 	cross join lateral (
 		select coalesce(nullif(linked.issue, ''), (
@@ -668,22 +711,23 @@ func conversationLinksFrom(linked string) string {
 			where o.from_kind = linked.kind and o.from_id = linked.id and o.kind = '` + TupleOfIssue + `'
 			  and o.to_kind = '` + KindIssue + `' and o.asserted
 			order by o.seq desc limit 1)) as key
+		offset 0
 	) issue
 	where not coalesce(case
 		when linked.kind = '` + KindSupersession + `' then case
-			when linked.to_kind = '` + KindAsk + `' then exists (select 1 from asks a where a.id = linked.to_id::uuid and a.issue_key = issue.key)
+			when linked.to_kind = '` + KindAsk + `' then exists (select 1 from ` + store.RowByKey(`asks`, `a`, `id`, `linked.to_id::uuid`) + ` where a.issue_key = issue.key)
 			when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
-				select 1 from comments c where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null)
+				select 1 from ` + store.RowByKey(`comments`, `c`, `id`, `linked.to_id::uuid`) + ` where c.issue_key = issue.key and c.deleted_at is null)
 		end
 		when linked.link = '` + TupleServes + `' or linked.to_kind = '` + KindRequirement + `' then ` + requirementOfIssueSQL + `
 		when linked.to_kind = '` + KindAsk + `' then exists (
-			select 1 from asks a
-			where a.id = linked.to_id::uuid and a.issue_key = issue.key and ` + model.AskRowNotOpenOf(`a`) + `
+			select 1 from ` + store.RowByKey(`asks`, `a`, `id`, `linked.to_id::uuid`) + `
+			where a.issue_key = issue.key and ` + model.AskRowNotOpenOf(`a`) + `
 			  and jsonb_typeof(a.answer) = 'object'
 			  and (coalesce(jsonb_typeof(a.answer->'act'), 'null') <> 'object' or a.answer->'act'->'scopes' ? '` + model.ScopeApprove + `'))
 		when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
-			select 1 from comments c
-			where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null
+			select 1 from ` + store.RowByKey(`comments`, `c`, `id`, `linked.to_id::uuid`) + `
+			where c.issue_key = issue.key and c.deleted_at is null
 			  and (` + personAuthoredSQL("c.author") + `
 			       or exists (select 1 from comments r where r.reply_to = c.id and r.deleted_at is null and ` + personAuthoredSQL("r.author") + `)
 			       or exists (select 1 from comments r where r.answers = c.id and r.deleted_at is null and ` + personAuthoredSQL("r.author") + `)))
@@ -703,18 +747,21 @@ func conversationLinksFrom(linked string) string {
 }
 
 var conversationLinksSQL = conversationLinksFrom(`unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) with ordinality
-		as linked(kind, id, link, to_kind, to_id, issue, position)`)
+		as linked(kind, id, link, to_kind, to_id, issue, position)`, `linked.to_id`)
 
 var conversationRestoredSQL = conversationLinksFrom(`(
-		select key.kind, key.id, '` + TuplePartOf + `' as link, placed.to_kind, placed.to_id, '' as issue, key.position
+		select key.kind, key.id, '`+TuplePartOf+`' as link, placed.to_kind, placed.to_id, '' as issue, key.position
 		from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
 		cross join lateral (
-			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
-	`t.from_kind = key.kind and t.from_id = key.id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
+			`+CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
+	`t.from_kind = key.kind and t.from_id = key.id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`)+`
 		) placed
-		where (select held.state from graph_nodes held where held.kind = key.kind and held.id = key.id) = '` + StateGone + `'
-		  and placed.asserted and placed.to_kind <> '` + KindRequirement + `'
-	) linked`)
+		where (select held.state from graph_nodes held where held.kind = key.kind and held.id = key.id) = '`+StateGone+`'
+		  and placed.asserted and placed.to_kind <> '`+KindRequirement+`'
+	) linked`, `case when coalesce((
+		select `+openInProjectSQL(`stood`, `(select i.project_key from issues i where i.key = issue.key)`)+` from graph_nodes stood
+		where stood.kind = `+PostKindSQL(`linked.to_kind`)+` and stood.id = linked.to_id
+	), `+PostKindSQL(`linked.to_kind`)+` = '`+KindComment+`') then linked.to_id else '' end`)
 
 func conversationLinkArgs(links []conversationLink) []any {
 	columns := make([][]string, 6)
@@ -758,8 +805,10 @@ func queueConversationRestored(b *store.WriteBatch, changes []conversationChange
 		return
 	}
 	const what = "read the source each requirement and check the write brings back stands under"
-	b.Queue(what, conversationRestoredSQL, kinds, ids).QueryRow(func(row pgx.Row) error {
-		return conversationLinkRefusal(what, row)
+	store.QueueAsOwner(b, store.OwnerJudgesGraphWrites, func(b *store.WriteBatch) {
+		b.Queue(what, conversationRestoredSQL, kinds, ids).QueryRow(func(row pgx.Row) error {
+			return conversationLinkRefusal(what, row)
+		})
 	})
 }
 

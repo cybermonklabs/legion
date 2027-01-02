@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The writes on the nodes of an issue (`POST /api/v1/issues/{key}/constraints`, `/risks`, `/nodes/{id}/findings`, `/nodes/{id}/pointers`, `/nodes/{id}/settle` and `/nodes/{id}/state`, and in `/api/v2/issues/{key}` `POST /constraints`, `/risks`, `/lenses`, `/node-operations`, `/nodes/{id}/findings` and `/nodes/{id}/pointers`, `PUT /nodes/{id}/state` and `PUT /decisions/{block_id}/state`) run on the server's request pool, where the row policies hold each statement while row security is on or a member is limited. The server judges such a write by every row that it stands on. A refusal names a node that the request does not name only where every reader of the issue sees that node. No answer changes. A route that takes an `Idempotency-Key` can set `OnRequestPool` too.
+time: 2027-01-02T10:00:00Z
+custom:
+  Issue: INFRA-7284

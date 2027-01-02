@@ -65,7 +65,12 @@ func RefusalNamed(err error, ends ...NamedEnd) (refusal error, named bool) {
 
 func LensKindNamed(ctx context.Context, q store.Queryer, who model.Actor, id string) (model.GraphNode, error) {
 	slug := strings.TrimPrefix(strings.TrimPrefix(id, "dispatch://"), graphstore.KindLensKind+"/")
-	node, found, err := refs.Node(ctx, q, who, graphstore.KindLensKind, slug, false)
+	var node model.GraphNode
+	var found bool
+	err := store.AsOwnerIn(ctx, q, store.OwnerJudgesGraphWrites, func(q store.Queryer) (err error) {
+		node, found, err = refs.Node(ctx, q, who, graphstore.KindLensKind, slug, false)
+		return err
+	})
 	if err != nil {
 		return model.GraphNode{}, err
 	}

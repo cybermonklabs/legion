@@ -49,7 +49,7 @@ func (b *Broker) queueStaticRecipients(batch *store.WriteBatch, event model.Even
 	if err != nil || !ok {
 		return err
 	}
-	batch.Queue("record the event's static recipients", statement, args...).Query(func(rows pgx.Rows) error {
+	batch.QueueByRole("record the event's static recipients", statement, recipients.UnderPolicies(statement), args...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var id int64
 			var bytes int

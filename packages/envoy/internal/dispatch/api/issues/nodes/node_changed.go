@@ -65,11 +65,12 @@ var nodeSnapshotSQL = `
 	from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
 	left join graph_nodes node on node.kind = key.kind and node.id = key.id
 	left join lateral (
-		select c.body as words, c.author from comments c
-		where c.id = (case when key.kind = '` + graphstore.KindComment + `' then key.id end)::uuid
+		select c.body as words, c.author
+		from ` + store.RowByKey(`comments`, `c`, `id`, `(case when key.kind = '`+graphstore.KindComment+`' then key.id end)::uuid`) + `
 		union all
-		select a.question, a.author from ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author) + ` a
-		where a.id = (case when key.kind = '` + graphstore.KindAsk + `' then key.id end)::uuid
+		select a.question, a.author
+		from ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.Question, askrows.Author), `a`, `id`,
+	`(case when key.kind = '`+graphstore.KindAsk+`' then key.id end)::uuid`) + `
 	) post on true
 	left join lateral (
 		select placed.to_kind, placed.to_id from (
@@ -83,7 +84,23 @@ var nodeSnapshotSQL = `
 	where node.id is not null or post.author is not null
 	order by key.position`
 
-func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversationKey) (map[conversationKey]nodeSnapshot, error) {
+func readNodeSnapshots(ctx context.Context, tx pgx.Tx, keys []conversationKey) (read map[conversationKey]nodeSnapshot, err error) {
+	err = store.AsOwnerIn(ctx, tx, store.OwnerJudgesGraphWrites, func(q store.Queryer) (err error) {
+		read, err = nodeSnapshots(ctx, q, keys)
+		return err
+	})
+	return read, err
+}
+
+func siblingsUnder(ctx context.Context, tx pgx.Tx, parent conversationKey) (siblings []graphstore.Sibling, err error) {
+	err = store.AsOwnerIn(ctx, tx, store.OwnerJudgesGraphWrites, func(q store.Queryer) (err error) {
+		siblings, err = graphstore.Siblings(ctx, q, parent.kind, parent.id)
+		return err
+	})
+	return siblings, err
+}
+
+func nodeSnapshots(ctx context.Context, q store.Queryer, keys []conversationKey) (map[conversationKey]nodeSnapshot, error) {
 	read := make(map[conversationKey]nodeSnapshot, len(keys))
 	if len(keys) == 0 {
 		return read, nil
@@ -150,7 +167,7 @@ func (s *Server) ApplyNodeOperations(ctx context.Context, tx pgx.Tx, writer mode
 	return written, changed, err
 }
 
-func readSiblingsOfMoves(ctx context.Context, q store.Queryer, issue string, ops []conversationnodes.NodeOperation, held map[conversationKey]nodeSnapshot) error {
+func readSiblingsOfMoves(ctx context.Context, tx pgx.Tx, issue string, ops []conversationnodes.NodeOperation, held map[conversationKey]nodeSnapshot) error {
 	var moved []conversationKey
 	for _, op := range ops {
 		if kind, id, ok := conversationnodes.NamedNode(issue, op.Node); ok && op.Op == conversationnodes.OpMove {
@@ -165,8 +182,7 @@ func readSiblingsOfMoves(ctx context.Context, q store.Queryer, issue string, ops
 		if !found || node.siblings != nil {
 			continue
 		}
-		parent := node.parent(issue)
-		siblings, err := graphstore.Siblings(ctx, q, parent.kind, parent.id)
+		siblings, err := siblingsUnder(ctx, tx, node.parent(issue))
 		if err != nil {
 			return err
 		}
@@ -221,8 +237,7 @@ func (s *Server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.A
 		}
 		was, existed := snapshots[key]
 		if was.siblings != nil && was.place != now.place && was.parent(issue) == now.parent(issue) {
-			parent := now.parent(issue)
-			siblings, err := graphstore.Siblings(ctx, tx, parent.kind, parent.id)
+			siblings, err := siblingsUnder(ctx, tx, now.parent(issue))
 			if err != nil {
 				return nil, err
 			}

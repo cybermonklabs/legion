@@ -185,7 +185,7 @@ func TestTheWritesStatementStaysWithinItsBudgetOverALargeDocumentAndAWideThread(
 	for _, name := range []string{replyWrite, documentWrite} {
 		before, statement := writeOfEvent(t, database, writes[name])
 		for _, mode := range explaintest.PlanCacheModes {
-			plan := explainAfterTheEvent(t, database, noSetup, before, statement, mode)
+			plan := explainAfterTheEvent(t, t.Context(), database, noSetup, before, statement, mode)
 			buffers, budget := statementBuffers(t, plan), writeBufferBudgets[name][mode]
 			versions, comments := tableRowsRead(t, plan, "artifact_versions"), tableRowsRead(t, plan, "comments")
 			t.Logf("the write's statement of %s under %s runs on %.0f shared buffers, at most %.0f, and reads %.0f rows of artifact_versions and %.0f of comments",

@@ -81,14 +81,14 @@ func WriteEach(ctx context.Context, tx pgx.Tx, writes func(write WriteFunc) erro
 }
 
 func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at time.Time, who model.Actor) ([]Node, error) {
-	var nodes []Node
+	nodes, named := slices.Clone(roots), len(roots)
 	if state == StateGone {
-		var err error
-		if nodes, err = withBeneath(ctx, tx, roots); err != nil {
+		if err := store.AsOwnerIn(ctx, tx, store.OwnerJudgesGraphWrites, func(q store.Queryer) (err error) {
+			nodes, named, err = withBeneath(ctx, q, roots)
+			return err
+		}); err != nil {
 			return nil, err
 		}
-	} else {
-		nodes = slices.Clone(roots)
 	}
 	if len(nodes) == 0 {
 		return nil, nil
@@ -98,7 +98,13 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 		each.State, each.Restates, each.KeepsCause, each.Changed = state, false, true, true
 		each.MadeAt, each.MadeBy, each.SourceEvent = at, who, NoEvent
 	}
-	if err := Write(ctx, tx, nodes, nil); err != nil {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		QueueWrite(b, nodes[:named], nil)
+		if beneath := nodes[named:]; len(beneath) > 0 {
+			store.QueueAsOwner(b, store.OwnerJudgesGraphWrites, func(b *store.WriteBatch) { QueueWrite(b, beneath, nil) })
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return nodes, nil
@@ -417,7 +423,8 @@ func queueNodeRows(b *store.WriteBatch, nodes []Node, mark int64, stated int, tu
 		return append(args, mark, placedBlocks(nodes, stated, tuple), BlockDocuments(blockIDs(nodes))), nil
 	})
 	if slices.ContainsFunc(nodes, func(node Node) bool { return node.Project != "" }) {
-		b.QueueBuilt("write graph nodes", `
+		store.QueueAsOwner(b, store.OwnerJudgesGraphWrites, func(b *store.WriteBatch) {
+			b.QueueBuilt("write graph nodes", `
 			select incoming.kind, incoming.id, incoming.project_key, held.project_key
 			from unnest($1::text[], $2::text[], $3::text[]) as incoming(kind, id, project_key)
 			cross join lateral (
@@ -429,26 +436,27 @@ func queueNodeRows(b *store.WriteBatch, nodes []Node, mark int64, stated int, tu
 			order by incoming.kind, incoming.id
 			limit 1
 		`, func() ([]any, error) {
-			args := projectArgs
-			projectArgs = nil
-			if args != nil {
-				return args, nil
-			}
-			all, err := nodeParams(nodes)
-			if err != nil {
-				return nil, err
-			}
-			return []any{all[0], all[1], all[9]}, nil
-		}).QueryRow(func(row pgx.Row) error {
-			var kind, id, named, held string
-			switch err := row.Scan(&kind, &id, &named, &held); {
-			case errors.Is(err, pgx.ErrNoRows):
-				return nil
-			case err != nil:
-				return err
-			}
-			return fmt.Errorf("write graph node %s/%s in project %s, which the store holds in %s: %w",
-				kind, id, named, held, ErrProjectMoved)
+				args := projectArgs
+				projectArgs = nil
+				if args != nil {
+					return args, nil
+				}
+				all, err := nodeParams(nodes)
+				if err != nil {
+					return nil, err
+				}
+				return []any{all[0], all[1], all[9]}, nil
+			}).QueryRow(func(row pgx.Row) error {
+				var kind, id, named, held string
+				switch err := row.Scan(&kind, &id, &named, &held); {
+				case errors.Is(err, pgx.ErrNoRows):
+					return nil
+				case err != nil:
+					return err
+				}
+				return fmt.Errorf("write graph node %s/%s in project %s, which the store holds in %s: %w",
+					kind, id, named, held, ErrProjectMoved)
+			})
 		})
 	}
 	move := nodeMove
