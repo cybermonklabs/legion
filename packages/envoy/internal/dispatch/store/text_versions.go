@@ -71,7 +71,7 @@ func (p TextVersionParts) Whole() string {
 // and match, filter, rank, page and cut snippets in itself, as the present search's arms do over
 // the items' own tables. Its columns, in this order, are a contract its readers build on
 // (TestTheKeywordRelationAnswersTheContractColumns): kind text, id text, issue_key text,
-// project_key text, event_id bigint, event_seq integer, started_at timestamptz, body text,
+// project_key text, event_id bigint, event_seq integer, started_at timestamptz, body_from text,
 // spec_artifact_id uuid, spec_version integer, search tsvector, deleted_at timestamptz,
 // match_search tsvector and stored_kind text.
 //
@@ -108,8 +108,9 @@ func (p TextVersionParts) Whole() string {
 // carries the old token, so the relation reads its row as an unmarked one, its stored vector as
 // search.
 //
-// body is the version's words, read from the one place that holds them (TextVersionWords), only for a row whose body the
-// reader takes.
+// It gives no words. A reader of a version's words takes them with TextVersionWords or TextVersionWordsOf of the relation's
+// row, whose columns that expression needs, and only where it shows them: PostgreSQL plans that expression once for each
+// place that could read it.
 //
 // A row of kind message is a version a build before this one wrote of a post that was a message
 // and is now the comment with its id, whose later versions are rows of kind comment: the relation
@@ -147,8 +148,7 @@ func (v TextVersions) SQL() string {
                        and l.started_at <= `+cut+`)`
 	}
 	return `(select case v.kind when 'message' then 'comment' else v.kind end as kind, v.id, v.issue_key, v.project_key,
-        v.event_id, v.event_seq, v.started_at,
-        ` + TextVersionWords("v") + ` as body,
+        v.event_id, v.event_seq, v.started_at, v.body_from,
         v.spec_artifact_id, v.spec_version,
         case when v.kind = 'issue'` + replaced + `
                   and (select s.spec_vector from public.search_text_versions_spec s

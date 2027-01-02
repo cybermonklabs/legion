@@ -501,15 +501,16 @@ var searchAsOfReadableVersionsWithoutWords = `
          and ` + searchOneProject.ofReadable("p.key")
 
 var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
-  -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
-  -- the keyword table, which its arm matched.
+  -- ask's text from the asks shadow, as the present reads it, and the words of a comment's or an
+  -- issue's version in the keyword table, which its arm matched.
   left join lateral (
     select case r.kind
       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
       when 'ask' then (select k.found_text from ` + askrows.Judged(askrows.ID, askrows.FoundText) + ` k where k.id = r.id::uuid)
-      when 'comment' then (select ` + refs.StatusCommentBodySQL("tv.body", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
-        from text_versions tv where tv.stored_kind in ('comment', 'message') and tv.id = r.id)
-      else (select tv.body from text_versions tv where tv.stored_kind = r.kind and tv.id = r.id)
+      when 'comment' then (select ` + refs.StatusCommentBodySQL("said.words", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
+        from text_versions tv cross join lateral (select ` + store.TextVersionWordsOf("comment", "tv") + ` as words offset 0) said
+       where tv.stored_kind in ('comment', 'message') and tv.id = r.id)
+      when 'issue' then (select ` + store.TextVersionWordsOf("issue", "tv") + ` from text_versions tv where tv.stored_kind = 'issue' and tv.id = r.id)
     end as text
   offset 0) txt on true
 `

@@ -145,7 +145,7 @@ func TestTheKeywordRelationAnswersTheContractColumns(t *testing.T) {
 		"event_id bigint",
 		"event_seq integer",
 		"started_at timestamp with time zone",
-		"body text",
+		"body_from text",
 		"spec_artifact_id uuid",
 		"spec_version integer",
 		"search tsvector",
@@ -374,7 +374,7 @@ func TestTheKeywordRelationUsesItsIndexes(t *testing.T) {
 		plan := explainWithoutSeqScan(t, store, `
 			with q as (select websearch_to_tsquery('english', '"signing key"') as tsq)
 			select v.id, c.issue_key, ts_rank_cd(v.search, q.tsq, 32) as r,
-			       ts_headline('english', v.body, q.tsq, 'MaxWords=24, MinWords=12, MaxFragments=1') as snippet
+			       ts_headline('english', `+TextVersionWordsOf("comment", "v")+`, q.tsq, 'MaxWords=24, MinWords=12, MaxFragments=1') as snippet
 			  from `+TextVersions{Cut: time.Date(2026, 11, 19, 21, 0, 0, 0, time.UTC), EndsMissing: endsMissing}.SQL()+` v
 			  join public.comments c on c.id = v.id::uuid, q
 			 where v.kind = 'comment' and v.match_search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery and v.search @@ q.tsq

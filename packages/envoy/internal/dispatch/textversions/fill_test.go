@@ -748,7 +748,7 @@ func TestTheKeywordFillReadsAMovedPostsMessageEventsAsItsComment(t *testing.T) {
 		var kinds, bodies []string
 		var marked []bool
 		if err := database.Pool.QueryRow(ctx, `
-			select coalesce(array_agg(v.kind), '{}'), coalesce(array_agg(v.body), '{}'), coalesce(array_agg(v.deleted_at is not null), '{}')
+			select coalesce(array_agg(v.kind), '{}'), coalesce(array_agg(`+store.TextVersionWords("v")+`), '{}'), coalesce(array_agg(v.deleted_at is not null), '{}')
 			  from `+store.TextVersions{Cut: at}.SQL()+` v
 			 where v.id = $1`, post.id).Scan(&kinds, &bodies, &marked); err != nil {
 			t.Fatalf("read the keyword table at the cut of event %d: %v", cut.event, err)
