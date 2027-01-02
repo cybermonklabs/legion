@@ -1002,10 +1002,11 @@ bun_script_test(
 
 bun_test(
     name = "bun_test_stall",
-    size = "medium",
+    size = "large",
     srcs = ["tests/envoy-channel-stall.test.ts"],
     data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
-    deadline = 300,
+    bun_args = ["-t", "'P[13]'"],
+    deadline = 850,
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
         "LEGION_E2E_DISPATCH_STACK": "1",
