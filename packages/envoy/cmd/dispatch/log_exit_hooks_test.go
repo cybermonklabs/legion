@@ -61,8 +61,8 @@ func heldStopLinesCommand() cmdtest.Command {
 
 const heldStopTakes = 2 * time.Second
 
-// lateExit is how long after the drain's deadline, or after the ordered stop where that ends later,
-// a loaded machine may take to end the process.
+// lateExit is how long after the drain's deadline, or after the ordered stop where that ends later
+// or standard error is read, a loaded machine may take to end the process.
 // The write counted from the end of the ordered stop ends another half second later.
 const lateExit = 1500 * time.Millisecond
 
@@ -74,8 +74,9 @@ const lateExit = 1500 * time.Millisecond
 // own stop, takes standard error only then: what it reads had waited in the queue through the stop,
 // but for the first mark, which the Log's writer had taken out and was blocked on.
 // The first row needs its long hold: after a short one, a write counted from the end of the ordered
-// stop would end within lateExit of the drain's deadline. The second row does not, and its short
-// hold leaves a slow machine more time before that deadline.
+// stop would end within lateExit of the drain's deadline. The second row has the runtime's grace: a
+// stop that ends after the drain's deadline leaves the queue unwritten, and on a slow machine a stop
+// can end later than heldLinesGrace allows.
 //
 //nolint:paralleltest // it holds a step to a wall-clock bound load could break: the ordered stop may go on after the rename's answer only as long as the time from heldStopTakes to the drain's deadline, half a second before heldLinesGrace.
 func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
@@ -84,18 +85,19 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 		stopAfterWrite = drained - heldStopTakes
 	)
 	for _, row := range []struct {
-		name  string
-		held  time.Duration
-		taken bool
+		name    string
+		command cmdtest.Command
+		held    time.Duration
+		taken   bool
 	}{
-		{name: "to the exit", held: heldStopTakes},
-		{name: "until its own stop has ended", held: 500 * time.Millisecond, taken: true},
+		{name: "to the exit", command: heldLinesCommand(), held: heldStopTakes},
+		{name: "until its own stop has ended", command: failedServeLinesCommand(), held: 500 * time.Millisecond, taken: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, natsURL := multiprocessNATS(t)
 			envoybustest.ProvisionURL(t, natsURL, 1)
 			database := storetest.Open(t)
-			p, stderr := startDispatchWithHeldStandardError(t, databaseURLOf(t, database), natsURL, heldLinesCommand())
+			p, stderr := startDispatchWithHeldStandardError(t, databaseURLOf(t, database), natsURL, row.command)
 			p.waitHealthy(t)
 			eventID := settleRoleRoute(t, p, database)
 			_, answered, release := holdRename(t, p, database)
@@ -129,9 +131,9 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 				t.Fatalf("Dispatch exited %d after SIGTERM, want 0 from its ordered stop:\n%s", code, p.Output.String())
 			}
 			if row.taken {
-				if end := max(drained, stopped+lateExit); exited >= end {
-					t.Errorf("Dispatch exited %s after SIGTERM, want under %s: standard error took its Log's queue once its own stop had ended, %s after SIGTERM:\n%s",
-						exited, end, stopped, p.Output.String())
+				if late := exited - stopped; late >= lateExit {
+					t.Errorf("Dispatch exited %s after its own stop had ended, want under %s: standard error took its Log's queue then:\n%s",
+						late, lateExit, p.Output.String())
 				}
 				requireLinesQueuedAt(t, testwait.Receive(t, "the end of Dispatch's standard error", written), eventID, signalled)
 				return
