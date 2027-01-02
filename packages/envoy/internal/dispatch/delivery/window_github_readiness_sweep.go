@@ -65,7 +65,7 @@ func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases
 		}
 		wait := backoff.Next()
 		if !errors.Is(err, errReadinessNotRun) {
-			wait = min(wait, max(r.nextCoveredReadinessRead().Sub(r.clock.Now()), windowReadinessStartRetry))
+			wait = min(wait, max(r.nextReadinessRead(true).Sub(r.clock.Now()), windowReadinessStartRetry))
 		}
 		r.logger.Warn("dispatch: merge window readiness read at start", "error", err, "retry_in", wait)
 		if r.clock.Sleep(ctx, wait) != nil {
@@ -95,7 +95,7 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 					r.logger.Warn("dispatch: merge window readiness sweep", "error", err)
 				}
 			}) {
-				return r.nextReadinessRead()
+				return r.nextReadinessRead(false)
 			}
 			return now.Truncate(windowReadinessSweepInterval).Add(windowReadinessSweepInterval)
 		},
@@ -123,7 +123,7 @@ func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, o
 			if read {
 				var renewed bool
 				renewed, errs[i] = r.readGitHubReadinessRepository(ctx, full)
-				r.setReadinessCovered(full, renewed)
+				r.updateReadinessSchedule(full, func(s *windowReadinessSchedule) { s.covered = renewed })
 			}
 			if firstReads.Add(-1) == 0 {
 				endRepeats()
@@ -135,10 +135,10 @@ func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, o
 				}
 				renewed, err := r.readGitHubReadinessRepository(repeats, full)
 				if repeats.Err() != nil && err != nil {
-					r.setReadinessDue(full, next)
+					r.updateReadinessSchedule(full, func(s *windowReadinessSchedule) { s.due = next })
 					return
 				}
-				r.setReadinessCovered(full, renewed)
+				r.updateReadinessSchedule(full, func(s *windowReadinessSchedule) { s.covered = renewed })
 				errs[i] = errors.Join(errs[i], err)
 			}
 		})
@@ -170,46 +170,23 @@ func (r *WindowReconcile) readinessDue(full string) time.Time {
 	return r.readinessSchedules[full].due
 }
 
-func (r *WindowReconcile) setReadinessDue(full string, due time.Time) {
+func (r *WindowReconcile) updateReadinessSchedule(full string, update func(*windowReadinessSchedule)) {
 	r.readinessScheduleMu.Lock()
 	defer r.readinessScheduleMu.Unlock()
 	if r.readinessSchedules == nil {
 		r.readinessSchedules = map[string]windowReadinessSchedule{}
 	}
 	s := r.readinessSchedules[full]
-	s.due = due
+	update(&s)
 	r.readinessSchedules[full] = s
 }
 
-func (r *WindowReconcile) setReadinessCovered(full string, covered bool) {
-	r.readinessScheduleMu.Lock()
-	defer r.readinessScheduleMu.Unlock()
-	if r.readinessSchedules == nil {
-		r.readinessSchedules = map[string]windowReadinessSchedule{}
-	}
-	s := r.readinessSchedules[full]
-	s.covered = covered
-	r.readinessSchedules[full] = s
-}
-
-func (r *WindowReconcile) nextReadinessRead() time.Time {
+func (r *WindowReconcile) nextReadinessRead(onlyCovered bool) time.Time {
 	r.readinessScheduleMu.Lock()
 	defer r.readinessScheduleMu.Unlock()
 	next := r.clock.Now().Add(windowReadinessSweepInterval)
 	for _, full := range r.readiness {
-		if s := r.readinessSchedules[full]; !s.due.IsZero() && s.due.Before(next) {
-			next = s.due
-		}
-	}
-	return next
-}
-
-func (r *WindowReconcile) nextCoveredReadinessRead() time.Time {
-	r.readinessScheduleMu.Lock()
-	defer r.readinessScheduleMu.Unlock()
-	next := r.clock.Now().Add(windowReadinessSweepInterval)
-	for _, full := range r.readiness {
-		if s := r.readinessSchedules[full]; !s.due.IsZero() && s.covered && s.due.Before(next) {
+		if s := r.readinessSchedules[full]; !s.due.IsZero() && (s.covered || !onlyCovered) && s.due.Before(next) {
 			next = s.due
 		}
 	}
@@ -218,7 +195,7 @@ func (r *WindowReconcile) nextCoveredReadinessRead() time.Time {
 
 func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, full string) (bool, error) {
 	start := r.clock.Now()
-	r.setReadinessDue(full, start.Add(windowReadinessSweepInterval))
+	r.updateReadinessSchedule(full, func(s *windowReadinessSchedule) { s.due = start.Add(windowReadinessSweepInterval) })
 	repo, err := settingRepo(full)
 	if err != nil {
 		return false, err
