@@ -1,6 +1,7 @@
-// Package roleservicetest runs Envoy's role service for the tests of Dispatch: its engine, its stores and
-// its endpoint, each on a connection that may do everything. Its sessions claim roles as an agent's program
-// does. A test that only needs answers takes a stand-in, and has it refuse what CallRefusal refuses.
+// Package roleservicetest runs Envoy's role service for the tests of code outside Envoy's tree, such as
+// Dispatch's: its engine, its stores and its endpoint, each on a connection that may do everything. Its
+// sessions claim roles as an agent's program does. A test that only needs answers takes a stand-in, and has
+// it refuse what CallRefusal refuses.
 package roleservicetest
 
 import (
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice/server"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -46,6 +49,18 @@ func CallRefusal(machineID, authority string) error {
 	return err
 }
 
+// Side is who serves a group of roles.
+type Side string
+
+// The role service keeps two groups, a small one that names its roles and one of every other role. Moving is a group
+// on its way from the listener to the role service, and Unrecorded one of which no record says who serves it.
+const (
+	ByListener = Side(roles.GroupListener)
+	ByService  = Side(roles.GroupService)
+	Moving     = Side(roles.GroupMoving)
+	Unrecorded = Side("")
+)
+
 // Service is a running role service. Its clock starts at the present time, and Pass moves it.
 type Service struct {
 	engine *roleservice.Engine
@@ -62,7 +77,7 @@ func At(url string) Connect {
 
 // Provision makes the role service's stores on a server that has none of them, and gives both groups of
 // roles to side as Give does.
-func Provision(t testing.TB, connect Connect, side roles.GroupSide) {
+func Provision(t testing.TB, connect Connect, side Side) {
 	t.Helper()
 	conn := connect(t)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -76,11 +91,11 @@ func Provision(t testing.TB, connect Connect, side roles.GroupSide) {
 	Give(t, conn, side)
 }
 
-// Give gives both groups of roles to side, or takes both records away where side is empty. A service that
-// runs can answer from the old records for 10 seconds more.
-func Give(t testing.TB, conn *nats.Conn, side roles.GroupSide) {
+// Give gives both groups of roles to side. A service that runs can answer from the old records for 10
+// seconds more.
+func Give(t testing.TB, conn *nats.Conn, side Side) {
 	t.Helper()
-	if side == "" {
+	if side == Unrecorded {
 		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
@@ -92,15 +107,21 @@ func Give(t testing.TB, conn *nats.Conn, side roles.GroupSide) {
 		}
 		return
 	}
-	group := roles.Group{Side: side}
-	if side == roles.GroupMoving {
+	group := roles.Group{Side: roles.GroupSide(side)}
+	if side == Moving {
 		group.From, group.StartedAt = roles.GroupListener, time.Now().Truncate(time.Millisecond)
 	}
 	rolestoretest.Serve(t, conn, group, group)
 }
 
+// Split gives toService to the role service and every other role to the listener, as Give gives both groups.
+func Split(t testing.TB, conn *nats.Conn, toService ...string) {
+	t.Helper()
+	rolestoretest.Serve(t, conn, roles.Group{Side: roles.GroupService, Roles: toService}, roles.Group{Side: roles.GroupListener})
+}
+
 // Start provisions the server and serves on it until t ends.
-func Start(t testing.TB, connect Connect, side roles.GroupSide) *Service {
+func Start(t testing.TB, connect Connect, side Side) *Service {
 	t.Helper()
 	Provision(t, connect, side)
 	quiet := slog.New(slog.DiscardHandler)
@@ -138,6 +159,32 @@ func (s *Service) Pass(t testing.TB, d time.Duration) {
 	})
 }
 
+// Register registers each of ids with the listener of machineID, and writes the presence of its process.
+func Register(t testing.TB, conn *nats.Conn, machineID, process string, ids ...string) {
+	t.Helper()
+	registry := listenertest.OpenSessionRegistry(t, conn)
+	for _, id := range ids {
+		if err := registry.Put(id, session.SessionEntry{
+			MachineID: machineID, Title: id, UpdatedAt: time.Now().UnixMilli(), SelfSubscribed: true, Capabilities: modes(),
+		}); err != nil {
+			t.Fatalf("register %s with the listener: %v", id, err)
+		}
+		writePresence(t, conn, machineID, process, id)
+	}
+}
+
+func modes() []string { return []string{"steer"} }
+
+func writePresence(t testing.TB, conn *nats.Conn, machineID, process, id string) {
+	t.Helper()
+	if _, err := presence.Write(testwait.Context(t), conn, id, native.Presence{
+		SessionID: id, ClientInstanceID: process, Plugin: "test", PluginVersion: "1", MachineID: machineID, Host: "host", Dir: "/", Title: id,
+		Capabilities: modes(),
+	}); err != nil {
+		t.Fatalf("write the presence of %s: %v", id, err)
+	}
+}
+
 // Session is one process of an agent session.
 type Session struct {
 	id, process, context, replies string
@@ -166,13 +213,7 @@ func NewSession(t testing.TB, connect Connect, id, process string, projects ...s
 // Take claims role, also from a session that holds it, and answers the epoch under which s now holds it.
 func (s *Session) Take(t testing.TB, role string) uint64 {
 	t.Helper()
-	record := native.Presence{
-		SessionID: s.id, ClientInstanceID: s.process, Plugin: "test", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: s.id,
-		Capabilities: []string{"steer"},
-	}
-	if _, err := presence.Write(testwait.Context(t), s.conn, s.id, record); err != nil {
-		t.Fatal(err)
-	}
+	writePresence(t, s.conn, "machine", s.process, s.id)
 	claim := claimOf(t, role)
 	ask := native.RoleClaimRequest{Role: claim.Role, Project: claim.Project, ClientInstanceID: s.process, Mode: native.RoleClaimModeSoft}
 	for {

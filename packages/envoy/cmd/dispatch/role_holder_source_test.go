@@ -10,12 +10,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/envoybus/roleservicetest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/roleservicetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
@@ -45,7 +43,7 @@ func TestTheRoleServiceAloneSaysWhoHoldsARole(t *testing.T) {
 	for _, delivery := range deliveries {
 		t.Run("sessions through "+delivery, func(t *testing.T) {
 			t.Parallel()
-			p := startRolePrograms(t, roles.GroupService, delivery)
+			p := startRolePrograms(t, roleservicetest.ByService, delivery)
 			p.list(t, formerHolder, present)
 			issue := p.issue(t)
 			p.hold(t, formerHolder, issue.role)
@@ -91,7 +89,7 @@ func TestTheRoleServiceAloneSaysWhoHoldsARole(t *testing.T) {
 			t.Run("the role service is unavailable", func(t *testing.T) {
 				waiting := p.sendToRole(t, "message", issue)
 				p.awaitSent(t, waiting, present)
-				roleservicetest.Give(t, p.admin, roles.GroupMoving)
+				roleservicetest.Give(t, p.admin, roleservicetest.Moving)
 				testwait.Until(t, "a write to name its recipient as unknown", func() (string, bool) {
 					state, session := roleRecipient(t, p.sendToRole(t, "comment", issue), issue.role)
 					if state != "unknown" && (state != "routed" || session != present) {
@@ -106,7 +104,7 @@ func TestTheRoleServiceAloneSaysWhoHoldsARole(t *testing.T) {
 				moved, kept := p.issue(t), p.issue(t)
 				p.hold(t, formerHolder, moved.role)
 				p.hold(t, formerHolder, kept.role)
-				rolestoretest.Serve(t, p.admin, roles.Group{Side: roles.GroupService, Roles: []string{moved.role}}, roles.Group{Side: roles.GroupListener})
+				roleservicetest.Split(t, p.admin, moved.role)
 				p.take(t, present, "process-1", moved.role)
 				testwait.Until(t, "the Agents page to show the roles of both sides", func() (map[string][]string, bool) {
 					held := p.rolesOfAgents(t)
@@ -122,22 +120,22 @@ func TestTheRoleServiceAloneSaysWhoHoldsARole(t *testing.T) {
 
 	for _, row := range []struct {
 		name, machine, roles string
-		side                 roles.GroupSide
+		side                 roleservicetest.Side
 		noService            bool
 		refused              bool
 		waits                time.Duration
 		says                 string
 	}{
-		{name: "api where the listener serves every role", machine: servedMachine, roles: "api", side: roles.GroupListener},
-		{name: "worker where the listener serves every role", machine: servedMachine, roles: "worker", side: roles.GroupListener},
-		{name: "api after a move", machine: servedMachine, roles: "api", side: roles.GroupService, refused: true},
-		{name: "worker after a move", machine: servedMachine, roles: "worker", side: roles.GroupService, refused: true},
-		{name: "worker from the start of a move", machine: servedMachine, roles: "worker", side: roles.GroupMoving, refused: true},
-		{name: "worker with a dot in its id after a move", machine: "example.dispatch", roles: "worker", side: roles.GroupService, refused: true},
-		{name: "rooms after a move", machine: servedMachine, roles: "rooms", side: roles.GroupService},
-		{name: "worker while the service is unavailable", machine: servedMachine, roles: "worker", side: "", waits: roleCheckWait, says: "ERROR"},
+		{name: "api where the listener serves every role", machine: servedMachine, roles: "api", side: roleservicetest.ByListener},
+		{name: "worker where the listener serves every role", machine: servedMachine, roles: "worker", side: roleservicetest.ByListener},
+		{name: "api after a move", machine: servedMachine, roles: "api", side: roleservicetest.ByService, refused: true},
+		{name: "worker after a move", machine: servedMachine, roles: "worker", side: roleservicetest.ByService, refused: true},
+		{name: "worker from the start of a move", machine: servedMachine, roles: "worker", side: roleservicetest.Moving, refused: true},
+		{name: "worker with a dot in its id after a move", machine: "example.dispatch", roles: "worker", side: roleservicetest.ByService, refused: true},
+		{name: "rooms after a move", machine: servedMachine, roles: "rooms", side: roleservicetest.ByService},
+		{name: "worker while the service is unavailable", machine: servedMachine, roles: "worker", side: roleservicetest.Unrecorded, waits: roleCheckWait, says: "ERROR"},
 		{name: "worker with no role service", machine: servedMachine, roles: "worker", noService: true, says: "INFO"},
-		{name: "worker with no id", roles: "worker", side: roles.GroupService, says: "INFO"},
+		{name: "worker with no id", roles: "worker", side: roleservicetest.ByService, says: "INFO"},
 	} {
 		t.Run("a start at listener: "+row.name, func(t *testing.T) {
 			t.Parallel()
