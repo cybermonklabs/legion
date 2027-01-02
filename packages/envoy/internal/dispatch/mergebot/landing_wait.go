@@ -325,8 +325,8 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 		live := wait.fact.code() != ""
 		var without bool
 		if eligible && now.Sub(memberSince) >= LandingWaitLimit {
-			without = live
-			if !live {
+			without = false
+			if true {
 				var readErr error
 				if without, readErr = l.nextGroupGoesWithout(ctx, *m); readErr != nil {
 					return errors.Join(err, readErr)
