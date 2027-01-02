@@ -4679,9 +4679,9 @@ How it is reached. Each host forwards the Tailscale Service's port 9020 to the S
 `<n>-listener` in the hub's namespace, and the pods of `clientNamespaces` dial that Service at
 `<n>-listener.<namespace>.svc.cluster.local:9020`. The NetworkPolicy `<n>-listener` admits TCP
 9020 from the tailnet hosts' pods with `tailnet`, then from the pods of each `clientNamespaces`
-namespace, and every other port of the listener's pod is admitted to nobody. The listener binds
-`0.0.0.0` and carries no `ENVOY_API_TOKEN`. What lets its `/v1` answer off loopback depends on who
-reaches it:
+namespace, or from the role front's pods alone once `roleFrontPods` is given (below), and every
+other port of the listener's pod is admitted to nobody. The listener binds `0.0.0.0` and carries no
+`ENVOY_API_TOKEN`. What lets its `/v1` answer off loopback depends on who reaches it:
 
 - A `tailnet.listener` with no `clientNamespaces` is reached by the tailnet hosts alone and
   carries `ENVOY_API_ALLOW_UNAUTHENTICATED=1`, so its `/v1` answers with no credential. The
@@ -4711,7 +4711,29 @@ reaches it:
   then required, and the component checks the three as the listener does at startup. Take
   `rolePrincipalPrefix` from the constant that names the workload principals where they are made,
   never a second copy. A `tailnet.listener` with no `clientNamespaces` checks no token, so the
-  component refuses the three there.
+  component refuses the three there, and `roleFrontNamespace` and `roleFrontPods` with them.
+
+The front's pods. `roleFrontPods`, unset by default, are the labels of the front's pods, and
+`roleFrontNamespace` is the namespace they run in, by default the hub's `namespace`; the component
+refuses `roleFrontNamespace` without `roleFrontPods`, and checks each key and value as a
+Kubernetes label. With `roleFrontPods`, whatever `roleFront` is, the NetworkPolicy admits TCP 9020
+from one peer alone: the pods of that namespace that carry every one of those labels. The rules for
+the tailnet hosts and for `clientNamespaces` go, since under enforce any pod that reaches 9020 could
+send the roles header itself. With `roleFront: enforce` the component refuses a listener without
+`roleFrontPods`. The listener serves its API, probes and metrics on 9020 alone, and the component
+sets no `ENVOY_PROXY_PORT` and no `ENVOY_PROFILE_PORT`, so no other port admits anyone. The
+component changes nothing else: the Service `<n>-listener` still selects the listener's pods, so
+once `roleFrontPods` is given, a caller that dials it, a tailnet host's forward among them, is
+refused. Pointing the callers' address at the front is the front's own program. Name a namespace in
+which no caller can start a pod: any pod there that carries those labels reaches the listener.
+
+Roll the front out in this order. First give `roleFrontPods` with `roleFront` unset or `off`, once
+the callers reach the front: 9020 then admits the front alone, the front runs in dry run, and the
+old account list still decides who is admitted. Check a member and a non-member through the front,
+and check that a direct connection from a `clientNamespaces` pod and from a tailnet host fails.
+Then set `roleFront: enforce`. Keep the old account settings throughout. A rollback to `off` keeps
+9020 to the front alone; a full rollback also unsets `roleFrontPods`, which brings the direct rules
+back.
 
 The hub's own NetworkPolicy `<n>` admits this pod to NATS's 4222 beside the hosts.
 

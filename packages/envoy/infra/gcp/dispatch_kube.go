@@ -1155,9 +1155,11 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if err := policy(s.hostname, appIngress); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
-	if err := policy(listenerName, networkingv1.NetworkPolicyIngressRuleArray{
-		ingressFrom(core.DefaultListenerPort, appPeers),
-	}); err != nil {
+	listenerIngress := networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(core.DefaultListenerPort, appPeers)}
+	if s.listenerFront != nil {
+		listenerIngress = s.listenerFront.ingress(core.DefaultListenerPort)
+	}
+	if err := policy(listenerName, listenerIngress); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
 	return uids, nil

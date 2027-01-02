@@ -24,6 +24,7 @@ type clusteredHubListenerCredential struct {
 	issuer, audience string
 	accounts         []string
 	roleFront        []string
+	front            *roleFrontPeer
 }
 
 func clusteredHubListenerArgs(args *ClusteredNatsHubArgs) (*ClusteredHubListenerArgs, string, error) {
@@ -209,6 +210,12 @@ func clusteredHubListenerCredentialFor(args *ClusteredNatsHubArgs, l *ClusteredH
 				given = append(given, in.name)
 			}
 		}
+		if l.RoleFrontNamespace != "" {
+			given = append(given, path+".roleFrontNamespace")
+		}
+		if len(l.RoleFrontPods) > 0 {
+			given = append(given, path+".roleFrontPods")
+		}
 		if len(given) > 0 {
 			return nil, core.InputErrorf(given[0], "%s is given on a tailnet.listener with no clientNamespaces, which serves the tailnet hosts with no credential, so it would check nothing; declare the listener as listener, or give it clientNamespaces, to require a token of its callers", given[0])
 		}
@@ -244,11 +251,15 @@ func clusteredHubListenerCredentialFor(args *ClusteredNatsHubArgs, l *ClusteredH
 		}
 		seen[account] = i
 	}
-	env, err := listenerRoleFrontEnv(roleFront[0], roleFront[1], roleFront[2])
+	front, env, err := listenerRoleFront(roleFront[0], roleFront[1], roleFront[2])
 	if err != nil {
 		return nil, err
 	}
-	return &clusteredHubListenerCredential{issuer: l.OidcIssuer, audience: l.OidcAudience, accounts: l.OidcAccounts, roleFront: env}, nil
+	peer, err := listenerRoleFrontPeer(path+".", roleFront[0].name, front.Enforced(), l.RoleFrontNamespace, l.RoleFrontPods, args.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	return &clusteredHubListenerCredential{issuer: l.OidcIssuer, audience: l.OidcAudience, accounts: l.OidcAccounts, roleFront: env, front: peer}, nil
 }
 
 func issuerURL(raw string) bool {

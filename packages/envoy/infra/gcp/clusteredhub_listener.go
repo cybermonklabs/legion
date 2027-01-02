@@ -147,14 +147,7 @@ func newClusteredHubListener(ctx *pulumi.Context, comp *ClusteredNatsHub, s clus
 	}, opts...); err != nil {
 		return nil, err
 	}
-	var ingress networkingv1.NetworkPolicyIngressRuleArray
-	if s.tailnet != nil {
-		ingress = append(ingress, ingressFrom(core.DefaultListenerPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubTailnetSelector(s.name))}))
-	}
-	if namespaces := s.listener.clientNamespaces; len(namespaces) > 0 {
-		ingress = append(ingress, ingressFrom(core.DefaultListenerPort, namespacePeers(namespaces)))
-	}
-	if _, err := networkPolicy(ctx, name, s.namespace, clusteredHubListenerSelector(s.name), ingress, opts...); err != nil {
+	if _, err := networkPolicy(ctx, name, s.namespace, clusteredHubListenerSelector(s.name), clusteredHubListenerIngress(s), opts...); err != nil {
 		return nil, err
 	}
 	_, err = policyv1.NewPodDisruptionBudget(ctx, name, &policyv1.PodDisruptionBudgetArgs{
@@ -165,4 +158,18 @@ func newClusteredHubListener(ctx *pulumi.Context, comp *ClusteredNatsHub, s clus
 		},
 	}, opts...)
 	return deployment, err
+}
+
+func clusteredHubListenerIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngressRuleArray {
+	if c := s.listener.credential; c != nil && c.front != nil {
+		return c.front.ingress(core.DefaultListenerPort)
+	}
+	var ingress networkingv1.NetworkPolicyIngressRuleArray
+	if s.tailnet != nil {
+		ingress = append(ingress, ingressFrom(core.DefaultListenerPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubTailnetSelector(s.name))}))
+	}
+	if namespaces := s.listener.clientNamespaces; len(namespaces) > 0 {
+		ingress = append(ingress, ingressFrom(core.DefaultListenerPort, namespacePeers(namespaces)))
+	}
+	return ingress
 }

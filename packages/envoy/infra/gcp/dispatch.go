@@ -145,6 +145,9 @@ type DispatchArgs struct {
 	ListenerIdTokenAccount      string `pulumi:"listenerIdTokenAccount,optional"`
 	ListenerIdTokenAudience     string `pulumi:"listenerIdTokenAudience,optional"`
 
+	RoleFrontNamespace string            `pulumi:"roleFrontNamespace,optional"`
+	RoleFrontPods      map[string]string `pulumi:"roleFrontPods,optional"`
+
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
 	SignInClientSecretName    string             `pulumi:"signInClientSecretName,optional"`
@@ -499,6 +502,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"listenerRolePrincipalPrefix", args.ListenerRolePrincipalPrefix},
 		{"listenerIdTokenAccount", args.ListenerIdTokenAccount},
 		{"listenerIdTokenAudience", args.ListenerIdTokenAudience},
+		{"roleFrontNamespace", args.RoleFrontNamespace},
 		{"signInClientId", args.SignInClientId},
 		{"signInClientSecretName", args.SignInClientSecretName},
 		{"signInClientSecretKey", args.SignInClientSecretKey},
@@ -655,6 +659,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, namespace := range args.AllowedNamespaces {
 		if bus.HoldsSeed(namespace) {
 			return fmt.Sprintf("allowedNamespaces[%d]", i), true
+		}
+	}
+	for key, value := range args.RoleFrontPods {
+		if bus.HoldsSeed(key) || bus.HoldsSeed(value) {
+			return "roleFrontPods", true
 		}
 	}
 	for i, cidr := range args.LoadBalancerSourceRanges {
@@ -836,6 +845,7 @@ type dispatchSettings struct {
 	sessionsOverEnvoy, dispatchEndpoints        bool
 	listenerRoleFront                           []string
 	listenerIDToken                             dispatchListenerIDToken
+	listenerFront                               *roleFrontPeer
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
@@ -1322,6 +1332,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"listenerRolePrincipalPrefix", args.ListenerRolePrincipalPrefix != ""},
 		{"listenerIdTokenAccount", args.ListenerIdTokenAccount != ""},
 		{"listenerIdTokenAudience", args.ListenerIdTokenAudience != ""},
+		{"roleFrontNamespace", args.RoleFrontNamespace != ""},
+		{"roleFrontPods", len(args.RoleFrontPods) > 0},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
 		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
@@ -2524,6 +2536,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("namespace", "namespace %q must be a DNS label", *args.Namespace)
 		}
 		s.namespace = *args.Namespace
+	}
+	if s.listenerFront, err = listenerRoleFrontPeer("", "listenerRoleFront", front.Enforced(), args.RoleFrontNamespace, args.RoleFrontPods, s.namespace); err != nil {
+		return dispatchSettings{}, err
 	}
 	for i, namespace := range args.AllowedNamespaces {
 		if !dnsLabel(namespace) {

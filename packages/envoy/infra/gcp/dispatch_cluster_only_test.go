@@ -165,6 +165,8 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"listenerRolePrincipalPrefix", func(a *gcp.DispatchArgs) { a.ListenerRolePrincipalPrefix = "wp-" }},
 		{"listenerIdTokenAccount", func(a *gcp.DispatchArgs) { a.ListenerIdTokenAccount = exampleListenerIDTokenAccount }},
 		{"listenerIdTokenAudience", func(a *gcp.DispatchArgs) { a.ListenerIdTokenAudience = exampleListenerIDTokenAudience }},
+		{"roleFrontNamespace", func(a *gcp.DispatchArgs) { a.RoleFrontNamespace = "envoy-front" }},
+		{"roleFrontPods", func(a *gcp.DispatchArgs) { a.RoleFrontPods = map[string]string{"app": "envoy-listener-front"} }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
 		}},

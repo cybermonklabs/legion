@@ -308,6 +308,26 @@ the audience that token is minted for: the front's audience. With them the app p
 `listenerRoleFront: enforce` without both, since the front admits Dispatch on a Google identity token
 alone. `clusterOnly` refuses both inputs. Without them the render is as before.
 
+`roleFrontPods`, a map unset by default, holds the labels of the role front's pods, and
+`roleFrontNamespace`, a plain string, the namespace they run in, by default the component's
+`namespace`. The component refuses `roleFrontNamespace` when it is not a DNS label or is given without
+`roleFrontPods`, and checks each key and value of `roleFrontPods` as a Kubernetes label. Without
+`roleFrontPods` the NetworkPolicy `<hostname>-listener` admits TCP 9020 from the app's pods, as before.
+With it, whatever `listenerRoleFront` is, that NetworkPolicy admits 9020 from one peer alone: the pods
+of that namespace that carry every one of those labels. The listener serves its API, probes and metrics
+on 9020 alone, so no other port of its pod admits anyone. With `listenerRoleFront: enforce` the component
+refuses the render without `roleFrontPods`. The component changes nothing else: the Service
+`<hostname>-listener`, which the app dials, still selects the listener's pods, so once `roleFrontPods`
+is given the app's calls are refused until they reach the front. Pointing that address at the front is
+the front's own program. Name a namespace in which no caller can start a pod: any pod there that carries
+those labels reaches the listener. Roll the front out in this order: give `roleFrontPods` with
+`listenerRoleFront` unset or `off` once the app reaches the front, so that the front runs in dry run
+while the listener's own account settings still decide; check that a direct connection from an app pod
+fails; then set `listenerRoleFront: enforce`, beside `listenerIdTokenAccount` and
+`listenerIdTokenAudience`. A rollback to `off` keeps 9020 to the front alone; a full rollback also
+unsets `roleFrontPods`. `clusterOnly` refuses both inputs. A change of either changes the NetworkPolicy
+alone and replaces no pod.
+
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
 controls the regional part of its network (A cluster and a database instance the component does
@@ -1789,7 +1809,9 @@ already binds (above), a `replicas`,
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
 other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `sessionDelivery` other than `listener` or
 `envoy`, `dispatchEndpoints` without `natsAudience`, a `listenerRoleFront`, `listenerRoleGroup` or
-`listenerRolePrincipalPrefix` that the listener would refuse at startup, a `priorityClassName` that is empty, not a DNS subdomain or a
+`listenerRolePrincipalPrefix` that the listener would refuse at startup, `listenerRoleFront: enforce` without
+`roleFrontPods`, a `roleFrontNamespace` that is not a DNS label or has no `roleFrontPods`, a
+`roleFrontPods` entry that is not a Kubernetes label, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a

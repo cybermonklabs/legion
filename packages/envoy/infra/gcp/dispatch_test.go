@@ -878,6 +878,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the listener's identity token audience", "listenerIdTokenAudience", func(a *gcp.DispatchArgs) {
 			a.ListenerIdTokenAccount, a.ListenerIdTokenAudience = exampleListenerIDTokenAccount, seed
 		}},
+		{"a seed as the front's namespace", "roleFrontNamespace", func(a *gcp.DispatchArgs) { a.RoleFrontNamespace = lower }},
+		{"a seed as a front label's value", "roleFrontPods", func(a *gcp.DispatchArgs) { a.RoleFrontPods = map[string]string{"app": lower} }},
+		{"a seed as a front label's key", "roleFrontPods", func(a *gcp.DispatchArgs) { a.RoleFrontPods = map[string]string{lower: "front"} }},
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"
