@@ -9,5 +9,6 @@ go_library(
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/apiform",
     ],
 )
