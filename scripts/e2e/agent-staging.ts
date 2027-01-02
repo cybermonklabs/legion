@@ -2087,7 +2087,7 @@ async function selfTest() {
   same("a new one is refused", await (await connect()).end, "");
   through.off("T-1");
   const asks = await connect();
-  const beside = await connect("127.0.0.2");
+  const neighbours = await connect("127.0.0.2");
   await fault("daemon lose-answer");
   const answer = (socket: net.Socket) => {
     const { promise, resolve } = Promise.withResolvers<string>();
@@ -2099,7 +2099,7 @@ async function selfTest() {
   const begun = echoed.length;
   same(
     "the answer on an open connection, and on that of another pod",
-    [await answer(asks.socket), await answer(beside.socket), echoed.slice(begun)],
+    [await answer(asks.socket), await answer(neighbours.socket), echoed.slice(begun)],
     ["no answer", " again", [" again", " again"]]
   );
   const since = net.connect({ port: daemonPort, host: "127.0.0.1" });
@@ -2107,16 +2107,16 @@ async function selfTest() {
   same("the connections without an answer", through.met("T-1")[0].requests, 2);
   through.off("T-1");
   same("such a connection after the end", await asks.end, "hello");
-  beside.socket.destroy();
+  neighbours.socket.destroy();
   const last = await connect();
   last.socket.destroy();
   same("a connection after the end", await last.end, "hello");
   for (const server of [...servers, upstream, echo]) server.close();
 
-  const ended = { conversation: "c", at: "2027-01-02T03:00:00Z", reason: "completed" };
+  const endedTurn = { conversation: "c", at: "2027-01-02T03:00:00Z", reason: "completed" };
   const ends = [
-    { ...ended, turn: "t1", number: 1, confirmed: true, silent: { attempt: "a" } },
-    { ...ended, turn: "t2", number: 2, last_try: true },
+    { ...endedTurn, turn: "t1", number: 1, confirmed: true, silent: { attempt: "a" } },
+    { ...endedTurn, turn: "t2", number: 2, last_try: true },
   ];
   const open = { id: "t3", kind: "message", started: "2027-01-02T03:01:00Z" };
   const turnOf = { at: 1798858800, reason: "completed" };
@@ -2321,10 +2321,10 @@ async function selfTest() {
     }
   );
 
-  const kept = mkdtempSync(join(tmpdir(), "agent-staging-commit-"));
+  const checkout = mkdtempSync(join(tmpdir(), "agent-staging-commit-"));
   try {
-    const git = (...args: string[]) => run(["git", "-C", join(kept, "one/two"), ...args]);
-    mkdirSync(join(kept, "one/two"), { recursive: true });
+    const git = (...args: string[]) => run(["git", "-C", join(checkout, "one/two"), ...args]);
+    mkdirSync(join(checkout, "one/two"), { recursive: true });
     await git("init", "-q");
     await git(
       ...["-c", "user.name=x", "-c", "user.email=x@example.com"],
@@ -2336,15 +2336,15 @@ async function selfTest() {
         (said) => said.trim(),
         () => "not read"
       );
-    same("a commit on the disk", await search(sha, [kept]), "held");
-    same("a commit that is gone", await search("0".repeat(40), [kept]), "absent");
-    same("a disk without a repository", await search(sha, [join(kept, "one/none")]), "not read");
-    const object = join(kept, "one/two/.git/objects", sha.slice(0, 2), sha.slice(2));
+    same("a commit on the disk", await search(sha, [checkout]), "held");
+    same("a commit that is gone", await search("0".repeat(40), [checkout]), "absent");
+    same("a disk without a repository", await search(sha, [join(checkout, "one/none")]), "not read");
+    const object = join(checkout, "one/two/.git/objects", sha.slice(0, 2), sha.slice(2));
     rmSync(object);
     writeFileSync(object, "no object");
-    same("a commit that nobody can read", await search(sha, [kept]), "not read");
+    same("a commit that nobody can read", await search(sha, [checkout]), "not read");
   } finally {
-    rmSync(kept, { recursive: true, force: true });
+    rmSync(checkout, { recursive: true, force: true });
   }
 
   const watchedDisk = mkdtempSync(join(tmpdir(), "agent-staging-writes-"));
