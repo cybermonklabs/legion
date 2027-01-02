@@ -54,7 +54,7 @@ func TestTheVersionWordsBuilderStoresTheRowsOfEveryDocument(t *testing.T) {
 	r := startVersionWords(t, func(r versionWordsRun) { r.seedDocuments(t, store.DocumentsWithoutWordRowsLimit+5) }, search.VersionWordsLoopForTest)
 	without := apitest.CountRows(t, r.database, documentsWithoutRows)
 	if wait := r.next(t, 1, "the builder's wait after the first documents"); wait != time.Second {
-		t.Errorf("after one read of the documents, the builder looks again after %v, want %v", wait, time.Second)
+		t.Fatalf("after one read of the documents, the builder looks again after %v, want %v", wait, time.Second)
 	}
 	r.requireCount(t, documentsWithoutRows, without-store.DocumentsWithoutWordRowsLimit, "the documents without rows after one read of them")
 	r.Release(t)
@@ -174,7 +174,7 @@ func TestADocumentWhoseWordsTheOtherBuilderMadeGetsItsRows(t *testing.T) {
 		return 0, err
 	}))
 	if wait := r.next(t, 1, "the builder's wait after the other one made the words of a document"); wait != time.Second {
-		t.Errorf("after the other builder made the words of a document, this one looks again after %v, want %v", wait, time.Second)
+		t.Fatalf("after the other builder made the words of a document, this one looks again after %v, want %v", wait, time.Second)
 	}
 	r.requireCount(t, documentsWithoutRows, 1, "the documents without rows before the next read of them")
 	r.Release(t)
@@ -235,13 +235,13 @@ func TestADocumentWhoseRowsCannotBeStoredIsLeftOut(t *testing.T) {
 			create trigger refuse_orlop before insert on public.document_words for each row when (new.word = 'orlop') execute function public.refuse_orlop()`)
 	}, search.VersionWordsLoopForTest)
 	if wait := r.next(t, 1, "the builder's wait after the rows of a document were refused"); wait != searchkit.SearchItemsWorkerRetry {
-		t.Errorf("after the rows of a document were refused, the builder looks again after %v, want %v", wait, searchkit.SearchItemsWorkerRetry)
+		t.Fatalf("after the rows of a document were refused, the builder looks again after %v, want %v", wait, searchkit.SearchItemsWorkerRetry)
 	}
 	r.requireCount(t, documentsWithoutRows, 1, "the documents without rows beside the one that is refused")
 	r.Release(t)
 	r.clock.Advance(searchkit.SearchItemsWorkerRetry)
 	if wait := r.next(t, 2, "the builder's wait after the rows were refused again"); wait != 2*searchkit.SearchItemsWorkerRetry {
-		t.Errorf("after the rows were refused again, the builder looks again after %v, want %v", wait, 2*searchkit.SearchItemsWorkerRetry)
+		t.Fatalf("after the rows were refused again, the builder looks again after %v, want %v", wait, 2*searchkit.SearchItemsWorkerRetry)
 	}
 	if lines := apitest.LinesOf(r.records, slog.LevelError, documentRowsFailure); len(lines) != 2 {
 		t.Errorf("the builder logged %d failures, want 2", len(lines))
