@@ -72,6 +72,7 @@ type Settings struct {
 	Run            string
 	Conversation   string
 	NewWorkspace   time.Time
+	CutTurn        bool
 	Directory      string
 	Environment    []string
 	SkillInstaller string
@@ -157,6 +158,7 @@ type State struct {
 	EndsUnsent   bool
 	Compacting   bool
 	Unasked      bool
+	Stopped      bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then
@@ -306,6 +308,13 @@ type Renamer interface {
 // Compacted says whether the turn of the last Ending compacted the conversation.
 type Compacter interface {
 	Compacted() bool
+}
+
+// Unanswerer is a Program that leaves a tool call without an answer out of the conversation that it sends again. Unanswered
+// gives those of the last turn, as the program keeps the conversation on the disk. The runner calls it before Open, when
+// that turn was interrupted.
+type Unanswerer interface {
+	Unanswered(conversation string) ([]journal.Call, error)
 }
 
 // Forker is a Program whose conversation can be copied for a side question. Fork gives a copy that can

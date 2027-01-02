@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `envoy-infra topology apply` makes the store `KV_envoy_transfers`, which holds the records of the
+  sessions' moves between the delivery paths, and `topology check` names it where it is missing. It stands
+  on the servers that hold `ENVOY_NOTIFICATIONS`, so a run with `--set native` leaves it out. It keeps one
+  record for each session without an age, on three replicas, within 1 GiB, and carries an `envoy_stream_id`.
+
+  Update each auth service that answers the hub first: it gives the topology Job the info, create and
+  update of this store. With an earlier one the whole run of the Job fails with `Permissions Violation`. On
+  a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again. Each server
+  needs room for 1,181,116,007 more bytes within its `maxFileStoreGb`. To make this store alone, run
+  `envoy-infra topology apply` with `--stores KV_envoy_transfers` and without `--set`.
+time: 2027-01-02T03:45:00Z
+custom:
+  Issue: INFRA-7052

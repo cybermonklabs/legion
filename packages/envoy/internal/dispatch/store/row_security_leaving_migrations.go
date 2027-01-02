@@ -8,9 +8,19 @@ import (
 	"strings"
 )
 
+func withLeftTables(source, dropped RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
+	for name, table := range dropped {
+		if table.Leaving != "" {
+			classes[name] = table
+		}
+	}
+	return classes
+}
+
 // leftThrough gives each table that leaves the key fill with a later migration than this one its place in it back.
 func leftThrough(source RowSecurityList, migration string) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
+	classes := withLeftTables(source, droppedTables)
 	for name, table := range classes {
 		if table.Leaving > migration {
 			table.Leaving = ""
@@ -20,13 +30,32 @@ func leftThrough(source RowSecurityList, migration string) RowSecurityList {
 	return classes
 }
 
-func contentLeftThrough(migration string) RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(leftThrough(RowSecurityClasses, migration))))
+func contentLeftThrough(source RowSecurityList, migration string) RowSecurityList {
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(leftThrough(source, migration))))
+}
+
+func leavingMigrations() ([]RowSecurityMigration, error) {
+	var names []string
+	for _, table := range withLeftTables(RowSecurityClasses, droppedTables) {
+		if table.Leaving != "" {
+			names = append(names, table.Leaving)
+		}
+	}
+	slices.Sort(names)
+	var migrations []RowSecurityMigration
+	for _, name := range slices.Compact(names) {
+		up, err := RowSecurityLeavingSQL(name)
+		if err != nil {
+			return nil, err
+		}
+		migrations = append(migrations, RowSecurityMigration{Name: name, Up: up})
+	}
+	return migrations, nil
 }
 
 // RowSecurityLeavingSQL renders the migration with which the tables that name it in Leaving leave the key fill.
 func RowSecurityLeavingSQL(migration string) (string, error) {
-	earlier, later := contentLeftThrough(migration), contentLeftThrough(migration)
+	earlier, later := contentLeftThrough(RowSecurityClasses, migration), contentLeftThrough(RowSecurityClasses, migration)
 	var leaving, ends []string
 	for _, name := range slices.Sorted(maps.Keys(later)) {
 		if table := earlier[name]; table.Leaving == migration {

@@ -744,6 +744,8 @@ func provesServiceAlone(caller model.Actor) bool {
 	return sightkit.ProvesServiceAlone(caller)
 }
 
+func recordHeldUp(err error) bool { return sightkit.RecordHeldUp(err) }
+
 func requestNativeSessionID(r *http.Request) (string, error) {
 	return sightkit.RequestNativeSessionID(r)
 }
