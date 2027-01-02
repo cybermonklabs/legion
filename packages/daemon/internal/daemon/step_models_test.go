@@ -210,6 +210,35 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 
 func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 	t.Parallel()
+	const caseBudget = time.Minute
+	const cleanupReserve = caseBudget / 4
+	const readBound = 5 * time.Second
+	started := time.Now()
+	t.Cleanup(func() {
+		if elapsed := time.Since(started); elapsed > caseBudget {
+			t.Errorf("the starting-agent read cases took %s including setup and cleanup, want at most %s", elapsed, caseBudget)
+		}
+	})
+	probeEnd := started.Add(testwait.Bounded(t, caseBudget-cleanupReserve, testwait.Margin()))
+	probes, cancel := context.WithDeadline(t.Context(), probeEnd)
+	defer cancel()
+	checkProbeStart := func(t *testing.T) {
+		t.Helper()
+		if !time.Now().Before(probeEnd) {
+			t.Fatal("the starting-agent read probe deadline passed before this case began")
+		}
+	}
+	sampleWalk := func(t *testing.T) *totalsWalk {
+		t.Helper()
+		walk := newTotalsWalk(t, nil)
+		walk.keepSamples()
+		if !time.Now().Before(probeEnd) {
+			t.Fatal("the starting-agent read probe deadline passed during database setup")
+		}
+		walk.sup.ctx = t.Context()
+		return walk
+	}
+
 	booting := record.LaunchKey{Claim: totalsArchitect, Generation: 2}
 	answered := func(sent *atomic.Int64) func(context.Context) (runtime.LaunchTotals, error) {
 		return func(context.Context) (runtime.LaunchTotals, error) {
@@ -218,6 +247,7 @@ func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 		}
 	}
 	t.Run("more than twenty facts while the architect starts send it no read and wait for nothing", func(t *testing.T) {
+		checkProbeStart(t)
 		var sent atomic.Int64
 		walk := newTotalsWalk(t, nil)
 		walk.agent(totalsArchitect, supervise.StateLaunching, answered(&sent))
@@ -244,17 +274,32 @@ func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 		}
 	})
 	t.Run("a step can request the starting architect's read after collection skips it", func(t *testing.T) {
-		walk := newTotalsWalk(t, nil)
-		walk.keepSamples()
+		checkProbeStart(t)
+		walk := sampleWalk(t)
 		walk.clock.advance(0)
-		walk.sup.ctx = t.Context()
+		readClock := &startingReadClock{Clock: walk.clock}
+		walk.w.totalsClock = readClock
 		reply := make(chan runtime.LaunchTotals, 1)
-		requested, discovered := make(chan struct{}), make(chan struct{}, 2)
-		walk.w.totalsRead = func([]claim.Token, workflow.FactReads) { discovered <- struct{}{} }
+		requested := make(chan context.Context, 1)
+		initialDone, targetedDone := make(chan struct{}), make(chan struct{})
+		initialAgents := []claim.Token{totalsArchitect, "unsupervised"}
+		walk.w.totalsRead = func(agents []claim.Token, _ workflow.FactReads) {
+			switch {
+			case slices.Equal(agents, initialAgents):
+				close(initialDone)
+			case slices.Equal(agents, []claim.Token{totalsArchitect}):
+				close(targetedDone)
+			default:
+				panic(fmt.Sprintf("unexpected model totals collection for %v", agents))
+			}
+		}
 		var sent atomic.Int64
 		walk.agent(totalsArchitect, supervise.StateLaunching, func(ctx context.Context) (runtime.LaunchTotals, error) {
-			sent.Add(1)
-			close(requested)
+			if sent.Add(1) != 1 {
+				panic("the starting architect received more than one model totals request")
+			}
+			readClock.readContext.Store(ctx)
+			requested <- ctx
 			select {
 			case totals := <-reply:
 				return totals, nil
@@ -263,32 +308,55 @@ func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 			}
 		})
 		sample := walk.w.collectFactTotals("LEGION-209", func(context.Context) ([]claim.Token, error) {
-			return []claim.Token{totalsArchitect}, nil
+			return initialAgents, nil
 		})
-		testwait.Receive(t, "the initial collection to finish without a model totals request", discovered)
+		receiveStartingReadProbe(t, probes, "the initial collection to finish without a model totals request", initialDone)
 		if n := sent.Load(); n != 0 {
 			t.Fatalf("the initial collection sent %d reads to a starting agent, want none", n)
 		}
-		seen := make(chan *record.LaunchRead, 2)
-		sample.AfterRead(booting, func(_ context.Context, s *record.LaunchRead) { seen <- s })
-		testwait.Receive(t, "a read requested by the step", requested)
-		sample.AfterRead(booting, func(_ context.Context, s *record.LaunchRead) { seen <- s })
-		reply <- runtime.LaunchTotals{Generation: 2, Totals: shimwire.Totals{Read: 10}, StableSince: sample.Boundary, ObservedAt: time.Now()}
-		for range 2 {
-			if got := testwait.Receive(t, "a listening step's observation", seen); got == nil || got.Totals.Read != 10 {
-				t.Fatalf("the step received %+v, want the covering read numbered 10", got)
-			}
+		if readClock.armed.Load() {
+			t.Fatal("the initial collection armed a timer for a starting agent, want none")
 		}
-		testwait.Receive(t, "the deferred collection to finish", discovered)
+		listen := func(step string) <-chan *record.LaunchRead {
+			seen := make(chan *record.LaunchRead, 1)
+			var notified atomic.Bool
+			sample.AfterRead(booting, func(_ context.Context, read *record.LaunchRead) {
+				if notified.Swap(true) {
+					panic(step + " received more than one model totals response")
+				}
+				seen <- read
+			})
+			return seen
+		}
+		first := listen("the first step")
+		readCtx := receiveStartingReadProbe(t, probes, "a read requested by the first step", requested)
+		if live, total := walk.clock.armed(readBound); live != 1 || total != 1 {
+			t.Fatalf("the requested read armed %d bounds, %d still live, want one live bound", total, live)
+		}
+		second := listen("the second step")
+		reply <- runtime.LaunchTotals{Generation: 2, Totals: shimwire.Totals{Read: 10}, StableSince: sample.Boundary, ObservedAt: time.Now()}
+		if got := receiveStartingReadProbe(t, probes, "the first step's observation", first); got == nil || got.Totals.Read != 10 || !got.StableSince.Equal(sample.Boundary) {
+			t.Fatalf("the first step received %+v, want read 10 covering the boundary %s", got, sample.Boundary)
+		}
+		if got := receiveStartingReadProbe(t, probes, "the second step's observation", second); got == nil || got.Totals.Read != 10 || !got.StableSince.Equal(sample.Boundary) {
+			t.Fatalf("the second step received %+v, want read 10 covering the boundary %s", got, sample.Boundary)
+		}
+		receiveStartingReadProbe(t, probes, "the deferred collection to finish", targetedDone)
+		receiveStartingReadProbe(t, probes, "the requested read to cancel its context", readCtx.Done())
+		if cause := context.Cause(readCtx); cause != context.Canceled {
+			t.Fatalf("the requested read ended with %v, want normal cancellation", cause)
+		}
 		if n := sent.Load(); n != 1 {
 			t.Fatalf("two listeners sent %d reads of the same launch, want one", n)
 		}
 		walk.unbounded(t)
+		if !readClock.stoppedBeforeCancel.Load() {
+			t.Fatal("the requested read did not stop its bound while its context was live")
+		}
 	})
 	t.Run("the initial collection cannot consume a requested live read with a later final", func(t *testing.T) {
-		walk := newTotalsWalk(t, nil)
-		walk.keepSamples()
-		walk.sup.ctx = t.Context()
+		checkProbeStart(t)
+		walk := sampleWalk(t)
 		scanHeld, scanReleased := make(chan struct{}), make(chan struct{})
 		releaseScan := sync.OnceFunc(func() { close(scanReleased) })
 		t.Cleanup(releaseScan)
@@ -319,29 +387,30 @@ func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 		sample := walk.w.collectFactTotals("LEGION-209", func(context.Context) ([]claim.Token, error) {
 			return []claim.Token{totalsArchitect, totalsPlanner}, nil
 		})
-		testwait.Receive(t, "the initial scan to skip the starting architect", scanHeld)
+		receiveStartingReadProbe(t, probes, "the initial scan to skip the starting architect", scanHeld)
 		seen := make(chan *record.LaunchRead, 2)
 		sample.AfterRead(booting, func(_ context.Context, read *record.LaunchRead) { seen <- read })
-		testwait.Receive(t, "the requested live read to start", requested)
+		receiveStartingReadProbe(t, probes, "the requested live read to start", requested)
 		finishedFinal := sync.OnceFunc(walk.sup.finals.begin(booting, record.LaunchRead{
 			At: sample.Boundary.Add(time.Second), Totals: shimwire.Totals{Read: 11},
 		}))
 		t.Cleanup(finishedFinal)
 		releaseScan()
-		testwait.Receive(t, "the initial scan to wait for the later final", walk.waits())
+		receiveStartingReadProbe(t, probes, "the initial scan to wait for the later final", walk.waits())
 		finishedFinal()
-		testwait.Receive(t, "the initial scan to finish while the live read is still held", initialDone)
+		receiveStartingReadProbe(t, probes, "the initial scan to finish while the live read is still held", initialDone)
 		select {
 		case got := <-seen:
 			t.Fatalf("the initial scan notified the step with %+v before its requested live read returned", got)
 		default:
 		}
 		reply <- runtime.LaunchTotals{Generation: 2, Totals: shimwire.Totals{Read: 10}, StableSince: sample.Boundary, ObservedAt: time.Now()}
-		if got := testwait.Receive(t, "the covering live read to reach the step", seen); got == nil || got.Totals.Read != 10 {
+		if got := receiveStartingReadProbe(t, probes, "the covering live read to reach the step", seen); got == nil || got.Totals.Read != 10 {
 			t.Fatalf("the step received %+v, want its covering live read numbered 10", got)
 		}
 	})
 	t.Run("a needed read of the starting architect gives up at the bound from its own start", func(t *testing.T) {
+		checkProbeStart(t)
 		walk := newTotalsWalk(t, nil)
 		started := make(chan struct{})
 		walk.agent(totalsArchitect, supervise.StateLaunching, func(ctx context.Context) (runtime.LaunchTotals, error) {
@@ -354,22 +423,27 @@ func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 			reads, _ := walk.readTotalsFor([]claim.Token{totalsArchitect}, nil)
 			done <- reads
 		}()
-		testwait.Receive(t, "the needed read of the starting architect", started)
-		if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
-			t.Fatalf("%d bounds armed while the needed read waits, want one", readBoundsArmed(walk.clock))
+		receiveStartingReadProbe(t, probes, "the needed read of the starting architect", started)
+		if !testwait.Holds(min(5*time.Second, time.Until(probeEnd)), time.Millisecond, func() bool {
+			live, _ := walk.clock.armed(readBound)
+			return live == 1
+		}) {
+			live, _ := walk.clock.armed(readBound)
+			t.Fatalf("%d bounds armed while the needed read waits, want one", live)
 		}
-		walk.clock.advance(streamDrainBound)
-		if fired := walk.clock.fire(streamDrainBound); fired != 1 {
+		walk.clock.advance(readBound)
+		if fired := walk.clock.fire(readBound); fired != 1 {
 			t.Fatalf("firing the bound ran %d timers, want the needed read's one", fired)
 		}
-		if reads := testwait.Receive(t, "the needed read after its bound fired", done); len(reads) != 0 {
+		if reads := receiveStartingReadProbe(t, probes, "the needed read after its bound fired", done); len(reads) != 0 {
 			t.Fatalf("the needed read the bound ended gave %+v, want no totals", reads)
 		}
-		if line := walk.noTotals(t); line["claim"] != string(totalsArchitect) || line["reason"] != "no answer within the bound" || line["waited"] != float64(streamDrainBound) {
-			t.Fatalf("the needed read the bound ended logged %v, want the architect's with no answer within the bound after %s", line, streamDrainBound)
+		if line := walk.noTotals(t); line["claim"] != string(totalsArchitect) || line["reason"] != "no answer within the bound" || line["waited"] != float64(readBound) {
+			t.Fatalf("the needed read the bound ended logged %v, want the architect's with no answer within the bound after %s", line, readBound)
 		}
 	})
 	t.Run("a needed read of a starting architect that exited waits for the final that follows", func(t *testing.T) {
+		checkProbeStart(t)
 		walk := newTotalsWalk(t, nil)
 		walk.agent(totalsArchitect, supervise.StateLaunching, func(context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{}, &stream.RefusedError{Claim: totalsArchitect, Command: shimwire.TypeModelTotals, Reason: shimwire.ModelTotalsExited}
@@ -379,19 +453,20 @@ func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 			_, pending := walk.readTotalsFor([]claim.Token{totalsArchitect}, nil)
 			done <- pending
 		}()
-		testwait.Receive(t, "the needed read's wait for the final totals that follow its refusal", walk.waits())
+		receiveStartingReadProbe(t, probes, "the needed read's wait for the final totals that follow its refusal", walk.waits())
 		select {
 		case <-done:
 			t.Fatal("the needed read went on before the final totals that follow its refusal were kept")
 		default:
 		}
 		walk.sup.finals.begin(booting, record.LaunchRead{})()
-		if pending := testwait.Receive(t, "the needed read once the final totals were kept", done); !pending[booting] {
+		if pending := receiveStartingReadProbe(t, probes, "the needed read once the final totals were kept", done); !pending[booting] {
 			t.Fatalf("the needed read refused as the architect exited marked %+v, want its launch's final", pending)
 		}
 		walk.unbounded(t)
 	})
 	t.Run("the skip leaves the finals under way and the launches with no connection as they were", func(t *testing.T) {
+		checkProbeStart(t)
 		var sent atomic.Int64
 		walk := newTotalsWalk(t, nil)
 		walk.agent(totalsArchitect, supervise.StateLaunching, answered(&sent))
@@ -407,16 +482,16 @@ func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 			_, pending := walk.readTotalsFor([]claim.Token{totalsArchitect, totalsPlanner}, func(record.LaunchKey) bool { return true })
 			done <- pending
 		}()
-		testwait.Receive(t, "the fact's wait for the final the architect's last launch is writing", walk.waits())
+		receiveStartingReadProbe(t, probes, "the fact's wait for the final the architect's last launch is writing", walk.waits())
 		select {
 		case <-done:
 			t.Fatal("the fact went on before the final of the starting architect's last launch was kept")
 		default:
 		}
 		end()
-		testwait.Receive(t, "the fact's ask for the stream's mark for the planner with no connection", asked)
+		receiveStartingReadProbe(t, probes, "the fact's ask for the stream's mark for the planner with no connection", asked)
 		close(passed)
-		pending := testwait.Receive(t, "the fact once the final was kept and the stream passed", done)
+		pending := receiveStartingReadProbe(t, probes, "the fact once the final was kept and the stream passed", done)
 		if !pending[ended] {
 			t.Fatalf("the fact marked %+v, want the final the starting architect's last launch was writing", pending)
 		}
@@ -428,6 +503,61 @@ func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 		}
 		walk.unbounded(t)
 	})
+}
+
+type startingReadClock struct {
+	supervise.Clock
+	armed               atomic.Bool
+	readContext         atomic.Value
+	stoppedBeforeCancel atomic.Bool
+}
+
+func (c *startingReadClock) checkArm() {
+	if c.armed.Swap(true) {
+		panic("the starting architect's read armed more than one timer")
+	}
+}
+
+func (c *startingReadClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
+	c.checkArm()
+	return startingReadTimer{Cancel: c.Clock.AfterFunc(d, f), clock: c}
+}
+
+func (c *startingReadClock) At(at time.Time, f func()) supervise.Cancel {
+	c.checkArm()
+	return startingReadTimer{Cancel: c.Clock.At(at, f), clock: c}
+}
+
+type startingReadTimer struct {
+	supervise.Cancel
+	clock *startingReadClock
+}
+
+func (timer startingReadTimer) Stop() bool {
+	if !timer.Cancel.Stop() {
+		return false
+	}
+	if ctx, ok := timer.clock.readContext.Load().(context.Context); ok && ctx.Err() == nil {
+		timer.clock.stoppedBeforeCancel.Store(true)
+	}
+	return true
+}
+
+func receiveStartingReadProbe[T any](t *testing.T, probes context.Context, what string, ch <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-probes.Done():
+	}
+	select {
+	case value := <-ch:
+		return value
+	default:
+		t.Fatalf("timed out waiting for %s", what)
+		var zero T
+		return zero
+	}
 }
 
 func TestATotalsReadKeepsTheReplacementConnectionsGeneration(t *testing.T) {

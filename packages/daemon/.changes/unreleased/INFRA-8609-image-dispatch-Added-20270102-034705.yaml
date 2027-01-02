@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  The worker image has the `dispatch` command at `/opt/legion/bin/dispatch`, on the `PATH` of every agent.
+  An agent has the command also when its program loads no plugin.
+time: 2027-01-02T03:47:05Z
+custom:
+  Issue: INFRA-8609

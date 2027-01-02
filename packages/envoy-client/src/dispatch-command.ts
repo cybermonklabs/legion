@@ -168,13 +168,17 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
     usage: [
       "Usage: dispatch milestone list --issue KEY",
       "       dispatch milestone set --issue KEY --id ID [--name NAME] [--order N] [--task TASK ... | --clear-tasks]",
+      "       set also takes [--issue-member KEY ... | --clear-issues]",
+      "                     [--wait-for-milestone ID ... --wait-for-issue KEY ... --wait-for-ask ID ... | --clear-waits]",
+      "                     [--expected-at TIME | --clear-expected]",
       "       dispatch milestone done --issue KEY --id ID",
       "       dispatch milestone reopen --issue KEY --id ID",
       "       dispatch milestone due --issue KEY --id ID --due-date DAY",
       "       dispatch milestone remove --issue KEY --id ID",
     ],
     refusal: "Choose list, set, done, reopen, due or remove.",
-    introduction: "List, write or remove the milestones of an issue.",
+    introduction:
+      "While Legion holds the plan, its architect can change milestones, and anyone who can set the issue's due date can set a milestone deadline.",
   },
 };
 
@@ -390,6 +394,10 @@ function singular(field: string): string {
   return field.endsWith("s") ? field.slice(0, -1) : field;
 }
 
+function arrayItemFlag(command: string, name: string): string {
+  return command === "milestone" && name === "issues" ? "--issue-member" : `--${singular(name)}`;
+}
+
 function placeholder(info: FieldInfo): string {
   if (info.values !== undefined) return `<${info.values.join("|")}>`;
   if (info.kind === "number") return "<n>";
@@ -462,7 +470,7 @@ function flagTable(
       });
     } else {
       const none = kind.array === "number-or-null" ? " Use none or null for a null item." : "";
-      add(`--${singular(name)}`, {
+      add(arrayItemFlag(commandName(spec.name), name), {
         field,
         action: "append",
         value: placeholder(info),
@@ -929,7 +937,7 @@ function fieldWords(command: string, field: string, info: FieldInfo, value: unkn
       if (texts.includes(undefined)) return flagWithValue(`--${name}-json`, JSON.stringify(value));
       return texts.flatMap((text) => flagWithValue(`--${singular(name)}`, text ?? ""));
     }
-    const flag = `--${singular(name)}`;
+    const flag = arrayItemFlag(command, name);
     return value.flatMap((item) => flagWithValue(flag, item === null ? "none" : scalarText(item)));
   }
   return flagWithValue(`--${name}`, scalarText(value));
