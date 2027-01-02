@@ -289,7 +289,7 @@ describe("dispatch next-issue through the real CLI", () => {
     { seen: true, code: 0, says: "No todo issue in CORE" },
     { seen: false, code: 1, says: "PROJECT_NOT_FOUND: project not found" },
   ])(
-    "a token that reads a past time gets the same answer for an empty listing, project seen=$seen",
+    "an empty listing does not read the list of projects, project seen=$seen",
     async ({ seen, code, says }) => {
       issues = [];
       projectSeen = seen;
