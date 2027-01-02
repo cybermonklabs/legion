@@ -1,5 +1,5 @@
 /** @stack real issue references, document versions, approval requests and comments */
-import { REF_PREVIEW_CARD_ID } from "../web/src/features/refs/ref-preview-card";
+import { REF_PREVIEW_CARD_ID } from "../web/src/lib/ref-preview-card";
 import {
   createComment,
   createIssue,

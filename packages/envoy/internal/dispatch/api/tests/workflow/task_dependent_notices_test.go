@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -120,8 +121,8 @@ func TestTaskInputStandingChangesOweNoticesToExactRunningAttempts(t *testing.T) 
 	}
 	post := notices[4+direct].ID
 	testserver.RelaySeededIntents(t, f.Served, f.Database, post)
-	delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, post, 1)
-	if err != nil || delivery.State != model.DeliveryStateSent || delivery.SessionID != apitest.TourRecipient || delivery.EnvelopeID == nil {
+	delivery, err := conversationkit.LoadCommentDeliveryForTest(t.Context(), f.Database.Pool, post, "session:"+apitest.TourRecipient, 1)
+	if err != nil || delivery.State != model.DeliveryStateSent || core.DerefForTest(delivery.SessionID) != apitest.TourRecipient || delivery.EnvelopeID == nil {
 		t.Fatalf("relay delivery of %s = %+v, %v, want a sent envelope for %s", post, delivery, err, apitest.TourRecipient)
 	}
 }
@@ -251,13 +252,14 @@ type taskNoticeDelivery struct {
 func taskNoticeDeliveries(t *testing.T, f testserver.TaskSettlementFixture) []taskNoticeDelivery {
 	t.Helper()
 	rows, err := f.Database.Pool.Query(t.Context(), `
-		select m.id::text, i.target, m.body, event.type, i.delivery
+		select c.id::text, i.target, c.body, event.type, i.delivery
 		from delivery_intents i
-		join messages m on m.id = i.post_id and m.target = i.target
-		join message_deliveries d on d.message_id = m.id and d.attempt = i.attempt and d.state = 'pending'
-		join events event on event.id = i.event_id and event.issue_key = m.issue_key
-		  and event.payload->>'id' = m.id::text and event.payload->>'target' = i.target
-		where m.issue_key = $1 and i.post_kind = 'message' and i.state = 'pending'
+		join comments c on c.id = i.post_id
+		join comment_mentions m on m.comment_id = c.id and m.target = i.target
+		join comment_deliveries d on d.comment_id = c.id and d.target = i.target and d.attempt = i.attempt and d.state = 'pending'
+		join events event on event.id = i.event_id and event.issue_key = c.issue_key
+		  and event.payload->>'id' = c.id::text
+		where c.issue_key = $1 and i.post_kind = 'comment' and i.state = 'pending'
 		order by event.seq
 	`, f.Issue.Key)
 	if err != nil {
@@ -279,7 +281,7 @@ func assertTaskNoticeDeliveries(t *testing.T, got []taskNoticeDelivery, want map
 	for _, notice := range got {
 		session, routed := strings.CutPrefix(notice.Target, "session:")
 		attempt, expected := want[session]
-		if !routed || !expected || seen[session] || notice.Type != "message.created" || notice.Mode != "aside" {
+		if !routed || !expected || seen[session] || notice.Type != "comment.created" || notice.Mode != "aside" {
 			t.Fatalf("%s input delivered to the wrong recipient or without its source event: %+v", status, notice)
 		}
 		seen[session] = true
@@ -294,7 +296,7 @@ func assertTaskNoticeDeliveries(t *testing.T, got []taskNoticeDelivery, want map
 func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	rig := testserver.NewStoreWriterRig(t)
+	rig := locksteps.NewStoreWriterRig(t)
 	for _, tc := range []struct {
 		name  string
 		issue *string
@@ -304,7 +306,7 @@ func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cause := graphstore.LatestEvent
-			steps := rig.ObjectNodeSteps("the notice", "messages", "insert into messages (")
+			steps := rig.ObjectNodeSteps("the notice", "comments", "insert into comments (")
 			if tc.issue != nil {
 				steps = append([]apitest.StoreStep{apitest.OwnerLockStep(store.IssueOwner(*tc.issue))}, steps...)
 			} else if err := rig.Database.Pool.QueryRow(ctx, `
@@ -329,8 +331,8 @@ func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
 						}
 						for i, notice := range notices {
 							event := appended[i]
-							payload, ok := event.Payload.(model.MessageEventPayload)
-							if !ok || payload.Target == nil || *payload.Target != "session:"+legionkit.TaskNoticeMessageSessionForTest(&notice) || payload.Body != legionkit.TaskNoticeMessageBodyForTest(&notice) {
+							payload, ok := event.Payload.(model.CommentEventPayload)
+							if !ok || len(payload.Mentions) != 1 || payload.Mentions[0].Target != "session:"+legionkit.TaskNoticeMessageSessionForTest(&notice) || payload.Body != legionkit.TaskNoticeMessageBodyForTest(&notice) {
 								return fmt.Errorf("event %d has payload %+v, want the notice to %s", event.ID, event.Payload, legionkit.TaskNoticeMessageSessionForTest(&notice))
 							}
 							wantCause := cause
@@ -339,7 +341,7 @@ func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
 							}
 							var nodeCause int64
 							err := rig.Database.Pool.QueryRow(ctx, `
-								select source_event from graph_nodes where kind = 'message' and id = $1`,
+								select source_event from graph_nodes where kind = 'comment' and id = $1`,
 								payload.ID).Scan(&nodeCause)
 							if err != nil || nodeCause != wantCause {
 								return fmt.Errorf("notice %s has node cause %d (%v), want %d", payload.ID, nodeCause, err, wantCause)
@@ -350,7 +352,43 @@ func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
 				},
 			}
 			apitest.RequireTheWrittenOrderAdmits(t, writer)
-			testserver.RequireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
+			locksteps.RequireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
+	}
+}
+
+// TestTaskSystemNoticeIsADirectPost keeps a cancelled worker's notice in its own conversation,
+// with the system as author. A writer that leaves it on the message side fails the event check;
+// treating every direct author as a person lets the take succeed instead of refusing it.
+func TestTaskSystemNoticeIsADirectPost(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDirectPostRig(t)
+	body := apitest.DirectText("The task was cancelled")
+	emitted, err := testserver.WriteTaskNoticeBatch(t.Context(), rig.Database, api.ServerDepsForTest(rig.Served).Events, nil, graphstore.LatestEvent,
+		[]legionkit.TaskNoticeMessageForTest{*legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: apitest.DirectSession, Body: body})})
+	if err != nil || len(emitted) != 1 {
+		t.Fatalf("write the worker's notice: events=%+v err=%v", emitted, err)
+	}
+	event := emitted[0]
+	payload, ok := event.Payload.(model.CommentEventPayload)
+	if !ok || event.Type != "comment.created" || event.Notify || payload.Author.Kind != "system" ||
+		payload.Author.ID != "dispatch-task-workflow" || core.DerefForTest(payload.DirectSessionID) != apitest.DirectSession ||
+		payload.IssueKey != nil || payload.ArtifactID != nil || payload.Body != body {
+		t.Fatalf("the worker's notice is not its system-authored direct post: %+v", event)
+	}
+	testserver.RelaySeededIntents(t, rig.Served, rig.Database, payload.ID)
+	read := apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v1/comments/"+payload.ID+"?session="+apitest.DirectSession, nil)
+	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), body) {
+		t.Fatalf("the worker cannot read its notice: %d %s", read.Code, read.Body.String())
+	}
+	outside := apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v1/comments/"+payload.ID+"?session="+apitest.StrangerSession, nil)
+	apitest.RequireDirectRefusal(t, "another session's read of the notice", outside, http.StatusForbidden, "THREAD_FORBIDDEN", body)
+	taken := apitest.BearerRequest(t, rig.Handler, http.MethodPut, "/api/v2/comments/"+payload.ID+"/deliveries/1/state",
+		map[string]any{"state": "accepted", "actor": apitest.SessionActorOf(apitest.DirectSession)})
+	apitest.RequireDirectRefusal(t, "the worker's take of a system notice", taken, http.StatusConflict, "ACCEPT_NOT_WRITTEN_BY_PERSON", body)
+	answered := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/comments/"+payload.ID+"/direct-replies",
+		apitest.SessionAnswerOf(apitest.DirectSession, "The cancellation is understood."))
+	if answered.Code != http.StatusCreated {
+		t.Fatalf("the worker cannot answer the system's notice: %d %s", answered.Code, answered.Body.String())
 	}
 }
