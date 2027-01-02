@@ -3,7 +3,7 @@ import os, re, shutil, subprocess, sys
 KEPT = "internal/dispatch/pmdoc/kept_places.go"
 BATCH = "internal/dispatch/docs/batch_tree.go"
 MARKS = "internal/dispatch/docs/marks.go"
-RUN = "^(TestACommentKeepsItsPlaceInAnEditThatLeavesItsWords|TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace|TestAMarkOverTwoBlocks.*|TestAGeneratedEdit.*|TestASuggestionGoes.*|TestACommentInEachChanged.*|TestALaterChangeOfACommented.*|TestABatchCounts.*|TestABatchReadsNoNewBlock.*|TestABatchAnswersAs.*|TestTheRowsAndChildrenThatDifferAnswerAsTheirWholeBlocks)$"
+RUN = "^(TestACommentKeepsItsPlaceInAnEditThatLeavesItsWords|TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace|TestAMarkOverTwoBlocks.*|TestAGeneratedEdit.*|TestASuggestionGoes.*|TestACommentInEachChanged.*|TestALaterChangeOfACommented.*|TestABatchCounts.*|TestABatchReadsNoNewBlock.*|TestAnItemThatAnEdit.*|TestABatchAnswersAs.*|TestTheRowsAndChildrenThatDifferAnswerAsTheirWholeBlocks)$"
 FAULTS = {
     "none": [],
     "no rule after an operation": [(BATCH, "places.KeepPlaces(tree.node, next)", "next")],

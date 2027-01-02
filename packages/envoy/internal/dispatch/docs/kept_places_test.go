@@ -353,6 +353,56 @@ func TestAMarkOverTwoBlocksGoesBackOnAllItsWordsOrOnNone(t *testing.T) {
 	}
 }
 
+func TestAnItemThatAnEditLeftAloneCountsInBothSearches(t *testing.T) {
+	t.Parallel()
+	const first, second = "The dog barks.", "The pot sings."
+	for _, test := range []struct {
+		name            string
+		second          string
+		overBoth, named bool
+		turned          bool
+		want            []string
+	}{
+		{name: "it holds the other part of the mark", second: second, overBoth: true, named: true, want: []string{first, second}},
+		{name: "it holds the other part of the mark, and the items change places", second: second, overBoth: true, named: true, turned: true, want: []string{second}},
+		{name: "it holds the same words in a paragraph without an id, as the changed one is", second: first},
+		{name: "it holds other words in a paragraph without an id, as the changed one is", second: second, want: []string{first}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			before, err := parseInput("- " + first + "\n- " + test.second + "\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			blocks := textblocksOf(before)
+			places := []pmdoc.Range{rangeOfWords(before, blocks[0].ID(), 0, 3)}
+			if test.overBoth {
+				places = append(places, rangeOfWords(before, blocks[1].ID(), 0, 3))
+			}
+			before = withCommentOn(before, "c0", places...)
+			if !test.named {
+				for _, block := range textblocksOf(before) {
+					block.Attrs.BlockID = pmdoc.Attrs{}.BlockID
+				}
+			}
+			items := slices.Clone(before.Children[0].Children)
+			items[0], _ = pmdoc.KeepMarksWithin(items[0], map[pmdoc.MarkRef][]pmdoc.Range{{Type: string(MarkComment), ID: "c0"}: nil})
+			if test.turned {
+				slices.Reverse(items)
+			}
+			list := *before.Children[0]
+			list.Children = items
+			after := *before
+			after.Children = append([]*pmdoc.Node{&list}, before.Children[1:]...)
+			for search, keeper := range map[string]pmdoc.PlaceKeeper{"the smaller search": {DistinctIDs: true}, "the whole search": {}} {
+				if held := commentedWords(keeper.KeepPlaces(before, &after), "c0"); !slices.Equal(held, test.want) {
+					t.Errorf("after %s the comment stands on %q, want %q", search, held, test.want)
+				}
+			}
+		})
+	}
+}
+
 func TestAMarkOverTwoBlocksOfOneBlockComesBackWholeAfterTheEdit(t *testing.T) {
 	t.Parallel()
 	const first, second = "The dog barks.", "The pot sings."
