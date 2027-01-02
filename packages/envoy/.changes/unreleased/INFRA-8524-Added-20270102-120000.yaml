@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The NATS login of a Legion daemon can publish the state and worker lanes,
+  `notifications.legion.<token>.state` and `notifications.legion.<token>.worker`. A `daemon/-/-` login gets
+  the lanes of its own projects alone. No daemon uses these rights yet, and they need no login level. On a
+  hub whose daemon signs in as a static user, apply this release's `envoy-infra` for a `daemon: true` user,
+  and take the copy of `DaemonPermissions()` again for a `permissions` user.
+  `scripts/legacy-subjects-gate.sh` counts a `daemon` entry of `BROKER_NATS_SERVICES` as one that may
+  publish a notification subject, so its fact (a3) needs a `--publisher` mapping for it.
+time: 2027-01-02T12:00:00Z
+custom:
+    Issue: INFRA-8524

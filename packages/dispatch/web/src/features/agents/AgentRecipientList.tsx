@@ -124,15 +124,15 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
     const party = parties?.get(target);
     if (party !== undefined) onChoose(party);
   };
-  const rowId = (target: string) => `${listId}-option-${encodeURIComponent(target)}`;
   const list = useListbox({
+    id: listId,
     labelOf: (target) => {
       const option = parties?.get(target)?.option;
       return option === undefined ? target : `${option.title}\n${option.detail}`;
     },
     normalize: (words) => words.toLocaleLowerCase(),
     onMark: (target) =>
-      document.getElementById(rowId(target))?.scrollIntoView({ block: "nearest" }),
+      document.getElementById(list.rowId(target))?.scrollIntoView({ block: "nearest" }),
     onPick: choose,
     options: placed === undefined ? [] : [...placed.kept.own, ...placed.kept.rest],
     startOn: null,
@@ -149,8 +149,8 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
       </span>
       <SearchBox
         combobox={{
-          activeId: list.active === undefined ? undefined : rowId(list.active),
-          controls: listId,
+          activeId: list.activeId,
+          controls: list.optionsId,
           expanded: true,
         }}
         label={choice.filterLabel}
@@ -166,7 +166,7 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
         <Listbox
           aria-labelledby={`${listId}-name`}
           className="max-h-72 min-w-0 scroll-p-1 overflow-y-auto p-1"
-          id={listId}
+          id={list.optionsId}
         >
           {list.visible.map((target) => {
             const option = parties?.get(target)?.option;
@@ -175,7 +175,7 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
               <ListboxOption
                 active={target === list.active}
                 data-thread-party={target}
-                id={rowId(target)}
+                id={list.rowId(target)}
                 key={target}
                 mark="check"
                 onClick={() => choose(target)}

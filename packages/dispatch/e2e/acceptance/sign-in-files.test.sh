@@ -85,7 +85,7 @@ outside_agent_tailnet() {
      . "$here/outside-agent-peer.sh"
      peer_problem=""
      token_setup
-     whoami=$(browser GET /api/v1/whoami "$work/whoami.json")
+     whoami=$(browser GET /api/v2/me "$work/whoami.json")
      issues=$(full_token_get /api/v1/issues "$work/issues.json")
      peer_home_make
      HOME=$peer_home omp
