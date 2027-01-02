@@ -213,7 +213,7 @@ func TestAnEditTakesNoReadingPastTypingThatMakesTheTextReadOtherwise(t *testing.
 	}
 }
 
-var drawnIDOrToken = regexp.MustCompile(`drawn-[0-9]+|sha256:[0-9a-f]{64}`)
+var drawnID = regexp.MustCompile(`drawn-[0-9]+`)
 
 //nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest) and sets pmdoc's block ID generator (pmdoc.SetBlockIDGenerator in installCounterIDs).
 func TestEditsBesideTypingAnswerAlikeWithAndWithoutACopyBeforeTheirLock(t *testing.T) {
@@ -259,7 +259,7 @@ func TestEditsBesideTypingAnswerAlikeWithAndWithoutACopyBeforeTheirLock(t *testi
 				answer := document.answered(t, excused, outcome, err)
 				answer.text = roomMarkdown(t, service, document.id)
 				for _, said := range []*string{&answer.outcome, &answer.text, &answer.version} {
-					*said = drawnIDOrToken.ReplaceAllString(*said, "drawn")
+					*said = drawnID.ReplaceAllString(*said, "drawn")
 				}
 				answers = append(answers, answer)
 				if err == nil && outcome.Changed && between && !unprepared {

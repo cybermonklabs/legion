@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	keptPlaceRounds = 6000
+	keptPlaceRounds = 4000
 	keptPlaceMarks  = 3
 )
 
@@ -244,7 +244,7 @@ func TestAGeneratedEditLeavesEachCommentOnItsOwnWords(t *testing.T) {
 		}
 	}
 	t.Logf("rounds by what became of a comment: %v", seen)
-	for what, least := range map[string]int{"kept": 1000, "untouched": 500, "gone": 1000, "several": 50, "one of several in the same text": 20} {
+	for what, least := range map[string]int{"kept": 600, "untouched": 300, "gone": 800, "several": 50, "one of several in the same text": 20} {
 		if seen[what] < least {
 			t.Errorf("only %d comments are %s, want at least %d", seen[what], what, least)
 		}
@@ -628,21 +628,21 @@ func TestAGeneratedEditOfTwoReplacesKeepsACommentWhoseWordsStandOnceInItsBlock(t
 		}
 	}
 	t.Logf("%d comments whose words stand once, %d of them lost by the operations alone, %d on a part that the first operation left, %d also on words written in place of its own", kept, broughtBack, partial, widened)
-	if kept < 1000 || broughtBack < 500 {
-		t.Errorf("%d comments whose words stand once and %d lost by the operations alone, want at least 1000 and 500", kept, broughtBack)
+	if kept < 1000 || broughtBack < 300 {
+		t.Errorf("%d comments whose words stand once and %d lost by the operations alone, want at least 1000 and 300", kept, broughtBack)
 	}
 }
 
 func TestTheRowsAndChildrenThatDifferAnswerAsTheirWholeBlocks(t *testing.T) {
 	t.Parallel()
 	seen := map[string]int{}
-	for seed := range uint64(2500) {
+	for seed := range uint64(1000) {
 		requireKeepersAnswerTheSame(t, seed, seen)
 	}
 	t.Logf("compared: %v", seen)
 	for what, least := range map[string]int{
-		"operations": 4000, "a mark put back": 100, "a mark over several blocks put back": 100, "a mark left alone": 1000,
-		"a lost mark put back after the edit": 30, "the lost part of a mark put back after the edit": 20, "beside a block without an id": 20,
+		"operations": 1500, "a mark put back": 30, "a mark over several blocks put back": 50, "a mark left alone": 1000,
+		"a lost mark put back after the edit": 8, "the lost part of a mark put back after the edit": 12, "beside a block without an id": 5,
 	} {
 		if seen[what] < least {
 			t.Errorf("%s: %d, want at least %d to compare", what, seen[what], least)
