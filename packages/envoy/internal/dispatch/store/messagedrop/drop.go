@@ -61,12 +61,6 @@ type limits struct{ try, locks, rest time.Duration }
 
 var served = limits{try: time.Minute, locks: store.BackgroundLockBound, rest: 2 * time.Second}
 
-// Drop is one try. With no error, the tables are gone.
-func Drop(ctx context.Context, database *store.Store, commit string) (Comparison, error) {
-	done, err := served.drop(ctx, database, commit)
-	return done.compared, err
-}
-
 type outcome struct {
 	compared Comparison
 	dropped  bool

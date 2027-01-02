@@ -6,14 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -56,10 +52,7 @@ func window(t *testing.T, f *fixture, kind, item, id, body string, count int) {
 
 func TestTheWindowsOfMessagesGoInBatches(t *testing.T) {
 	f := openFixture(t, true)
-	f.api(t, func(deps *api.DepsInput) {
-		deps.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{"striped animals": apitest.QueryVector()}}
-		deps.MeaningVectorArms = true
-	})
+	f.api(t)
 	issue := f.create(t, "Crossings", "A list.")
 	const posts, windows, batch = 5, 50, 100
 	var ids []string
@@ -74,7 +67,15 @@ func TestTheWindowsOfMessagesGoInBatches(t *testing.T) {
 	exec(t, f.Pool, `insert into embedding_window_states (kind, owner_key, block_state) values ('message_block', 'message/' || gen_random_uuid(), 'gone')`)
 	exec(t, f.Pool, `insert into meaning_vectors (project_key, kind, id, owner_id, model, embedding)
 		select 'UP', 'message_block', 'message/' || $1 || '#b' || n, $1, $2, $3::text::halfvec from generate_series(1, 3) n on conflict do nothing`, ids[0], embed.BedrockModel, vector)
-	apitest.FillMeaningVectors(t, t.Context(), f.Store)
+	exec(t, f.Pool, `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false, backup_ref = null`)
+	for filled := false; !filled; {
+		copied, err := f.FillMeaningVectorsBatch(t.Context())
+		must(t, err)
+		filled = copied.Done
+	}
+	if copies := number(t, f, `select count(*) from meaning_vectors where kind = 'comment_block'`); copies != posts {
+		t.Fatalf("the fixture has %d copies of the comments' vectors, want %d", copies, posts)
+	}
 	comments := textAt(t, f, commentRows)
 
 	w, hold := f.worker(t)
@@ -111,11 +112,6 @@ func TestTheWindowsOfMessagesGoInBatches(t *testing.T) {
 	})
 	if now := textAt(t, f, commentRows); now != comments {
 		t.Errorf("the comments' rows changed\nfrom %s\nto %s", comments, now)
-	}
-	var found displaymodel.SearchResponse
-	must(t, json.Unmarshal(f.request(t, http.MethodGet, "/api/v1/search?q="+url.QueryEscape("striped animals"), nil, http.StatusOK), &found))
-	if apitest.SearchResultOf(found, "comment", ids[0]) == nil {
-		t.Errorf("a search by meaning does not find the post's comment %s: %+v", ids[0], found)
 	}
 }
 

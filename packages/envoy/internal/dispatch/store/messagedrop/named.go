@@ -83,13 +83,6 @@ func named(ctx context.Context, q store.Queryer) ([]catalogObject, error) {
 	return slices.DeleteFunc(objects, func(object catalogObject) bool { return !object.names() }), err
 }
 
-// Named lists each object of the catalog that is a message table, or that names one or a column which names a message. What
-// belongs to a message table goes with it, so only the table is listed. The list is empty once the tables are gone.
-func Named(ctx context.Context, q store.Queryer) ([]string, error) {
-	objects, err := named(ctx, q)
-	return sorted(objects), err
-}
-
 func sorted(objects []catalogObject) []string {
 	names := make([]string, len(objects))
 	for index, object := range objects {

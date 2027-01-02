@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -56,24 +55,44 @@ func TestTheBuildBeforeServesAfterTheDrop(t *testing.T) {
 		}
 		return state
 	}
-	runUntilTheFillGoesOn := func() {
+	startRun := func(wake <-chan struct{}) (stopRun func()) {
 		t.Helper()
-		ctx, stopRun := context.WithCancel(testwait.Context(t))
-		defer stopRun()
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		t.Cleanup(cancel)
 		ended := make(chan struct{})
 		go func() {
 			defer close(ended)
-			messagedrop.Run(ctx, b.database, thisBuild, time.Hour, nil)
+			messagedrop.Run(ctx, b.database, thisBuild, time.Hour, wake)
 		}()
+		return func() {
+			t.Helper()
+			cancel()
+			testwait.Receive(t, "the step", ended)
+		}
+	}
+	runUntilTheFillGoesOn := func() {
+		t.Helper()
+		stopRun := startRun(nil)
 		testwait.Until(t, "the step to let the fill go on", func() (string, bool) { state := fill(); return state, state == "goes on: -" })
 		stopRun()
-		testwait.Receive(t, "the step", ended)
 	}
 
 	earlier := b.startPrevious(t, nil)
 	waitReadyz(t, earlier)
-	if _, err := messagedrop.Drop(testwait.Context(t), b.database, thisBuild); !errors.Is(err, messagedrop.ErrOlderBuild) {
-		t.Fatalf("with a server of the build before, the drop ends with %v", err)
+	wake := make(chan struct{})
+	stopRun := startRun(wake)
+	testwait.Until(t, "the step to rest after its first try", func() (struct{}, bool) {
+		select {
+		case wake <- struct{}{}:
+			return struct{}{}, true
+		default:
+			return struct{}{}, false
+		}
+	})
+	stopRun()
+	var stand bool
+	if err := b.database.Pool.QueryRow(t.Context(), `select to_regclass('public.messages') is not null`).Scan(&stand); err != nil || !stand {
+		t.Fatalf("beside a server of the build before, the message tables stand: %t (%v), want true", stand, err)
 	}
 	stop(t, earlier)
 	runUntilTheFillGoesOn()
