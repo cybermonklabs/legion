@@ -1492,7 +1492,7 @@ def _start(root: str, scratch: str, aside: Iterable[str], *, is_stage: bool = Fa
     _hear_c_code()
     _hooks.forget()
     if is_stage and (table := _hooks.plain_reads) is not None:
-        table.begins(0 if _held is None else _held.look_at)
+        table.begins(None if _held is None else _held.for_plain_reads)
         seen.table = table
         for path in {**seen.reads, **seen.links, **seen.lists, **seen.got}:
             seen.hears_of(path)

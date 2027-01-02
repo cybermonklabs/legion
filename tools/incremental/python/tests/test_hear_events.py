@@ -357,6 +357,21 @@ STAGES = {
         "reads('one.txt', opens=lambda path: os.fdopen(os.open(path, os.O_RDONLY, dir_fd=at)))"
     ],
     "from another directory": ["os.chdir('data'); reads('one.txt'); os.chdir('..')"],
+    "from another directory that it has open": [
+        "reads('table.txt'); at = os.open('data', os.O_RDONLY); os.fchdir(at); reads('one.txt'); os.chdir('..')"
+    ],
+    "from another directory where C code went": [
+        "import ctypes; C = ctypes.CDLL(None)",
+        *(
+            f"reads('table.txt'); C.{goes}; reads('one.txt'); C.chdir(b'..'); reads('table.txt')"
+            for goes in (
+                "chdir(b'data')",
+                "fchdir(os.open('data', os.O_RDONLY))",
+                "syscall(80, b'data')",
+                "syscall(81, os.open('data', os.O_RDONLY))",
+            )
+        ),
+    ],
     "and then written": ["reads('table.txt'); put('table.txt', 'new')"],
     "and then added to": ["reads('table.txt'); put('table.txt', 'new', 'a')"],
     "and then changed in place": ["reads('table.txt'); put('table.txt', 'new', 'r+')"],

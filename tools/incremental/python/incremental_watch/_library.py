@@ -84,8 +84,12 @@ class Library:
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
         self._look = told_look(held)
-        self.look_at = ctypes.cast(held.watch_look, ctypes.c_void_p).value or 0
-        """The address of `watch_look`, for the table of plain reads."""
+        look, moves = (
+            ctypes.cast(one, ctypes.c_void_p).value for one in (held.watch_look, held.watch_moves)
+        )
+        assert look and moves
+        self.for_plain_reads = look, moves
+        """The addresses of `watch_look` and `watch_moves`, for the table of plain reads."""
 
     def begin(self, directory: str, places: Places) -> str:
         """Notes from now on, in a new file in this directory. Not each file system can hold one
