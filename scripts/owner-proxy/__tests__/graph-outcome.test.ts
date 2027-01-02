@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { dispatchApiAnswer } from "../graph/commands.ts";
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
 import type { GraphEntry, GraphVerdict } from "../graph/entry.ts";
 import {
@@ -495,7 +496,11 @@ test("datedFacts dates a pointer by its first render header and reads an issue a
     async (path) => {
       dispatchPaths.push(path);
       if (path.startsWith("/api/v1/issues/ACME-3?")) {
-        return { status: 200, body: { key: "ACME-3", status: "todo", created_at: T0 } };
+        return dispatchApiAnswer(
+          0,
+          JSON.stringify({ key: "ACME-3", status: "todo", created_at: T0 }),
+          `Left out at ${T1}: the pull request, the route's state now\n`
+        );
       }
       if (path === "/api/v1/issues/ACME-4") {
         return { status: 200, body: { key: "ACME-4", status: "done", closed_at: T1 } };
@@ -520,6 +525,25 @@ test("datedFacts dates a pointer by its first render header and reads an issue a
   expect(await dated.issueAt("https://dispatch.example/issues/ACME-404", T1)).toBeNull();
   expect(await dated.doneAt("https://github.com/acme/graph/pull/4")).toBe(T1);
   expect(await dated.doneAt("https://dispatch.example/issues/ACME-4")).toBe(T1);
+});
+
+test("datedFacts identifies a named omission of the historical issue status", async () => {
+  const unused = async () => {
+    throw new Error("unexpected read");
+  };
+  const dated = datedFacts(
+    unused,
+    async () =>
+      dispatchApiAnswer(
+        0,
+        JSON.stringify({ key: "ACME-3", created_at: T0 }),
+        `Left out at ${T1}: /status\n`
+      ),
+    unused
+  );
+  await expect(dated.issueAt("https://dispatch.example/issues/ACME-3", T1)).rejects.toThrow(
+    "left out /status at the cut"
+  );
 });
 
 test("datedFacts reads the answer to an unwrapped Dispatch ask", async () => {
