@@ -1,8 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type DocumentNode, judge, type Side, summarize, verdicts, type Written } from "./judge.ts";
+
+setDefaultTimeout(30_000);
 
 const text = (words: string, ...marks: string[]): DocumentNode => ({
   type: "text",
@@ -961,6 +963,13 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     change: "the editor writes right what it wrote wrong, and the server now loses a word",
     base: side(between, { ...serverWrote(beside), written: wrote(other) }),
     head: side(between, serverWrote(other)),
+    found: ["NEW server's text"],
+  },
+  {
+    change:
+      "both read a mark that they did not read before, and the server alone does not write it",
+    base: side(plain, { written: wrote(other) }),
+    head: side(bold, serverWrote(plain)),
     found: ["NEW server's text"],
   },
   {

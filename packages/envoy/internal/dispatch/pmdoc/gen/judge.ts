@@ -427,10 +427,11 @@ function faultBefore(
   if (was || !writing) return was;
   const writer = answersOnWriting.indexOf(writing);
   const wrongBeside = before.find((other) => answersOnWriting[1 - writer].includes(other));
-  if (wrongBeside && writesAsBefore(writer, head, base)) return wrongBeside;
+  const [sent, sentBefore] = [documentToWrite(head, base), documentToWrite(base, head)];
+  const sameSent = sent && sentBefore && same(sent, sentBefore, head.md);
+  if (wrongBeside && sameSent && writesAsBefore(writer, head, base)) return wrongBeside;
   if (!before.includes("reading")) return undefined;
-  const [one, other] = [head, base].map((side) => documentToWrite(side));
-  return one && other && same(one, other, head.md) ? undefined : "reading";
+  return sameSent ? undefined : "reading";
 }
 
 export function verdicts(head: Side, base?: Side): Verdict[] {
