@@ -324,6 +324,11 @@ func (s *stretch) changes() []doctext.Change {
 		return []doctext.Change{{From: s.from, To: s.to, Blocks: s.blocks, Written: s.written}}
 	}
 	block := []*pmdoc.Node{s.block()}
+	unwritten := false
+	s.leaves(func(leaf *stretch) { unwritten = unwritten || !leaf.written.Same })
+	if unwritten {
+		return []doctext.Change{{From: s.from, To: s.to, Blocks: block}}
+	}
 	var out []doctext.Change
 	s.leaves(func(leaf *stretch) {
 		within, written := leaf.replacement()
