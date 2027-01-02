@@ -524,8 +524,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 		return fmt.Errorf("the launcher in pod %s no longer holds the agent run of %s", podUID, token)
 	}
 	save := recorder.SaveTurnEnd
+	mirror, _, _ := t.held()
 	if saveCapacity != nil && ended.End.Reason == launcherwire.EndReasonFailed && ended.End.Error != nil &&
-		capacityStatus(ended.End.Error.Code) != 0 {
+		capacityStatus(ended.End.Error.Code) != 0 && mirror != nil && mirror.StateTold(token, ended.Generation) {
 		save = saveCapacity
 	}
 	saved, err := save(ctx, token, ended, now())
