@@ -36,7 +36,6 @@ create table public.document_words (
 ) with (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01);
 create index document_words_word on public.document_words (word, no) include (places);
 create sequence public.document_words_no as integer;
-revoke all on sequence public.document_words_no from dispatch_app;
 
 alter table only public.document_words enable row level security;
 create policy dispatch_row_security on public.document_words to dispatch_app using (false) with check (false);
