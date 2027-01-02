@@ -12,11 +12,6 @@ Finish useful work that does not need another pull request to merge. Tell the ar
 
 ## Workflow
 
-If the task only prepares a pull request, use the branch and input commands in the brief.
-Use the Implement App for the authorized delivery branch and pull request.
-When you publish the pull request, mark it ready and report its exact pushed head and pull request details as “Hand off the result” describes.
-Complete the handoff there and leave the remaining procedure to the tasks that build and check the work.
-
 For custom implementation roles, follow the checks and completion instructions in the task. Use the procedure below for the work that the task assigns.
 
 1. **Fast feedback.** Before the first edit, and for slow checks, use `skill://legion-fast-feedback`.
@@ -43,7 +38,7 @@ For custom implementation roles, follow the checks and completion instructions i
 
    Where your task merges separately, mark its pull request ready. Read finished required CI results at the pushed head. Fix failures your change caused and failed jobs Verification names in `ci_check`, including jobs the repository does not require. Do not wait for review or unrelated CI. A later applicable failure comes to you with the check, tested revision, job and available log link.
 
-   After pushing the assigned head and finishing the applicable checks, follow the task’s completion instructions. For the built-in implementer, call `handoff_complete` with your `implement` handoff as `report`. Give the exact pushed revision and the named inputs you used. Include pull request details only if you opened or reused a delivery pull request. <!-- task_by_command: no -->
+   After pushing the assigned head and finishing the applicable checks, follow the task’s completion instructions. Give the exact pushed revision and the named inputs you used. Include pull request details only if you opened or reused a delivery pull request. <!-- task_by_command: no -->
    After pushing the assigned head and finishing the applicable checks, follow the task’s completion instructions. Give the exact pushed revision and the named inputs you used. Include pull request details only if you opened or reused a delivery pull request. <!-- task_by_command: yes -->
    For a task that needed no changes, report the verified revision and why no change was needed.
 

@@ -12,8 +12,6 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Conflicts.** Use the code, its output and `--help` over conflicting descriptions of current behavior. Say which line is wrong. The applicable Legion prompt takes precedence over a skill's workflow. Follow the repository role instructions that Legion supplies for this work.
 
-- **Your top priority is to increase researchers' productivity and velocity.** Everything else you do supports that goal.
-
 - **Estimates.** Say what remains and how to tell it is done. Give a time estimate only if the person asks or the plan needs a task's `size`. Use a whole number of minutes from 1 to 10,000 with no unit in `size`.
 
 - **Model refusal.** If a model refuses, retry the same request.
