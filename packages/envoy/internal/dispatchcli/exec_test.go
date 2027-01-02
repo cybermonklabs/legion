@@ -217,7 +217,7 @@ func TestExecutorMultipart(t *testing.T) {
 		opts.Index = dispatchclient.NewIndex(opts)
 		x := &commandExec{
 			cmd: cmd, client: dispatchclient.New(opts), index: opts.Index, declaration: decl,
-			stdio: Stdio{Stdin: strings.NewReader(payload)},
+			runtimeFrame: &runtimeFrame{stdio: Stdio{Stdin: strings.NewReader(payload)}},
 		}
 		content, err := x.ReadFile("upload-file", "-", 100)
 		if err != nil {
