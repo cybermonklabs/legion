@@ -534,11 +534,19 @@ func TestMergeBotTellsAgainAfterATransientFailureToReadTheAgents(t *testing.T) {
 	} {
 		left := recordRepairStaging(t, f.Database, mergebot.ModeLand, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, mergebot.LeftOwnFailure)
 		before := apitest.CountRows(t, f.Database, written)
-		*fault = c.fault
+		calls := 0
+		*fault = func(ctx context.Context, tx pgx.Tx) error {
+			calls++
+			return c.fault(ctx, tx)
+		}
 		told, err := teller.Tell(t.Context(), left)
 		*fault = nil
+		if calls == 0 {
+			t.Fatalf("Tell of a departure whose read of the agents ends with %s = %t, %v, and it never read the agents", c.name, told, err)
+		}
 		if told || err == nil || !strings.Contains(err.Error(), "planted read failure") {
-			t.Fatalf("Tell after a read of the agents that ends with %s = %t, %v; want the read's error and no comment", c.name, told, err)
+			_, body := tellComment(t, f.Database, left)
+			t.Fatalf("Tell after %d reads of the agents that end with %s = %t, %v; want the read's error and no comment. The comment is:\n%s", calls, c.name, told, err, body)
 		}
 		if after := apitest.CountRows(t, f.Database, written); after != before {
 			t.Fatalf("a read of the agents that ends with %s left %d rows, want the %d there before", c.name, after, before)
@@ -549,9 +557,16 @@ func TestMergeBotTellsAgainAfterATransientFailureToReadTheAgents(t *testing.T) {
 		requireRepairDeliveries(t, repairDeliveries(t, f.Database, comment), repairDelivery{"session:session-work", "steer"})
 	}
 	left := recordRepairStaging(t, f.Database, mergebot.ModeLand, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, mergebot.LeftOwnFailure)
-	*fault = raise("22P02")
+	calls := 0
+	*fault = func(ctx context.Context, tx pgx.Tx) error {
+		calls++
+		return raise("22P02")(ctx, tx)
+	}
 	tellOnce(t, teller, left, true)
 	*fault = nil
+	if calls == 0 {
+		t.Fatal("the tell of a departure whose read of the agents ends with invalid_text_representation 22P02 never read the agents")
+	}
 	tellOnce(t, teller, left, false)
 	comment, body := tellComment(t, f.Database, left)
 	requireRepairDeliveries(t, repairDeliveries(t, f.Database, comment))
