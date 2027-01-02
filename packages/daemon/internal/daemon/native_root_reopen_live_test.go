@@ -82,6 +82,16 @@ func TestAReopenedRootArchitectThatDiesBeforeReviewStartsAgain(t *testing.T) {
 	exerciseBoardReopen(t, true, false, "architect-died-before-review")
 }
 
+// TestAReopenedRootArchitectThatDiesBackFromTestingStartsAgain moves the reopened root to testing
+// and then back to in_progress as its architect's own session does, then ends that architect's
+// process during its next-change turn. The architect's own move back to in_progress is no stop, so
+// the daemon starts the architect again with its interrupted turn before Dispatch verifies the
+// close.
+func TestAReopenedRootArchitectThatDiesBackFromTestingStartsAgain(t *testing.T) {
+	t.Parallel()
+	exerciseBoardReopen(t, true, false, "architect-died-back-from-testing")
+}
+
 func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
 	t.Helper()
 	var listener *idleRigListener
@@ -291,8 +301,8 @@ Review the change.
 		wantReopenedArchitectRetry(r, reopened, assertNoClose)
 		return
 	}
-	if exit == "architect-died-in-review" || exit == "architect-died-before-review" {
-		wantReopenedArchitectRelaunch(r, client, reopened, prompt, exit == "architect-died-in-review", touched.LastSeq, assertNoClose)
+	if moves, died := reopenedArchitectDeaths[exit]; died {
+		wantReopenedArchitectRelaunch(r, client, reopened, prompt, moves, touched.LastSeq, assertNoClose)
 		return
 	}
 	if exit != "" {
@@ -450,32 +460,40 @@ func reopenCloseHeldAt(r *tasksRig, revision int64) bool {
 	return false
 }
 
-func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, architect *stepClaimant, held shimwire.Prompt, review bool, touched int64, assertNoClose func()) {
+var reopenedArchitectDeaths = map[string][]string{
+	"architect-died-before-review":     nil,
+	"architect-died-in-review":         {"needs_review"},
+	"architect-died-back-from-testing": {"testing", "in_progress"},
+}
+
+func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, architect *stepClaimant, held shimwire.Prompt, moves []string, touched int64, assertNoClose func()) {
 	t := r.t
 	t.Helper()
 	issue := r.key
-	if review {
-		before := scratchIssueOf(t, r.dispatch.base, issue)
+	if len(moves) > 0 {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}
 		token := sharedScratchBroker().mint(architect.session, r.cfg.Project, false, keyThumbprint(t, key))
 		writer := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
-		code, body := dispatchAnswerWithClient(t, writer, r.dispatch.base, http.MethodPatch, "/api/v1/issues/"+issue,
-			map[string]any{"status": "needs_review", "expected_sequence": before.LastSeq}, func(req *http.Request) {
-				req.Header.Set("Authorization", "DPoP "+token)
+		for _, status := range moves {
+			before := scratchIssueOf(t, r.dispatch.base, issue)
+			code, body := dispatchAnswerWithClient(t, writer, r.dispatch.base, http.MethodPatch, "/api/v1/issues/"+issue,
+				map[string]any{"status": status, "expected_sequence": before.LastSeq}, func(req *http.Request) {
+					req.Header.Set("Authorization", "DPoP "+token)
+				})
+			var moved scratchIssue
+			if code != http.StatusOK || json.Unmarshal(body, &moved) != nil || moved.Status != status {
+				t.Fatalf("the reopened architect's session moved %s to %s = %d %s", issue, status, code, body)
+			}
+			testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the issue worker to read the move to "+status+" and hold close", func() bool {
+				assertNoClose()
+				return reopenCloseHeldAt(r, moved.LastSeq)
 			})
-		var moved scratchIssue
-		if code != http.StatusOK || json.Unmarshal(body, &moved) != nil || moved.Status != "needs_review" {
-			t.Fatalf("the reopened architect's session moved %s to needs_review = %d %s", issue, code, body)
+			touched = moved.LastSeq
+			t.Logf("the reopened architect's session %s moved %s from %s to %s at revision %d", architect.session, issue, before.Status, status, moved.LastSeq)
 		}
-		testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the issue worker to read the move to needs_review and hold close", func() bool {
-			assertNoClose()
-			return reopenCloseHeldAt(r, moved.LastSeq)
-		})
-		touched = moved.LastSeq
-		t.Logf("the reopened architect's session %s moved %s from %s to needs_review at revision %d", architect.session, issue, before.Status, moved.LastSeq)
 	}
 	process := r.d.claim(architect.token)
 	if process.Locator == nil {
