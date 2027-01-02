@@ -1187,6 +1187,109 @@ func recordReadyTaskLaunch(t *testing.T, st *store.Store, worker supervise.Claim
 	}
 }
 
+func TestImportedSessionSurvivesARefusedStart(t *testing.T) {
+	t.Parallel()
+	const role claim.Role = "checker"
+	const model, session = "test-provider/model", "ses-old"
+	for _, tc := range []struct {
+		name                                  string
+		refusals                              int
+		plan, resume, applied                 bool
+		servedType, queuedType, answeredModel string
+	}{
+		{name: "repository role first start", resume: true, servedType: "testing", answeredModel: model},
+		{name: "repository role retries after refusal", refusals: 1, resume: true, servedType: "testing", answeredModel: model},
+		{name: "repository role retries after two refusals", refusals: 2, resume: true, servedType: "testing", answeredModel: model},
+		{name: "repository role after a different applied process", applied: true, servedType: "testing", answeredModel: model},
+		{name: "repository role changed", servedType: "implementation", answeredModel: model},
+		{name: "repository role lacks evidence", answeredModel: model},
+		{name: "repository role model changed", servedType: "testing", answeredModel: "test-provider/old-model"},
+		{name: "plan role retries without historical type", plan: true, refusals: 1, resume: true, queuedType: "testing", answeredModel: model},
+		{name: "plan role retries with historical type", plan: true, refusals: 1, resume: true, servedType: "testing", answeredModel: model},
+		{name: "plan role with incompatible historical type", plan: true, servedType: "implementation", answeredModel: model},
+		{name: "plan role with opposing queued and served types", plan: true, servedType: "implementation", queuedType: "testing", answeredModel: model},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := dispatch.WorkflowTask{ID: "build", Role: string(role), Repository: pacedLaunchRepo}
+			if tc.plan {
+				task.Type, task.Model, task.RolePrompt = "testing", model, new("Read the evidence.")
+			}
+			p := &importedStart{pacedLaunchRig: newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) {
+				a := &s.Attempts[0]
+				a.Task, a.PlanID, a.PlanVersion = "build", importUUID(bootStoreImportID, "plan"), 1
+			}), worker: mustClaimToken(t, custodyTestIssue, role)}
+			p.sup.deps.TaskSessionOwed = p.st.TaskSessionOwed
+			recordImportedQueuedStart(t, p.st, p.worker, role, p.dispatch.snapshot.Attempts[0].TeamRun)
+			p.queued = supervise.Delivery{ID: bootStoreQueuedDelivery, Task: "Check the evidence.", Role: role,
+				Generation: 1, Entry: 7, PlanTask: task.ID, QueuedAt: time.Now().UTC().Add(-time.Minute)}
+			held := supervise.Claim{
+				Token: p.worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue, Role: role, Pending: &p.queued,
+				State: supervise.StateQueued, Generation: 1, Session: session, SessionFile: "/sessions/old.jsonl",
+				AnsweredModel: tc.answeredModel,
+				SessionRun:    supervise.SessionRun{WorkerModel: tc.answeredModel, Backend: runtime.BackendOmp, Role: role},
+			}
+			if tc.applied {
+				held.Generation = 3
+				if _, err := p.st.Pool().Exec(t.Context(), `insert into claim_launches (claim, generation) values ($1, 2)`, string(p.worker)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.sup.deps.Specs = reuseModelSpecs{specs{
+				models: []string{model},
+				repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+					return []stepplan.PlanRole{{Name: string(role), Type: stepplan.TypeTesting, Model: model}}, nil
+				},
+			}}
+			if _, err := p.st.PutClaimAndDelivery(t.Context(), held, p.queued); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.sup.restore(t.Context(), []supervise.Claim{held}); err != nil {
+				t.Fatal(err)
+			}
+			p.conns.Register(p.worker, fake.NewConn())
+			legacy := fmt.Sprintf(`{"plan_versions":[{"generation":1,"version":1,"source":"owner","artifact_id":"plan"}],
+				"claims":[{"token":%[1]q,"role":"checker","state":"queued","session":%[2]q,"generation":1,"serving_generation":1,"served_entry":5}],
+				"runs":[{"generation":1,"task":"build","kind":"step","place":1,"starts":1,"entry":5,"claim":%[1]q,"role":"checker","run":"ended","plan_version":1,"record":{"type":%[3]q}},
+				{"generation":1,"task":"build","kind":"step","place":1,"starts":2,"entry":7,"claim":%[1]q,"role":"checker","run":"open","plan_version":1,"record":{"id":%[4]q}}],
+				"deliveries":[{"claim_token":%[1]q,"delivery_id":%[5]q,"generation":1,"entry":7,"role":"checker","plan_task":"build","queued_at":%[6]q}]}`,
+				string(p.worker), session, tc.servedType, custodyTestAttempt, p.queued.ID, p.queued.QueuedAt.Format(time.RFC3339Nano))
+			payload := fmt.Sprintf(`{"import_id":%q,"attempts":[{"id":%q,"task":"build","team_run":%q,"current":true,"plan_version":1,"role":"checker","type":%q}]}`,
+				bootStoreImportID, custodyTestAttempt, p.dispatch.snapshot.Attempts[0].TeamRun, tc.queuedType)
+			if _, err := p.st.Pool().Exec(t.Context(), `update task_workflow_imports set legacy = $2::jsonb, payload = $3::jsonb where issue = $1`,
+				custodyTestIssue, legacy, payload); err != nil {
+				t.Fatal(err)
+			}
+			if tc.refusals != 0 {
+				p.refuseBeforeTheProcess(staleLaunch)
+			}
+			p.deliverSettled()
+			for i := range tc.refusals {
+				c, launch := p.stored(), p.launch()
+				var applied bool
+				err := p.st.Pool().QueryRow(t.Context(), `select exists(select from claim_launches where claim = $1 and generation > 1)`,
+					string(p.worker)).Scan(&applied)
+				if err != nil || applied || c.Session != session || c.Generation <= 1 || c.Pending == nil ||
+					c.Pending.TaskLaunch == nil || launch.Launch != 1 || launch.ProcessGeneration != 0 {
+					t.Fatalf("refusal did not leave an adopted start without a process: session %q, generation %d, launch %d, process %d, receipt %t (%v)",
+						c.Session, c.Generation, launch.Launch, launch.ProcessGeneration, applied, err)
+				}
+				if i+1 == tc.refusals {
+					p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+				}
+				p.nextPacedRead(p.dispatch.asked())
+			}
+			p.machine().Wait()
+			starts := slices.Concat(p.rt.CallsOf("Spawn"), p.rt.CallsOf("Resume"))
+			if len(starts) != 1 {
+				t.Fatalf("got %d process starts, want one", len(starts))
+			}
+			if got, want := starts[0].Spec.ResumeSessionID, tc.resume; (got == session) != want {
+				t.Fatalf("resumed %q, want reuse of %q: %t", got, session, want)
+			}
+		})
+	}
+}
+
 func TestTaskSessionReuseKeepsTheActualRepositoryRoleType(t *testing.T) {
 	t.Parallel()
 	const role claim.Role = "checker"
@@ -1201,19 +1304,161 @@ func TestTaskSessionReuseKeepsTheActualRepositoryRoleType(t *testing.T) {
 		Definition: dispatch.WorkflowTask{Role: string(role)},
 		Placement:  report.Placement{Repository: "acme/widgets"},
 	}
-	for _, recorded := range []string{"testing", "implementation", ""} {
-		worker := supervise.Claim{Issue: custodyTestIssue, Role: role, SessionRun: supervise.SessionRun{WorkerModel: model, RoleType: recorded}}
-		reason, roleType, err := taskSessionMismatch(t.Context(), builder, worker, role, launch, model)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if recorded == "testing" {
-			if reason != "" || roleType != recorded {
-				t.Fatalf("compatible session with type %q: reason %q, type %q", recorded, reason, roleType)
+	for _, tc := range []struct {
+		name, recorded, prior, answered string
+		reuse, planDefined              bool
+	}{
+		{name: "matching recorded type", recorded: "testing", answered: model, reuse: true},
+		{name: "different recorded type", recorded: "implementation", answered: model},
+		{name: "missing historical type", answered: model},
+		{name: "proven historical testing type", prior: "testing", answered: model, reuse: true},
+		{name: "the repository type changed", prior: "implementation", answered: model},
+		{name: "the worker model changed", prior: "testing", answered: "test-provider/old-model"},
+		{name: "matching restored plan role", prior: "testing", answered: model, reuse: true, planDefined: true},
+		{name: "restored plan role without historical type keeps its session", answered: model, reuse: true, planDefined: true},
+		{name: "different restored plan role", prior: "implementation", answered: model, planDefined: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected := launch
+			if tc.planDefined {
+				selected.Definition.Type = "testing"
+				selected.Definition.RolePrompt = new("Read the evidence.")
 			}
-		} else if reason == "" || roleType != "" {
-			t.Fatalf("session with type %q would be reused: reason %q, type %q", recorded, reason, roleType)
-		}
+			worker := supervise.Claim{Issue: custodyTestIssue, Role: role, SessionRun: supervise.SessionRun{WorkerModel: tc.answered, RoleType: tc.recorded}}
+			reason, roleType, err := taskSessionMismatch(t.Context(), builder, worker, role, selected, tc.answered, func() (string, error) {
+				return tc.prior, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.reuse {
+				wantType := "testing"
+				if tc.planDefined {
+					wantType = ""
+				}
+				if reason != "" || roleType != wantType {
+					t.Fatalf("the compatible session would be replaced: reason %q, type %q", reason, roleType)
+				}
+			} else if reason == "" || roleType != "" {
+				t.Fatalf("the incompatible session would be reused: reason %q, type %q", reason, roleType)
+			}
+		})
+	}
+}
+
+func TestRetainedRoleTypeComesFromTheOriginalServedEntry(t *testing.T) {
+	t.Parallel()
+	const captured = `{
+		"plan_versions":[{"generation":7,"version":2,"source":"owner","artifact_id":"chosen-plan"},
+			{"generation":7,"version":3,"source":"owner","artifact_id":"chosen-plan"}],
+		"claims":[{"token":"worker","role":"probe","session":"original","generation":4,"serving_generation":7,"served_entry":5}],
+		"runs":[
+			{"claim":"worker","role":"probe","kind":"step","run":"ended","generation":7,"entry":5,
+				"plan_version":2,"record":{"type":"testing"}},
+			{"claim":"worker","role":"probe","kind":"step","run":"open","generation":7,"entry":6,
+				"plan_version":3,"record":{"type":"review"}}]
+	}`
+	for _, tc := range []struct {
+		name, want  string
+		conflicting bool
+		change      func(*legacyTaskWorkflow, *supervise.Claim)
+	}{
+		{name: "an older selected version proves the actual type", want: "testing"},
+		{name: "repeated served runs agree on the type", want: "testing", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			s.Runs = append(s.Runs, s.Runs[0])
+		}},
+		{name: "repeated served runs disagree on the type", conflicting: true, change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			other := s.Runs[0]
+			other.Record.Type = "implementation"
+			s.Runs = append(s.Runs, other)
+		}},
+		{name: "another role at the same entry does not shadow the served role", want: "testing", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			other := s.Runs[0]
+			other.Role, other.Record.Type = "other-role", "implementation"
+			s.Runs = append(s.Runs, other)
+		}},
+		{name: "the next queued entry proves nothing about the session", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			s.Runs = s.Runs[1:]
+		}},
+		{name: "the served entry has no type", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			s.Runs[0].Record.Type = ""
+		}},
+		{name: "the served entry has no selected version", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			s.PlanVersions = s.PlanVersions[1:]
+		}},
+		{name: "another role served that entry", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			s.Runs[0].Role = "different-role"
+		}},
+		{name: "another issue generation served the same entry", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			s.Runs[0].Generation--
+		}},
+		{name: "a contradictory session is recorded", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			s.Runs[0].Record.Session = "unrelated"
+		}},
+		{name: "the worker generation predates the archive", change: func(_ *legacyTaskWorkflow, c *supervise.Claim) {
+			c.Generation--
+		}},
+		{name: "the old step predates the current conversation", change: func(s *legacyTaskWorkflow, c *supervise.Claim) {
+			c.Abandoned.At = time.Now()
+			s.Runs[0].StartedAt = new(c.Abandoned.At.Add(-time.Minute))
+		}},
+		{name: "another conversation cannot use archived proof", change: func(_ *legacyTaskWorkflow, c *supervise.Claim) {
+			c.Session = "unrelated"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var source legacyTaskWorkflow
+			if err := json.Unmarshal([]byte(captured), &source); err != nil {
+				t.Fatal(err)
+			}
+			worker := supervise.Claim{Token: "worker", Role: "probe", Session: "original", Generation: 4}
+			if tc.change != nil {
+				tc.change(&source, &worker)
+			}
+			if got, _, conflicting := retainedServedRoleType(source, worker); got != tc.want || conflicting != tc.conflicting {
+				t.Fatalf("archived role type = %q, conflict = %t; want %q, %t", got, conflicting, tc.want, tc.conflicting)
+			}
+		})
+	}
+}
+
+func TestImportedRoleTypeOnlyUsesItsOwnDeliveryBinding(t *testing.T) {
+	t.Parallel()
+	launch := claim.TaskLaunch{Issue: custodyTestIssue, Task: "probe", Attempt: custodyTestAttempt, Launch: 2}
+	proof := claim.TaskLaunchProof{TeamRun: "team", BindingID: "binding"}
+	for _, tc := range []struct {
+		name   string
+		change func(*taskStart)
+		want   bool
+	}{
+		{name: "retained delivery is no longer pending", change: func(s *taskStart) { s.c.Pending = nil }, want: true},
+		{name: "original queued delivery", change: func(s *taskStart) {
+			s.c.Pending.TaskLaunch, s.c.Pending.Generation, s.c.Pending.Entry = nil, 1, 2
+		}, want: true},
+		{name: "retained delivery adopted to this launch", want: true},
+		{name: "other pending delivery", change: func(s *taskStart) { s.c.Pending.ID = "other" }},
+		{name: "delivery still names the ended launch", change: func(s *taskStart) { s.c.Pending.TaskLaunch.Launch-- }},
+		{name: "delivery names another binding", change: func(s *taskStart) { s.c.Pending.TaskLaunchProof.BindingID = "other" }},
+		{name: "another team owns this reservation", change: func(s *taskStart) { s.otherReservation = true }},
+		{name: "task serves another issue", change: func(s *taskStart) { s.outside = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held := launch
+			s := taskStart{
+				issue: custodyTestIssue,
+				c: supervise.Claim{Token: "worker", Issue: custodyTestIssue, Pending: &supervise.Delivery{
+					ID: "outbox:98", TaskLaunch: &held, TaskLaunchProof: proof,
+				}},
+				queued: store.LegacyTaskDelivery{Claim: "worker", ID: "outbox:98", Generation: 1, Entry: 2},
+				launch: store.SavedTaskLaunch{Claim: "worker", TaskLaunch: launch, TaskLaunchProof: proof},
+			}
+			if tc.change != nil {
+				tc.change(&s)
+			}
+			if got := s.canReadImportedRoleType(); got != tc.want {
+				t.Fatalf("reuse of archived role type authorized: %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 
