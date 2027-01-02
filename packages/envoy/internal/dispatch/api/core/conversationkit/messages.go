@@ -72,14 +72,17 @@ func (s *Server) MessageReplyParentRefusal(ctx context.Context, q core.Queryer, 
 	return nil
 }
 
+// ThreadDelivery is the recipient of the thread that post id of issue key stands in, and how the newest post to that recipient
+// was delivered. Its statement keeps each of the two ids it works out in a materialized step: a row policy lets an index be
+// searched only with a value that is already computed.
 func ThreadDelivery(ctx context.Context, q core.Queryer, key, id string, recipientSQL func(post string) string) (*string, string, error) {
 	if !isRowID(id) {
 		return nil, "", nil
 	}
 	var target, delivery *string
 	err := q.QueryRow(ctx, `
-		with head as (select coalesce(c.reply_to, c.id) as id from comments c where c.id = $1 and c.issue_key = $2),
-		thread as (
+		with head as materialized (select coalesce(c.reply_to, c.id) as id from comments c where c.id = $1 and c.issue_key = $2),
+		thread as materialized (
 			select head.id,
 			       `+recipientSQL("head.id")+` as target
 			from head)

@@ -30,6 +30,8 @@ var NewComparisonReaderForTest = func(s *server, arg0 string, arg1 bool, arg2 ma
 	}(), arg0, arg1, arg2)
 }
 
+const NewestFailedMentionsSQLForTest = newestFailedMentionsSQL
+
 var OpenAPIObjectFieldsForTest = openAPIObjectFields
 
 var OpenAPIOmitsEmptyForTest = openAPIOmitsEmpty
