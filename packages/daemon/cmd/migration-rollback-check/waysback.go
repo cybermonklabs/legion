@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -80,7 +81,7 @@ func writeReplayWaysBack(candidateDir, previousDir string, pending []string) err
 	}
 	// The candidate's tree can hold a file or link of this name, as it can of the index list's; a write
 	// through a link to the index list would leave that list with no check.
-	file, err := os.OpenFile(filepath.Join(candidateDir, replayWaysBack), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := os.OpenFile(filepath.Join(candidateDir, replayWaysBack), os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return fmt.Errorf("create the candidate's ways back for rollback replay: %w", err)
 	}
