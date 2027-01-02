@@ -7583,8 +7583,9 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
     await expect(page).toHaveURL(`/issues/${seeded.key}/steps${query}`);
     const history = issuePage(page)
       .locator("#issue-plan-panel")
-      .locator("details[open]", {
-        has: page.getByText("Other task runs", { exact: true }),
+      .getByTestId("plan-runs")
+      .filter({
+        has: page.getByRole("button", { exact: true, expanded: true, name: "Other task runs" }),
       });
     const newest = history
       .getByRole("table", { name: "Steps of task default" })

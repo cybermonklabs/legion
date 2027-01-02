@@ -360,6 +360,7 @@
           "^packages/dispatch/web/src/features/plan/ServingSteps\\.tsx$",
           "^packages/dispatch/web/src/features/plan/plan-order\\.ts$",
           "^packages/dispatch/web/src/features/plan/plan-runs\\.ts$",
+          "^packages/dispatch/web/src/features/plan/runs-fold\\.ts$",
           "^packages/dispatch/web/src/features/priorities/IssuePriorityLine\\.tsx$",
           "^packages/dispatch/web/src/features/priorities/PriorityChip\\.tsx$",
           "^packages/dispatch/web/src/features/priorities/priority-routes\\.ts$",
