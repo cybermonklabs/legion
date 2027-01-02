@@ -230,7 +230,7 @@ test("saved date links keep their day and written instant when copied or exporte
       await openArtifactsTab(page, issue.key);
       const saved = await saveFrom(
         page,
-        page.getByTestId("artifact-spec").getByRole("link", { name: "Download version 1" })
+        await rowMenuItem(page.getByTestId("artifact-spec"), "Download version 1")
       );
       expect(await readFile(await saved.path(), "utf8")).toBe(markdown);
     } finally {

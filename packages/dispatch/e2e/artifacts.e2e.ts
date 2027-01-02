@@ -977,7 +977,7 @@ test("More opens on its last item with ArrowUp, Tab leaves it for the control af
   }
   await page.setViewportSize({ height: 600, width: 1280 });
   await page.goto(`/issues/${issue.key}/artifacts`);
-  await expect(page.getByRole("link", { name: /notes-1\.md/ })).toBeAttached();
+  await expect(page.getByRole("link", { name: /notes-12\.md/ })).toBeAttached();
   const more = page.getByRole("button", { exact: true, name: "More" });
   const menu = page.getByRole("menu", { exact: true, name: "More" });
   const items = menu.getByRole("menuitem");
@@ -1051,7 +1051,7 @@ test("by touch, a swipe shuts a More that the page has scrolled away, gives it t
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/artifacts`);
-    await expect(page.getByRole("link", { name: /notes-1\.md/ })).toBeAttached();
+    await expect(page.getByRole("link", { name: /notes-12\.md/ })).toBeAttached();
     const more = page.getByRole("button", { exact: true, name: "More" });
     const menu = page.getByRole("menu", { exact: true, name: "More" });
     await more.click();
