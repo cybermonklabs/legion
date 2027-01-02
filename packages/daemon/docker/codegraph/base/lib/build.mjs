@@ -174,7 +174,9 @@ async function measured(command, args, options) {
     status = await new Promise((resolve, reject) => {
       // A command that cannot start (a missing file, no execute bit) emits error and no exit status.
       child.on("error", reject);
-      child.on("close", (code, signal) => resolve(code ?? 128 + (os.constants.signals[signal] || 0)));
+      child.on("close", (code, signal) =>
+        resolve(code ?? 128 + (os.constants.signals[signal] || 0))
+      );
     });
   } finally {
     clearInterval(timer);
