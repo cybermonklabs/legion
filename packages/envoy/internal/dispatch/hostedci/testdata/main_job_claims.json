@@ -11,7 +11,9 @@
       "environment": "",
       "events": ["push", "schedule", "workflow_dispatch"],
       "read": ["example-org/example-repo", "example-org/example-sessions"],
-      "census": [{"repository": "example-org/example-repo", "workflow": ".github/workflows/envoy.yaml"}]
+      "census": [
+        { "repository": "example-org/example-repo", "workflow": ".github/workflows/envoy.yaml" }
+      ]
     },
     {
       "name": "alerts",
@@ -28,126 +30,417 @@
   "cases": [
     {
       "name": "a push to protected main by the envoy workflow on a GitHub-hosted runner",
-      "claims": {"repository": "Example-Org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "push", "run_id": "30000001", "run_attempt": "1"},
+      "claims": {
+        "repository": "Example-Org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "push",
+        "run_id": "30000001",
+        "run_attempt": "1"
+      },
       "admit": "envoy"
     },
     {
       "name": "a workflow_dispatch of the envoy workflow on protected main",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "workflow_dispatch", "run_id": "30000002", "run_attempt": "2"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "workflow_dispatch",
+        "run_id": "30000002",
+        "run_attempt": "2"
+      },
       "admit": "envoy"
     },
     {
       "name": "a schedule run of the alert workflow in its environment, which only the alerts grant lists",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/main-alert.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/main-alert.yaml@refs/heads/main", "environment": "alerts", "event_name": "schedule", "run_id": "30000003", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/main-alert.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/main-alert.yaml@refs/heads/main",
+        "environment": "alerts",
+        "event_name": "schedule",
+        "run_id": "30000003",
+        "run_attempt": "1"
+      },
       "admit": "alerts"
     },
     {
       "name": "a workflow_run token of the alert workflow in its environment, an event no grant may list",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/main-alert.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/main-alert.yaml@refs/heads/main", "environment": "alerts", "event_name": "workflow_run", "run_id": "30000024", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/main-alert.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/main-alert.yaml@refs/heads/main",
+        "environment": "alerts",
+        "event_name": "workflow_run",
+        "run_id": "30000024",
+        "run_attempt": "1"
+      },
       "refuse": "event_name"
     },
     {
       "name": "a pull_request token on the pull request's merge ref",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/pull/1/merge", "ref_protected": "false", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/pull/1/merge", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/pull/1/merge", "event_name": "pull_request", "run_id": "30000004", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/pull/1/merge",
+        "ref_protected": "false",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/pull/1/merge",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/pull/1/merge",
+        "event_name": "pull_request",
+        "run_id": "30000004",
+        "run_attempt": "1"
+      },
       "refuse": "ref"
     },
     {
       "name": "a pull_request token that names protected main",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "pull_request", "run_id": "30000005", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "pull_request",
+        "run_id": "30000005",
+        "run_attempt": "1"
+      },
       "refuse": "event_name"
     },
     {
       "name": "a pull_request_target token, which runs on protected main",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "pull_request_target", "run_id": "30000006", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "pull_request_target",
+        "run_id": "30000006",
+        "run_attempt": "1"
+      },
       "refuse": "event_name"
     },
     {
       "name": "a merge_group token on the merge queue's branch",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567", "event_name": "merge_group", "run_id": "30000007", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567",
+        "event_name": "merge_group",
+        "run_id": "30000007",
+        "run_attempt": "1"
+      },
       "refuse": "ref"
     },
     {
       "name": "a merge_group token that names protected main",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "merge_group", "run_id": "30000008", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "merge_group",
+        "run_id": "30000008",
+        "run_attempt": "1"
+      },
       "refuse": "event_name"
     },
     {
       "name": "a workflow_run token of the envoy workflow, whose grant does not list workflow_run",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "workflow_run", "run_id": "30000009", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "workflow_run",
+        "run_id": "30000009",
+        "run_attempt": "1"
+      },
       "refuse": "event_name"
     },
     {
       "name": "a fork under another owner",
-      "claims": {"repository": "fork-owner/example-repo", "repository_owner_id": "1000099", "repository_id": "2000099", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "fork-owner/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "push", "run_id": "30000010", "run_attempt": "1"},
+      "claims": {
+        "repository": "fork-owner/example-repo",
+        "repository_owner_id": "1000099",
+        "repository_id": "2000099",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "fork-owner/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "push",
+        "run_id": "30000010",
+        "run_attempt": "1"
+      },
       "refuse": "repository_owner_id"
     },
     {
       "name": "another repository of the same owner",
-      "claims": {"repository": "example-org/other-repo", "repository_owner_id": "1000001", "repository_id": "2000002", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/other-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "push", "run_id": "30000011", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/other-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000002",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/other-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "push",
+        "run_id": "30000011",
+        "run_attempt": "1"
+      },
       "refuse": "repository_id"
     },
     {
       "name": "main without branch protection",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "false", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "push", "run_id": "30000012", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "false",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "push",
+        "run_id": "30000012",
+        "run_attempt": "1"
+      },
       "refuse": "ref_protected"
     },
     {
       "name": "another protected branch",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/release", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/release", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/release", "event_name": "push", "run_id": "30000013", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/release",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/release",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/release",
+        "event_name": "push",
+        "run_id": "30000013",
+        "run_attempt": "1"
+      },
       "refuse": "ref"
     },
     {
       "name": "a self-hosted runner",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "self-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "push", "run_id": "30000014", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "self-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "push",
+        "run_id": "30000014",
+        "run_attempt": "1"
+      },
       "refuse": "runner_environment"
     },
     {
       "name": "a caller workflow from another ref",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/feature", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "push", "run_id": "30000015", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/feature",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "push",
+        "run_id": "30000015",
+        "run_attempt": "1"
+      },
       "refuse": "workflow_ref"
     },
     {
       "name": "another workflow of the same repository on protected main",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/other.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/other.yaml@refs/heads/main", "event_name": "push", "run_id": "30000016", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/other.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/other.yaml@refs/heads/main",
+        "event_name": "push",
+        "run_id": "30000016",
+        "run_attempt": "1"
+      },
       "refuse": "job_workflow_ref"
     },
     {
       "name": "the envoy workflow in an environment its grant does not name",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "environment": "production", "event_name": "push", "run_id": "30000017", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "environment": "production",
+        "event_name": "push",
+        "run_id": "30000017",
+        "run_attempt": "1"
+      },
       "refuse": "environment"
     },
     {
       "name": "the alert workflow outside the environment its grant names",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/main-alert.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/main-alert.yaml@refs/heads/main", "event_name": "schedule", "run_id": "30000018", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/main-alert.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/main-alert.yaml@refs/heads/main",
+        "event_name": "schedule",
+        "run_id": "30000018",
+        "run_attempt": "1"
+      },
       "refuse": "environment"
     },
     {
       "name": "a run attempt that is not a number",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "push", "run_id": "30000019", "run_attempt": "first"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "push",
+        "run_id": "30000019",
+        "run_attempt": "first"
+      },
       "refuse": "run_id"
     },
     {
       "name": "the envoy push token sent for another audience",
       "audience": "https://other.example.test",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "push", "run_id": "30000020", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "push",
+        "run_id": "30000020",
+        "run_attempt": "1"
+      },
       "token": "audience"
     },
     {
       "name": "the envoy push token sent for a Google Workload Identity audience",
       "audience": "//iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/example-pool/providers/example-provider",
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "push", "run_id": "30000021", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "push",
+        "run_id": "30000021",
+        "run_attempt": "1"
+      },
       "token": "audience"
     },
     {
       "name": "an expired envoy push token",
       "expired": true,
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "push", "run_id": "30000022", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "push",
+        "run_id": "30000022",
+        "run_attempt": "1"
+      },
       "token": "expired"
     },
     {
       "name": "an envoy push token signed by a key the issuer does not publish",
       "unpublished_key": true,
-      "claims": {"repository": "example-org/example-repo", "repository_owner_id": "1000001", "repository_id": "2000001", "ref": "refs/heads/main", "ref_protected": "true", "runner_environment": "github-hosted", "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main", "event_name": "push", "run_id": "30000023", "run_attempt": "1"},
+      "claims": {
+        "repository": "example-org/example-repo",
+        "repository_owner_id": "1000001",
+        "repository_id": "2000001",
+        "ref": "refs/heads/main",
+        "ref_protected": "true",
+        "runner_environment": "github-hosted",
+        "workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "job_workflow_ref": "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",
+        "event_name": "push",
+        "run_id": "30000023",
+        "run_attempt": "1"
+      },
       "token": "signature"
     }
   ]
