@@ -91,17 +91,15 @@ func (l *topicList) names(subject string) bool {
 	})
 }
 
-func (l *topicList) holds(mail native.SessionMailCopy, goesWithoutWord bool) (why string) {
+func (l *topicList) lacksFor(mail native.SessionMailCopy) (what string) {
 	switch {
 	case !l.isKnown:
 		return "Envoy has not said yet which topics this program follows"
-	case !goesWithoutWord && slices.ContainsFunc(l.followed, l.isOfAnotherCopy):
+	case slices.ContainsFunc(l.followed, l.isOfAnotherCopy):
 		others := slices.DeleteFunc(slices.Clone(l.followed), func(topic string) bool { return !l.isOfAnotherCopy(topic) })
 		return "the list of topics still holds " + strings.Join(others, ", ") + ", which this command does not follow"
 	case mail.LogID == l.at.LogID && mail.ListSeq > l.at.ListSeq:
 		return "Envoy has a newer list of topics than the one that this command knows"
-	case l.owesGap || l.gaps > 0:
-		return "the program gets a gap first"
 	}
 	return ""
 }

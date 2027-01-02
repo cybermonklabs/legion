@@ -347,19 +347,40 @@ func TestNewerCopy_WithoutAWordTheCommandGoesOnAfterAShortTime(t *testing.T) {
 	}
 }
 
+func TestNewerCopy_ItsTimeIsNoWaitForTheList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 8})
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, pushes)}, func(error) {})
+		l.says(true, true)
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(9, pushes, dropped)}, func(error) {})
+		l.gives("own", under(9, "notifications.github.acme.app.push", "e-1"))
+		time.Sleep(5*time.Minute + 4*time.Second)
+		l.says(false, true)
+		time.Sleep(28 * time.Second)
+		synctest.Wait()
+		wantsBodies(t, "while the ended copy's topic is on the list", l.bodies())
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(10, pushes), Answered: wantsChanges(t, "after the newer copy", l.changes, "end "+dropped)}, func(error) {})
+		synctest.Wait()
+		wantsBodies(t, "once the topic is off", l.bodies(), "e-1")
+	})
+}
+
 func TestNewerCopy_AWordEndsTheTimeWithoutOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)
 		saves := func(list uint64, answered []string, topics ...string) {
 			l.host.Save(t.Context(), nativeclient.SessionNews{List: at(list, topics...), Answered: answered}, func(error) {})
-			time.Sleep(time.Minute)
+			time.Sleep(20 * time.Second)
 			synctest.Wait()
 		}
 		l.says(false, false)
 		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 8})
 		saves(7, nil, pushes, dropped)
+		time.Sleep(25 * time.Second)
+		synctest.Wait()
 		if l.said("Envoy does not say whether a newer copy of this program runs") != 1 {
-			t.Fatalf("after a minute without a word the command says %q", l.lines)
+			t.Fatalf("after 45 seconds without a word the command says %q", l.lines)
 		}
 		l.says(false, true)
 		time.Sleep(askedEvery)
@@ -424,6 +445,29 @@ func TestNewerCopy_AnOlderCopyGoesOnWithOneGapHoweverManyHaveRun(t *testing.T) {
 		synctest.Wait()
 		saves(nativeclient.SessionNews{List: at(14, pushes, team), Answered: wantsChanges(t, "on a list without an own topic", l.changes, "follow "+team)})
 		wantsBodies(t, "with its own topic back", l.bodies(), `"kind":"gap"`, "e-1", `"kind":"gap"`)
+	})
+}
+
+func TestNewerCopy_AnOlderCopyThatLacksATopicGetsOneGapWithIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes, team)
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 8})
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, pushes, team)}, func(error) {})
+		l.says(true, true)
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(10, pushes), SignedInElsewhere: true}, func(error) {})
+		time.Sleep(time.Minute + time.Second)
+		l.says(false, true)
+		time.Sleep(askedEvery)
+		synctest.Wait()
+		ids := wantsChanges(t, "once the newer copy has ended", l.changes, "follow "+team)
+		wantsBodies(t, "before its topic is back", l.bodies())
+		l.says(false, false)
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(11, pushes, team), Answered: ids}, func(error) {})
+		synctest.Wait()
+		wantsBodies(t, "at once with its topic, also without a word", l.bodies(), `"kind":"gap"`)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		wantsBodies(t, "a minute later", l.bodies(), `"kind":"gap"`)
 	})
 }
 
