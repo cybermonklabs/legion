@@ -1025,7 +1025,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	appGrantWait := pulumi.DependsOn(appGrants)
 	appOpts := []pulumi.ResourceOption{appGrantWait}
-	if s.roleFront.pods != nil {
+	if s.roleFront.enforce {
 		appPolicy, err := networkPolicy(ctx, s.hostname, s.namespace, dispatchDeploymentLabels(s.hostname), s.roleFront.ingress(), child...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
@@ -1146,7 +1146,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 
-	if s.roleFront.pods == nil {
+	if !s.roleFront.enforce {
 		appIngress := networkingv1.NetworkPolicyIngressRuleArray{}
 		if len(args.AllowedNamespaces) > 0 {
 			appIngress = append(appIngress, ingressFrom(8766, namespacePeers(args.AllowedNamespaces)))
