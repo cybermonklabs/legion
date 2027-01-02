@@ -638,7 +638,7 @@ func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters
 		if !open {
 			return answered, nil
 		}
-		if err := setSearchRemainingBound(ctx, tx, parameters, until, 0); err != nil {
+		if err := setSearchRemainingBound(ctx, tx, parameters, until); err != nil {
 			return searchBM25Read{path: read.path}, err
 		}
 		depths = depths.Deeper()

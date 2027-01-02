@@ -83,6 +83,7 @@ func applyRoomSettings(boot bootConfig, documents *docs.Service) error {
 
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooks.ListenerRosterUncached = boot.ListenerRosterUncached
+	built.TestHooks.SearchItemsWorkerRuns = true
 	if testHooksOff {
 		return
 	}

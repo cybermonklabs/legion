@@ -78,10 +78,9 @@ type mountedWrite struct{ writesContent, testHook bool }
 
 var mountedWrites = struct {
 	sync.Mutex
-	tables  map[mountedTable]bool
-	routes  map[string]mountedWrite
-	writers map[string]bool
-}{tables: map[mountedTable]bool{}, routes: map[string]mountedWrite{}, writers: map[string]bool{}}
+	tables map[mountedTable]bool
+	routes map[string]mountedWrite
+}{tables: map[mountedTable]bool{}, routes: map[string]mountedWrite{}}
 
 func noteMountedWrites(served *api.ServerForTest) {
 	table := mountedTableOf(served)
@@ -91,35 +90,32 @@ func noteMountedWrites(served *api.ServerForTest) {
 		return
 	}
 	mountedWrites.tables[table] = true
-	for address, route := range ServedWithRows(ServedRoutes(served)) {
-		if address.Method == http.MethodGet {
+	for _, route := range ServedRoutes(served) {
+		if route.Method == http.MethodGet {
 			continue
 		}
-		name := address.Method + " " + address.Pattern
+		name := route.Method + " " + route.Pattern
 		mountedWrites.routes[name] = mountedWrite{
 			writesContent: mountedWrites.routes[name].writesContent || route.WritesContent,
-			testHook:      address.TestHook.Marked() || MadeUp(address),
-		}
-		if route.WritesContent {
-			mountedWrites.writers[route.Method+" "+route.Pattern] = true
+			testHook:      route.TestHook.Marked(),
 		}
 	}
 }
 
-func mountedContentWrites() (names, addresses map[string]bool) {
+func mountedContentWrites() map[string]bool {
 	mountedWrites.Lock()
 	defer mountedWrites.Unlock()
-	names, addresses = maps.Clone(mountedWrites.writers), map[string]bool{}
-	for address, route := range mountedWrites.routes {
+	declared := map[string]bool{}
+	for name, route := range mountedWrites.routes {
 		if route.writesContent {
-			addresses[address] = true
+			declared[name] = true
 		}
 	}
-	return names, addresses
+	return declared
 }
 
 func undeclaredContentWrites() []string {
-	declared, _ := mountedContentWrites()
+	declared := mountedContentWrites()
 	apitest.RecordedContentWrites.Lock()
 	defer apitest.RecordedContentWrites.Unlock()
 	entries := map[string]map[string]bool{}
@@ -140,11 +136,11 @@ func undeclaredContentWrites() []string {
 }
 
 func takeContentWriteCensus() apitest.ContentWriteCensus {
-	routes, addresses := mountedContentWrites()
+	routes := mountedContentWrites()
 	census := apitest.ContentWriteCensus{Declared: len(routes)}
-	for address := range addresses {
-		census.Requested += apitest.RequestsTo(address)
-		census.Answered += apitest.AnsweredTo(address)
+	for route := range routes {
+		census.Requested += apitest.RequestsTo(route)
+		census.Answered += apitest.AnsweredTo(route)
 	}
 	apitest.RecordedContentWrites.Lock()
 	defer apitest.RecordedContentWrites.Unlock()

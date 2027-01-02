@@ -55,6 +55,9 @@ var DecodedOffsetRefusals = []apicode.Refusal{
 	{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset},
 }
 
+// Bounds is how many things a page of a list holds, for its policy.
+var Bounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
+
 // List is the policy of GET of the kind's list, with the refusals of its page and its own in refusals. The
 // kind says how the list is read (Policy.Read): a server does not start with a GET that says nothing of it.
 func (kind Kind) List(refusals ...apicode.Refusal) routing.Policy {

@@ -125,17 +125,6 @@ func getsReference(t reflect.Type) bool {
 	return t.Name() != ""
 }
 
-// Alias makes r read proxy in place of t, and names proxy's schema name. A proxy stands for one type
-// under one name in every registry, since Huma gives the namer the proxy and never the type it
-// stands for; it panics on a second one.
-func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
-	if held, loaded := proxies.LoadOrStore(proxy, proxied{of: t, name: name}); loaded && held != (proxied{of: t, name: name}) {
-		panic(fmt.Sprintf("proxy %s stands for %s as %s, not for %s as %s",
-			GoTypeName(proxy), GoTypeName(held.(proxied).of), held.(proxied).name, GoTypeName(t), name))
-	}
-	r.RegisterTypeAlias(t, proxy)
-}
-
 // FinishSchemas is the pass after the build. It gives each request body's object the members tagged
 // required:"true" as its required ones, closes each other object in /api/v2 and none in /api/v1, and
 // states each struct that has no name where another component holds it (InPlace). An object that

@@ -177,18 +177,12 @@ var unknownField = withForm(func(parts []formPart) []formPart {
 })
 
 func (g *generator) body() {
-	noBody := ""
-	switch g.of.Body {
-	case BodyNone:
-		noBody = "it takes no body"
-	case BodyBytes:
-		noBody = "its body is bytes, of which it declares no member"
-	}
+	const noBody = "it takes no body"
 	g.requiredKeys()
 	switch {
-	case noBody != "":
+	case g.of.Body == BodyNone:
 		g.cannot(sidebyside.KindUnknownMember, "", noBody)
-		if g.of.Body == BodyBytes || !g.reads() {
+		if !g.reads() {
 			g.add(sidebyside.KindPastLimit, "", g.pastLimit())
 		} else {
 			g.cannot(sidebyside.KindPastLimit, "", noBody)
@@ -268,8 +262,6 @@ func (g *generator) pastLimit() func(Template) Template {
 			if end := bytes.Index(valid.Body[at:], []byte("\r\n\r\n")); end >= 0 {
 				pad.At = at + end + len("\r\n\r\n")
 			}
-		case g.of.Body == BodyBytes:
-			pad.Filler = "a"
 		default:
 			if len(valid.Body) == 0 {
 				valid.Body, valid.Type = []byte("{}"), jsonType

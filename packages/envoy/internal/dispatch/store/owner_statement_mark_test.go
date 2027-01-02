@@ -4,18 +4,16 @@ package store
 
 import (
 	"context"
-	"errors"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 // TestTheOwnerMarkHoldsForItsStatementAlone: a statement that AsOwnerIn marks runs as the owner, and each statement
 // beside it as the request role. So does what the viewer source sends while a marked statement waits for its viewer, and
-// what a transaction sends before and after its viewer source starts it again.
+// what a transaction sends while its viewer source runs and after.
 func TestTheOwnerMarkHoldsForItsStatementAlone(t *testing.T) {
 	t.Parallel()
 	system, request := openRequestProbe(t)
@@ -52,29 +50,19 @@ func TestTheOwnerMarkHoldsForItsStatementAlone(t *testing.T) {
 
 	for name, ctx := range map[string]context.Context{"the present": present, "the past": inThePast(present)} {
 		requireRoles("a statement on the pool in "+name, ctx, request)
-		attempts, restarts := 0, 0
+		resolves := 0
 		tx, err := request.BeginTx(WithTransactionViewerSource(ctx, func(ctx context.Context, tx pgx.Tx, _ pgx.TxOptions) (context.Context, *PreparedViewer, error) {
-			attempts++
+			resolves++
 			requireRoles("a transaction's viewer source in "+name, ctx, tx)
-			if attempts > 1 {
-				return ctx, prepared, nil
-			}
-			return ctx, nil, &TransactionViewerRestartError{
-				Deadline: time.Now().Add(time.Minute), Expired: errors.New("the test's restart ended"),
-				AfterRollback: func(work context.Context) error {
-					restarts++
-					requireRoles("the work between two attempts in "+name, work, request)
-					return nil
-				},
-			}
+			return ctx, prepared, nil
 		}), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if attempts != 2 || restarts != 1 {
-			t.Errorf("the transaction in %s took %d attempts and %d restarts, want 2 and 1", name, attempts, restarts)
+		if resolves != 1 {
+			t.Errorf("the transaction in %s resolved its viewer %d times, want once", name, resolves)
 		}
-		requireRoles("a transaction that started again in "+name, ctx, tx)
+		requireRoles("a transaction in "+name, ctx, tx)
 		if err := tx.Rollback(context.Background()); err != nil {
 			t.Fatal(err)
 		}

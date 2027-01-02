@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -49,7 +48,6 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Successor":              "where the route moves, which the mount decides",
 		"Internal":               "the row's address under /api/internal, which the mount reads and no layer reads",
 		"OfRow":                  "the address that the row declares, which its mount under /api/internal stamps",
-		"Called":                 "the address of the route with cases, which a refusal of one of its entries names",
 		"StoresNothing":          "computed by routes() across rows",
 		"Columns":                "which kind of declaration mounted the route",
 		"TestHook":               "stamped by testHookRoutes",
@@ -63,11 +61,6 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"AuthorizeBeforeRun":     "a keyed hook bound to the server",
 		"AuthorizeRequestKey":    "a keyed hook bound to the server",
 		"AuthorizeStoredSuccess": "a keyed hook bound to the server",
-		"By":                     "which case of the row a request is, which the switch reads in front of the layers",
-		"Cases":                  "the entries of a row with cases, each of which the table mounts with the policy of its own row",
-		"DryRun":                 "the entries for a try, mounted as those of Cases are",
-		"Entries":                "the mounted entries of Cases and DryRun",
-		"SwitchReads":            "the fields that the switch takes from a request of the entry, which the mount stamps",
 		"WithholdsStoredSuccess": "a keyed hook bound to the server",
 		"KeepsDecision":          "a keyed hook bound to the server",
 	}
@@ -124,15 +117,9 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 			hold(route, core.ApiRoutePolicyForTest(route), nil, routing.RequestBody{}, declaration.Shape.Response)
 		}
 	}
-	for _, row := range append(api.ServerRouteRowsForTest(served), testserver.MadeUpRows(served)...) {
-		entries := row.EntriesOfCases()
+	for _, row := range api.ServerRouteRowsForTest(served) {
 		for _, route := range requestkit.MountRowForTest(row) {
 			hold(route, core.RouteRowPolicyForTest(row), row.Query, row.Body, row.Shape.Response)
-			for index, entry := range route.Entries {
-				stated := entries[index]
-				stated.Versions = core.OnlyV2ForTest
-				hold(entry.Route, core.RouteRowPolicyForTest(stated), stated.Query, stated.Body, stated.Shape.Response)
-			}
 		}
 	}
 	if walked == 0 {

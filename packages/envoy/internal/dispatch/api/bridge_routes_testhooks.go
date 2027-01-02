@@ -87,11 +87,6 @@ func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) 
 	return &v.Hooks.AfterControllerAdmitted
 }
 
-var ServerCaseFaultsForTest = (*server).caseFaults
-var WholeNumberForTest = wholeNumber
-var DigitsAsTextForTest = digitsAsText
-var CaseExtensionsForTest = caseExtensions
-
 var ServerClaimRequestKeyForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, login string, key string, digest string, mounted apicore.ApiRoute, route apicore.KeyedRoute) (apicore.RequestKeyClaim, bool) {
 	return usecases.Of(s.Server).ClaimRequestKey(w, r, login, key, digest, mounted, route)
 }

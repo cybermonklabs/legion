@@ -209,8 +209,6 @@ func (shape inputShape) readByHuma(facts OperationFacts) error {
 		return errors.New("its policy states Undecoded, which only an address that was served before takes")
 	case facts.Policy.Judge != nil:
 		return errors.New("its policy admits a judge, whose query is held to its list only where the server's decoder reads it")
-	case facts.Generated:
-		return errors.New("it is generated, and its handler takes what the server's decoder read")
 	case facts.Huma.RequestBody != nil:
 		return errors.New("it states a request body beside its input's, and Huma checks the input's alone")
 	case facts.Body.Arms != nil:

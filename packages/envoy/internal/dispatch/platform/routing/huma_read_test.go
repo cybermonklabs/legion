@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routing
 
 import (
@@ -185,6 +187,8 @@ func TestAHandlerReadsTheSameInputWhoeverReadTheRequest(t *testing.T) {
 		{"a list that ends in a comma", "/api/v2/read/1?labels=a,", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
 		{"that list as the address of a next page gives it", "/api/v2/read/1?labels=a&labels=", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
 		{"a key that is written with an escape", "/api/v2/read/1?lim%69t=7", "", nil, func(in *readInput) { in.Limit = 7 }},
+		{"half of a surrogate pair", "/api/v2/read/1", `{"title":"\ud800b"}`, nil, func(in *readInput) { in.Body = &readBody{Title: "\ufffdb"} }},
+		{"a byte that is not UTF-8", "/api/v2/read/1", "{\"title\":\"\xffb\"}", nil, func(in *readInput) { in.Body = &readBody{Title: "\ufffdb"} }},
 		{"a member that is null", "/api/v2/read/1", `{"title":"t","depth":null}`, nil, func(in *readInput) { in.Body = &readBody{Title: "t"} }},
 	}
 	for reader, decoded := range map[string]bool{"Huma": false, "the decoder": true} {
@@ -558,13 +562,14 @@ func TestABodyIsReadOneWay(t *testing.T) {
 	}
 	for sent, want := range map[string]string{
 		`{"title":"a \ud83d\ude00","other":1}`: "a 😀", `{"Title":"t"}`: "", `null`: "",
+		`{"title":"\ud800b"}`: "\ufffdb", "{\"title\":\"\xffb\"}": "\ufffdb",
 	} {
 		var into body
 		if err := ReadJSON([]byte(sent), &into); err != nil || into.Title != want {
 			t.Errorf("%s read as %q, %v, want %q", sent, into.Title, err, want)
 		}
 	}
-	for _, sent := range []string{``, `{`, `{} {}`, `{"title":1}`, `{"title":"a","title":"b"}`, `{"other":{"a":1,"a":2}}`, `{"other":"\u0000"}`, "{\"title\":\"\xff\"}"} {
+	for _, sent := range []string{``, `{`, `{} {}`, `{"title":1}`, `{"title":"a","title":"b"}`, `{"other":{"a":1,"a":2}}`, `{"other":"\u0000"}`} {
 		if err := ReadJSON([]byte(sent), new(body)); err == nil {
 			t.Errorf("%q is read, want it refused", sent)
 		}

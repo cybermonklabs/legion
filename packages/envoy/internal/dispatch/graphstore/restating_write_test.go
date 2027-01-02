@@ -106,7 +106,6 @@ func TestEveryObjectWriterRestatesItsNode(t *testing.T) {
 		"IssueNode":    IssueNode("CORE-1", "CORE", who, at),
 		"ArtifactNode": ArtifactNode("CORE-1/spec", "CORE", "", who, at),
 		"AskNode":      AskNode("22222222-2222-4222-8222-222222222222", "CORE", nil, who, at),
-		"MessageNode":  MessageNode("33333333-3333-4333-8333-333333333333", "CORE", nil, who, at),
 		"CommentFacts": comment,
 	} {
 		if !node.Restates {

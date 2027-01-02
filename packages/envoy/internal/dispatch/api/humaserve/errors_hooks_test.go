@@ -3,17 +3,13 @@
 package humaserve_test
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/danielgtaylor/huma/v2"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -44,16 +40,8 @@ func TestARefusalOfAModuleIsRecordedAsTheServersOwn(t *testing.T) {
 		"a typed handler's whole refusal": func(layers layersOf) http.Handler {
 			return mount(t, server, layers, typedThings(func() error { return whole }))
 		},
-		"a generated handler's whole refusal": func(layers layersOf) http.Handler {
-			return mount(t, server, layers, generatedThings(func(w http.ResponseWriter, r *http.Request) { routing.WriteError(w, r, whole) }))
-		},
 		"a check before the handler": func(layers layersOf) http.Handler {
-			return layers(routing.OperationFacts{Huma: huma.Operation{Method: http.MethodGet, Path: "/api/v2/things"}},
-				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if humaserve.Authorize(server, w, r, func(context.Context, *routing.Request) error { return whole }) {
-						t.Error("the request goes on past the check that refused it")
-					}
-				}))
+			return checkedThings(t, server, layers, whole)
 		},
 	} {
 		var violations []apirefusal.Violation

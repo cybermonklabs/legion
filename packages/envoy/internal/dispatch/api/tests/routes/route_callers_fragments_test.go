@@ -68,6 +68,20 @@ func TestANewModulesCallerFragmentIsReadByItsFolder(t *testing.T) {
 	holds(slices.Insert(held, 1, added))
 }
 
+// A file that the encoder would write with other bytes changes lines that no capture changed.
+func TestEachCommittedCallerFragmentHoldsTheBytesOfTheEncoder(t *testing.T) {
+	t.Parallel()
+	for _, fragment := range readCallerAnswers(t) {
+		held, err := os.ReadFile(fragment.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if written := fragment.encoded(t); !bytes.Equal(written, held) {
+			t.Errorf("%s is written with other bytes than it holds", fragment.path)
+		}
+	}
+}
+
 func TestTwoCallerFragmentsMayNotHoldOneMount(t *testing.T) {
 	t.Parallel()
 	held := callerRefusedMount("/api/v2/asks")

@@ -11,6 +11,7 @@ import { goTrimSpace } from "@legion/contracts/go-blank";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import type { z } from "zod";
+import { askWordingProblem } from "../dispatch-ask-input";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
@@ -27,7 +28,6 @@ import {
   optionalBoolean,
   optionalNumber,
   optionalString,
-  stringArg,
   type ToolArguments,
   type WhoamiOriginsFn,
 } from "./context";
@@ -99,14 +99,10 @@ function canonicalExternalIssueRef(value: string): string {
   const match = goTrimSpace(value).match(externalIssueRefPattern);
   return match ? `${canonicalRepo(match[1] ?? "", match[2] ?? "")}#${match[3]}` : value;
 }
-export function askQuestionWithRef(args: ToolArguments): string {
-  const question = stringArg(args, "question");
-  const ref = optionalString(args, "ref");
-  return ref === undefined || question.includes(ref) ? question : `${question}\n\nRef: ${ref}`;
-}
 
 const pictureSendingTools: Readonly<Record<string, true>> = {
   dispatch_ask: true,
+  dispatch_edit_ask: true,
   dispatch_comment: true,
   dispatch_message: true,
 };
@@ -522,7 +518,9 @@ export async function resolveOwnerArguments(
   context: OwnerContext,
   problems: string[]
 ): Promise<OwnerResolution> {
-  if (issueFreeTools[tool] === true) return { args: input, ref: null, owner: null };
+  if (issueFreeTools[tool] === true && tool !== "dispatch_edit_ask") {
+    return { args: input, ref: null, owner: null };
+  }
   const refArgument = input.ref;
   let ref: ParsedDispatchRef | null = null;
   let args = input;
@@ -547,7 +545,8 @@ export async function resolveOwnerArguments(
     if (ref === null) {
       problems.push(
         itemRefProblem(refText) ??
-          (tool === "dispatch_ask" && !refText.startsWith("dispatch://")
+          ((tool === "dispatch_ask" || tool === "dispatch_edit_ask") &&
+          !refText.startsWith("dispatch://")
             ? "ref must be a dispatch:// reference"
             : refGrammarProblem)
       );
@@ -556,6 +555,7 @@ export async function resolveOwnerArguments(
       if (inner !== undefined) problems.push(inner);
     }
   }
+  if (tool === "dispatch_edit_ask") return { args, ref: null, owner: null };
   const issueArgument = args.issue;
   const projectArgument = args.project;
   const artifactArgument = args.artifact;
@@ -775,10 +775,22 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
   problems.push(...argumentProblems(tool, owner.args));
   const pictures =
     pictureSendingTools[tool] === true ? await localPictures(owner.args.images, cwd, problems) : [];
+  const checkedArgs = parsed.success && !standIn ? (parsed.data as ToolArguments) : owner.args;
+  // Before any picture is uploaded, the authored question and options must fit an event, since
+  // Dispatch only adds to them. Whether a picture adds a line depends on whether the question
+  // already shows the address its upload gets, which the create or edit's dry run works out.
+  if (
+    (tool === "dispatch_ask" || tool === "dispatch_edit_ask") &&
+    typeof checkedArgs["question"] === "string" &&
+    pictures.length > 0
+  ) {
+    const problem = askWordingProblem(checkedArgs["question"], checkedArgs.options);
+    if (problem !== undefined) problems.push(problem);
+  }
   return {
     problems,
     owner,
-    args: parsed.success && !standIn ? (parsed.data as ToolArguments) : owner.args,
+    args: checkedArgs,
     pictures,
   };
 }

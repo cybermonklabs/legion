@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -641,7 +642,7 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 	parties := graphstore.ThreadParties(author, new(graphstore.PartySession(apitest.DirectSession)))
 	message := uuid.NewString()
 	if err := pgx.BeginFunc(ctx, rig.Database.Pool, func(tx pgx.Tx) error {
-		return graphstore.Write(ctx, tx, []graphstore.Node{graphstore.MessageNode(message, "", parties, author, time.Now())}, nil)
+		return graphstore.Write(ctx, tx, []graphstore.Node{graphseedtest.MessageNode(message, "", parties, author, time.Now())}, nil)
 	}); err != nil {
 		t.Fatalf("write the node of a message between %q: %v", parties, err)
 	}

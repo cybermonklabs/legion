@@ -12,7 +12,7 @@ import (
 func V2RowRefusals(routes []core.Route) []apicode.Refusal {
 	var refusals []apicode.Refusal
 	seen := map[apicode.Refusal]bool{}
-	for _, route := range requestkit.ServedAt(core.ApiV2, composedRoutes(routes, nil)) {
+	for _, route := range requestkit.ServedAt(core.ApiV2, composedRoutes(routes)) {
 		for _, refusal := range route.Refusals {
 			if !seen[refusal] {
 				seen[refusal] = true
