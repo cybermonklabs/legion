@@ -95,6 +95,7 @@ func storedRoleFailure(ctx context.Context, q core.Queryer, issue string, failur
 		select id, seq, created_at, payload from events
 		where issue_key = $1 and type = $2 and payload->>'kind' = $3 and payload->>'role' = $4
 			and coalesce(payload->>'task', '') = $5 and (payload->>'launch')::bigint = $6
+			and not exists (select 1 from issue_role_failure_occurrences where event_id = events.id)
 		order by seq limit 1
 	`, issue, model.IssueRoleFailedEventType, failure.Kind, failure.Role, failure.Task, failure.Launch).
 		Scan(&recorded.EventID, &recorded.Seq, &recorded.CreatedAt, &payload)
@@ -124,6 +125,13 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	decoded, _ := core.DecodedV2(r)
+	for name := range decoded.Members {
+		if strings.EqualFold(name, "task_binding") {
+			core.WriteError(w, r, apicode.InvalidBody, "this Dispatch receiver does not accept task_binding. Nothing was recorded.")
+			return
+		}
 	}
 	if refusal := roleFailureRefusal(key, input); refusal != "" {
 		core.WriteError(w, r, apicode.InvalidBody, refusal+". Nothing was recorded.")
