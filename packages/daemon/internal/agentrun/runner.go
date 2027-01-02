@@ -188,6 +188,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
+	if err := r.cutTurn(); err != nil {
+		return err
+	}
 	if err := r.newWorkspace(); err != nil {
 		return err
 	}
@@ -253,6 +256,8 @@ type runner struct {
 	texts        map[string]written
 	saved        map[string]bool
 	played       part
+	unnamed      []acpclient.Update // one message of the saved conversation, until the next update says which one it is
+	sentAt       map[string]string  // what Renamer.SentAt gave, which only the program's updates read
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool
@@ -461,6 +466,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 
 func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.findWriters(r.settings.Conversation)
+	leftOut := r.leftOut()
 	session, err := r.program.Open(ctx, conn, r.settings.Conversation)
 	if err != nil {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
@@ -478,6 +484,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.playUnnamed("")
 	r.session, r.conversation, r.reopened = session, opened.ID, true
 	r.addCancelled()
 	r.daemon.Opened(r)
@@ -485,6 +492,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.loseShells()
 	switch {
 	case r.interrupted():
+		r.calls.add(leftOut)
 		for i := range r.calls {
 			r.calls[i].owed = true
 		}
@@ -495,6 +503,21 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 		r.announce()
 	}
 	return r.goOn()
+}
+
+func (r *runner) leftOut() []journal.Call {
+	program, keeps := r.program.(Unanswerer)
+	r.mu.Lock()
+	interrupted := r.interrupted()
+	r.mu.Unlock()
+	if !keeps || !interrupted {
+		return nil
+	}
+	open, err := program.Unanswered(r.settings.Conversation)
+	if err != nil {
+		r.log.Error("nobody can read which tool calls of the interrupted turn have no answer", "error", err)
+	}
+	return open
 }
 
 func (r *runner) goOn() error {
@@ -578,6 +601,7 @@ func (r *runner) announce() {
 	if r.turn != nil {
 		open, _ := r.journal.OpenTurn()
 		state.Turn, state.Compacting, state.Unasked = r.turn.id, r.turn.kind == journal.KindCompact, open.Unasked
+		state.Stopped = r.turn.stopped
 	}
 	r.daemon.Changed(state)
 }

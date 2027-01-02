@@ -6,6 +6,7 @@ import { usePageRead } from "../../api/page-error";
 import { artifactBlocksQuery, issueStepsQuery } from "../../api/queries";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import type { ViewStep } from "../conversation-tree/views/view-parts";
+import { blockExcerpt } from "../refs/block-reference";
 import { documentSourceOf } from "../refs/text-references";
 import { useReferenceTargets } from "../refs/useReferenceTargets";
 import { planRuns } from "./plan-runs";
@@ -71,14 +72,15 @@ export function ServingSteps({
     return tasks.flatMap((task) => {
       const target = targets.get(task.reference);
       if (target === undefined && namesComing) return [];
+      const name = blockExcerpt({ text: target?.name, text_tree: target?.text_tree });
       return [
         {
           id: task.id,
           runs: cardRuns.get(task.id),
           serves: task.serves,
           source,
-          text: target?.name || task.id,
-          tree: target?.text_tree,
+          text: name.markdown || task.id,
+          tree: name.tree,
         },
       ];
     });

@@ -169,11 +169,6 @@ func sameInstant(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
-func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced *time.Time, msg Message) error {
-	_, err := tx.Exec(ctx, holdOnReplace, repo, sha, replaced, msg.Kind, msg.ID)
-	return err
-}
-
 func (l laneState) cutoff() (time.Time, bool) {
 	if l.activatedAt == nil || l.op == contracts.LaneSuspend || l.covered {
 		return time.Time{}, false

@@ -529,7 +529,7 @@ var (
 		Guards:        "The receipt debts of one object of a stream epoch: the repair step's claim of an expired receipt once no earlier claim of the object covers it, its store or release of a claim, and the intake's copy of a claim onto a newer receipt.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "27881922",
-		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}, {Exclusive, Transaction, ciLossesSQL}, {Tried, Transaction, ciLossesTry}},
+		Statements:    []Statement{{Exclusive, Transaction, ciLossesSQL}, {Tried, Transaction, ciLossesTry}},
 	}
 	GitHubSendAllowances = Row{
 		Name: "github-send-allowances", Key: pair(hashName("github_send_allowances"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
