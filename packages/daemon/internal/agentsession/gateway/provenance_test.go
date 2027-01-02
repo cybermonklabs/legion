@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -14,6 +15,11 @@ import (
 )
 
 const provenanceCall = "t1s1_toolu_provenance"
+
+func provenanceRig(t *testing.T) *rig {
+	t.Helper()
+	return newRigWith(t, Options{Agent: "default"}, sessionlog.Config{Lease: time.Hour}, nil)
+}
 
 func provenanceSessions(t *testing.T, r *rig, addr net.Addr) (dispatch *client, root, child uuid.UUID) {
 	t.Helper()
@@ -55,7 +61,7 @@ func provenanceOf(c *client, sid uuid.UUID, call string) legionacp.ProvenanceRes
 // root, so each answer's tool is its own call's.
 func TestProvenanceOfACommittedCall(t *testing.T) {
 	t.Parallel()
-	r := newRigWith(t, Options{Agent: "default"}, sessionlog.Config{}, nil)
+	r := provenanceRig(t)
 	dispatch, root, child := provenanceSessions(t, r, r.serveActors())
 	const other = "t1s1_toolu_other"
 	r.startTool(child, provenanceCall, "read")
@@ -84,7 +90,7 @@ func TestProvenanceOfACommittedCall(t *testing.T) {
 // driver takes the session at a later epoch; a call started under the new lease is.
 func TestProvenanceStaleEpoch(t *testing.T) {
 	t.Parallel()
-	r := newRigWith(t, Options{Agent: "default"}, sessionlog.Config{}, nil)
+	r := provenanceRig(t)
 	dispatch, _, child := provenanceSessions(t, r, r.serveActors())
 	r.startCall(child, provenanceCall)
 	first := r.epochs[child]
@@ -122,7 +128,7 @@ func TestProvenanceStaleEpoch(t *testing.T) {
 // of the session that has no result yet stays open.
 func TestProvenanceFinishedCall(t *testing.T) {
 	t.Parallel()
-	r := newRigWith(t, Options{Agent: "default"}, sessionlog.Config{}, nil)
+	r := provenanceRig(t)
 	dispatch, _, child := provenanceSessions(t, r, r.serveActors())
 	const running = "t1s1_toolu_running"
 	r.startCall(child, provenanceCall)
@@ -142,7 +148,7 @@ func TestProvenanceFinishedCall(t *testing.T) {
 // run out: a driver commits the session's end before it lets its lease go.
 func TestProvenanceEndedSession(t *testing.T) {
 	t.Parallel()
-	r := newRigWith(t, Options{Agent: "default"}, sessionlog.Config{}, nil)
+	r := provenanceRig(t)
 	dispatch, _, child := provenanceSessions(t, r, r.serveActors())
 	r.startCall(child, provenanceCall)
 	r.write(child, mustEvent(t, event.KindToolResult, event.AuthorDriver, event.ToolResult{
@@ -159,7 +165,7 @@ func TestProvenanceEndedSession(t *testing.T) {
 // An unknown session, an empty call id and a call id that holds a NUL are refused.
 func TestProvenanceUnknownCall(t *testing.T) {
 	t.Parallel()
-	r := newRigWith(t, Options{Agent: "default"}, sessionlog.Config{}, nil)
+	r := provenanceRig(t)
 	dispatch, root, child := provenanceSessions(t, r, r.serveActors())
 	const planned, elsewhere = "t1s1_toolu_planned", "t1s1_toolu_elsewhere"
 	r.planCall(child, planned)
@@ -184,7 +190,7 @@ func TestProvenanceUnknownCall(t *testing.T) {
 // that may only message it are refused, and the refusal names the session; the owner is answered.
 func TestProvenanceNeedsRead(t *testing.T) {
 	t.Parallel()
-	r := newRigWith(t, Options{Agent: "default"}, sessionlog.Config{}, nil)
+	r := provenanceRig(t)
 	addr := r.listen([]access.Caller{
 		{Actor: event.Person("alice@example.com"), Token: []byte("alice-token")},
 		{Actor: event.Service("dispatch"), Token: []byte("dispatch-token")},
