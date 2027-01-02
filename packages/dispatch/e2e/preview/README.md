@@ -39,6 +39,8 @@ On a worker's context, check with
 - A kubeconfig whose current context is the MultiKueue manager and whose other contexts are the build workers.
   Use the cluster names, locations and project from the installation you operate.
 
+- A `dispatch` command of pi-envoy 34.1.0, claude-envoy 20.1.0 or later for `copy`, which reads the source at `/api/v2`.
+
 - A deployment profile in the environment with these inputs.
   Use the names and values from the installation's admission, scheduling and accounting policies.
   Each command refuses missing and empty values for the inputs it uses.
