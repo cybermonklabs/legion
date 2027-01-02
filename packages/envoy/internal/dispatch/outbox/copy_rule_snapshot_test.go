@@ -33,6 +33,7 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 			broker := events.NewBroker()
 			route := "role:reviewer"
 			seedIssue(t, database, "T-1", &route)
+			claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: session})
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			earlier := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
@@ -47,8 +48,6 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 					Mentions: []model.Mention{{Target: "session:" + session, Delivery: "steer"}},
 				}},
 			})
-			unmark(t, database, earlier.ID)
-			unmark(t, database, comment.ID)
 			if _, err := database.Pool.Exec(ctx, `
 				update event_delivery_state set published_destinations = $2, owed_keys = array[$3],
 				       owed_seq = (select last_seq from issues where key = 'T-1'), attempt_count = 1
@@ -61,30 +60,13 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 
 			before, err := copyrule.Holder(ctx, database.Pool, comment.ID, key, holds)
 			if err != nil || before == nil || before.EventID != earlier.ID {
-				t.Fatalf("control: before the write S's copy waits behind %s (%v), want event %d, whose forward to the role S holds is owed",
+				t.Fatalf("control: before the batch S's copy waits behind %s (%v), want event %d, whose forward to the role S holds is owed",
 					describeHolder(before), err, earlier.ID)
 			}
 
-			deps := Deps{Store: database, Publisher: &recordingPublisher{failTopic: subject}, Broker: broker}
-			outbox := holding(t, deps)
+			outbox := holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{failTopic: subject}, Broker: broker}))
 			wrote := false
 			between := func() {
-				tx, err := database.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatalf("begin the route's move: %v", err)
-				}
-				defer func() { _ = tx.Rollback(ctx) }()
-				if _, err := tx.Exec(ctx, `update issues set route = 'session:`+session+`' where key = 'T-1'`); err != nil {
-					t.Fatalf("move the route: %v", err)
-				}
-				if _, err := broker.Append(ctx, tx, model.Event{
-					IssueKey: new("T-1"), Type: "issue.updated", Actor: alice, Payload: model.IssueEventPayload{Changed: []string{"route"}},
-				}); err != nil {
-					t.Fatalf("append issue.updated: %v", err)
-				}
-				if err := tx.Commit(ctx); err != nil {
-					t.Fatalf("commit the route's move: %v", err)
-				}
 				outbox.scan(ctx, unfenced{})
 				wrote = true
 			}
@@ -93,19 +75,19 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 				t.Fatalf("read the rule: %v", err)
 			}
 			owed, _, _, _ := eventRecord(t, database, earlier.ID)
-			t.Logf("the route moved and a batch ran after the rule's first statement: %t; K now owes %v; S's copy, keyed %s, waits behind %s",
+			t.Logf("a batch ran after the rule's first statement: %t; K now owes %v; S's copy, keyed %s, waits behind %s",
 				wrote, owed, key, describeHolder(by))
 			if !wrote || !slices.Equal(owed, []string{subject}) {
-				t.Fatalf("the write after the rule's first statement ran %t and left K owing %v, want it run and K owing %s alone", wrote, owed, subject)
+				t.Fatalf("the batch after the rule's first statement ran %t and left K owing %v, want it run and K owing %s alone", wrote, owed, subject)
 			}
 			if by == nil || by.EventID != earlier.ID {
-				t.Fatalf("S's copy waits behind %s, want event %d: K owed S a send through the role S holds before the write, and to S's own subject after it",
+				t.Fatalf("S's copy waits behind %s, want event %d: K owed S a send through the role S holds before the batch, and to S's own subject after it",
 					describeHolder(by), earlier.ID)
 			}
 
 			after, err := copyrule.Holder(ctx, database.Pool, comment.ID, key, holds)
 			if err != nil || after == nil || after.EventID != earlier.ID {
-				t.Fatalf("after the write S's copy, keyed %s, waits behind %s (%v), want event %d, which owes S's own subject",
+				t.Fatalf("after the batch S's copy, keyed %s, waits behind %s (%v), want event %d, which owes S's own subject",
 					key, describeHolder(after), err, earlier.ID)
 			}
 		})

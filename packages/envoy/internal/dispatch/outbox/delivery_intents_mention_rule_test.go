@@ -18,29 +18,25 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent: a session whose mention's intent
-// ends failed still gets the comment, by the copy the comment's event owes it anyway, and a
-// session whose mention was sent gets the mention alone (dispatch://INFRA-7343, D4; plan v9, W1
-// and W4's mention rule for an event that has intents). s-d4 is owed a copy of the comment five
-// ways, a row each - the five D4 names: as the follower of the ask the comment answers (it opened
-// the ask), as the session that holds the issue, as the session the issue is routed to, as a
-// session the thread's document credits on an issue another session claims, and as a session that
-// wrote in the thread and left it. The comment mentions s-d4. Where the
-// stand-in refuses the mention as the listener refuses a mode the session does not advertise
-// (403), the copy reaches s-d4's subject once, after the intent settled failed - the intent's
-// state as the copy was published is written beside it (lanePublisher.note) - under the failed
-// mention's key, contracts.AgentSendDedupeKey(s-d4, the mention's idempotency key), so a host that
-// holds the mention drops it; and no comment_fallback_copies row is written for the comment, whose
-// copy waits on the intent's chain instead. Where the stand-in takes the mention, s-d4's subject
-// holds the mention once and no copy of the comment's event.
+// A session whose mention's intent ends failed still gets the comment, by the copy the comment's event
+// owes it anyway, and a session whose mention was sent gets the mention alone. s-d4 is owed a copy of
+// the comment five ways, a row each: as the follower of the ask the comment answers (it opened the
+// ask), as the session that holds the issue, as the session the issue is routed to, as a session the
+// thread's document credits on an issue another session claims, and as a session that wrote in the
+// thread and left it. The comment mentions s-d4. Where the stand-in refuses the mention as the
+// listener refuses a mode the session does not advertise (403), the copy reaches s-d4's subject once,
+// after the intent settled failed - the intent's state as the copy was published is written beside it
+// (lanePublisher.note) - under the failed mention's key, contracts.AgentSendDedupeKey(s-d4, the
+// mention's idempotency key), so a host that holds the mention drops it; and no
+// comment_fallback_copies row is written for the comment, whose copy waits on the intent's chain
+// instead. Where the stand-in takes the mention, s-d4's subject holds the mention once and no copy of
+// the comment's event.
 //
-// The last two rows are the ones the rules that leave a session out decide: the credits filter
-// drops a session a document credits alone on an issue a session claims, and the thread's leave
-// drops a session that left it (addAuthorRoutes.considerCredit, threadLeave.keeps). Each keeps
-// such a session where a mention of the comment decides its copy, which for an event that has
-// delivery intents is what that event's session: intent targets say
-// (destinations.mentionDecidesCopy). A rule that dropped the session before that was asked would
-// leave the comment its mention failed to reach it with no road at all.
+// The last two rows are the ones the rules that leave a session out decide: the event's write drops a
+// session that a document alone credits on an issue a session claims, and a session that left the
+// thread (recipients.Leaves). It keeps either where the comment mentions the session, whose copy that
+// mention then decides. A rule that dropped the session before that was asked would leave the comment
+// its mention failed to reach it with no road at all.
 //
 // Each row reads what the event recorded beside what the session's subject holds: the copy the
 // mention's intent delivered is skipped, and a skipped copy is sent to nobody, so the event's
@@ -48,8 +44,8 @@ import (
 // session was sent the comment, so recording a skipped copy would count the same delivery twice.
 // Session answers instead list committed recipients and intents, once per comment.
 //
-// An event with a mark that this build does not decode, for its payload or for its type, follows the
-// same rule: its mentions are read from its intents.
+// An event that this build does not decode, for its payload or for its type, follows the same rule:
+// its mentions are read from its intents.
 func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	t.Parallel()
 	const session = "s-d4"
@@ -74,10 +70,9 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 		return nil
 	}
 	// documentCredit: a person's comment anchored on a document s-d4 wrote, on an issue another
-	// session claims. s-d4 is credited with that document and named by nothing else of the
-	// comment, so the credits filter is what decides its copy (addAuthorRoutes.considerCredit,
-	// documentCreditsSQL). The document is uploaded through the API, so its live tree is one the
-	// anchor's quote resolves in.
+	// session claims. s-d4 is credited with that document and named by nothing else of the comment, so
+	// the rule on credits alone decides its copy. The document is uploaded through the API, so its live
+	// tree is one the anchor's quote resolves in.
 	documentCredit := func(t *testing.T, rig *relayRig) map[string]any {
 		claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: "s-d4-claimant"})
 		uploaded := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/artifacts",
@@ -105,9 +100,8 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 		}
 		return map[string]any{"anchor": map[string]any{"artifact": answer.Artifact.ID, "quote": "order"}}
 	}
-	// threadLeaver: a person's reply in a thread s-d4 wrote in and then left, which is what the
-	// thread's leave drops (loadThreadLeaves: a leave stands while the session wrote nothing in
-	// the thread after it, so the row is written after that comment).
+	// threadLeaver: a person's reply in a thread s-d4 wrote in and then left. A leave stands while the
+	// session wrote nothing in the thread after it, so the leave is written after that comment.
 	threadLeaver := func(t *testing.T, rig *relayRig) map[string]any {
 		root := seedThreadComment(t, rig.database, relayIssue, "", alice, nil)
 		seedThreadComment(t, rig.database, relayIssue, "", mentioned, &root)
@@ -130,14 +124,10 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 		{name: "a thread leaver whose mention fails", seed: threadLeaver, refused: true},
 		{name: "a thread leaver whose mention is sent", seed: threadLeaver},
 	} {
-		for reading, stored := range map[string]struct {
-			marked bool
-			later  string
-		}{
-			"with a mark":  {marked: true},
-			"with no mark": {},
-			"with a mark and a payload that does not decode": {marked: true, later: `payload = payload || '{"body":7}'`},
-			"with a mark and a type that is not declared":    {marked: true, later: `type = 'future.event'`},
+		for reading, later := range map[string]string{
+			"as its write recorded it":            "",
+			"with a payload that does not decode": `payload = payload || '{"body":7}'`,
+			"with a type that is not declared":    `type = 'future.event'`,
 		} {
 			t.Run(row.name+", "+reading, func(t *testing.T) {
 				t.Parallel()
@@ -147,22 +137,11 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				}
 				listener := newStandInListener(t, map[string]string{session: answer}, nil)
 				rig := newRelayRig(t, listener)
-				if !stored.marked {
-					rig.broker.LeaveRecipients()
-				}
 				comment := rig.mention(t, "s-d4, keep the current order.", row.seed(t, rig), "session:"+session)
 				intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 				created := eventOfPost(t, rig.database, "comment.created", comment)
-				var hasMark bool
-				if err := rig.database.Pool.QueryRow(context.Background(),
-					`select exists (select from event_recipients_written where event_id = $1)`, created).Scan(&hasMark); err != nil {
-					t.Fatalf("read the mark of event %d: %v", created, err)
-				}
-				if hasMark != stored.marked {
-					t.Fatalf("event %d has a mark=%t before the relay runs, want %t", created, hasMark, stored.marked)
-				}
-				if stored.later != "" {
-					if _, err := rig.database.Pool.Exec(context.Background(), `update events set `+stored.later+` where id = $1`, created); err != nil {
+				if later != "" {
+					if _, err := rig.database.Pool.Exec(context.Background(), `update events set `+later+` where id = $1`, created); err != nil {
 						t.Fatalf("make event %d one that a later build wrote: %v", created, err)
 					}
 				}
@@ -244,11 +223,10 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 // and that wait is a hold and not a failure: the event settles blocked (settleEvent, sendState
 // waiting), so no attempt is counted toward the dead-letter threshold the scan logs at
 // (retry.DeadLetterAttempts, backOffAttempt), no publish failure is counted on the metric an
-// operator alerts on, and no ERROR line is written for a copy nothing of the bus ever refused
-// (dispatch://INFRA-7343, D4).
+// operator alerts on, and no ERROR line is written for a copy nothing of the bus ever refused.
 //
-// The wait is reached through a Retry: it opens attempt 2, so attempt 1's intent waits under D2's
-// newest rule and attempt 2's is the intent pass's, and the comment's event carries no intent
+// The wait is reached through a Retry: it opens attempt 2, so attempt 1's intent leaves its place to
+// the newer one and attempt 2's is the intent pass's, and the comment's event carries no intent
 // destination at all (eventDestinations takes a pending attempt-1 intent alone). Its claimant
 // copy - the session's own, which the mention is on its way to - is then decided on its chain
 // with the mention pending, which is decidePostIntentCopy's wait arm (errIntentCopyWaits). The

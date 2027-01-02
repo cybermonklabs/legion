@@ -40,12 +40,10 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	holder := pair.startProcess(t, nil)
 	holder.waitHealthy(t)
 	run.process("first-head-holder", holder)
-	recipientOrderSetting(t, holder, "")
 	instance := recipientOrderPublisher(t, pair.database, holder)
-	writer := pair.startProcess(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_RECIPIENTS_AT_COMMIT": "on"})
+	writer := pair.startProcess(t, map[string]string{"DISPATCH_ROLES": "api"})
 	writer.waitHealthy(t)
 	run.process("head-writer", writer)
-	recipientOrderSetting(t, writer, "on")
 	const session = "recipient-order-live-party"
 	const follower = "recipient-order-left-follower"
 	project := uniqueProjectKey(t, "ROL")
@@ -72,7 +70,6 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	}, http.StatusOK)
 	later := recipientOrderEventOf(t, pair.database, "ask.answered", ask)
 	run.facts["earlier_event"], run.facts["later_event"] = earlier, later
-	run.facts["recipients_at_commit"] = "on"
 	if earlier.Issue != later.Issue || earlier.Issue != issue || earlier.ID >= later.ID || earlier.Seq >= later.Seq || !earlier.Notify {
 		t.Fatalf("schedule: need notifying e1 then e2 on the same issue; got %+v and %+v", earlier, later)
 	}
@@ -102,10 +99,10 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	var locked []int64
 	if err := gate.QueryRow(run.ctx, `
 		select array_agg(id order by id) from (
-			select id from events where id = any($1::bigint[]) order by id for no key update
+			select id from event_delivery_state where id = any($1::bigint[]) order by id for no key update
 		) held
 	`, []int64{earlier.ID, later.ID}).Scan(&locked); err != nil || !slices.Equal(locked, []int64{earlier.ID, later.ID}) {
-		t.Fatalf("schedule: locked event rows %v (%v), want e1/e2", locked, err)
+		t.Fatalf("schedule: locked delivery rows %v (%v), want e1/e2", locked, err)
 	}
 	var blocker int32
 	if err := gate.QueryRow(run.ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil || blocker == 0 {
@@ -121,7 +118,7 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 		err := pair.database.Pool.QueryRow(run.ctx, `
 			select coalesce(array_agg(pid order by pid), '{}') from pg_stat_activity
 			where datname = current_database() and right(application_name, 36) = $1
-			  and query like '%select from events where id = any($1::bigint[]) order by id for no key update%'
+			  and query like '%with event_record_hold as (%'
 			  and $2 = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("transactionid"), instance, blocker).Scan(&waiting)
 		if err == nil && len(waiting) == 1 {
 			backend = waiting[0]
@@ -137,7 +134,7 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 				and holder::text = $1 and expires_at > clock_timestamp()),
 			       exists (select from pg_stat_activity where pid = $2 and datname = current_database()
 				and right(application_name, 36) = $1
-				and query like '%select from events where id = any($1::bigint[]) order by id for no key update%'
+				and query like '%with event_record_hold as (%'
 				and $3 = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("transactionid")+`)`,
 			instance, backend, blocker).Scan(&valid, &waiting)
 		if err != nil || !valid || !waiting {
@@ -198,7 +195,6 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	successor := pair.startProcess(t, nil)
 	successor.waitHealthy(t)
 	run.process("head-successor", successor)
-	recipientOrderSetting(t, successor, "")
 	recipientOrderPublisher(t, pair.database, successor)
 	waitForEveryEventPublished(t, pair.database)
 	stop(t, writer, successor)
@@ -366,20 +362,6 @@ func (r *recipientOrderRun) stored() []recipientOrderStored {
 		r.t.Fatalf("schedule: read actual JetStream storage: %v", err)
 	}
 	return stored
-}
-
-func recipientOrderSetting(t *testing.T, process *dispatchProcess, want string) {
-	t.Helper()
-	const key = "DISPATCH_RECIPIENTS_AT_COMMIT="
-	var values []string
-	for _, value := range process.Cmd.Env {
-		if strings.HasPrefix(value, key) {
-			values = append(values, strings.TrimPrefix(value, key))
-		}
-	}
-	if want == "" && len(values) != 0 || want != "" && (len(values) != 1 || values[0] != want) {
-		t.Fatalf("schedule: writer's DISPATCH_RECIPIENTS_AT_COMMIT values = %q, want %q (empty means absent)", values, want)
-	}
 }
 
 func recipientOrderEventOf(t *testing.T, database *store.Store, kind, id string) recipientOrderEvent {

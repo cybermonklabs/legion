@@ -1328,7 +1328,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The reads of an issue's references and the counts of backlinks rest on that: they list and count each row of `comment_block_refs`, `message_block_refs` and `ask_block_refs` without a look-up of its block, so a writer that left such a row would have it shown.
   The rule does not cover `block_refs`, the links of a document's blocks.
 
-- A write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
+- A write commits each event's static recipients and its mark in the event's transaction, and the outbox and a keyed replay read them there, so neither chooses a recipient from later routing state.
   It reads them while it holds the lock of the event's owner, so its read of the sessions that wrote a document visits each different list of sessions once, by an index, and not each of the document's versions (`recipients.DocumentCreditsSQL`).
   Until the catalog reads that index valid it reads every version, since the same walk without the index reads the versions again for each list.
   Under the row policies it reads every version too, because Postgres takes no index there by a function that is not leakproof, such as this index's.
@@ -1336,16 +1336,11 @@ The six share one module, which pins their dependency versions, and one image; t
   A mention of a role counts for a session from the first attempt that names that session.
   The outbox decides that copy by every attempt of the mention: it holds the edit while one can still reach the session, sends it where none did, and sends nothing where one did.
   A pending attempt of a role that names no session yet can reach the role's holder alone, or any session while the holder cannot be read.
-  An edit with no mark follows the same rule.
-  `events.NewBroker` records them, so no writer can forget to, and `DISPATCH_RECIPIENTS_AT_COMMIT=off` has the server, and each command that writes events, leave them to the outbox's lookups.
+  `events.NewBroker` records them, so no writer can forget to.
+  The outbox sends an event with no mark, which only an older server can write, to the rows that it has and to its own topic, and logs it once it is published.
   The write reads an issue's route in SQL, where a route that does not parse names nobody, so the trigger `issues_route_parses` refuses to store one.
   A role recipient stays a role until delivery resolves its holder.
   The answers view reads recorded session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
-  An event with no mark keeps the lookup path, whose record names each session that a copy reached.
-  Each pass looks up the recipients of an event with no mark again, so if a publisher is killed between a send and its record and the route changes before the next pass, a late copy can follow a newer event to the same session.
-  That ends once every waiting event has a mark.
-  The lookup path writes a recipient row of a session only once NATS has confirmed its send.
-  Where a fast batch's answer is that confirmation, it writes the row only while the batch's take still holds the publisher hold, since a later take may have sent the event again.
   Each row of an event about a comment stays for good, whoever wrote the comment.
   A row that is written with its event says that the event goes to its addressee, and why, and only `published_destinations` says that a copy arrived: a session whose row has a negative place gets none where a mention brought it the edit.
   Once an event is published and a day and an hour old, the maintenance pass deletes its mark and each other session's row that no person's words made.
@@ -2192,7 +2187,7 @@ The six share one module, which pins their dependency versions, and one image; t
   NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
 
 - `envoybus.DispatchSessions` asks the listeners' endpoints for Dispatch and reads who is present, on a NATS connection of its own.
-  No Dispatch process opens this client or `envoybus.Publisher` yet.
+  A process with the `api` or the `worker` role opens this client and `envoybus.Publisher` at `DISPATCH_SESSION_DELIVERY=envoy`, which is off by default: `api` reads sessions for its pages and sends the first try of a side question, and `worker` sends every message.
   It shares the role client's connection handling, reply probe and request (`internal/bus.EndpointRequester`), so both fail each request while the server refuses the reply prefix.
   Each operation ends at its caller's deadline or after five seconds, whichever comes first, and a read of named sessions has that one limit for all its groups.
   A failed read is an error and never an empty answer, and a resolve that went out without a readable answer says that the endpoint may have acted.
@@ -2205,8 +2200,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It refuses a copy of Dispatch's that leaves less than 8 KiB of the server's max payload free, as the listener's send route does.
   It learns that limit from its first connection, so a publish waits for the connection before it measures the copy.
 
-- `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions and ends follows through `envoybus.DispatchSessions`, where `envoy.Client` reads the listener's routes.
-  No Dispatch process builds one yet, so only a build with the tag `testhooks` has it.
+- `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions, ends follows and sends to one session through `envoybus.DispatchSessions` and `envoybus.Publisher`, where `envoy.Client` uses the listener's routes.
   `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its two tables hold each call whose answers differ.
   Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
   No caller acts on one of these differences.
@@ -2824,6 +2818,7 @@ The six share one module, which pins their dependency versions, and one image; t
   One function chooses the stored subject and envelope topic for every writer (`contracts.DispatchSessionCopyNames`).
   Dispatch's outbox, role forwards and queued messages call it through `subjectnames.SessionCopyForm`, and the listener calls it through `placeSessionCopy` for each send.
   Dispatch's Envoy client applies `SendProject` to each send, so an event with no project names `_` while the form is on and every send leaves the project out while it is off.
+  `envoy.Direct` stores each send on the form, whatever the setting says.
   The project is the event's own, never the session's.
   The copy's message id and its order stay those of the session's agent subject, so a copy sent again after the switch turned either way is stored once.
   A session whose id the form cannot name keeps its agent subject, with a WARN line that names the event.
@@ -2923,8 +2918,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - The outbox still names a session whose copy arrived when the turn's own record does not hold that copy: a send of the pass met the hold's deadline, the turn's take was gone, the record failed, or another process's record had published the event first.
   The process keeps such a copy in memory, and once it reads the copy's event as published it adds the session to the event's `published_destinations`, with the delivery in the graph (`internal/dispatch/outbox/late_copies.go`).
-  For an event with no mark that is about a comment or whose words a person wrote, it also writes the session's row of `event_recipients` in the same transaction: a session's answers list a person's words that were sent to it from that row, and the row of a comment's event stays for good.
-  It waits for that because no attempt sends a copy of a published event: a name added earlier could hold back the next holder's send of a copy that the stream then lost.
+  It waits until the event is published because no attempt sends a copy of a published event: a name added earlier could hold back the next holder's send of a copy that the stream then lost.
   It does this before each wait for the hold and after each scan of a turn that goes on, when no batch of its own runs.
   A process that stops or dies first names nobody, as one that dies between a single publish's answer and its record.
   An answer that comes after its pass has stopped is not read, so its copy is not kept: one batch that meets the hold's deadline stops the others in this way.
@@ -3041,7 +3035,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A feed names no strategic priority, whoever gets it: for a change of one, or of those that an issue serves, it names the issues of its project that the change touches, and in the project of the changed issue that issue alone.
   It names the 20 with the lowest numbers and says how many more there are, and the controller reads the priorities from Dispatch.
   The trigger runs at commit so that every event and row of the write is in place, and as the owner so that a feed reaches a project the writer cannot read.
-  A feed records its recipient, the project's controller role, exactly where the event that caused it recorded its own (`event_recipients_written`): the database cannot see the server's setting, and the cause's mark tells what its writer did.
+  The function that stores a feed also writes its mark and its one recipient, the project's controller role, because the broker, which records the recipients of every other event, does not see a feed.
   A second trigger takes the rows of the projects a feed may number when the event is appended, in key order, so the feed's commit does not wait, under the advisory lock of `priority_members`, for a project row that a create holds.
   A write that changes no priority, a description or owner edit of a priority, a title or rank write that keeps the value, and the copies a priority write leaves on the issues below it give no feed of their own.
   No writer can hand the broker an event that a trigger stored, so the process that committed the write looks its feeds up after the commit, in the background, to count them among its committed events.
