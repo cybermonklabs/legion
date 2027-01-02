@@ -50,6 +50,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_activity_hours_test": [
         "TestTheActivityIssueHoursReadDecodesTheStoreViewAsLegionDispatch",
+        "TestTheActivityIssueHoursReadIsRefusedWhileTheStoreHasNoViewOrAnOlderOne",
     ],
     "telemetry_containers_check_results_test": [
         "TestTheCheckResultsOfAnIssue",

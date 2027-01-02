@@ -135,16 +135,38 @@ type HoursMark struct {
 
 // HoursStore reads the store's hour rows of the span sessions of issues. ProjectHours answers, for
 // scope's project, each hour row of a session tied to an issue of that project whose hour starts in
-// [the hour that holds window.From, window.To), once for each issue it is tied to. It reads only the
-// issues that had agents, so a reader picks the scope's issues from its answer. Its error wraps
-// ErrHoursTooLarge when the store refuses the read for its size.
+// [the hour that holds window.From, window.To), once for each issue it is tied to, and each such
+// hour row that one of claims ties to its issue, once for each claim. It reads only the issues that
+// had agents, so a reader picks the scope's issues from its answer. Its error wraps
+// ErrHoursTooLarge when the store refuses the read for its size, also when the text of the claims
+// passes the store's own limit. The chart passes a read at most MaxClaimsPerRead claims: it splits
+// a part with more before it reads the store.
 type HoursStore interface {
-	ProjectHours(ctx context.Context, scope Scope, window Window) ([]IssueHour, error)
+	ProjectHours(ctx context.Context, scope Scope, window Window, claims []HoursClaim) ([]IssueHour, error)
+}
+
+// MaxClaimsPerRead is the most claims one store read carries; a store also refuses fewer whose
+// text passes its own limit. A part of the chart with more is read again in halves like a part the
+// store refuses for its size, and one hour with more is missing (HoursPage.MissingHours). No read
+// ever passes a part of a part's claims.
+const MaxClaimsPerRead = 500
+
+// HoursClaim is a claim of an issue in Dispatch: the session held it from From to before To. A
+// chart passes the claims of its scope's issues to its HoursStore, which ties the session's hours
+// inside the claim to the issue.
+type HoursClaim struct {
+	IssueKey  string
+	SessionID string
+	From      time.Time
+	To        time.Time
 }
 
 // IssueHour is one hour row of a session tied to an issue: the issue, the session, the role of its
-// issue worker, the agent name of a subagent (empty for a root session), the hour's start, the
-// milliseconds of each state in the hour, and when the store wrote the row.
+// issue worker, the agent name of a subagent (empty for a root session; both empty for a claim), the
+// hour's start, the milliseconds of each state in the hour, when the store wrote the row, and the
+// part of the hour the tie covers, [CoverFrom, CoverTo): the whole hour for a span tie and the
+// claim's part of the hour for a claim. A reader counts each state's time in proportion to the
+// part of the hour that the union of a session's ties covers.
 type IssueHour struct {
 	IssueKey    string
 	SessionID   string
@@ -153,6 +175,8 @@ type IssueHour struct {
 	Hour        time.Time
 	States      map[string]int64
 	PublishedAt time.Time
+	CoverFrom   time.Time
+	CoverTo     time.Time
 }
 
 // Parts is the time of the hour in each group of states (PartsOf), in milliseconds.

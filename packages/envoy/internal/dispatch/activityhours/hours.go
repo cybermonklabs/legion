@@ -10,11 +10,24 @@
 // hour the store does not give is null in every agents list and listed in missing_hours, and the
 // other figures count the hours the store gave. Any other refusal, such as the limit on bytes read,
 // makes each agent figure null beside store_refused. The store gives only the issues that had
-// agents, and the reader keeps those of the scope, counting each part as it comes. A private
-// project's chart reads nothing there: the store gives the hours of public projects alone, so each
-// agent figure is null beside the reason private_project. Each (session, hour) counts once in an
-// issue and once in the scope. The agents at work at once in an hour are the work time of the hour
-// (activity.GroupWork) divided by the hour; the waiting and unknown parts (activity.GroupWaiting,
+// agents, and the reader keeps those of the scope, counting each part as it comes.
+//
+// A session counts on an issue through a span tie of the store, or through a claim of the issue
+// that the session held in Dispatch (issue.claimed up to the issue's next claim change). The reader
+// reads the claims of the scope's issues whose period touches the chart, as they stood at the cut,
+// and passes each part the claims that touch it (activity.HoursStore); the store ties each claiming
+// session's hour rows inside the claim and says which part of the hour each tie covers. A part
+// with more than activity.MaxClaimsPerRead claims is read again in halves before any store read, as
+// a part the store refuses for its size, and never with a part of its claims; one hour with more is
+// missing. A claim ties a session that the store's visibility lookup lists, and never its subagents:
+// the store holds no link from a subagent to its root session.
+//
+// A private project's chart reads nothing there: the store gives the hours of public projects
+// alone, so each agent figure is null beside the reason private_project. Each (session, hour)
+// counts once in an issue and once in the scope: each state's time of the hour counts in
+// proportion to the part of the hour that the union of the session's ties and claims covers there,
+// the whole hour for a span tie. The agents at work at once in an hour are the work time of the
+// hour (activity.GroupWork) divided by the hour; the waiting and unknown parts (activity.GroupWaiting,
 // activity.GroupUnknown) are divided the same way and never count as work, and a session with time
 // of unknown state in the last hours still counts as running now. The hour that holds the request's
 // clock is divided by its part before that clock. An issue with no hour row has each agent figure
@@ -122,31 +135,84 @@ type tally struct {
 	waiting  []int64
 	unknown  []int64
 	held     bool
-	counted  map[sessionHour]bool
+	hours    map[sessionHour]*sessionTime
 	sessions map[string]session
 	roles    map[string]int64
 }
 
+type sessionTime struct {
+	parts  activity.StateParts
+	role   string
+	agent  string
+	covers [][2]int64
+}
+
 func newTally(count int) *tally {
 	return &tally{work: make([]int64, count), waiting: make([]int64, count), unknown: make([]int64, count),
-		counted: map[sessionHour]bool{}, sessions: map[string]session{}, roles: map[string]int64{}}
+		hours: map[sessionHour]*sessionTime{}, sessions: map[string]session{}, roles: map[string]int64{}}
 }
 
 func (t *tally) add(c chart, index int, row activity.IssueHour) {
 	t.held = true
 	key := sessionHour{row.SessionID, index}
-	if t.counted[key] {
-		return
+	spent := t.hours[key]
+	if spent == nil {
+		spent = &sessionTime{parts: row.Parts(), role: row.WorkerRole, agent: row.AgentName}
+		t.hours[key] = spent
 	}
-	t.counted[key] = true
-	parts := row.Parts()
-	t.work[index] += parts.Work
-	t.waiting[index] += parts.Waiting
-	t.unknown[index] += parts.Unknown
-	t.roles[row.WorkerRole] += parts.Work
-	if parts.Work+parts.Unknown > 0 && c.isNow(index) {
-		if _, seen := t.sessions[row.SessionID]; !seen {
-			t.sessions[row.SessionID] = session{role: row.WorkerRole, subagent: row.AgentName != ""}
+	if spent.role == "" && spent.agent == "" {
+		spent.role, spent.agent = row.WorkerRole, row.AgentName
+	}
+	start := c.start(index)
+	from := max(row.CoverFrom.Sub(start).Milliseconds(), 0)
+	to := min(row.CoverTo.Sub(start).Milliseconds(), c.spanMs(index))
+	if from < to {
+		spent.covers = append(spent.covers, [2]int64{from, to})
+	}
+}
+
+func covered(covers [][2]int64) int64 {
+	sorted := append([][2]int64(nil), covers...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i][0] < sorted[j][0] })
+	var total, end int64
+	for _, cover := range sorted {
+		if cover[1] <= end {
+			continue
+		}
+		total += cover[1] - max(cover[0], end)
+		end = cover[1]
+	}
+	return total
+}
+
+func (t *tally) settle(c chart) {
+	keys := make([]sessionHour, 0, len(t.hours))
+	for key := range t.hours {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].session != keys[j].session {
+			return keys[i].session < keys[j].session
+		}
+		return keys[i].index < keys[j].index
+	})
+	for _, key := range keys {
+		spent := t.hours[key]
+		span := c.spanMs(key.index)
+		if span <= 0 {
+			continue
+		}
+		cover := covered(spent.covers)
+		share := func(ms int64) int64 { return int64(math.Round(float64(ms) * float64(cover) / float64(span))) }
+		work, waiting, unknown := share(spent.parts.Work), share(spent.parts.Waiting), share(spent.parts.Unknown)
+		t.work[key.index] += work
+		t.waiting[key.index] += waiting
+		t.unknown[key.index] += unknown
+		t.roles[spent.role] += work
+		if work+unknown > 0 && c.isNow(key.index) {
+			if s, seen := t.sessions[key.session]; !seen || (s.role == "" && !s.subagent) {
+				t.sessions[key.session] = session{role: spent.role, subagent: spent.agent != ""}
+			}
 		}
 	}
 }
@@ -298,6 +364,13 @@ func newTallies(c chart) tallies {
 	return tallies{issues: map[string]*tally{}, scope: newTally(c.count)}
 }
 
+func (out *tallies) settle(c chart) {
+	for _, issue := range out.issues {
+		issue.settle(c)
+	}
+	out.scope.settle(c)
+}
+
 func (out *tallies) add(c chart, row activity.IssueHour) {
 	index, ok := c.index(row.Hour)
 	if !ok {
@@ -337,7 +410,11 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 			unknown = activity.NewUnknown(activity.ReasonPrivateProject, "the store gives no agent figure of a private project")
 			break
 		}
-		answer, err := readStore(ctx, read, store, c)
+		claims, err := readClaims(ctx, read, c)
+		if err != nil {
+			return activity.Page[activity.IssueRow]{}, err
+		}
+		answer, err := readStore(ctx, read, store, c, claims)
 		var refused *storeRefusal
 		switch {
 		case errors.As(err, &refused):
@@ -419,7 +496,8 @@ type storeAnswer struct {
 	refusal error
 }
 
-func readStore(ctx context.Context, read activity.Read, store activity.HoursStore, c chart) (storeAnswer, error) {
+func readStore(ctx context.Context, read activity.Read, store activity.HoursStore, c chart,
+	claims []activity.HoursClaim) (storeAnswer, error) {
 	inScope := make(map[string]bool, len(read.Scope.Issues))
 	for _, issue := range read.Scope.Issues {
 		inScope[issue] = true
@@ -427,7 +505,25 @@ func readStore(ctx context.Context, read activity.Read, store activity.HoursStor
 	answer := storeAnswer{counted: newTallies(c)}
 	reads := 0
 	var readPart func(first, count int) error
+	split := func(first, count int) error {
+		half := count / 2
+		if err := readPart(first+half, count-half); err != nil {
+			return err
+		}
+		return readPart(first, half)
+	}
 	readPart = func(first, count int) error {
+		window := c.window(read.Request.Window.From, first, count)
+		held := claimsOf(claims, window)
+		if len(held) > activity.MaxClaimsPerRead {
+			if count > 1 {
+				return split(first, count)
+			}
+			answer.missing = append(answer.missing, first)
+			answer.refusal = fmt.Errorf("%d claims touch the hour that starts at %s, more than the %d one store read carries",
+				len(held), c.start(first).Format(time.RFC3339), activity.MaxClaimsPerRead)
+			return nil
+		}
 		if reads == maxReads {
 			for index := first; index < first+count; index++ {
 				answer.missing = append(answer.missing, index)
@@ -441,7 +537,7 @@ func readStore(ctx context.Context, read activity.Read, store activity.HoursStor
 			}
 		}
 		reads++
-		found, err := store.ProjectHours(ctx, read.Scope, c.window(read.Request.Window.From, first, count))
+		found, err := store.ProjectHours(ctx, read.Scope, window, held)
 		switch {
 		case err == nil:
 		case ctx.Err() != nil:
@@ -449,11 +545,7 @@ func readStore(ctx context.Context, read activity.Read, store activity.HoursStor
 		case !errors.Is(err, activity.ErrHoursTooLarge):
 			return &storeRefusal{err: err}
 		case count > 1:
-			half := count / 2
-			if err := readPart(first+half, count-half); err != nil {
-				return err
-			}
-			return readPart(first, half)
+			return split(first, count)
 		default:
 			answer.missing = append(answer.missing, first)
 			answer.refusal = err
@@ -472,6 +564,7 @@ func readStore(ctx context.Context, read activity.Read, store activity.HoursStor
 		}
 	}
 	sort.Ints(answer.missing)
+	answer.counted.settle(c)
 	return answer, nil
 }
 

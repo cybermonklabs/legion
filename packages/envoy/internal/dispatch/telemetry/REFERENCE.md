@@ -4642,12 +4642,13 @@ ALTER TABLE events.authoritative_reads DROP COLUMN IF EXISTS returned;
 
 ## The store's activity hours view
 
-Legion does not define the view below: the event store does, and its name, parameters and columns are the store's contract with the Activity chart's read (`Reader.ActivityIssueHours`).
+Legion does not define the view below: the event store does, and its name, parameters and columns are the store's contract with the Activity chart's read (`Reader.ActivityProjectHours`).
 Migration `20270102075500_activity_issue_hours_grant` grants `SELECT` on this view to `legion_dispatch_reader`, and nothing more: no other object, and nothing to `legion_reader`, which does not read it.
 A `GRANT` names an object and does not require it to exist, so the grant can apply before the store makes the view, and takes effect once it exists.
 The view runs as its definer and returns only the hours of sessions that pass the store's shared session visibility lookup; it checks no viewer, so the reader still asks only for issues its viewer may read.
 
-- `events.activity_issue_hours_public(project, since, until)`: for each issue of `project`, if the project is public, each span session tied to it and each whole UTC hour from the hour that holds `since` to before `until`: the session's worker role, its agent name (empty for a root session), the hour's start in milliseconds, the milliseconds of each state in the hour, and when the store wrote the session's current hour rows.
+- `events.activity_issue_hours_public(project, since, until, claims)`: for each issue of `project`, if the project is public, each span session tied to it and each whole UTC hour from the hour that holds `since` to before `until`: the session's worker role, its agent name (empty for a root session), the hour's start in milliseconds, the milliseconds of each state in the hour, when the store wrote the session's current hour rows, and the part of the hour the tie covers (`cover_from_ms`, `cover_to_ms`: the whole hour for a span tie).
+  `claims` is `Array(Tuple(String, String, DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))`, one (issue, session, from, to) for each claim of an issue that Dispatch passes, `[]` for none: the view also gives the hours of each claim's session inside the claim, for an issue of `project` and a session that passes the visibility lookup, with the claim's part of each hour as the covered part, and empty roles.
 
 ## Queries
 
