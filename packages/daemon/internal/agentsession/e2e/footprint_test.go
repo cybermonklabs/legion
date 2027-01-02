@@ -115,7 +115,7 @@ func idleReleaseMemory(t *testing.T, m mode) {
 	at50 := r.idleMemory(driver)
 	s.end()
 	prof50 := diagProfile(t, r, driver)
-	r.idleSessions(950, idlePreloadPrompt, 0.75)
+	r.idleSessions(950, idlePreloadPrompt, 0.64)
 	s = r.measure("the driver idle at 1,000 sessions", 0.06)
 	r.requireSessionCount(t, 1000)
 	at1000 := r.idleMemory(driver)
