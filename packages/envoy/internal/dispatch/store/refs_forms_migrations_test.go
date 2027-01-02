@@ -29,7 +29,8 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	comment := owedSource{"comment", fixture.comment}
 	ask := owedSource{"ask", fixture.ask}
 	message := owedSource{"message", fixture.message}
-	assertOwedIn(t, store, queue, document, comment, ask, message)
+	twin, directTwin := fixture.twin(), fixture.directTwin()
+	assertOwedIn(t, store, queue, document, comment, ask, message, twin, directTwin)
 
 	drain()
 	write("resolve the comment", `update comments set resolved = true where id = $1`, fixture.comment)
@@ -39,7 +40,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	write("edit the message", `update messages set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.message)
 	write("edit the direct message", `update messages set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.direct)
 	write("edit the ask's question", `update asks set question = question || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.ask)
-	assertOwedIn(t, store, queue, comment, message, ask)
+	assertOwedIn(t, store, queue, comment, message, twin, directTwin, ask)
 
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	write("age the owed comment", `update refs_forms_owed set enqueued_at = $2 where kind = 'comment' and id = $1`, fixture.comment, past)

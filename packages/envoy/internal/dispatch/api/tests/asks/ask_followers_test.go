@@ -44,7 +44,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 	if comment.Code != http.StatusCreated {
 		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
-	commentID := apitest.DecodeBody[conversationkit.CommentWriteResponseForTest](t, comment).ID
+	commentID := apitest.DecodeBody[core.CommentWriteResponseForTest](t, comment).ID
 	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Follower notes", "# Notes")
 	const sessionA, sessionB = "session-follower-a", "session-follower-b"
 	callerA, callerB := testserver.NewBrokerCaller(t), testserver.NewBrokerCaller(t)

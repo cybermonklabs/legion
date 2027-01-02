@@ -41,11 +41,16 @@ func (w *writing) answersBeside(t *testing.T, database *store.Store, other uint3
 	return lock
 }
 
+// TestDependencyWritesOnUnrelatedTreesDoNotWaitOnEachOther holds each write at its first event and sends others beside it. The
+// person who sends them has commented before: a person's first text makes their graph node, and until it commits, another text
+// of theirs waits for that one row.
+//
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestDependencyWritesOnUnrelatedTreesDoNotWaitOnEachOther(t *testing.T) {
 	sideBySide(t, dependencyKinds(), kindName, func(t *testing.T, rig *dependencyRig, i int, kind dependencyKind) {
 		busy := kind.seed(t, rig, fmt.Sprintf("BUSY%d", i+1))
 		busy.plant("beside", "")
+		busy.send("a comment before the writes", busy.asPerson(http.MethodPost, "/api/v1/issues/"+busy.key("beside")+"/comments", map[string]any{"body": "Before."}))
 		free := kind.seed(t, rig, fmt.Sprintf("FREE%d", i+1))
 		for _, role := range []string{"moved", "above", "planned"} {
 			free.plant(role, "")
