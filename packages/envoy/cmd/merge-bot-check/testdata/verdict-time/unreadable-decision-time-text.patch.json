@@ -1,6 +1,4 @@
 {
   "base": "pass.json",
-  "edits": [
-    {"path":["decisions",4,"decided_at"],"value":"yesterday"}
-  ]
+  "edits": [{ "path": ["decisions", 4, "decided_at"], "value": "yesterday" }]
 }
