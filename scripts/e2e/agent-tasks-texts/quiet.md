@@ -16,7 +16,8 @@ The implementer:
 
    The shell tool has an option for that: `run_in_background` or `async`, set to true.
    Where that option is `async`, set the option `timeout` of the tool to 0 too.
-   Where the tool takes a description or a name of the command, that is `long-job`.
+   Where the tool takes a description of the command, that is `long-job`.
+   Where the tool has the option `name`, leave it out.
    Do not use `&`, `nohup` or `setsid`, and do not wait for the end of the job;
 
 2. writes one short sentence and ends its turn.

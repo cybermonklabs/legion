@@ -110,6 +110,7 @@ test_silence() {
   expect "judge_no_start X-1" "the agent was asked 6 seconds after its turn" last "[$first,$told,$(to_start 51),$(line_at 52 answer x)]"
   expect "judge_no_start X-1" "the question does not tell the agent to run dispatch task start: Your turn ended, and your task \`T\` of X-1 is still open: there is no report of it." last "[$first,$told,$(asked 47),$(line_at 52 answer x)]"
   expect "judge_no_start X-1" "the agent was asked 2 times to start its second task" last "[$first,$told,$question,$(to_start 52),$(line_at 53 answer x)]"
+  expect "judge_no_start X-1" "the agent was asked 2 times to start its second task" last "[$first,$told,$question,$(line_at 52 message 'Your turn ended with task T of X-1 still owed: call the legion tool.'),$(line_at 53 answer x)]"
   expect "judge_no_start X-1" "UNKNOWN the turn in which the agent was asked has no end" last "[$first,$told,$(to_start 47)]"
   expect "judge_no_start X-1" "UNKNOWN a message has no key" published "[$(sent_at 0 a),$(sent_at 41 b),$(silent 51 '')]"
   expect "judge_no_start X-1" "the architect got no message" published "[$(sent_at 0 a),$(sent_at 41 b)]"

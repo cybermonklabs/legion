@@ -4,7 +4,7 @@
 of_waits='
   def time: (capture("^(?<whole>[0-9T:-]+)(?<part>[.][0-9]+)?Z$") // error("not a time: \(.)")) | (.whole + "Z" | fromdateiso8601) + ("0" + (.part // "") | tonumber);
   def works: .kind == "answer" or .kind == "call";
-  def asks: .kind == "message" and (.text | startswith("Your turn ended, and your task ") or startswith("A task of yours waits, and you have not started it."));
+  def asks: .kind == "message" and (.text | startswith("Your turn ended, and your task ") or startswith("Your turn ended with task ") or startswith("A task of yours waits, and you have not started it."));
   def from_legion: asks or (.kind == "message" and (.text | test("A task of \\S+ waits for you: |The time of your wait \\S+ came")));
   def by_program: .text | test("^\\s*<(command-|local-command-|system-reminder>|task-notification>)");
   def rows(is): . as $said | [range(length) as $at | select($said[$at] | is) | $at];
@@ -80,7 +80,7 @@ judge_killed() {
     elif $plain and $launched != null and $launched < $wake - 2 then "the next launch came \($wake - $launched | ceil) seconds before the end of the wait"
     elif $next == null and $looked[0] < $from + 180 then "UNKNOWN nobody watched the work for long enough"
     elif $next == null then "the work got no launch in the \($looked[0] - $from | floor) seconds after the end of the \(if $plain then "wait" else "agent that waited for its own job" end)"
-    elif $told == null then "UNKNOWN nobody saw the message about the next launch"
+    elif $launched == null then "UNKNOWN nobody saw when the next launch began"
     elif $launched > $from + 180 then "the next launch came \($launched - $from | floor) seconds after the end of the \(if $plain then "wait" else "agent that waited for its own job" end)"
     elif $plain then ""
     elif $work_at == null then "UNKNOWN the agent had no turn after its second start"
@@ -225,7 +225,8 @@ test_wait() {
   expect "judge_killed plain" "the work got no launch in the 180 seconds after the end of the wait" work "$(waits_in "$(of_wait w1 00:00:11 00:02:10)" "$(work_with "$(task a '')")")" looked 310 published '[]' seen '[null,null]'
   expect "judge_killed job" "the work got no launch in the 300 seconds after the end of the agent that waited for its own job" seen '[132,null]' \
     work "$(waits_in "$(of_wait w1 00:00:11 00:02:10),$(of_wait w2 00:02:22 01:32:22 true)" "$(work_with "$(task a '' 2)")")"
-  expect "judge_killed job" "UNKNOWN nobody saw the message about the next launch" published "[$(sent_at 0 a),$(sent_again 133 2)]"
+  expect "judge_killed job" "UNKNOWN nobody saw when the next launch began" published "[$(sent_at 0 a),$(sent_again 133 2)]" seen '[132,null]'
+  expect "judge_killed job" "" published "[$(sent_at 0 a),$(sent_again 133 2)]"
   expect "judge_killed plain" "the next launch came 181 seconds after the end of the wait" seen '[null,208]' published "[$(sent_again 311 2)]"
   expect "judge_killed plain" "" seen '[null,208]'
   expect "judge_killed job" "the next launch came 181 seconds after the end of the agent that waited for its own job" seen '[132,null]' published "[$(sent_again 381 3)]"
