@@ -576,8 +576,17 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 }
 
 //nolint:paralleltest // Some reader cases call t.Setenv or logtest.SetDefault.
-func TestSettingsReachTheirReaders(t *testing.T) {
-	for _, name := range slices.Sorted(maps.Keys(settingReaderCases)) {
+func TestSettingsOfTheFirstThirdReachTheirReaders(t *testing.T) { runSettingReaderThird(t, 0) }
+
+//nolint:paralleltest // Some reader cases call t.Setenv or logtest.SetDefault.
+func TestSettingsOfTheSecondThirdReachTheirReaders(t *testing.T) { runSettingReaderThird(t, 1) }
+
+//nolint:paralleltest // Some reader cases call t.Setenv or logtest.SetDefault.
+func TestSettingsOfTheLastThirdReachTheirReaders(t *testing.T) { runSettingReaderThird(t, 2) }
+
+func runSettingReaderThird(t *testing.T, third int) {
+	names := slices.Sorted(maps.Keys(settingReaderCases))
+	for _, name := range names[third*len(names)/3 : (third+1)*len(names)/3] {
 		t.Run(name, settingReaderCases[name])
 	}
 }

@@ -95,6 +95,13 @@ _EVENT_LINES_PARTS = {
 }
 
 # keep
+_SETTINGS_READERS_PARTS = {
+    "dispatch_settings_readers_first_test": "TestSettingsOfTheFirstThirdReachTheirReaders",
+    "dispatch_settings_readers_last_test": "TestSettingsOfTheLastThirdReachTheirReaders",
+    "dispatch_settings_readers_second_test": "TestSettingsOfTheSecondThirdReachTheirReaders",
+}
+
+# keep
 _PLAIN_BINARY = {
     "binaries": [
         {
@@ -1096,18 +1103,6 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
-    dict(
-        cases = ["TestSettingsReachTheirReaders"],
-        rule = dict(
-            name = "dispatch_settings_readers_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            deadline = 60,
-            services = ["postgres_dispatch"],
-            shared = True,
-        ),
-    ),
 ] + [
     dict(
         cases = [case],
@@ -1122,6 +1117,20 @@ _DISPATCH_TEST_PARTS = [
         ),
     )
     for name, case in _EVENT_LINES_PARTS.items()
+] + [
+    dict(
+        cases = [case],
+        rule = dict(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    )
+    for name, case in _SETTINGS_READERS_PARTS.items()
 ] + [
     dict(
         cases = _LIVE_TESTS["deploys_test"],
