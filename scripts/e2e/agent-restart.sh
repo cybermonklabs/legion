@@ -23,9 +23,9 @@
 #                 for each entry of RESTARTS below, each with an issue of its own in DIR/RUN. --run RUN does that run
 #                 alone
 #
-# On pods, for each case but save-failure FILE is scripts/e2e/agent-restart-texts/RUN.md, or RUN-omp.md where NAME is
-# omp, also when --spec-file is missing. They need claude-code or omp as NAME, since no other conversation can be read,
-# and frozen-pod has texts for claude-code alone. AGENT_STAGING is the absolute path of scripts/e2e/agent-staging.ts on
+# On pods, for each case but save-failure FILE is scripts/e2e/agent-restart-texts/RUN.md, RUN-omp.md where NAME is omp,
+# or RUN-codex.md where NAME is codex, also when --spec-file is missing. They need one of these three as NAME, since no
+# other conversation can be read, and frozen-pod has no text for omp. AGENT_STAGING is the absolute path of scripts/e2e/agent-staging.ts on
 # staging, or of a stand-in, which causes each fault and reads what happened. Its head has its calls. The runs
 # daemon-down, daemon-stops, daemon-rollout and no-daemon end the daemon of the whole project, so no other run may go on
 # beside them.
@@ -714,12 +714,13 @@ calls='tool-call-hangs daemon-down model-call-hangs architect-hangs subagent-han
 # shellcheck disable=SC2016
 hung_judge='
   def wrong($run):
-    (.call.waits != null) as $waiting |
-    (if $waiting and .call.cancelled == null then null else {"tool-call-hangs": .limits.tool, "daemon-down": .limits.tool,
+    (.call.waits != null) as $waiting | (.call.yields == true) as $yields |
+    (if $yields or ($waiting and .call.cancelled == null) then null else {"tool-call-hangs": .limits.tool, "daemon-down": .limits.tool,
       "architect-hangs": .limits.tool, "model-call-hangs": .limits.model, "subagent-hangs": .limits.wait}[$run] end) as $limit |
     ({"slow-model": 180, "own-deadline": 300, "slow-subagent": 300, "subagent-hangs": (if $waiting then 300 else null end)}[$run]) as $long |
-    (if .call.name == "model" then "a call of the model" else .call.name end) as $name | (.call.name | IN("bash", "eval")) as $titled |
-    (if .call.name == "model" then "a call of its model" else .call.name end) as $told |
+    ({"model": "a call of the model", "wait_agent": "Wait for agent"}[.call.name // ""] // .call.name) as $name | (.call.name | IN("bash", "eval")) as $titled |
+    ({"model": "a call of its model", "wait_agent": "Wait for agent"}[.call.name // ""] // .call.name) as $told |
+    (if $yields then .call.began + .limits.tool else .call.cancelled end) as $over |
     [
       (if [.limits.tool, .limits.model, .limits.wait] != [120, 240, 480] then "UNKNOWN the limits of the deployment are \(.limits), want 120, 240 and 480 seconds" else empty end),
       (if (.call.began | type) != "number" or ($name // "") == "" then "UNKNOWN the agent did not begin the call" else empty end),
@@ -730,8 +731,9 @@ hung_judge='
       (if ($run | IN("model-call-hangs", "slow-model")) and (.met // 0) < 1 then "UNKNOWN the fault met no call of the model" else empty end),
       (if [.prompts, .architect, .others | type] != ["array", "array", "array"] then "UNKNOWN the later turns or who was told is missing" else empty end),
       (if any(.before.task, .before.conversation; (. // "") == "") then "UNKNOWN the work of the agent before the call is missing" else empty end),
-      (if $run == "daemon-down" and .call.cancelled != null and (.down == null or .up == null or .call.cancelled < .down or .call.cancelled > .up)
-        then "UNKNOWN the daemon was not down when the call was cancelled" else empty end)
+      (if $run == "daemon-down" and $over != null and (.down == null or .up == null or $over < .down or $over > .up)
+        then "UNKNOWN the daemon was not down when the call was cancelled" else empty end),
+      (if $yields and (.watched // 0) < $over + 60 then "UNKNOWN nobody watched the agent until a minute after the limit of the call" else empty end)
     ] as $missing |
     if $missing != [] then $missing[] else
     (if .others != [] then "somebody other than the architect was told: \(.others[0])" else empty end),
@@ -752,7 +754,7 @@ hung_judge='
       elif .architect[0] | contains($told) | not then "the notice to the architect does not name \($told)" else empty end)
     else
       (if any(.prompts[]; contains("was cancelled")) then "a new turn says that a turn was cancelled" else empty end),
-      (if .call.cancelled != null then (if $waiting then "a call of wait for the subagent was cancelled" else "a call that only took long was cancelled" end)
+      (if .call.cancelled != null then (if $waiting then "a call of wait for the subagent was cancelled" elif $yields then "a command that left the agent free was cancelled" else "a call that only took long was cancelled" end)
         elif .call.answered == null then "the call was not answered" else empty end),
       (if .architect != [] then "the architect was told: \(.architect[0])" else empty end)
     end end;'
@@ -770,6 +772,9 @@ self_test_hung() {
         .prompts = ["A turn of yours was cancelled: \(if .call.name == "model" then "a call of the model" else .call.name end)"] |
         if $run == "architect-hangs" then . else .architect = ["cancelled, because \(if .call.name == "model" then "a call of its model" else "a call of its tool " + .call.name end)"] end
       else .call.answered = 1301 end;
+    def yields: .call = {name: "exec_command", yields: true, began: 1000, answered: 1031, cancelled: null} | .watched = 1260 | .prompts = [] | .architect = [];
+    def waits_codex: .call = {name: "wait_agent", waits: [{began: 1002, answered: null, cancelled: 1482}], began: 1002, answered: null, cancelled: 1482} |
+      .prompts = ["A turn of yours was cancelled: the tool call `Wait for agent activity`"] | .architect = ["a call of its tool Wait for agent activity"];
     def says($want; $run; change):
       [good($run) | change | wrong($run)] | join("; ") |
       select(if $want == "" then . != "" else contains($want) | not end) | "\($run), want \"\($want)\", got \"\(.)\"";
@@ -810,7 +815,16 @@ self_test_hung() {
     says("UNKNOWN the daemon was not down"; "daemon-down"; .up = null),
     says("told 0 times"; "daemon-down"; .architect = []),
     says("UNKNOWN the later turns"; "tool-call-hangs"; .prompts = null),
-    says("UNKNOWN the work of the agent"; "tool-call-hangs"; .before.task = null)'
+    says("UNKNOWN the work of the agent"; "tool-call-hangs"; .before.task = null),
+    (("tool-call-hangs", "daemon-down", "architect-hangs") | (
+      says(""; .; yields), says("the call was not answered"; .; yields | .call.answered = null),
+      says("a command that left the agent free was cancelled"; .; yields | .call.cancelled = 1125),
+      says("a new turn says that a turn was cancelled"; .; yields | .prompts = ["A turn of yours was cancelled"]),
+      says("the architect was told: look"; .; yields | .architect = ["look"]),
+      says("UNKNOWN nobody watched the agent"; .; yields | .watched = 1179))),
+    says("UNKNOWN the daemon was not down"; "daemon-down"; yields | .up = 1119),
+    says(""; "subagent-hangs"; waits_codex), says("does not name the call Wait for agent"; "subagent-hangs"; waits_codex | .prompts = ["A turn of yours was cancelled"]),
+    says("does not name Wait for agent"; "subagent-hangs"; waits_codex | .architect = ["cancelled"])'
 }
 
 # What the readings of AGENT_STAGING say about the call of a run and about its agent. Both programs write a result for a
@@ -820,42 +834,50 @@ self_test_hung() {
 # itself. Oh My Pi tells the launcher the title of a call, which holds its command, and the notice can name either.
 # shellcheck disable=SC2016
 talk='
-  def tools($run): {"tool-call-hangs": ["Read", "bash", "exec"], "daemon-down": ["Read", "bash", "exec"],
-    "architect-hangs": ["Read", "bash", "exec"], "subagent-hangs": ["Agent", "eval", "spawn_agent"],
-    "slow-subagent": ["Agent", "eval", "spawn_agent"], "own-deadline": ["Bash", "bash", "exec"],
-    "paused": ["Bash", "bash", "exec"], "tool-call": ["Read", "bash", "exec"], "no-daemon": ["Bash", "bash", "exec"]}[$run];
-  def cut_off: . // "" | test("^The user doesn.t want to proceed with this tool use|^\\[Request interrupted by user");
+  def shells: ["Bash", "bash", "exec_command", "exec"];
+  def readers: ["Read", "bash", "exec_command", "exec"];
+  def tools($run): {"tool-call-hangs": readers, "daemon-down": readers, "architect-hangs": readers, "tool-call": readers,
+    "own-deadline": shells, "paused": shells, "no-daemon": shells,
+    "subagent-hangs": ["Agent", "eval"], "slow-subagent": ["Agent", "eval"]}[$run];
+  def cut_off: . // "" | test("^The user doesn.t want to proceed with this tool use|^\\[Request interrupted by user|^aborted by user after ");
   def broken: .name as $name | .text // "" | cut_off or startswith("[cancelled]") or
     ({bash: "[Command cancelled]", eval: "KeyboardInterrupt: Execution interrupted"}[$name // ""] as $mark | $mark != null and startswith($mark));
   def said: .kind == "message" and (.name // "") == "" and (.text | cut_off | not);
-  def commands: [.[] | select(.kind == "call" and (.name | IN("Bash", "bash", "exec")) and (.text | contains("agent-restart-call")))];
+  def commands: [.[] | select(.kind == "call" and (.name | IN(shells[])) and (.text | contains("agent-restart-call")))];
   def acts: .kind == "call" or .kind == "answer" and (.text // "" | test("^(No response requested[.]$|API Error)") | not);
   def cancels: said and (.text | contains("was cancelled, because one call in it did not end"));
   # The place of the call in the conversation. A call of the model begins with the result that its request carries.
   # Oh My Pi 19.9 answers its tool task at once and moves an eval cell to the background after 60 seconds, so its agent
-  # starts the subagent AgentRestartCall with task and waits for it in calls of wait right after that.
+  # starts the subagent AgentRestartCall with task and waits for it in calls of wait right after that. An agent of Codex
+  # does it with spawn_agent and wait_agent.
   def place($run): tools($run) as $tools | [to_entries[] | select(.value |
     if $tools == null then .kind == "result" and (.text | contains("agent-restart-ready-42"))
     else .kind == "call" and ((.name | IN($tools[])) and (.text | contains("agent-restart-call")) or
-      ($run | IN("subagent-hangs", "slow-subagent")) and .name == "task" and (.text | contains("AgentRestartCall"))) end) | .key] | first;
+      ($run | IN("subagent-hangs", "slow-subagent")) and ([.name, .text] as [$name, $text] |
+        $name == "task" and ($text | contains("AgentRestartCall")) or $name == "spawn_agent" and ($text | contains("agent_restart_call")))) end) | .key] | first;
   def lasted($later): . as $call | ([$later[] | select(.kind == "result" and .id == $call.id)] | first) as $result |
     if $result == null then {began: .at, answered: null, cancelled: null}
     elif $result | broken then {began: .at, answered: null, cancelled: $result.at}
     else {began: .at, answered: $result.at, cancelled: null} end;
-  # The wait for the subagent ends with the first call after task that is not one of wait: then the agent goes on. A wait
+  # The wait for the subagent ends with the first call after its start that is no wait: then the agent goes on. A wait
   # that the launcher cancelled has a mark, or is the last one that began before the message of the cancel.
-  def waited($at): .[$at + 1:] as $later | [$later[] | select(.kind == "call")] as $calls |
-    ([$calls | to_entries[] | select(.value.name != "wait") | .key] | first) as $next |
+  def waited($at): (if .[$at].name == "task" then "wait" else "wait_agent" end) as $wait | .[$at + 1:] as $later | [$later[] | select(.kind == "call")] as $calls |
+    ([$calls | to_entries[] | select(.value.name != $wait) | .key] | first) as $next |
     [$calls[:$next // ($calls | length)][] | lasted($later)] as $waits |
     ([$later[] | select(cancels) | .at] | first) as $cut |
     ([$waits[] | select(.cancelled != null)] | first) as $marked |
     (if $cut == null then null else [$waits[] | select(.began < $cut)] | last end) as $before |
     ($marked // (if $before == null then null else $before + {answered: null, cancelled: $cut} end)) as $cancelled |
-    if $cancelled != null then {name: "wait", waits: $waits} + $cancelled
-    else {name: "wait", began: .[$at].at, waits: $waits, cancelled: null,
+    if $cancelled != null then {name: $wait, waits: $waits} + $cancelled
+    else {name: $wait, began: .[$at].at, waits: $waits, cancelled: null,
       answered: (if $next == null or $waits == [] then null else $waits[-1].answered end)} end;
+  # Codex gives its agent an answer while a command still runs, so a command that hangs leaves the agent free. That shows
+  # in what the agent does next.
   def call($run): place($run) as $at | if $at == null then {name: null, began: null, answered: null, cancelled: null}
-    elif .[$at].name == "task" then waited($at) else
+    elif .[$at].name | IN("task", "spawn_agent") then waited($at)
+    elif (tools($run) == readers and $run != "tool-call") and (.[$at].name | IN("exec_command", "exec")) then .[$at + 1:] as $later |
+      {name: .[$at].name, yields: true, began: .[$at].at, cancelled: ([$later[] | select(cancels) | .at] | first),
+        answered: ([$later[] | select(acts) | .at] | first)} else
     .[$at] as $call | .[$at + 1:] as $later | (if tools($run) then $call.name else "model" end) as $tool |
     {name: $tool, began: $call.at, cancelled: ([$later[] | select(cancels or broken) | .at] | first),
       answered: ([$later[] | select(if $tool == "model" then acts
@@ -881,13 +903,14 @@ talk='
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
 hung_reading() {
   jq -n --arg run "$1" --arg role "$2" --arg issue "$3" --argjson down "${down_at:-null}" --argjson up "${up_at:-null}" --argjson met "${met:-null}" \
+    --argjson watched "${watched:-null}" \
     --slurpfile setting "$4/setting.json" --slurpfile talk "$4/conversation.json" --slurpfile published "$4/published.json" \
     --slurpfile work "$4/work.json" --slurpfile agents "$4/agents.json" --slurpfile before "$4/before.json" "$talk"'
     ($talk[0] | call($run)) as $call | ($talk[0] | place($run)) as $at |
     ([$talk[0] | to_entries[] | select(.value | cancels) | .key] | first) as $cancel |
     [told($published[0]; $agents[0]; $call.began)[] | select(warns)] as $told |
     {limits: ($setting[0] | {tool: .tool_call_limit_seconds, wait: .wait_call_limit_seconds, model: .model_call_limit_seconds}),
-      call: $call, down: $down, up: $up, met: $met, before: $before[0],
+      call: $call, down: $down, up: $up, met: $met, watched: $watched, before: $before[0],
       goes_on: ($cancel != null and any($talk[0][$cancel + 1:][]; acts)),
       after: {task: task($work[0]; $role; $issue), conversation: agent($agents[0]; $role).conversation},
       prompts: [$talk[0][($at // 0) + 1:][] | select(said) | .text],
@@ -1184,6 +1207,24 @@ self_test_readings() {
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"},
     {at: 1310, kind: "result", id: "1", name: "Bash", text: "[Command cancelled]\nis what the command printed"}]' >"$work/conversation.json"
   hung_reading own-deadline implementer X-1 "$work" >"$work/run.json" && judge_hung own-deadline "$work/run.json"
+  watched=1260
+  jq -cn '[{at: 1000, kind: "call", id: "1", name: "exec_command", text: ": agent-restart-call; sleep 3600"}, {at: 1031, kind: "call", id: "2", name: "exec_command", text: "for"}]' >"$work/conversation.json"
+  hung_reading tool-call-hangs implementer X-1 "$work" >"$work/run.json" && judge_hung tool-call-hangs "$work/run.json"
+  hung_reading own-deadline implementer X-1 "$work" >"$work/run.json"
+  says "the call was not answered" "$(judge_hung own-deadline "$work/run.json")"
+  jq -c '.[:1]' "$work/conversation.json" >"$work/alone.json" && mv "$work/alone.json" "$work/conversation.json"
+  hung_reading tool-call-hangs implementer X-1 "$work" >"$work/run.json"
+  says "the call was not answered" "$(judge_hung tool-call-hangs "$work/run.json")"
+  printf '[{"at":1484,"to":"notifications.role.legion-x-x-1-architect","key":"W","status":200,"text":"message-refused on X-1","payload":{"kind":"message-refused","reason":"cancelled, because a call of its tool Wait for agent activity did not end within 8m0s"}}]' >"$work/published.json"
+  jq -cn '[{at: 1000, kind: "call", id: "1", name: "spawn_agent", text: "{\"task_name\":\"agent_restart_call\"}"}, {at: 1001, kind: "result", id: "1", name: "spawn_agent", text: "{}"},
+    {at: 1002, kind: "call", id: "2", name: "wait_agent", text: "{\"timeout_ms\":3600000}"}, {at: 1482, kind: "result", id: "2", name: "wait_agent", text: "aborted by user after 480.0s"},
+    {at: 1483, kind: "message", name: "", text: "A turn of yours was cancelled, because one call in it did not end: the tool call `Wait for agent activity` (subagent) did not end within 8m0s."},
+    {at: 1490, kind: "call", id: "3", name: "exec_command", text: "for"}]' >"$work/conversation.json"
+  hung_reading subagent-hangs implementer X-1 "$work" >"$work/run.json" && judge_hung subagent-hangs "$work/run.json"
+  printf '[]' >"$work/published.json"
+  jq -c '.[3] |= (.at = 1320 | .text = "{}") | del(.[4])' "$work/conversation.json" >"$work/done.json" && mv "$work/done.json" "$work/conversation.json"
+  hung_reading slow-subagent implementer X-1 "$work" >"$work/run.json" && judge_hung slow-subagent "$work/run.json"
+  watched=''
 }
 
 self_test() {
@@ -1296,7 +1337,7 @@ if [ -n "$on_staging" ]; then
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
   if [ -z "$spec" ] && [ -n "$only" ]; then
     spec=$root/scripts/e2e/agent-restart-texts/$only.md
-    [ "$program" != omp ] || spec=${spec%.md}-omp.md
+    [ "$program" = claude-code ] || spec=${spec%.md}-$program.md
   fi
 else
   [ -x "${AGENT_RESTART_FAULT:-}" ] || unknown "AGENT_RESTART_FAULT names no executable"
@@ -1427,6 +1468,11 @@ hung() {
     down_at=$(date +%s)
   fi
   talks 720 'any(.[]; cancels) or call($run).answered != null' || true
+  if [ "$what" = daemon-down ] && began=$(jq -e "$talk"' call("daemon-down") | select(.yields) | .began | ceil' "$dir/conversation.json"); then
+    # The limit of the call passes while the daemon is down.
+    began=$((began + $(jq .tool_call_limit_seconds "$dir/setting.json") + 60 - $(date +%s)))
+    [ "$began" -le 0 ] || sleep "$began"
+  fi
   if [ -n "$faulty" ]; then
     take_met
     fault_off
@@ -1436,6 +1482,7 @@ hung() {
     order_daemon start
   fi
   sleep 180
+  watched=$(date +%s)
   take conversation published work agents
   hung_reading "$what" "$role" "$issue" "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
 }
