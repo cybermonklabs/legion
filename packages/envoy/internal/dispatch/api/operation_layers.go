@@ -28,11 +28,16 @@ func (s *server) operationChain(facts routing.OperationFacts) func(http.Handler)
 }
 
 func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
-	if check := route.Hooks.AuthorizeRequestKey; check != nil {
-		route.AuthorizeRequestKey = func(w http.ResponseWriter, r *http.Request) bool {
+	authorized := func(check func(context.Context, *routing.Request) error) func(http.ResponseWriter, *http.Request) bool {
+		if check == nil {
+			return nil
+		}
+		return func(w http.ResponseWriter, r *http.Request) bool {
 			return humaserve.Authorize(s.Server, w, r, check, s.answersBrokerLookup)
 		}
 	}
+	route.AuthorizeBeforeRun = authorized(route.Hooks.AuthorizeBeforeRun)
+	route.AuthorizeRequestKey = authorized(route.Hooks.AuthorizeRequestKey)
 	if check := route.Hooks.AuthorizeStoredSuccess; check != nil {
 		route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) (answer []byte, allowed bool) {
 			allowed = humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
@@ -40,6 +45,11 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 				return err
 			}, s.answersBrokerLookup)
 			return answer, allowed
+		}
+	}
+	if keeps := route.Hooks.KeepsDecision; keeps != nil {
+		route.KeepsDecision = func(r *http.Request, owner, key string) (bool, error) {
+			return keeps(r.Context(), s.requestValue(r), owner, key)
 		}
 	}
 	return route

@@ -13,7 +13,9 @@ import (
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -530,19 +532,33 @@ func TestAnOperationForFullMembersIsServedToNoLimitedMember(t *testing.T) {
 // AuthorizeRequestKey hook before its key is looked up, and AuthorizeStoredSuccess, which gets the
 // stored answer's body, before that answer is given again: what the hook answers is what the caller
 // gets. A refusal of either answers the request and the handler does not run. A write without a key
-// asks neither.
+// asks neither. A write that names a run asks AuthorizeBeforeRun first. One whose run is not its
+// caller's goes on to its key where the server or the module (KeepsDecision) holds an answer under it,
+// and never to the handler.
 func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
 	refusal := apicode.Refuse(apicode.ProjectScope, "no longer the project's painter")
-	var keyRefusal, storedRefusal error
+	var runRefusal, keyRefusal, storedRefusal error
 	var cut []byte
+	var kept bool
 	var asked []string
 	server := served(t, rig.Deps(), routing.Bind(testserver.PaintOperation(nil), func(_ context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
 		asked = append(asked, "the handler")
 		return &testserver.PaintOutput{Status: http.StatusOK, Body: in.Body}, nil
 	}, routing.Hooks{
 		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+		AuthorizeBeforeRun: func(_ context.Context, request *routing.Request) error {
+			asked = append(asked, "the run of "+request.PathValue("key")+" for "+request.Body.(testserver.Paint).Colour)
+			return runRefusal
+		},
+		KeepsDecision: func(_ context.Context, request *routing.Request, owner, key string) (bool, error) {
+			if owner == "" {
+				t.Errorf("the hook is asked for the key %q of nobody", key)
+			}
+			asked = append(asked, "a decision under "+key+" of "+request.PathValue("key"))
+			return kept, nil
+		},
 		AuthorizeRequestKey: func(_ context.Context, request *routing.Request) error {
 			asked = append(asked, "the key of "+request.PathValue("key"))
 			return keyRefusal
@@ -565,6 +581,8 @@ func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
 		asked         []string
 		cut           string
 		refused, kept bool
+		decided       bool
+		run           int // the status of a write that names a run which is not its caller's, and 0 for one that names none
 	}{
 		{why: "with no key", asked: []string{"the handler"}},
 		{why: "with a new key", key: "one", asked: []string{"the key of BRK", "the handler"}},
@@ -573,8 +591,12 @@ func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
 		{why: "again, its stored answer refused", key: "one", refuse: &storedRefusal, asked: []string{"the key of BRK", "the stored red of BRK"}, refused: true},
 		{why: "again, its key refused", key: "one", refuse: &keyRefusal, asked: []string{"the key of BRK"}, refused: true},
 		{why: "with another key, refused", key: "two", refuse: &keyRefusal, asked: []string{"the key of BRK"}, refused: true},
+		{why: "with a key that holds another write, for a run that is not its caller's", key: "one", run: http.StatusUnprocessableEntity, asked: []string{"the run of BRK for red", "the key of BRK"}},
+		{why: "with a new key, for such a run", key: "three", run: http.StatusNotFound, asked: []string{"the run of BRK for red", "a decision under three of BRK"}},
+		{why: "with a new key, for such a run, its decision kept", key: "three", run: http.StatusNotFound, decided: true, asked: []string{"the run of BRK for red", "a decision under three of BRK", "the key of BRK"}},
+		{why: "with a new key, for such a run, refused before it", key: "three", run: http.StatusForbidden, refuse: &runRefusal, asked: []string{"the run of BRK for red"}, refused: true},
 	} {
-		asked, keyRefusal, storedRefusal, cut = nil, nil, nil, nil
+		asked, runRefusal, keyRefusal, storedRefusal, cut, kept = nil, nil, nil, nil, nil, sent.decided
 		colour := `"colour":"red"`
 		if sent.cut != "" {
 			cut, colour = []byte(sent.cut), `"colour":"dim"`
@@ -586,6 +608,9 @@ func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
 		if sent.key != "" {
 			request.Header.Set("Idempotency-Key", sent.key)
 		}
+		if sent.run != 0 {
+			request.Header.Set(contracts.GoingRunHeader, uuid.NewString())
+		}
 		response := httptest.NewRecorder()
 		server.ServeHTTP(response, request)
 		if !slices.Equal(asked, sent.asked) {
@@ -594,6 +619,12 @@ func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
 		if sent.refused {
 			if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), refusal.Message) || strings.Contains(response.Body.String(), "red") {
 				t.Errorf("a write sent %s answered %d %s, want the hook's 403 alone", sent.why, response.Code, response.Body)
+			}
+			continue
+		}
+		if sent.run != 0 {
+			if response.Code != sent.run || strings.Contains(response.Body.String(), `"colour"`) {
+				t.Errorf("a write sent %s answered %d %s, want %d and no paint", sent.why, response.Code, response.Body, sent.run)
 			}
 			continue
 		}
