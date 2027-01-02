@@ -403,9 +403,7 @@ describe("no second request goes out", () => {
         stopping = true;
       })
     );
-    const error = await refusalOf(
-      claim(clientOf(url, numbered(), { stopping: () => stopping }))
-    );
+    const error = await refusalOf(claim(clientOf(url, numbered(), { stopping: () => stopping })));
     expect(error).toBeInstanceOf(EnvoyStoppingError);
     expect(asked).toHaveLength(1);
   });
