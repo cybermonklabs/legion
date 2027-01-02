@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func (s *Store) LatestJudgement(ctx context.Context, repo string) (int64, error) {
@@ -23,6 +24,25 @@ func (s *Store) StagingWindowInput(ctx context.Context, repo string) (string, er
 	var input string
 	err := s.pool.QueryRow(ctx, `select coalesce((select coalesce(nullif(pending,''),completed) from merge_window_passes where repo=$1),'')`, repo).Scan(&input)
 	return input, err
+}
+
+func (s *Store) WindowDecisions(ctx context.Context, repo string, numbers []int) (map[int]mergewindow.JournalDecision, error) {
+	rows, err := s.pool.Query(ctx, `select number, head, verdict, coalesce(mergeable,'') from merge_window_decisions
+		where repo=$1 and number=any($2::int[])`, repo, numbers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]mergewindow.JournalDecision{}
+	for rows.Next() {
+		var number int
+		var d mergewindow.JournalDecision
+		if err := rows.Scan(&number, &d.Head, &d.Verdict, &d.Mergeable); err != nil {
+			return nil, err
+		}
+		out[number] = d
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]mergebot.LandingObservation, error) {
