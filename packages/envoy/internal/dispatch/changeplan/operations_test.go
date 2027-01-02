@@ -421,22 +421,7 @@ func TestNearWritesThatShareTheLikelihoodAreWeighedTogetherAgainstNone(t *testin
 	}
 }
 
-type offering struct {
-	scripted
-	offered map[string]map[string]string
-}
-
-func (o offering) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
-	for id, question := range questions {
-		var options map[string]string
-		if question.Type == "choice" && json.Unmarshal(question.Criteria, &options) == nil {
-			o.offered[id] = options
-		}
-	}
-	return o.scripted.Decide(ctx, state, questions)
-}
-
-func TestTheWritesOfOneKindAreOfferedAsOneChoiceAndThenChosenAmongAlone(t *testing.T) {
+func TestWordsForAPersonThatNoChangeSendsAreSentByTheWriteTheirOwnQuestionChooses(t *testing.T) {
 	t.Parallel()
 	const (
 		issueMessage = "POST /api/v2/issues/{key}/messages"
@@ -450,22 +435,44 @@ func TestTheWritesOfOneKindAreOfferedAsOneChoiceAndThenChosenAmongAlone(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := offering{scripted: scripted{choices: map[string]string{"route": changeIssue}, odds: map[string]map[string]float64{
-		"change:2":        {none: 0.3, goingapi.KindSaid: 0.7},
-		"change:2:kind:1": {issueMessage: 0.6, issueComment: 0.4},
-	}}, offered: map[string]map[string]string{}}
-	chosen, _, err := chooseWrites(t.Context(), source, Request{Words: "close DEMO-1 and ask its tester to rerun the checks", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, catalogue)
-	if err != nil {
-		t.Fatal(err)
+	request := Request{Words: "close DEMO-1 and ask its tester to rerun the checks", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}
+	for _, tc := range []struct {
+		name  string
+		said  bool
+		route string
+		want  []string
+	}{
+		{"words for a person that no change sends", true, changeIssue, []string{changeIssue, issueMessage}},
+		{"no words for a person", false, changeIssue, []string{changeIssue}},
+		{"words that the first change already sends", true, issueComment, []string{issueComment}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			asked := map[string]bool{}
+			source := recording{scripted: scripted{yes: map[string]bool{"said": tc.said}, choices: map[string]string{"route": tc.route},
+				odds: map[string]map[string]float64{"said:write": {issueMessage: 0.6, issueComment: 0.4}}}, asked: asked}
+			chosen, _, err := chooseWrites(t.Context(), source, request, catalogue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(chosen, tc.want) {
+				t.Fatalf("chosen %v; want %v: words that the request asks the assistant to send to a person, which no change sends, are sent by the write that their own question chooses", chosen, tc.want)
+			}
+			if tc.route == issueComment && (asked["said"] || asked["said:write"]) {
+				t.Errorf("asked %v; want no question about words that the first change already sends", slices.Sorted(maps.Keys(asked)))
+			}
+		})
 	}
-	if want := []string{changeIssue, issueMessage}; !slices.Equal(chosen, want) {
-		t.Fatalf("chosen %v; want %v: a later change whose kind wins is the write of that kind that its own question chooses", chosen, want)
+}
+
+type recording struct {
+	scripted
+	asked map[string]bool
+}
+
+func (r recording) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	for id := range questions {
+		r.asked[id] = true
 	}
-	later := source.offered["change:2"]
-	if _, apart := later[issueMessage]; apart || !strings.Contains(later[goingapi.KindSaid], "Comment on an issue; Post a message on an issue.") {
-		t.Errorf("change 2 offers %v; want the message and the comment as one choice of their kind that names each", slices.Sorted(maps.Keys(later)))
-	}
-	if got, want := slices.Sorted(maps.Keys(source.offered["change:2:kind:1"])), []string{issueComment, issueMessage, none}; !slices.Equal(got, want) {
-		t.Errorf("the writes of the kind offered alone: %v; want %v, with none", got, want)
-	}
+	return r.scripted.Decide(ctx, state, questions)
 }
