@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -34,6 +35,14 @@ func (s *Server) RefuseMissingIssueV2(ctx context.Context, key string) error {
 		return IssueNotFoundOf(err, key)
 	}
 	return nil
+}
+
+// IssueProjectHook answers the project of the issue that an operation's path names, for the scope gate
+// (routing.Hooks).
+func IssueProjectHook(server func() *Server) func(context.Context, routing.PathValues) (string, bool, error) {
+	return func(ctx context.Context, path routing.PathValues) (string, bool, error) {
+		return IssueProject(ctx, server().Database(), path.PathValue("key"))
+	}
 }
 
 func IssueHeld(ctx context.Context, q Queryer, key string) (bool, error) {

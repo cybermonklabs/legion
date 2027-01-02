@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -636,14 +637,14 @@ func TestCountedFailedImportKeepsOnlyHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var input workflowstore.TaskWorkflowImport
+	var input report.TaskWorkflowImport
 	if err := json.Unmarshal(raw, &input); err != nil {
 		t.Fatal(err)
 	}
 	if len(input.Attempts) != 2 {
 		t.Fatalf("converter bytes hold %d attempts, want earlier pass and failed history", len(input.Attempts))
 	}
-	i := slices.IndexFunc(input.Attempts, func(a workflowstore.TaskImportAttempt) bool {
+	i := slices.IndexFunc(input.Attempts, func(a report.TaskImportAttempt) bool {
 		return a.Report != nil && a.Report.HandoffID == failed.ID
 	})
 	if i < 0 || input.Attempts[i].Report.Verdict != "fail" || len(input.Attempts[i].Launches) != 1 {

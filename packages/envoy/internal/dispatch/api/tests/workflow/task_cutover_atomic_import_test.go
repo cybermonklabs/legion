@@ -486,7 +486,7 @@ func TestTaskCutoverImportKeepsAWaitWithoutSelectingAPlan(t *testing.T) {
 	importRoute := rig.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/import")
 	for _, response := range []*httptest.ResponseRecorder{imported, repeated} {
 		contract.Hold(t, importRoute, response)
-		if receipt := apitest.DecodeBody[workflowstore.TaskWorkflowImportReceipt](t, response); receipt.ID != importID || receipt.Plan != "" {
+		if receipt := apitest.DecodeBody[report.TaskWorkflowImportReceipt](t, response); receipt.ID != importID || receipt.Plan != "" {
 			t.Fatalf("receipt = %+v, want import %s and no plan", receipt, importID)
 		}
 	}

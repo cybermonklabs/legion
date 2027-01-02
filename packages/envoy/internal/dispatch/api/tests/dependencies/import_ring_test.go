@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -44,12 +45,12 @@ func TestAnImportSentAgainReadsItsReceiptFirst(t *testing.T) {
 	kind := kindNamed(t, "an import of a plan that needs an issue")
 	roles := kind.seed(t, rig, "AGAIN")
 	request := repeated(t, kind.request(roles))
-	saved := apitest.DecodeBody[workflowstore.TaskWorkflowImportReceipt](t, roles.send("import the plan", request()))
+	saved := apitest.DecodeBody[report.TaskWorkflowImportReceipt](t, roles.send("import the plan", request()))
 	holder := holdTree(t, rig.Database, roles.key("issue root"))
 	answer := start(t, rig.Handler, request(), nil).answers(t)
 	holder.release(t)
 	apitest.WantStatus(t, "the import sent again", answer, http.StatusOK)
-	if again := apitest.DecodeBody[workflowstore.TaskWorkflowImportReceipt](t, answer); again != saved {
+	if again := apitest.DecodeBody[report.TaskWorkflowImportReceipt](t, answer); again != saved {
 		t.Errorf("the import sent again answered %+v, want %+v", again, saved)
 	}
 }

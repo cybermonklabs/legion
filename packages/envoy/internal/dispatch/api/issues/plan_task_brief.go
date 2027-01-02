@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -122,7 +123,7 @@ func importedPlanStructureChanged() error {
 }
 
 func importedTaskDocumentIDs(ctx context.Context, q core.Queryer, issue string, held *workflowstore.Plan, blocks map[string]model.ArtifactBlock, imported []byte) (map[string]string, error) {
-	var attempts []workflowstore.TaskImportAttempt
+	var attempts []report.TaskImportAttempt
 	if err := json.Unmarshal(imported, &attempts); err != nil {
 		return nil, err
 	}

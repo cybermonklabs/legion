@@ -13,15 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// WorkflowWaitDeclaration names the exact revision of the issue ask that the architect read.
-type WorkflowWaitDeclaration struct {
-	AskID       string `json:"ask_id" required:"true" format:"uuid"`
-	AskRevision int    `json:"ask_revision" required:"true" minimum:"1"`
-}
-
 // WorkflowWait keeps the original declaration, its matching decision and its exact receipt.
 type WorkflowWait struct {
-	WorkflowWaitDeclaration
+	report.WorkflowWaitDeclaration
 	ID                  string                `json:"id"`
 	Link                string                `json:"link"`
 	Current             bool                  `json:"current"`
@@ -135,7 +129,7 @@ func ReadWorkflowWait(ctx context.Context, q store.Queryer, issue, id string) (W
 
 // InsertWorkflowWait binds one issue's declared wait to the actual declaration event.
 // The caller holds the issue's owner lock.
-func InsertWorkflowWait(ctx context.Context, tx pgx.Tx, issue, id string, in WorkflowWaitDeclaration, event int64) (bool, error) {
+func InsertWorkflowWait(ctx context.Context, tx pgx.Tx, issue, id string, in report.WorkflowWaitDeclaration, event int64) (bool, error) {
 	tag, err := tx.Exec(ctx, `
 		insert into workflow_people_waits (issue_key, id, ask_id, ask_revision, declaration_event)
 		values ($1, $2, $3, $4, $5)

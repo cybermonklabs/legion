@@ -83,7 +83,7 @@ func TestWorkflowNoticesListCarriedAndNewCommentsOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var found []WorkflowNotice
+			var found []workflowNotice
 			for _, notice := range notices {
 				if notice.ID == id {
 					found = append(found, notice)

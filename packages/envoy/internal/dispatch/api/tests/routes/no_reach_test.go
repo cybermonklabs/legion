@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -27,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const (
@@ -294,7 +294,7 @@ type crossProjectWait struct {
 	architect       testserver.TourCaller
 	otherArchitect  testserver.TourCaller
 	id              string
-	declaration     workflowstore.WorkflowWaitDeclaration
+	declaration     report.WorkflowWaitDeclaration
 	acknowledgement legion.WorkflowWaitAcknowledgementForTest
 }
 
@@ -331,7 +331,7 @@ func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned
 		architect:       architect,
 		otherArchitect:  otherArchitect,
 		id:              uuid.NewString(),
-		declaration:     workflowstore.WorkflowWaitDeclaration{AskID: ask.ID, AskRevision: revision},
+		declaration:     report.WorkflowWaitDeclaration{AskID: ask.ID, AskRevision: revision},
 		acknowledgement: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
 	}
 	before := wait.State(t, owned)

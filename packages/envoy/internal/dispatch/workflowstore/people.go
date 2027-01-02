@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewbasis"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -12,11 +13,12 @@ import (
 
 // WorkflowPeople is the people, waits and outstanding notices in one issue snapshot.
 type WorkflowPeople struct {
-	Status    WorkflowStatus     `json:"status"`
-	Approvals []WorkflowApproval `json:"approvals" nullable:"false"`
-	Asks      []WorkflowAsk      `json:"asks" nullable:"false"`
-	Waits     []WorkflowWait     `json:"waits" nullable:"false"`
-	Notices   []WorkflowNotice   `json:"notices" nullable:"false"`
+	Status    WorkflowStatus          `json:"status"`
+	Approvals []WorkflowApproval      `json:"approvals" nullable:"false"`
+	Asks      []WorkflowAsk           `json:"asks" nullable:"false"`
+	Waits     []WorkflowWait          `json:"waits" nullable:"false"`
+	Notices   []report.WorkflowNotice `json:"notices" nullable:"false"`
+	owed      []workflowNotice
 }
 
 // WorkflowPeopleOf assembles one issue's people records.
@@ -36,7 +38,7 @@ func WorkflowPeopleOf(ctx context.Context, q store.Queryer, issue string, readAs
 	if people.Waits, err = workflowWaitsOf(ctx, q, issue, nil); err != nil {
 		return WorkflowPeople{}, err
 	}
-	if people.Notices, err = workflowNoticesOf(ctx, q, issue); err != nil {
+	if people.owed, err = workflowNoticesOf(ctx, q, issue); err != nil {
 		return WorkflowPeople{}, err
 	}
 	for _, wait := range people.Waits {
@@ -44,11 +46,11 @@ func WorkflowPeopleOf(ctx context.Context, q store.Queryer, issue string, readAs
 			continue
 		}
 		seq := int64(wait.Answered.Seq)
-		people.Notices = append(people.Notices, WorkflowNotice{
+		people.owed = append(people.owed, workflowNotice{WorkflowNotice: report.WorkflowNotice{
 			ID: wait.ID, Kind: "wait_answer", Recipient: "role:architect", SourceID: wait.AskID,
 			OriginalSession: wait.Declared.Actor.ID, SourceEvent: &wait.Answered.ID, Sequence: &seq,
 			OwedAt: wait.Answered.At, State: "pending",
-		})
+		}})
 	}
 	return people, nil
 }

@@ -21,79 +21,6 @@ import (
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type TaskWorkflowImport struct {
-	TeamRun                string                `json:"team_run,omitempty"`
-	ID                     string                `json:"import_id" required:"true"`
-	Plan                   TaskImportPlan        `json:"plan"`
-	Attempts               []TaskImportAttempt   `json:"attempts" required:"true"`
-	Stopped                []string              `json:"stopped_tasks,omitempty"`
-	CompletedWithoutCommit []string              `json:"completed_without_commit,omitempty"`
-	PersonWait             *TaskImportPersonWait `json:"person_wait,omitempty"`
-	Waits                  []TaskImportWait      `json:"waits,omitempty"`
-	Notices                []WorkflowNotice      `json:"notices,omitempty"`
-}
-
-type TaskImportPlan struct {
-	model.PlanRecord
-}
-
-type TaskImportAttempt struct {
-	ID      string `json:"id" required:"true"`
-	Task    string `json:"task" required:"true"`
-	TeamRun string `json:"team_run" required:"true"`
-	Current bool   `json:"current"`
-	// Result names the attempt whose accepted result the slot keeps while another attempt holds
-	// custody. The daemon selects it where an earlier generation delivered the task and the open
-	// generation's attempt has built nothing: the open attempt stays the slot's current attempt, so
-	// its history is retained, and only when it really ends does the reader fall back to this result.
-	Result            bool               `json:"result,omitempty"`
-	StartedAt         *time.Time         `json:"started_at,omitempty"`
-	Previous          string             `json:"previous_attempt,omitempty"`
-	Inputs            []AttemptInput     `json:"inputs,omitempty"`
-	Launches          []TaskImportLaunch `json:"launches,omitempty"`
-	PreparedPlacement *report.Placement  `json:"prepared_placement,omitempty"`
-	Report            *report.Receipt    `json:"report,omitempty"`
-	Decision          string             `json:"decision,omitempty"`
-	CheckSerial       int64              `json:"check_serial,omitempty"`
-	PlanVersion       *int               `json:"plan_version,omitempty"`
-	Role              string             `json:"role,omitempty"`
-	Type              string             `json:"type,omitempty"`
-	Model             string             `json:"model,omitempty"`
-	LegacyTask        string             `json:"legacy_task,omitempty"`
-	LegacyPlace       int                `json:"legacy_place,omitempty"`
-	LegacyReviewID    int64              `json:"legacy_review_id,omitempty"`
-}
-
-type TaskImportLaunch struct {
-	Number            int64             `json:"number"`
-	Session           string            `json:"session,omitempty"`
-	Retired           bool              `json:"retired"`
-	Agent             string            `json:"agent_key,omitempty"`
-	Placement         *report.Placement `json:"placement,omitempty"`
-	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch"`
-	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
-	BindingID         string            `json:"binding_id" required:"true"`
-}
-
-type TaskImportWait struct {
-	ID          string    `json:"id" required:"true"`
-	Attempt     string    `json:"attempt" required:"true"`
-	Session     string    `json:"session" required:"true"`
-	WaitingOn   string    `json:"waiting_on" required:"true"`
-	WakeAt      time.Time `json:"wake_at" required:"true"`
-	SourceEvent *int64    `json:"source_event_id,omitempty"`
-}
-
-type TaskImportPersonWait struct {
-	ID string `json:"id" required:"true"`
-	WorkflowWaitDeclaration
-}
-
-type TaskWorkflowImportReceipt struct {
-	ID   string `json:"import_id"`
-	Plan string `json:"plan_id"`
-}
-
 // HasTaskImport says whether issue's workflow was imported. An issue is imported once, so Import then
 // writes nothing: it answers the saved receipt, or refuses another import.
 func HasTaskImport(ctx context.Context, tx pgx.Tx, issue string) (imported bool, err error) {
@@ -103,8 +30,8 @@ func HasTaskImport(ctx context.Context, tx pgx.Tx, issue string) (imported bool,
 
 const insertAttemptInputSQL = `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2::uuid, $3::uuid, $4)`
 
-func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflowImport, actor model.Actor, at time.Time) (TaskWorkflowImportReceipt, bool, error) {
-	answer := TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID}
+func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input report.TaskWorkflowImport, actor model.Actor, at time.Time) (report.TaskWorkflowImportReceipt, bool, error) {
+	answer := report.TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID}
 	body, err := json.Marshal(input)
 	if err != nil {
 		return answer, false, err
@@ -122,12 +49,12 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 	case w.Plan.TaskForm(), input.Plan.Issue != "" && input.Plan.Issue != w.Issue:
 		return answer, false, ErrTaskStale
 	}
-	if slices.ContainsFunc(input.Attempts, func(a TaskImportAttempt) bool { return !w.importedLaunchesPlaced(input.Plan, a) }) {
+	if slices.ContainsFunc(input.Attempts, func(a report.TaskImportAttempt) bool { return !w.importedLaunchesPlaced(input.Plan, a) }) {
 		return answer, false, ErrTaskStale
 	}
 	if input.TeamRun != "" {
 		team, err := uuid.Parse(input.TeamRun)
-		if err != nil || team.String() != input.TeamRun || team == uuid.Nil || slices.ContainsFunc(input.Attempts, func(a TaskImportAttempt) bool {
+		if err != nil || team.String() != input.TeamRun || team == uuid.Nil || slices.ContainsFunc(input.Attempts, func(a report.TaskImportAttempt) bool {
 			return a.TeamRun != input.TeamRun
 		}) {
 			return answer, false, ErrTaskStale
@@ -176,7 +103,7 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		}
 		completed[id] = true
 	}
-	attempts := make(map[string]TaskImportAttempt, len(input.Attempts))
+	attempts := make(map[string]report.TaskImportAttempt, len(input.Attempts))
 	current := make(map[string]bool)
 	results := make(map[string]bool)
 	for _, attempt := range input.Attempts {
@@ -185,7 +112,7 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 			return answer, false, ErrTaskStale
 		}
 		if completed[attempt.Task] && (attempt.Current || attempt.LegacyReviewID != 0 || attempt.Report == nil ||
-			slices.ContainsFunc(attempt.Launches, func(launch TaskImportLaunch) bool { return !launch.Retired })) {
+			slices.ContainsFunc(attempt.Launches, func(launch report.TaskImportLaunch) bool { return !launch.Retired })) {
 			return answer, false, ErrTaskStale
 		}
 		// A selected result is one per task, it is not the attempt that holds custody, and it carries
@@ -291,7 +218,7 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 	return answer, true, nil
 }
 
-func (w *TaskWorkflow) validateImportedPreparedPlacement(ctx context.Context, tx pgx.Tx, task PlanTask, attempt TaskImportAttempt, version int) error {
+func (w *TaskWorkflow) validateImportedPreparedPlacement(ctx context.Context, tx pgx.Tx, task PlanTask, attempt report.TaskImportAttempt, version int) error {
 	if !w.Open || !attempt.Current || len(attempt.Launches) != 0 || attempt.Report != nil || attempt.Decision != "" ||
 		attempt.CheckSerial != 0 || attempt.LegacyReviewID != 0 || attempt.PlanVersion != nil && *attempt.PlanVersion != version ||
 		!w.preparedPlacementMatches(task, attempt.PreparedPlacement) {
@@ -326,7 +253,7 @@ func (w *TaskWorkflow) preparedPlacementMatches(task PlanTask, place *report.Pla
 		commitid.Valid(place.Revision) && !commitid.Zero(place.Revision)
 }
 
-func (w *TaskWorkflow) importedLaunchesPlaced(plan TaskImportPlan, a TaskImportAttempt) bool {
+func (w *TaskWorkflow) importedLaunchesPlaced(plan report.TaskImportPlan, a report.TaskImportAttempt) bool {
 	own := "default/" + a.Task
 	if i := slices.IndexFunc(plan.Tasks, func(task report.PlanTask) bool { return task.ID == a.Task }); i >= 0 && plan.Tasks[i].BlockID != "" {
 		own = plan.Tasks[i].BlockID
@@ -361,7 +288,7 @@ func placeNamesAnotherIssue(key, issue string) bool {
 	return strings.HasPrefix(key, "legion/") || (!strings.EqualFold(first, issue) && dispatchtext.IsIssueKey(strings.ToUpper(first)))
 }
 
-func importedTaskDefinitions(input TaskImportPlan) []PlanTask {
+func importedTaskDefinitions(input report.TaskImportPlan) []PlanTask {
 	tasks := make([]PlanTask, len(input.Tasks))
 	for i, task := range input.Tasks {
 		tasks[i] = PlanTask{
@@ -376,7 +303,7 @@ func importedTaskDefinitions(input TaskImportPlan) []PlanTask {
 }
 
 // ImportedPlan is the plan of issue that input selects, before any write stores it.
-func ImportedPlan(issue string, input TaskImportPlan) Plan {
+func ImportedPlan(issue string, input report.TaskImportPlan) Plan {
 	plan := Plan{Issue: issue, Tasks: importedTaskDefinitions(input)}
 	if input.ArtifactID != nil && input.Version != nil {
 		plan.Document = &PlanDocument{ArtifactID: *input.ArtifactID, Version: *input.Version}
@@ -384,7 +311,7 @@ func ImportedPlan(issue string, input TaskImportPlan) Plan {
 	return plan
 }
 
-func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input TaskImportPlan, actor model.Actor, at time.Time) (Plan, error) {
+func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input report.TaskImportPlan, actor model.Actor, at time.Time) (Plan, error) {
 	if input.ID == "" || input.Generation < 1 || w.Plan != nil && input.Generation < w.Plan.Generation {
 		return Plan{}, ErrTaskStale
 	}
@@ -410,7 +337,7 @@ func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input Task
 	return written, err
 }
 
-func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue, writer string, attempt TaskImportAttempt) error {
+func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue, writer string, attempt report.TaskImportAttempt) error {
 	for _, launch := range attempt.Launches {
 		if launch.Number <= 0 || launch.BindingID == "" || launch.Placement == nil {
 			return ErrTaskStale
@@ -514,7 +441,7 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue, writer string, at
 	return err
 }
 
-func checkImportedStandingReport(attempt TaskImportAttempt, standing report.Receipt, launch RunLaunch) error {
+func checkImportedStandingReport(attempt report.TaskImportAttempt, standing report.Receipt, launch RunLaunch) error {
 	receipt := attempt.Report
 	if standing.Launch != receipt.Launch || standing.HandoffID != receipt.HandoffID || standing.Commit != receipt.Commit ||
 		standing.Session != receipt.Session {
@@ -541,7 +468,7 @@ func checkImportedStandingReport(attempt TaskImportAttempt, standing report.Rece
 	return nil
 }
 
-func checkImportedStep(ctx context.Context, tx pgx.Tx, writer string, attempt TaskImportAttempt) error {
+func checkImportedStep(ctx context.Context, tx pgx.Tx, writer string, attempt report.TaskImportAttempt) error {
 	receipt := attempt.Report
 	// The original daemon could commit its completion and apply the receipt before
 	// its terminal Step reached Dispatch. Use that independent evidence when held.
@@ -575,7 +502,7 @@ func checkImportedStep(ctx context.Context, tx pgx.Tx, writer string, attempt Ta
 	return nil
 }
 
-func updateImportedReportDecision(ctx context.Context, tx pgx.Tx, id string, attempt TaskImportAttempt, adopt bool) error {
+func updateImportedReportDecision(ctx context.Context, tx pgx.Tx, id string, attempt report.TaskImportAttempt, adopt bool) error {
 	written, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0),
 		state = case when $4 then 'applied' else state end
 		where id = $1::uuid and (task_decision is null or task_decision not in ('pass', 'fail') or task_decision = $2)`,
@@ -604,23 +531,9 @@ func importedPullIDsAgree(pull *report.ResultPullRequest, repositoryID, pullID i
 		(pull.PullID == 0 || pullID == 0 || pull.PullID == pullID)
 }
 
-type TaskImportContinuation struct {
-	ID         string            `json:"import_id" required:"true"`
-	Plan       string            `json:"plan_id" required:"true"`
-	Generation int64             `json:"generation" required:"true"`
-	Start      int64             `json:"start" required:"true"`
-	Attempt    TaskImportAttempt `json:"attempt" required:"true"`
-}
-
-type TaskContinuationReceipt struct {
-	ID   string `json:"import_id"`
-	Plan string `json:"plan_id"`
-	Run  string `json:"run"`
-}
-
-func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input TaskImportContinuation, writer string) (TaskContinuationReceipt, bool, error) {
+func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input report.TaskImportContinuation, writer string) (report.TaskContinuationReceipt, bool, error) {
 	a := input.Attempt
-	answer := TaskContinuationReceipt{ID: input.ID, Plan: input.Plan, Run: a.ID}
+	answer := report.TaskContinuationReceipt{ID: input.ID, Plan: input.Plan, Run: a.ID}
 	body, err := json.Marshal(input)
 	if err != nil {
 		return answer, false, err
@@ -643,7 +556,7 @@ func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input Task
 		a.LegacyReviewID != 0 || a.CheckSerial != 0 || len(a.Launches) != 1 || a.Launches[0].Placement == nil || w.Attempt(a.ID) != nil {
 		return answer, false, ErrTaskStale
 	}
-	var original TaskWorkflowImport
+	var original report.TaskWorkflowImport
 	err = tx.QueryRow(ctx, `select contents from workflow_task_imports
 		where issue_key = $1 and import_id = $2::uuid and plan_id = $3::uuid
 		and ($4::text = $5::text or $4::text = 'converted-' || md5(jsonb_build_array($1::text, $6::bigint, $5::text, $7::integer)::text))`,
@@ -654,7 +567,7 @@ func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input Task
 	if err != nil {
 		return answer, false, err
 	}
-	if !w.sameImportedPlan(original.Plan) || original.TeamRun != a.TeamRun && !slices.ContainsFunc(original.Attempts, func(earlier TaskImportAttempt) bool {
+	if !w.sameImportedPlan(original.Plan) || original.TeamRun != a.TeamRun && !slices.ContainsFunc(original.Attempts, func(earlier report.TaskImportAttempt) bool {
 		return earlier.TeamRun == a.TeamRun
 	}) {
 		return answer, false, ErrTaskStale
@@ -718,7 +631,7 @@ func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input Task
 	return answer, true, w.custodyChanged(ctx, tx, slot)
 }
 
-func (w *TaskWorkflow) sameImportedPlan(p TaskImportPlan) bool {
+func (w *TaskWorkflow) sameImportedPlan(p report.TaskImportPlan) bool {
 	if p.ID != w.Plan.ID || p.Source != w.Plan.Source || p.Generation != w.Plan.Generation || p.PlanGroup != w.Plan.Group || len(p.Tasks) != len(w.Plan.Tasks) {
 		return false
 	}
@@ -732,7 +645,7 @@ func (w *TaskWorkflow) sameImportedPlan(p TaskImportPlan) bool {
 	return reflect.DeepEqual(importedTaskDefinitions(p), w.Plan.Tasks)
 }
 
-func (w *TaskWorkflow) validateContinuingLaunch(ctx context.Context, tx pgx.Tx, input *TaskImportContinuation, writer string) error {
+func (w *TaskWorkflow) validateContinuingLaunch(ctx context.Context, tx pgx.Tx, input *report.TaskImportContinuation, writer string) error {
 	a := &input.Attempt
 	launch := a.Launches[0]
 	if launch.Number < 1 || launch.Agent == "" || launch.Session == "" || launch.Retired || launch.EndResult != "" ||
@@ -814,7 +727,7 @@ func (w *TaskWorkflow) validateContinuingLaunch(ctx context.Context, tx pgx.Tx, 
 	return nil
 }
 
-func confirmEndedTester(ctx context.Context, tx pgx.Tx, run ReportRun, a *TaskImportAttempt, id uuid.UUID) error {
+func confirmEndedTester(ctx context.Context, tx pgx.Tx, run ReportRun, a *report.TaskImportAttempt, id uuid.UUID) error {
 	launch, r := a.Launches[0], a.Report
 	verdict := "pass"
 	if run.Result == "failed" {

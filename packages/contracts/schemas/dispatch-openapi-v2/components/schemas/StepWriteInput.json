@@ -21,8 +21,8 @@
         "$ref": "#/components/schemas/StepAnswerInput"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     },
     "end_commit": {

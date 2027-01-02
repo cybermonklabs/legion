@@ -1,6 +1,7 @@
 {
   "properties": {
     "attempt": {
+      "minimum": 0,
       "type": "integer"
     },
     "branch": {
@@ -8,6 +9,7 @@
     },
     "generation": {
       "format": "int64",
+      "minimum": 1,
       "type": "integer"
     },
     "head": {
@@ -20,6 +22,7 @@
       "type": "object"
     },
     "number": {
+      "minimum": 1,
       "type": "integer"
     },
     "repository": {

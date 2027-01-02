@@ -886,6 +886,32 @@ func TestAStepWriteRefusesItsBadValues(t *testing.T) {
 	}
 }
 
+func TestTheV1WriteOfCommitsRefusesAWrongQuery(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := testserver.CreateTestIssue(t, handler, "LEG", "Commits of a run")
+	target := "/api/v1/issues/" + issue + "/steps/" + uuid.NewString() + "/commit-set"
+	commits := apitest.WithFields(apitest.StepIdentity(apitest.DaemonSessionOf("LEG")), map[string]any{"start_commit": apitest.HeadX})
+	for _, refused := range []struct {
+		query string
+		code  apicode.Code
+	}{
+		{"?zz_undeclared=1", apicode.QueryKeyUnknown},
+		{"?session=ses-one&session=ses-two", apicode.InvalidQuery},
+	} {
+		response := apitest.SessionRequest(t, handler, http.MethodPut, target+refused.query, commits)
+		if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != refused.code.V1Name() {
+			t.Errorf("PUT %s: status=%d code=%s error=%q, want 400 %s", target+refused.query, response.Code, code, text, refused.code.V1Name())
+		}
+	}
+	if recorded := apitest.StepEventsOf(t, database, issue); len(recorded) != 0 {
+		t.Errorf("the refused writes appended %d step.recorded events, want none", len(recorded))
+	}
+	if response := apitest.SessionRequest(t, handler, http.MethodPut, target, commits); response.Code != http.StatusOK {
+		t.Errorf("PUT %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
+	}
+}
+
 func TestAStepMomentAtTheUTCYearBoundsIsReadable(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)

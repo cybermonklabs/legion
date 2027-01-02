@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,12 +40,16 @@ func (s *Server) WriteAsSession(r *http.Request, caller model.Actor, session str
 }
 
 func (s *Server) ActThroughSession(r *http.Request, session string) error {
-	caller, _, ok := AdmittedCallerOf(r)
+	return s.actThroughSession(r.Context(), session)
+}
+
+func (s *Server) actThroughSession(ctx context.Context, session string) error {
+	caller, _, ok := sightkit.AdmittedCallerIn(ctx)
 	if !ok {
 		return ErrNoAdmittedCaller
 	}
-	accesslog.NoteActingSession(r.Context(), session)
-	return s.recordNamedSession(r.Context(), caller, session)
+	accesslog.NoteActingSession(ctx, session)
+	return s.recordNamedSession(ctx, caller, session)
 }
 
 // ReadThroughSession records a read that names session as a use of it: only where a personal token

@@ -1440,18 +1440,24 @@ func personActor(caller model.Actor, session string) model.Actor {
 }
 
 func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, session, err := apiform.ActingSession(r.Context(), actor, supplied, MayNameSessionIn(s.Database()))
+	acting, err := s.ActThroughBodySession(r.Context(), actor, supplied)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.Actor{}, false
 	}
-	if session != "" {
-		if err := s.ActThroughSession(r, session); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return model.Actor{}, false
-		}
+	return acting, err == nil
+}
+
+// ActThroughBodySession is person as it acts through the session that a body names in supplied, whose use
+// it records. A body that names none leaves person as it is.
+func (s *Server) ActThroughBodySession(ctx context.Context, person model.Actor, supplied *model.Actor) (model.Actor, error) {
+	acting, session, err := apiform.ActingSession(ctx, person, supplied, MayNameSessionIn(s.Database()))
+	if err == nil && session != "" {
+		err = s.actThroughSession(ctx, session)
 	}
-	return acting, true
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return acting, nil
 }
 
 func MayNameSessionIn(q Queryer) func(ctx context.Context, person model.Actor, session string) error {

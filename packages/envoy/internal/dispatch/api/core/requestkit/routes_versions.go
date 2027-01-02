@@ -94,7 +94,7 @@ func MountRow(row core.RouteRow) []core.ApiRoute {
 	if row.Versions != routing.OnlyV2 && row.Versions != routing.OnlyInternal {
 		mount(core.ApiV1, row.Method, core.VersionPrefix(core.ApiV1)+row.Pattern)
 	}
-	if row.Versions != routing.OnlyInternal {
+	if row.Versions != routing.OnlyInternal && row.Versions != routing.OnlyV1 {
 		mount(core.ApiV2, row.Method, core.VersionPrefix(core.ApiV2)+row.Pattern)
 	}
 	if row.Versions == routing.OnlyInternal || row.Internal.Stated() {

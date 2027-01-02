@@ -182,7 +182,7 @@ func (s *Server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {
 		s.writeTaskWorkflowWait(w, r, report.TaskWaitEnd{TaskWaitProof: request.TaskWait.TaskWaitProof}, request.TaskWait)
 		return
 	}
-	input := workflowstore.WorkflowWaitDeclaration{AskID: request.AskID, AskRevision: request.AskRevision}
+	input := report.WorkflowWaitDeclaration{AskID: request.AskID, AskRevision: request.AskRevision}
 	ask, err := uuid.Parse(input.AskID)
 	if err != nil || ask == uuid.Nil || input.AskRevision <= 0 {
 		core.WriteError(w, r, apicode.InvalidAsk, "the wait needs a nonzero ask UUID and a positive ask revision from this issue's workflow")
@@ -201,7 +201,7 @@ func (s *Server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) declareWorkflowWait(writer workflowWaitWriter, input workflowstore.WorkflowWaitDeclaration, deadline *time.Time) (workflowstore.WorkflowWait, *model.Event, error) {
+func (s *Server) declareWorkflowWait(writer workflowWaitWriter, input report.WorkflowWaitDeclaration, deadline *time.Time) (workflowstore.WorkflowWait, *model.Event, error) {
 	ctx, tx := writer.ctx, writer.tx
 	held, err := workflowstore.ReadWorkflowWait(ctx, tx, writer.issue, writer.id)
 	if err == nil {
