@@ -27,6 +27,14 @@ Read `local://c1-part-common.md` and `local://c1-part-C-turn.md` first.
   - a restart case: a background step asks for two `pull-request-link-read` keys that another session holds, with a short `TurnLimits.Round`; after it restarts with one key, the left-out key's row shows one wait ending near the restart;
   - one control, a local copy that times only the last try (not committed), in which every case above fails.
 
+**From the fourth document review of spec v27 (architect, 08:36Z):**
+1. `BeginInTurnLoading`: a document edit's queue learns its owner on arrival and holds it in memory before the load; its first ask is its arrival, and the load's time is subtracted from that wait (the turn clock already leaves loads out).
+2. A step's restart: the locks it leaves out are those its next opening no longer asks for. Keep the restart time, and observe each left-out lock's wait (ending at the restart) once that next opening has asked.
+3. Each grant's wait starts at the first ask since the previous grant (`takeTimed`'s pattern).
+4. The cancel count applies only to the registry's batched takes, not to the turn's own line statements for tree locks.
+5. A client that leaves can end a line statement with a query-cancel error on a kept connection (`request_abort.go`, about lines 159-186; `batch.go`, about 300-303; `take_keys.go`, about 645-647): that counts as the context's end too. Test both the closed connection and the query cancel.
+6. A refused statement's wait is handed to the turn, which observes one wait at the grant or the give-up, or drops it when a wait in memory follows. For owner keys the line took, the first ask rides on the line's own statement.
+
 **Checks:** as in part C's brief: build and vet both tags via `--sh`; one Job with `advisorystore_test`, the store turn and owner-lock tests (`store_test_shard_1` filtered), the new case, the events, textcheck and docs targets you touch, `//:gazelle_test`, both dead-code checks and the 24 keyed-write parts (`/legion/scratch/tmp/keyed-walk-labels.txt`); the control run; the registry search through `/legion/scratch/tmp/regsearch/remote.sh`. Push the scratch branch, and put the body's final text (Change names this commit and R3's sentence) in your reply.
 
 # Part C, the commit after: the LockAdvisory family onto registry takes, with every caller
