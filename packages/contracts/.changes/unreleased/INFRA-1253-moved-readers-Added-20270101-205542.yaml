@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  The Dispatch OpenAPI documents add `moved_to` to `GraphNode`, `GraphNodeRead`, `GraphNodeWithTrees` and `CommentReadV2`, and answer `GET /api/v2/asks/{id}` with the new schema `AskReadV2`, which is `AskV2` with `moved_to`. `moved_to` is the `dispatch://` address of the item that an ask or a comment became by a change of its kind.
+  The Dispatch OpenAPI documents add `moved_to` to `GraphNode`, `GraphNodeRead`, `GraphNodeWithTrees` and `CommentReadV2`, and answer `GET /api/v2/asks/{id}` with the new schema `AskReadV2`, which is `AskV2` with `moved_to`. `moved_to` is the `dispatch://` address of the item that an ask or a comment became by a change of its kind, and is absent where the caller may not see that item.
 time: 2027-01-01T20:55:42.000000000Z
 custom:
   Issue: INFRA-1253

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -39,8 +40,8 @@ type Showing struct {
 	Beside func(b *store.ReadBatch, answer *asks.Answer)
 	// Threads asks for what followed each ask, and Answers for every answer that it was given.
 	Threads, Answers bool
-	// MovedTo asks for the address of the item that each ask became where its kind changed
-	// (graphstore.QueueItemMovedTo).
+	// MovedTo asks for the address of the item that each ask became where its kind changed and its
+	// reader may see that item (refs.QueueItemMovedTo).
 	MovedTo bool
 	// AskAt and ThreadAt are the JSON pointers of each ask and of its thread in the answer, by the
 	// number of the ask, for a read at a past time: what no record gives then is left out there, with
@@ -115,7 +116,7 @@ func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, 
 		if show.MovedTo {
 			movedIDs, moved = ids, make([]string, len(ids))
 			for index, id := range ids {
-				graphstore.QueueItemMovedTo(b, graphstore.KindAsk, id, &moved[index])
+				refs.QueueItemMovedTo(b, reader.Who, graphstore.KindAsk, id, &moved[index])
 			}
 		}
 		if show.Beside != nil {

@@ -269,13 +269,18 @@ func TestTheCensusResolvesAMovedToOutOfAnItemWhereItsChainEndsAtANodeTheStoreHol
 		}
 		return id
 	}
-	requirement := newID()
-	if _, err := database.Pool.Exec(ctx, `
-		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-		values ('requirement', $1, 'requirement', 'project', 'proposed', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'CORE')
-	`, requirement); err != nil {
-		t.Fatalf("write the requirement's node: %v", err)
+	held := func(kind string) string {
+		t.Helper()
+		id := newID()
+		if _, err := database.Pool.Exec(ctx, `
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+			values ($1, $2, $1, 'project', 'proposed', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'CORE')
+		`, kind, id); err != nil {
+			t.Fatalf("write the %s's node: %v", kind, err)
+		}
+		return id
 	}
+	requirement := held(graphstore.KindRequirement)
 	moved := func(fromKind, fromID, toKind, toID string) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `
@@ -306,6 +311,21 @@ func TestTheCensusResolvesAMovedToOutOfAnItemWhereItsChainEndsAtANodeTheStoreHol
 	moved(graphstore.KindRequirement, first, graphstore.KindAsk, second)
 	moved(graphstore.KindAsk, second, graphstore.KindRequirement, first)
 	counted("beside them, a requirement and an ask that became each other", 5, 3)
+	upstream, asked := newID(), newID()
+	moved(graphstore.KindComment, upstream, graphstore.KindAsk, asked)
+	moved(graphstore.KindAsk, asked, graphstore.KindRequirement, held(graphstore.KindRequirement))
+	counted("beside them, another comment that became an ask that became a requirement the store holds", 7, 3)
+	moved(graphstore.KindAsk, asked, graphstore.KindCheck, newID())
+	counted("after that ask became, later, a check no node holds", 8, 5)
+	for _, start := range [][2]string{{graphstore.KindComment, upstream}, {graphstore.KindAsk, asked}} {
+		var kind, id *string
+		if err := database.Pool.QueryRow(ctx, `select kind, id from public.item_moved_to($1, $2)`, start[0], start[1]).Scan(&kind, &id); err != nil {
+			t.Fatalf("follow the %s %s: %v", start[0], start[1], err)
+		}
+		if kind != nil || id != nil {
+			t.Errorf("item_moved_to of the %s %s answers %v %v, want none: its newest step reaches no node", start[0], start[1], kind, id)
+		}
+	}
 }
 
 func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, arguments ...any) json.RawMessage {

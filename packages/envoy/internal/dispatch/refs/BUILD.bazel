@@ -62,6 +62,7 @@ go_library(
         "item_blocks.go",
         "kept_counts.go",
         "kept_counts_worker.go",
+        "moved_items.go",
         "node_addresses.go",
         "node_loaders.go",
         "node_reads.go",

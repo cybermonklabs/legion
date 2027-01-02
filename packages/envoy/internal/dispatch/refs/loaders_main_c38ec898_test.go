@@ -52,7 +52,7 @@ func mainC38ec898Registry(t *testing.T) map[string]nodeKind {
 }
 
 func withMainsMovedTo(sql, kind string) string {
-	return `select mains.*, coalesce(` + graphstore.ItemMovedToSQL(`'`+kind+`'`, "mains.moved_from_id") + `, '') from (` + sql + `) mains (moved_from_id)`
+	return `select mains.*, coalesce(` + ItemMovedToSQL(`'`+kind+`'`, "mains.moved_from_id", "$2") + `, '') from (` + sql + `) mains (moved_from_id)`
 }
 
 func withMainsRetiredIssues(t *testing.T, documents, issues string) string {

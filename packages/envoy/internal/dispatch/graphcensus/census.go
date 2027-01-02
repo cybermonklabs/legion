@@ -354,18 +354,18 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 // currentOutOfNodes is two items of a `with recursive` list: name, every relation of the tuple
 // kinds kinds out of a node of a kind of nearKinds that the store states now - the newest tuple of
 // each, kept while it asserts (graphstore.CurrentTupleRead) - as (from_kind, from_id, kind,
-// to_kind, to_id), and name_near, the nodes it reads them out of (relationNodes). It reads each
+// to_kind, to_id, seq), and name_near, the nodes it reads them out of (relationNodes). It reads each
 // such node's tuples of kinds through one probe of graph_tuples_current on (from_kind, from_id,
 // kind), stating that index's predicate, which every kind of kinds meets, since each is a relation
 // and none is delivered_to.
 func currentOutOfNodes(name string, nearKinds, kinds []string) string {
 	return relationNodes(name, nearKinds) + `,
 	` + name + ` as (
-		select held.from_kind, held.from_id, held.kind, held.to_kind, held.to_id
+		select held.from_kind, held.from_id, held.kind, held.to_kind, held.to_id, held.seq
 		from ` + name + `_near near
 		cross join lateral (
 			` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`,
-		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
+		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.seq, t.asserted`,
 		`t.from_kind = near.from_kind and t.from_id = near.from_id
 			  and `+kindIn("t.kind", kinds)+` and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 		) held
@@ -425,7 +425,10 @@ var movedItemKinds = []string{graphstore.KindAsk, graphstore.KindComment, graphs
 // A moved_to out of an ask, a comment, a requirement or a check - a change of the item's kind,
 // from the old item to the one it became - resolves where its chain ends at an item the store holds
 // a node of, in any state: its far end, or the last item reached from there through more such
-// tuples, followed as far as a chain from a block is, which no further moved_to leaves. A deleted
+// tuples, followed as far as a chain from a block is, which no further moved_to leaves. Out of each
+// item the chain follows one tuple alone, the newest of those the item states now (item_steps), as
+// item_moved_to does: an older moved_to out of the same item leads no read anywhere, so a chain
+// whose newest step reaches no node is unresolved whatever an older step reaches. A deleted
 // comment, a retracted ask and a gone requirement or check keep their nodes, and every read answers
 // them, so a person's later delete of the item a change made breaks nothing (item_moved_to reads
 // the same chain). A last item no node holds, a cycle and a chain past the bound are unresolved.
@@ -464,19 +467,25 @@ var storeOnlyRead = `
 			where a.ref_key = split_part(f.address, '#', 1) and owed.version is null
 			  and not ` + refs.DocumentRetired(`owed.artifact_id`) + `)
 	),
+	item_steps as (
+		select distinct on (s.from_kind, s.from_id) s.from_kind, s.from_id, s.to_kind, s.to_id
+		from stated s
+		where s.kind = '` + graphstore.TupleMovedTo + `' and ` + kindIn("s.from_kind", movedItemKinds) + `
+		order by s.from_kind, s.from_id, s.seq desc
+	),
 	items (start_kind, start, kind, id, hops) as (
 		select far.to_kind, far.to_id, far.to_kind, far.to_id, 0
 		from (select distinct s.to_kind, s.to_id from stated s
 			where s.kind = '` + graphstore.TupleMovedTo + `' and ` + kindIn("s.from_kind", movedItemKinds) + `) far
 		union all
-		select i.start_kind, i.start, m.to_kind, m.to_id, i.hops + 1
+		select i.start_kind, i.start, step.to_kind, step.to_id, i.hops + 1
 		from items i
-		join stated m on m.kind = '` + graphstore.TupleMovedTo + `' and m.from_kind = i.kind and m.from_id = i.id
+		join item_steps step on step.from_kind = i.kind and step.from_id = i.id
 		where i.hops < ` + strconv.Itoa(graphstore.MovedToHops-1) + `
 	),
 	item_ends as (
 		select distinct i.start_kind, i.start from items i
-		where not exists (select 1 from stated m where m.kind = '` + graphstore.TupleMovedTo + `' and m.from_kind = i.kind and m.from_id = i.id)
+		where not exists (select 1 from item_steps step where step.from_kind = i.kind and step.from_id = i.id)
 		  and exists (select 1 from graph_nodes n where n.kind = i.kind and n.id = i.id)
 	),
 	resolved as (

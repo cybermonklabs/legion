@@ -126,8 +126,9 @@ type ReferenceLink struct {
 // corrected post says so.
 //
 // MovedTo is the canonical dispatch:// address of the item that an ask or a comment became by a
-// change of its kind, the last of a chain of such changes (graphstore.ItemMovedToSQL), and absent
-// on an item whose kind never changed and on every node of another kind.
+// change of its kind, the last of a chain of such changes, where the reader may see that item
+// (refs.ItemMovedToSQL), and absent on an item whose kind never changed and on every node of
+// another kind.
 //
 // A read that shows a node's text answers the tree of that text beside it on a read shape of its
 // own (api's GraphNodeRead), never here: this row is the one the whole deployment shares, and an

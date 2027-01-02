@@ -87,7 +87,7 @@ type commentReadV2 struct {
 	commentThreadV2
 	Blocks             *displaymodel.ItemBlocks `json:"blocks,omitempty"`
 	SuggestionDecision *suggestionDecisionRead  `json:"suggestion_decision,omitempty" description:"Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."`
-	MovedTo            string                   `json:"moved_to,omitempty" description:"The canonical dispatch:// address of the item this comment became by a change of its kind, the last of a chain of such changes; absent where its kind never changed."`
+	MovedTo            string                   `json:"moved_to,omitempty" description:"The canonical dispatch:// address of the item this comment became by a change of its kind, the last of a chain of such changes; absent where its kind never changed or the caller may not see that item."`
 }
 
 type suggestionDecisionRead struct {

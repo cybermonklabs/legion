@@ -7,8 +7,10 @@
 -- and cannot start at an item.
 --
 -- item_moved_to(from_kind, from_id) is the reading that starts at an item. It follows the newest
--- moved_to that the item states now, read as moved_to_reach reads a step (the newest tuple of each
--- far end kept while it asserts), then the newest out of the item that one names, and so on. It
+-- moved_to that the item states now, read as the store reads a current tuple
+-- (graphstore.CurrentTupleRead: the newest tuple of each far end by seq, kept while it asserts),
+-- the newest of those by seq, then the newest out of the item that one names, and so on; an older
+-- moved_to out of the same item is never followed. The graph census reads the same steps. It
 -- answers the last item, as (kind, id), where at least one tuple was followed, at most 8
 -- (graphstore.MovedToHops), and the store holds a node of that kind and id in any state: a deleted
 -- comment, a retracted ask and a gone requirement or check keep their nodes. It answers nulls for
@@ -30,13 +32,13 @@ begin
   for hop in 0 .. 8 loop
     select moved.to_kind, moved.to_id into next_kind, next_id
     from (
-      select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted, t.at, t.seq
+      select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted, t.seq
       from graph_tuples t
-      where t.from_kind = reached_kind and t.from_id = reached and t.kind = 'moved_to'
-      order by t.to_kind, t.to_id, t.at desc, t.seq desc
+      where t.from_kind = reached_kind and t.from_id = reached and t.kind = 'moved_to' and t.to_kind <> 'value'
+      order by t.to_kind, t.to_id, t.seq desc
     ) moved
     where moved.asserted
-    order by moved.at desc, moved.seq desc
+    order by moved.seq desc
     limit 1;
     if not found then
       if hop > 0 and exists (select from graph_nodes n where n.kind = reached_kind and n.id = reached) then
