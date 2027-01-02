@@ -108,7 +108,7 @@ func (s *server) addNativeTaskWaits(ctx context.Context, issue *Issue, snapshot 
 	issue.Waits = issue.Waits[:len(issue.Waits):len(issue.Waits)]
 	for _, visible := range snapshot.People.Waits {
 		wait := visible.TaskWait
-		if wait == nil || !visible.Current || ids[wait.ID] {
+		if wait == nil || ids[wait.ID] {
 			continue
 		}
 		launch, found, err := store.TaskWaitLaunch(ctx, s.pool, issue.Key, wait.Task, wait.Attempt, wait.Launch)
