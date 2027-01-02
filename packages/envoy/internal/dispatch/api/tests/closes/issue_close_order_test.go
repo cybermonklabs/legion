@@ -4,13 +4,16 @@ package closes_test
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -49,5 +52,49 @@ func TestACloseReadsNoOrder(t *testing.T) {
 					few, orders["FEW"], many, orders["MANY"], ceiling, spread)
 			}
 		})
+	}
+}
+
+func TestAnArchitectsCloseStagesTheOrdersThatItMoves(t *testing.T) {
+	t.Parallel()
+	rig := deliveredWorkRig(t)
+	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
+	rig.PublishRoles(t, root, testserver.ArchitectOf(apitest.ChildStatusArchitect))
+	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+	blocker := rig.Issue(t, nil, root, "testing")
+	apitest.SetBoardRank(t, rig.Database, blocker, "m")
+	waiter := apitest.RankOrderIssues(t, rig.Handler, rig.Database, "SIDE", "a")[0]
+	apitest.PatchRankOrderIssue(t, rig.Handler, waiter, map[string]any{"status": "in_progress", "needs_add": []string{blocker}})
+	deliver(t, rig, blocker, 70)
+
+	comment := map[string]any{"comment": "The work is on main."}
+	accepted := verifiedCloseBody(t, rig, blocker, comment)
+	for _, write := range []struct {
+		name   string
+		send   func()
+		staged []string
+	}{
+		{"a refused close", func() {
+			testserver.WantCloseRefused(t, sendClose(t, architect, root, verifiedCloseBody(t, rig, root, comment)), apicode.CloseChildOpen)
+		}, nil},
+		{"the close", func() {
+			testserver.WantClosed(t, sendClose(t, architect, blocker, accepted), core.CloseOutcomeClosedForTest)
+		}, []string{apitest.BrokerTestProject, "SIDE"}},
+		{"the repeated close", func() {
+			testserver.WantClosed(t, sendClose(t, architect, blocker, accepted), core.CloseOutcomeClosedForTest)
+		}, nil},
+	} {
+		apitest.SeedExec(t, rig.Database, "forget the orders staged so far", `delete from delivery_rank_order_wakes`)
+		write.send()
+		var staged []string
+		var withTheComment int
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			select array_agg(w.project_key order by w.project_key), count(*) filter (where w.writer = c.xmin::text::bigint)
+			  from delivery_rank_order_wakes w left join comments c on c.issue_key = $1`, blocker).Scan(&staged, &withTheComment); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(staged, write.staged) || withTheComment != len(staged) {
+			t.Errorf("%s staged the orders of %v, %d of them in the transaction of its comment, want all of %v", write.name, staged, withTheComment, write.staged)
+		}
 	}
 }

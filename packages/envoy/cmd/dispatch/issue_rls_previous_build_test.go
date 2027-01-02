@@ -140,10 +140,13 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 		signed := caller.Signed(t, http.MethodPost, issueRLSProofOrigin+path, "token-of-"+person)
 		return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
 	}
-	testwait.Until(t, "the current server to raise the revisions that the switch of both projects owes", func() (int, bool) {
+	stop(t, previous)
+	testwait.Until(t, "the current server, which publishes once the earlier one has stopped, to raise the revisions that the switch of both projects owes", func() (int, bool) {
 		owed := migrateRead[int](t, builds.database, `select count(*) from delivery_rank_order_wakes`)
 		return owed, owed == 0
 	})
+	previous = build.executable().start(t, ownerDSN, options)
+	waitTwoBuildHealthy(t, previous)
 	before := previous.send(t, http.MethodPost, path, body, proof(listed))
 	got := current.send(t, http.MethodPost, path, body, proof(listed))
 	issueRLSRequireDecision(t, before, project, otherIssue, child.Key, root)
