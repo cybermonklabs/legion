@@ -1,7 +1,7 @@
 Fault: Expose rows from preparing recovery generations to readers
-Expect: the initial reader must see only its base observation
+Expect: (?:the initial reader must see only its base observation)|(?:while generation \d+ of the 350000 closed issues was still staging, readers saw [1-9]\d* of its \d+ staged rows; want none before it is published)
 diff --git a/packages/daemon/internal/store/migrations/20261229130633_dispatch_recovery_generations.up.sql b/packages/daemon/internal/store/migrations/20261229130633_dispatch_recovery_generations.up.sql
-index fb926f70faa..59b437417f5 100644
+index fb926f70faa7..59b437417f56 100644
 --- a/packages/daemon/internal/store/migrations/20261229130633_dispatch_recovery_generations.up.sql
 +++ b/packages/daemon/internal/store/migrations/20261229130633_dispatch_recovery_generations.up.sql
 @@ -77,3 +77,3 @@ create view published_dispatch_recovery_rows as
