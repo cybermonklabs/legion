@@ -6,7 +6,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/dispatchops/projects",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/platform/resource",

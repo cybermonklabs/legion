@@ -3,6 +3,7 @@ package checks
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/projects"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -18,5 +19,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/projects/{key}/architecture"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: ArchitectureTreeRead{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: projects.ArchitectureTreeRead{}},
 })

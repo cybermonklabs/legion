@@ -9,11 +9,11 @@ import (
 	"reflect"
 
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/dispatchops/projects"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -106,7 +106,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(legionkit.AttemptPlanTaskRead{}):         "AttemptPlanTaskWithTrees",
 	reflect.TypeOf(displaymodel.AskRewriteRead{}):           "TextRewriteWithTrees",
 	reflect.TypeOf(displaymodel.RewriteWordingRead{}):       "TextWordingWithTrees",
-	reflect.TypeOf(checks.ArchitectureTreeRead{}):           "ArchitectureTree",
+	reflect.TypeOf(projects.ArchitectureTreeRead{}):         "ArchitectureTree",
 	reflect.TypeOf(graph.GraphReferencesRead{}):             "GraphReferences",
 	reflect.TypeOf(documentkit.HandoffRead{}):               "Handoff",
 	reflect.TypeOf(nodes.IssueReferencesRead{}):             "IssueReferences",

@@ -9,9 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// ProjectOperations binds the operations on the sources of a project to handlers that run on the server that
+// ProjectOperations binds the operations on the sources and the architecture of a project to handlers that run on the server that
 // server answers.
 func ProjectOperations(server func() *core.Server) []routing.Binding {
 	handle := projectHandlers{server}
@@ -20,12 +21,45 @@ func ProjectOperations(server func() *core.Server) []routing.Binding {
 		return requestkit.Of(s).ProjectOfProject(ctx, s.Database(), path)
 	}}
 	return []routing.Binding{
+		routing.Bind(projects.ReadArchitecture, handle.readArchitecture, routing.Hooks{}),
+		routing.Bind(projects.SyncArchitecture, handle.syncArchitecture, writes),
 		routing.Bind(projects.SetSource, handle.setSource, writes),
 		routing.Bind(projects.RemoveSource, handle.removeSource, writes),
 	}
 }
 
 type projectHandlers struct{ server func() *core.Server }
+
+func (h projectHandlers) readArchitecture(ctx context.Context, in *projects.ArchitectureInput) (*projects.ArchitectureAnswer, error) {
+	s := &Server{Server: h.server()}
+	if _, err := s.LoadProject(ctx, s.StoreOf(ctx).Pool, in.Key); err != nil {
+		return nil, err
+	}
+	request, _ := routing.RequestOf(ctx)
+	tree, err := s.architectureTree(ctx, in.Key, texttrees.WantedBy(request.Headers))
+	if err != nil {
+		return nil, err
+	}
+	return &projects.ArchitectureAnswer{Body: tree}, nil
+}
+
+func (h projectHandlers) syncArchitecture(ctx context.Context, in *projects.SyncArchitectureInput) (*projects.SyncedArchitecture, error) {
+	s := &Server{Server: h.server()}
+	if _, err := s.LoadProject(ctx, s.StoreOf(ctx).Pool, in.Key); err != nil {
+		return nil, err
+	}
+	var sources []model.ArchitectureSource
+	var err error
+	if in.Body != nil && len(in.Body.Repos) > 0 {
+		sources, err = s.syncNamedSources(ctx, in.Key, in.Body.Repos)
+	} else {
+		sources, err = s.syncProjectSources(ctx, in.Key)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &projects.SyncedArchitecture{Body: core.PageOf(sources, core.PageQuery{})}, nil
+}
 
 func (h projectHandlers) setSource(ctx context.Context, in *projects.SetSourceInput) (*projects.SourceAnswer, error) {
 	actor, err := in.Callers().From(in.Body.Actor)

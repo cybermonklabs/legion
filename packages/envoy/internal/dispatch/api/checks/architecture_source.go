@@ -370,8 +370,9 @@ func (s *Server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) syncArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	sources, ok := s.syncProjectSources(w, r)
-	if !ok {
+	sources, err := s.syncProjectSources(r.Context(), r.PathValue("key"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, sources)
@@ -379,8 +380,9 @@ func (s *Server) syncArchitectureSources(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	s.Log().Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
-	sources, ok := s.syncProjectSources(w, r)
-	if !ok {
+	sources, err := s.syncProjectSources(r.Context(), r.PathValue("key"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer := sources[0]
@@ -393,26 +395,41 @@ func (s *Server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *Server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {
-	key := r.PathValue("key")
-	results, err := s.Deps.Architecture.SyncProject(r.Context(), key)
+func (s *Server) syncProjectSources(ctx context.Context, key string) ([]model.ArchitectureSource, error) {
+	results, err := s.Deps.Architecture.SyncProject(ctx, key)
 	if errors.Is(err, architecture.ErrNoSource) || (err == nil && len(results) == 0) {
-		s.WriteHandlerError(w, r, ProjectSourceMissingError(key))
-		return nil, false
+		return nil, ProjectSourceMissingError(key)
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, false
+		return nil, err
 	}
 	sources := make([]model.ArchitectureSource, 0, len(results))
 	for _, result := range results {
 		if result.Err != nil && result.Source.Project == "" {
-			s.WriteHandlerError(w, r, result.Err)
-			return nil, false
+			return nil, result.Err
 		}
-		sources = append(sources, shownSource(r.Context(), result.Source))
+		sources = append(sources, shownSource(ctx, result.Source))
 	}
-	return sources, true
+	return sources, nil
+}
+
+func (s *Server) syncNamedSources(ctx context.Context, key string, repos []string) ([]model.ArchitectureSource, error) {
+	held, err := NamedArchitectureSources(ctx, s.StoreOf(ctx).Pool, key, repos)
+	if err != nil {
+		return nil, err
+	}
+	sources := make([]model.ArchitectureSource, 0, len(held))
+	for _, source := range held {
+		synced, err := s.Deps.Architecture.Sync(ctx, key, source.Repo)
+		switch {
+		case errors.Is(err, architecture.ErrNoSource):
+			return nil, sourceNotFoundError(key, source.Repo)
+		case err != nil && synced.Project == "":
+			return nil, err
+		}
+		sources = append(sources, shownSource(ctx, synced))
+	}
+	return sources, nil
 }
 
 func shownSource(ctx context.Context, source model.ArchitectureSource) model.ArchitectureSource {

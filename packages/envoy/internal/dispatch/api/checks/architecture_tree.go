@@ -7,11 +7,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/dispatchops/projects"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -19,43 +18,55 @@ import (
 )
 
 func (s *Server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
-	project := r.PathValue("key")
-	pool := s.Deps.Store.Pool
-	var tree model.ArchitectureTree
-	rows, err := pool.Query(r.Context(), `
+	tree, err := s.architectureTree(r.Context(), r.PathValue("key"), texttrees.Wanted(r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, tree)
+}
+
+type treeRows struct {
+	sources    []model.ArchitectureTreeSource
+	components []*model.ArchitectureTreeComponent
+	issues     []treeIssue
+}
+
+func loadTree(ctx context.Context, q core.Queryer, project string) (treeRows, error) {
+	var loaded treeRows
+	rows, err := q.Query(ctx, `
 		select repo, branch, last_commit, last_sync_at, last_error from architecture_sources
 		where project_key = $1 order by id
 	`, project)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return loaded, err
 	}
-	tree.Sources, err = pgx.CollectRows(rows, pgx.RowToStructByPos[model.ArchitectureTreeSource])
+	if loaded.sources, err = pgx.CollectRows(rows, pgx.RowToStructByPos[model.ArchitectureTreeSource]); err != nil {
+		return loaded, err
+	}
+	if len(loaded.sources) == 0 {
+		return loaded, ProjectSourceMissingError(project)
+	}
+	components, byID, err := loadTreeComponents(ctx, q, project)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return loaded, err
 	}
-	if len(tree.Sources) == 0 {
-		core.WriteError(w, r, apicode.SourceNotFound, "no architecture source configured for "+project)
-		return
+	loaded.components = components
+	if loaded.issues, err = loadTreeIssues(ctx, q, project); err != nil {
+		return loaded, err
 	}
-	components, byID, err := loadTreeComponents(r.Context(), pool, project)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	issues, err := loadTreeIssues(r.Context(), pool, project)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := attachTreeIssues(r.Context(), pool, project, issues, byID); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
+	return loaded, attachTreeIssues(ctx, q, project, loaded.issues, byID)
+}
 
-	shaped := make([]ArchitectureComponentRead, len(components))
+func (s *Server) architectureTree(ctx context.Context, project string, trees bool) (projects.ArchitectureTreeRead, error) {
+	loaded, err := loadTree(ctx, s.StoreOf(ctx).Pool, project)
+	if err != nil {
+		return projects.ArchitectureTreeRead{}, err
+	}
+	components, issues := loaded.components, loaded.issues
+	tree := model.ArchitectureTree{Sources: loaded.sources}
+	reader := s.ReadDisplayTrees(ctx, trees)
+	shaped := make([]projects.ArchitectureComponentRead, len(components))
 	tree.Unassigned = []model.ArchitectureTreeIssueRef{}
 	tree.NotArchitectural = []model.ArchitectureTreeNone{}
 	tree.RetiredLinks = []model.ArchitectureTreeRetired{}
@@ -104,18 +115,18 @@ func (s *Server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	tree.Totals.Unassigned = len(tree.Unassigned)
 	tree.Totals.NotArchitectural = len(tree.NotArchitectural)
 	tree.Totals.RetiredLinks = len(tree.RetiredLinks)
-	notArchitectural := make([]ArchitectureTreeNoneRead, len(tree.NotArchitectural))
+	notArchitectural := make([]projects.ArchitectureTreeNoneRead, len(tree.NotArchitectural))
 	for index, row := range tree.NotArchitectural {
 		notArchitectural[index].ArchitectureTreeNone = row
 		reader.Text(&notArchitectural[index].ReasonTree, row.Reason)
 	}
 	reader.Resolve()
-	routing.WriteJSON(w, http.StatusOK, ArchitectureTreeRead{
+	return projects.ArchitectureTreeRead{
 		ArchitectureTree: tree,
 		NotArchitectural: notArchitectural,
 		RetiredLinks:     tree.RetiredLinks,
 		Components:       shaped,
-	})
+	}, nil
 }
 
 func loadTreeComponents(ctx context.Context, q core.Queryer, project string) ([]*model.ArchitectureTreeComponent, map[string]*model.ArchitectureTreeComponent, error) {
@@ -271,9 +282,4 @@ func attachTreeIssues(ctx context.Context, q core.Queryer, project string, issue
 		}
 	}
 	return nil
-}
-
-type ArchitectureTreeNoneRead struct {
-	model.ArchitectureTreeNone
-	ReasonTree displaymodel.DisplayTree `json:"reason_tree,omitempty"`
 }

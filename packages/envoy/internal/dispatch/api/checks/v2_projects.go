@@ -3,24 +3,19 @@ package checks
 import (
 	"context"
 
-	"errors"
-
 	"net/http"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
-	sourceMissingRefusal      = apicode.Refusal{Condition: apicode.SourceMissing, Code: apicode.SourceNotFound}
-	projectHasNoSourceRefusal = apicode.Refusal{Condition: apicode.ProjectHasNoSource, Code: apicode.SourceNotFound}
+	sourceMissingRefusal = apicode.Refusal{Condition: apicode.SourceMissing, Code: apicode.SourceNotFound}
 
 	specReadCommitInvalidRefusal = apicode.Refusal{Condition: apicode.SpecReadCommitInvalid, Code: apicode.InvalidQuery}
 
@@ -28,13 +23,6 @@ var (
 )
 
 const architectureSourceText = "components how many components the project holds from it"
-
-func (s *Server) getArchitectureTreeV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireProjectV2(w, r, r.PathValue("key")) {
-		return
-	}
-	s.getArchitectureTree(w, r)
-}
 
 type architectureSourcesV2Query struct {
 	core.PageQuery `dispatch:"private"`
@@ -110,45 +98,6 @@ func (s *Server) putSpecSourceV2(w http.ResponseWriter, r *http.Request) {
 func specSourceSaveChangesNothing(stored model.SpecSource, input putSpecSourceInput) bool {
 	return stored.Enabled &&
 		apiform.ChangesNothing(input, putSpecSourceInput{Branch: stored.Branch, Actor: input.Actor}, apiform.NoSetterRecorded, "")
-}
-
-type ArchitectureSyncV2Input struct {
-	Repos []string `json:"repos"`
-}
-
-func (s *Server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	if !s.RequireProjectV2(w, r, key) {
-		return
-	}
-	repos := core.V2Body[ArchitectureSyncV2Input](r).Repos
-	if len(repos) == 0 {
-		sources, ok := s.syncProjectSources(w, r)
-		if !ok {
-			return
-		}
-		routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
-		return
-	}
-	held, err := NamedArchitectureSources(r.Context(), s.Deps.Store.Pool, key, repos)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	sources := make([]model.ArchitectureSource, 0, len(held))
-	for _, source := range held {
-		synced, err := s.Deps.Architecture.Sync(r.Context(), key, source.Repo)
-		switch {
-		case errors.Is(err, architecture.ErrNoSource):
-			s.WriteHandlerError(w, r, sourceNotFoundError(key, source.Repo))
-			return
-		case err != nil && synced.Project == "":
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		sources = append(sources, shownSource(r.Context(), synced))
-	}
-	routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 }
 
 func NamedArchitectureSources(ctx context.Context, q core.Queryer, key string, repos []string) ([]model.ArchitectureSource, error) {

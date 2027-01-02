@@ -1,4 +1,3 @@
-checks.ArchitectureSyncV2Input repos[] none
 checks.putArchitectureSourceInput actor.act.agent none
 checks.putArchitectureSourceInput actor.act.run none
 checks.putArchitectureSourceInput actor.act.scopes[] none
@@ -21,3 +20,4 @@ checks.putArchitectureSourceInput actor.service none
 checks.putArchitectureSourceInput branch none
 path architecture-sources/{owner} none
 path architecture-sources/{repo} none
+projects.ArchitectureSyncV2Input repos[] none
