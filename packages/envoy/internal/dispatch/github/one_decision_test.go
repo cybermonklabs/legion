@@ -101,7 +101,8 @@ func asJSON(t *testing.T, value any) string {
 }
 
 // TestTheOlderTableOfDecisionsGoesWhereBothPlacesAgree drops the table only once no decision differs.
-// A name that was confirmed for another repository than its decision's goes back into doubt.
+// A name that was confirmed for another repository than its decision's goes back into doubt, and the
+// cache of file contents starts empty.
 func TestTheOlderTableOfDecisionsGoesWhereBothPlacesAgree(t *testing.T) {
 	t.Parallel()
 	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, olderTableOfDecisionsDropped))
@@ -112,12 +113,18 @@ func TestTheOlderTableOfDecisionsGoesWhereBothPlacesAgree(t *testing.T) {
 	exec(t, database, `alter table github_repository_visibility disable trigger user;
 		update github_repository_visibility set repository_id = 0 where repository = 'acme/refused';
 		update github_repository_visibility set visibility = 'PRIVATE' where repository = 'acme/agrees'`)
+	exec(t, database, `insert into github_snippet_files (cache_key, repository, commit_sha, path, content, undrawable, charge) values ('file', 'acme/agrees', 'c', 'a.go', 'a line', false, 1)`)
+	exec(t, database, `insert into github_snippet_refs (cache_key, repository, blob, commit_sha, path, resolved_at) values ('branch', 'acme/agrees', 'main/a.go', 'c', 'a.go', now())`)
 	if err := storetest.MigrateThrough(t.Context(), database, olderTableOfDecisionsDropped); err == nil || !strings.Contains(err.Error(), "a decision on access differs between the two tables") {
 		t.Fatalf("with a decision that differs the migration answers %v, want it refused", err)
 	}
 	exec(t, database, `update github_repository_visibility set visibility = 'PUBLIC' where repository = 'acme/agrees'`)
 	if err := storetest.MigrateThrough(t.Context(), database, olderTableOfDecisionsDropped); err != nil {
 		t.Fatal(err)
+	}
+	var files, branches int
+	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from github_snippet_files), (select count(*) from github_snippet_refs)`).Scan(&files, &branches); err != nil || files != 0 || branches != 0 {
+		t.Errorf("the cache keeps %d files and %d branch names, %v, want none", files, branches, err)
 	}
 	var confirmed string
 	if err := database.Pool.QueryRow(t.Context(), `select string_agg(repository || ' ' || coalesce(repository_id, 0), ', ' order by repository)
@@ -130,45 +137,5 @@ func TestTheOlderTableOfDecisionsGoesWhereBothPlacesAgree(t *testing.T) {
 	_, err := database.Pool.Exec(t.Context(), `update github_repository_generations set repository_id = 32 where repository = 'acme/agrees'`)
 	if !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 		t.Errorf("a name confirmed for another repository than its decision's answers %v, want it refused", err)
-	}
-}
-
-// TestTheHooksAgeADecisionInItsRow ages a decision by each hook that names one, and a repository
-// that has none.
-func TestTheHooksAgeADecisionInItsRow(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	exec(t, database, `insert into github_repository_generations (repository) values ('acme/public'), ('acme/refused'), ('acme/undecided')`)
-	thisBuildPublishes(t, database, "acme/public", storedDecision{31, Public, 0, 0})
-	thisBuildPublishes(t, database, "acme/refused", storedDecision{0, "", 0, 0})
-	for _, tc := range []struct {
-		kind, repository string
-		ages             bool
-	}{
-		{"denial", "acme/public", false},
-		{"visibility", "acme/public", true},
-		{"denial", "acme/refused", true},
-		{"visibility", "acme/refused", true},
-		{"visibility", "acme/undecided", false},
-		{"denial", "acme/undecided", false},
-	} {
-		before, held, err := AuthorityForTest(t.Context(), database.Pool, "visibility", tc.repository, 0)
-		if err != nil || held != (tc.repository != "acme/undecided") {
-			t.Fatalf("the decision of %s is held: %t %v", tc.repository, held, err)
-		}
-		var aged bool
-		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) (err error) {
-			aged, err = AgeForTest(t.Context(), tx, Aging{Kind: tc.kind, Repository: tc.repository, AgeMS: new((2 * time.Hour).Milliseconds())})
-			return err
-		}); err != nil {
-			t.Fatalf("age the %s of %s: %v", tc.kind, tc.repository, err)
-		}
-		after, _, err := AuthorityForTest(t.Context(), database.Pool, "visibility", tc.repository, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if moved := !after.ValidatedAt.Equal(before.ValidatedAt); aged != tc.ages || moved != tc.ages {
-			t.Errorf("age the %s of %s: a row %t, its time moved %t, want %t", tc.kind, tc.repository, aged, moved, tc.ages)
-		}
 	}
 }

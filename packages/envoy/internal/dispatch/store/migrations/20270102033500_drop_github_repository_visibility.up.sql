@@ -9,6 +9,9 @@
 -- confirm it for another one, when its answer came too late to be stored. Such a name goes back into doubt, where an event of
 -- any repository ends its evidence, and from here on the database refuses two ids that differ.
 --
+-- The cache of file contents starts empty, because older releases filled it by other rules. Its locks come in the order of
+-- the program: the repositories, then the lock of the files.
+--
 -- No .down.sql: no release at or above the rollback floor reads the old table.
 set local lock_timeout = '3s';
 lock table public.github_repository_generations, public.github_repository_visibility in access exclusive mode nowait;
@@ -31,6 +34,10 @@ update public.github_repository_generations set repository_id = null where repos
 -- squawk-ignore constraint-missing-not-valid
 alter table public.github_repository_generations add constraint github_repository_generations_confirmed_check
   check (repository_id = visibility_repository_id);
+
+select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0);
+delete from public.github_snippet_refs;
+delete from public.github_snippet_files;
 
 drop trigger github_repository_decision_to_old on public.github_repository_generations;
 -- legion-envoy-vX.Y.Z stopped reading and writing github_repository_visibility.

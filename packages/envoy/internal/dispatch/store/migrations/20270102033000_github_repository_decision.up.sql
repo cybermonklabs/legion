@@ -1,5 +1,5 @@
 -- Moves the decision on who can see a GitHub repository into the repository's row of github_repository_generations.
--- github_repository_visibility goes on for the release before, which reads and writes that table alone.
+-- github_repository_visibility goes on for the release before, which keeps the decision in that table alone.
 --
 -- Two triggers carry each decision to the other place. They take no lock out of order, because both builds lock the
 -- repository's row of github_repository_generations before they write a decision.
@@ -10,6 +10,9 @@
 --
 -- A build of the older form stores the id 0 where GitHub names no repository. The trigger keeps the id that stands, as this
 -- release does: with 0 the next answer would count as one of another repository, and the stored files would go.
+--
+-- The older form's change of a repository clears its files and ends its evidence, as this release's does. The locks come in
+-- this release's order: the repository's row, then the lock of the files.
 --
 -- A table and not a view keeps the old name: the release before writes with `on conflict ... where v.generation <
 -- excluded.generation`, and for a repository with no decision yet a view would show null there and drop the write.
@@ -56,6 +59,16 @@ create function public.github_repository_decision_from_old() returns trigger
   language plpgsql security definer set search_path to 'pg_catalog', 'public', 'pg_temp'
 as $$
 begin
+  if new.repository_id <> 0 and coalesce(
+    (select visibility_repository_id <> new.repository_id from github_repository_generations where repository = new.repository),
+    exists (select from github_snippet_files where repository = new.repository))
+  then
+    perform pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0);
+    delete from github_snippet_refs where repository = new.repository;
+    delete from github_snippet_files where repository = new.repository;
+    update github_repository_generations set generation = generation + 1 where repository = new.repository;
+    perform pg_notify('dispatch_github_authority', '');
+  end if;
   insert into github_repository_generations as g
     (repository, visibility_repository_id, visibility, visibility_generation, visibility_checked_at)
   values (new.repository, new.repository_id, new.visibility, new.generation, new.validated_at)

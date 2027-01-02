@@ -1,7 +1,8 @@
 kind: Removed
 body: |-
   Dispatch drops the table `github_repository_visibility`. Each decision on who can see a GitHub
-  repository stands in its row of `github_repository_generations`.
+  repository stands in its row of `github_repository_generations`. The cache of file contents starts
+  empty, because older releases filled it by other rules.
 
   This release needs the release that moved those decisions as the rollback floor: an earlier one
   fails on the missing table. A program of your own that reads the table reads the columns
