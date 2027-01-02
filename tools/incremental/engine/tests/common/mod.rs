@@ -975,3 +975,45 @@ pub fn states_of_a_collection(store: &Path, copies: &Path) -> Vec<PathBuf> {
     }
     states
 }
+
+/// The functions of the engine on this stack, nearest first, each as its file and its name: `store.rs: restore`.
+///
+/// A build for release puts most functions into their callers, and its lines name such a one without its type and module. The
+/// file and the name are there in each build.
+pub fn engine_frames() -> Vec<String> {
+    let all = std::backtrace::Backtrace::force_capture().to_string();
+    let lines: Vec<&str> = all.lines().map(str::trim).collect();
+    let of_engine = lines.windows(2).filter_map(|two| {
+        let (_, name) =
+            two[0].split_once(": ").filter(|(number, _)| number.bytes().all(|byte| byte.is_ascii_digit()))?;
+        let (dir, file) = two[1].strip_prefix("at ")?.split(':').next()?.rsplit_once('/')?;
+        let is_engines = Path::new(dir).ends_with("src") && incremental_has(file);
+        is_engines.then(|| format!("{file}: {}", function_in(name)))
+    });
+    of_engine.take(60).collect()
+}
+
+/// Whether the engine has this file of source.
+fn incremental_has(file: &str) -> bool {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file).exists()
+}
+
+/// The name of the function in the name of a frame, as `restore` in `<incremental::store::Store>::restore::{closure#0}`.
+fn function_in(name: &str) -> &str {
+    let (mut depth, mut start, mut parts) = (0, 0, Vec::new());
+    for (at, one) in name.char_indices() {
+        match one {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ':' if depth == 0 => {
+                parts.push(&name[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&name[start..]);
+    let is_function = |part: &&str| part.starts_with(|first: char| first.is_alphabetic() || first == '_');
+    let last = parts.into_iter().rev().find(is_function).unwrap_or(name);
+    last.split('<').next().unwrap_or(last)
+}

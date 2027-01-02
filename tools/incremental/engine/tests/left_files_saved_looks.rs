@@ -97,14 +97,6 @@ thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The frames of this stack that are of the engine, one per line, nearest first.
-fn engine_frames() -> Vec<String> {
-    let all = std::backtrace::Backtrace::force_capture().to_string();
-    // A method is shown as `<incremental::left::Left>::leads`: without the angle brackets it is `incremental::left::Left::leads`.
-    let names = all.lines().map(str::trim).filter(|line| line.contains("incremental::") && !line.starts_with("at "));
-    names.map(|line| line.split_once(": ").map_or(line, |(_, name)| name).replace(['<', '>'], "")).take(60).collect()
-}
-
 /// Every `fs::read_link` of this process comes here (the standard library calls `readlink`).
 ///
 /// # Safety
@@ -127,14 +119,9 @@ pub unsafe extern "C" fn readlink(path: *const c_char, buf: *mut c_char, size: u
         && asked.ends_with(name)
     {
         let frames = engine_frames();
-        let is_it = from.iter().all(|one| frames.iter().any(|frame| frame.contains(one)));
-        let missing: Vec<&str> =
-            from.iter().copied().filter(|one| !frames.iter().any(|frame| frame.contains(one))).collect();
-        let short = |frame: &String| {
-            frame.split("::").filter(|part| !part.contains(' ')).take(4).collect::<Vec<_>>().join("::")
-        };
-        let shown = frames.iter().map(short).collect::<Vec<_>>().join(" < ");
-        let shown = format!("{shown} (no frame of {missing:?})");
+        let missing: Vec<&str> = from.iter().copied().filter(|one| !frames.iter().any(|frame| frame == one)).collect();
+        let is_it = missing.is_empty();
+        let shown = format!("{} (no frame of {missing:?})", frames.join(" < "));
         if is_it && ARMED.lock().unwrap_or_else(PoisonError::into_inner).take().is_some() {
             let at = PathBuf::from(&asked);
             let _ = fs::remove_file(&at);
@@ -175,7 +162,7 @@ fn a_link_made_to_a_left_file_between_the_looks_at_two_results_of_another_unit_k
     let ends = drive_says(&scratch, &[("one", "out/a"), ("other", "out/o"), ("x", &x_two)], &[]);
     assert_eq!(words(&ends), "one kept, other kept, x ran", "x has a second result with the same link");
     fs::remove_file(scratch.path("out/a")).unwrap();
-    arm(Armed { name: "/lnk_left_files", from: &["Left::leads", "what_is_left"], to: "../out/b" });
+    arm(Armed { name: "/lnk_left_files", from: &["left.rs: leads", "engine.rs: what_is_left"], to: "../out/b" });
     let says = [("one", "out/b"), ("other", "says/one = out/a"), ("x", x_two.as_str())];
     let ends = drive_says(&scratch, &says, &["one", "other"]);
     let calls = CALLS.lock().unwrap_or_else(PoisonError::into_inner).clone();

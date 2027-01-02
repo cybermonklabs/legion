@@ -76,14 +76,6 @@ static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The tests share `ARMED`: one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-/// The frames of this stack that are of the engine, one per line, nearest first.
-fn engine_frames() -> Vec<String> {
-    let all = std::backtrace::Backtrace::force_capture().to_string();
-    // A method is shown as `<incremental::left::Left>::leads`: without the angle brackets it is `incremental::left::Left::leads`.
-    let names = all.lines().map(str::trim).filter(|line| line.contains("incremental::") && !line.starts_with("at "));
-    names.map(|line| line.split_once(": ").map_or(line, |(_, name)| name).replace(['<', '>'], "")).take(60).collect()
-}
-
 /// Every `statx` of this process comes here.
 ///
 /// # Safety
@@ -113,14 +105,9 @@ pub unsafe extern "C" fn statx(
         && asked.ends_with(name)
     {
         let frames = engine_frames();
-        let is_it = from.iter().all(|one| frames.iter().any(|frame| frame.contains(one)));
-        let missing: Vec<&str> =
-            from.iter().copied().filter(|one| !frames.iter().any(|frame| frame.contains(one))).collect();
-        let short = |frame: &String| {
-            frame.split("::").filter(|part| !part.contains(' ')).take(4).collect::<Vec<_>>().join("::")
-        };
-        let shown = frames.iter().map(short).collect::<Vec<_>>().join(" < ");
-        let shown = format!("{shown} (no frame of {missing:?})");
+        let missing: Vec<&str> = from.iter().copied().filter(|one| !frames.iter().any(|frame| frame == one)).collect();
+        let is_it = missing.is_empty();
+        let shown = format!("{} (no frame of {missing:?})", frames.join(" < "));
         if is_it && ARMED.lock().unwrap_or_else(PoisonError::into_inner).take().is_some() {
             then(Path::new(&asked));
             CALLS.lock().unwrap_or_else(PoisonError::into_inner).push(format!("DONE after the look from {shown}"));
@@ -217,7 +204,7 @@ fn a_file_written_in_place_right_after_it_was_put_back_is_not_given_out_as_resto
     ["out/u1", "out/u2", "out/v1"].iter().for_each(|path| scratch.write(path, "else"));
     arm(Armed {
         name: "/out/v1",
-        from: &["Store::restore", "Engine::place"],
+        from: &["store.rs: restore", "engine.rs: place"],
         then: |at| {
             let at = &at.with_file_name("u1");
             // No panic here: this runs inside `statx`, which can not unwind.
@@ -266,7 +253,7 @@ fn a_left_file_written_in_place_after_it_was_found_to_go_stays() {
     assert_eq!(scratch.read("out/q"), "the same");
     arm(Armed {
         name: "/out/p",
-        from: &["placing", "what_is_left"],
+        from: &["engine.rs: placing", "engine.rs: what_is_left"],
         then: |at| {
             let other = at.with_file_name("q");
             let before = fs::metadata(&other).unwrap();
@@ -307,7 +294,7 @@ fn a_file_written_after_it_was_put_back_and_before_the_engine_noted_it_is_not_gi
     ["out/u1", "out/u2"].iter().for_each(|path| scratch.write(path, "else"));
     arm(Armed {
         name: "/out/u2",
-        from: &["Store::restore", "Engine::place"],
+        from: &["store.rs: restore", "engine.rs: place"],
         then: |at| {
             let other = at.with_file_name("u1");
             assert_eq!(
