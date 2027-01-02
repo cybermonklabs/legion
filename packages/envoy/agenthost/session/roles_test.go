@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/agenthost/abi"
 	"github.com/sjawhar/envoy/agentsocket"
@@ -206,5 +207,74 @@ func TestUnansweredRoleRetriesConditionally(t *testing.T) {
 				t.Fatalf("claims used %v, want %v", paths, want)
 			}
 		})
+	}
+}
+
+func TestALostRoleIsToldToTheDelivery(t *testing.T) {
+	mux := http.NewServeMux()
+	config := configFor(t, mux)
+	var mu sync.Mutex
+	holder := owner
+	registrations := make(chan struct{}, 16)
+	mux.HandleFunc("POST /v1/interests/subscribe", func(w http.ResponseWriter, r *http.Request) {
+		body := readBody[listenerwire.SubscribeRequest](t, r)
+		writeBody(t, w, http.StatusOK, registered(body.Topics...))
+		registrations <- struct{}{}
+	})
+	mux.HandleFunc("POST /v1/roles/set", func(w http.ResponseWriter, r *http.Request) {
+		body := readBody[listenerwire.RoleSetRequest](t, r)
+		mu.Lock()
+		defer mu.Unlock()
+		if holder != body.SessionID {
+			writeBody(t, w, http.StatusConflict, listenerwire.RoleRefusal{Holder: holder, Error: "another session holds it", Reason: "role_held"})
+			return
+		}
+		writeBody(t, w, http.StatusOK, listenerwire.RoleSetResponse{Interest: interest("notifications.role." + body.Role), HolderEpoch: 1})
+	})
+	mux.HandleFunc("GET /v1/roles/{role}", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		writeBody(t, w, http.StatusOK, listenerwire.RoleHolder{Holder: holder, Role: r.PathValue("role"), HolderEpoch: 1})
+	})
+	endHandler(t, mux, nil)
+	ended := make(chan string, 4)
+	config.RoleEnded = func(role string) { ended <- role }
+	registrar := open(t, config)
+	ctx := t.Context()
+	if _, err := registrar.Register(ctx, request()); err != nil {
+		t.Fatal(err)
+	}
+	<-registrations
+	if grant, err := registrar.Role(ctx, "reviewer"); err != nil || grant.Role != "reviewer" {
+		t.Fatalf("claim = %+v, %v", grant, err)
+	}
+	registrar.Refresh()
+	select {
+	case <-registrations:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the refresh did not register")
+	}
+	registrar.Refresh()
+	select {
+	case <-registrations:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the second refresh did not register")
+	}
+	select {
+	case role := <-ended:
+		t.Fatalf("the delivery was told that the held role %s ended", role)
+	default:
+	}
+	mu.Lock()
+	holder = "different-session"
+	mu.Unlock()
+	registrar.Refresh()
+	select {
+	case role := <-ended:
+		if role != "reviewer" {
+			t.Fatalf("the delivery was told that the role %q ended; the session lost reviewer", role)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the delivery was not told that the session lost its role")
 	}
 }

@@ -179,6 +179,9 @@ func (r *Registrar) keepRole(ctx context.Context) error {
 		return errors.Join(leaveErr, r.confirmRole(wanted))
 	}
 	r.role = ""
+	if r.config.RoleEnded != nil {
+		r.config.RoleEnded(name)
+	}
 	r.last.Topics = without(r.last.Topics, []string{contracts.RoleTopic(name)})
 	if r.fixedRole != "" || latest.Holder != nil && latest.Holder.Holder == wanted.Session || fault.Code == "role_held" && latest.Holder == nil {
 		return errors.Join(leaveErr, err)

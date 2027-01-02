@@ -44,6 +44,7 @@ type Config struct {
 	Status     func() (transport string, build string, connected bool)
 	Delivery   func() *listenerwire.SubscribeDelivery
 	Registered func(abi.Answer)
+	RoleEnded  func(role string)
 }
 
 // Registrar serializes listener writes for one session and keeps its heartbeat running.
