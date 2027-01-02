@@ -1405,6 +1405,26 @@ func TestAMergedPullRequestsKeptFormerHeadIsNotReadAsOpen(t *testing.T) {
 	requireHead("merged", false)
 }
 
+func TestACommitOfAnEarlierOpenTimeIsNoFormerHead(t *testing.T) {
+	t.Parallel()
+	const number = 72
+	database := storetest.Open(t)
+	h := &harness{t: t, ctx: t.Context(), pool: database.Pool}
+	before, after := head(number).sha, head(number+1).sha
+	h.storeHeads(gitHubRepository, number, number, false, "null")
+	h.push(gitHubRepository, number, before, after)
+	requireFormer := func(when string, want bool) {
+		t.Helper()
+		row, found, err := authoritativeHead(h.ctx, h.pool, gitHubRepository, number, before)
+		if err != nil || !found || row.state != "open" || row.sha != after || row.former != want {
+			t.Fatalf("%s the earlier commit reads as %+v, found=%t, error=%v; want the head %s and former=%t", when, row, found, err, after, want)
+		}
+	}
+	requireFormer("after the push", true)
+	h.exec(`update pull_request_item_heads set left_at = null, left_event_at = null where repo = lower($1) and number = $2`, gitHubRepository, number)
+	requireFormer("in a later open time", false)
+}
+
 // pushWhileLocked starts a push of repository's pull request number from before to after (pushTo)
 // on a goroutine of its own, from a hook that holds the lock of the pull request's head
 // (writeUnderHeadLock), and returns once the push waits for its turn in memory, or a session of

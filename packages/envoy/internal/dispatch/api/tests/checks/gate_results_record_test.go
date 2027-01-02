@@ -373,6 +373,26 @@ func TestTheGateReadsFormerHeadsOnlyForAWaiver(t *testing.T) {
 	}
 }
 
+func TestTheGateWaivesACheckThatFailedOnlyBeforeThePresentOpenTime(t *testing.T) {
+	t.Parallel()
+	r := newGateRig(t, gateCheck)
+	r.fail(t, "k1", apitest.HeadCommit)
+	r.push(t, 70, "legion/work", apitest.HeadCommit, apitest.NewHeadCommit)
+	requireWaived := func(when string, want ...string) {
+		t.Helper()
+		got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.NewHeadCommit, r.repo, r.base, 70)
+		if err != nil || !got.Read || !slices.Equal(got.NoBranchNoResult, want) {
+			t.Errorf("%s the gate answers %+v (%v), want a read that waives %v", when, got, err, want)
+		}
+	}
+	requireWaived("with a failure at the commit that the push replaced,")
+	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), `update pull_request_item_heads set left_at = null, left_event_at = null
+		where repo = $1 and number = 70`, r.repo); err != nil {
+		t.Fatalf("keep the commit from an earlier open time: %v", err)
+	}
+	requireWaived("with a failure at a commit of an earlier open time,", "k1")
+}
+
 // TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim: #70's stored head names another issue
 // by its branch, and the merge bot's claim of #70 names the rig's issue in its body alone. The gate
 // takes #70 for the rig's issue from that explicit claim (gateOpenHeads), so c1, a check CI proves
