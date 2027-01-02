@@ -152,7 +152,6 @@ func (d *Driver) casts() error {
 		if err != nil {
 			return nil, err
 		}
-		s.dials.Store(uint64(n))
 		named[name] = s
 		d.sessions = append(d.sessions, s)
 		return s, nil
