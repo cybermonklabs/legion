@@ -42,11 +42,10 @@ const THREADS_DIR = "threads/";
 
 const NOT_AT_ENTRY: readonly string[] = ["packages/dispatch/web/src/features/inbox/AskCard.tsx"];
 
-const DIALOG_PARTS_SRC = "src/features/shell/dialog-parts.ts";
-const IN_DIALOG_PARTS: readonly string[] = [
-  "packages/dispatch/web/src/features/issue/CreateIssueDialog.tsx",
-  "packages/dispatch/web/src/features/search/SearchPalette.tsx",
-  "packages/dispatch/web/src/features/shell/ShortcutHelp.tsx",
+const LATE_DIALOGS: readonly string[] = [
+  "src/features/issue/CreateIssueDialog.tsx",
+  "src/features/search/SearchPalette.tsx",
+  "src/features/shell/ShortcutHelp.tsx",
 ];
 
 const MODULES_OPTION = "--modules";
@@ -249,11 +248,11 @@ function main(outDir: string): number {
     }
   }
 
-  const dialogs = manifest.has(DIALOG_PARTS_SRC) ? chunkOf(DIALOG_PARTS_SRC).modules : [];
-  for (const module of IN_DIALOG_PARTS.filter((path) => !dialogs.includes(path))) {
-    breaks.push(
-      `${module} is not in the chunk of ${DIALOG_PARTS_SRC}, which loads after the first draw`
-    );
+  for (const src of LATE_DIALOGS) {
+    const late = manifest.has(src) ? chunkOf(src).modules : [];
+    if (!late.includes(`packages/dispatch/web/${src}`)) {
+      breaks.push(`${src} has no chunk of its own, which loads after the first draw`);
+    }
   }
 
   const routeRule = routeChunkRule(manifest, ROUTES, (key) => chunkOf(key).modules);

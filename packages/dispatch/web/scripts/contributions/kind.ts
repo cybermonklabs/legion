@@ -32,7 +32,8 @@ export interface GeneratedPart {
  * - `suffix`: each file whose name ends in it exports `contribution` (one object literal) or
  *   `contributions` (an array of object literals).
  * - `call`: each `export const <name> = <call>({ … })` at the top level of a `.ts` or `.tsx`
- *   file; a call of that name anywhere else fails the run.
+ *   file. Any other use of that name fails the run, except the function's own declaration and an
+ *   import under that name, so a contribution that the script cannot follow is never left out.
  */
 export type ContributionFinder =
   | { readonly suffix: string; readonly roots: readonly string[] }
@@ -46,6 +47,11 @@ export interface ContributionImport {
   readonly resolved: string | undefined;
   /** True when the declaration imports or exports types only. */
   readonly typeOnly: boolean;
+}
+
+export interface ContributionSource {
+  readonly file: string;
+  readonly text: string;
 }
 
 export interface ContributionKind {
@@ -64,7 +70,10 @@ export interface ContributionKind {
   /** Why the script refuses an import of a contribution file; undefined lets it through. */
   readonly refuseImport?: (imported: ContributionImport) => string | undefined;
   /** The errors of the kind's own rules, each naming its file. */
-  readonly check?: (contributions: readonly Contribution[]) => readonly string[];
+  readonly check?: (
+    contributions: readonly Contribution[],
+    sources: readonly ContributionSource[]
+  ) => readonly string[];
   /** The parts of the modules the kind writes, from its contributions in index order. */
   readonly render?: (contributions: readonly Contribution[]) => readonly GeneratedPart[];
   /** The lines the kind adds to `--print-sets`. */
