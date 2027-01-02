@@ -24,7 +24,7 @@ import (
 func (w *workflowRuntime) scheduleTaskWaits(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) error {
 	for _, taskWait := range snapshot.TaskWaits() {
 		attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
-		if !taskWait.Current || !found {
+		if !taskWait.Current || !found || !taskWait.WakeAt.After(w.clockNow()) {
 			continue
 		}
 		issue, due := snapshot.Issue, record.WaitDue{ID: taskWait.ID}
