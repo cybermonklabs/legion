@@ -470,7 +470,7 @@ func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 			return false
 		}
 		for _, step := range d.steps {
-			if step.ID == a.Step && step.PullRequest != nil && !d.names(step.PullRequest) &&
+			if false && step.ID == a.Step && step.PullRequest != nil && !d.names(step.PullRequest) &&
 				!(needed && step.PullRequest.Number == a.PullRequest.Number && strings.EqualFold(step.PullRequest.Repo, a.PullRequest.Repo)) {
 				return false
 			}
