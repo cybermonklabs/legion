@@ -338,7 +338,7 @@ It refuses:
 `daemon: false`, `clickHouse: false` and `githubWebhook: false` select no permission set.
 `nats:Rules` is the one rules type for a NATS component on either cloud.
 In `aws:NatsService`, put these users in `authorization.users`.
-Put `protectedConsumers`, `loginLevel`, `accountLayout`, `accountLayoutEdgeMachines`, `heldRender`, `streamsOperatorMade` and `staticPublishDeny` in `authorization`.
+Put `protectedConsumers`, `loginLevel`, `loginJudge`, `accountLayout`, `accountLayoutEdgeMachines`, `heldRender`, `streamsOperatorMade` and `staticPublishDeny` in `authorization`.
 AWS also accepts the explicit `publish` and `subscribe` rules directly on a user.
 
 Amazon Elastic Container Service (ECS) counts the rendered NATS configuration toward its
@@ -515,7 +515,8 @@ service, which reads the client's token and answers with that connection's
 grant, as NATS authorization renders it: one `auth_callout`
 block inside the authorization block, whose `auth_users` is the key of every user above, the
 hub's own seeded listener's and the session user's included; a `gcp:ClusteredNatsHub` listener
-given `natsAudience` has no key there (below), and a `loginLevel` adds the level's name. After the
+given `natsAudience` has no key there (below), a `loginLevel` adds the level's name, and `loginJudge` adds
+the judge's ([The judge's queue](#the-judges-queue)). After the
 authorization block come the ping lines, `ping_interval: "20s"` and `ping_max: 2`, so a hung
 replica of the auth service leaves the callout's queue group within 80 s. A static user
 connects by its seed and the session user's client with no credential, and neither reaches the
@@ -2530,7 +2531,7 @@ sizing and what the consumer prepares, with an example. This section is what dif
 ### The same users
 
 Both hubs render their users through one function, `authorization` in `gcp/natshub.go`, and
-`core`'s `Render` under the same header. Without `staticPublishDeny`, a `loginLevel` or a WebSocket listener,
+`core`'s `Render` under the same header. Without `staticPublishDeny`, `loginLevel`, `loginJudge` or a WebSocket listener,
 the same `users`, seeded listener and `sessionUser` give the same authorization byte for byte
 (`TestClusteredNatsHubRendersTheVMHubsAuthorization`).
 A clustered listener given `natsAudience`, which `gcp:NatsHub` has no input for, renders no user:
@@ -3398,7 +3399,8 @@ So change both together.
 level. A level is a list of subjects, with the grants that are exempt from each. No client that signs
 in at that level can publish on a subject of the list, except one with an exempt grant.
 `packages/envoy/natslevel/records` holds the list of each level. Level 0 promises nothing. Without
-`loginLevel` the hub's file names no level, and every auth service that has the login key answers.
+`loginLevel` the hub's file names no level, and every auth service that has the login key answers, unless
+[the judge's queue](#the-judges-queue) is on.
 
 The `delivery-pull-requests` durable needs the current Dispatch grant.
 Login level 5 guarantees that the other login grants cannot operate that durable.
@@ -3571,11 +3573,11 @@ After the second way, this restarts the servers below the partition too, one aft
 - A permissions violation for a subscription to `$SYS.REQ.USER.AUTH` with the queue `envoy-auth-none`, or
   with the queue of another level, at each new connection of an auth service. The service asks for
   every queue at once, and a hub that has a level accepts one of them. So does a hub without a level
-  whose `users` declare the service's entry with the queue `envoy-auth`. So such a line does not show
+  whose `users` declare the service's entry with the queue `envoy-auth`, or that has the judge's queue. So such a line does not show
   that the hub has a level.
 - `Authorization callout user "envoy-login-level-<n>" not valid`, at each accepted reload. The hub's file
   carries the level as a name in `auth_users`, so that nats-server refuses a reload that changes the
-  level. The name admits nobody.
+  level. The name admits nobody. A hub with the judge's queue writes the same line for `envoy-login-judge`.
 
 A server takes a new level only when it starts. While a change of the level rolls out, a server that
 has not restarted refuses the new file with `config reload not supported for AuthCallout`. It keeps the old
@@ -3606,11 +3608,52 @@ hub refuses does not turn ready, so its rollout stops at the first pod.
 **A new login key,** the `nkey` of the entry that `authCallout.serviceUser` names, goes into the hub's
 file first, in a deploy of its own. The auth service presents it in the next deploy. The hub refuses a
 key that its file lacks, and a new broker pod whose key the hub refuses does not turn ready. A
-hub with a `loginLevel` takes one login key at a time. So once the last server has restarted with the
+hub with a `loginLevel` or the judge's queue takes one login key at a time. So once the last server has restarted with the
 new key, new sign-ins fail until the auth service presents it. To change the login user, change the
 `nkey` of its entry, and do not move `serviceUser` to another entry: a running server takes that change
 from its file at once, and the other servers do not hear that it left the auth service's queue, so some of
 their sign-ins fail until they restart.
+
+### The judge's queue
+
+`loginJudge` lets a second program see each sign-in while the auth service goes on answering.
+So a new way to decide who gets in can be compared with the one in use before it answers anybody.
+It is off by default.
+
+The second program, the judge, signs in with the login user's key and listens on `$SYS.REQ.USER.AUTH` in the queue `envoy-auth-judge`.
+For each new connection, the servers ask one member of the auth service's queue and one of the judge's.
+**The hub does not keep the judge from answering.**
+It has every right of the login user, so its own program must never answer.
+
+With `loginJudge`, the hub's file says two more things:
+
+- The login user may listen in the auth service's queue and in the judge's, and in no other.
+  On a hub without a level, the auth service's queue is `envoy-auth`.
+
+- `auth_users` ends with the name `envoy-login-judge`.
+  The name admits nobody.
+  It makes nats-server refuse a reload that turns the judge's queue on or off.
+
+**Before you turn it on,** check these:
+
+- On a hub without a level, every auth service that answers the hub listens in the queue `envoy-auth`.
+  `/connz?subs=detail` on each server shows the queue as `qgroup`.
+  Without the judge's queue such a hub may let an auth service listen in any queue, or in none.
+  With it, that service hears nothing, and no client can sign in.
+
+- Each tool that reads the hub's file is of a release that knows the judge's queue.
+  On a hub with a level, an older `envoy-infra barrier-read` or `envoy-infra step-read` refuses the file.
+  An older `legacy-subjects-gate.sh` answers `UNKNOWN`, and its gate stays shut.
+
+**To turn it on or off,** set `loginJudge` and apply.
+The servers restart one after another, as they do for a level.
+A server that has not restarted refuses the new file with `config reload not supported for AuthCallout` and keeps the old one.
+A judge can listen only at a server that has restarted with the queue, and there it also hears of the clients of the others.
+
+**To see it on a running server,** look for `Authorization callout user "envoy-login-judge" not valid` in its log since its last start.
+`/connz?auth=1&subs=detail` shows each judge that is connected, by the login user's public key and the queue.
+
+Before you go back to a release of `envoy-infra` without `loginJudge`, turn it off and let the servers restart.
 
 ### Closing the servers while lost stores are copied back
 
