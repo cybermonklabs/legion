@@ -61,7 +61,7 @@
       "type": "string"
     },
     "muted": {
-      "description": "On a reply row, whether the caller muted the thread: a muted thread stays dismissed and read through later writes until it is unmuted or put back in the Inbox. An agent row carries none.",
+      "description": "Whether the caller muted the thread, or on an agent row the conversation: a muted thread stays dismissed and read through later writes, and a muted conversation while its agent replies, until it is unmuted or put back in the Inbox.",
       "type": "boolean"
     },
     "priority": {

@@ -6,6 +6,12 @@
         "boolean"
       ]
     },
+    "muted": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
     "newest_reply": {
       "type": [
         "null",

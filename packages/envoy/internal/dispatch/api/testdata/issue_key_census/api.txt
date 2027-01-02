@@ -73,6 +73,7 @@ inbox.marksPatchV2Input set.dismissed none
 inbox.marksPatchV2Input set.dismissed_through none
 inbox.marksPatchV2Input set.read_through none
 inbox.messageMarkV2Input dismissed none
+inbox.messageMarkV2Input muted none
 inbox.messageMarkV2Input newest_reply none
 inbox.messageMarkV2Input unread_replies[] none
 inbox.threadMarkV2Input dismissed none
