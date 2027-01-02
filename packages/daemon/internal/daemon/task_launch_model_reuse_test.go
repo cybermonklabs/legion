@@ -1214,7 +1214,7 @@ func TestImportedSessionSurvivesARefusedStart(t *testing.T) {
 		{name: "repository role first start", resume: true, servedType: "testing", answeredModel: model},
 		{name: "repository role retries after refusal", refusals: 1, resume: true, servedType: "testing", answeredModel: model},
 		{name: "repository role retries after two refusals", refusals: 2, resume: true, servedType: "testing", answeredModel: model},
-		{name: "repository role after a different applied process", applied: true, servedType: "testing", answeredModel: model},
+		{name: "repository role after another process that took no task", applied: true, resume: true, servedType: "testing", answeredModel: model},
 		{name: "repository role changed", servedType: "implementation", answeredModel: model},
 		{name: "repository role lacks evidence", answeredModel: model},
 		{name: "repository role model changed", servedType: "testing", answeredModel: "test-provider/old-model"},
@@ -1302,6 +1302,163 @@ func TestImportedSessionSurvivesARefusedStart(t *testing.T) {
 			}
 			if got, want := starts[0].Spec.ResumeSessionID, tc.resume; (got == session) != want {
 				t.Fatalf("resumed %q, want reuse of %q: %t", got, session, want)
+			}
+		})
+	}
+}
+
+type untypedResumeSpecs struct{ reuseModelSpecs }
+
+func (s untypedResumeSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	if _, found := taskLaunchFrom(ctx); found {
+		return s.reuseModelSpecs.SpawnSpec(ctx, c)
+	}
+	repo, err := ghrepo.Parse("the issue repository", pacedLaunchRepo)
+	return runtime.SpawnSpec{Model: s.models[0], Backend: runtime.BackendOmp, Repository: repo}, err
+}
+
+// The pause of the move to the new daemon stops an imported worker; the resume after it starts the same conversation
+// again with no task, so the new process records no role type. The task start that follows must keep that
+// conversation when the old release's archive proves its type: the served entry's step, or the one unsent step
+// of a first start that served nothing. Work served or another task taken since the import proves nothing.
+func TestAnImportedSessionKeepsItsConversationAfterAnUntypedResume(t *testing.T) {
+	t.Parallel()
+	const role claim.Role = "checker"
+	const model = "test-provider/model"
+	session := "ses-" + string(role)
+	for _, tc := range []struct {
+		name                 string
+		plan, firstStart     bool
+		keep, servedSince    bool
+		tookAnother          bool
+		servedType, openType string
+	}{
+		{name: "a repository role resumed after its served entry", keep: true, servedType: "testing"},
+		{name: "a plan role that attests resumed after its served entry", plan: true, keep: true, servedType: "testing"},
+		{name: "a first start that served nothing", firstStart: true, keep: true, openType: "testing"},
+		{name: "a plan role's first start that served nothing", plan: true, firstStart: true, keep: true, openType: "testing"},
+		{name: "a first start whose unsent step is of another type", firstStart: true, openType: "implementation"},
+		{name: "a served entry of another type", servedType: "implementation"},
+		{name: "a plan role whose type changed", plan: true, servedType: "implementation"},
+		{name: "work served since the import", servedSince: true, servedType: "testing"},
+		{name: "another task taken since the import", tookAnother: true, servedType: "testing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := dispatch.WorkflowTask{ID: "build", Role: string(role), Repository: pacedLaunchRepo}
+			if tc.plan {
+				task.Type, task.Model, task.RolePrompt, task.Attests = "testing", model, new("Read the evidence."), []string{"change"}
+			}
+			p := &importedStart{pacedLaunchRig: newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) {
+				a := &s.Attempts[0]
+				a.Task, a.PlanID, a.PlanVersion = "build", importUUID(bootStoreImportID, "plan"), 1
+			}), worker: mustClaimToken(t, custodyTestIssue, role)}
+			p.sup.deps.TaskSessionOwed = p.st.TaskSessionOwed
+			p.sup.deps.DeliveryWaits = func(supervise.Claim, bool, string) error {
+				return errors.New("the task the earlier release queued waits for its launch")
+			}
+			team := p.dispatch.snapshot.Attempts[0].TeamRun
+			recordImportedQueuedStart(t, p.st, p.worker, role, team)
+			p.queued = supervise.Delivery{ID: bootStoreQueuedDelivery, Task: "Check the evidence.", Role: role,
+				Generation: 1, Entry: 7, PlanTask: task.ID, QueuedAt: time.Now().UTC().Add(-time.Minute)}
+			held := supervise.Claim{
+				Token: p.worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue, Role: role, Pending: &p.queued,
+				State: supervise.StateQueued, Generation: 1, Session: session, SessionFile: "/sessions/old.jsonl", AnsweredModel: model,
+				SessionRun: supervise.SessionRun{WorkerModel: model, Backend: runtime.BackendOmp, Role: role},
+			}
+			if tc.servedSince {
+				held.ServingGeneration, held.ServedEntry = 1, 6
+			}
+			p.sup.deps.Specs = untypedResumeSpecs{reuseModelSpecs{specs{
+				models: []string{model},
+				repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+					return []stepplan.PlanRole{{Name: string(role), Type: stepplan.TypeTesting, Model: model}}, nil
+				},
+			}}}
+			if _, err := p.st.PutClaimAndDelivery(t.Context(), held, p.queued); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.sup.restore(t.Context(), []supervise.Claim{held}); err != nil {
+				t.Fatal(err)
+			}
+			p.conns.Register(p.worker, fake.NewConn())
+			served, runs := `"serving_generation":1,"served_entry":5`, fmt.Sprintf(
+				`{"generation":1,"task":"build","kind":"step","place":1,"starts":1,"entry":5,"claim":%q,"role":"checker","run":"ended","plan_version":1,"record":{"type":%q}},
+				{"generation":1,"task":"build","kind":"step","place":1,"starts":2,"entry":7,"claim":%[1]q,"role":"checker","run":"open","plan_version":1,"record":{"id":%[3]q}}`,
+				string(p.worker), tc.servedType, custodyTestAttempt)
+			if tc.firstStart {
+				served, runs = `"serving_generation":0,"served_entry":0`, fmt.Sprintf(
+					`{"generation":1,"task":"build","kind":"step","place":1,"starts":1,"entry":7,"claim":%q,"role":"checker","run":"open","plan_version":1,"record":{"id":%q,"type":%q}}`,
+					string(p.worker), custodyTestAttempt, tc.openType)
+			}
+			legacy := fmt.Sprintf(`{"plan_versions":[{"generation":1,"version":1,"source":"owner","artifact_id":"plan"}],
+				"claims":[{"token":%[1]q,"role":"checker","state":"queued","session":%[2]q,"generation":1,%[3]s}],
+				"runs":[%[4]s],
+				"deliveries":[{"claim_token":%[1]q,"delivery_id":%[5]q,"generation":1,"entry":7,"role":"checker","plan_task":"build","queued_at":%[6]q}]}`,
+				string(p.worker), session, served, runs, p.queued.ID, p.queued.QueuedAt.Format(time.RFC3339Nano))
+			payload := fmt.Sprintf(`{"import_id":%q,"attempts":[{"id":%q,"task":"build","team_run":%q,"current":true,"plan_version":1,"role":"checker"}]}`,
+				bootStoreImportID, custodyTestAttempt, team)
+			if _, err := p.st.Pool().Exec(t.Context(), `update task_workflow_imports set legacy = $2::jsonb, payload = $3::jsonb where issue = $1`,
+				custodyTestIssue, legacy, payload); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+				t.Fatal(err)
+			}
+			machine := p.machine()
+			if err := machine.Handle(p.ctx, supervise.RequestSpawn{Claim: p.worker}); err != nil {
+				t.Fatal(err)
+			}
+			p.sayReady(p.worker, machine)
+			resumed := machine.Claim()
+			if resumes := p.rt.CallsOf("Resume"); len(resumes) != 1 || resumes[0].Spec.ResumeSessionID != session || resumes[0].Spec.RoleType != "" ||
+				resumed.Generation != 2 || resumed.Session != session || resumed.SessionRun.RoleType != "" || resumed.Locator == nil ||
+				resumed.Pending == nil || resumed.Pending.ID != p.queued.ID || !resumed.Pending.DeliveredAt.IsZero() {
+				t.Fatalf("the resume after the pause must start %q again with no role type and keep the queued task unsent: %d resumes, %+v",
+					session, len(resumes), resumed)
+			}
+			if tc.tookAnother {
+				if _, err := p.st.Pool().Exec(t.Context(), `insert into task_agent_launches
+					(issue, task_key, attempt, launch, team_run, claim_token, session, process_generation, ended_at)
+					values ($1, 'other', gen_random_uuid(), 1, $2::uuid, $3, $4, 2, now())`, custodyTestIssue, team, string(p.worker), session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.deliverSettled()
+			p.machine().Wait()
+			if tc.keep {
+				testwait.Eventually(t, "the task to bind the resumed conversation", func() bool {
+					launch, found, err := p.st.LatestTaskLaunch(t.Context(), p.issue, p.task, custodyTestAttempt)
+					return err == nil && found && launch.Claim == p.worker && launch.Session == session && launch.ProcessGeneration == 2
+				})
+			} else {
+				testwait.Eventually(t, "the task to start a fresh session of the imported worker", func() bool {
+					launch, found, err := p.st.LatestTaskLaunch(t.Context(), p.issue, p.task, custodyTestAttempt)
+					return err == nil && found && launch.Claim == p.worker && len(p.rt.CallsOf("Spawn")) == 1
+				})
+			}
+			p.machine().Wait()
+			spawns, stops := p.rt.CallsOf("Spawn"), p.rt.CallsOf("Stop")
+			if tc.keep && (len(spawns) != 0 || len(stops) != 0 || p.stored().Session != session) {
+				t.Fatalf("the task replaced the resumed conversation %q: %d spawns, %d stops, session %q", session, len(spawns), len(stops), p.stored().Session)
+			}
+			if tc.keep {
+				const wantType = "testing"
+				p.dispatch.mu.Lock()
+				sent := slices.Clone(p.dispatch.sent)
+				p.dispatch.mu.Unlock()
+				for _, b := range sent {
+					if b.RoleType != wantType {
+						t.Fatalf("the kept conversation's task binding names role type %q, want the task's own %q", b.RoleType, wantType)
+					}
+				}
+				if resumes, recorded := p.rt.CallsOf("Resume"), p.stored().SessionRun.RoleType; len(resumes) != 1 || recorded != "" && recorded != wantType {
+					t.Fatalf("the kept conversation started %d processes and records role type %q, want the one resume and %q or none",
+						len(resumes), recorded, wantType)
+				}
+			}
+			if !tc.keep && (len(spawns) != 1 || spawns[0].Spec.ResumeSessionID != "" || p.launch().Claim != p.worker) {
+				t.Fatalf("the task kept a conversation the archive does not prove, or left the imported worker: %d spawns, launch claim %s",
+					len(spawns), p.launch().Claim)
 			}
 		})
 	}
@@ -1442,6 +1599,41 @@ func TestRetainedRoleTypeComesFromTheOriginalServedEntry(t *testing.T) {
 		{name: "another conversation cannot use archived proof", change: func(_ *legacyTaskWorkflow, c *supervise.Claim) {
 			c.Session = "unrelated"
 		}},
+		{name: "work the current claim served since the import proves nothing", change: func(_ *legacyTaskWorkflow, c *supervise.Claim) {
+			c.ServingGeneration, c.ServedEntry = 7, 6
+		}},
+		{name: "the served entry the import kept still proves the type", want: []string{"testing"}, change: func(_ *legacyTaskWorkflow, c *supervise.Claim) {
+			c.ServingGeneration, c.ServedEntry = 7, 5
+		}},
+		{name: "a second row of the claim proves nothing", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			s.Claims = append(s.Claims, s.Claims[0])
+		}},
+		{name: "a first start that served nothing is typed by its one unsent step", want: []string{"review"}, change: firstStartServedNothing},
+		{name: "a first start's step that was sent proves nothing", change: func(s *legacyTaskWorkflow, c *supervise.Claim) {
+			firstStartServedNothing(s, c)
+			s.Deliveries[0].DeliveredAt = new(time.Now())
+		}},
+		{name: "a first start with two queued steps proves nothing", change: func(s *legacyTaskWorkflow, c *supervise.Claim) {
+			firstStartServedNothing(s, c)
+			s.Deliveries = append(s.Deliveries, s.Deliveries[0])
+		}},
+		{name: "news queued to a first start proves nothing", change: func(s *legacyTaskWorkflow, c *supervise.Claim) {
+			firstStartServedNothing(s, c)
+			s.Deliveries[0].NewsOnly = true
+		}},
+		{name: "a first start with no open step proves nothing", change: func(s *legacyTaskWorkflow, c *supervise.Claim) {
+			firstStartServedNothing(s, c)
+			s.Runs[1].State = "ended"
+		}},
+		{name: "a first start that served another role's entry proves nothing", change: func(s *legacyTaskWorkflow, c *supervise.Claim) {
+			firstStartServedNothing(s, c)
+			s.Claims[0].RoleEntries = map[string]struct {
+				Served int64 `json:"served"`
+			}{"other-role": {Served: 3}}
+		}},
+		{name: "half a served entry proves nothing", change: func(s *legacyTaskWorkflow, _ *supervise.Claim) {
+			s.Claims[0].ServedEntry = 0
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var source legacyTaskWorkflow
@@ -1457,6 +1649,11 @@ func TestRetainedRoleTypeComesFromTheOriginalServedEntry(t *testing.T) {
 			}
 		})
 	}
+}
+
+func firstStartServedNothing(s *legacyTaskWorkflow, _ *supervise.Claim) {
+	s.Claims[0].ServingGeneration, s.Claims[0].ServedEntry = 0, 0
+	s.Deliveries = []store.LegacyTaskDelivery{{Claim: "worker", ID: "queued-step", Generation: 7, Entry: 6}}
 }
 
 func TestImportedRoleTypeOnlyUsesItsOwnDeliveryBinding(t *testing.T) {
