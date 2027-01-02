@@ -36,7 +36,7 @@ var Groups = routing.Declare(Operations, routing.Operation[GroupsInput, GroupsAn
 	},
 	Policy: recordList("groups", GroupPaging, routing.Policy{
 		Caller: signedIn, Sight: routing.SightOpenOnly, Read: noHistory,
-		Internal: routing.InternalAddress{Programs: []routing.Program{routing.MergeBotCheck}},
+		Programs: []routing.Program{routing.MergeBotCheck},
 		Refusals: []apicode.Refusal{valueInvalid, repositoryInvalid, dayInvalid, unconfigured, dayNotKept},
 	}),
 	Answers: routing.AnswerForm{Also: []routing.StatusBody{{Status: http.StatusNotFound}, {Status: http.StatusGone}}},

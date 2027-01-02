@@ -63,7 +63,7 @@ func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.Stagings
 	if err != nil {
 		return nil, err
 	}
-	page, err := mergebotops.StagingPaging.Open(in.Address(), in.Limit)
+	page, err := mergebotops.StagingPaging.Open(in.Page())
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +105,7 @@ func (h mergeBotHandlers) groups(ctx context.Context, in *mergebotops.GroupsInpu
 	if refused := mergeBotDayNotKept(day, s.Clock().Now()); refused != nil {
 		return nil, refused
 	}
-	page, err := mergebotops.GroupPaging.Open(in.Address(), in.Limit)
+	page, err := mergebotops.GroupPaging.Open(in.Page())
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func (h mergeBotHandlers) journal(ctx context.Context, in *mergebotops.JournalIn
 	if err != nil {
 		return nil, err
 	}
-	page, err := mergebotops.JournalPaging.Open(in.Address(), in.Limit)
+	page, err := mergebotops.JournalPaging.Open(in.Page())
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +169,7 @@ func (h mergeBotHandlers) targetReports(ctx context.Context, in *mergebotops.Tar
 	if err != nil {
 		return nil, err
 	}
-	page, err := mergebotops.TargetReportPaging.Open(in.Address(), in.Limit)
+	page, err := mergebotops.TargetReportPaging.Open(in.Page())
 	if err != nil {
 		return nil, err
 	}
