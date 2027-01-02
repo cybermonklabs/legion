@@ -30,7 +30,7 @@ function standsRightUnder(above: Written, node: Written, parent: Parent, state: 
     parent.type === "listItem" &&
     !parent.spread &&
     above.type === "paragraph" &&
-    above.children.length > 0 &&
+    Boolean(above.children?.length) &&
     nonInterruptingSublistJoin(above, node, parent, state) !== 1
   );
 }

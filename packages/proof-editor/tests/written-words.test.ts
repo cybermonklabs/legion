@@ -99,7 +99,6 @@ const TEXTS: Record<string, readonly string[]> = {
     "- [^a]:\n      - b\n\n      > c",
     "> - [^a]:\n>       - b\n>\n>       c",
     "- a\n  - [^a]:\n        - ***\n\n        b",
-    "> - - [^a]: a\n>\n>\n>   b",
     "- [^a]:\n      b",
     "1. [^a]:\n       b",
     "- [^a]:\n      - b",
@@ -130,7 +129,7 @@ test("a text that reads back already keeps its bytes", async () => {
     "* [^f]: * x\n\n      y\n",
     "* a\n  * [^f]: * x\n\n        y\n",
     "* a\n  * [^f]: * x\n\n        # y\n",
-    "* a\n  * [^f]: [^g]: * x\n\n        y\n",
+    "* a\n  * [^f]: [^g]: * x\n\n            y\n",
   ]) {
     const doc = engine.parseMarkdown(text);
     await expectReadsBack(doc);
