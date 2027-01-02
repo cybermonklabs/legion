@@ -36,17 +36,28 @@ const (
 
 type provenWrite struct{ sent, answered, stored time.Time }
 
+// betweenStarts is the life of the server whose start a second one followed.
+type betweenStarts struct{ from, until, through time.Time }
+
 type failoverLog struct {
 	proven       []provenWrite
 	through      time.Time
 	serverAfter  *time.Time
 	acceptedFrom *time.Time
+	between      *betweenStarts
 }
 
 func (l *failoverLog) prove(w journalWrite, stored time.Time) {
 	l.proven = append(l.proven, provenWrite{sent: w.Sent, answered: w.Answered, stored: stored})
-	if (l.serverAfter == nil || stored.Before(*l.serverAfter)) && w.Sent.After(l.through) {
-		l.through = w.Sent
+	through := &l.through
+	if l.serverAfter != nil && !stored.Before(*l.serverAfter) {
+		if l.between == nil || !stored.Before(l.between.until) {
+			return
+		}
+		through = &l.between.through
+	}
+	if w.Sent.After(*through) {
+		*through = w.Sent
 	}
 }
 
@@ -55,6 +66,9 @@ func (l *failoverLog) settled(w journalWrite) bool {
 }
 
 func (l *failoverLog) fresh(w journalWrite) bool {
+	if b := l.between; b != nil && !w.Sent.Before(b.from) && !w.Answered.After(b.through) {
+		return true
+	}
 	return l.acceptedFrom != nil && !w.Sent.Before(*l.acceptedFrom)
 }
 

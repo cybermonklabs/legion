@@ -193,6 +193,7 @@ type failoverRecord struct {
 	JournalCut    int             `json:"journal_cut_lines"`
 	JournalError  string          `json:"journal_error,omitempty"`
 	Moments       failoverMoments `json:"moments"`
+	SecondStart   *time.Time      `json:"second_start,omitempty"`
 	MatchedServer *time.Time      `json:"matched_server_started"`
 	Match         *matchResult    `json:"match"`
 	MatchError    string          `json:"match_error,omitempty"`
@@ -234,31 +235,41 @@ func (r *failoverRecord) loadAfterEnded() time.Time {
 }
 
 func (r *failoverRecord) restarted() string {
-	starts := r.Times.starts()
-	if at := r.MatchedServer; at != nil && len(starts) > 0 && !slices.ContainsFunc(starts, at.Equal) {
-		starts = append(starts, *at)
+	starts, known := r.Times.starts(), 1
+	if r.Times.secondStart() != nil {
+		known = 2
+	}
+	if at := r.MatchedServer; at != nil && len(starts) > 0 && !slices.ContainsFunc(starts, func(s databaseStart) bool { return s.Started.Equal(*at) }) {
+		starts = append(starts, databaseStart{Started: *at})
 	}
 	direct, proxied := r.Times.Direct, r.Times.Proxied
 	old := later(direct.LastOld, proxied.LastOld)
 	switch {
-	case len(starts) > 1:
+	case len(starts) > known:
 		return fmt.Sprintf("the database started %d times between the failover and the match, so its rows do not tell what the failover itself lost", len(starts))
 	case direct.FirstNew == nil:
 	case proxied.FirstNew == nil:
 		return "no connection through the Auth Proxy reached the new server"
 	case old != nil && (old.After(*direct.FirstNew) || old.After(*proxied.FirstNew)):
 		return "the old server answered a probe that was sent after the new server had answered one"
+	case known == 2 && starts[0].Asked.After(starts[1].Started):
+		return "the server of the first start answered a probe that was sent after the second start"
 	}
 	return ""
 }
 
 func (r *failoverRecord) proof() *failoverLog {
 	proof := &failoverLog{}
-	if starts := r.Times.starts(); len(starts) > 0 {
-		proof.serverAfter = &starts[0]
+	starts := r.Times.starts()
+	if len(starts) == 0 {
+		return proof
 	}
-	if back := r.Times.Direct.Accepted; back != nil && r.restarted() == "" {
-		proof.acceptedFrom = &back.Answered
+	proof.serverAfter = &starts[0].Started
+	if r.Times.Direct.Accepted != nil && r.restarted() == "" {
+		proof.acceptedFrom = &starts[len(starts)-1].Answered
+		if len(starts) == 2 {
+			proof.between = &betweenStarts{from: starts[0].Answered, until: starts[1].Started}
+		}
 	}
 	return proof
 }
@@ -292,6 +303,26 @@ func (r *failoverRecord) judge() {
 	}
 	if why := r.restarted(); why != "" {
 		unjudged("%s", why)
+	}
+	r.SecondStart = nil
+	if second := r.Times.secondStart(); second != nil {
+		r.SecondStart = &second.Started
+	}
+	for _, path := range r.Times.paths() {
+		if path.WindowEndError != "" {
+			unjudged("%s could not be read at the end of the window: %s", path.name, withheld(path.WindowEndError, "window_end_error"))
+		}
+		if path.Before != nil && path.WindowEnd != nil && path.Before.Started.Equal(path.WindowEnd.Started) {
+			unjudged("%s is still the server that started at %s: the failover did not change its start time", path.name, path.Before.Started.Format(time.RFC3339Nano))
+		}
+		for _, read := range []*databaseServer{path.Before, path.FirstGood, path.WindowEnd} {
+			if read != nil && read.Database != failoverDatabase {
+				unjudged("%s was %q and not %s at %s", path.name, read.Database, failoverDatabase, clockText(read.Read))
+			}
+			if read != nil && read.SynchronousCommit == "off" {
+				unjudged("%s had synchronous_commit off at %s, so PostgreSQL could lose a write that it had acknowledged", path.name, clockText(read.Read))
+			}
+		}
 	}
 	switch {
 	case r.Times.OperationError != "":
@@ -522,6 +553,29 @@ func (r *failoverRecord) timesTable(line func(string, ...any)) {
 		}
 	}
 	line("")
+	r.readingsTable(line)
+}
+
+func (r *failoverRecord) readingsTable(line func(string, ...any)) {
+	line("| Database server | Read at | pg_postmaster_start_time() | pg_is_in_recovery() | current_database() | synchronous_commit | System identifier |")
+	line("| --- | --- | --- | --- | --- | --- | --- |")
+	for _, path := range r.Times.paths() {
+		for _, at := range []struct {
+			when string
+			read *databaseServer
+		}{{"before the failover", path.Before}, {"at the first good answer after it", path.FirstGood}, {"at the end of the window", path.WindowEnd}} {
+			if s := at.read; s == nil {
+				line("| %s, %s | not read | | | | | |", path.name, at.when)
+			} else {
+				line("| %s, %s | %s | %s | %t | %s | %s | %s |", path.name, at.when, clockText(s.Read), s.Started.Format(time.RFC3339Nano), s.InRecovery, s.Database, s.SynchronousCommit, s.SystemIdentifier)
+			}
+		}
+	}
+	line("")
+	if second := r.SecondStart; second != nil {
+		line("PostgreSQL started a second time at %s, %s after its first start in the failover. Cloud SQL can start it twice in one operation, so this is no fault.\n",
+			clockText(*second), tenths(second.Sub(r.Times.starts()[0].Started)))
+	}
 }
 
 func (r *failoverRecord) countsTable(line func(string, ...any)) {

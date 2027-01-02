@@ -682,6 +682,91 @@ func TestAScheduledFailoverRunShowsAServerThatFailsAgainWithinItsWindow(t *testi
 	}
 }
 
+type databaseRead struct {
+	Started    time.Time `json:"started"`
+	InRecovery *bool     `json:"in_recovery"`
+	Database   string    `json:"database"`
+	Commit     string    `json:"synchronous_commit"`
+	System     string    `json:"system_identifier"`
+	Address    string    `json:"address"`
+}
+
+type databaseReads struct {
+	Before    databaseRead `json:"before"`
+	FirstGood databaseRead `json:"first_good"`
+	WindowEnd databaseRead `json:"window_end"`
+}
+
+func runReadingsDrill(t *testing.T, command func(localInstance, string) string, changes ...string) (status int, record *failoverRecord, reads []databaseReads) {
+	t.Helper()
+	phase := failoverPhase(t)
+	d, _, webs, load := stageFailoverDrill(t, phase)
+	out := filepath.Join(d.dir, "out")
+	args := d.run(t, out, webs, append(load, "-mix-hour", mixHourDay, "-duration", "90s")...)
+	given := func(name string) *string { return &args[slices.Index(args, name)+1] }
+	*given("-failover-command") = command(d.instance, *given("-failover-command"))
+	for i := 0; i < len(changes); i += 2 {
+		*given(changes[i]) = changes[i+1]
+	}
+	status, report, said := failoverLoadgen(t, args...)
+	phase("the run")
+	t.Logf("the run exited %d; it said:\n%s\nand reported:\n%s", status, said[max(0, len(said)-12000):], report)
+	text, err := os.ReadFile(filepath.Join(out, failoverRecordFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Times struct {
+			Direct  databaseReads `json:"direct"`
+			Proxied databaseReads `json:"proxied"`
+		} `json:"times"`
+	}
+	if err := json.Unmarshal(text, &saved); err != nil {
+		t.Fatal(err)
+	}
+	return status, readFailoverTestRecord(t, out), []databaseReads{saved.Times.Direct, saved.Times.Proxied}
+}
+
+//nolint:paralleltest // it measures times that another test's load on the machine would move.
+func TestAFailoverRunNamesASecondStartAsNoFault(t *testing.T) {
+	status, record, reads := runReadingsDrill(t, func(instance localInstance, failover string) string {
+		return failover + " && sleep 27 && " + instance.stopCommand("fast") + " && " + instance.startCommand()
+	}, "-wait", "60s")
+	if status != 0 || record.Verdict != failoverPassed {
+		t.Errorf("the run exited %d with %s (failed: %v, not judged: %v), want a pass", status, record.Verdict, record.Failures, record.Unjudged)
+	}
+	for i, path := range reads {
+		first, second := path.FirstGood.Started, path.WindowEnd.Started
+		if apart := second.Sub(first); !first.After(path.Before.Started) || apart < 27*time.Second || apart > failoverLimit {
+			t.Errorf("path %d: the server started at %s, %s and %s, want a new start at the first good answer and another 27 s or more after it", i, path.Before.Started, first, second)
+		}
+		for _, read := range []databaseRead{path.Before, path.FirstGood, path.WindowEnd} {
+			if read.InRecovery == nil || *read.InRecovery || read.Database != failoverDatabase || read.Commit != "on" || read.System == "" || read.System != reads[0].Before.System || read.Address != "127.0.0.1" {
+				t.Errorf("path %d reads %+v, want %s out of recovery with synchronous_commit on, on one system at 127.0.0.1", i, read, failoverDatabase)
+			}
+		}
+	}
+}
+
+//nolint:paralleltest // it measures times that another test's load on the machine would move.
+func TestAFailoverRunNamesAStartThatDidNotChange(t *testing.T) {
+	status, record, reads := runReadingsDrill(t, func(_ localInstance, failover string) string {
+		return failover[strings.Index(failover, "printf "):]
+	}, "-wait", "3s")
+	if status != failoverExitNotJudged || record.Verdict != failoverNotJudged || len(record.Failures) > 0 {
+		t.Errorf("the run exited %d with %s (failed: %v), want %d and no failure", status, record.Verdict, record.Failures, failoverExitNotJudged)
+	}
+	started := reads[0].Before.Started
+	if said := strings.Join(record.Unjudged, "\n"); started.IsZero() || strings.Count(said, started.Format(time.RFC3339Nano)) != len(reads) {
+		t.Errorf("the run is not judged for %q, want it to name the one start at %s for each path", said, started)
+	}
+	for i, path := range reads {
+		if !path.Before.Started.Equal(started) || !path.WindowEnd.Started.Equal(started) {
+			t.Errorf("path %d: the server started at %s before the failover and at %s by the end, want %s both times", i, path.Before.Started, path.WindowEnd.Started, started)
+		}
+	}
+}
+
 //nolint:paralleltest // it measures times that another test's load on the machine would move.
 func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
 	phase := failoverPhase(t)
