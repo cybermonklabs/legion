@@ -67,7 +67,7 @@ func lookup(ctx context.Context, x dispatchcli.Exec, step, ref, missing string) 
 		return ref, nil
 	}
 	var page dispatchwire.Page[issues.IssueAddress]
-	if _, err := x.Step(ctx, step, dispatchcli.StepInput{Query: issues.IssueRefQuery{Ref: ref}.Values()}, &page); err != nil {
+	if _, err := x.Step(ctx, step, dispatchcli.StepInput{Query: issues.ResolveQuery{Ref: ref}.Values()}, &page); err != nil {
 		return "", err
 	}
 	keys := make([]string, 0, len(page.Items))
