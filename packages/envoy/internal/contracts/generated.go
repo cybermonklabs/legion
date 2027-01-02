@@ -114,8 +114,8 @@ const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent a
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
 // notification stream and by every host that reads it. Generated from
-// DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
-// this window bounds, so the stream, the hosts and the dashboard read one number.
+// DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment says which repeats this
+// window drops, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = 259200000 * time.Millisecond
 
 // DeliveryAcceptWindowInterval is how long after an attempt opens Dispatch takes a session's
@@ -539,6 +539,7 @@ var DispatchEventTypes = []string{
 	"child.added",
 	"child.removed",
 	"child.status",
+	"comment.accepted",
 	"comment.anchor_refreshed",
 	"comment.answered",
 	"comment.created",
@@ -547,6 +548,7 @@ var DispatchEventTypes = []string{
 	"comment.edited",
 	"comment.reopened",
 	"comment.resolved",
+	"comment.withdrawn",
 	"controller.feed",
 	"decision.kept",
 	"deploy.recorded",
@@ -618,13 +620,26 @@ const DispatchWithheldEvent = "event.withheld"
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
 // the one such case where the job ended at the head: a run beside which the job recorded a result
-// of its own for the check. The other cases where it ended are the conclusions GitHub writes,
-// which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
+// of its own for the check. CheckCICasesEnded are all the cases where it ended: that one and the
+// conclusions GitHub writes, which a program asks cievidence for (Conclusion.Ended).
 // CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
 // be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
 // the lists the event's schema closes ci_case to; github.com/sjawhar/envoy/cicase says which list
 // a case is of.
 const CheckCICaseJobRecorded = "job_recorded"
+
+var CheckCICasesEnded = []string{
+	"success",
+	"failure",
+	"timed_out",
+	"action_required",
+	"startup_failure",
+	"stale",
+	"neutral",
+	"skipped",
+	"cancelled",
+	"job_recorded",
+}
 
 var CheckCICasesNotEnded = []string{
 	"not_completed",
@@ -976,12 +991,12 @@ func AllowsDispatchTiming(method, route string) bool {
 	switch method {
 	case "GET":
 		switch route {
-		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages/{id}", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
+		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/artifacts/{id}/comments", "/api/v2/agents/{session_id}/comments":
 			return true
 		}
 	case "POST":
 		switch route {
-		case "/api/v1/agents/{session_id}/messages", "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments":
+		case "/api/v2/agents/{session_id}/comments", "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments":
 			return true
 		}
 	}
@@ -1463,10 +1478,6 @@ func GithubResourceSubject(owner string, repo string, resourceType string, resou
 
 const GhostWisprTopicPrefix = "notifications.ghostwispr."
 
-func GhostWisprSubject(sessionId string, kind string) string {
-	return GhostWisprTopicPrefix + sessionId + "." + kind
-}
-
 // AgentStreamSubjectPrefix roots the live agent conversation stream. Generated from
 // AGENT_STREAM_SUBJECT_PREFIX in packages/contracts so the session that publishes its own turns
 // and the Dispatch relay that forwards them to a browser cannot drift apart. It sits outside
@@ -1530,8 +1541,4 @@ func AgentStreamFramesSubject(sessionID string) string {
 
 func AgentStreamControlSubject(sessionID string) string {
 	return AgentStreamSubjectPrefix + sessionID + ".control"
-}
-
-func WhatsappSubject(phone, jid, kind string) string {
-	return "notifications.whatsapp." + phone + "." + jid + "." + kind
 }

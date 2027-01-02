@@ -22,6 +22,8 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	// own token.
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
 	"POST /api/v2/messages/{id}/replies",
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
+	"POST /api/v2/comments/{id}/direct-replies",
 })
 
 var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidator", map[string]bool{
@@ -39,6 +41,12 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/broadcasts":                   {postCall: postCall{succeeds: true, body: map[string]any{"body": "To everyone.", "delivery": "btw", "session_ids": []string{"s1"}}}},
 	"POST /api/v2/comments/{id}/replies":        {postCall: v1PostCall("POST /api/v1/comments/{id}/reply")},
 	"POST /api/v2/messages/{id}/replies":        {postCall: v1PostCall("POST /api/v1/messages/{id}/reply")},
+	"POST /api/v2/agents/{session_id}/comments": {postCall: postCall{succeeds: true, body: map[string]any{"body": "A direct post.", "delivery": "btw"}}},
+	"POST /api/v2/comments/{id}/direct-replies": {
+		postCall: postCall{succeeds: true, session: true, body: map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Answered directly."}},
+		id: func(f everyKindFixture) string { return f.message },
+	},
 	"POST /api/v2/issues/{key}/notice-comments": {
 		postCall: postCall{succeeds: true, body: map[string]any{
 			"body":  "A notice whose node names its project.\n\n<!-- legion-outbox:7 -->",
@@ -109,7 +117,11 @@ func refusalWithoutHeader(name string) func(*testing.T, *testserver.RouteTour, t
 
 func refusalSuccessorsPending(t *testing.T, tour *testserver.RouteTour, _ testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
-	testcleanup.Add(t, tour.Listener.HoldSuccessors(apitest.TourRecipient))
+	reads := func(pending bool) {
+		tour.Set(t, sidebyside.State{Successors: &sidebyside.Successors{Session: apitest.TourRecipient, Pending: pending}})
+	}
+	reads(true)
+	testcleanup.Add(t, func() { reads(false) })
 	return testserver.TourRequest{
 		Path:  map[string]string{"id": tour.DirectMessage(t)},
 		Query: url.Values{"session": {"session-tour-successor"}},

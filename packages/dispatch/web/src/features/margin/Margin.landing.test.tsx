@@ -1,5 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { Artifact, Ask, Comment } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -26,11 +27,15 @@ import {
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
+import { documentRow } from "../../__tests__/document-rows";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
 import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { type KeyBindingDescription, useKeymap } from "../../hooks/keymap";
+import { hoverPreviewsOff } from "../../lib/ref-preview-card";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
 import { useIssuePageChoice } from "../issue-page/choice";
@@ -47,11 +52,8 @@ import {
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
-import { hoverPreviewsOff } from "../refs/ref-preview-card";
 import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { Margin } from "./Margin";
 import { MarginProvider, marginReplySendKey, useMargin } from "./margin-context";
@@ -676,7 +678,7 @@ test.each([
 test("a project document read that answers after the reader's first act leaves the phone's review panel closed", async () => {
   const user = userEvent.setup();
   const artifact = { ...specArtifact, issue_key: null, primary: false };
-  const documentRead = Promise.withResolvers<Artifact>();
+  const documentRead = Promise.withResolvers<ArtifactV2>();
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockImplementation(
     () => documentRead.promise
   );
@@ -702,7 +704,7 @@ test("a project document read that answers after the reader's first act leaves t
     const outside = screen.getByRole("button", { name: "Outside the margin" });
     await user.click(outside);
     expect(document.activeElement).toBe(outside);
-    await act(async () => documentRead.resolve(artifact));
+    await act(async () => documentRead.resolve(documentRow(artifact)));
     await waitFor(() => expect(listArtifactComments).toHaveBeenCalled());
     await marginSettled();
     expect(document.activeElement, "the late document read took the reader's focus").toBe(outside);
@@ -711,7 +713,7 @@ test("a project document read that answers after the reader's first act leaves t
       "the late document read opened the phone's review panel"
     ).toBe("false");
   } finally {
-    documentRead.resolve(artifact);
+    documentRead.resolve(documentRow(artifact));
     view.unmount();
     restoreViewport();
     getProjectArtifact.mockRestore();

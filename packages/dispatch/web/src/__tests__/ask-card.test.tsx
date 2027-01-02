@@ -22,6 +22,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../api/client";
+import { KeymapProvider } from "../components/KeymapProvider";
 import * as askBody from "../features/ask-body/AskBody";
 import { ApprovalChip } from "../features/doc/ApprovalChip";
 import { setFormRefusal } from "../features/doc/form-refusals";
@@ -32,7 +33,6 @@ import { Inbox } from "../features/inbox/Inbox";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { commentDeliveryFields } from "./comment-fixture";
 import { issueSummary, pictureDocument } from "./document-rows";
 import { realClock, tick } from "./fake-clock";
@@ -595,14 +595,14 @@ test("AskCard shows every previous version of an edited question, oldest first",
   try {
     const card = view.getByTestId("ask-ask-1");
     await waitFor(() => expect(card).toHaveTextContent("Edited just now"));
-    const summary = await view.findByText("Show 2 previous versions");
-    const disclosure = summary.closest("details");
-    if (!(disclosure instanceof HTMLDetailsElement)) {
-      throw new Error("previous question disclosure is missing");
-    }
-    expect(disclosure.open).toBe(false);
-    await user.click(summary);
-    expect(disclosure.open).toBe(true);
+    const fold = await view.findByRole("button", { name: "Show 2 previous versions" });
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(card.querySelector("[data-ask-history]")).toBeNull();
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    const disclosure = card.querySelector<HTMLElement>('[data-ask-history="edits"]');
+    if (disclosure === null) throw new Error("previous question disclosure is missing");
+    expect(fold.getAttribute("aria-controls")).toBe(disclosure.id);
     expect(await within(disclosure).findByText("Should we use email?")).toBeTruthy();
     expect(within(disclosure).getByText("Should we use polling?")).toBeTruthy();
     expect(within(disclosure).getAllByRole("list", { name: "Options" })[0]?.textContent).toContain(

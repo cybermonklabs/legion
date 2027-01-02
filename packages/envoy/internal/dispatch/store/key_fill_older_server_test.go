@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-const olderServer = `insert into server_processes (instance, commit, started_at, owner_lock_protocol) values ('9e000000-0000-4000-8000-000000000001', 'older1', '2026-12-01T10:00:00Z', 1)`
+const olderServer = `insert into server_processes (instance, commit, started_at, owner_lock_protocol, schema_version) values ('9e000000-0000-4000-8000-000000000001', 'older1', '2026-12-01T10:00:00Z', 1, 25)`
 
 const recordsSessions = `insert into server_process_session_recording (instance, session_recording) select instance, 1 from server_processes`
 
@@ -179,6 +179,7 @@ func stepsToBeginAgain(t *testing.T) string {
 func TestTheGuidesStatementCorrectsWhatAnOlderServerLeft(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	fill := func() {
@@ -260,6 +261,7 @@ func keysOwed(t *testing.T, database *Store, table string) (owed int) {
 func TestKeysOwedCountsWhatTheFillWouldChange(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	seedContentProjects(t, database)
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
@@ -320,6 +322,7 @@ func TestTheGuideBeginsTheListedStepsAgain(t *testing.T) {
 func TestAnUnrecordedAgentsWordsTakeTheProjectOfItsCredential(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {

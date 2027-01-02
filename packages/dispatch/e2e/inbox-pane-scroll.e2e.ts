@@ -767,7 +767,7 @@ test("an approval whose answers carry no reading still marks what changed", asyn
     await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
     expect([...taken], "the version's reading was taken out").toContainEqual(
-      expect.stringMatching(/\/versions\/2 markdown_tree$/)
+      expect.stringMatching(/\?include=text&version=2 markdown_tree$/)
     );
     await expect(
       pane

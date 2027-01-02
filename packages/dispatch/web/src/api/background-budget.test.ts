@@ -220,10 +220,10 @@ test("a person's reads start at once while the budget is empty, and pay what the
   const at = Date.now();
   const own = sent.slice(before).filter(({ read }) => read !== "background");
   expect(own.map(({ path }) => path).sort()).toEqual([
-    "/api/v1/issues",
     "/api/v1/issues/CORE-58/summary",
     "/api/v1/issues/CORE-59/summary",
     "/api/v1/issues/NEW-1/summary",
+    "/api/v2/issues",
   ]);
   for (const read of own) expect(at - read.at).toBeLessThanOrEqual(50);
 
@@ -851,7 +851,6 @@ test.each([
       ["asks", "ASKS"],
       ["comments", "COMMENTS"],
       ["conversation-tree", "TREE"],
-      ["issue-messages", "MESSAGES"],
       ["issue-summary", "CORE-1"],
     ]) {
       const queryFn = () => createApiClient().getIssueSummary(queryKey[1] ?? "");
@@ -885,7 +884,7 @@ test.each([
       await advance(5_000);
       expect(
         sent.filter(({ read }) => read === "background").map(({ path }) => path.split("/")[4])
-      ).toEqual(["CORE-1", "ASKS", "COMMENTS", "TREE", "MESSAGES"]);
+      ).toEqual(["CORE-1", "ASKS", "COMMENTS", "TREE"]);
     } finally {
       feed.unmount();
       liveSocketFor(client).close();

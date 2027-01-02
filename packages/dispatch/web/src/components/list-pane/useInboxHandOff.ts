@@ -11,7 +11,7 @@ import { ASK_CHANGE_ANSWER_SELECTOR } from "../../features/ask-body/AskCompletio
 import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
 import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import { landAmongRows } from "../../features/inbox/send-form-landing";
-import { closestMatching } from "../../features/shell/roving";
+import { closestMatching } from "../../lib/roving";
 import { CONTROL, controlIn } from "../control-names";
 import {
   ARM_ON_PRESS,
@@ -40,6 +40,7 @@ import { PANE_CONTENT_SELECTOR } from "./ReadingView";
 import type { ListRow } from "./selection-place";
 
 const dismissSelector = "[data-inbox-dismiss]";
+const muteSelector = "[data-inbox-mute]";
 
 type ItemPlace = {
   element: Element;
@@ -54,7 +55,7 @@ type HandOff = {
   next: string;
   press: WritePress;
   release: () => void;
-  target: "dismiss" | "scroller";
+  target: "dismiss" | "mute" | "scroller";
 };
 
 export function useInboxHandOff<Row extends ListRow>({
@@ -74,7 +75,7 @@ export function useInboxHandOff<Row extends ListRow>({
 }: {
   answerRecorded: (id: string) => boolean;
   byId: ReadonlyMap<string, Row>;
-  dismissRows: (rows: readonly InboxDismissRow[]) => void;
+  dismissRows: (rows: readonly InboxDismissRow[], mute?: boolean) => void;
   inboxRef: RefObject<HTMLElement | null>;
   listScroller: RefObject<HTMLElement | null>;
   mode: "cards" | "columns" | "list" | "reading";
@@ -147,6 +148,7 @@ export function useInboxHandOff<Row extends ListRow>({
         return nextPaneControl(place, "scroller");
       }
       if (mode === "reading") {
+        if (place.element.matches(muteSelector)) return nextPaneControl(place, "mute");
         return nextPaneControl(
           place,
           place.element.matches(dismissSelector) ? "dismiss" : "scroller"
@@ -317,11 +319,11 @@ export function useInboxHandOff<Row extends ListRow>({
       if (landNearest(control)) keepFocusThroughRedraw(handoff.press, control);
       clearReadingHandOff();
     };
-    const selector = `[data-inbox-dismiss="${CSS.escape(handoff.next)}"]`;
+    const selector = `[data-inbox-${handoff.target}="${CSS.escape(handoff.next)}"]`;
     const control =
       handoff.target === "scroller" ? paneScroller() : pane.querySelector<HTMLElement>(selector);
     if (control !== null) finish(control);
-    else if (handoff.target === "dismiss") {
+    else if (handoff.target !== "scroller") {
       queueMicrotask(() => {
         if (!canFinish()) return;
         const button = pane.querySelector<HTMLElement>(selector);
@@ -388,12 +390,12 @@ export function useInboxHandOff<Row extends ListRow>({
     };
   }, [clearReadingHandOff, inboxRef]);
 
-  const dismissThread = (named: InboxDismissRow, keyTarget?: EventTarget | null) => {
+  const dismissThread = (named: InboxDismissRow, keyTarget?: EventTarget | null, mute = false) => {
     if (keyTarget instanceof Element && inboxRef.current?.contains(keyTarget)) {
       armAcceptedHandOff(keyTarget, inboxRef.current);
       keyDismiss.current = pressOfWrite();
     }
-    dismissRows([named]);
+    dismissRows([named], mute);
   };
 
   return {

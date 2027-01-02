@@ -21,6 +21,7 @@ import {
   threadLoginsFields,
   WrittenReplyBlockSchema,
 } from "./dispatch-api-refs";
+import { ASK_URGENCIES } from "./dispatch-tools-constants";
 import { lazySchema } from "./lazy-schema";
 
 export const commentMentionFields = /* @__PURE__ */ lazySchema("commentMentionFields", () => ({
@@ -51,6 +52,13 @@ export const commentDeliveryFields = /* @__PURE__ */ lazySchema("commentDelivery
   resolve_error: z.string().nullable(),
   reply_id: z.string().nullable(),
   created_at: z.string(),
+  requested_by: InboundActorSchema.nullable().optional(),
+  accepted_as: z.enum(["user_turn"]).nullable().optional(),
+  accepted_at: z.string().nullable().optional(),
+  withdrawn_at: z.string().nullable().optional(),
+  urgency: z.enum(ASK_URGENCIES).nullable().optional(),
+  connected_only: z.boolean().optional(),
+  command_outcome: z.enum(["ran", "refused", "not_sent"]).nullable().optional(),
   first_tried_at: z.string().optional(),
   stopped_at: z.string().optional(),
 }));
@@ -75,11 +83,42 @@ export const SuggestionSchema = /* @__PURE__ */ lazySchema("SuggestionSchema", (
 
 export type Suggestion = z.output<typeof SuggestionSchema>;
 
+const checkInReportFieldsFields = /* @__PURE__ */ lazySchema("checkInReportFieldsFields", () => ({
+  overall: z.string(),
+  finished: z.array(z.string()),
+  doing: z.array(z.string()),
+  blocked: z.array(z.strictObject({ what: z.string(), cause: z.string() }).readonly()),
+  from_you: z.array(z.string()),
+  tasks: z.array(z.strictObject({ task: z.string(), line: z.string() }).readonly()),
+}));
+
+const checkInReportMarkFields = /* @__PURE__ */ lazySchema("checkInReportMarkFields", () => ({
+  check_in_id: z.string(),
+  due_at: z.string(),
+}));
+
+const CheckInReportMarkSchema = /* @__PURE__ */ lazySchema("CheckInReportMarkSchema", () =>
+  z.strictObject(checkInReportMarkFields).readonly()
+);
+
+export const CommentCheckInReportSchema = /* @__PURE__ */ lazySchema(
+  "CommentCheckInReportSchema",
+  () =>
+    z
+      .strictObject({
+        ...checkInReportMarkFields,
+        fields: z.strictObject(checkInReportFieldsFields).readonly().optional(),
+      })
+      .readonly()
+);
+
 export const commentFields = /* @__PURE__ */ lazySchema("commentFields", () => ({
   ...anchorPositionFields,
   id: z.string(),
   issue_key: z.string().nullable(),
   artifact_id: z.string().nullable().optional(),
+  direct_session_id: z.string().nullish(),
+  broadcast_id: z.string().nullish(),
   author: ActorSchema,
   body: z.string(),
   anchor: AnchorSchema.nullable(),
@@ -98,10 +137,21 @@ export const commentFields = /* @__PURE__ */ lazySchema("commentFields", () => (
   mentions: z.array(WrittenCommentMentionSchema),
   deliveries: z.array(WrittenCommentDeliverySchema),
   reply_block: WrittenReplyBlockSchema.nullable().optional(),
+  check_in_report: CommentCheckInReportSchema.optional(),
 }));
 
 export const CommentSchema = /* @__PURE__ */ lazySchema("CommentSchema", () =>
-  z.strictObject(commentFields).readonly()
+  z
+    .strictObject({
+      ...commentFields,
+      addressed_to: z.string().optional(),
+      moved: z.boolean().optional(),
+      note: z.boolean().optional(),
+      mentions: z.array(
+        z.strictObject({ ...commentMentionFields, added_at: z.string().optional() }).readonly()
+      ),
+    })
+    .readonly()
 );
 
 export const commentEventPayloadFields = /* @__PURE__ */ lazySchema(
@@ -138,6 +188,7 @@ export const commentEventPayloadFields = /* @__PURE__ */ lazySchema(
     ...carriedBodyFields,
     left_out: z.string().optional(),
     under: z.string().optional(),
+    check_in_report: CheckInReportMarkSchema.optional(),
   })
 );
 
@@ -155,6 +206,8 @@ export const CommentEventPayloadSchema = /* @__PURE__ */ lazySchema(
       .object({
         id: commentFields.id.optional(),
         artifact_id: commentFields.artifact_id,
+        direct_session_id: commentFields.direct_session_id,
+        broadcast_id: commentFields.broadcast_id,
         artifact_name: commentEventPayloadFields.artifact_name.optional(),
         project_key: commentEventPayloadFields.project_key,
         artifact_slug: commentEventPayloadFields.artifact_slug,
@@ -206,13 +259,49 @@ export const CommentDeliveryEventPayloadSchema = /* @__PURE__ */ lazySchema(
         session_id: z.string().nullable(),
         state: z.enum(SETTLED_DELIVERY_STATES),
         duplicate: z.boolean().optional(),
+        delivered_as_message: z.boolean().optional(),
         error: z.string().optional(),
         reply_id: z.string().nullable(),
+        direct_session_id: z.string().optional(),
       })
       .readonly()
 );
 
 export type CommentDeliveryEventPayload = z.output<typeof CommentDeliveryEventPayloadSchema>;
+
+export const CommentAcceptedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "CommentAcceptedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        comment_id: z.string(),
+        attempt: z.number().int().positive(),
+        session_id: z.string(),
+        accepted_as: z.literal("user_turn"),
+        target: z.string(),
+        direct_session_id: z.string().optional(),
+      })
+      .readonly()
+);
+
+export type CommentAcceptedEventPayload = z.output<typeof CommentAcceptedEventPayloadSchema>;
+
+export const CommentWithdrawnEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "CommentWithdrawnEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        comment_id: z.string(),
+        attempt: z.number().int().positive(),
+        session_id: z.string(),
+        target: z.string(),
+        turn_id: z.string(),
+        direct_session_id: z.string().optional(),
+      })
+      .readonly()
+);
+
+export type CommentWithdrawnEventPayload = z.output<typeof CommentWithdrawnEventPayloadSchema>;
 
 export const threadFollowerEventPayloadFields = /* @__PURE__ */ lazySchema(
   "threadFollowerEventPayloadFields",

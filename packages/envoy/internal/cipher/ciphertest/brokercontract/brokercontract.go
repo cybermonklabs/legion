@@ -223,10 +223,10 @@ func newKey(t *testing.T) (*ecdsa.PrivateKey, string) {
 	return key, thumbprint
 }
 
-// Overdue moves the pending request requestID an hour past its deadline, with no sweep run, and
-// gives the deadline it now holds. The broker writes one deadline to a request and to its record, and
-// reads either, so both move. A record refuses every update, so its trigger is off for this one.
-func (b *Broker) Overdue(t *testing.T, requestID string) time.Time {
+// Overdue moves the pending request requestID an hour past its deadline, with no sweep run. The
+// broker writes one deadline to a request and to its record, and reads either, so both move. A
+// record refuses every update, so its trigger is off for this one.
+func (b *Broker) Overdue(t *testing.T, requestID string) {
 	t.Helper()
 	ctx := t.Context()
 	tx, err := b.store.Pool.Begin(ctx)
@@ -237,12 +237,11 @@ func (b *Broker) Overdue(t *testing.T, requestID string) time.Time {
 	if _, err := tx.Exec(ctx, `alter table credential_requests disable trigger credential_requests_no_update`); err != nil {
 		t.Fatalf("let the record of request %s change: %v", requestID, err)
 	}
-	var deadline time.Time
-	if err := tx.QueryRow(ctx, `with late as (
+	moved, err := tx.Exec(ctx, `with late as (
 			update requests set pending_expires_at = now() - interval '1 hour' where id = $1 returning record_id, pending_expires_at)
-		update credential_requests set expires_at = late.pending_expires_at from late where id = late.record_id returning expires_at`,
-		requestID).Scan(&deadline); err != nil {
-		t.Fatalf("move request %s past its deadline: %v", requestID, err)
+		update credential_requests set expires_at = late.pending_expires_at from late where id = late.record_id`, requestID)
+	if err != nil || moved.RowsAffected() != 1 {
+		t.Fatalf("move request %s past its deadline: %d records, %v; want 1", requestID, moved.RowsAffected(), err)
 	}
 	if _, err := tx.Exec(ctx, `alter table credential_requests enable trigger credential_requests_no_update`); err != nil {
 		t.Fatalf("hold the records again: %v", err)
@@ -250,12 +249,11 @@ func (b *Broker) Overdue(t *testing.T, requestID string) time.Time {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return deadline
 }
 
 // ExpiredMachineLogin writes a machine login of host for the configured approver, holding code,
-// whose deadline passed an hour before the broker's clock, and gives its record and deadline.
-func (b *Broker) ExpiredMachineLogin(t *testing.T, host, code string) (string, time.Time) {
+// whose deadline passed an hour before the broker's clock, and gives its record.
+func (b *Broker) ExpiredMachineLogin(t *testing.T, host, code string) string {
 	t.Helper()
 	key, _ := newKey(t)
 	compact, err := record.Sign(key, b.URL,
@@ -276,14 +274,14 @@ func (b *Broker) ExpiredMachineLogin(t *testing.T, host, code string) (string, t
 		values ($1,$2,'launcher_credential',$3,$4,$5)`, body.ID(), body.Canonical(), body.Approver, body.Code, body.ExpiresAt); err != nil {
 		t.Fatalf("insert the expired machine login for %s: %v", host, err)
 	}
-	return body.ID(), body.ExpiresAt
+	return body.ID()
 }
 
 // OpenBoxApprove records person's flagged sign-in from a box under machineAccount, as the broker
-// does, and gives the approve request it opens (its record and its code) and the box's key.
-func (b *Broker) OpenBoxApprove(t *testing.T, person, machineAccount string) (recordID, code, thumbprint string) {
+// does, and gives the record and the code of the approve request that it opens.
+func (b *Broker) OpenBoxApprove(t *testing.T, person, machineAccount string) (recordID, code string) {
 	t.Helper()
-	_, thumbprint = newKey(t)
+	_, thumbprint := newKey(t)
 	tx, err := b.store.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -303,7 +301,7 @@ func (b *Broker) OpenBoxApprove(t *testing.T, person, machineAccount string) (re
 	if state.Request == nil || state.Request.Code == "" || state.Approve {
 		t.Fatalf("recording a new flagged sign-in gave %+v, want a pending approve request", state)
 	}
-	return state.Request.ID, state.Request.Code, thumbprint
+	return state.Request.ID, state.Request.Code
 }
 
 // MintAccountToken mints the identity token of a cluster ServiceAccount, for the broker's
@@ -425,12 +423,11 @@ type ExchangeRead struct {
 }
 
 // ExchangeConfig names the issuer whose ServiceAccount tokens the broker trades, the audience they
-// carry, the accounts it lets read, and the account each introspection answers for.
+// carry, and the accounts it lets read.
 type ExchangeConfig struct {
-	IssuerURL    string
-	Audience     string
-	Reads        []ExchangeRead
-	IntrospectAs string
+	IssuerURL string
+	Audience  string
+	Reads     []ExchangeRead
 }
 
 // NewExchangeBroker serves the broker's token exchange and introspection on a test database of its
@@ -468,7 +465,7 @@ func NewExchangeBroker(t *testing.T, cfg ExchangeConfig) string {
 		provider.Token(w, r, oauth.TokenHooks{})
 	})
 	mux.HandleFunc("POST "+ciphertoken.IntrospectPath, func(w http.ResponseWriter, r *http.Request) {
-		answer, err := provider.IntrospectAs(r.Context(), r.FormValue("token"), identity.Account{Kind: kubernetes.Kind, Address: cfg.IntrospectAs})
+		answer, err := provider.IntrospectAs(r.Context(), r.FormValue("token"), identity.Account{Kind: kubernetes.Kind})
 		if err != nil {
 			http.Error(w, "introspection failed", http.StatusInternalServerError)
 			return

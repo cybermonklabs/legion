@@ -68,8 +68,8 @@ func TestEachRoleRunsCodexInAPodWithoutAKeptVolume(t *testing.T) {
 		if start.Files[runtime.ClaudeModelKeyCommandSecret] != "print-the-key" {
 			t.Errorf("the start of the %s has no file with the command of its key", role)
 		}
-		if len(order.ToolServers) != 1 || order.ToolServers[0].Name != "envoy" || !slices.Contains(order.ToolServers[0].Args, "codex") || len(order.PluginDirs) != 0 {
-			t.Errorf("the %s has the tool servers %+v and the plugins %q, want Envoy's server for Codex alone", role, order.ToolServers, order.PluginDirs)
+		if len(order.ToolServers) != 0 || len(order.PluginDirs) != 0 {
+			t.Errorf("the %s has the tool servers %+v and the plugins %q, want none: Codex uses Envoy from its shell", role, order.ToolServers, order.PluginDirs)
 		}
 		if got := start.Argv[len(start.Argv)-1]; !strings.Contains(got, "/codex-acp/") || slices.Contains(start.Argv, "codex-bridge") {
 			t.Errorf("the %s runs %q, want the adapter of Codex", role, start.Argv)

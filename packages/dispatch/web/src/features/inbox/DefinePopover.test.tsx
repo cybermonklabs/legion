@@ -5,10 +5,13 @@ import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
+import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import * as loader from "../../components/panel-parts-loader";
 import { resetPanelParts } from "../../components/panel-parts-store";
 import * as rum from "../../lib/rum";
@@ -16,7 +19,6 @@ import { TIMING_MARK } from "../../lib/timing-contract";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { issue } from "../margin/margin-fixture";
 import { AppDialog } from "../shell/AppDialog";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { DefinePopover } from "./DefinePopover";
 
@@ -174,6 +176,61 @@ test("a meaning that cites a part of an issue's spec names the part, and its iss
     "/issues/CORE-2/spec#b-intro"
   );
   expect(getIssue.mock.calls).toEqual([["CORE-2", { referenced_by_count: "none" }]]);
+});
+
+test("a meaning that cites a part of an issue's document names the part, from that document's row by its name and one read of its text", async () => {
+  const asked: string[] = [];
+  const noteRequest = ({ url }: Request) => {
+    const { pathname, search } = new URL(url);
+    asked.push(`${pathname}${search}`);
+  };
+  answerRequests(
+    http.get("/api/v2/issues/CORE-2/artifacts", ({ request }) => {
+      noteRequest(request);
+      const document = { id: "artifact-9", kind: "doc", name: "Notes", slug: "notes-md" };
+      return Response.json({ items: [document], limit: 50, offset: 0, total: 1 });
+    }),
+    http.get("/api/v2/artifacts/artifact-9", ({ request }) => {
+      noteRequest(request);
+      return Response.json({
+        blocks: [
+          {
+            from: 0,
+            id: "intro",
+            references: { asks: 0, comments: 0 },
+            to: 7,
+            token: "sha256:intro",
+            type: "heading",
+          },
+        ],
+        markdown: "# Intro",
+        token: "sha256:notes",
+        unsettled: false,
+      });
+    })
+  );
+  const definition = definitionOf("lease", "A timed claim on a shard.");
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue({
+      ...definition,
+      definitions: [
+        {
+          links: ["dispatch://CORE-2/artifact/notes-md#b-intro"],
+          meaning: "A timed claim on a shard.",
+          words: "lease",
+        },
+      ],
+    })
+  );
+  renderPopover();
+  expect(await screen.findByRole("link", { name: /Intro/ })).toHaveAttribute(
+    "href",
+    "/issues/CORE-2/artifacts/notes-md#b-intro"
+  );
+  expect(asked).toEqual([
+    "/api/v2/issues/CORE-2/artifacts?include_deleted=true&slug=notes-md",
+    "/api/v2/artifacts/artifact-9?include=text&include=blocks",
+  ]);
 });
 
 test("a scroll of the page moves the popover with the words while they are in view, and closes it once they leave the window", async () => {

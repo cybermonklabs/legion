@@ -176,7 +176,7 @@ func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 				http.StatusCreated, []string{"advice", "suggestions"}}
 		}},
 		{"a document edit that adds a decision block", func(_, document string) write {
-			return write{http.MethodPost, "/api/v1/artifacts/" + document + "/edits",
+			return write{http.MethodPost, "/api/v2/artifacts/" + document + "/edits",
 				apitest.InsertAtEnd(":::ask{#rounding}\n" + question + "\n:::"),
 				http.StatusOK, []string{"advice", "decision_block_checks", "0", "suggestions"}}
 		}},
@@ -620,7 +620,8 @@ func TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed(t *testing.T) {
 // TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte holds AnswerLessNames to its bytes over
 // an answer of each shape keptPlacesOf reads: a check's result whose likely_duplicate is its first
 // member and is cut out with the comma after it, whose related list loses its middle offer and
-// whose title_matches loses its only entry; a refusal that loses its first candidate and so names
+// whose title_matches loses its only entry; a result kept with offers of kind message, each of
+// which names the comment of its id; a refusal that loses its first candidate and so names
 // its second in its text; an object that carries lists of the same names and no outcome or code,
 // which names nothing and is never cut; a refusal that loses every candidate; an unchecked create
 // whose note names its near copy, which stands in a note naming none, and one whose note names
@@ -646,6 +647,14 @@ func TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte(t *testing.T) {
 			names:      []string{"issue T-1", "comment c2", "ask a3", "issue T-4", "issue T-9"},
 			unreadable: []string{"comment c2", "issue T-4", "issue T-9"},
 			want:       `{"advice":{"suggestions":{"outcome":"found","related":[{"kind":"issue","id":"T-1"},{"kind":"ask","id":"a3"}],"title_matches":[]}},"key":"T-5"}` + "\n",
+		},
+		{
+			name: "a check's result whose offers are messages",
+			stored: `{"suggestions":{"outcome":"found","related":[{"kind":"message","id":"m1"},{"kind":"message","id":"m2"}],` +
+				`"title_matches":[]}}` + "\n",
+			names:      []string{"comment m1", "comment m2"},
+			unreadable: []string{"comment m1"},
+			want:       `{"suggestions":{"outcome":"found","related":[{"kind":"message","id":"m2"}],"title_matches":[]}}` + "\n",
 		},
 		{
 			name:       "a refusal that keeps its second candidate",

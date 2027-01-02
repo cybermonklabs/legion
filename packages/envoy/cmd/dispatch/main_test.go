@@ -38,6 +38,8 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
+	"github.com/sjawhar/envoy/dispatchsettings/roles/rolestest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -52,8 +54,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
@@ -1170,10 +1170,10 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	want := map[string]any{
 		"ok": false, "db": false, "nats": nil, "outbox_nats": nil, "outbox_inbox": nil, "outbox_inbox_refused": nil, "outbox_one_at_a_time": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": true,
-		"role_delivery": "", "role_service_replies": nil,
+		"role_delivery": "", "role_service_replies": nil, "session_delivery": "", "refused": []any{},
 	}
 	for field, value := range want {
-		if got, found := health[field]; !found || got != value {
+		if got, found := health[field]; !found || !reflect.DeepEqual(got, value) {
 			t.Fatalf("healthz %s = %#v (present %t), want %#v", field, got, found, value)
 		}
 	}
@@ -1782,7 +1782,11 @@ func TestMain(m *testing.M) {
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
-				return testwait.Run(m)
+				templatesFailed := makeReleaseOneTemplates(m)
+				if code := testwait.Run(m); code != 0 || !templatesFailed {
+					return code
+				}
+				return 1
 			}, !lazy, filled...)
 		})
 		wait()
@@ -1909,9 +1913,9 @@ func TestVersionsSubcommandExitCodes(t *testing.T) {
 func TestWriteRebuildRefsReport(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	writeRebuildRefsReport(&output, refs.Rebuild{Documents: 4, Asks: 3, Comments: 2, Messages: 1, Orphans: 5, Edges: 9, BlocksOwed: 4, ItemsOwed: 6})
+	writeRebuildRefsReport(&output, refs.Rebuild{Documents: 4, Asks: 3, Comments: 2, Orphans: 5, Edges: 9, BlocksOwed: 4, ItemsOwed: 6})
 	requireReportCounts(t, output.String(), map[string]int{
-		"documents": 4, "asks": 3, "comments": 2, "messages": 1, "orphans": 5, "edges": 9,
+		"documents": 4, "asks": 3, "comments": 2, "orphans": 5, "edges": 9,
 		"blocks_owed": 4, "items_owed": 6,
 	})
 }
@@ -2398,19 +2402,17 @@ func TestBackfillFilesRefusesWhileAProcessWithoutABucketIsLive(t *testing.T) {
 	fake := filestest.NewS3Server(t, bucket)
 	ctx := context.Background()
 	seedBackfillFile(t, database)
-	var bucketless, older string
+	var bucketless string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, file_store, owner_lock_protocol)
-		values (gen_random_uuid(), 'bucketless0commit', '{fingerprint}', 1, 1, false, $1) returning instance::text`,
+		values (gen_random_uuid(), 'bucketless0commit', '{fingerprint}', 25, 25, false, $1) returning instance::text`,
 		store.OwnerLockProtocol).Scan(&bucketless); err != nil {
 		t.Fatalf("add a bucketless server process: %v", err)
 	}
-	if err := database.Pool.QueryRow(ctx, `
+	older := uuid.NewString()
+	storetest.PastTheTriggersWithoutTimeout(t, database, `
 		insert into server_processes (instance, commit, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'older0commit', '{fingerprint}', $1)
-		returning instance::text`, store.OwnerLockProtocol).Scan(&older); err != nil {
-		t.Fatalf("add a server process of a build that predates the fleet columns: %v", err)
-	}
+		values ($1, 'older0commit', '{fingerprint}', $2)`, older, store.OwnerLockProtocol)
 
 	code, out := runBackfillFilesWithS3(database, fake, bucket)
 	if code != 1 || !rowHoldsBytes(t, database, 1) || !strings.Contains(out, bucketless) || !strings.Contains(out, older) {
@@ -2580,8 +2582,8 @@ func startProcessTheRegistryRefuses(t *testing.T, database *store.Store) (*dispa
 	t.Helper()
 	var peer string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)
+		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1, 25)
 		returning instance::text`,
 		store.OwnerLockProtocol).Scan(&peer); err != nil {
 		t.Fatalf("add a live peer that does not share the keys of the process: %v", err)

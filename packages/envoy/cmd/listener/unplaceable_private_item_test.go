@@ -108,7 +108,7 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 		{"an item whose project cannot be read, the list unread", "dispatch", unread, unlisted, false, true},
 		{"a public item that asks for a login while no project is private", "dispatch", asksLogin, listed(), false, false},
 		{"a public item that asks for a login on a listener with no list", "dispatch", asksLogin, nil, false, false},
-		{"a public item that asks for a login while the list is unread", "dispatch", asksLogin, unlisted, false, false},
+		{"a public item that asks for a login while the list is unread", "dispatch", asksLogin, unlisted, false, true},
 		{"a public item that asks for a login which cannot be read, on a listener with no list", "dispatch", asksUnreadably, nil, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -162,20 +162,20 @@ func TestARecordOnAPrivateSubjectGoesToNoDaemonWithOrWithoutAList(t *testing.T) 
 	public := bus.SessionMessage{Subject: publicSubject, Data: dispatchEventFrame(t, "PRIV", "plan.recorded", map[string]string{"body": "public"}, publicSubject, "")}
 	for _, row := range []struct {
 		name      string
-		private   *privateProjects
+		private   func() *privateProjects
 		record    bus.SessionMessage
 		handedOff uint64
 	}{
-		{"a private record, no list", nil, private, 0},
-		{"a private record, a list without its project", listedCopy(), private, 0},
-		{"control: the same record on its public subject, no list", nil, public, 1},
+		{"a private record, no list", func() *privateProjects { return nil }, private, 0},
+		{"a private record, a list without its project", func() *privateProjects { return listedCopy() }, private, 0},
+		{"control: the same record on its public subject, no list", func() *privateProjects { return nil }, public, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			harness := unplaceableHarness(t)
 			acks := watchHarnessAcks(t)
 			cfg := harness.config
-			cfg.private = row.private
+			cfg.private = row.private()
 			withLegionAgent(t, &listenerDeps{client: harness.client, registry: harness.registry, sessions: harness.sessions, delivery: &cfg},
 				legionAgentEntry(target, "INFRA-204", "implementer"))
 			var item contracts.Envelope

@@ -30,23 +30,22 @@ var (
 	windowItemUUID  = store.CanonicalUUID("split_part(split_part(e.id, '#', 1), '/', 2)")
 )
 
-var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
+var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
   -- descriptions, answer text and selected labels), so its snippet shows what the query matched,
   -- with the answer read from the ask's node (askrows.FoundText). A document hit that is an
-  -- uploaded text file has no markdown, and its snippet is cut from its file text (file_text, the
-  -- text its search item holds).
+  -- uploaded text file has no markdown, and its snippet is cut from the part of its file text
+  -- that its search item holds (store.SearchedFileText).
   left join lateral (
     select case r.kind
       when 'issue' then r.issue_title
       when 'document' then coalesce(
         (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1), -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
-        (select f.text from file_text f where f.artifact_id = r.artifact_id and f.state = 'text'))
+        (select ` + store.SearchedFileText("f.text") + ` from file_text f where f.artifact_id = r.artifact_id and f.state = 'text'))
       when 'comment' then (select ` + refs.StatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
       when 'ask' then (select k.found_text from ` + askrows.Judged(askrows.ID, askrows.FoundText) + ` k where k.id = r.id::uuid)
-      when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
   offset 0) txt on true
 `
@@ -137,10 +136,7 @@ func searchSnippetLaterals(texts string, seen int) string {
 %[3]s
 %[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
-  -- block texts are kept per version or revision, the latest being the current text. A message
-  -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
-  -- block is ranked on the excerpt its row holds, the block's head as refs.BlockExcerpt cuts it,
-  -- which an edit of the message rewrites with the block it changed.
+  -- block texts are kept per version or revision, the latest being the current text.
   left join lateral (
     select covered.block_id
       from unnest(r.covers) with ordinality as covered(block_id, ord)
@@ -155,8 +151,6 @@ func searchSnippetLaterals(texts string, seen int) string {
           when 'ask' then (select x.text from ask_block_texts x
                                  where x.ask_id = r.id::uuid and x.block_id = covered.block_id
                                  order by x.revision desc limit 1)
-          when 'message' then (select x.excerpt from message_blocks x
-                                 where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
      where %[2]s
@@ -170,9 +164,11 @@ var searchRerankTexts = strings.Replace(searchPresentTexts, "\n    end as text\n
 
 const searchRerankPlanTaskOpening = `'(:::plan_task)[ \t]*\{[^\r\n]*', '\1', 'g'`
 
-func searchRerankDocumentText(text string) string {
-	return fmt.Sprintf("search_document_text(regexp_replace(left(%[1]s, %[2]d), %[3]s), length(left(%[1]s, %[2]d + 1)) > %[2]d)",
-		text, searchHitRankChars, searchRerankPlanTaskOpening)
+var searchRerankFileCut = "exists (select from file_text f where f.artifact_id = r.artifact_id and f.state = 'text' and " + store.FileTextIsCut("f.text") + ")"
+
+func searchRerankDocumentText(text, cut string) string {
+	return fmt.Sprintf("search_document_text(regexp_replace(left(%[1]s, %[2]d), %[3]s), length(left(%[1]s, %[2]d + 1)) > %[2]d or %[4]s)",
+		text, searchHitRankChars, searchRerankPlanTaskOpening, cut)
 }
 
 func searchPresentPageAndTail(seen int, rerank bool) string {
@@ -195,7 +191,8 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     -- specification as cut, so it takes out an ask the cut leaves open to the end of the cut, as it
     -- takes out every other one, and no part of it reaches the reranker, which reads an opening and
     -- at most one later passage. Its length is read on the characters up to one past the bound, and
-    -- the key and title or the name and slug before it do not count toward the bound.
+    -- the key and title or the name and slug before it do not count toward the bound. An uploaded
+    -- file's text comes cut to what its search item holds, so its stored text says whether it is longer.
   left join lateral (
     select case r.kind
       when 'issue' then (select search_text(r.id) || ' ' || search_text(txt.text) || E'\n' ||
@@ -212,7 +209,7 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     end as rerank_text
     where r.position <= %[1]d
   ) indexed on true
-`, SearchRerankDepth, searchHitRankChars, searchRerankDocumentText("s.markdown"), searchRerankDocumentText("coalesce(txt.text, '')"))
+`, SearchRerankDepth, searchHitRankChars, searchRerankDocumentText("s.markdown", "false"), searchRerankDocumentText("coalesce(txt.text, '')", searchRerankFileCut))
 	}
 	statement := fmt.Sprintf(`page as (
   %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
@@ -275,10 +272,10 @@ func searchPresentOrder(a string) string {
 }
 
 var (
-	SearchRowNodeKinds = []string{"issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment), string(refs.ItemMessage)}
+	SearchRowNodeKinds = []string{"issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment)}
 
 	SearchRowKinds       = refs.KindsOf(SearchRowNodeKinds...)
-	searchItemBlockKinds = refs.KindsOf(refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
+	searchItemBlockKinds = refs.KindsOf(refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind())
 )
 
 func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {

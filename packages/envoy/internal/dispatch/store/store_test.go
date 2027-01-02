@@ -26,6 +26,8 @@ import (
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/statements/kindstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
@@ -56,7 +58,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
 	adminURL := adminDatabaseURL(t)
-	store, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
+	store, err := Open(ctx, isolatedDatabase(t, adminURL, ""))
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
@@ -405,6 +407,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"merge_bot_outcomes_ended_at",
 		"events_issue_person_events",
 		"events_issue_session_writes",
+		"comments_direct_roots",
 		"events_workflow_report_receipt",
 		"user_threads_login_thread_part",
 		"artifact_versions_without_words",
@@ -412,6 +415,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comments_artifact_created",
 		"refs_to_source",
 		"comment_block_refs_to_source",
+		"comments_check_in_report_due",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -724,6 +728,28 @@ func TestTheFirstLockCheckRunsNoBaseline(t *testing.T) {
 	}
 }
 
+// A new baseline covers files that the set still holds, and the first-lock check reads those too: it starts from the
+// baseline that covers the missing files alone.
+func TestTheFirstLockCheckReadsAFileThatANewerBaselineCovers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
+	const first, things, others = "migrations/0001_first.up.sql", "create table things (id integer);\n", "create table others (id integer);\n"
+	set := fstest.MapFS{first: {Data: []byte(things)}, "migrations/0002_second.up.sql": {Data: []byte(others + "reindex table things;\n")}}
+	files, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	covers := []pgmigrate.Covered{pgmigrate.CoveredRecord(files[0]), pgmigrate.CoveredRecord(files[1])}
+	delete(set, first)
+	set["migrations/0003_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers[:1], things))}
+	set["migrations/0004_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers, things+others))}
+	err = pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, set, "migrations")
+	if want := "migration 0002_second.up.sql locks things in "; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("CheckFirstLocksAgainstLocks = %v, want an error that starts with %q", err, want)
+	}
+}
+
 // The first-lock audit refuses a migration that locks an existing table, in a mode an autovacuum
 // blocks, where the runner's first lock misses it, and its refusal names the migration, the table
 // and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, and comment
@@ -892,7 +918,7 @@ func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 func openIsolatedStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
-	return storeWithPool(t, testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"), configure)
+	return storeWithPool(t, isolatedDatabase(t, admin, ""), configure)
 }
 
 // openTestStoreWithPool is openTestStore on a pool built as openIsolatedStoreWithPool builds its
@@ -903,7 +929,7 @@ func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, latestVersion)
-	databaseURL := copyOfTemplate(t, admin, template)
+	databaseURL := isolatedDatabase(t, admin, template)
 	if withoutOwableIndexes {
 		checked, err := Open(context.Background(), databaseURL)
 		if err != nil {
@@ -977,7 +1003,7 @@ func rowsReadOf(t testing.TB, ctx context.Context, tx pgx.Tx, table string) (rea
 
 // A migration whose own text runs a session SET - one without LOCAL - leaves that setting on the
 // connection it ran on. The runner resets each connection it used before it goes back to the pool
-// (pgmigrate.ResetSession through unlockSessionKey), so no connection the pool can give carries the
+// (resetToNewSession through unlockSessionKey), so no connection the pool can give carries the
 // migration's statement_timeout or search_path after migrate returns. The test holds every
 // connection the pool can give and reads each, since the pool may hold several and the migration
 // ran on one of them. The control runs the same SET in a committed transaction on a connection of
@@ -1049,18 +1075,18 @@ func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *test
 // deallocates the server's prepared statements, and DeallocateAll clears pgx's own cache of them,
 // so the next parameterized query on that connection prepares again rather than naming a statement
 // the server dropped. The runner still sends some statements in pgx's cache mode on a pooled
-// connection that holds its key: Pin's set_config, its prepare's read of the version table's
-// columns, and the unlock (keyUnlock), which runs last before the reset, so every connection
-// the runner used held the unlock in its cache when the reset ran. The try for the key, the
-// recheck's reads of the version table and the record go with pgx.QueryExecModeExec and are cached
-// nowhere. After migrate the unlock's own text succeeds on every connection the pool can give.
+// connection that holds its key, Pin's set_config and its prepare's read of the version table's
+// columns, so every connection the runner used held them in its cache when the reset ran. The try
+// for the key, the recheck's reads of the version table, the record and the unlock
+// (advisorystore.LockMigration's Unlock, which duty.FreeSessionUnlockThenReset sends last before
+// the reset) go with pgx.QueryExecModeExec and are cached nowhere. After migrate a statement sent in
+// pgx's cache mode, the unlock's own text, succeeds on every connection the pool can give.
 //
 // Control: remove the DeallocateAll call from pgmigrate.ResetSession, keeping DISCARD ALL, and this
 // fails with SQLSTATE 26000 ("prepared statement ... does not exist"): migrate itself fails at the
 // first cached statement it sends on a connection after its reset, Pin's set_config at the first
 // migration, which names a server statement that DISCARD ALL dropped while pgx's cache still holds
-// it. A connection whose reset left the cache so and that the run did not use again fails the
-// unlock below the same way.
+// it.
 func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1075,9 +1101,6 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	if err := store.migrate(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	// The runner sent keyUnlock in pgx's cache mode on each connection it held the key on,
-	// last before that connection's reset, so pgx held it in that connection's statement cache
-	// until the reset cleared it.
 	var held []*pgxpool.Conn
 	for i := range poolSize {
 		conn, err := store.Pool.Acquire(ctx)
@@ -1087,10 +1110,8 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 		held = append(held, conn)
 	}
 	for _, conn := range held {
-		// No connection holds the key now, so the unlock answers false, which says nothing here.
-		var freed bool
-		if err := conn.QueryRow(ctx, keyUnlock, migrationLockKey).Scan(&freed); err != nil {
-			t.Errorf("the unlock the runner sent in pgx's cache mode failed on a connection it reset: %v", err)
+		if _, err := advisorystore.LockMigration().Unlock().Try(ctx, conn); err != nil {
+			t.Errorf("a statement sent in pgx's cache mode failed on a connection the runner reset: %v", err)
 		}
 	}
 	for _, conn := range held {
@@ -1472,7 +1493,11 @@ func migrateHeadTemplate(databaseURL string) error {
 }
 
 func migrateHeadOn(ctx context.Context, database *Store) error {
-	if err := database.Migrate(ctx); err != nil {
+	return migrateHeadSetOn(ctx, database, database.migrationSet)
+}
+
+func migrateHeadSetOn(ctx context.Context, database *Store, load func() ([]pgmigrate.Migration, error)) error {
+	if _, err := database.MigrateLoaded(ctx, load, pgmigrate.Through(latestVersion)); err != nil {
 		return fmt.Errorf("migrate the head template using the production baseline: %w", err)
 	}
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
@@ -1529,8 +1554,8 @@ func execScript(t *testing.T, ctx context.Context, database *Store, what, script
 // deadline less testwait's margin (testdb.WithConnectDeadline): so each admin connect of the
 // template ladder (execOnAdmin), and each pool a template opens on a URL built from it
 // (databaseOn), ends at the shared give-up rather than after pgx's own two minutes or never.
-// testdb.DatabaseOn, which makes each copy (copyOfTemplate), bounds the copy's connects the same
-// way.
+// testdb.DatabaseOn, which makes each test's database (isolatedDatabase), bounds the connects to
+// that database the same way.
 func adminDatabaseURL(t *testing.T) url.URL {
 	t.Helper()
 	admin, err := url.Parse(testdb.WithConnectDeadline(t, testDatabaseURL(t)))
@@ -1688,10 +1713,10 @@ func (l *templateLadder) dropAll(admin url.URL, deadline time.Time) error {
 }
 
 // openTemplateCopy is a store on a copy of template under a name of the test's own,
-// dispatch_test_<random> (copyOfTemplate).
+// dispatch_test_<random> (isolatedDatabase).
 func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Helper()
-	store, err := Open(context.Background(), copyOfTemplate(t, admin, template))
+	store, err := Open(context.Background(), isolatedDatabase(t, admin, template))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}
@@ -1702,11 +1727,15 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 
-// copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
-// and returns its URL. testdb.DatabaseOn bounds its connections and cleanup as every test's are.
-func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
+// isolatedDatabase creates a database with JIT off, a copy of template's files or an empty one where
+// template is "", and returns its URL. When the test ends, it reads the kinds that the test left
+// (kindstest.Check) and drops the database.
+// testdb.DatabaseOn bounds its connections and cleanup as every test's are.
+func isolatedDatabase(t testing.TB, admin url.URL, template string) string {
 	t.Helper()
-	return testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
+	databaseURL := testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
+	kindstest.Check(t, databaseURL)
+	return databaseURL
 }
 
 // databaseOn is the server admin names with its path set to database.

@@ -1,8 +1,15 @@
-import type { Artifact, Ask, DispatchEvent } from "@legion/contracts";
+import type { Ask, DispatchEvent } from "@legion/contracts";
 import { Button, Tab, TabList, Tabs } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import {
+  COMPACT_VIEWPORT_QUERY,
+  PHONE_VIEWPORT_QUERY,
+  useDialog,
+  useMediaQuery,
+} from "../../hooks/useDialog";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -12,12 +19,6 @@ import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
 import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
-import {
-  COMPACT_VIEWPORT_QUERY,
-  PHONE_VIEWPORT_QUERY,
-  useDialog,
-  useMediaQuery,
-} from "../shell/useDialog";
 import {
   CommentsTab,
   type MarginComposer,
@@ -92,7 +93,7 @@ export interface MarginSheetModel {
     foldedAskCount: number;
     threads: Thread[];
     viewerLogin: string;
-    visibleArtifact: Artifact | undefined;
+    visibleArtifact: ShownArtifact | undefined;
   };
   placement: {
     blockPlacements: ReadonlyMap<string, MarkPlacement>;

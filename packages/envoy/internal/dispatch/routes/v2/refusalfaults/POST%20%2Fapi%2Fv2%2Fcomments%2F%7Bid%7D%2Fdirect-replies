@@ -1,0 +1,6 @@
+COMMENT_NOT_DIRECT direct reply to a comment an issue or a document owns
+DECISION_BLOCK_IN_BODY decision block in a body
+INVALID_COMMENT comment input invalid
+MENTION_INPUT mentions invalid
+POST_DELETED post deleted
+REPLY_FORBIDDEN reply from a caller that may not answer the attempt

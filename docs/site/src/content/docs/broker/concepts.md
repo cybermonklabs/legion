@@ -663,6 +663,20 @@ and the helper holding it drops it at its next refresh. A newer login of the sam
 retires the one it replaced: that login can no longer refresh or enroll a session, and the
 sessions it enrolled keep running.
 
+A machine login works by itself once its person has approved it, so the token that it trades for
+names no private Dispatch project, at the first trade and at each renewal. At each trade the broker
+asks Dispatch about the projects that the trade names (`AGENT_SECRETS_PROJECTS`). The token names
+those that are public at that moment and that the person sees. The broker leaves out every other one,
+also one that Dispatch gives no answer about, and it does not refuse the trade. The answer says so:
+`issued_projects` lists the projects that the trade named, and `projects` those that the token names.
+A session under such a token works on every public project and on no private one. When a project turns
+private, each token that names it ends, and the machine's next trade gives a token without it. A
+restricted member's machine login names exactly one project, and it must be a public one: the broker
+asks Dispatch at each trade and refuses a private one. To work on a private project, sign in on the
+machine (`agent-secrets login`) or make a Dispatch sign-in (`dispatch login --device --scope person`),
+and name the project. The broker refuses the trade of a restricted member's Dispatch sign-in, so a
+restricted member has only the first of the two.
+
 A service, such as the Legion daemon, logs in with its own projected Kubernetes ServiceAccount
 token instead, and no person approves it: the broker verifies the token as it verifies a pod's,
 refuses one that lives longer than an hour from its issue, and issues the credential when the
@@ -709,8 +723,8 @@ A credential enrolls sessions only for its own operator: an enrollment naming an
 `OPERATOR_MISMATCH`. Where `BROKER_PROJECT_ACCESS_URL` is set, a machine login or a pod login
 whose person Dispatch calls a restricted member, someone an access list admitted from outside the
 deployment's sign-in domain, enrolls nothing (`403 RESTRICTED_MEMBER_ENROLLS_NOTHING`), so that
-person's agents are released no secret; the login still trades for a token that names their
-projects. A session such a person already had is denied every secret `restricted-member`, every
+person's agents are released no secret; the login still trades for a token that names one public
+project. A session such a person already had is denied every secret `restricted-member`, every
 name the profiles file answers included, before the file says anything of it, and its grants end
 at their next use ([Operating the broker](/legion/broker/operate/)). Nor is such a
 person any secret's approver, even of a secret they own, of a secret a Google group they are in
@@ -886,11 +900,11 @@ marked with tags or annotations:
   characters, which five whole scope URLs are longer than. A comma, a list naming no scope, a
   whole scope URL, a name with a capital letter, and a name given twice are each refused
   `scopes-malformed`. Set it with `agent-secrets secret create|retag --scopes "<scope> <scope>"`.
-- **`one-live-token`** takes only `true` and applies to human-tier `google-service-account` secrets with a configured account binding.
-  Each grant requires an owner's approval.
+- **`one-live-token`** takes only `true` and applies to a `google-service-account` secret with a configured account binding.
+  Human-tier requests need an owner's approval, and the model judge cannot approve a request for this secret.
   The broker holds the account from the moment it hands the token to its HTTP response until Google's expiry, even if the client loses the response.
   While the account is held, another release gets HTTP `409 ACCOUNT_TOKEN_LIVE` with the token's expiry, and the refused grant ends.
-  If the response is lost, wait for the token to expire and make a new request that an owner must approve.
+  If the response is lost, wait for the token to expire and make a new request.
   The limit holds across sessions, grants, secret names, and profiles, even if the account's last tag is removed while the token lives.
   A name whose `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` entry names the account is refused `one-live-token-mint-source` while the tag stands. Its release also reads the account's hold before it mints, so after the tag is removed it gets the same `409` answers.
   The broker refuses an untagged secret while another secret bound to the account carries the tag.
@@ -1614,8 +1628,8 @@ refused `400 PROJECTS_NEED_A_PERSON`.
 
 Such a pod also trades its projected token at the token exchange for a Dispatch token that acts as
 its person, the token the person's own machine login gets on a dev box: the project scope `person`,
-the projects its trade names, each one Dispatch says the person sees, and the session its trade
-names, such as the agent's own session id. The exchange asks the cluster and the roster as the
+the public projects among those its trade names ([Machine login](#machine-login)), and the session its
+trade names, such as the agent's own session id. The exchange asks the cluster and the roster as the
 login does, through the one decision of whom the pod acts for, so a deleted pod's token and a
 person the roster drops trade for nothing. The broker holds that session name for the person, as it
 holds the names of the person's machine logins, so the trade needs no pod-session registration.
@@ -1729,6 +1743,11 @@ group owner is not a second person, and no rule asks for one. A `requesters` ent
 group admits a session whose person is a member. A list, revoke or dismissal that names the
 group itself as its approver, rather than a member, is refused
 `400 APPROVER_IS_GROUP`.
+
+A group-owned Google service-account secret can list registered services in `requesters` beside its own group.
+A listed service can request an agent-tier secret and get an automatic grant.
+A human-tier request waits for a member of the group to approve it.
+When the account has `one-live-token=true`, requests from listed services also need a fresh read of the owner group.
 
 The broker reads who is a member from Google Workspace, with the Directory API's `members.list`,
 the members of nested groups included (`packages/envoy/internal/cipher/groups`). It reads a group
@@ -2021,9 +2040,9 @@ The broker evaluates every name
   whatever lifetime the grant that released it has, since Google bounds the token itself: a
   shorter grant stops the next release rather than cutting the token short. That token acts as
   the account itself, which is why the secret is served to the one person who owns it, or to the
-  members of the one group that does, whom its `requesters` tag names, beside the registered
-  services a human-tier one may list, and for grants of an hour at most. An Anthropic federation
-  value names an Anthropic organization's ids and one Google service account,
+  members of the one group that does, whom its `requesters` tag names, and for grants of an hour at most.
+  The requester list may also include registered services at either tier for a group-owned secret and at human tier for a person-owned secret.
+  An Anthropic federation value names an Anthropic organization's IDs and one Google service account,
   `{"organization_id": "<uuid>", "federation_rule_id": "fdrl_…", "service_account_id": "svac_…", "service_account": "<id>@<project>.iam.gserviceaccount.com"}`,
   with `"workspace_id": "wrkspc_…"` where the federation rule is enabled for more than one
   workspace, and its release returns a bare Anthropic access token (`sk-ant-oat01-…`): the broker
@@ -2381,7 +2400,7 @@ All this keeps the name only for as long as its binding stands, which is until 9
 token minted under the name has expired; then the next claim takes the name, also while the person is
 held.
 Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
-Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
+Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (540 s by default), as a
 person's own token minted before a hold can; it writes nothing there.
 The holder's enrollment renews as every session's does, through a hold and an outage of Dispatch
 alike, so a hold that ends finds the box still enrolled; what the key admits is held at each use
@@ -2393,7 +2412,7 @@ holder by such a trade, not taken by the trader, unless Dispatch holds the perso
 deletes the lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim
 takes it.
 Ending the enrollment refuses the next such trade; a token already minted lives out its own
-lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
+lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (540 s by default).
 Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
 everything that sign-in gave, ends none of these tokens, since the sign-in gave none of them.
 The broker logs each such trade at INFO once it has committed:
@@ -2749,7 +2768,7 @@ with what narrows it and how its credential goes in:
 | `elevenlabs` | an API key | swaps it in | `api.elevenlabs.io` | `xi-api-key` | 12 hours |
 | `anthropic` | an Anthropic organization's token by workload identity federation (`anthropic-federation`) | mints the token at Anthropic's token exchange and swaps it in; the kind's `allow` is `GET`, `POST` and `DELETE` under `/v1/organizations/` | `api.anthropic.com` | `Authorization` | 1 hour |
 | `evals` | a ClickHouse login's password | swaps it in, at a private destination | `transcript-store.<tailnet>.ts.net` | `X-ClickHouse-Key` | 12 hours |
-| `dispatch` | a CI run's results token, or a person's approve token, which the broker mints and holds | swaps it in with a DPoP proof, at a private destination | `dispatch.<tailnet>.ts.net` | `Authorization` | 15 minutes |
+| `dispatch` | a CI run's results token, or a person's approve token, which the broker mints and holds | swaps it in with a DPoP proof, at a private destination | `dispatch.<tailnet>.ts.net` | `Authorization` | the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes |
 
 An `anthropic-federation` secret is minted as its type says ([Requests and grants](#requests-and-grants)):
 the broker reads the Google identity token of the account `BROKER_SERVICE_ACCOUNT_SECRETS` binds to
@@ -2894,7 +2913,8 @@ at start (`broker: the approve capability`, with the host and the grant digest, 
 A session on such a box trades the person's sign-in, asking for
 `requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`, and is answered a
 placeholder (`agent-secrets-placeholder-approve-…`) of a grant of that person and session that
-lasts 15 minutes, with the proxy's URL, its authority and the one host under `proxy`. Nobody
+lasts the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes, with the proxy's URL, its
+authority and the one host under `proxy`. Nobody
 approves the grant: the sign-in is its authority, and revoking the sign-in ends it. Only a person's
 sign-in is granted the placeholder. The proxy mints a token for the grant on each broker pod, of
 the scope `approve` and the project scope person and bound to that pod's key, at the grant's first
@@ -3301,8 +3321,11 @@ What the airlock does not stop is as much of the design as what it does:
   proxy does not change what a service answers. A rule's methods and paths are how its owner
   closes such a path.
 
-- The placeholder works as the proxy password for its grant's bound hosts until the grant ends,
-  from wherever the proxy port is reachable.
+- A proxy password opens connections for its grant until that grant ends.
+  A stored secret's release mints the password as a random value of its own.
+  An approval or results grant derives its password from the grant's application placeholder, so whoever holds that placeholder can open the proxy.
+  `agent-secrets NAME -- command` writes `agent-secrets:<password>` into `HTTPS_PROXY` and the other proxy variables, a Basic credential of at most 57 bytes that fits on one Base64 line even in a client that wraps at 76 characters.
+  The git proxy pairs that the command writes carry the longer `agent-secrets+<session>+<machine>+<invocation>:<password>`, which git sends on one line.
 
 - Once the grant ends, every call through the proxy gets `407`, to any host: each request reads
   its grant for itself, so the next request of a revoked grant is refused at once. A call still

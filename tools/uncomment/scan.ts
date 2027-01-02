@@ -57,6 +57,8 @@ function directive(raw: string, text: string): boolean {
   );
 }
 
+const archLabelText = /^\/\/[ \t]*arch:[ \t]+(sends|receives)[ \t]+id=/;
+
 function commentText(raw: string): string {
   let start = 0;
   while (raw[start] === "/" || raw[start] === "*") start++;
@@ -283,7 +285,7 @@ export function stripJS(
     (checksFireEvent || path.startsWith("packages/proof-editor/src/")) &&
     !path.includes(".test.") &&
     !path.includes("/__tests__/") &&
-    path !== "packages/dispatch/web/src/features/doc/readers-place.ts";
+    path !== "packages/dispatch/web/src/lib/readers-place.ts";
   let offset = 0;
 
   function trivia(end: number) {
@@ -300,10 +302,12 @@ export function stripJS(
         const raw = source.slice(start, stop);
         const text = commentText(raw);
         const header = start === 0 && path.endsWith(".e2e.ts") && raw.includes("@stack ");
+        const lineStart = tree.getLineStarts()[tree.getLineAndCharacterOfPosition(start).line];
+        const label = source.slice(lineStart, start).trim() === "" && archLabelText.test(raw);
         comments.push({
           start,
           end: stop,
-          keep: header || directive(raw, text) || keepsDoc.has(start),
+          keep: header || directive(raw, text) || label || keepsDoc.has(start),
         });
       }
     }

@@ -170,10 +170,10 @@ var (
 	goingAnswerCommentQuery = `select coalesce(` + access.KeyProjectSQL("c.issue_key") + `, (select d.project_key from artifacts d where d.id = c.artifact_id), ''),
 		c.body, coalesce(c.author->>'kind', ''), coalesce(c.author->>'id', '') from comments c
 		where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
-		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + access.ItemClause("c", "$3")
-	goingAnswerMessageQuery = `select coalesce(` + access.KeyProjectSQL("m.issue_key") + `, ''), m.body from messages m where m.id = ` + store.CastableUUID("$1::text") +
-		` and coalesce(m.issue_key, '') = $2 and ` + refs.VisibleKind("message", "m.id::text", "$3") +
-		` and ` + access.MessageClause("m", "$4")
+		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + access.PostClause("c", "$3")
+	goingAnswerMessageQuery = `select coalesce(` + access.KeyProjectSQL("c.issue_key") + `, ''), c.body, coalesce(c.author->>'kind', ''), coalesce(c.author->>'id', '') from comments c
+		where c.id = ` + store.CastableUUID("$1::text") + ` and c.artifact_id is null and coalesce(c.issue_key, '') = $2 and ` + refs.VisibleKind("comment", "c.id::text", "$3") +
+		` and ` + access.PostClause("c", "$4")
 )
 
 type goingAnswerItems struct {
@@ -209,14 +209,14 @@ func (r *goingAnswerItems) ItemText(kind, issue, id string) (string, bool) {
 	switch kind {
 	case "ask":
 		found = r.read(goingAnswerAskQuery, []*string{&written}, id)
-	case "comment":
+	case "comment", "message":
+		query, args := goingAnswerCommentQuery, []any{id}
+		if kind == "message" {
+			query, args = goingAnswerMessageQuery, []any{id, issue}
+		}
 		var author model.Actor
-		found = r.read(goingAnswerCommentQuery, []*string{&written, &author.Kind, &author.ID}, id)
-		shown := []model.Comment{{Body: written, Author: author}}
-		conversationkit.ProjectStatusComments(r.ctx, shown)
-		written = shown[0].Body
-	case "message":
-		found = r.read(goingAnswerMessageQuery, []*string{&written}, id, issue)
+		found = r.read(query, []*string{&written, &author.Kind, &author.ID}, args...)
+		written = conversationkit.ShownCommentBody(r.ctx, author, written)
 	}
 	return written, found
 }

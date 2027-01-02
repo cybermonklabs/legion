@@ -77,6 +77,7 @@ func TestMigratedContentRawRequestRoleFailsClosedAndUsesPersonParties(t *testing
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()
+	messagesAlone(t, database)
 	changeRow(t, database, `insert into messages (author, target, body) values ('{"kind":"user","id":"carol"}', 'person:dave', 'party words')`)
 	read := func(person string, open bool) int {
 		t.Helper()
@@ -662,9 +663,9 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"legion_current legion_event_cursors legion_event_parts legion_fences legion_observations legion_reads legion_settings",
 		"design_gates design_gate_changes design_gate_publications",
 		"core_outage_items core_outage_effects user_issue_state",
-		"comments comment_block_state comment_block_texts comment_blocks comment_fallback_copies comment_list_marks comment_mentions comment_thread_follows comment_watermarks messages message_block_state message_blocks message_send_request_keys broadcasts post_body_history write_suggestions",
+		"comments comment_acceptances comment_block_state comment_block_texts comment_block_texts_owed comment_blocks comment_fallback_copies comment_list_marks comment_mentions comment_parties_cursor comment_send_request_keys comment_thread_follows comment_watermarks messages moved_posts_copy message_block_state message_blocks message_send_request_keys broadcasts post_body_history write_suggestions",
 		"comment_deliveries message_deliveries delivery_intents",
-		"agent_sessions session_owners session_titles issue_sessions user_agent_pin user_agent_read user_agent_reply_read user_agent_state user_agent_thread_dismissed",
+		"agent_sessions session_owners session_titles issue_sessions user_agent_pin user_agent_read user_agent_reply_read user_agent_state user_agent_comment_thread_dismissed user_agent_thread_dismissed",
 		"events event_write_ids going_requests going_events going_request_posts going_request_sources going_runs going_run_events going_run_steps going_plans going_plan_rows going_plan_landings",
 		"check_results check_result_retractions check_result_supersessions check_states check_state_sets check_state_serials spec_check_results spec_check_run_reads handoffs",
 		"architecture_sources architecture_snapshots components component_facts component_depends issue_components issue_component_members spec_sources",
@@ -791,7 +792,9 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 	siblings := map[string]string{
 		"ask_block_refs": "relationships", "block_refs": "relationships",
 		"comment_block_refs": "relationships", "message_block_refs": "relationships", "workflow_run_reports": "relationships",
-		"request_invocation_steps": "ids alone", "document_version_totals": "counts and the hash of a text alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
+		"issue_role_failure_occurrences": "ids alone",
+		"request_invocation_steps":       "ids alone", "document_version_totals": "counts and the hash of a text alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
+		"comment_acceptances": "the part for direct posts gives it a rule, and the switch refuses until then", "comment_block_texts_owed": "the part for direct posts gives it a rule, and the switch refuses until then", "comment_send_request_keys": "the part for direct posts gives it a rule, and the switch refuses until then",
 		"person_answers": "a later part gives it the keys of its question, and the switch refuses until then",
 	}
 	for _, child := range children {

@@ -1,0 +1,11 @@
+agent-roles.sh --program omp --case role-mail --run moved
+agent-roles.sh --program claude --case role-mail --run moved
+agent-roles.sh --program codex --case role-mail --run moved
+agent-roles.sh --program omp --case role-mail --run dead
+agent-roles.sh --program claude --case role-mail --run dead
+agent-roles.sh --program codex --case role-mail --run dead
+go agent-roles.sh --case role-mail --run replaced
+go agent-roles.sh --case role-mail --run deferred
+go agent-roles.sh --case role-mail --run refused
+go agent-roles.sh --case role-mail --run window
+go agent-roles.sh --case role-mail --run later

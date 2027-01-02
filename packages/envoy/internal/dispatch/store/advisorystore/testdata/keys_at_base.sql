@@ -161,12 +161,6 @@ select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext(:
 select 'project-issue-dependencies', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/api/issue_parent.go:209
-begin;
-select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0) \g /dev/null
-select 'deployment-issue-dependencies', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/api/issue_rank.go:20
 begin;
 select pg_advisory_xact_lock(hashtext('issue-rank:' || :'project')) \g /dev/null
@@ -715,13 +709,6 @@ select pg_try_advisory_lock(0x44414E4E4F554E43) \g /dev/null
 select 'build-announce', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock(0x44414E4E4F554E43) \g /dev/null
 
--- 4a975a39f108 internal/dispatch/api/core/issue_parent.go:120, the deployment's dependency lock, shared
-begin;
-select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0) \g /dev/null
-\echo '# captured at 4a975a39f108 (source: internal/dispatch/api/core/issue_parent.go:120, which takes the key exclusive; standalone SQL capture on an isolated database)'
-select 'deployment-issue-dependencies', 'shared', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- 4a975a39f108, the lock of one issue tree, named by its root, which that commit's code does not take
 begin;
 select pg_catalog.pg_advisory_xact_lock(0x54524545, pg_catalog.hashtext(:'root')) \g /dev/null
@@ -938,5 +925,18 @@ rollback;
 begin;
 select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
 select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
+rollback;
+
+-- 27891442ab42, the lock of one issue's key by which a pull request finds the issue
+-- (internal/dispatch/store/migrations/20261229080704_pull_request_item_claims.up.sql), which that
+-- commit's code does not take
+begin;
+select pg_advisory_xact_lock(1397052244, (hashtext('issues') & -1024) | (hashtext(:'issue') & 1023)) \g /dev/null
+\echo '# captured at 27891442ab42 (standalone SQL capture on an isolated database)'
+select 'source-value', 'exclusive', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock_shared(1397052244, (hashtext('issues') & -1024) | (hashtext(:'issue') & 1023)) \g /dev/null
+select 'source-value', 'shared', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
 rollback;
 \endif

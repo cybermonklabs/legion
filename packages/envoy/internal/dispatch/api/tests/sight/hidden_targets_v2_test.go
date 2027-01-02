@@ -52,6 +52,8 @@ var leftOut = []string{
 	"GET /api/v2/broadcasts/{id}",
 	"GET /api/v2/messages/{id}: a direct conversation read as its session, with the blocks",
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
+	"POST /api/v2/comments/{id}/direct-replies",
 }
 
 type absentTwin map[string]string
@@ -350,6 +352,7 @@ func hiddenTargetsWalk(step testserver.TourStep) string {
 }
 
 var tellsNoReader = []string{
+	"POST /api/internal/access/logins",
 	"GET /api/v2/issues: across projects, every filter",
 	"GET /api/v2/asks: a source's question map",
 	"GET /api/v2/priorities",

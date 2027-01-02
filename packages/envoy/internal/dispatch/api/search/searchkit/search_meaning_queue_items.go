@@ -16,7 +16,6 @@ import (
 
 const (
 	meaningWalkCost         = 10.0
-	meaningMessageWalkCost  = 25.0
 	meaningExactCostPer1000 = 3.0
 )
 
@@ -168,8 +167,6 @@ func (q *meaningQueue) cost(item *meaningItem) float64 {
 	switch {
 	case item.kind == meaningCandidatesItem, item.kind == meaningKeptItem, !item.arm.exactWhenUnwalkable:
 		return math.MaxFloat64
-	case item.kind == meaningWalkItem && item.arm.graph.Key == "message":
-		return meaningMessageWalkCost
 	case item.kind == meaningWalkItem:
 		return meaningWalkCost
 	}
@@ -193,7 +190,8 @@ func (q *meaningQueue) mergeDepth(arm *meaningVectorArmKind) int {
 }
 
 func (q *meaningQueue) walkSearch(arm *meaningVectorArmKind) string {
-	return strconv.Itoa(min(q.walkDepth(arm), meaningWalkSearchTop))
+	width := cmp.Or(Of(q.s).meaningGraphKindOf(arm).Width, q.walkDepth(arm))
+	return strconv.Itoa(min(width, meaningWalkSearchTop))
 }
 
 const meaningWalkSearchTop = 1000

@@ -35,6 +35,15 @@ const BODY = ["body"];
 const ASK = ["question", "options"];
 const COMMENT = ["body", "suggestion.replace_with"];
 const REPLY = ["body", "error"];
+const CHECK_IN_REPORT = [
+  "fields.overall",
+  "fields.finished.[]",
+  "fields.doing.[]",
+  "fields.blocked.[].what",
+  "fields.blocked.[].cause",
+  "fields.from_you.[]",
+  "fields.tasks.[].line",
+];
 
 export const TEXT_ROUTES = [
   ["POST", "/api/v1/agents/{session_id}/messages", "none", BODY],
@@ -42,6 +51,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v1/artifacts/{id}/comments", "document", COMMENT],
   ["PATCH", "/api/v1/asks/{id}", "text", ASK],
   ["PATCH", "/api/v1/comments/{id}", "text", BODY],
+  ["POST", "/api/v1/comments/{id}/direct-replies", "text", REPLY],
   ["POST", "/api/v1/comments/{id}/reply", "text", REPLY],
   ["POST", "/api/v1/issues/{key}/asks", "issue", ASK],
   ["POST", "/api/v1/issues/{key}/comments", "issue", COMMENT],
@@ -49,6 +59,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v1/issues/{key}/messages", "issue", BODY],
   ["PATCH", "/api/v1/messages/{id}", "text", BODY],
   ["POST", "/api/v1/messages/{id}/reply", "text", REPLY],
+  ["POST", "/api/v2/agents/{session_id}/comments", "none", BODY],
   ["POST", "/api/v2/agents/{session_id}/messages", "none", BODY],
   ["POST", "/api/v2/artifacts/{id}/asks", "document", ASK],
   ["POST", "/api/v2/artifacts/{id}/comments", "document", COMMENT],
@@ -56,8 +67,10 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/broadcasts", "none", BODY],
   ["PATCH", "/api/v2/comments/{id}", "text", BODY],
   ["PUT", "/api/v2/comments/{id}/body", "text", BODY],
+  ["POST", "/api/v2/comments/{id}/direct-replies", "text", REPLY],
   ["POST", "/api/v2/comments/{id}/replies", "text", REPLY],
   ["POST", "/api/v2/issues/{key}/asks", "issue", ASK],
+  ["POST", "/api/v2/issues/{key}/check-in/reports", "issue", CHECK_IN_REPORT],
   ["POST", "/api/v2/issues/{key}/comments", "issue", COMMENT],
   ["POST", "/api/v2/issues/{key}/handoffs", "none", BODY],
   ["POST", "/api/v2/issues/{key}/messages", "issue", BODY],
@@ -106,7 +119,12 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "PATCH",
     "/api/v2/issues/{key}",
     "none",
-    [...ISSUE_PATCH_TEXT, "check_in.prompt", "milestones.map_key.name"],
+    [
+      ...ISSUE_PATCH_TEXT,
+      "check_in.prompt",
+      "milestones.map_key.name",
+      "milestones.map_key.status_note",
+    ],
   ],
   ["POST", "/api/v1/artifacts/{id}/rebuild", "none", ["markdown"]],
   ["POST", "/api/v1/artifacts/{id}/versions/{number}/reviews", "none", ["reason"]],
@@ -141,7 +159,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v2/going-requests", "none", ["words"]],
   ["POST", "/api/v2/going-runs", "none", ["words"]],
   ["PUT", "/api/v2/going-runs/{id}/plan-review", "none", []],
-  ["POST", "/api/v2/issues/{key}/close", "none", ["reason"]],
+  ["POST", "/api/v2/issues/{key}/close", "none", ["comment", "reason"]],
   ["POST", "/api/v2/issues/{key}/notice-comments", "none", BODY],
   [
     "POST",

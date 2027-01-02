@@ -20,6 +20,7 @@ export type Step = {
   fail?: number;
   pause?: number;
   times?: number;
+  until?: string;
   when?: string;
   else?: Step;
   take?: Record<string, string>;
@@ -37,6 +38,7 @@ const fields: Record<keyof Step, "text" | "number" | "flag" | "map" | "step"> = 
   fail: "number",
   pause: "number",
   times: "number",
+  until: "text",
   when: "text",
   else: "step",
   take: "map",
@@ -69,6 +71,7 @@ function faultOf(step: unknown): string | undefined {
     return `needs one of ${acts.join(", ")}`;
   for (const pattern of [
     one.when,
+    one.until,
     ...Object.values(one.take ?? {}),
     ...Object.values(one.save ?? {}),
   ])
@@ -144,7 +147,7 @@ export function askedOfAnthropic(body: string): Asked {
 
 export type Who = { slot: string; role: string; issue: string };
 export function whoIs(system: string): Who {
-  const token = /`notifications\.role\.([^`]+)`/.exec(system)?.[1] ?? "";
+  const token = /`notifications\.role\.(legion-[^`]+)`/.exec(system)?.[1] ?? "";
   const [, issue = "", slot = ""] =
     /^legion-.+?-([a-z][a-z0-9]*-\d+)-(.+)$/.exec(token) ??
     (token.endsWith("-controller") ? ["", "", "controller"] : []);
@@ -229,8 +232,9 @@ export type Next = Made & { step: Step; values: Map<string, string> };
 export function nextOf(list: Step[], messages: Message[]): Next | undefined {
   const { done, times, values } = placeIn(list, messages);
   const last = done.number > 0 ? branches(list[done.number - 1])[done.branch] : undefined;
-  if (last && times < (last.times ?? 1)) return { ...done, step: last, values };
   const heard = textOf(heardIn(messages));
+  const over = last?.until !== undefined && new RegExp(last.until).test(heard);
+  if (last && !over && times < (last.times ?? 1)) return { ...done, step: last, values };
   for (let number = done.number + 1; number <= list.length; number++) {
     const branch = branchFor(list[number - 1], heard);
     if (branch < 0) continue;

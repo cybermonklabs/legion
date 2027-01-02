@@ -77,10 +77,6 @@ type Config struct {
 	// entries name.
 	BoxRequesterRoles map[identity.Account]string
 	PodRequesterRoles map[[2]string]string
-	// BROKER_ORDINARY_GRADE_CONFIG_FILE: path to the private JSON file for ordinary Linux grade
-	// admission and reads. Unset, the routes are unavailable. See Ordinary Linux grades in the
-	// broker operator guide for the file schema and provider permissions.
-	OrdinaryGrades *OrdinaryGrades
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
@@ -627,7 +623,7 @@ type Config struct {
 	// BROKER_PROJECT_ACCESS_URL or not at all.
 	ProjectAccessTokenFile string
 	// BROKER_PROJECT_REPOSITORIES_URL: the base URL of the Dispatch the broker asks which
-	// repositories a project's issues resolve to (GET /api/v2/access/projects/{key}/repositories,
+	// repositories a project's issues resolve to (GET /api/internal/projects/{key}/repositories,
 	// internal/cipher/projectrepos), an absolute http(s) URL, read without the slashes it ends in.
 	// It is separate from BROKER_PROJECT_ACCESS_URL. An edge listener's GET
 	// /v1/project-repositories relays its answer. Set it with BROKER_PROJECT_REPOSITORIES_TOKEN_FILE
@@ -1118,13 +1114,6 @@ type Config struct {
 	// (BROKER_SECRETS_STORE) is no development store, is refused naming it.
 	ResultGrantTestSeconds int
 	Identity               boot.Settings
-	// BROKER_PRIVATE_PROJECTS: the Dispatch projects the operator declares private,
-	// whitespace-separated project keys, such as PRIV ACME, each an uppercase letter, then 1 to 9
-	// uppercase letters or digits. A key that is not one, and a key named twice, refuse the
-	// start, naming the key. This build reads and checks the list and acts on none of it: every
-	// token exchange, enrollment and exchange entry is decided as with the setting unset. Unset
-	// or blank, no project is private.
-	PrivateProjects exchange.PrivateProjects
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
 	// pending request expires undecided or is denied by a broker that signs nobody in. Unset, the
 	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Leave it set for 72 hours
@@ -1161,7 +1150,7 @@ type Config struct {
 	EnvoyWakeURLs []string
 	// BROKER_NATS_URLS, BROKER_NATIVE_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
-	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
+	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_AWS_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_WAKE_READERS,
@@ -1179,7 +1168,8 @@ type Config struct {
 	// audiences, each program in the account that the layout names for it, and sessions on native alone. The start is
 	// refused where it is set without BROKER_NATS_URLS, or where an address stands in both lists, however
 	// each spells it, but no check knows a second name of one server. Unset, the service answers the hub
-	// alone. Nothing of this set holds up the start or the health of the broker;
+	// alone, each server by the layout that it names, so the new servers can be the hub. Nothing of this set
+	// holds up the start or the health of the broker;
 	// BROKER_NATS_SEED_FILE the service's own NATS user seed, a user the hub lists as an auth
 	// user; BROKER_NATS_ISSUER_SEED_FILE the account seed the hub names as its auth_callout
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
@@ -1258,13 +1248,15 @@ type Config struct {
 	// entry of each: the first writes the presences (natsgrant.CatchupStore) and the second answers the
 	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
 	// name (natscred.CatchupStoreUser, natscred.CatchupAnswerUser). They take no machine id and require
-	// * and a Kubernetes ServiceAccount, and a release from before them refuses to start on either;
+	// * and either a Kubernetes ServiceAccount or an AWS role that only the tasks of the read service
+	// can take on, and a release from before them refuses to start on either;
 	// fanout and fanout-answer, the two logins of fan-out, whose one account has an entry of each: the
 	// first reads the stores and writes the copies (natsgrant.Fanout) and the second tells Dispatch who
 	// follows a topic (natsgrant.FanoutAnswer), each asked for by the CONNECT user of its kind's name
 	// (natscred.FanoutUser, natscred.FanoutAnswerUser). They take no machine id, no second entry of
-	// their kind and no other account than each other's, and require * and a Kubernetes ServiceAccount,
-	// and a release from before them refuses to start on either;
+	// their kind and no other account than each other's, and require * and either a Kubernetes
+	// ServiceAccount or an AWS role that only the tasks of fan-out can take on, and a release from
+	// before them refuses to start on either;
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
@@ -1306,7 +1298,8 @@ type Config struct {
 	// (/v1/launcher-credentials), as Dispatch does; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
-	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
+	// each account written as BROKER_API_ACCOUNTS writes one, or as the whole ARN of an AWS role
+	// where BROKER_NATS_AWS_AUDIENCE is set, and, for a Kubernetes account, the
 	// names of the issuers its token is taken from after it, =<issuer name>[,<issuer name>…], as a
 	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of
 	// BROKER_K8S_OIDC_ISSUER alone, a token of another issuer is refused as a token of no listed
@@ -1330,7 +1323,9 @@ type Config struct {
 	// it and BROKER_K8S_OIDC_ISSUER, when it equals the URL of an issuer that setting names, a
 	// trailing / on either aside, since the Kubernetes API server takes a token whose audience is
 	// its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
-	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth
+	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER, and
+	// BROKER_NATS_AWS_AUDIENCE the audience an AWS role's token must carry, verified against
+	// BROKER_AWS_OIDC_ISSUER; while the auth
 	// service runs, a service entry, an edge listener's included, whose kind of token has no
 	// audience is refused at start naming it. A session presents its broker access token and
 	// needs neither.
@@ -1360,11 +1355,12 @@ type Config struct {
 	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
 	// seed, refuses the start, naming the setting and never the value (ParseNATSClickHouseIssuer,
 	// natscallout Start); unset, no JWT is admitted. Without BROKER_NATS_URLS the broker runs no
-	// auth service, and it refuses to start where a seed file, one of the two audiences,
+	// auth service, and it refuses to start where a seed file, one of the three audiences,
 	// BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER or an entry of BROKER_NATS_SERVICES that is
 	// no edge listener's is set. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the
-	// broker's Postgres at every decision: false, it never reads it and decides as if the row held
+	// broker's Postgres at every decision but those for a server with the layout step native, where
+	// the hold counts for nothing: false, it never reads it and decides as if the row held
 	// released; true, the broker refuses to start without an operator entry in
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
 	// refusing every client but the operator and the connection-cut login until a row that verifies is
@@ -1385,9 +1381,9 @@ type Config struct {
 	// parted by whitespace or commas, each the unpadded base64url of its 32 bytes and refused by its
 	// place in the list, never its text: every write of the /v1/nats-hold routes must be signed by
 	// one of them, and so must every row the auth service reads. It is the one list a hold record
-	// and a records-only copy (internal/bus/kvrecords) verify against: the operator signs only with
-	// the newest key and destroys the old private key at a rotation, since the broker takes any
-	// write a listed key signs. A record whose key leaves the list reads as unknown, and a journal
+	// verifies against: the operator signs only with the newest key and destroys the old private key
+	// at a rotation, since the broker takes any write a listed key signs. A record whose key leaves
+	// the list reads as unknown, and a journal
 	// that does then refuses every released restore; the log and the journals are kept, and no route
 	// deletes them, so a retired key stays in the list, verify-only, until the hand repair deletes
 	// every stored hold row, record, log entry, record delete and cutover row it signed. Each
@@ -1438,10 +1434,11 @@ type Config struct {
 	//
 	// BROKER_NATS_PATHS_LET_IN is the paths on which sessions get in at the servers of BROKER_NATS_URLS:
 	// legacy,native, the default, or legacy. The path that a session's token was told counts, so a program
-	// too old for native keeps its two subscribes there. It changes no stored path and no offer, and the
-	// servers of BROKER_NATIVE_NATS_URLS let in native alone whatever it holds. The broker refuses to
-	// start where it leaves out legacy, and where native is offered and no servers let it in. A broker
-	// without BROKER_NATS_URLS lets nobody in, and takes it only to refuse a wrong value.
+	// too old for native keeps its two subscribes there. It changes no stored path and no offer, and servers
+	// with the layout step native let in native alone whatever it holds. The broker refuses to
+	// start where it leaves out legacy, and where native is offered, this is legacy and
+	// BROKER_NATIVE_NATS_URLS is unset. A broker without BROKER_NATS_URLS lets nobody in, and takes it
+	// only to refuse a wrong value.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -2056,7 +2053,7 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 		if !secrets.ValidServiceAccountEmail(account) {
 			return nil, fmt.Errorf("%s must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got %q", setting, text)
 		}
-		if secrets.IsServiceAgent(account) {
+		if oidc.IsGoogleServiceAgent(account) {
 			return nil, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to impersonate one; bind the secret to a user-managed account of your own", setting, text)
 		}
 		if bound, twice := bindings[name]; twice {
@@ -2459,7 +2456,7 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	switch {
 	case !secrets.ValidServiceAccountEmail(account):
 		return fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", accountSetting, account)
-	case secrets.IsServiceAgent(account):
+	case oidc.IsGoogleServiceAgent(account):
 		return fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", accountSetting, account)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
@@ -3417,7 +3414,7 @@ func Load(getenv func(string) string) (Config, error) {
 			if !secrets.ValidServiceAccountEmail(cfg.JudgeModelAccount) {
 				return Config{}, fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", judgeModelAccountSetting, cfg.JudgeModelAccount)
 			}
-			if secrets.IsServiceAgent(cfg.JudgeModelAccount) {
+			if oidc.IsGoogleServiceAgent(cfg.JudgeModelAccount) {
 				return Config{}, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", judgeModelAccountSetting, cfg.JudgeModelAccount)
 			}
 		}
@@ -3515,7 +3512,7 @@ func Load(getenv func(string) string) (Config, error) {
 		if !secrets.ValidServiceAccountEmail(cfg.DirectoryAccount) {
 			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", cfg.DirectoryAccount)
 		}
-		if secrets.IsServiceAgent(cfg.DirectoryAccount) {
+		if oidc.IsGoogleServiceAgent(cfg.DirectoryAccount) {
 			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed reader account of your own", cfg.DirectoryAccount)
 		}
 		for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
@@ -3578,9 +3575,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.Introspectors, err = parseIntrospectors("BROKER_EXCHANGE_INTROSPECTORS", getenv("BROKER_EXCHANGE_INTROSPECTORS"), cfg.Identity, cfg.APIAccounts); err != nil {
 		return Config{}, err
-	}
-	if cfg.PrivateProjects, err = exchange.ParsePrivateProjects(getenv("BROKER_PRIVATE_PROJECTS")); err != nil {
-		return Config{}, fmt.Errorf("BROKER_PRIVATE_PROJECTS: %w", err)
 	}
 	if cfg.EnvoyURL != "" {
 		if cfg.EnvoyAccountTokenFile = strings.TrimSpace(getenv("BROKER_ENVOY_ACCOUNT_TOKEN_FILE")); cfg.EnvoyAccountTokenFile == "" {
@@ -3677,7 +3671,7 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
 		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
-		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 900, 1, 3600},
+		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 540, 1, 3600},
 		{"BROKER_LAUNCHER_CREDENTIAL_SECONDS", &cfg.LauncherCredentialSeconds, 2592000, 1, 2592000},
 		{"BROKER_SWEEP_SECONDS", &cfg.SweepSeconds, 5, 1, 60},
 		{"BROKER_DRAIN_SECONDS", &cfg.DrainSeconds, 5, 0, 120},
@@ -3729,9 +3723,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if publicURL.Scheme != "https" && publicURL.Scheme != "http" {
 		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an http or https URL, got the scheme %q", publicURL.Scheme)
-	}
-	if cfg.OrdinaryGrades, err = loadOrdinaryGrades(getenv(ordinaryGradeSetting), cfg.ServicesByAccount); err != nil {
-		return Config{}, err
 	}
 	return cfg, nil
 }

@@ -7,7 +7,7 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
-ARG OMP_SHA256=cb47ca15cb453cd2171f20c0dcd33358c75d2772ca19a2e6f0099eb828365083
+ARG OMP_SHA256=9e0e69543971df5a1ce97f3546d88a4aca8230f72b1c1db48d298a67032def5c
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -187,6 +187,14 @@ FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e790
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssl unzip \
     && rm -rf /var/lib/apt/lists/*
+
+FROM tools-base AS cgcow-build
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY packages/daemon/docker/codegraph/cgcow/build.sh packages/daemon/docker/codegraph/cgcow/cgcow.c packages/daemon/docker/codegraph/cgcow/preload.cjs /src/
+COPY packages/daemon/docker/codegraph/cgcow/vendor/sqlite3.h packages/daemon/docker/codegraph/cgcow/vendor/sqlite3ext.h /src/vendor/
+RUN --network=none sh /src/build.sh /out
 
 FROM tools-base AS tools
 ARG MISE_VERSION
@@ -1050,8 +1058,7 @@ FROM scratch AS dist-direct
 COPY --from=bun /usr/local/bin/bun /rootfs/usr/local/bin/bun
 COPY --from=dist-runtime /bun-links/ /rootfs/usr/local/bin/
 COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/envoy /out/envoy-agent /out/legion-carry /rootfs/opt/legion/bin/
-COPY --chmod=0755 packages/daemon/docker/dispatch packages/daemon/docker/gh packages/daemon/docker/git packages/daemon/docker/jj /rootfs/opt/legion/bin/
-COPY packages/pi-legion/preload/not-dumpable.ts /rootfs/opt/legion/preload/
+COPY --chmod=0755 packages/daemon/docker/dispatch packages/daemon/docker/gh packages/daemon/docker/git packages/daemon/docker/jj packages/pi-legion/preload/not-dumpable.ts /rootfs/opt/legion/bin/
 COPY packages/daemon/docker/claude-code/package.json packages/daemon/docker/claude-code/package-lock.json /rootfs/opt/legion/claude-code/
 COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /rootfs/usr/local/bin/gh
 COPY --chmod=0555 packages/daemon/docker/legion-testpg /rootfs/usr/local/bin/legion-testpg
@@ -1154,6 +1161,7 @@ RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
 # directory is still /opt/codegraph. The same RUN relinks the bundle's node, so the lock adds no layer.
 RUN --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-launcher.sh,target=/tmp/codegraph-launcher.sh \
     --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-build-lock.py,target=/tmp/codegraph-build-lock.py \
+    --mount=type=bind,from=cgcow-build,source=/out,target=/tmp/cgcow \
     set -eu; \
     rm -f /opt/codegraph/node; \
     ln -s /opt/node/bin/node /opt/codegraph/node; \
@@ -1162,6 +1170,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-launcher
     mv /opt/codegraph/bin/codegraph /opt/codegraph/libexec/codegraph; \
     install -m 0555 -o 0 -g 0 /tmp/codegraph-launcher.sh /opt/codegraph/bin/codegraph; \
     install -m 0444 -o 0 -g 0 /tmp/codegraph-build-lock.py /opt/codegraph/libexec/codegraph-build-lock.py; \
+    install -d -m 0755 -o 0 -g 0 /opt/codegraph/libexec/cgcow; \
+    install -m 0444 -o 0 -g 0 /tmp/cgcow/cgcow.so /tmp/cgcow/preload.cjs /opt/codegraph/libexec/cgcow/; \
     python3 -I -c 'import ctypes, sys; ctypes.CDLL(None).prctl; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' \
       /opt/codegraph/libexec/codegraph-build-lock.py; \
     flock --version > /dev/null; \
@@ -1328,7 +1338,7 @@ COPY --chmod=0755 packages/daemon/docker/dispatch /opt/legion/bin/dispatch
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
 COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
-COPY packages/pi-legion/preload/not-dumpable.ts /opt/legion/preload/
+COPY --chmod=0755 packages/pi-legion/preload/not-dumpable.ts /opt/legion/bin/
 ARG LEAK_CHECK_TAG
 ENV LEGION_LEAK_CHECK_TAG=${LEAK_CHECK_TAG}
 ARG GH_STACK_TOOL
@@ -1359,7 +1369,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       have="$(jq -er '.version | strings' "/opt/legion/$plugin/package.json")"; \
       echo "$plugin: /opt/legion/$plugin $have, $source $want"; test "$have" = "$want"; \
     done; \
-    for dir in /opt/legion /opt/legion/bin /opt/legion/preload /var/run/legion /var/run/legion/gh /var/run/legion/private \
+    for dir in /opt/legion /opt/legion/bin /var/run/legion /var/run/legion/gh /var/run/legion/private \
       /var/run/legion/state /var/run/legion/agent-secrets; do \
       owner="$(stat -c '%u:%g %a' "$dir")"; echo "$dir: $owner"; test "$owner" = "0:0 755"; \
     done; \
@@ -1374,8 +1384,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql; do \
       owner="$(stat -c '%u:%g %a' "$file")"; echo "$file: $owner"; test "$owner" = "0:0 644"; \
     done; \
-    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-dispatch /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions /opt/legion/preload \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
-    echo "plugin, gh extension and preload files not root's alone: ${plugins:-none}"; test -z "$plugins"; test -r /opt/legion/preload/not-dumpable.ts; \
+    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-dispatch /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions /opt/legion/bin/not-dumpable.ts \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    echo "plugin, gh extension and preload files not root's alone: ${plugins:-none}"; test -z "$plugins"; test -r /opt/legion/bin/not-dumpable.ts; \
     kubectl="$(command -v kubectl)"; test "$kubectl" = /usr/local/bin/kubectl; \
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
     setid="$(find /usr/lib/openssh /usr/bin/ssh-agent -perm /6000)"; echo "set-id bits: ${setid:-none}"; test -z "$setid"; \

@@ -108,10 +108,12 @@ const DocumentCreditsSQL = `
 // (graphstore.CurrentOut) leaves out. A session that only wrote in the thread has no link.
 // Without the offset, the planner can use a caller's condition on the session and read every link
 // to that session instead of the few links from the comment.
-func ThreadFollows(root string) string {
+func ThreadFollows(root string) string { return newestFollows(`'comment'`, root) }
+
+func newestFollows(kind, id string) string {
 	return `select distinct on (link.to_id) link.to_id as session_id, link.asserted as follows, link.at as since
 		from graph_tuples link
-		where link.from_kind = 'comment' and link.from_id = ` + root + `
+		where link.from_kind = ` + kind + ` and link.from_id = ` + id + `
 		  and link.kind = 'followed_by' and link.to_kind = 'session'
 		order by link.to_id, link.seq desc offset 0`
 }
@@ -214,8 +216,9 @@ func Recipients(comments string) string {
 `
 }
 
-// Leaves reads, for each comment of comments (a uuid[] expression), the sessions whose leave of
-// its thread stands, to MaxDepth; each row is the comment's id and a session's id. The
+// Leaves reads, for each thread of threads (a uuid[] expression), the sessions whose leave of it
+// stands; each row is the thread's id and a session's id. An ask's id names the ask's thread
+// (askLeaves), and a comment's id the thread that the comment is in, to MaxDepth. For a comment the
 // walk up (up) finds each comment's thread root, as Recipients' does, and a leave is a session's
 // link from that root (ThreadFollows, the DELETE of
 // /api/v1/comments/{id}/followers/{session_id}) that no comment of the session in the thread, read
@@ -225,9 +228,17 @@ func Recipients(comments string) string {
 // hold many leavers and many replies: written is materialized, as Postgres would otherwise inline
 // it into the rejoin test and read the comments again for each leave. The two times are written on
 // one clock (clock_timestamp()), and a tie keeps the leave, as the API reads it
-// (threadFollowState.leaveStands). It reads no document credit, so no row a credit read refuses
+// (threadFollowState.LeaveStands). It reads no document credit, so no row a credit read refuses
 // can fail it.
-func Leaves(comments string) string {
+func Leaves(threads string) string {
+	return `
+	select key, session_id from (` + commentLeaves(threads) + `) left_comment
+	union all
+	select key, session_id from (` + askLeaves(`(`+threads+`)::text[]`) + `) left_ask
+`
+}
+
+func commentLeaves(comments string) string {
 	return `
 	with recursive
 	` + threadUp(comments) + `,
@@ -259,7 +270,18 @@ func Leaves(comments string) string {
 		from written w
 		where w.root = l.root and w.session_id = l.session_id and w.created_at > l.since
 	)
-	order by 1, 2
+`
+}
+
+// askLeaves reads the sessions that left the thread of each ask of asks (a text[] expression of ids): each row is
+// the ask's id and a session's id. A leave is the session's newest followed_by link from the ask, taken back. To
+// write in the thread, or to follow the ask again, makes a newer link.
+func askLeaves(asks string) string {
+	return `
+	select asked.id as key, f.session_id
+	from unnest(` + asks + `) as asked(id)
+	cross join lateral (` + newestFollows(`'ask'`, "asked.id") + `) f
+	where not f.follows
 `
 }
 
@@ -349,8 +371,9 @@ func RootCommentAuthors(comments string) string {
 	`
 }
 
-// MessageAuthors reads the author of each message of messages (a uuid[] expression): each row is
-// the message's id and its author JSON, and a message that does not exist has no row.
+// MessageAuthors reads the author of each message of messages (a uuid[] expression) from the comment
+// of the same id, which each message is stored as: each row is the message's id and its author JSON,
+// and a message that does not exist has no row.
 func MessageAuthors(messages string) string {
-	return `select id::text, author from messages where id = any(` + messages + `)`
+	return `select id::text, author from comments where id = any(` + messages + `)`
 }

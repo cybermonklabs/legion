@@ -131,7 +131,7 @@ def search_path(words, project, keywords_only):
     query = {"q": words, "limit": "20", "keywords_only": "true" if keywords_only else "false"}
     if project:
         query["project"] = project
-    return "/api/v1/search/results?" + urllib.parse.urlencode(query)
+    return "/api/v2/search-results?" + urllib.parse.urlencode(query)
 
 
 def where_items(where):
@@ -140,6 +140,13 @@ def where_items(where):
     if not match:
         return []
     return [("issue", match.group(1), match.group(2))]
+
+
+def frozen_answer(answer, project):
+    """A search's answer in the form that LoadGoingFrozenSearch reads: its hits are `results`, and its
+    filters name the one project that was asked."""
+    kept = {name: value for name, value in answer.items() if name not in ("items", "filters")}
+    return {**kept, "results": answer["items"], "filters": {"project": project} if project else {}}
 
 
 def read_corpus(args):
@@ -169,8 +176,8 @@ def read_corpus(args):
                     problems.append("read %d of %r stayed degraded (%s) over %d tries"
                                     % (number, question["words"], answer["degraded"], SEARCH_TRIES))
                     continue
-                reads.append({"read_at": read_at, "answer": answer})
-                wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("results", [])]
+                reads.append({"read_at": read_at, "answer": frozen_answer(answer, question["project"])})
+                wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("items", [])]
             for item in where_items(question["where"]):
                 wanted.append(item[:2])
                 if item[2]:
@@ -224,7 +231,7 @@ def meaning_control(reader, args):
         answer, error = reader.get(search_path(args.meaning_query, args.meaning_project, keywords_only))
         if answer is None:
             return {"passed": False, "why": "its search failed: %s" % error}
-        found[keywords_only] = bare(args.meaning_hit) in [bare(hit.get("href")) for hit in answer.get("results", [])]
+        found[keywords_only] = bare(args.meaning_hit) in [bare(hit.get("href")) for hit in answer.get("items", [])]
     control = {"query": args.meaning_query, "project": args.meaning_project, "hit": args.meaning_hit,
                "read_at": now(), "found_with_meaning": found[False], "found_by_keywords": found[True]}
     control["passed"] = found[False] and not found[True]
@@ -235,8 +242,8 @@ def meaning_control(reader, args):
 
 def read_items(reader, wanted, slugs):
     """Every item the hits and the answers' holders name, as goingItemText reads it for its kind,
-    and what those reads name in turn: an issue's primary document, a document's, comment's, ask's
-    or message's issue, and the documents a comment or an ask is on."""
+    and what those reads name in turn: an issue's primary document, a document's, comment's or
+    ask's issue, and the documents a comment or an ask is on."""
     done, items, missing = set(), [], []
     queue = [(kind, ident) for kind, ident in wanted if kind and ident]
     while queue:
@@ -249,7 +256,7 @@ def read_items(reader, wanted, slugs):
             read, error = reader.get("/api/v1/issues/" + quoted)
         elif kind == "document":
             read, error = reader.get("/api/v1/artifacts/" + quoted)
-        elif kind in ("comment", "ask", "message"):
+        elif kind in ("comment", "ask"):
             read, error = reader.get("/api/v1/%ss/%s" % (kind, quoted))
         else:
             missing.append({"kind": kind, "id": ident, "why": NO_READER})
@@ -409,14 +416,7 @@ def load_plan(args):
                       lit(body.get("urgency")), lit(body.get("state")), jsonb(body.get("answer")), jsonb(body.get("resolution")),
                       lit(body.get("created_at")), "null" if on_issue else document_or_null(body.get("artifact_id")),
                       lit(body.get("block_id")), document_or_null(body.get("block_artifact_id"))))
-    for ident, item in sorted(by_kind.get("message", {}).items()):
-        body = item["read"].get("message") or {}
-        if body.get("issue_key") not in rows:
-            continue
-        out.append("insert into messages (id, issue_key, author, body, created_at, target, edited_at, deleted_at) "
-                   "values (%s, %s, %s, %s, coalesce(%s::timestamptz, now()), %s, %s::timestamptz, %s::timestamptz);"
-                   % (lit(ident), lit(body["issue_key"]), jsonb(body.get("author") or {}), lit(body.get("body") or ""),
-                      lit(body.get("created_at")), lit(body.get("target")), lit(body.get("edited_at")), lit(body.get("deleted_at"))))
+
     if loaded_documents:
         ids = "array[" + ", ".join(lit(ident) for ident in sorted(loaded_documents)) + "]::uuid[]"
         for queue in ("refs_grammar_owed", "refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
@@ -478,7 +478,7 @@ def verify(args):
     """With --base, reads back through the local server every item production answered, and holds
     what the card reads of it to production's read: an issue's status, assignee, claim holder and
     children's statuses; the stored markdown of a document's version, which the card's body is cut
-    from; and a comment's and a message's body. With --blocks, holds each block's stored text
+    from; and a comment's body. With --blocks, holds each block's stored text
     (document_block_history), which the card reads a hit's passage by, to production's, from the
     database's own rows as the server left them: no route serves those rows, and the text route
     renders the document service's tree, which a slice of production does not hold."""
@@ -525,12 +525,12 @@ def verify(args):
                 continue
             if local.get("markdown") != item["text"].get("markdown"):
                 problems.append("document %s: its stored markdown differs from production's" % ident)
-        elif kind in ("comment", "message"):
-            local = read_back("/api/v1/%ss/%s" % (kind, quoted))
+        elif kind == "comment":
+            local = read_back("/api/v1/comments/" + quoted)
             if local is None:
                 continue
-            if (local.get(kind) or {}).get("body") != (read.get(kind) or {}).get("body"):
-                problems.append("%s %s: its body differs from production's" % (kind, ident))
+            if (local.get("comment") or {}).get("body") != (read.get("comment") or {}).get("body"):
+                problems.append("comment %s: its body differs from production's" % ident)
         elif kind == "ask":
             unread += 1
             continue

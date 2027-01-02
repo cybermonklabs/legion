@@ -1,6 +1,7 @@
 package listenertest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +13,13 @@ import (
 	"syscall"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -34,6 +40,22 @@ type Build struct {
 // shared by every test of that process that asks for the same build (cmdtest.BuildCommand).
 func Binary(t testing.TB, build Build) string {
 	t.Helper()
+	dir, err := listenerDir()
+	if err != nil {
+		t.Fatalf("listenertest: find cmd/listener: %v", err)
+	}
+	c := build.command()
+	c.Dir = dir
+	return cmdtest.BuildCommand(t, c)
+}
+
+// NextBinary is the binary of build that replaces Binary's in an upgrade (cmdtest.NextRelease).
+func NextBinary(t testing.TB, build Build) string {
+	t.Helper()
+	return cmdtest.NextRelease(t, Binary(t, build), build.command(), "cmd/listener")
+}
+
+func (build Build) command() cmdtest.Command {
 	var flags []string
 	if len(build.Tags) > 0 {
 		flags = append(flags, "-tags", strings.Join(build.Tags, ","))
@@ -45,11 +67,7 @@ func Binary(t testing.TB, build Build) string {
 		}
 		flags = append(flags, "-ldflags", strings.Join(assignments, " "))
 	}
-	dir, err := listenerDir()
-	if err != nil {
-		t.Fatalf("listenertest: find cmd/listener: %v", err)
-	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: dir, Flags: flags})
+	return cmdtest.Command{Name: "envoy-listener", Flags: flags}
 }
 
 func listenerDir() (string, error) {
@@ -174,4 +192,16 @@ func (l *Listener) ExitCode() (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func StoreSend(ctx context.Context, js natsgo.JetStreamContext, send listenerwire.SendRequest) (contracts.Envelope, *natsgo.PubAck, error) {
+	item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
+		Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
+	})
+	data, err := json.Marshal(item)
+	if err != nil {
+		return item, nil, err
+	}
+	ack, err := js.Publish(item.Topic, data, natsgo.MsgId(bus.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(ctx))
+	return item, ack, err
 }

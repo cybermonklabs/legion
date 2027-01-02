@@ -103,6 +103,7 @@ func (p *Poster) Request(ctx context.Context, payload any) (*http.Request, error
 // can serve the next call when no more than that was left. A transport failure names no URL the call
 // was given (redact.CauseAt). It returns the header of any answer.
 func (p *Poster) Do(request *http.Request, answer any) (http.Header, error) {
+	// arch: sends id=dispatch-model-embedding in="Dispatch server" to="Model providers" via="HTTP or HTTPS" crosses="Search text, document embeddings, relevance scores, and optional warmup calls" direction="two-way"
 	response, err := p.http.Do(request)
 	if err != nil {
 		return nil, p.failed(KindTransport, redact.CauseAt(err, p.cfg.Endpoint, p.url))

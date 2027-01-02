@@ -1,7 +1,8 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import type { ApiError, WriteRequest } from "../../api/client";
+import type { ApiError, WriteMethod, WriteRequest } from "../../api/client";
 import { isConflict } from "./conflicts";
+import { movedToV2 } from "./earlier-conversation-write";
 import { adoptEarlierDocumentWrite } from "./earlier-document-write";
 import type { Attempt, RetryWords } from "./keyed-write";
 import type { Shape } from "./tab-storage";
@@ -26,7 +27,11 @@ export interface WriteKind<D, K = D> {
   readonly kept: Shape<K>;
   readonly keep?: (detail: D) => K;
   readonly restore?: (kept: K) => D;
-  readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
+  readonly resume?: (
+    detail: D,
+    request: WriteRequest | null,
+    carried: WriteMethod | null
+  ) => Attempt<unknown> | undefined;
   readonly adopts?: (kept: KeptWrite) => KeptWrite | undefined;
   readonly checksOnTakeUp?: (detail: D) => boolean;
   readonly recoverInIndicator?: (detail: D) => boolean;
@@ -116,8 +121,10 @@ export function refusalNote(write: Write): string | undefined {
   return kinds.get(write.kind)?.refusalNote;
 }
 
+const adoptEarlierIssueCreate = movedToV2("POST", /^\/api\/v1\/issues$/u);
+
 export const plainWrite = defineWriteKind<null>({
-  adopts: adoptEarlierDocumentWrite,
+  adopts: (kept) => adoptEarlierDocumentWrite(kept) ?? adoptEarlierIssueCreate(kept),
   kept: (value): value is null => value === null,
   name: "write",
 });

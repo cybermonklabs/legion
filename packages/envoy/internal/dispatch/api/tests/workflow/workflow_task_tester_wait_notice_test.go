@@ -129,7 +129,9 @@ func (w testerWait) startPass(t *testing.T, deps core.Deps, issueBound time.Dura
 
 func (w testerWait) notices(t *testing.T) []string {
 	t.Helper()
-	rows, err := w.f.Database.Pool.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at, id`,
+	rows, err := w.f.Database.Pool.Query(t.Context(), `
+		select c.body from comments c join comment_mentions m on m.comment_id = c.id
+		where c.issue_key = $1 and m.target = $2 order by c.created_at, c.id`,
 		w.f.Issue.Key, "session:"+w.architect)
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +154,7 @@ func TestAPassOfTheTesterWaitNoticesLetsTheWritesGoFirstForOneTime(t *testing.T)
 	t.Parallel()
 	w := newTesterWait(t, false)
 	other := w.besideAnotherIssue(t)
+	testserver.AwaitSettledDocuments(t, w.f.Database)
 	storetest.RequireOneTimeToGiveWay(t, w.f.Database, store.IssueOwner(w.f.Issue.Key), store.IssueOwner(other.f.Issue.Key), func(ctx context.Context) error {
 		sent, err := api.NoticeTesterWaitsForTest(ctx, *api.ServerDepsForTest(w.f.Served), other.received.Add(testerWaitTenMinutes), time.Minute)
 		if err == nil && sent != 2 {
