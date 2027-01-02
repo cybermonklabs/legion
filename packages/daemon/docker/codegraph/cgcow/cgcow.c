@@ -1297,28 +1297,43 @@ static int remove_legacy_sidecars(int fd, const char *pointer) {
     return failure;
 }
 
-static int checkpoint_previous_wal(const char *pointer) {
-    char sidecar[PATH_MAX], target[PATH_MAX];
-    int n = snprintf(sidecar, sizeof(sidecar), "%s-wal", pointer);
-    if (n < 0 || (size_t)n >= sizeof(sidecar)) return SQLITE_CANTOPEN;
-    struct stat st;
-    if (lstat(sidecar, &st)) return errno == ENOENT ? SQLITE_OK : SQLITE_IOERR_ACCESS;
-    if (!S_ISREG(st.st_mode)) return SQLITE_CANTOPEN;
-    if (!st.st_size) return SQLITE_OK;
+static int legacy_sidecars_have_data(const char *pointer, bool *has_data) {
+    *has_data = false;
+    const char *const suffixes[] = { "-wal", "-journal" };
+    for (size_t i = 0; i < sizeof(suffixes) / sizeof(*suffixes); i++) {
+        char sidecar[PATH_MAX];
+        int n = snprintf(sidecar, sizeof(sidecar), "%s%s", pointer, suffixes[i]);
+        if (n < 0 || (size_t)n >= sizeof(sidecar)) return SQLITE_CANTOPEN;
+        struct stat st;
+        if (lstat(sidecar, &st)) {
+            if (errno != ENOENT) return SQLITE_IOERR_ACCESS;
+            continue;
+        }
+        if (!S_ISREG(st.st_mode)) return SQLITE_CANTOPEN;
+        if (st.st_size) *has_data = true;
+    }
+    return SQLITE_OK;
+}
+
+static int recover_previous_db(const char *pointer) {
+    bool has_data;
+    int rc = legacy_sidecars_have_data(pointer, &has_data);
+    if (rc != SQLITE_OK || !has_data) return rc;
+    char target[PATH_MAX];
     Marker marker = read_marker(pointer, target, sizeof(target));
     if (marker == POINTER_FILE) return SQLITE_OK;
     if (marker != PLAIN_FILE) return SQLITE_CANTOPEN;
 
     sqlite3 *old = NULL;
-    int rc = sqlite3_open_v2(pointer, &old, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, "unix");
-    /* Read the schema to open the WAL before asking SQLite to checkpoint it. */
+    rc = sqlite3_open_v2(pointer, &old, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, "unix");
+    /* Read the schema to roll back a hot journal or open the previous WAL. */
     if (rc == SQLITE_OK) rc = sqlite3_exec(old, "PRAGMA schema_version", NULL, NULL, NULL);
     if (rc == SQLITE_OK) rc = sqlite3_wal_checkpoint_v2(old, "main", SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
     int close_rc = sqlite3_close(old);
     if (rc != SQLITE_OK) return rc;
     if (close_rc != SQLITE_OK) return close_rc;
-    if (lstat(sidecar, &st)) return errno == ENOENT ? SQLITE_OK : SQLITE_IOERR_ACCESS;
-    return st.st_size == 0 ? SQLITE_OK : SQLITE_IOERR_TRUNCATE;
+    rc = legacy_sidecars_have_data(pointer, &has_data);
+    return rc == SQLITE_OK && has_data ? SQLITE_BUSY : rc;
 }
 
 static int publish_container(int dir, const char *staging, const char *container) {
@@ -1487,12 +1502,12 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     snprintf(block, sizeof(block), POINTER_MAGIC "%s\n%s\n", filename(container), header.id);
     phase = "sync pointer and container";
     if (pwrite_all(temp_fd, block, sizeof(block), 0) || fsync(temp_fd) || fsync(dirfd(dir))) goto failed;
-    /* If the process dies after rename, a plain SQLite must never see a
-     * replayable WAL beside the new pointer. */
-    phase = "checkpoint previous SQLite WAL";
-    int checkpoint_rc = checkpoint_previous_wal(pointer);
-    if (checkpoint_rc != SQLITE_OK) {
-        errno = (checkpoint_rc == SQLITE_BUSY || checkpoint_rc == SQLITE_LOCKED) ? EBUSY : EIO;
+    /* A process can die before cleanup, so leave no replayable journal next
+     * to the new pointer. */
+    phase = "recover previous SQLite database";
+    int recovery_rc = recover_previous_db(pointer);
+    if (recovery_rc != SQLITE_OK) {
+        errno = (recovery_rc == SQLITE_BUSY || recovery_rc == SQLITE_LOCKED) ? EBUSY : EIO;
         goto failed;
     }
     phase = "publish pointer";

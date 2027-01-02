@@ -13,7 +13,7 @@ The little-endian container header starts with `CGCOW-CONTAINER1` and version `2
 
 ## Attach and inspect
 
-`cgcow_attach(checkout_path, base_path)` expects a base in SQLite `DELETE` journal mode with no `-wal` or `-journal` file. It returns the container name, logical size, base path and base reference type. The caller holds CodeGraph's write and full-build locks. Attach serializes publication in the index directory and checkpoints a previous plain database's nonempty WAL before it publishes the pointer.
+`cgcow_attach(checkout_path, base_path)` expects a base in SQLite `DELETE` journal mode with no `-wal` or `-journal` file. It returns the container name, logical size, base path and base reference type. The caller holds CodeGraph's write and full-build locks. Attach serializes publication in the index directory and recovers any hot journal or nonempty WAL on the previous plain database before publishing the pointer.
 
 `cgcow_info(checkout_path)` reports `plain` or `cow` mode. For cow files it includes the logical size, allocated container bytes, count of changed blocks and the real WAL size. CodeGraph's stock file-size display sees the 4 KiB pointer, and its default WAL valve uses the 256 MiB soft limit for that size.
 
