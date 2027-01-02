@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -113,4 +115,130 @@ func TestNativeVerifiedReopenKeepsReadmissionWithoutALateFailure(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestAReopenedIssueIsNoLongerStoppedForItsPod(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-1", "LEGION-2"
+	closed := func(key string, generation uint64) record.Issue {
+		until := fixedNow.Add(time.Hour)
+		return record.Issue{Key: key, Tree: key, Project: testProject, Title: key, Rank: "A", HandedOver: true,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done,
+			Generation: generation, Status: "done", DispatchStatus: "done", LingerUntil: &until, LastDispatchSeq: 1}
+	}
+	for _, tc := range []struct {
+		name, issue string
+		seed        func(*testing.T, *pgxpool.Pool)
+		reopen      func(*testing.T, *pgxpool.Pool, *Admission)
+	}{
+		{
+			name: "a closed root", issue: root,
+			seed: func(t *testing.T, pool *pgxpool.Pool) {
+				putIssue(t, pool, closed(root, 3))
+				confirmNeverMerged(t, pool, root)
+			},
+			reopen: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				apply(t, pool, admission, "reopened", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+					Status: "todo", StatusChanged: true, Title: root, Rank: "A", HandedOver: handed}, admission.engine)
+			},
+		},
+		{
+			name: "a closed child of a live tree", issue: child,
+			seed: func(t *testing.T, pool *pgxpool.Pool) {
+				seedSlotted(t, pool, root, "A")
+				live := issue(t, pool, root)
+				live.Phase = phase.Implementing
+				putIssue(t, pool, live)
+				parent := root
+				member := closed(child, 1)
+				member.Tree, member.Parent, member.HandedOver, member.LingerUntil = root, &parent, false, nil
+				putIssue(t, pool, member)
+				confirmNeverMerged(t, pool, child)
+			},
+			reopen: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+					Status: "todo", StatusChanged: true, Title: child, Parent: root, Rank: "A"}, admission.engine)
+				tickWithChildAdmissions(t, pool, admission, "child-admission", childAdmissionFixture{child, root, 2})
+			},
+		},
+		{
+			name: "the next change of a closed root", issue: root,
+			seed: func(t *testing.T, pool *pgxpool.Pool) {
+				done := closed(root, 3)
+				done.LingerUntil, done.ClosedOnChecksAt = nil, new(fixedNow)
+				putIssue(t, pool, done)
+			},
+			reopen: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+					started, err := admission.engine.StartRequestedChange(ctx, tx, root, workflow.Request{
+						Requester: record.RequesterPerson, Person: "alice", Text: "Update the handover text.",
+					}, workflow.ChangePlace{Tree: root})
+					if err == nil && started == nil {
+						return errors.New("no next change started")
+					}
+					return err
+				}); err != nil {
+					t.Fatalf("start the next change: %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := quiet(t, 2)
+			tc.seed(t, pool)
+			before := issue(t, pool, tc.issue).Generation
+			stopForItsPod(t, pool, tc.issue)
+
+			tc.reopen(t, pool, admission)
+
+			if after := issue(t, pool, tc.issue).Generation; after != before+1 {
+				t.Fatalf("the reopened issue is at generation %d, want %d: it did not come back into the workflow", after, before+1)
+			}
+			if stoppedForItsPod(t, pool, tc.issue) {
+				t.Error("the daemon still starts nothing of the reopened issue, want its stop ended")
+			}
+		})
+	}
+}
+
+func TestAnIssueThatOnlyLeavesItsTreeStaysStoppedForItsPod(t *testing.T) {
+	t.Parallel()
+	pool, admission, engine, _ := seedLeavingTree(t, 3)
+	seedMirrorChild(t, pool, ltMember, "in_progress", ltRoot)
+	stopForItsPod(t, pool, ltMember)
+
+	applyMirrored(t, pool, admission, "moved", intake.DispatchIssue{Key: ltMember, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "in_progress", Title: ltMember, ParentKnown: true, Ancestors: []string{}, AncestorsKnown: true, Rank: "B", HandedOver: true}, engine)
+
+	if moved := issue(t, pool, ltMember); moved.Tree != ltMember || moved.Generation != 2 {
+		t.Fatalf("the issue without its parent is in tree %s at generation %d, want a tree of its own at 2", moved.Tree, moved.Generation)
+	}
+	if !stoppedForItsPod(t, pool, ltMember) {
+		t.Error("the move out of its tree ended the stop, want it to stand: nobody reopened the issue or let it go on")
+	}
+}
+
+func stopForItsPod(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.StopPodTries(t.Context(), tx, key, fixedNow); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !stoppedForItsPod(t, pool, key) {
+		t.Fatalf("the seeded stop of %s does not stand", key)
+	}
+}
+
+func stoppedForItsPod(t *testing.T, pool *pgxpool.Pool, key string) (stopped bool) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if stopped, err = record.PodTriesStopped(t.Context(), tx, key); err != nil {
+			t.Fatal(err)
+		}
+	})
+	return stopped
 }

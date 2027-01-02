@@ -18,31 +18,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var listingStatements = slices.Concat(statements(*issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest)), statements(*issues.ListingTextsRoutedForTest(&issues.ListingTextsV1ForTest)), plainV2KeysTexts(), []string{issues.PriorityListingTextsKeysForTest(&issues.PriorityListingsForTest)}, priorityPageStatements)
+var listingStatements = slices.Concat(statements(*lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest)), statements(*lists.ListingTextsRoutedForTest(&lists.ListingTextsV1ForTest)), plainV2KeysTexts(), []string{lists.PriorityListingTextsKeysForTest(&lists.PriorityListingsForTest)}, priorityPageStatements)
 
-var priorityPageStatements = []string{issues.PriorityListingTextsAtOffsetForTest(&issues.PriorityListingsForTest), issues.PriorityListingTextsAfterForTest(&issues.PriorityListingsForTest)}
+var priorityPageStatements = []string{lists.PriorityListingTextsAtOffsetForTest(&lists.PriorityListingsForTest), lists.PriorityListingTextsAfterForTest(&lists.PriorityListingsForTest)}
 
 var keyedListingCounts = map[string]string{
-	issues.ListingTextKeysForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))):  issues.ListingTextCountForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))),
-	issues.ListingTextPageForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))):  issues.ListingTextCountForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))),
-	issues.ListingTextKeysForTest(issues.ListingTextPairPinnedForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))): issues.ListingTextCountForTest(issues.ListingTextPairPinnedForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))),
-	issues.ListingTextPageForTest(issues.ListingTextPairPinnedForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))): issues.ListingTextCountForTest(issues.ListingTextPairPinnedForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))),
-	issues.PriorityListingTextsKeysForTest(&issues.PriorityListingsForTest):                                                          issues.PriorityListingTextsCountForTest(&issues.PriorityListingsForTest),
-	issues.PriorityListingTextsAtOffsetForTest(&issues.PriorityListingsForTest):                                                      issues.PriorityListingTextsCountForTest(&issues.PriorityListingsForTest),
-	issues.PriorityListingTextsAfterForTest(&issues.PriorityListingsForTest):                                                         issues.PriorityListingTextsCountForTest(&issues.PriorityListingsForTest),
+	lists.ListingTextKeysForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))):  lists.ListingTextCountForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))),
+	lists.ListingTextPageForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))):  lists.ListingTextCountForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))),
+	lists.ListingTextKeysForTest(lists.ListingTextPairPinnedForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))): lists.ListingTextCountForTest(lists.ListingTextPairPinnedForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))),
+	lists.ListingTextPageForTest(lists.ListingTextPairPinnedForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))): lists.ListingTextCountForTest(lists.ListingTextPairPinnedForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))),
+	lists.PriorityListingTextsKeysForTest(&lists.PriorityListingsForTest):                                                        lists.PriorityListingTextsCountForTest(&lists.PriorityListingsForTest),
+	lists.PriorityListingTextsAtOffsetForTest(&lists.PriorityListingsForTest):                                                    lists.PriorityListingTextsCountForTest(&lists.PriorityListingsForTest),
+	lists.PriorityListingTextsAfterForTest(&lists.PriorityListingsForTest):                                                       lists.PriorityListingTextsCountForTest(&lists.PriorityListingsForTest),
 }
 
-var listingReadStatements = slices.Concat(listingStatements, slices.Collect(maps.Values(keyedListingCounts)), []string{issues.IssueFactsQueryForTest, issues.IssueRowsQueryForTest})
+var listingReadStatements = slices.Concat(listingStatements, slices.Collect(maps.Values(keyedListingCounts)), []string{lists.IssueFactsQueryForTest, lists.IssueRowsQueryForTest})
 
 func plainV2KeysTexts() []string {
 	var texts []string
-	for key, text := range issues.V2IssueListBuiltByKeyForTest {
-		if !issues.V2IssueFilterSetHasFilterForTest(issues.V2IssueListTextKeyFiltersForTest(&key)) && !issues.V2IssueListTextKeyCountForTest(&key) && !issues.V2IssueListTextKeyRoutesForTest(&key) {
+	for key, text := range lists.V2IssueListBuiltByKeyForTest {
+		if !lists.V2IssueFilterSetHasFilterForTest(lists.V2IssueListTextKeyFiltersForTest(&key)) && !lists.V2IssueListTextKeyCountForTest(&key) && !lists.V2IssueListTextKeyRoutesForTest(&key) {
 			texts = append(texts, text)
 		}
 	}
@@ -51,16 +51,16 @@ func plainV2KeysTexts() []string {
 
 func plainV2CountTexts() []string {
 	var texts []string
-	for key, text := range issues.V2IssueListBuiltByKeyForTest {
-		if !issues.V2IssueFilterSetHasFilterForTest(issues.V2IssueListTextKeyFiltersForTest(&key)) && issues.V2IssueListTextKeyCountForTest(&key) {
+	for key, text := range lists.V2IssueListBuiltByKeyForTest {
+		if !lists.V2IssueFilterSetHasFilterForTest(lists.V2IssueListTextKeyFiltersForTest(&key)) && lists.V2IssueListTextKeyCountForTest(&key) {
 			texts = append(texts, text)
 		}
 	}
 	return texts
 }
 
-func statements(texts issues.ListingTextPairForTest) []string {
-	return []string{issues.ListingTextKeysForTest(issues.ListingTextPairEveryForTest(&texts)), issues.ListingTextPageForTest(issues.ListingTextPairEveryForTest(&texts)), issues.ListingTextKeysForTest(issues.ListingTextPairPinnedForTest(&texts)), issues.ListingTextPageForTest(issues.ListingTextPairPinnedForTest(&texts))}
+func statements(texts lists.ListingTextPairForTest) []string {
+	return []string{lists.ListingTextKeysForTest(lists.ListingTextPairEveryForTest(&texts)), lists.ListingTextPageForTest(lists.ListingTextPairEveryForTest(&texts)), lists.ListingTextKeysForTest(lists.ListingTextPairPinnedForTest(&texts)), lists.ListingTextPageForTest(lists.ListingTextPairPinnedForTest(&texts))}
 }
 
 func isPriorityPageText(statement string) bool {

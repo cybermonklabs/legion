@@ -284,7 +284,9 @@ func TestAPushWhoseHandOffFailedIsHandedOverAtItsRedeliveryAndThenNoMore(t *test
 // leaves nothing owed, while it fails and keeps the stored base, so the next pass asks again.
 //
 // Fails where the pass applies the owed force push only after its GitHub reads: a failed
-// comparison or queue read leaves the force push owed and no record of it.
+// comparison or queue read leaves the force push owed and no record of it. The row whose force flag
+// is "unknown" fails where the window takes that value as a flag (windowPushMovesBase reading the
+// field as it is): the push then moves no base, and nothing is parked.
 func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -298,6 +300,7 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 		{name: "past_the_cap", branch: "main", forced: "true", blocked: true},
 		{name: "past_the_cap_on_another_branch", branch: "release", forced: "true", blocked: true},
 		{name: "past_the_cap_without_a_force_flag", branch: "release", blocked: true, uncertain: true},
+		{name: "past_the_cap_with_a_force_flag_neither_true_nor_false", branch: "release", forced: "unknown", blocked: true, uncertain: true},
 		{name: "past_the_cap_and_a_comparison_GitHub_fails", branch: "main", forced: "true", blocked: true, comparison: "refused"},
 		{name: "past_the_cap_and_a_new_base_GitHub_does_not_compare_yet", branch: "main", forced: "true", blocked: true, comparison: "gone", oldBaseHeld: true},
 		{name: "past_the_cap_and_a_queue_read_GitHub_fails", branch: "main", forced: "true", blocked: true, queueRefused: true},
@@ -456,7 +459,21 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 
 func windowTestPushEnvelope(t *testing.T, branch, before, after, forced string) contracts.Envelope {
 	t.Helper()
-	envelope, _ := pushEnvelopeOf(t, "acme", "widgets", "refs/heads/"+branch, windowTestPush(before, after, forced, time.Time{}))
+	if forced == "" || forced == "true" || forced == "false" {
+		envelope, _ := pushEnvelopeOf(t, "acme", "widgets", "refs/heads/"+branch, windowTestPush(before, after, forced, time.Time{}))
+		return envelope
+	}
+	envelope, _ := pushEnvelopeOf(t, "acme", "widgets", "refs/heads/"+branch, windowTestPush(before, after, "", time.Time{}))
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload[contracts.GithubPushForcedField] = forced
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope.Payload = string(raw)
 	return envelope
 }
 

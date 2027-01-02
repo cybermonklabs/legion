@@ -26,8 +26,6 @@ type NearCopyCheckFieldsForTest struct {
 
 func PastAnswerLeaveFuncForTest(v *PastAnswer) func(members []string) { return v.leave }
 
-var ProjectKeyProblemForTest = ProjectKeyProblem
-
 type RelatedExclusionFieldsForTest struct {
 	ArtifactID string
 	IssueKey   string
@@ -40,10 +38,6 @@ type SearchBM25ReadFieldsForTest struct {
 type SearchEngineFieldsForTest struct {
 	Ranked string
 }
-
-const SearchOutcomeOKForTest = SearchOutcomeOK
-
-const SearchOutcomeTimedOutForTest = SearchOutcomeTimedOut
 
 type SearchStatementsFieldsForTest struct {
 	Keyword       string
@@ -149,41 +143,9 @@ type RelatedMeaningSlotFieldsForTest struct {
 	Slots MeaningSlots
 }
 
-const FillDoneForTest = FillDone
-
-const FillNotDoneForTest = FillNotDone
-
 type FillRecordReadForTest = fillRecordRead
 
 const FillRecordRereadForTest = fillRecordReread
-
-type FillStateForTest = FillState
-
-const FillUnreadForTest = FillUnread
-
-type MeaningFilteredBudgetForTest = MeaningFilteredBudget
-
-const MeaningFilteredCompleteForTest = MeaningFilteredComplete
-
-type MeaningFilteredEventForTest = MeaningFilteredEvent
-
-const MeaningFilteredIndexesMissingForTest = MeaningFilteredIndexesMissing
-
-type MeaningFilteredOutcomeForTest = MeaningFilteredOutcome
-
-type MeaningFilteredPathForTest = MeaningFilteredPath
-
-const MeaningFilteredRowBoundForTest = MeaningFilteredRowBound
-
-const MeaningFilteredTimedOutForTest = MeaningFilteredTimedOut
-
-type MeaningItemKindForTest = MeaningItemKind
-
-type MeaningItemSeenForTest = MeaningItemSeen
-
-type MeaningRoleForTest = MeaningRole
-
-type MeaningSettingForTest = MeaningSetting
 
 type SearchExactNumberSourceFieldsForTest struct {
 	Fields []string
