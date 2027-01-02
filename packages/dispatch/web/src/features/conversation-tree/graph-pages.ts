@@ -3,6 +3,7 @@ import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { ApiError, api, isInvalidQuery } from "../../api/client";
 import { sameRead } from "../../api/read-purpose";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
+import { isRemoved } from "./assemble";
 import type { ConversationNode, ConversationPage } from "./conversation-wire";
 import { CURSOR_RESTARTS, StalePlaceError } from "./useConversationTree";
 
@@ -61,6 +62,10 @@ function isStatement({ kind }: ConversationNode): boolean {
   return STATEMENTS.has(kind);
 }
 
+function isLivePost({ kind, state }: ConversationNode): boolean {
+  return POSTS.has(kind) && !isRemoved(state);
+}
+
 function countedBy({ read }: GraphPage, node: ConversationNode): boolean {
   return isStatement(node) ? read.nodes.some(isStatement) : true;
 }
@@ -96,9 +101,9 @@ export function placesLeft(
   }
   const only = new Map(
     drawnToo.flatMap((node) =>
-      nodes.has(node.id) || !(POSTS.has(node.kind) || isStatement(node))
-        ? []
-        : [[node.id, node] as const]
+      !nodes.has(node.id) && (isStatement(node) || isLivePost(node))
+        ? [[node.id, node] as const]
+        : []
     )
   );
   const loaded = new Map<string, number>();
