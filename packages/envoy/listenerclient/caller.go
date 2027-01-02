@@ -34,17 +34,21 @@ const (
 )
 
 // Options names the listener and the credential its calls carry. BaseURL is the listener's URL,
-// envoysettings.Settings.URL. UserAgent goes on every request, the broker trade's included. Bearer,
+// envoysettings.Settings.Listener: its user information goes as Basic authorization only when the
+// call sends no bearer and makes no broker trade, and no error repeats its password. Proxy is
+// envoysettings.Settings.Proxy, the proxy the calls go through; nil goes direct, and the process
+// environment is never read. UserAgent goes on every request, the broker trade's included. Bearer,
 // when set, is the credential, and no broker trade is made. Lookup reads the caller's environment
 // for the broker route; nil reads nothing. OwnerSession is the session the broker trade names (the
 // socket's session, or the detected session); when it is empty the broker client chooses the
 // trade's name from Lookup. Managed says the caller runs under a socket or the Go harness: with no
 // bearer it sends nothing unless a trade for OwnerSession succeeds. Transport carries the requests;
-// nil is http.DefaultTransport. An *http.Transport is copied once, so that the copy's connections
-// count the bytes the request wrote; through another RoundTripper, an open connection counts as a
-// byte of the request sent.
+// nil is a copy of http.DefaultTransport that uses Proxy. An *http.Transport is copied once, so that
+// the copy's connections count the bytes the request wrote; through another RoundTripper, an open
+// connection counts as a byte of the request sent.
 type Options struct {
 	BaseURL      string
+	Proxy        *url.URL
 	UserAgent    string
 	Bearer       string
 	Lookup       func(string) string
@@ -156,13 +160,26 @@ const attemptBound = 5 * time.Second
 // broker route.
 func NewCaller(ctx context.Context, o Options) (*Caller, error) {
 	base, err := url.Parse(strings.TrimRight(o.BaseURL, "/"))
-	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
-		return nil, localError("INVALID_LISTENER_URL", "the listener address must be an http or https URL without credentials, a query or a fragment")
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
+		return nil, localError("INVALID_LISTENER_URL", "the listener address must be an http or https URL without a query or a fragment")
+	}
+	user := base.User
+	base.User = nil
+	if o.Transport == nil {
+		direct := http.DefaultTransport.(*http.Transport).Clone()
+		direct.Proxy = http.ProxyURL(o.Proxy)
+		o.Transport = direct
 	}
 	c := &Caller{agent: o.UserAgent, credentials: &credentialRecord{}}
+	if password, ok := user.Password(); ok && password != "" {
+		c.credentials.add(password)
+	}
 	transport, session, traded, err := credentialTransport(ctx, o, c.credentials)
 	if err != nil {
 		return nil, err
+	}
+	if user != nil && o.Bearer == "" && !traded {
+		transport = basicAuthorization{next: transport, user: user}
 	}
 	c.session, c.traded = session, traded
 	c.listener = Client{
@@ -171,6 +188,21 @@ func NewCaller(ctx context.Context, o Options) (*Caller, error) {
 		HTTP:  &http.Client{Transport: transport, Timeout: attemptBound, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	return c, nil
+}
+
+type basicAuthorization struct {
+	next http.RoundTripper
+	user *url.Userinfo
+}
+
+func (b basicAuthorization) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Header.Get("Authorization") != "" {
+		return b.next.RoundTrip(r)
+	}
+	password, _ := b.user.Password()
+	r = r.Clone(r.Context())
+	r.SetBasicAuth(b.user.Username(), password)
+	return b.next.RoundTrip(r)
 }
 
 // CredentialSession is the session the broker trade named, or empty for a bearer or no

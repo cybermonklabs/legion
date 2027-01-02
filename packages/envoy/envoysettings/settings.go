@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,18 +36,20 @@ import (
 const DefaultURL = "http://127.0.0.1:9020"
 
 // Settings is the settings answer. Its fields hold no secret; Bearer and CheckSeed resolve the
-// secrets on demand.
+// secrets on demand, and Listener gives the listener's URL with its user information.
 //
 // Path is the envoy.json read, and PathSource the variable that chose it, or "--config".
 // FileFound is false when no file exists at Path. Enabled says whether Envoy is on; EnabledBy
 // names what turned it on ("envoy.enabled", "ENVOY_URL" or "ENVOY_NATS_URL"), and OffReason says
-// why it is off. URL is the listener's URL, and URLSource "ENVOY_URL", "envoy.url" or "default";
-// both are empty when Envoy is off. BearerSource is "ENVOY_TOKEN_FILE", "ENVOY_TOKEN",
-// "envoy.token", or empty for no bearer. BearerKind is "none" (no bearer), "file"
-// (ENVOY_TOKEN_FILE), "literal" (ENVOY_TOKEN or a literal envoy.token), "command" (an envoy.token
-// that starts with !) or "empty" (an empty envoy.token, which cannot be sent). SeedKind is
-// envoy.natsSeed's kind: "none", "empty", "literal" or "command". NatsURLs is envoy.natsUrls, each
-// entry trimmed.
+// why it is off. URL is the listener's URL as a web browser reads it, with no user information,
+// the scheme and host in lower case, no default port and no trailing slash, and URLSource
+// "ENVOY_URL", "envoy.url" or "default"; both are empty when Envoy is off. BearerSource is
+// "ENVOY_TOKEN_FILE", "ENVOY_TOKEN", "envoy.token", or empty for no bearer. BearerKind is "none"
+// (no bearer), "file" (ENVOY_TOKEN_FILE), "literal" (ENVOY_TOKEN or a literal envoy.token),
+// "command" (an envoy.token that starts with !) or "empty" (an empty envoy.token, which cannot be
+// sent). SeedKind is envoy.natsSeed's kind: "none", "empty", "literal" or "command". NatsURLs is
+// envoy.natsUrls, each entry trimmed. Ignored lists each member of envoy.json that the reader does
+// not know and ignores; envoy config check names them.
 type Settings struct {
 	Path         string
 	PathSource   string
@@ -60,8 +63,34 @@ type Settings struct {
 	BearerKind   string
 	SeedKind     string
 	NatsURLs     []string
+	Ignored      []Problem
 
 	secrets *secrets
+}
+
+// Listener is the listener's URL: URL with the user information that ENVOY_URL or envoy.url
+// names, which can hold a password. Send it only to the listener, and show it only through its
+// Redacted method. It is nil when Envoy is off.
+func (s Settings) Listener() *url.URL {
+	if s.secrets == nil || s.secrets.listener == nil {
+		return nil
+	}
+	listener := *s.secrets.listener
+	return &listener
+}
+
+// Proxy is the proxy that the calls to the listener go through, or nil to go direct, chosen
+// from the caller's lookup as curl chooses it: a loopback listener (localhost in any letter case,
+// 127.0.0.0/8 or ::1) goes direct; otherwise no_proxy or NO_PROXY, matched in any letter case,
+// sends it direct, an http listener goes through http_proxy (never HTTP_PROXY), an https listener
+// through https_proxy or HTTPS_PROXY, and either through all_proxy or ALL_PROXY when no other is
+// set. The process environment is never read.
+func (s Settings) Proxy() *url.URL {
+	if s.secrets == nil || s.secrets.proxy == nil {
+		return nil
+	}
+	proxy := *s.secrets.proxy
+	return &proxy
 }
 
 // String describes the settings without any secret.
@@ -136,6 +165,7 @@ func Load(lookup func(string) (string, bool), explicit string) (Settings, error)
 	}
 	s.FileFound = file.found
 	s.NatsURLs = file.natsURLs
+	s.Ignored = file.ignored
 	s.SeedKind = file.seed.kind()
 	s.secrets = &secrets{path: s.Path, seed: file.seed}
 	named := get("ENVOY_URL")
@@ -162,17 +192,21 @@ func Load(lookup func(string) (string, bool), explicit string) (Settings, error)
 		return s, nil
 	}
 	s.Enabled = true
-	listenerOrigin, _ := httpOrigin(s.URL)
+	fileListener, _ := parseListener(s.URL)
+	listener := fileListener
 	if named != "" {
-		origin, ok := httpOrigin(named)
-		if !ok {
+		var ok bool
+		if listener, ok = parseListener(named); !ok {
 			return Settings{}, &Error{Field: "ENVOY_URL", Reason: "must be an http or https URL"}
 		}
-		s.URL, s.URLSource = named, "ENVOY_URL"
-		s.secrets.namedOrigin = origin
+		s.URLSource = "ENVOY_URL"
+		s.secrets.namedOrigin = origin(listener)
 	}
-	s.URL = strings.TrimRight(s.URL, "/")
-	s.secrets.fileOrigin = listenerOrigin
+	s.secrets.fileOrigin = origin(fileListener)
+	s.secrets.listener, s.secrets.proxy = listener, proxyFor(listener, get)
+	shown := *listener
+	shown.User = nil
+	s.URL = shown.String()
 	switch {
 	case get("ENVOY_TOKEN_FILE") != "":
 		s.BearerSource, s.BearerKind, s.secrets.tokenFile = "ENVOY_TOKEN_FILE", "file", get("ENVOY_TOKEN_FILE")
@@ -244,6 +278,8 @@ type secrets struct {
 	seed        fileValue
 	namedOrigin string
 	fileOrigin  string
+	listener    *url.URL
+	proxy       *url.URL
 
 	mu      sync.Mutex
 	kept    *bearerRun

@@ -226,6 +226,14 @@ func TestSettingsAndTheListenerURLFollowCases13C(t *testing.T) {
 		id  string
 		run func(t *testing.T)
 	}{
+		{"C113 the proxy comes from the given environment, not the process", func(t *testing.T) {
+			p := newC13Proxy(t)
+			t.Setenv("http_proxy", p.url)
+			t.Setenv("HTTP_PROXY", p.url)
+			r := newC13Rig(t).noBroker().set("ENVOY_URL", "http://listener.invalid:1")
+			_ = r.list(t)
+			p.requireNone(t, "session list")
+		}},
 		{"C1 a relative ENVOY_CONFIG_FILE", func(t *testing.T) {
 			r := newC13Rig(t).set("ENVOY_CONFIG_FILE", "rel/envoy.json")
 			requireRefused(t, "session list", r.list(t), "ENVOY_CONFIG_FILE", "absolute")
@@ -628,14 +636,6 @@ func TestSettingsAndTheListenerURLFollowCases13C(t *testing.T) {
 			_ = r.list(t)
 			p.requireOne(t, "session list", "http://listener.invalid:1/v1/sessions")
 		}},
-		{"C113 the proxy comes from the given environment, not the process", func(t *testing.T) {
-			p := newC13Proxy(t)
-			t.Setenv("http_proxy", p.url)
-			t.Setenv("HTTP_PROXY", p.url)
-			r := newC13Rig(t).noBroker().set("ENVOY_URL", "http://listener.invalid:1")
-			_ = r.list(t)
-			p.requireNone(t, "session list")
-		}},
 		{"C114 E6 user information with no bearer is Basic, and no error holds the password", func(t *testing.T) {
 			r := newC13Rig(t).noBroker()
 			r.set("ENVOY_URL", "http://u:MARKERPW@127.0.0.1:"+r.port)
@@ -688,8 +688,21 @@ func TestSettingsAndTheListenerURLFollowCases13C(t *testing.T) {
 				case len(refusing) == 0 && !slices.Equal(s.NatsURLs, c.NatsURLs) && !(len(s.NatsURLs) == 0 && len(c.NatsURLs) == 0):
 					t.Errorf("%s: the reader read natsUrls %q, want %q", c.Name, s.NatsURLs, c.NatsURLs)
 				}
+				if refused != nil {
+					var problems []string
+					for _, p := range refused.Problems {
+						problems = append(problems, p.String())
+					}
+					if !slices.Equal(slices.Sorted(slices.Values(problems)), slices.Sorted(slices.Values(c.Issues))) {
+						t.Errorf("%s: the reader refused with %q, want %q", c.Name, problems, c.Issues)
+					}
+				}
 				check := r.check(t, path)
-				got, want := slices.Sorted(slices.Values(check.Reasons)), slices.Sorted(slices.Values(c.Issues))
+				want := []string{}
+				for _, issue := range c.Issues {
+					want = append(want, strings.TrimPrefix(issue, ": "))
+				}
+				got, want := slices.Sorted(slices.Values(check.Reasons)), slices.Sorted(slices.Values(want))
 				if check.Passed != (len(c.Issues) == 0) || len(c.Issues) > 0 && !slices.Equal(got, want) {
 					t.Errorf("%s: config check passed %t with %q, want %q", c.Name, check.Passed, check.Reasons, c.Issues)
 				}
