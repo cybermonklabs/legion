@@ -246,7 +246,7 @@ describe("collect and resolve with local readers", () => {
     switch (url.pathname) {
       case "/api/v1/issues":
         if (url.searchParams.get("project") === "BLIND")
-          return Response.json({ code: "FORBIDDEN", error: "records refused" }, { status: 403 });
+          return Response.json([]);
         return Response.json([{ key: ISSUE }]);
       case `/api/v2/issues/${ISSUE}/step-tasks`:
         return Response.json({ items: tasks, total: tasks.length, limit: 200, offset: 0 });
