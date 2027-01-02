@@ -2,7 +2,6 @@ package checks
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -183,15 +182,13 @@ func loadTreeIssues(ctx context.Context, q core.Queryer, project string) ([]tree
 	issues := []treeIssue{}
 	for rows.Next() {
 		var issue treeIssue
-		var links []byte
+		var addresses []string
 		var components issuekit.ComponentsScan
-		targets := []any{&issue.Key, &issue.Title, &issue.Status, &issue.Priority, &issue.ResolvedPriority, &issue.PriorityFrom, &issue.Parent, &issue.UpdatedAt, &links}
+		targets := []any{&issue.Key, &issue.Title, &issue.Status, &issue.Priority, &issue.ResolvedPriority, &issue.PriorityFrom, &issue.Parent, &issue.UpdatedAt, &addresses}
 		if err := rows.Scan(append(targets, components.Targets()...)...); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(links, &issue.ExternalLinks); err != nil {
-			return nil, err
-		}
+		issue.ExternalLinks = model.ExternalLinksAt(addresses)
 		issue.Components = components.Resolve(issue.Key)
 		issues = append(issues, issue)
 	}

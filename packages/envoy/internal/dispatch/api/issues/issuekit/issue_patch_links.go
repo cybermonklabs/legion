@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -31,9 +29,6 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 	return true
 }
 
-// githubIssueLinkPattern captures the GitHub repository, repository name, number and trailing slash.
-var githubIssueLinkPattern = regexp.MustCompile(`^(?i:https?://github\.com/)((?:` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `))/(?i:issues|pull)/([1-9][0-9]*)(/?)$`)
-
 type githubExternalLink struct {
 	lockKey    string
 	comparison string
@@ -44,23 +39,16 @@ type githubExternalLink struct {
 // githubLinkForms identifies the GitHub number and both URL forms. The comparison retains the
 // scheme, trailing slash and exact suffix, and the stored link keeps its original spelling.
 func githubLinkForms(linkURL string) (githubExternalLink, bool) {
-	end := strings.IndexAny(linkURL, "?#")
-	if end < 0 {
-		end = len(linkURL)
-	}
-	address, suffix := linkURL[:end], linkURL[end:]
-	match := githubIssueLinkPattern.FindStringSubmatch(address)
-	if match == nil || match[2] == "." || match[2] == ".." {
+	address, ok := model.ParseGitHubNumberAddress(linkURL)
+	if !ok {
 		return githubExternalLink{}, false
 	}
-	scheme, _, _ := strings.Cut(address, "://")
-	base, path := scheme+"://github.com/"+match[1]+"/", match[3]+match[4]
-	issuesURL := base + "issues/" + path
+	base := address.Scheme + "://github.com/" + address.Repo + "/"
 	return githubExternalLink{
-		lockKey:    githubIssueLockKey(match[1], match[3]),
-		comparison: strings.ToLower(issuesURL) + suffix,
-		issuesURL:  issuesURL + suffix,
-		pullURL:    base + "pull/" + path + suffix,
+		lockKey:    githubIssueLockKey(address.Repo, address.Number),
+		comparison: strings.ToLower(base+"issues/"+address.Number) + address.End,
+		issuesURL:  base + "issues/" + address.Number + address.End,
+		pullURL:    base + "pull/" + address.Number + address.End,
 	}, true
 }
 
@@ -136,13 +124,10 @@ func RefuseTakenExternalLinks(ctx context.Context, q core.Queryer, key string, e
 	return nil
 }
 
-// transaction holds its id. RefuseTakenExternalLinks refused a URL another issue held before the
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	urls := make([]string, len(links))
-	kinds := make([]string, len(links))
 	for index, link := range links {
 		urls[index] = link.URL
-		kinds[index] = cmp.Or(link.Kind, "url")
 	}
 	if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1`, key); err != nil {
 		return err
@@ -151,12 +136,12 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		return nil
 	}
 	rows, err := tx.Query(ctx, `
-		insert into issue_external_links (issue_key, url, kind)
-		select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+		insert into issue_external_links (issue_key, url)
+		select $1, link.url from unnest($2::text[]) as link(url)
 		order by link.url
 		on conflict (url) do nothing
 		returning url
-	`, key, urls, kinds)
+	`, key, urls)
 	if err != nil {
 		return err
 	}
