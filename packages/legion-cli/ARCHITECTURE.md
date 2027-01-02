@@ -20,6 +20,7 @@ This package holds the launcher that the Envoy plugins carry and the guide; the 
 
 - `legion-cli-release release-carry` gives each listed plugin the launcher, the optional dependencies that pin the platform packages, and `bin/legion-cli.json`.
   `legion-cli-release check-packed` verifies the packed launchers, pins and release asset map against that plan.
+  Claude Envoy and Codex Envoy have separate plans and build jobs, so a failed CLI build withholds the plugin that carries the command.
 
 - The worker image uses `legion-cli-release image-install` to verify and install the released platform package for the image's architecture.
   The README's "The worker image" section describes how the package reaches the image build.

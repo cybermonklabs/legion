@@ -31,6 +31,7 @@ The workflow and worker Dockerfile steps that read the list with `jq` have no ch
 ## The launcher
 
 When the release list names a plugin for a command, packing gives that plugin a Bun launcher at `bin/<command>` and pins the platform packages as optional dependencies.
+Claude Envoy and Codex Envoy release independently, so list both names for a command that both plugins should carry.
 The launcher follows its own real path to find the command name, then looks for the platform package's `package.json` in each `node_modules` directory from there up, the way Node resolves a module.
 It can find a package nested inside the plugin or installed above it in `node_modules`.
 It never asks Bun to resolve the package: where no `node_modules` directory is above the session's directory, as with Claude Code and Codex plugins, Bun would install the package from the npm registry at first launch, which bypasses the pinned checksum.

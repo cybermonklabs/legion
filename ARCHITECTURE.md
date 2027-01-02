@@ -163,7 +163,7 @@ The agent host entries describe calls from the TypeScript plugins.
   The image checks the package against `SHA256SUMS` before installing it.
   A manual test image builds the listed commands without a version stamp.
   Plugins listed for a command pin the new version or the previously published version when the family is skipped.
-  The Claude Envoy and Codex Envoy packages share one release version and each carries the commands that name it.
+  Claude Envoy and Codex Envoy release independently, and each carries the commands that name it.
   A command with `floating: false` publishes those plugins under the npm dist-tag `held`, so updates that follow `latest` do not take them.
   Publication fails if `latest` names that held version.
 

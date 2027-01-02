@@ -27,6 +27,12 @@ from release_workflows_test import (
 
 CIPHER_GROUPS = ("pi_cipher", "claude_code_cipher", "codex_cipher")
 DISPATCH_GROUPS = ("claude_code_dispatch", "codex_dispatch")
+CLI_CARRIER_FAMILIES = tuple(plugin.replace("-", "_") for plugin in ENVOY_PLUGINS)
+CLI_CARRIER_GROUPS = ("pi_envoy", *CLAUDE_GROUPS, *CODEX_GROUPS)
+CLI_INDEPENDENT_GROUPS = (
+    "pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS,
+    *ENVOY_GROUPS, "infra", "nats", "postgres",
+)
 
 
 def listed_binaries(notes):
@@ -112,18 +118,17 @@ class ReleaseWorkflowSupersededStatesTest(_StatesMixin, ReleaseWorkflowTestCase)
 
 class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
     def test_cli_rollout_switches(self):
-        others = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
         for name, plugins in (("empty", None), ("assets", []), ("carry", ENVOY_PLUGINS)):
             with self.subTest(name=name):
                 world = self.world(name)
                 world.cli = plugins
-                run = WorkflowRun(name, world, skipped=("pi_envoy", "claude_envoy"))
+                run = WorkflowRun(name, world, skipped=CLI_CARRIER_FAMILIES)
                 plan = json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])
                 self.assertEqual(plan["legion_cli"]["state"], "skipped" if plugins is None else "reserved")
                 self.assertEqual(run.results["legion_cli_build"]["result"], "skipped" if plugins is None else "success")
                 groups = ("legion_cli",) if plugins is not None else ()
-                run.assert_published(*others, "worker", *LEGION_GROUPS, *groups,
-                                     *(("pi_envoy", *CLAUDE_GROUPS) if plugins else ()))
+                run.assert_published(*CLI_INDEPENDENT_GROUPS, "worker", *LEGION_GROUPS, *groups,
+                                     *(CLI_CARRIER_GROUPS if plugins else ()))
                 [worker] = run.ledger("worker-input")
                 [dist] = run.ledger("dist-input")
                 for build, contexts in ((worker, worker[2]), (dist, dist[3])):
@@ -156,10 +161,9 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                                           built_packages(run.artifacts["legion-cli-assets"]))
 
     def test_cli_carry_uses_only_a_resolved_public_release_on_skip(self):
-        others = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
         for name, options, resolved, carried in (
             ("published", {"skipped": ["legion_cli"]}, "87.8.9", True),
-            ("unchanged", {"skipped": ["legion_cli", "pi_envoy", "claude_envoy"]}, "87.8.9", False),
+            ("unchanged", {"skipped": ["legion_cli", *CLI_CARRIER_FAMILIES]}, "87.8.9", False),
             ("unresolved", {"skipped": ["legion_cli"], "cli_previous": ""}, "", False),
             ("superseded", {"superseded": ["legion_cli"]}, "", False),
             ("deferred", {"deferred": ["legion_cli"]}, "", False),
@@ -170,7 +174,7 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                 if resolved:
                     world.set_release("legion-cli-v" + resolved)
                 run = WorkflowRun(name, world, **options)
-                run.assert_published(*others, *(("pi_envoy", *CLAUDE_GROUPS) if carried else ()),
+                run.assert_published(*CLI_INDEPENDENT_GROUPS, *(CLI_CARRIER_GROUPS if carried else ()),
                                      *(("worker", *LEGION_GROUPS) if resolved else ()))
                 self.assertEqual(run.ledger("cli-build", "cli-ship"), [])
                 self.assertEqual(run.ledger("cli-sums", "cli-sums-attest"), [
@@ -220,14 +224,14 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
         # SHA256SUMS keeps the release's own attestation, so the plan resolves the release and each case
         # reaches image-assets in both image jobs. Each package is verified with the release's policy;
         # gh's answer is the case's.
-        others = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
         for name, verified in (("verified", True), ("refused", False)):
             with self.subTest(name=name):
                 world = self.world(f"image-{name}")
                 world.cli = ENVOY_PLUGINS
                 world.set_release("legion-cli-v87.8.9")
                 run = WorkflowRun(name, world, skipped=["legion_cli"], cli_verified={"SHA256SUMS": True, "*": verified})
-                run.assert_published(*others, "pi_envoy", *CLAUDE_GROUPS, *(("worker", *LEGION_GROUPS) if verified else ()))
+                run.assert_published(*CLI_INDEPENDENT_GROUPS, *CLI_CARRIER_GROUPS,
+                                     *(("worker", *LEGION_GROUPS) if verified else ()))
                 images = run.ledger("cli-image")
                 self.assertEqual(set(images), {("cli-image", "legion-cli-v87.8.9")})
                 refused = {row[1]: row[3] for row in run.ledger("failure") if row[2] == "legion_cli"}
@@ -256,20 +260,19 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
         self.assertEqual(plan["legion_cli"]["state"], "reserved")
         self.assertEqual(run.results["legion_cli_build"]["result"], "failure")
         self.assertEqual(run.results["claude_envoy_build"]["result"], "success", run.ledger("failure"))
-        run.assert_published(*CLAUDE_GROUPS)
+        run.assert_published(*CLAUDE_GROUPS, *CODEX_GROUPS, *CIPHER_GROUPS, *DISPATCH_GROUPS)
 
-    def test_cli_build_failure_withholds_claude_and_codex_envoy_together(self):
+    def test_cli_build_failure_withholds_codex_envoy_when_only_it_carries(self):
         world = self.world("codex-carry")
         world.cli = ("codex-envoy",)
         run = WorkflowRun("codex-carry", world, failures=("legion_cli_build/build",))
         plan = json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])
         self.assertEqual(plan["legion_cli"]["state"], "reserved")
         self.assertEqual(run.results["legion_cli_build"]["result"], "failure")
-        run.assert_published("pi_envoy", "pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
-        self.assertEqual(run.results["pi_envoy_build"]["result"], "success", run.ledger("failure"))
-        # Claude and Codex Envoy are one release family: one build job and one GitHub release. The
-        # Claude plugin carries nothing and packs, but the Codex carry fails the shared job.
-        self.assertEqual(run.results["claude_envoy_build"]["result"], "failure")
+        run.assert_published("pi_envoy", *CLAUDE_GROUPS, *CLI_INDEPENDENT_GROUPS)
+        for job in ("pi_envoy_build", "claude_envoy_build"):
+            self.assertEqual(run.results[job]["result"], "success", run.ledger("failure"))
+        self.assertEqual(run.results["codex_envoy_build"]["result"], "failure")
         self.assertIn("claude-envoy-tarball", run.artifacts)
         self.assertNotIn("codex-envoy-tarball", run.artifacts)
 
@@ -286,7 +289,7 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
                 world = self.world(name)
                 world.cli = ENVOY_PLUGINS
                 run = WorkflowRun(name, world, **options)
-                run.assert_published("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
+                run.assert_published(*CLI_INDEPENDENT_GROUPS)
                 if name == "npm":
                     errors = str(run.ledger("failure"))
                     self.assertIn("@sjawhar/legion-cli-darwin-arm64", errors)
@@ -319,10 +322,9 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
         def swap_for_the_publisher(run):
             run.plant["legion-cli-assets"] = swap_one_package
 
-        independent = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
         for name, hooks, groups in (
-            ("unchanged", {}, (*independent, "legion_cli", "pi_envoy", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS)),
-            ("swapped", {"publish/publish": swap_for_the_publisher}, independent),
+            ("unchanged", {}, (*CLI_INDEPENDENT_GROUPS, "legion_cli", *CLI_CARRIER_GROUPS, "worker", *LEGION_GROUPS)),
+            ("swapped", {"publish/publish": swap_for_the_publisher}, CLI_INDEPENDENT_GROUPS),
         ):
             with self.subTest(name=name):
                 world = self.world(f"sums-{name}")

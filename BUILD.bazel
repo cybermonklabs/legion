@@ -941,7 +941,7 @@ harness_test(
         "//tools:go.mod",
         "//tools:go.sum",
         "//tools/legion-cli-release/internal/shipfixture:go",
-        "@bun//:bun",
+        "@bun",
         "@legion_workspace_packages//:tracked-files",
         _LEGION_CLI_RELEASE_TOOL,
     ] + _LEGION_CLI_RELEASE_SOURCES,
