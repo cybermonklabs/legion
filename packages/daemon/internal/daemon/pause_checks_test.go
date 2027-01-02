@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	gotrace "runtime/trace"
 	"slices"
 	"strings"
 	"sync"
@@ -401,6 +402,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	// Each role's work but the parked one's comes by task launch: the task workflow owns its step
 	// (workflow/catch_up.go claimReady), and the task-synchronized engine resumes no positional step by
 	// rule (workflow/resume.go).
+	r.rt.profile = true
 	work := r.taskWork()
 	for n := 1; n <= roles; n++ {
 		if n != parked {
@@ -410,6 +412,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	}
 	pausePhase("seed roles and tasks")
 	trace := r.traced()
+	trace.sql = true
 	r.boot()
 	pausePhase("daemon boot")
 
@@ -492,6 +495,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	t.Logf("pause guarded queue observations: polls=%d pacer=%s state reads=%d duration=%s",
 		queuePolls, queuePacerTime, queueStateReads, queueStateTime)
 	pausePhase("queue all paced launches")
+	stopProfile := startPauseLaunchProfile(t)
 	r.runPacing(before, launches, func(launch waveLaunch) {
 		for _, n := range noticed {
 			if launch.claim == worker(n) {
@@ -500,6 +504,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 			}
 		}
 	}, nil)
+	stopProfile()
 	pausePhase("pace all launches")
 	made := r.rt.launches()[before:]
 	if len(made) != launches {
@@ -604,6 +609,31 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	}
 }
 
+func startPauseLaunchProfile(t *testing.T) func() {
+	t.Helper()
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	file, err := os.Create(filepath.Join(dir, "paced-resume-launch.trace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gotrace.Start(file); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	stop := sync.OnceFunc(func() {
+		gotrace.Stop()
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+		t.Log("paced-resume launch trace: paced-resume-launch.trace")
+	})
+	t.Cleanup(stop)
+	return stop
+}
+
 func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read func(api.State)) {
 	r.t.Helper()
 	turns, launchPolls := 0, 0
@@ -648,6 +678,12 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 		}
 		slices.SortStableFunc(waiting, func(a, b api.WakeWaiting) int { return a.DueAt.Compare(b.DueAt) })
 		before := len(r.rt.launches())
+		var turn *gotrace.Task
+		if r.rt.profile {
+			var turnCtx context.Context
+			turnCtx, turn = gotrace.NewTask(r.ctx, "paced resume due turn")
+			gotrace.Log(turnCtx, "due claim", string(waiting[0].Claim))
+		}
 		advanceStarted := time.Now()
 		r.clock.advanceTo(waiting[0].DueAt)
 		waitStarted := time.Now()
@@ -661,6 +697,9 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 		launchWork += work
 		launchObservation += elapsed - work
 		turns++
+		if turn != nil {
+			turn.End()
+		}
 	}
 }
 

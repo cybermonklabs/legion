@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	gotrace "runtime/trace"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,6 +60,7 @@ type rigTrace struct {
 	ticks  []time.Time
 	lanes  map[record.LaneKey]*lanePasses
 	unread string
+	sql    bool
 }
 
 type lanePasses struct{ listed, ended int }
@@ -181,15 +184,27 @@ type rigTracer struct {
 	also  pgx.QueryTracer
 }
 
+type pauseSQLTraceKey struct{}
+
 func (t rigTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	t.trace.read(data)
 	if t.also != nil {
-		return t.also.TraceQueryStart(ctx, conn, data)
+		ctx = t.also.TraceQueryStart(ctx, conn, data)
+	}
+	if t.trace.sql && gotrace.IsEnabled() {
+		ctx, task := gotrace.NewTask(ctx, "paced resume PostgreSQL")
+		gotrace.Log(ctx, "SQL", data.SQL)
+		return context.WithValue(ctx, pauseSQLTraceKey{}, task)
 	}
 	return ctx
 }
 
 func (t rigTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if t.trace.sql {
+		if task, ok := ctx.Value(pauseSQLTraceKey{}).(*gotrace.Task); ok {
+			task.End()
+		}
+	}
 	if t.also != nil {
 		t.also.TraceQueryEnd(ctx, conn, data)
 	}
@@ -201,6 +216,7 @@ type pauseRuntime struct {
 	mu        sync.Mutex
 	runs      []waveLaunch
 	recorded  []time.Time
+	profile   bool
 	sandboxes map[string]bool
 	deleted   []string
 	stopGates map[claim.Token]*stopGate
@@ -248,6 +264,9 @@ func (r *pauseRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
 
 func (r *pauseRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	at := r.clock.Now()
+	if r.profile {
+		gotrace.Log(ctx, "paced runtime Spawn", string(spec.Claim))
+	}
 	loc, err := r.Runtime.Spawn(ctx, spec)
 	r.record(spec.Claim, at, false)
 	return loc, err
@@ -255,6 +274,9 @@ func (r *pauseRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runti
 
 func (r *pauseRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	at := r.clock.Now()
+	if r.profile {
+		gotrace.Log(ctx, "paced runtime Resume", string(spec.Claim))
+	}
 	loc, err := r.Runtime.Resume(ctx, prev, spec)
 	r.record(spec.Claim, at, true)
 	return loc, err
@@ -265,6 +287,9 @@ func (r *pauseRuntime) record(token claim.Token, at time.Time, resumed bool) {
 	defer r.mu.Unlock()
 	r.runs = append(r.runs, waveLaunch{claim: token, at: at, resumed: resumed})
 	r.recorded = append(r.recorded, time.Now())
+	if r.profile {
+		gotrace.Log(context.Background(), "paced runtime recorded", string(token))
+	}
 }
 
 func (r *pauseRuntime) launchRecorded(index int) time.Time {
@@ -600,12 +625,32 @@ func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 	r.rt.ScriptIssuePod(root.Key, pod)
 }
 
+type pauseLaunchTraceLog struct{ io.Writer }
+
+func (out pauseLaunchTraceLog) Write(line []byte) (int, error) {
+	if gotrace.IsEnabled() && bytes.Contains(line, []byte(`"msg":"`+supervise.WakeRanMessage+`"`)) {
+		var record struct {
+			Claim string `json:"claim"`
+			Kind  string `json:"kind"`
+			Paced bool   `json:"paced"`
+		}
+		if json.Unmarshal(line, &record) == nil && record.Paced && record.Kind == string(supervise.WakeLaunch) {
+			gotrace.Log(context.Background(), "paced wake ran", record.Claim)
+		}
+	}
+	return out.Writer.Write(line)
+}
+
 func (r *pauseDaemonRig) boot() {
 	r.t.Helper()
 	r.mu.Lock()
 	r.sup, r.apply = nil, nil
 	r.mu.Unlock()
-	logger := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	var output io.Writer = r.logs
+	if r.rt.profile {
+		output = pauseLaunchTraceLog{output}
+	}
+	logger := slog.New(slog.NewJSONHandler(output, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.d = startDaemonLogging(r.t, r.cfg, r.o, logger)
 	r.eventually("run to hand the rig its supervisor", func() bool {
 		r.mu.Lock()

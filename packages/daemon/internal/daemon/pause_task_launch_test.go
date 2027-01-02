@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	gotrace "runtime/trace"
 	"slices"
 	"strings"
 	"sync"
@@ -69,6 +70,11 @@ func (w *pauseTaskWork) launchOf(path string) (string, bool) {
 }
 
 func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
+	if w.r.rt.profile && gotrace.IsEnabled() {
+		ctx, task := gotrace.NewTask(req.Context(), "paced resume Dispatch")
+		gotrace.Log(ctx, "request", req.Method+" "+req.URL.Path)
+		defer task.End()
+	}
 	if w.closeIssue != "" && req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+w.closeIssue+"/tasks/build/release/close" {
 		w.closeBackloggedGrant(rw, req)
 		return
