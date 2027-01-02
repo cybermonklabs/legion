@@ -1,0 +1,159 @@
+package refs
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+func requireTextLinks(t *testing.T, tx pgx.Tx, when, id string, want ...string) {
+	t.Helper()
+	got := linesIn(t, tx, `select concat_ws(' ', block_id, kind, to_kind, to_id, coalesce(source_seq::text, '-'), coalesce(source_event::text, '-'))
+		from text_links where from_id = $1::uuid order by 1`, id)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s, text_links holds %q, want %q", when, got, want)
+	}
+	for _, table := range oldLinkTables {
+		if rows := linesIn(t, tx, `select r::text from `+table+` r where r::text like '%' || $1 || '%'`, id); len(rows) > 0 {
+			t.Errorf("%s, the save itself wrote %d rows of %s: %q", when, len(rows), table, rows)
+		}
+	}
+}
+
+func saveComment(t *testing.T, tx pgx.Tx, id, body string, at time.Time) {
+	t.Helper()
+	located := NewReader(t.Context(), tx, model.Actor{Kind: "user", ID: "alice"}, string(ItemComment), id, testOrigins).Mentions(body)
+	if _, err := IndexItem(t.Context(), tx, ItemComment, id, body, testOrigins, at, located, nil); err != nil {
+		t.Fatalf("index the comment: %v", err)
+	}
+	saveWholeText(t, tx, string(ItemComment), id, body, &at)
+}
+
+func saveWholeText(t *testing.T, tx pgx.Tx, kind, id, body string, at *time.Time) {
+	t.Helper()
+	located := NewReader(t.Context(), tx, model.Actor{Kind: "user", ID: "alice"}, kind, id, testOrigins).Mentions(body)
+	replacement, err := PlanReplace(t.Context(), tx, kind, id, text.Refs(located), at)
+	if err != nil {
+		t.Fatalf("plan the references of the %s: %v", kind, err)
+	}
+	if err := store.RunWrite(t.Context(), tx, func(b *store.WriteBatch) error {
+		replacement.Queue(b)
+		return nil
+	}); err != nil {
+		t.Fatalf("write the references of the %s: %v", kind, err)
+	}
+}
+
+func stampLinks(t *testing.T, tx pgx.Tx, kind, id string, event int64) {
+	t.Helper()
+	if err := Stamp(t.Context(), tx, kind, id, event); err != nil {
+		t.Fatalf("stamp the %s: %v", kind, err)
+	}
+}
+
+func requireHeldTargets(t *testing.T, tx pgx.Tx, kind, id string, want ...string) {
+	t.Helper()
+	held, err := HeldTargets(t.Context(), tx, kind, id)
+	if err != nil {
+		t.Fatalf("read what the %s links to: %v", kind, err)
+	}
+	got := make([]string, len(held))
+	for index, target := range held {
+		got[index] = target.Kind + " " + target.ID
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("the %s links to %q, want %q", kind, got, want)
+	}
+}
+
+func TestTextLinksWriter(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	setup := w.begin(t)
+	for _, project := range []string{"TWO", "TRE"} {
+		createReferenceProject(t, setup, project)
+		createReferenceIssue(t, setup, project+"-1", project)
+	}
+	w.commit(t, setup)
+	at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	stamped := fmt.Sprintf(" %d %[1]d", w.events[0])
+
+	t.Run("comment", func(t *testing.T) {
+		tx := w.begin(t)
+		comment := createReferenceComment(t, tx, "LNK-1")
+		saveComment(t, tx, comment, "First LNK-1 and TWO-1.\n\nThen TWO-1.", at)
+		requireTextLinks(t, tx, "after the first save", comment,
+			"b1 mentions issue LNK-1 - -", "b1 mentions issue TWO-1 - -", "b2 mentions issue TWO-1 - -")
+		stampLinks(t, tx, "comment", comment, w.events[0])
+		saveComment(t, tx, comment, "First LNK-1 and TRE-1.\n\nThen TWO-1.", at.Add(time.Hour))
+		requireTextLinks(t, tx, "after an edit", comment,
+			"b1 mentions issue LNK-1"+stamped, "b1 mentions issue TRE-1 - -", "b2 mentions issue TWO-1"+stamped)
+		stampLinks(t, tx, "comment", comment, w.events[2])
+		requireTextLinks(t, tx, "after a late publication", comment,
+			"b1 mentions issue LNK-1"+stamped, fmt.Sprintf("b1 mentions issue TRE-1 %d 77", w.events[2]), "b2 mentions issue TWO-1"+stamped)
+		requireHeldTargets(t, tx, "comment", comment, "issue LNK-1", "issue TRE-1", "issue TWO-1")
+		saveComment(t, tx, comment, "Nothing.", at.Add(2*time.Hour))
+		requireTextLinks(t, tx, "after an edit without links", comment)
+	})
+
+	t.Run("a question holds the links of its options apart from its own", func(t *testing.T) {
+		tx := w.begin(t)
+		const question = "Is LNK-1 done?"
+		ask := insertAsk(t, tx, "LNK-1", question, model.AskOption{Label: "Yes", Description: "As TWO-1 says."}, model.AskOption{Label: "No"})
+		for index := range 2 {
+			indexAskPartsAt(t, tx, ask, index)
+			saveWholeText(t, tx, "ask", ask.ID, question, &at)
+		}
+		requireTextLinks(t, tx, "after two saves", ask.ID, "b1 mentions issue LNK-1 - -", "b2 mentions issue TWO-1 - -")
+		requireHeldTargets(t, tx, "ask", ask.ID, "issue LNK-1")
+	})
+
+	t.Run("the first index of the blocks takes over the links of the whole text", func(t *testing.T) {
+		tx := w.begin(t)
+		comment := createReferenceComment(t, tx, "LNK-1")
+		earlier := at.Add(-time.Hour)
+		const body = "First LNK-1.\n\nThen LNK-1 and TWO-1."
+		saveWholeText(t, tx, "comment", comment, "LNK-1", &earlier)
+		stampLinks(t, tx, "comment", comment, w.events[0])
+		requireTextLinks(t, tx, "before the index", comment, " mentions issue LNK-1"+stamped)
+		saveComment(t, tx, comment, body, at)
+		requireTextLinks(t, tx, "after the index", comment,
+			"b1 mentions issue LNK-1"+stamped, "b2 mentions issue LNK-1"+stamped, "b2 mentions issue TWO-1 - -")
+		times := linesIn(t, tx, `select to_id || ' ' || extract(epoch from created_at - $2::timestamptz)::int from text_links where from_id = $1::uuid order by 1`, comment, at)
+		if want := []string{"LNK-1 -3600", "LNK-1 -3600", "TWO-1 0"}; !slices.Equal(times, want) {
+			t.Errorf("the links stand since %q, want %q", times, want)
+		}
+	})
+
+	t.Run("a save builds a text that an older server left open", func(t *testing.T) {
+		tx := w.begin(t)
+		comment := createReferenceComment(t, tx, "LNK-1")
+		saveComment(t, tx, comment, "First LNK-1 and TWO-1.", at)
+		w.exec(t, tx, `delete from text_links where from_id = $1`, comment)
+		w.exec(t, tx, `select set_config('dispatch.table_copies_spent', '501', true)`)
+		for _, target := range []string{"LNK-1", "TWO-1"} {
+			w.exec(t, tx, `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, created_at) values ($1, 'b1', 'n', 'issue', $2, $3)`, comment, target, at)
+			w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', $2)`, comment, target)
+		}
+		w.exec(t, tx, `set constraints all immediate`)
+		if open := linesIn(t, tx, `select why from table_copy_open where copy = 'text_links' and id = $1`, comment); !slices.Equal(open, []string{"to_build"}) {
+			t.Fatalf("the older server left the marks %q, want to_build", open)
+		}
+		w.exec(t, tx, `set constraints all deferred`)
+		saveComment(t, tx, comment, "First TWO-1 and TRE-1.", at.Add(time.Hour))
+		if got, want := linesIn(t, tx, `select block_id || ' ' || to_id from text_links where from_id = $1::uuid order by 1`, comment), []string{"b1 TRE-1", "b1 TWO-1"}; !slices.Equal(got, want) {
+			t.Errorf("the save left the links %q, want %q", got, want)
+		}
+		if open := linesIn(t, tx, `select why from table_copy_open where copy = 'text_links' and id = $1`, comment); len(open) > 0 {
+			t.Errorf("the save left the text open: %q", open)
+		}
+	})
+}

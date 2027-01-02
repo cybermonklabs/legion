@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -87,10 +88,6 @@ func QueueHeldTargets(b *pgx.Batch, fromKind, fromID string, held *[]Target) {
 	})
 }
 
-const heldTargetsStatement = `
-		select to_kind, to_id from refs where from_kind = $1 and from_id = $2 and to_kind = any($3)
-	`
-
 func PlanReplaceFrom(held []Target, fromKind, fromID string, found []text.Ref, insertedAt *time.Time) Replacement {
 	kinds, ids := refTargets(found)
 	cited := make(map[Target]struct{}, len(kinds))
@@ -131,8 +128,7 @@ func (r Replacement) SettlingForms() Replacement {
 
 func (r Replacement) Queue(b *store.WriteBatch) {
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		r.queueDropped(b)
-		r.queueInsert(b, r.kinds, r.ids)
+		b.Queue("settle the links of the whole text", settleWholeTextLinksStatement, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
 		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 	})
 }
@@ -292,62 +288,29 @@ func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
 }
 
 func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
-	refsID, refsArgs := store.LatestEventID, []any{fromKind, fromID}
-	blocksID, blocksArgs := store.LatestEventID, []any{fromID}
+	event, args := store.LatestEventID, []any{fromKind, fromID}
 	if eventID != nil {
-		refsID, refsArgs = "$3", append(refsArgs, *eventID)
-		blocksID, blocksArgs = "$2", append(blocksArgs, *eventID)
+		event, args = "$3", append(args, *eventID)
 	}
-	b.Queue("stamp references", `
-		update refs set source_seq = `+refsID+`
-		where `+unstampedRefs("$1", "$2"), refsArgs...)
-	_, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$1")
-	switch {
-	case !held:
-		return
-	case fromKind == "artifact":
-		restore := b.QueueStatementTimeout(blockRefsStampStatementTimeout)
-		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
-		restore()
-	default:
-		tables, _ := ItemKind(fromKind).tables()
-		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+	restore := func() {}
+	if fromKind == graphstore.KindArtifact {
+		restore = b.QueueStatementTimeout(textLinksStampStatementTimeout)
 	}
+	b.Queue("stamp the links of a text", stampTextLinksStatement(event), args...)
+	restore()
 }
 
-const blockRefsStampStatementTimeout = 150 * time.Second
+const textLinksStampStatementTimeout = 150 * time.Second
 
 func Unstamped(ctx context.Context, q store.Queryer, fromKind, fromID string) (bool, error) {
-	query, args := `select exists (select 1 from refs where `+unstampedRefs("$1", "$2")+`)`, []any{fromKind, fromID}
-	if table, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$3"); held {
-		query += ` or exists (select 1 from ` + table + ` where ` + unstamped + `)`
-		args = append(args, fromID)
-	}
 	var found bool
 	if err := store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
-		return q.QueryRow(ctx, query, args...).Scan(&found)
+		return q.QueryRow(ctx, `select exists (select from text_links where from_kind = $1 and from_id = $2::uuid and source_seq is null)`,
+			fromKind, fromID).Scan(&found)
 	}); err != nil {
-		return false, fmt.Errorf("read whether %s %s holds an edge with no provenance: %w", fromKind, fromID, err)
+		return false, fmt.Errorf("read whether %s %s holds a link with no event: %w", fromKind, fromID, err)
 	}
 	return found, nil
-}
-
-func unstampedRefs(kind, id string) string {
-	return `from_kind = ` + kind + ` and from_id = ` + id + ` and source_seq is null`
-}
-
-func unstampedBlockRefs(fromKind, fromID, id string) (table, unstamped string, held bool) {
-	switch fromKind {
-	case "artifact":
-		return "block_refs", `artifact_id = ` + id + ` and source_seq is null`, true
-	case string(ItemComment), string(ItemMessage), string(ItemAsk):
-		if uuid.Validate(fromID) != nil {
-			return "", "", false
-		}
-		tables, _ := ItemKind(fromKind).tables()
-		return tables.refs, tables.item + ` = ` + id + `::uuid and source_seq is null`, true
-	}
-	return "", "", false
 }
 
 const CountedChangeLimit = 100
