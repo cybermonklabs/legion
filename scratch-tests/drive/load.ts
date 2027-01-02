@@ -14,8 +14,9 @@ export const pool = {
   cut: 0,
   hot: undefined as Text | undefined,
 };
-export type Sample = { phase: string; build: string; op: string; ms: number; status: number; code: string; at: number };
+export type Sample = { phase: string; build: string; op: string; ms: number; status: number; code: string; at: number; path?: string };
 export const samples: Sample[] = [];
+export const madeOn = new Map<string, string>();
 let seed = 20270102;
 const random = () => {
   seed = (seed * 1664525 + 1013904223) % 4294967296;
@@ -89,7 +90,10 @@ export async function timed(phase: string, server: Server, op: string, method: s
     for (const line of lines.filter((line) => /panic|goroutine \d+ \[|runtime error|"aborted":true/i.test(line)).slice(-8)) say(`   a crash or a cut: ${line.slice(0, 500)}`);
   }
   const code = answer.status < 300 && answer.status > 0 ? "" : (answer.json?.error?.code ?? answer.json?.code ?? answer.text.slice(0, 200));
-  samples.push({ phase, build: server.name, op, ms: performance.now() - began, status: answer.status, code: String(code), at });
+  const on = /\/issues\/([A-Z]+-\d+)\//.exec(path)?.[1];
+  const made = answer.json?.artifact?.id ?? answer.json?.id;
+  if (on && made) madeOn.set(String(made), on);
+  samples.push({ phase, build: server.name, op, ms: performance.now() - began, status: answer.status, code: String(code), at, path });
   return answer;
 }
 
@@ -220,8 +224,11 @@ const ops: [number, string, (phase: string, server: Server, op: string) => Promi
     if (!gone && answer.status < 300) doc.lines?.push(next);
   }],
   [2, "doc.delete", async (phase, server, op) => {
-    const answer = await server.call("POST", `/api/v1/issues/${pick(pool.issues)}/artifacts`, { name: `gone-${crypto.randomUUID().slice(0, 8)}.md`, content: "" }).catch(() => undefined);
-    if (answer?.json?.artifact?.id) await timed(phase, server, op, "DELETE", `/api/v1/artifacts/${answer.json.artifact.id}`);
+    const issue = pick(pool.issues);
+    const answer = await server.call("POST", `/api/v1/issues/${issue}/artifacts`, { name: `gone-${crypto.randomUUID().slice(0, 8)}.md`, content: "" }).catch(() => undefined);
+    if (!answer?.json?.artifact?.id) return;
+    madeOn.set(String(answer.json.artifact.id), issue);
+    await timed(phase, server, op, "DELETE", `/api/v1/artifacts/${answer.json.artifact.id}`);
   }],
   [3, "ask.close", async (phase, server, op) => {
     if (pool.asks.length < 10) return;
@@ -292,7 +299,7 @@ export function watchLocks(from: typeof sql = sql, into: typeof waits = waits) {
   const running = (async () => {
     while (!stop) {
       const now = Date.now();
-      const rows = (await from`select w.pid, left(w.query, 120) as waiting, left(h.query, 160) as holder, h.application_name as app
+      const rows = (await from`select w.pid, left(w.query, 120) as waiting, h.application_name || ': ' || left(h.query, 160) as holder
         from pg_stat_activity w cross join lateral unnest(pg_blocking_pids(w.pid)) as b (pid) join pg_stat_activity h on h.pid = b.pid
         where w.wait_event_type = 'Lock' and w.datname = current_database()`.catch(() => [])) as any[];
       const seen = new Set<number>();
@@ -316,7 +323,7 @@ export function watchLocks(from: typeof sql = sql, into: typeof waits = waits) {
 }
 
 // A refusal that Dispatch gives by its own rules when two writers of this load meet.
-const usual = new Set(["ask.resolve ASK_ANSWERED", "ask.answer ASK_EDITED", "ask.answer ASK_ANSWERED", "ask.close ASK_ANSWERED", "ask.edit ASK_ANSWERED", "doc.line.delete TARGET_NOT_FOUND", "doc.line.change TARGET_NOT_FOUND", "doc.delete ARTIFACT_NOT_UNTOUCHED"]);
+const usual = new Set(["ask.resolve ASK_ANSWERED", "ask.answer ASK_EDITED", "ask.answer ASK_ANSWERED", "ask.close ASK_ANSWERED", "ask.edit ASK_ANSWERED", "ask.edit ASK_NOT_OPEN", "doc.line.delete TARGET_NOT_FOUND", "doc.line.change TARGET_NOT_FOUND", "doc.delete ARTIFACT_NOT_UNTOUCHED"]);
 export function refusals(of: Sample[]) {
   const counts: { unusual: Record<string, number>; usual: Record<string, number> } = { unusual: {}, usual: {} };
   for (const { op, build, status, code } of of) {
@@ -327,3 +334,51 @@ export function refusals(of: Sample[]) {
   }
   return counts;
 }
+
+// Who holds the lock of an issue, and for how long: a row for each transaction that held or asked for it.
+export type Hold = { issue: string; pid: number; app: string; asked: number; from: number; to: number; seen: Map<string, number>; xid: string };
+export const holds: Hold[] = [];
+export const fills: { at: number; id: string; size: number; owner: string }[] = [];
+export async function watchHolds(issues: string[], from: typeof sql = sql) {
+  const keys = new Map<number, string>();
+  for (const issue of issues) keys.set(Number((await from`select (hashtext(${`issue:${issue}`})::bigint & 4294967295) as k`)[0].k), issue);
+  const list = [...keys.keys()].join(",");
+  let stop = false;
+  const open = new Map<string, Hold>();
+  const running = (async () => {
+    while (!stop) {
+      const now = Date.now();
+      const rows = (await from.unsafe(`select l.pid, l.objid::bigint as k, bool_or(l.granted) as granted, a.application_name as app, a.xact_start::text as since, coalesce(max(a.backend_xid::text), '') as xid, left(regexp_replace(a.query, '\\s+', ' ', 'g'), 110) as q
+        from pg_locks l join pg_stat_activity a on a.pid = l.pid where l.locktype = 'advisory' and l.objsubid = 2 and l.mode = 'ExclusiveLock' and l.objid::bigint in (${list}) group by 1, 2, 4, 5, 7`).catch(() => [])) as any[];
+      const fill = ((await from`select place->'fill' as fill from table_copies where copy = 'text_links'`.catch(() => [])) as any[])[0]?.fill;
+      if (fill && (fills.at(-1)?.id !== (fill.id ?? "") || fills.at(-1)?.size !== (fill.size ?? 1))) fills.push({ at: Date.now(), id: fill.id ?? "", size: fill.size ?? 1, owner: fill.owner ?? "" });
+      const there = new Set<string>();
+      for (const row of rows) {
+        const id = `${row.pid} ${row.since} ${row.k}`;
+        there.add(id);
+        const hold = open.get(id) ?? { issue: keys.get(Number(row.k)) as string, pid: row.pid, app: row.app, asked: now, from: 0, to: 0, seen: new Map(), xid: "" };
+        hold.xid ||= row.xid;
+        if (row.granted && !hold.from) hold.from = now;
+        if (row.granted) hold.seen.set(row.q, (hold.seen.get(row.q) ?? 0) + 1);
+        open.set(id, hold);
+      }
+      for (const [id, hold] of open) if (!there.has(id)) {
+        hold.to = now;
+        if (hold.from) holds.push(hold);
+        open.delete(id);
+      }
+      await Bun.sleep(12);
+    }
+  })();
+  return async () => {
+    stop = true;
+    await running;
+  };
+}
+export const holder = ({ seen }: Hold) => {
+  const all = [...seen.keys()].join(" ");
+  if (/text_links_follow\(text\.kind|text_links_large/.test(all)) return "links job";
+  if (/table_cop/.test(all)) return /text_editions|comment_block/.test(all) ? "editions job" : "a job of the copies";
+  if (/insert into comment_blocks|insert into comment_block_tex/.test(all)) return "save or index of a large comment";
+  return "other save";
+};
