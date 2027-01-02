@@ -20,7 +20,7 @@ if sys.argv[1:]==['wakes']: P=[('as-built-wakes','nothing is planted','./rolesce
  ('nevergone','a missing presence never counts as gone','./rolescenarios','^TestZZTheStoppedAgentIsWokenAfterEachLoss$/^the_presences','rolelease/held.go',"p.Seen.IsZero() && now.Sub(p.Since) <= sessiontiming.LiveWindow,","p.Seen.IsZero(),"),
  ('awayignored','nobody asks whether the read service is away','./rolescenarios','^TestZZTheStoppedAgentIsWokenAfterEachLoss$/^the_presences','rolelease/held.go',", p.WriterAway && age > sessiontiming.LiveWindow:",":")]
 if sys.argv[1:]==['latewake']: P=[('latewake','an agent is woken only in the first half hour of its silence, so never after the log is lost','./rolescenarios','^TestZZTheLogIsLost$','rolelease/wake.go',"\tcase running, i < 0:\n","\tcase running, i < 0, f.Now.Sub(f.Presence.Seen) > 30*time.Minute:\n")]
-if sys.argv[1:]==['expiry']: P=[('expiry','the login of a session lasts an hour longer than the token that names the project','./internal/roleservice/server','^TestALostProjectEndsWithItsLastToken$','internal/cipher/natscallout/decide.go',"\tdecision.Expires = expires\n\tdecision, err = outsideTheHold(ctx, deps, decision)\n","\tdecision.Expires = expires.Add(time.Hour)\n\tdecision, err = outsideTheHold(ctx, deps, decision)\n")]
+if sys.argv[1:]==['expiry']: P=[('expiry','the login of a session lasts an hour longer than the token that names the project','./internal/roleservice/server','^TestALostProjectEndsWithItsLastToken$','internal/cipher/natscallout/decide.go',"\tdecision.Expires = expires\n\tif refused := sessionEnded(","\tdecision.Expires = expires.Add(time.Hour)\n\tif refused := sessionEnded(")]
 bad=0
 for n,what,pkg,run,f,o,w in P:
     if f:

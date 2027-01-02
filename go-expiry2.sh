@@ -1,0 +1,3 @@
+H=$1; B=/legion/scratch/tmp/t8535b; R=$B/runs; s=${H:0:8}; b64=$(cd $B/reader2 && tar cz *.go *.py *.sh | base64 -w0)
+for try in 1 2 3; do "$LEGION_REMOTE_TEST" --ref $H --title "INFRA-8535 tester expiry" --cpus 8 --mem 16Gi --shm 2Gi --work-disk 48Gi --deadline 3000 --out $R/expiry2-$s.log --tail 3 --sh "mkdir -p /work/tmp/reader2 && echo $b64 | base64 -d | tar xz -C /work/tmp/reader2 && bash /work/tmp/reader2/expiry.sh" > $R/expiry2-$s.submit 2>&1; x=$?; [ $x = 70 ] || break; done; echo "expiry exit $x"
+grep -ahE '^RUN|DOES NOT FIT|NOT AS|lost_cases_test.go:[0-9]+|Error:|but got nil|be ready|^ *--- ' $R/expiry2-$s.log | cut -c1-240 | head -20; grep -aoE 'run 2027[0-9A-Za-z-]+' $R/expiry2-$s.submit | sort -u
