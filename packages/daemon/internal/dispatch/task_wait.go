@@ -2,12 +2,22 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
+
+const invalidAskCode = "INVALID_ASK"
+
+// EndReasonRefused reports Dispatch's refusal of a task wait end as an invalid ask. A Dispatch release
+// that predates an end reason refuses that reason so, and takes the same end with no reason.
+func EndReasonRefused(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusBadRequest && refusal.Code == invalidAskCode
+}
 
 type TaskWaitClient interface {
 	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
