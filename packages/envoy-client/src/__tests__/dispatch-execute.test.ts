@@ -26042,7 +26042,8 @@ test("accepting a suggestion this session accepted before says the document was 
 
   expect(result.text).toBe(
     `The suggestion ${correctedComment} on DSP-42 is accepted, and its thread is resolved. ` +
-      "Dispatch did not confirm that the document holds the accepted text: read the document again."
+      "Dispatch did not confirm that the document holds the accepted text: read the document again.\n" +
+      "Dispatch's answer does not say how the sentence reads now, or which version is from before. Read the document."
   );
 });
 

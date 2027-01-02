@@ -770,7 +770,7 @@ test("a document's older open ask with a reply newer than a later ask's asking s
 });
 
 function ActionButtons() {
-  const { mutateItem, pendingActionIds, actionFailures } = useMarginItems(
+  const { mutateItem, pendingActions, actionFailures } = useMarginItems(
     { key: "CORE-1", kind: "issue" },
     "comments",
     artifact,
@@ -785,7 +785,7 @@ function ActionButtons() {
     createElement(
       "output",
       { "aria-label": "Action state" },
-      JSON.stringify({ error: actionFailure?.id ?? null, pending: [...pendingActionIds] })
+      JSON.stringify({ error: actionFailure?.id ?? null, pending: [...pendingActions.keys()] })
     ),
     createElement(
       "output",
@@ -859,7 +859,12 @@ test("two accepts in one tick reach the server one after the other, in click ord
     await waitFor(() => expect(actionState().pending).toEqual(["A", "B"]));
 
     await act(async () => {
-      saves[0]?.resolve({ ...comment("A", "m-a", "2026-09-09T00:00:00Z"), lost: false });
+      saves[0]?.resolve({
+        ...comment("A", "m-a", "2026-09-09T00:00:00Z"),
+        before_version: null,
+        lost: false,
+        sentence: null,
+      });
       await saves[0]?.promise;
     });
     await waitFor(() => expect(acceptComment).toHaveBeenCalledTimes(2));
@@ -867,7 +872,12 @@ test("two accepts in one tick reach the server one after the other, in click ord
     await waitFor(() => expect(actionState().pending).toEqual(["B"]));
 
     await act(async () => {
-      saves[1]?.resolve({ ...comment("B", "m-b", "2026-09-09T00:01:00Z"), lost: false });
+      saves[1]?.resolve({
+        ...comment("B", "m-b", "2026-09-09T00:01:00Z"),
+        before_version: null,
+        lost: false,
+        sentence: null,
+      });
       await saves[1]?.promise;
     });
     await waitFor(() => expect(actionState()).toEqual({ error: null, pending: [] }));
@@ -932,7 +942,12 @@ test("a chained action that fails refetches the comments its predecessor's succe
     await user.click(screen.getByRole("button", { name: "Accept B" }));
     await waitFor(() => expect(actionState().pending).toEqual(["A", "B"]));
     await act(async () => {
-      saves[0]?.resolve({ ...comment("A", "m-a", "2026-09-09T00:00:00Z"), lost: false });
+      saves[0]?.resolve({
+        ...comment("A", "m-a", "2026-09-09T00:00:00Z"),
+        before_version: null,
+        lost: false,
+        sentence: null,
+      });
       await saves[0]?.promise;
     });
     await waitFor(() => expect(acceptComment).toHaveBeenCalledTimes(2));

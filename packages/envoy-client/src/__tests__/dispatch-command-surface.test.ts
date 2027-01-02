@@ -506,7 +506,12 @@ function answerFor(
     if (rest === "") return response(commentBody());
     if (rest === "state" && method === "PUT") {
       const { state } = JSON.parse(String(body)) as { state: string };
-      return response({ ...commentBody(), ...(state === "accepted" ? { lost: false } : {}) });
+      const accepted = {
+        lost: false,
+        sentence: "The deploy runs on Monday.",
+        before_version: { number: 2, exact: true },
+      };
+      return response({ ...commentBody(), ...(state === "accepted" ? accepted : {}) });
     }
     if (rest === "followers" && method === "GET") return response(commentFollowersBody());
     if (rest.startsWith("followers")) {
