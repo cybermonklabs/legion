@@ -628,11 +628,15 @@ func TestEveryContentRelationHasItsRequiredPolicy(t *testing.T) {
 					t.Errorf("%s lacks migrated key %s", name, column.Name)
 				}
 			}
-			var enabled, forced bool
+			var enabled, forced, reached bool
 			if err := database.Pool.QueryRow(t.Context(), `
-				select relrowsecurity, relforcerowsecurity from pg_class
-				where oid = $1::regclass`, pgx.Identifier{"public", name}.Sanitize()).Scan(&enabled, &forced); err != nil {
+				select relrowsecurity, relforcerowsecurity, has_table_privilege('dispatch_app', oid, 'select, insert, update, delete, truncate')
+					or has_any_column_privilege('dispatch_app', oid, 'select, insert, update')
+				from pg_class where oid = $1::regclass`, pgx.Identifier{"public", name}.Sanitize()).Scan(&enabled, &forced, &reached); err != nil {
 				t.Fatal(err)
+			}
+			if table.Class == RowSecurityServer && !enabled && !reached {
+				return
 			}
 			if !enabled || forced {
 				t.Errorf("%s RLS enabled=%t forced=%t, want enabled and not forced", name, enabled, forced)
