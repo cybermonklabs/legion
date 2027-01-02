@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -261,13 +262,20 @@ func layImage(plan imagePlan) error {
 	if err := step("mount the new root", syscall.Mount("tmpfs", root, "tmpfs", 0, "mode=0755")); err != nil {
 		return err
 	}
-	if err := step("make the new root unbindable", syscall.Mount("", root, "", syscall.MS_UNBINDABLE, "")); err != nil {
-		return err
+	if err := syscall.Mount("", root, "", syscall.MS_UNBINDABLE, ""); err != nil && !errors.Is(err, syscall.EINVAL) {
+		return fmt.Errorf("make the new root unbindable: %w", err)
 	}
 	entries, err := os.ReadDir("/")
 	if err != nil {
 		return err
 	}
+	holdsRoot := func(e os.DirEntry) int {
+		if strings.HasPrefix(root, "/"+e.Name()+"/") {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(entries, func(a, b os.DirEntry) int { return holdsRoot(a) - holdsRoot(b) })
 	for _, entry := range entries {
 		name := entry.Name()
 		target := filepath.Join(root, name)
