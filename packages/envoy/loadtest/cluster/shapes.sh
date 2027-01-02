@@ -297,11 +297,15 @@ headroom_hour() { [[ $1 != *-* ]] || printf '%s' "${1#*-}"; }
 headroom_target() { jq -r --argjson f "${1%-*}" '.agents.target * $f | round' "${OPT[mix]}"; }
 
 shape_load_json() {
-  local f loads phase=null
+  local f loads sha phase=null
   loads=$(shape_load_one "${OPT[mix]}") || return 1
   [ -z "${OPT[phase-mix]:-}" ] || phase=$(shape_load_one "${OPT[phase-mix]}") || return 1
   loads=$(jq -c --argjson share "${OPT[share]:-null}" --argjson mix "$loads" --argjson phase "$phase" -n '{mix: $mix} + (if $share == null then {} else {share: $share} end)
     + (if $phase == null then {} else {phase_mix: $phase} end)') || return 1
+  if [ -n "${OPT[mix-items]:-}" ]; then
+    sha=$(gzip -dcf -- "${OPT[mix-items]}" | sha256sum) || return 1
+    loads=$(jq -c --arg file "${OPT[mix-items]##*/}" --arg sha "${sha%% *}" '.mix_items = {file: ($file | rtrimstr(".gz")), sha256: $sha}' <<<"$loads") || return 1
+  fi
   for f in "${!HEADROOM_MIX[@]}"; do
     loads=$(jq -c --arg f "$f" --argjson one "$(shape_load_one "${HEADROOM_MIX[$f]}")" '.headroom[$f] = $one' <<<"$loads") || return 1
   done
@@ -314,23 +318,25 @@ shape_load_one() {
 
 # The steps after the hour are planned before anything is made, since a plan refused after it would cost the run.
 shape_later_plans_check() (
-  local loadgen=$1 copy=$2 f edits=${OPT[edit-documents]:-}
+  local loadgen=$1 copy=$2 f edits=${OPT[edit-documents]:-} items=${OPT[mix-items]:-}
   [ -n "${OPT[schedule]:-}" ] || return 0
   ((${#HEADROOM_LIST[@]} + ${#PREWARM_LIST[@]} > 0)) || [ -n "${OPT[connection-memory-split]:-}$SWAP_MODE" ] || return 0
   unset 'OPT[schedule]' 'OPT[schedule-start-minute]'
   REPLAY_MEAN_RATE=1 OPT[duration]=${SHAPE_HEADROOM_DURATION:-${OPT[duration]}}
   replay_mix_schedule_check shape "$loadgen" "$copy"
   for f in "${!HEADROOM_MIX[@]}"; do
-    headroom_mix_take "$f" "$edits"
+    headroom_mix_take "$f" "$edits" "$items"
     replay_mix_schedule_check shape "$loadgen" "$copy"
   done
 )
 
-# headroom_mix_take FACTOR EDITS sets the options of one step: its load, and the edited documents of its own hour or,
-# where it has none, those of EDITS, the measured step's.
+# headroom_mix_take FACTOR EDITS ITEMS sets the options of one step: its load, and the edited documents of its own hour or,
+# where it has none, those of EDITS, the measured step's. ITEMS, the items that production read in the measured hour, are for a step of that hour alone.
 headroom_mix_take() {
   OPT[edit-documents]=${HEADROOM_EDITS[$1]:-$2} EDIT_ANY_HOUR=""
   [ -n "${HEADROOM_EDITS[$1]:-}" ] || EDIT_ANY_HOUR=$(headroom_hour "$1")
+  OPT[mix-items]=$3
+  [ -z "$(headroom_hour "$1")" ] || OPT[mix-items]=""
   OPT[mix]=${HEADROOM_MIX[$1]}
   OPT[rate-multiple]=$(jq -er '.agents.multiple' "${OPT[mix]}") || die "shape: reading the multiple of --headroom-mix $1='${OPT[mix]}' failed"
   OPT[session-multiple]=${OPT[rate-multiple]}
@@ -1381,11 +1387,11 @@ shape_later_steps() {
 }
 
 shape_headroom() {
-  local f rate=${OPT[rate-multiple]} sess=${OPT[session-multiple]} duration=${OPT[duration]} mix=${OPT[mix]} merges=${OPT[merges-per-day]:-} edits=${OPT[edit-documents]:-}
+  local f rate=${OPT[rate-multiple]} sess=${OPT[session-multiple]} duration=${OPT[duration]} mix=${OPT[mix]} merges=${OPT[merges-per-day]:-} edits=${OPT[edit-documents]:-} items=${OPT[mix-items]:-}
   OPT[duration]=$SHAPE_HEADROOM_DURATION
   for f in "$@"; do
     if [ -n "${HEADROOM_MIX[$f]:-}" ]; then
-      headroom_mix_take "$f" "$edits"
+      headroom_mix_take "$f" "$edits" "$items"
     else
       OPT[rate-multiple]=$(scaled "$rate" "$f") OPT[session-multiple]=$(scaled "$sess" "$f")
     fi
@@ -1395,7 +1401,7 @@ shape_headroom() {
     replay_mix_run "headroom-$f" "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "$SHAPE_HEADROOM_DURATION" "${OPT[probe]:-}"
     [ -z "$REPLAY_VOID$REPLAY_LATE" ] || break
   done
-  OPT[rate-multiple]=$rate OPT[session-multiple]=$sess OPT[duration]=$duration OPT[mix]=$mix OPT[edit-documents]=$edits EDIT_ANY_HOUR=""
+  OPT[rate-multiple]=$rate OPT[session-multiple]=$sess OPT[duration]=$duration OPT[mix]=$mix OPT[edit-documents]=$edits OPT[mix-items]=$items EDIT_ANY_HOUR=""
   [ -z "$merges" ] || OPT[merges-per-day]=$merges
 }
 
