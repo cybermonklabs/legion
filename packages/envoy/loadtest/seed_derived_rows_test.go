@@ -44,6 +44,8 @@ func derivedRows(t *testing.T, database *store.Store) map[string]string {
 	return out
 }
 
+// TestTheSeedStepWritesTheRowsThatTheTriggersWrote has one session comment until its first comment is not the one with the
+// smallest id, since the ids are random and a step that goes by them would pass by chance.
 func TestTheSeedStepWritesTheRowsThatTheTriggersWrote(t *testing.T) {
 	t.Parallel()
 	database, handler, keys := copyWithIssues(t, 3)
@@ -63,6 +65,13 @@ func TestTheSeedStepWritesTheRowsThatTheTriggersWrote(t *testing.T) {
 	}
 	comment("", map[string]any{"body": "On the issue.", "actor": commenter})
 	comment("", map[string]any{"body": "On its words.", "actor": commenter, "anchor": map[string]any{"artifact": spec, "quote": "Text."}})
+	for byID := true; byID; {
+		comment("", map[string]any{"body": "Once more.", "actor": commenter})
+		if err := database.Pool.QueryRow(t.Context(), `select (array_agg(id order by created_at))[1] = (array_agg(id order by id))[1]
+			from comments where author->>'id' = 'ses-commenter'`).Scan(&byID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	comment("alice", map[string]any{"body": "Of a person."})
 	exec := func(query string, args ...any) {
 		t.Helper()

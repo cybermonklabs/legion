@@ -59,7 +59,7 @@ select count(*) as comments_added_to_graph_nodes from added;
 with added as (
 	insert into public.graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 	select distinct on (author_kind, author_id) author_kind, author_id, author_kind, 'project', 'live', at, author, source_event
-	from older_comments order by author_kind, author_id, id
+	from older_comments order by author_kind, author_id, at, source_event, id
 	on conflict (kind, id) do nothing returning *), stated as (
 	insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 	select kind, id, v.attribute, 'value', v.held, made_at, made_by, source_event from added
