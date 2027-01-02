@@ -3850,10 +3850,12 @@ of its detail, the judge's raw answers, errors and checks, why the judge wrote n
 (`not_pending`, `not_applied`, `applied_unknown`), a call's reason and a release's command. A
 text exactly as long as the broker cuts one to (400 characters for a reason, 2,000 for the
 judge's answers and errors) also loses its last word, since the cut may have run through a
-credential that no rule finds until it is whole. Since the broker deletes the line breaks of
-each such text before it writes it, the grant log also reads a credential or a header that the
-deletion joined to the word before it (`DENY` and then `sk_live_…` or `Authorization: Bearer …`
-on the next line, stored as one word), and a credential inside an error that quotes a text with
+credential that no rule finds until it is whole. Since the broker deletes the tabs and line
+breaks of each such text before it writes it, the grant log also reads a credential or a header
+that the deletion joined to the word before it (`DENY` and then `sk_live_…` or
+`Authorization: Bearer …` on the next line, stored as one word), a curl option that it joined to
+the word before it or to its value (`curl--user name:…`, or `\-u name:…` for a command continued
+on the next line), and a credential inside an error that quotes a text with
 escapes, also a text that was itself escaped (a line break written `\n` or `\\n`, an invisible
 character written `\u200b`). The judge now finds each credential in the model's texts, in the
 errors it met and in its checks before it deletes or replaces anything, and then reads what it

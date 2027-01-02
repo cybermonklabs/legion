@@ -81,28 +81,46 @@ const curlOption = `[ \t\r\n](?:-[0-9A-Za-z#]*?[<curl-short-options>][ \t]*|--(?
 // curlOptionAt is curlOption with its slots filled from credentials.go's lists, and cookieOptionAt
 // is curl's --cookie alone, at a line's start or after a blank.
 var (
-	curlOptionAt = sync.OnceValue(func() *stdregexp.Regexp {
-		seen := map[string]bool{}
-		var prefixes []string
-		for _, option := range CurlCredentialLongOptions {
-			for n := 1; n <= len(option); n++ {
-				if !seen[option[:n]] {
-					seen[option[:n]] = true
-					prefixes = append(prefixes, option[:n])
-				}
-			}
-		}
-		slices.SortFunc(prefixes, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b)) })
-		for i, prefix := range prefixes {
-			prefixes[i] = stdregexp.QuoteMeta(prefix)
-		}
-		return stdregexp.MustCompile(strings.NewReplacer(
-			"<curl-long-options>", strings.Join(prefixes, "|"),
-			"<curl-short-options>", stdregexp.QuoteMeta(CurlCredentialShortOptions),
-		).Replace(curlOption))
-	})
+	curlOptionAt   = sync.OnceValue(func() *stdregexp.Regexp { return filledCurlOption(curlOption) })
 	cookieOptionAt = stdregexp.MustCompile(`(?:^|[ \t])--cookie(?:[ \t]+|=)`)
 )
+
+// filledCurlOption is pattern, curlOption or a form of it, with its slots filled from
+// credentials.go's lists: each prefix of each of CurlCredentialLongOptions, longest first
+// (curlLongPrefixes), and the letters of CurlCredentialShortOptions.
+func filledCurlOption(pattern string) *stdregexp.Regexp {
+	return stdregexp.MustCompile(strings.NewReplacer(
+		"<curl-long-options>", curlLongPrefixes(),
+		"<curl-short-options>", stdregexp.QuoteMeta(CurlCredentialShortOptions),
+	).Replace(pattern))
+}
+
+// curlLongPrefixes is each prefix of each of CurlCredentialLongOptions once, longest first, quoted
+// and joined with | for a regexp.
+func curlLongPrefixes() string {
+	seen := map[string]bool{}
+	var prefixes []string
+	for _, option := range CurlCredentialLongOptions {
+		for n := 1; n <= len(option); n++ {
+			if !seen[option[:n]] {
+				seen[option[:n]] = true
+				prefixes = append(prefixes, option[:n])
+			}
+		}
+	}
+	return longestFirst(prefixes)
+}
+
+// longestFirst is names, longest first and then in order, quoted and joined with | for a regexp, so
+// that an alternation tries a longer name before a name it starts with.
+func longestFirst(names []string) string {
+	names = slices.Clone(names)
+	slices.SortFunc(names, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b)) })
+	for i, name := range names {
+		names[i] = stdregexp.QuoteMeta(name)
+	}
+	return strings.Join(names, "|")
+}
 
 var detector = sync.OnceValue(func() *detect.Detector {
 	d, err := newDetector(extraRules)
@@ -422,11 +440,13 @@ func CutSpans(text string) [][]int {
 // (the broker's record.Sanitize). The deletion joins a token on its own line to the word before it
 // (DENY, a line break, then sk_live_… is stored as DENYsk_live_…), and a rule that starts a token
 // at a word boundary or a _ (openStart), or after a mark of its own (markStarts), does not find it
-// there. This detector (joinedDetector) starts such a token anywhere. It reads the first ScanBytes of text, as Spans does, and Spans
-// answers the rest of a longer one, so a reader takes both. A token can now start inside a longer
-// word (the rk_test_… of work_test_…), which hides more and never less.
+// there. This detector (joinedDetector) starts such a token anywhere. The deletion of a tab or a
+// line break also joins a curl option to the word before it or to its value, and joinedCurlSpans
+// reads such an option. It reads the first ScanBytes of text, as Spans does, and Spans answers the
+// rest of a longer one, so a reader takes both. A token can now start inside a longer word (the
+// rk_test_… of work_test_…), which hides more and never less.
 func JoinedSpans(text string) [][]int {
-	return spans(joinedDetector(), text[:min(len(text), ScanBytes)])
+	return spansWith(joinedDetector(), joinedCurlSpans, text[:min(len(text), ScanBytes)])
 }
 
 func withLastWord(text string, found [][]int) [][]int {
@@ -442,9 +462,15 @@ func withLastWord(text string, found [][]int) [][]int {
 }
 
 func spans(d *detect.Detector, text string) [][]int {
-	found := secretSpans(d, text)
+	return spansWith(d, curlSpans, text)
+}
+
+// spansWith is the spans of text that d and curl, a reader of curl commands, find in it, as given
+// and with its line breaks taken out.
+func spansWith(d *detect.Detector, curl func(string) [][]int, text string) [][]int {
+	found := secretSpans(d, curl, text)
 	if joined, at := withoutLineBreaks(text); at != nil {
-		for _, span := range secretSpans(d, joined) {
+		for _, span := range secretSpans(d, curl, joined) {
 			found = append(found, []int{at[span[0]], at[span[1]-1] + 1})
 		}
 	}
@@ -468,8 +494,8 @@ func withoutLineBreaks(text string) (joined string, at []int) {
 	return b.String(), at
 }
 
-func secretSpans(d *detect.Detector, text string) [][]int {
-	found := curlSpans(text)
+func secretSpans(d *detect.Detector, curl func(string) [][]int, text string) [][]int {
+	found := curl(text)
 	findings := d.DetectContext(context.Background(), detect.Fragment{Raw: text})
 	if len(findings) == 0 {
 		return found
@@ -505,6 +531,31 @@ var curlWord = stdregexp.MustCompile(`curl\b`)
 // the blanks that indent it, is that option's value. Where both read one value, Spans merges the
 // two spans.
 func curlSpans(text string) [][]int {
+	return curlSpansWith(text, firstOf(curlOptionAt()))
+}
+
+// joinedCurlSpans is curlSpans of a text whose writer deleted its tabs and line breaks (the broker's
+// record.Sanitize), where an option may stand where a deleted rune stood (joinedCurlOption).
+func joinedCurlSpans(text string) [][]int {
+	return curlSpansWith(text, joinedCurlOption)
+}
+
+// optionFinder is the index in text where the value of the first curl option that takes a
+// credential in text[from:to] starts, or -1 where text[from:to] holds none.
+type optionFinder func(text string, from, to int) int
+
+// firstOf is the optionFinder of option, whose match ends where the option's value starts.
+func firstOf(option *stdregexp.Regexp) optionFinder {
+	return func(text string, from, to int) int {
+		at := option.FindStringIndex(text[from:to])
+		if at == nil {
+			return -1
+		}
+		return from + at[1]
+	}
+}
+
+func curlSpansWith(text string, option optionFinder) [][]int {
 	var found [][]int
 	continued, pending := false, false
 	for start := 0; start < len(text); {
@@ -523,7 +574,7 @@ func curlSpans(text string) [][]int {
 		}
 		pending = false
 		if strings.Contains(line, "--cookie") {
-			values, more := curlValues(text, start, end, cookieOptionAt)
+			values, more := curlValues(text, start, end, firstOf(cookieOptionAt))
 			found, pending = append(found, values...), more
 		}
 		from := -1
@@ -533,7 +584,7 @@ func curlSpans(text string) [][]int {
 			from = start + at[1]
 		}
 		if from >= 0 {
-			values, more := curlValues(text, from, end, curlOptionAt())
+			values, more := curlValues(text, from, end, option)
 			found, pending = append(found, values...), pending || more
 		}
 		continued = from >= 0 && strings.HasSuffix(strings.TrimRight(line, " \t"), `\`)
@@ -550,14 +601,13 @@ func curlSpans(text string) [][]int {
 // read as an option too, as curlOption says. An option that starts inside a value read before is
 // not read again, so the reader reads each byte in one value at most, and its work grows with the
 // line, where a value can run over the rest of a line (--cookie=-a\ --cookie=-a\ …).
-func curlValues(text string, from, to int, option *stdregexp.Regexp) (found [][]int, pending bool) {
+func curlValues(text string, from, to int, option optionFinder) (found [][]int, pending bool) {
 	read := from
 	for from < to {
-		at := option.FindStringIndex(text[from:to])
-		if at == nil {
+		value := option(text, from, to)
+		if value < 0 {
 			break
 		}
-		value := from + at[1]
 		if value < read {
 			from = value
 			continue
@@ -588,6 +638,128 @@ func curlValues(text string, from, to int, option *stdregexp.Regexp) (found [][]
 		}
 	}
 	return found, false
+}
+
+// curlLongerOptions are curl's long options (curl 8.14.1, curl --help all) whose name starts with
+// the whole name of one of CurlCredentialLongOptions and that take no credential. The joined read
+// (joinedCurlOption) reads a whole name with its value right after it, and it reads these names as
+// the options they are: --user-agent is no --user whose value is -agent.
+var curlLongerOptions = []string{
+	"cert-status", "cert-type", "cookie-jar", "proxy-anyauth", "proxy-basic", "proxy-ca-native",
+	"proxy-cacert", "proxy-capath", "proxy-cert-type", "proxy-ciphers", "proxy-crlfile", "proxy-digest",
+	"proxy-header", "proxy-http2", "proxy-insecure", "proxy-key", "proxy-key-type", "proxy-negotiate",
+	"proxy-ntlm", "proxy-pinnedpubkey", "proxy-service-name", "proxy-ssl-allow-beast",
+	"proxy-ssl-auto-client-cert", "proxy-tls13-ciphers", "proxy-tlsauthtype", "proxy-tlsuser",
+	"proxy-tlsv1", "proxy1.0", "proxytunnel", "user-agent",
+}
+
+// cookieValue is the start of a cookie's value as -b takes it: a cookie's name (the token
+// characters of RFC 6265) and =.
+var cookieValue = stdregexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+=")
+
+// joinedCurlReaders are the patterns of joinedCurlOption: curlOption with a \ also before the
+// option (afterMark); a long option after any character (long), a prefix of one of
+// CurlCredentialLongOptions before a blank or =, or a whole name before a blank, = or its value; and
+// a cluster of short options to its first letter of CurlCredentialShortOptions (short), which the
+// first group holds.
+type joinedCurlReaders struct {
+	afterMark, long, short *stdregexp.Regexp
+}
+
+var joinedCurlPatterns = sync.OnceValue(func() joinedCurlReaders {
+	const blank = `[ \t\r\n]`
+	if !strings.HasPrefix(curlOption, blank) {
+		panic("credentials: curlOption no longer starts with " + blank + ": read joinedCurlPatterns again")
+	}
+	return joinedCurlReaders{
+		afterMark: filledCurlOption(`[ \t\r\n\\]` + curlOption[len(blank):]),
+		long: stdregexp.MustCompile(`--(?:(?:` + curlLongPrefixes() + `)(?:[ \t]+|=)|(?:` +
+			longestFirst(CurlCredentialLongOptions) + `)(?:[ \t]+|=)?)`),
+		short: stdregexp.MustCompile(`-[0-9A-Za-z#]*?([` + stdregexp.QuoteMeta(CurlCredentialShortOptions) + `])[ \t]*`),
+	}
+})
+
+// joinedCurlOption is the optionFinder of a text whose writer deleted its tabs and line breaks,
+// where a curl option may stand where a deleted rune stood, with nothing between it and the word
+// before it or its value. It finds the first of:
+//   - curlOption, also after a \: a shell's mark, a line break, then the option unindented or after
+//     a tab, is stored as \-u name:… or \--user name:…;
+//   - a long option after any character (curl--user name:…, -s--user name:…): a prefix of one of
+//     CurlCredentialLongOptions before a blank or =, or a whole name before a blank, = or its value
+//     itself (--username:… for --user, a tab, name:…). A name that runs on into one of
+//     curlLongerOptions is that option (--user-agent, --cookie-jar); a value may start with -;
+//   - a cluster of short options after any character but a -, whose value has the form of the
+//     option's value: a : with a character that is no blank after it for -u, -U, -E and -x
+//     (name:password, a certificate and its password, a proxy with its login), and a cookie's
+//     name and = for -b (curl-u name:…, -X POST-u name:…, curl -s-uname:…). The value is the next
+//     word or stands right after the letter, but inside an address, a word with :// before the -,
+//     only the next word (https://x.test/a-u name:…). So the -u of my-url and of
+//     https://app-us1.example:8443, the -Requ of the header X-Request-Id: 7 and the -E of
+//     Accept-Encoding: gzip, whose : has a blank after it, are no options. A header written with
+//     no blank after its : may be hidden.
+//
+// This hides more than curl reads, never less.
+func joinedCurlOption(text string, from, to int) int {
+	readers := joinedCurlPatterns()
+	start, value := -1, -1
+	take := func(at, end int) {
+		if start < 0 || at < start {
+			start, value = at, end
+		}
+	}
+	if at := readers.afterMark.FindStringIndex(text[from:to]); at != nil {
+		take(from+at[0], from+at[1])
+	}
+	for pos := from; pos < to && (start < 0 || pos < start); {
+		at := readers.long.FindStringIndex(text[pos:to])
+		if at == nil {
+			break
+		}
+		if !runsOnIntoALongerOption(text[pos+at[0]+2 : to]) {
+			take(pos+at[0], pos+at[1])
+			break
+		}
+		pos += at[0] + 1
+	}
+	for pos := from; pos < to && (start < 0 || pos < start); {
+		match := readers.short.FindStringSubmatchIndex(text[pos:to])
+		if match == nil {
+			break
+		}
+		at, end, letter := pos+match[0], pos+match[1], text[pos+match[2]]
+		if (at == 0 || text[at-1] != '-') && shortValueHasItsForm(text, at, pos+match[3], end, to, letter) {
+			take(at, end)
+			break
+		}
+		pos = at + 1
+	}
+	return value
+}
+
+// runsOnIntoALongerOption reports whether name, the text after a long option's --, starts with one
+// of curlLongerOptions.
+func runsOnIntoALongerOption(name string) bool {
+	return slices.ContainsFunc(curlLongerOptions, func(option string) bool { return strings.HasPrefix(name, option) })
+}
+
+// shortValueHasItsForm reports whether the value at text[value:to] of the short option letter, whose
+// cluster starts at text[at] and ends after the letter at text[after], has the form joinedCurlOption
+// needs: after a blank where the cluster stands inside an address, and then a : with a character
+// after it for -u, -U, -E and -x, or a cookie's name and = for -b.
+func shortValueHasItsForm(text string, at, after, value, to int, letter byte) bool {
+	if value == after && strings.Contains(text[strings.LastIndexAny(text[:at], " \t\n\f\r")+1:at], "://") {
+		return false
+	}
+	span := curlValueSpan(text, value, to)
+	if span == nil {
+		return false
+	}
+	word := text[span[0]:span[1]]
+	if letter == 'b' {
+		return cookieValue.MatchString(word)
+	}
+	colon := strings.IndexByte(word, ':')
+	return colon >= 0 && colon < len(word)-1
 }
 
 // curlValueSpan is the span of the value that starts at text[at] and ends by to, or nil where none
