@@ -322,7 +322,17 @@ func writeReplayWaysBack(candidateDir, previousDir string, pending int) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(candidateDir, replayWaysBack), data, 0o600)
+	// The candidate's tree can hold a file or link of this name, as it can of the index list's; a write
+	// through a link to the index list would leave that list with no check.
+	file, err := os.OpenFile(filepath.Join(candidateDir, replayWaysBack), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create the candidate's ways back for rollback replay: %w", err)
+	}
+	_, err = file.Write(data)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return fmt.Errorf("write the candidate's ways back for rollback replay: %w", err)
+	}
+	return nil
 }
 
 // migrationFileNames returns the name of each migration file in dir, sorted. It reads the directory

@@ -4367,6 +4367,30 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 	}
 }
 
+// TestTheReplayWritesNoWayBackThroughALinkInTheCandidatesTree gives the candidate's migrations
+// directory a link of the ways back's name to the index list, as a commit of the candidate can. The
+// replay refuses to write the ways back there, as it refuses an index list of that name, so the index
+// list keeps the checks it holds.
+func TestTheReplayWritesNoWayBackThroughALinkInTheCandidatesTree(t *testing.T) {
+	t.Parallel()
+	const firstReading = "20270101045242_outbox_first_reading.up.sql"
+	previous, candidate := t.TempDir(), t.TempDir()
+	const indexes = `[{"migration":"20270101045242_outbox_first_reading.up.sql"}]`
+	writeTree(t, candidate, map[string]string{
+		firstReading:        "-- begin;\n-- alter table outbox drop column first_reading;\n-- commit;\nalter table outbox add column first_reading bigint;\n",
+		replayIndexManifest: indexes,
+	})
+	if err := os.Symlink(replayIndexManifest, filepath.Join(candidate, replayWaysBack)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReplayWaysBack(candidate, previous, 1); err == nil || !strings.Contains(err.Error(), replayWaysBack) {
+		t.Errorf("writeReplayWaysBack through a link of the ways back's name = %v, want a refusal that names %s", err, replayWaysBack)
+	}
+	if got, err := os.ReadFile(filepath.Join(candidate, replayIndexManifest)); err != nil || string(got) != indexes {
+		t.Errorf("the index list after writeReplayWaysBack through a link = %q, %v, want %q", got, err, indexes)
+	}
+}
+
 // TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack changes testrollback.Run as this tree
 // has it, so that it runs the candidate's ways back before it reads the previous release's chain. It
 // refuses a Run it does not recognize, since the replay would then run the previous release's chain

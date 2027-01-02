@@ -345,6 +345,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - On the candidate-migrated run, the replay overlays the previous daemon's `testrollback.Run`, the chain of ways back that its store tests run, so that it first runs the way back of each candidate migration that the previous release lacks, newest first, as an operator rolls back a database that the candidate migrated.
   It reads the candidate's migrations directory itself, not as a pattern, and it stops when that directory holds another number of new migrations than the check found.
+  It writes that list of ways back only as a new file, as it writes the list of index checks, so a file or link of its name in the candidate's tree stops the replay.
   Before each such way back, it asks the test's database whether `schema_version` records that migration, so it runs none on a database that the candidate never migrated.
   A way back that keeps its migration's `schema_version` row runs once in a test, because the database still records that migration after it.
   A previous way back that copies a table by its live column list then runs after the candidate's ways back have run.
