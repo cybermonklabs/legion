@@ -137,3 +137,58 @@ func TestEachSideRefusesWhatItNeverTakes(t *testing.T) {
 		}
 	}
 }
+
+// TestAMailboxRefusesACopyThatStandsThere has a copy whose first write had no answer. The log answers the second one as
+// done, since it still knows the id.
+func TestAMailboxRefusesACopyThatStandsThere(t *testing.T) {
+	t.Parallel()
+	for is, want := range map[rolelease.Side]rolemove.WriteState{rolelease.SideListener: rolemove.WriteDone, rolelease.SideService: rolemove.WriteRefused} {
+		w := newWorld()
+		side := w.Side(is)
+		store := side.MailStore(builder)
+		write := rolemove.CopyWrite{Cutoff: rolemove.OwnCutoff{Store: store, Number: 20, Revision: cutoffs(t, side, store, 20)}, Message: rolemovetest.NewMessage(builder, session, "m1", start)}
+		write.Message.Record.Move, write.Message.Store = 20, store
+		w.Fate = func(rolemove.Action) rolemovetest.Fate { return rolemovetest.Unanswered }
+		says(t, "the first write", side.WriteCopy(t.Context(), write), rolemove.WriteUnknown)
+		w.Fate = nil
+		says(t, "the second write", side.WriteCopy(t.Context(), write), want)
+		if got := side.Mail(); len(got) != 1 {
+			t.Errorf("at the %s lie %+v", is, got)
+		}
+	}
+}
+
+func TestACopyThatNoServerCanReadStays(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	says(t, "the message", w.Service.Send(rolemovetest.NewMessage(builder, session, "m1", start), 0), rolemove.WriteDone)
+	e := w.Service.Mail()[0]
+	is := func(x rolemove.Message) bool { return x.StoredID == e.StoredID }
+	w.Service.Break(is, true)
+	broken := rolemove.Unreadable{Role: builder, StoredID: e.StoredID, Store: e.Store, Sequence: 1, Subject: e.Subject}
+	remove := rolemove.MailDelete{Store: e.Store, Subject: e.Subject}
+	says(t, "its deletion", w.Service.Delete(t.Context(), remove), rolemove.WriteRefused)
+	for range 2 {
+		says(t, "its end", w.Service.EndUnread(t.Context(), broken), rolemove.WriteDone)
+	}
+	says(t, "its deletion after the end", w.Service.Delete(t.Context(), remove), rolemove.WriteRefused)
+	if got := w.Listener.Told(); len(got) != 1 || len(w.Service.Mail()) != 1 {
+		t.Errorf("the sender heard %+v, and there lie %+v", got, w.Service.Mail())
+	}
+	w.Service.Take(is)
+	says(t, "the end of a copy that is gone", w.Service.EndUnread(t.Context(), broken), rolemove.WriteRefused)
+}
+
+func TestAStoreOfTheRecordsThatIsGoneTakesNone(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	revision := w.Notes.Read(t.Context()).Rest[1].Revision
+	for state, want := range map[rolemove.ReadState]rolemove.WriteState{
+		rolemove.ReadMissing: rolemove.WriteRefused, rolemove.ReadUnknown: rolemove.WriteUnknown, rolemove.ReadFound: rolemove.WriteDone,
+	} {
+		w.Notes.Answer(1, state)
+		says(t, fmt.Sprintf("a record into a store in the state %d", state), w.Notes.Write(t.Context(), rolemove.NoteWrite{
+			Group: bus.RoleGroupRest, Store: 1, Revision: revision, Record: roles.Group{Side: roles.GroupListener, Number: 20},
+		}), want)
+	}
+}

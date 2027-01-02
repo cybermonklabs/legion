@@ -63,7 +63,7 @@ func StatusOf(group string, notes NotesRead, sides [2]SideRead) Status {
 	}
 	diff := m.compare()
 	s.Messages, s.Holders = len(diff.copies), len(diff.holders)
-	for _, why := range []string{sentences(m.unfit()), m.missing(), diff.order} {
+	for _, why := range []string{sentences(m.unfit()), m.missing(m.Leaving), diff.order} {
 		if why != "" {
 			s.Difference = why
 			break
