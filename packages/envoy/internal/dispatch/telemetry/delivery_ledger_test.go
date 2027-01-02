@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -38,8 +39,8 @@ const (
 	violatedConstraint = 469
 )
 
-func ledgerLogin(name string) telemetry.Login {
-	return telemetry.Login{User: name, Password: "ledger"}
+func ledgerLogin(name string) eventstoreaccess.Login {
+	return eventstoreaccess.Login{User: name, Password: "ledger"}
 }
 
 // ledgerStore is the migrated store with the readers' users of ledgerLogins.
@@ -732,7 +733,7 @@ func TestARecordIsTheInsertingLoginsAndCountsOnlyInItsScope(t *testing.T) {
 	read := runsRead(repository, "r1", base, base.Add(15*time.Minute-time.Second))
 	spendLoader := store.Client(ledgerLogin("spend_loader"))
 	for column, value := range map[string]string{"login": "'renovate'", "recorded_at": "'" + chTime(base) + "'"} {
-		if err := spendLoader.Exec(t.Context(), recordNaming(read, "", column, value)); !telemetry.IsCode(err, illegalColumn) {
+		if err := spendLoader.Exec(t.Context(), recordNaming(read, "", column, value)); !eventstoreaccess.IsCode(err, illegalColumn) {
 			t.Errorf("spend_loader's insert that names %s = %v, want exception %d", column, err, illegalColumn)
 		}
 	}
@@ -750,7 +751,7 @@ func TestARecordIsTheInsertingLoginsAndCountsOnlyInItsScope(t *testing.T) {
 		{"of a repository not in lower case", "INSERT INTO events.authoritative_reads (" + recordColumns + ") VALUES " + upper.values()},
 	} {
 		for attempt := range 2 {
-			if err := spendLoader.Exec(t.Context(), refused.insert); !telemetry.IsCode(err, violatedConstraint) {
+			if err := spendLoader.Exec(t.Context(), refused.insert); !eventstoreaccess.IsCode(err, violatedConstraint) {
 				t.Errorf("spend_loader's insert %s, sent %d times, = %v, want exception %d", refused.name, attempt+1, err, violatedConstraint)
 			}
 		}
@@ -865,13 +866,13 @@ func TestEachReaderViewHoldsItsOwnScopeAlone(t *testing.T) {
 	if got := store.Query(t, probe, "SELECT count() FROM events.delivery_coverage_renovate"+ledgerArgs(mine, ledgerSince())); got != "3" {
 		t.Errorf("a login granted events.delivery_coverage_renovate alone reads %s rows of it, want renovate's 3 scope rows", got)
 	}
-	if _, err := store.Client(probe).Query(t.Context(), "SELECT count() FROM events.delivery_coverage"+ledgerArgs(mine, ledgerSince())); !telemetry.IsCode(err, accessDenied) {
+	if _, err := store.Client(probe).Query(t.Context(), "SELECT count() FROM events.delivery_coverage"+ledgerArgs(mine, ledgerSince())); !eventstoreaccess.IsCode(err, accessDenied) {
 		t.Errorf("that login reading events.delivery_coverage = %v, want ACCESS_DENIED", err)
 	}
 
 	const former = " SETTINGS enable_analyzer = 0"
 	code := func(err error) int {
-		var refused *telemetry.Error
+		var refused *eventstoreaccess.Error
 		if errors.As(err, &refused) {
 			return refused.Code
 		}
@@ -880,11 +881,11 @@ func TestEachReaderViewHoldsItsOwnScopeAlone(t *testing.T) {
 	for _, object := range deliveryLedgerObjects {
 		query := "SELECT count() FROM events." + object + ledgerObjectArgs(object, mine)
 		store.Query(t, telemetrytest.DispatchRows, query)
-		if got, err := store.Client(telemetrytest.Reader).Query(t.Context(), query); !telemetry.IsCode(err, accessDenied) {
+		if got, err := store.Client(telemetrytest.Reader).Query(t.Context(), query); !eventstoreaccess.IsCode(err, accessDenied) {
 			t.Errorf("%s as %s gave %q (%v), want ACCESS_DENIED", query, telemetrytest.Reader.User, strings.TrimSpace(got), err)
 		}
 		got, err := store.Client(telemetrytest.ReaderPlans).Query(t.Context(), query+former)
-		if telemetry.IsCode(err, accessDenied) {
+		if eventstoreaccess.IsCode(err, accessDenied) {
 			continue
 		}
 		if _, granted := store.Client(telemetrytest.DispatchRows).Query(t.Context(), query+former); code(err) == 0 || code(err) != code(granted) {
@@ -912,7 +913,7 @@ func TestEachReaderViewHoldsItsOwnScopeAlone(t *testing.T) {
 			"with no grant read a parameterized view of SQL SECURITY DEFINER, so the refusals above do not show that the ledger guards against it",
 			query, strings.TrimSpace(got), err)
 	}
-	if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), query); !telemetry.IsCode(err, accessDenied) {
+	if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), query); !eventstoreaccess.IsCode(err, accessDenied) {
 		t.Errorf("control: legion_reader reading %s with the analyzer = %v, want ACCESS_DENIED", query, err)
 	}
 }

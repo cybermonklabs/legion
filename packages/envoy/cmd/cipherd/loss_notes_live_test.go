@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/lossdispatchtest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -105,11 +106,11 @@ func (s *lossStand) privateProject(t *testing.T, members ...member) string {
 	return key
 }
 
-// member is a person with a machine that they logged in.
+// member is a person with a machine that they logged in, and with a sign-in of their own.
 type member struct {
 	*lossStand
 	name, login string
-	key         *ecdsa.PrivateKey
+	key, own    *ecdsa.PrivateKey
 }
 
 func (s *lossStand) member(t *testing.T, name string) member {
@@ -120,22 +121,25 @@ func (s *lossStand) member(t *testing.T, name string) member {
 
 func (s *lossStand) withoutAnAccount(t *testing.T, name string) member {
 	t.Helper()
-	m := member{lossStand: s, name: name + "@example.com", key: proofKey(t)}
+	m := member{lossStand: s, name: name + "@example.com", key: proofKey(t), own: proofKey(t)}
 	m.login, _ = newLiveBroker(s.nextCopy().Addr, m.key).machineLoginAs(t, m.key, accountToken(t, s.cluster, s.key, apiAccount), m.name, "machine-of-"+name)
 	return m
 }
 
 func (m member) session(name string) pathSession {
-	return pathSession{pathStand: m.pathStand, name: name, proof: m.key}
+	return pathSession{pathStand: m.pathStand, name: name, proof: m.own}
 }
 
-func (m member) asks(session string, projects ...string) url.Values {
-	return with(machineTrade(m.login, session, strings.Join(projects, " ")), oauthwire.FormPaths, "legacy native")
+func (m member) signsIn(t *testing.T, session string, projects ...string) url.Values {
+	t.Helper()
+	form := signInForm(mintPersonToken(t, m.google, m.googleKey, m.name, deviceAudience, true, signInDomain),
+		mintMachineToken(t, m.google, m.googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName), session)
+	return with(with(form, oauthwire.FormPaths, "legacy native"), oauthwire.FormProjects, strings.Join(projects, " "))
 }
 
 func (m member) token(t *testing.T, p pathSession, want string, projects ...string) string {
 	t.Helper()
-	token, path, _ := p.tokenFor(t, m.nextCopy(), m.asks(p.name, projects...))
+	token, path, _ := p.tokenFor(t, m.nextCopy(), m.signsIn(t, p.name, projects...))
 	if path != want {
 		t.Fatalf("a token of %s names the path %q, want %q", p.name, path, want)
 	}
@@ -145,7 +149,11 @@ func (m member) token(t *testing.T, p pathSession, want string, projects ...stri
 func (m member) requireNoToken(t *testing.T, session string, projects ...string) {
 	t.Helper()
 	for i, broker := range m.brokers {
-		if status, answer := newLiveBroker(broker.Addr, m.key).exchange(t, m.asks(session, projects...)); status != http.StatusBadRequest || answer["access_token"] != nil {
+		key, form := m.own, m.signsIn(t, session, projects...)
+		if len(projects) == 0 {
+			key, form = m.key, machineTrade(m.login, session, "")
+		}
+		if status, answer := newLiveBroker(broker.Addr, key).exchange(t, form); status != http.StatusBadRequest || answer["access_token"] != nil {
 			t.Errorf("copy %d of the broker answers %s, who lost %v, with %d and a token %t, want 400 and none", i, m.name, projects, status, answer["access_token"] != nil)
 		}
 	}
@@ -376,7 +384,7 @@ func TestALossIsCutWithinTenSeconds(t *testing.T) {
 		for number := range 6 {
 			by, way := s.entrance(number), []string{"new-path", "old-path", "old-program"}[number/2]
 			p := loses.session("ses_" + way + "_" + by.transport)
-			path, ask := "legacy", loses.asks(p.name, private)
+			path, ask := "legacy", loses.signsIn(t, p.name, private)
 			switch way {
 			case "new-path":
 				path = "native"
@@ -580,7 +588,7 @@ func TestALossWaitsForWhatIsAway(t *testing.T) {
 			key  *ecdsa.PrivateKey
 			form url.Values
 		}{
-			{"a machine that they logged in", limited.key, limited.asks("ses_without_a_project")},
+			{"a machine that they logged in", limited.key, machineTrade(limited.login, "ses_without_a_project", "")},
 			{"a pod of theirs", pod.proof, pod.form(t)},
 			{"their own sign-in", proofKey(t), signInForm(
 				mintPersonToken(t, s.google, s.googleKey, limited.name, deviceAudience, true, signInDomain),
@@ -625,7 +633,11 @@ func TestALossWaitsForWhatIsAway(t *testing.T) {
 func TestWithoutContactASessionEndsWithItsToken(t *testing.T) {
 	t.Parallel()
 	const tokenLives = 15 * time.Second
-	s := withDispatch(t, &cutStand{pathStand: newPathStandWithDeployedTimes(t)})
+	google, github := oidctest.New(t), oidctest.New(t)
+	github.PublishKey(t, "github-key")
+	stand := &cutStand{pathStand: newPathStandWithDeployedTimes(t), google: google, googleKey: google.PublishKey(t, "google-key")}
+	stand.env = append(stand.env, googleExchangeEnv(t, stand.databaseURL, stand.cluster, github, google, longAccessSeconds)...)
+	s := withDispatch(t, stand)
 	s.env = append(s.env, fmt.Sprintf("BROKER_ACCESS_TOKEN_SECONDS=%d", int(tokenLives.Seconds())))
 	s.start(t, []string{offersNative, startsOnNative})
 	s.sendNotesTo(t, s.brokers[0])
