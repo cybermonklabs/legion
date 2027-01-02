@@ -813,7 +813,7 @@ func retryRows() []permitRow {
 		{"turn_over", kindHarness, []agentsockettest.Answer{harnessAssigned(ownerA), harnessAssigned(ownerA), harnessAssigned(ownerA), turnOver()}, "turn_over"},
 	} {
 		rows = append(rows, permitRow{id: "B39/" + tc.name, kind: tc.kind, reads: tc.reads,
-			setup: failFirst, do: sendTo(recipientX, ""), want: permitWant{exit: 1, code: tc.expect},
+			setup: func(c *run) { c.refuseFirstDial() }, do: sendTo(recipientX, ""), want: permitWant{exit: 1, code: tc.expect},
 		})
 	}
 	rows = append(rows, permitRow{id: "B39/local", kind: kindProgram,

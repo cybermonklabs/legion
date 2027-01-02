@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -166,14 +169,15 @@ func (g *brokerGate) release() {
 }
 
 type run struct {
-	t     *testing.T
-	r     *envoyopstest.Rig
-	wire  *wireLog
-	gate  *brokerGate
-	ops   *envoyops.Ops
-	value any
-	err   error
-	took  time.Duration
+	t         *testing.T
+	r         *envoyopstest.Rig
+	wire      *wireLog
+	transport *http.Transport
+	gate      *brokerGate
+	ops       *envoyops.Ops
+	value     any
+	err       error
+	took      time.Duration
 }
 
 const (
@@ -216,10 +220,26 @@ func newRun(t *testing.T, kind string, reads ...agentsockettest.Answer) *run {
 	return c
 }
 
+func (c *run) refuseFirstDial() {
+	var dials atomic.Int32
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	dialer := &net.Dialer{}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if dials.Add(1) == 1 {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+		}
+		return dialer.DialContext(ctx, network, address)
+	}
+	c.transport = transport
+}
+
 func (c *run) open() {
 	c.t.Helper()
 	config := c.r.Config()
 	config.Transport = c.wire
+	if c.transport != nil {
+		config.Transport = c.transport
+	}
 	ops, err := envoyops.New(config)
 	if err != nil {
 		c.t.Fatalf("New: %v", err)

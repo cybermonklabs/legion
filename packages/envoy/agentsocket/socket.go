@@ -248,10 +248,13 @@ func (c *Client) answered(ctx context.Context) (*opened, error) {
 	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
+	tick, end := ticker.C, ctx.Done()
+	pending := 1
 	go dial()
 	for {
 		select {
 		case o := <-results:
+			pending--
 			switch {
 			case o.err == nil:
 				return o, nil
@@ -260,10 +263,17 @@ func (c *Client) answered(ctx context.Context) (*opened, error) {
 				return nil, o.err
 			}
 			o.close()
-		case <-ticker.C:
+			if end == nil && pending == 0 {
+				return nil, errConnectionLost
+			}
+		case <-tick:
+			pending++
 			go dial()
-		case <-ctx.Done():
-			return nil, errConnectionLost
+		case <-end:
+			if pending == 0 {
+				return nil, errConnectionLost
+			}
+			tick, end = nil, nil
 		}
 	}
 }
