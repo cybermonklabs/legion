@@ -689,8 +689,9 @@ func (b *closedBench) runOnce(statement closedStatement, arm closedArm, ruled bo
 	if arm.rewrite != nil {
 		sql = arm.rewrite(sql)
 	}
+	args := replayArgs(sql, statement.args)
 	started := time.Now()
-	result, err := tx.Query(ctx, sql, statement.args...)
+	result, err := tx.Query(ctx, sql, args...)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -711,6 +712,18 @@ func (b *closedBench) runOnce(statement closedStatement, arm closedArm, ruled bo
 		return 0, nil, err
 	}
 	return time.Since(started), rows, nil
+}
+
+// replayArgs sends a statement that names not every one of its parameters with the types of its arguments, as
+// PostgreSQL cannot find the type of a parameter the text never names (42P18). Other statements go as the server sent
+// them.
+func replayArgs(sql string, args []any) []any {
+	for n := range len(args) {
+		if !regexp.MustCompile(`\$` + strconv.Itoa(n+1) + `\b`).MatchString(sql) {
+			return append([]any{pgx.QueryExecModeExec}, args...)
+		}
+	}
+	return args
 }
 
 // closedParam is the parameter an error names.
@@ -786,7 +799,7 @@ func (b *closedBench) explain(key string, statement closedStatement, arm closedA
 		sql = arm.rewrite(sql)
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+sql, statement.args...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+sql, replayArgs(sql, statement.args)...).Scan(&raw); err != nil {
 		return "unexplained: " + sqlStateOf(err), 0
 	}
 	var plans []struct {
@@ -958,7 +971,7 @@ func (b *closedBench) valuesOf(statement closedStatement, arm closedArm) ([]stri
 	if arm.rewrite != nil {
 		sql = arm.rewrite(sql)
 	}
-	result, err := tx.Query(ctx, sql, statement.args...)
+	result, err := tx.Query(ctx, sql, replayArgs(sql, statement.args)...)
 	if err != nil {
 		return nil, nil, err
 	}
