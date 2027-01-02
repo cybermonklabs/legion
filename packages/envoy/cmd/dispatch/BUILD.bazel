@@ -2913,3 +2913,37 @@ request_role_tests(
     declare = _CURRENT_DECLARE,
     env = _CURRENT_ENV,
 )
+
+[
+    dispatch_build_test(
+        name = "killed_head_%d_test" % n,
+        size = "medium",
+        builds = {
+            "DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build",
+            "DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release",
+        },
+        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_test.tsv",
+        data = _CURRENT_DATA,
+        deadline = 120,
+        declare = _CURRENT_DECLARE,
+        env = dict(
+            _CURRENT_ENV,
+            DISPATCH_RELEASE_ONE_TEMPLATE_ROWS = ",".join(_RELEASE_ONE_MOVED),
+            DISPATCH_TEST_LAZY_TEMPLATES = "1",
+        ),
+        inner = ":dispatch_twobuild_inner",
+        services = ["postgres"],
+        tags = [
+            "cpu:2",
+            "resources:memory:3700",
+            "x86_64",
+        ],
+        test = "TestAKilledHeadsSendsAreFinishedOnceAfterARollback",
+        tools = [
+            "bun",
+            "jq",
+            "postgresql",
+        ],
+    )
+    for n in range(20)
+]
