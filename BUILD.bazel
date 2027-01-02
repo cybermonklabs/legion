@@ -825,6 +825,7 @@ _RELEASE_PROGRAMS = {
     "legion": [
         "//packages/daemon/cmd/legion",
         "//packages/daemon/cmd/legion-harness",
+        "//packages/daemon/cmd/legion-toolreap",
         "//packages/daemon/cmd/legion-toolwrap",
         "//packages/daemon/cmd/legiond",
         "//tools/moves/cmd/legion-carry",

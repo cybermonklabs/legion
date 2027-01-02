@@ -353,6 +353,7 @@ RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion ./cmd/legiond \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-harness ./cmd/legion-harness \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-toolwrap ./cmd/legion-toolwrap \
+    && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-toolreap ./cmd/legion-toolreap \
     && (cd /src/packages/envoy \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-envoy ./cmd/envoy ./cmd/envoy-agent) \
@@ -376,6 +377,7 @@ RUN test -n "$LEGION_REVISION" \
     && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$daemon_flags" -o /out/legiond ./cmd/legiond \
     && CGO_ENABLED=0 go build -ldflags "-X main.revision=${LEGION_REVISION}" -o /out/legion-harness ./cmd/legion-harness \
     && CGO_ENABLED=0 go build -o /out/legion-toolwrap ./cmd/legion-toolwrap \
+    && CGO_ENABLED=0 go build -o /out/legion-toolreap ./cmd/legion-toolreap \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/envoy ./cmd/envoy \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/envoy-agent ./cmd/envoy-agent \
@@ -856,6 +858,7 @@ COPY --from=textsearch-build /src/pg_textsearch/LICENSE /in/pg_textsearch-LICENS
 COPY --from=go-notices /out/go-notices-legion /in/go-notices-legion
 COPY --from=go-notices /out/go-notices-legion-harness /in/go-notices-legion-harness
 COPY --from=go-notices /out/go-notices-legion-toolwrap /in/go-notices-legion-toolwrap
+COPY --from=go-notices /out/go-notices-legion-toolreap /in/go-notices-legion-toolreap
 COPY --from=go-notices /out/go-notices-agent-secrets /in/go-notices-agent-secrets
 COPY --from=go-notices /out/go-notices-envoy /in/go-notices-envoy
 COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
@@ -911,6 +914,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go modules compiled into /opt/legion/bin/legion and /opt/legion/bin/legiond" /in/go-notices-legion \
       "Go modules compiled into /opt/legion/bin/legion-harness" /in/go-notices-legion-harness \
       "Go modules compiled into /opt/legion/bin/legion-toolwrap" /in/go-notices-legion-toolwrap \
+      "Go modules compiled into /opt/legion/bin/legion-toolreap" /in/go-notices-legion-toolreap \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
       "Go modules compiled into /opt/legion/bin/envoy and /opt/legion/bin/envoy-agent" /in/go-notices-envoy \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
@@ -1057,13 +1061,13 @@ RUN set -eu; \
 FROM scratch AS dist-direct
 COPY --from=bun /usr/local/bin/bun /rootfs/usr/local/bin/bun
 COPY --from=dist-runtime /bun-links/ /rootfs/usr/local/bin/
-COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/envoy /out/envoy-agent /out/legion-carry /rootfs/opt/legion/bin/
+COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/legion-toolreap /out/agent-secrets /out/envoy /out/envoy-agent /out/legion-carry /rootfs/opt/legion/bin/
 COPY --chmod=0755 packages/daemon/docker/dispatch packages/daemon/docker/gh packages/daemon/docker/git packages/daemon/docker/jj packages/pi-legion/preload/not-dumpable.ts /rootfs/opt/legion/bin/
 COPY packages/daemon/docker/claude-code/package.json packages/daemon/docker/claude-code/package-lock.json /rootfs/opt/legion/claude-code/
 COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /rootfs/usr/local/bin/gh
 COPY --chmod=0555 packages/daemon/docker/legion-testpg /rootfs/usr/local/bin/legion-testpg
 COPY --from=worker-notice-sources /bun-LICENSE.md /omp-LICENSE /omp-coding-agent-THIRD-PARTY-NOTICES.txt /omp-natives-THIRD-PARTY-NOTICES.txt /rootfs/usr/share/doc/legion-dist/
-COPY --from=go-notices /out/go-notices-legion /out/go-notices-legion-harness /out/go-notices-legion-toolwrap /out/go-notices-agent-secrets /out/go-notices-envoy /out/go-notices-legion-carry /rootfs/usr/share/doc/legion-dist/
+COPY --from=go-notices /out/go-notices-legion /out/go-notices-legion-harness /out/go-notices-legion-toolwrap /out/go-notices-legion-toolreap /out/go-notices-agent-secrets /out/go-notices-envoy /out/go-notices-legion-carry /rootfs/usr/share/doc/legion-dist/
 COPY LICENSE /rootfs/usr/share/doc/legion-dist/LICENSE
 
 FROM dist-runtime AS dist-direct-inventory
@@ -1318,6 +1322,7 @@ COPY --from=go /out/legion /opt/legion/bin/legion
 COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
 COPY --from=go /out/legion-toolwrap /opt/legion/bin/legion-toolwrap
+COPY --from=go /out/legion-toolreap /opt/legion/bin/legion-toolreap
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 COPY --from=go /out/envoy /out/envoy-agent /opt/legion/bin/
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
@@ -1451,6 +1456,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     harness="$(command -v legion-harness)"; test "$harness" = /opt/legion/bin/legion-harness; \
     "$harness" run --help >/dev/null; \
     toolwrap="$(command -v legion-toolwrap)"; echo "legion-toolwrap: $toolwrap"; test "$toolwrap" = /opt/legion/bin/legion-toolwrap; \
+    toolreap="$(command -v legion-toolreap)"; echo "legion-toolreap: $toolreap"; test "$toolreap" = /opt/legion/bin/legion-toolreap; \
     version="$(legion version)"; echo "$version"; \
     expected="legion (devel) commit ${LEGION_REVISION}"; \
     if [ -n "${PI_LEGION_VERSION:-}" ] && [ -n "${PI_ENVOY_VERSION:-}" ]; then \

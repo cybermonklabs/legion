@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds one release archive, the static `legion`, `legiond`, `legion-harness` and
-# `legion-toolwrap` for a target that `release-push.sh legion-targets` prints, and exposes
+# Builds one release archive, the static `legion`, `legiond`, `legion-harness`, `legion-toolwrap`
+# and, for a Linux target, `legion-toolreap`, for a target that `release-push.sh legion-targets`
+# prints, and exposes
 # inspection modes so callers query the exact Go build environment rather than keeping a copy:
 #
 #   .github/scripts/release-build-legion.sh build <os>/<arch>
@@ -23,7 +24,8 @@
 # build refuses to start without one, before it reads the targets: an unstamped binary numbers its
 # entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty value.
 #
-# list / listd: `go list <flag>...` in packages/daemon for the CLI commands or `./cmd/legiond`.
+# list / listd: `go list <flag>...` in packages/daemon for the target's CLI commands or
+# `./cmd/legiond`.
 # env: `go env <go env argument>...` in packages/daemon with that environment, such as GOWORK, the
 # go.work that target's build reads.
 # modules: `go list -m -f '{{.GoMod}}'` in packages/daemon with that environment, the go.mod of
@@ -47,6 +49,16 @@ for_target() {
 }
 
 release_commands=(./cmd/legion ./cmd/legion-harness ./cmd/legion-toolwrap)
+# Every file of these is for Linux alone, so go cannot build them for another target.
+linux_commands=(./cmd/legion-toolreap)
+
+# target_commands <os>/<arch>: set the array `commands` to the CLI commands that target builds.
+target_commands() {
+  commands=("${release_commands[@]}")
+  if [ "${1%/*}" = linux ]; then
+    commands+=("${linux_commands[@]}")
+  fi
+}
 
 release_ldflags() {
   printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
@@ -68,6 +80,7 @@ refuse() {
 
 build() {
   local target=$1 list dir flags daemon_flags command
+  local -a commands
   # The stamp, here and not at the top: the other modes have none and need none.
   : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
   list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
@@ -78,14 +91,15 @@ build() {
   flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
   daemon_flags=$(daemon_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
   dir="legion-${target%/*}-${target#*/}"
+  target_commands "$target"
   mkdir -p "out/$dir" assets
-  for command in "${release_commands[@]}"; do
+  for command in "${commands[@]}"; do
     go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/${command##*/}" "$command"
   done
   go_build "$target" "$daemon_flags" "$GITHUB_WORKSPACE/out/$dir/legiond" ./cmd/legiond
   (cd packages/daemon && for_target "$target" \
     ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" \
-      "${release_commands[0]}" ./cmd/legiond "${release_commands[@]:1}")
+      "${commands[0]}" ./cmd/legiond "${commands[@]:1}")
   tar czf "assets/$dir.tar.gz" -C out "$dir"
 }
 
@@ -99,7 +113,8 @@ case $1 in
       [ $# -eq 0 ] || refuse "build takes a target alone"
       build "$target"
     elif [ "$mode" = list ]; then
-      for_target "$target" go -C packages/daemon list "$@" "${release_commands[@]}"
+      target_commands "$target"
+      for_target "$target" go -C packages/daemon list "$@" "${commands[@]}"
     elif [ "$mode" = listd ]; then
       for_target "$target" go -C packages/daemon list "$@" ./cmd/legiond
     elif [ "$mode" = env ]; then

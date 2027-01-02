@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  The Linux release archives and the worker image ship `legion-toolreap` beside `legion-harness`,
+  so `legion-harness executor` and `legion-harness setup-host` find the reaper they start.
+time: 2027-01-02T03:55:48Z
+custom:
+  Issue: INFRA-9156
