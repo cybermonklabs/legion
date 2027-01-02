@@ -685,9 +685,10 @@ func TestASkippedJobThatGitHubStartsAfterItsRunsEndKeepsNoOldFailure(t *testing.
 		{"after the end of an older run in which GitHub counts no job", "failure", []job{{"skipped", "03:03", "02:59"}}, nil, 2, false},
 		{"eleven seconds after the older run's end", "failure", []job{{"skipped", "03:11", "02:59"}}, nil, 0, false},
 		{"twenty minutes after it, as a rerun's copy", "failure", []job{{"skipped", "23:00", "02:59"}}, nil, 0, false},
-		{"done after the end too", "failure", []job{{"skipped", "03:03", "03:04"}}, nil, 0, false},
+		{"done after the end too", "failure", []job{{"skipped", "03:03", "03:01"}}, nil, 0, false},
 		{"done at a time GitHub does not give", "failure", []job{{"skipped", "03:03", ""}}, nil, 0, false},
 		{"not skipped", "failure", []job{{"success", "03:03", "02:59"}}, nil, 0, false},
+		{"cancelled, not skipped", "failure", []job{{"cancelled", "03:03", "02:59"}}, nil, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -702,9 +703,12 @@ func TestASkippedJobThatGitHubStartsAfterItsRunsEndKeepsNoOldFailure(t *testing.
 						observation.CompletedAt = ""
 					}
 					runs = append(runs, observation)
-					if late.conclusion == "skipped" {
+					switch late.conclusion {
+					case "skipped":
 						want.Skipped++
-					} else {
+					case "cancelled":
+						want.Cancelled++
+					default:
 						want.Passed++
 					}
 				}

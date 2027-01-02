@@ -69,7 +69,9 @@ The six share one module, which pins their dependency versions, and one image; t
   The attempt stored on a run (`RunAttempt`) is no proof against the sign, because a listing of a short suite gives each of its runs the newest attempt that Dispatch knew.
   A late copy in a rerun whose attempt no read has brought keeps the sign, and the older failure stays current.
   GitHub sends no message for a copied job, so a copy reaches the record only through a listing, which brings every job of the rerun.
-  Where all messages of a rerun that began within those 10 seconds are lost and the record also lacks a job of the attempt before, the sign is therefore missing only while the answers of a short suite's listing are being folded: a settlement in that time can name an older failure as replaced too early.
+  Where the record holds nothing of a rerun, it shows no sign of it, with a late skipped job or without one.
+  Where all messages of a rerun that began within those 10 seconds are lost, the sign can also be missing while the answers of a short suite's listing are being folded: that needs a run that GitHub counts and `lacksAttempt` does not, such as a job of the attempt before that the record lacks, a check that a workflow posted in that run, or a run that the listener dropped by the verdict rule (`DroppedRuns`).
+  A settlement in either state can name a failure as replaced too early, unless `ENVOY_CI_VERIFY` is on, since a new settlement then goes out only after Dispatch has read the head from GitHub.
 
 - The listener sends a saved settlement only while the record still reports the same, the runs of the merge window and of the merge bot apart; otherwise the listener releases the claim and makes the event again under a new generation, since a consumer drops a changed event that keeps its dedupe key.
   A new run of the merge window lets the saved settlement go out and is reported in a second one, with no further GitHub read.
