@@ -36,5 +36,6 @@ $BZ test --noshow_progress --keep_going --test_output=errors --experimental_ui_m
   //:gazelle_test \
   //:changelog_fragments_test >/work/out/tests.log 2>&1 || s=1
 grep -E '^//|^Executed|^ERROR' /work/out/tests.log | grep -v PASSED
+tr -d '\026\017\016' </work/out/tests.log | grep -a -A60 'refusal(s) written with a code'
 tr -d '\026\017\016' </work/out/tests.log | grep -aE '^ *--- FAIL|^panic|_test\.go:[0-9]+:' | grep -v "storetest: dispatch_test_run\|on clickhouse" | cut -c1-900 | sort | uniq -c | sort -rn | head -200
 exit $s

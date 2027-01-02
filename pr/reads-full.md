@@ -7,7 +7,7 @@
 - Where a cycle or too many dependencies leave no order that Dispatch can read, `/work` says why in `unread`, as `rank-order` does. It adds `ranks`: the rank of each issue that is not done, and the reason for each issue whose own rank cannot be read. They are the ranks that `POST /api/v2/projects/{key}/delivery-rank` gives the same caller.
 - `GET /api/internal/projects/{key}/held-tasks` answers the tasks of other projects' issues that the project's teams hold, in `held_tasks`. The rows are those of `GET /api/v2/projects/{key}/outside-task-grants`.
 - `GET /api/internal/projects/{key}/admission-block` answers the newest admission block of the project's daemon: its entry in `GET /api/v2/legion/admission-blocks`. A project with no block is `404 ADMISSION_BLOCK_NOT_FOUND`, a new code.
-- The three stand in the new module `projectcalls` and run on Huma, which reads their requests. An unknown query key is `400 QUERY_KEY_UNKNOWN`. The `/api/v2` addresses still answer as before.
+- The three stand in the new module `projectcalls` and run on Huma, which reads their requests. An unknown query key is `400 QUERY_KEY_UNKNOWN`, and a query that cannot be read is `400 INVALID_INPUT`. The `/api/v2` addresses still answer as before.
 
 **Proven by:** the tests of Dispatch's server on the build cluster, each against a server with a database of its own. They send each request to the new address and to its old one on the same data, and compare the two answers. `## Verification` names the tests and the run.
 
