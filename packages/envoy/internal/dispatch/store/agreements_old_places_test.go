@@ -92,6 +92,8 @@ func TestTheOldPlacesStayWhereTheyDifferFromTheAgreements(t *testing.T) {
 	}{
 		{"the old row names another person", `update decision_keeps set kept_by = 'mallory' where block_id = 'd1'`, 1},
 		{"the old row has another time", `update decision_keeps set kept_at = kept_at + interval '1 microsecond' where block_id in ('d1', 'd2')`, 2},
+		{"the old row has other words", `update decision_keeps set text_sha256 = 'Z' where block_id = 'd1'`, 1},
+		{"the old row has another version", `update decision_keeps set changed_version = changed_version + 1 where block_id = 'd1'`, 1},
 		{"an agreement has no old row", `delete from decision_keeps where block_id = 'd1'`, 1},
 		{"no agreement explains the old row", `insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by, kept_at) values ('` + agreementDocument + `', 'd3', 'A', 1, 'bob', now())`, 1},
 	} {
