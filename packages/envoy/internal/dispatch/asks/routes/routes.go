@@ -70,6 +70,10 @@ type Kit interface {
 	// RequireRead refuses a caller who may not read the ask that the path names, as it refuses with
 	// missing an ask that is not there.
 	RequireRead(r *http.Request, missing error) error
+	// RequirePlace refuses a caller who may not see the issue or the project's document that a list names,
+	// as it refuses one that is not there. What it returns refuses, in the list's own snapshot, one that
+	// was not there at the time of the list.
+	RequirePlace(r *http.Request, issue, artifact string) (asking.Held, error)
 
 	// MayBeAsked returns the canonical login of a person whom the caller may ask something in a
 	// project, and refuses any other. project is read only where the answer needs it.

@@ -126,6 +126,50 @@ func (k AskKit) RequireRead(r *http.Request, missing error) error {
 	return err
 }
 
+func (k AskKit) RequirePlace(r *http.Request, issue, artifact string) (asking.Held, error) {
+	placed := r.WithContext(r.Context())
+	if issue != "" {
+		placed.SetPathValue("key", issue)
+		_, err := k.RefuseHiddenRow(placed, core.IssueNotFoundV2(issue), routing.ProjectPathIssue)
+		return heldIssue(placed), err
+	}
+	placed.SetPathValue("id", artifact)
+	_, err := k.RefuseHiddenRow(placed, core.ArtifactNotFound(), routing.ProjectPathArtifact)
+	return HeldDocument(placed), err
+}
+
+func heldIssue(r *http.Request) asking.Held {
+	return func(b *pgx.Batch, seen func(model.Viewer)) error {
+		key := r.PathValue("key")
+		if access.HidesIssue(r.Context(), key) {
+			return core.IssueNotFoundV2(key)
+		}
+		return apiaccess.QueueSeen(r.Context(), b, core.ProjectPathIssueForAPI, r, core.IssueNotFoundV2(key), seen)
+	}
+}
+
+// HeldDocument queues the refusals of the document in the path of r for a list of its asks: where it is not
+// there, where the caller may not see it, and where it is no document of a project.
+func HeldDocument(r *http.Request) asking.Held {
+	return func(b *pgx.Batch, seen func(model.Viewer)) error {
+		if err := apiaccess.QueueSeen(r.Context(), b, core.ProjectPathArtifactForAPI, r, core.ArtifactNotFound(), seen); err != nil {
+			return err
+		}
+		id, err := core.SeenArtifactID(r.Context(), r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		b.Queue(core.ArtifactByIDStatement, id).QueryRow(func(row pgx.Row) error {
+			artifact, err := core.ScanArtifactOrNotFound(row)
+			if err != nil {
+				return err
+			}
+			return core.RefuseNoProjectDocument(core.RequestAPIVersion(r), artifact)
+		})
+		return nil
+	}
+}
+
 func (k AskKit) MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error) {
 	return issuekit.AllowedProjectLogin(ctx, k.Database(), login, project)
 }
@@ -326,13 +370,7 @@ func (s *Server) replayDocumentAskV2(w http.ResponseWriter, r *http.Request, poi
 
 func (s *Server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	owner := s.askIssue(r)
-	owner.Held = func(b *pgx.Batch, seen func(model.Viewer)) error {
-		key := r.PathValue("key")
-		if access.HidesIssue(r.Context(), key) {
-			return core.IssueNotFoundV2(key)
-		}
-		return apiaccess.QueueSeen(r.Context(), b, core.ProjectPathIssueForAPI, r, core.IssueNotFoundV2(key), seen)
-	}
+	owner.Held = heldIssue(r)
 	s.AskRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
 }
 

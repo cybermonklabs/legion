@@ -70,28 +70,49 @@ func pastAskRows(t *testing.T, response *httptest.ResponseRecorder) []map[string
 // issue that does not exist, or was made after that time, the old list is empty, and the new one says 404.
 func TestEachCallerReadsTheAsksOfAnIssueAtAPastTimeAsInTheOldList(t *testing.T) {
 	t.Parallel()
-	requireEachCallerReadsAsInTheOldList(t, pastAskList{
-		of: "issue", old: "/api/v1/issues/$issue/asks", now: "/api/v2/issues/$issue/asks",
-		missing: apitest.DriveProject + "-9999", refusal: "404 ISSUE_NOT_FOUND", emptyWhereMissing: true,
-		create: func(t *testing.T, w *callerfixture.CallerWorld, project, named string) string {
-			t.Helper()
-			return apitest.AsOfIssue(t, w.Handler, map[string]any{"project": project, "title": named}).Key
-		},
-	})
+	requireEachCallerReadsAsInTheOldList(t, asksOfAnIssue("/api/v2/issues/$issue/asks?state=all"))
+}
+
+// TestEachCallerReadsTheAsksOfAnIssueInTheListOfAsksAtAPastTime is the same for issue= of the list of asks.
+func TestEachCallerReadsTheAsksOfAnIssueInTheListOfAsksAtAPastTime(t *testing.T) {
+	t.Parallel()
+	requireEachCallerReadsAsInTheOldList(t, asksOfAnIssue("/api/v2/asks?issue=$issue"))
 }
 
 // TestEachCallerReadsTheAsksOfADocumentAtAPastTimeAsInTheOldList is the same for the list of the asks of
 // a project's document. Of one that does not exist, or was made after that time, both lists say 404.
 func TestEachCallerReadsTheAsksOfADocumentAtAPastTimeAsInTheOldList(t *testing.T) {
 	t.Parallel()
-	requireEachCallerReadsAsInTheOldList(t, pastAskList{
-		of: "document", old: "/api/v1/artifacts/$document/asks", now: "/api/v2/artifacts/$document/asks",
+	requireEachCallerReadsAsInTheOldList(t, asksOfADocument("/api/v2/artifacts/$document/asks?state=all"))
+}
+
+// TestEachCallerReadsTheAsksOfADocumentInTheListOfAsksAtAPastTime is the same for artifact= of the list of
+// asks.
+func TestEachCallerReadsTheAsksOfADocumentInTheListOfAsksAtAPastTime(t *testing.T) {
+	t.Parallel()
+	requireEachCallerReadsAsInTheOldList(t, asksOfADocument("/api/v2/asks?artifact=$document"))
+}
+
+func asksOfAnIssue(now string) pastAskList {
+	return pastAskList{
+		of: "issue", old: "/api/v1/issues/$issue/asks", now: now,
+		missing: apitest.DriveProject + "-9999", refusal: "404 ISSUE_NOT_FOUND", emptyWhereMissing: true,
+		create: func(t *testing.T, w *callerfixture.CallerWorld, project, named string) string {
+			t.Helper()
+			return apitest.AsOfIssue(t, w.Handler, map[string]any{"project": project, "title": named}).Key
+		},
+	}
+}
+
+func asksOfADocument(now string) pastAskList {
+	return pastAskList{
+		of: "document", old: "/api/v1/artifacts/$document/asks", now: now,
 		missing: apitest.MissingDocument, refusal: "404 ARTIFACT_NOT_FOUND",
 		create: func(t *testing.T, w *callerfixture.CallerWorld, project, named string) string {
 			t.Helper()
 			return testserver.CreateProjectDocument(t, w.Handler, project, named+".md", "# Plan\n").ID
 		},
-	})
+	}
 }
 
 func requireEachCallerReadsAsInTheOldList(t *testing.T, list pastAskList) {
@@ -124,14 +145,14 @@ func requireEachCallerReadsAsInTheOldList(t *testing.T, list pastAskList) {
 				for _, way := range ways {
 					read := func(address, id string) (*httptest.ResponseRecorder, string) {
 						t.Helper()
-						response := sendReplaced(t, w, caller, address+"?state=all"+way, map[string]string{list.of: id}, "")
+						response := sendReplaced(t, w, caller, address+way, map[string]string{list.of: id}, "")
 						reply := callerfixture.CallerReplyOf(t, "the read", response.Code, response.Header(), strings.NewReader(response.Body.String()), "").String()
 						brief, _, _ := strings.Cut(reply, ",")
 						return response, brief
 					}
 					answers := map[string]*httptest.ResponseRecorder{}
 					for thing, asked := range things {
-						old, was := read(list.old, asked.id)
+						old, was := read(list.old+"?state=all", asked.id)
 						now, is := read(list.now, asked.id)
 						answers[thing] = now
 						what := fmt.Sprintf("%s reads the asks of %s, %s%s", caller.Id, list.of, thing, way)

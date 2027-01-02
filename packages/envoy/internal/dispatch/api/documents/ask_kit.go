@@ -3,15 +3,11 @@ package documents
 import (
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *Server) listDocumentAsks(w http.ResponseWriter, r *http.Request) {
@@ -36,11 +32,6 @@ func (s *Server) listedAskOwner(w http.ResponseWriter, r *http.Request) (askrout
 		return askroutes.Owner{}, false
 	}
 	owner := conversationkit.Of(s.Server).AskOwner(core.DocumentOwner(id))
-	owner.Held = func(b *pgx.Batch, seen func(model.Viewer)) error {
-		if err := apiaccess.QueueSeen(r.Context(), b, core.ProjectPathArtifactForAPI, r, core.ArtifactNotFound(), seen); err != nil {
-			return err
-		}
-		return queueDocumentAskOwner(b, r)
-	}
+	owner.Held = apiasks.HeldDocument(r)
 	return owner, true
 }

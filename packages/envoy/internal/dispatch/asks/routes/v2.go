@@ -113,6 +113,10 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 	if in.Agent != "" && in.AuthorSession != "" {
 		return AskListV2{}, apicode.Refuse(apicode.InvalidQuery, "agent, author_session: both name the agent that asked; send agent alone")
 	}
+	placed := in.Issue != "" || in.Artifact != ""
+	if err := refusePlace(in); err != nil {
+		return AskListV2{}, err
+	}
 	if err := refuseListAtCut(r.Context(), in); err != nil {
 		return AskListV2{}, err
 	}
@@ -126,9 +130,15 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 	}
 	sort, descending := strings.CutPrefix(in.Sort, "-")
 	list := asking.List{Page: asks.Page(in.Page()), Snoozes: include.marks, Show: include.showing(), Filter: asks.Filter{
-		State: in.State, Projects: in.Project, Session: cmp.Or(in.Agent, in.AuthorSession), From: given(in.From), To: given(in.To),
-		Created: sort == "created_at", Descending: descending,
+		Issue: in.Issue, Artifact: in.Artifact, State: in.State, Projects: in.Project, Session: cmp.Or(in.Agent, in.AuthorSession), From: given(in.From), To: given(in.To),
+		Created: placed || sort == "created_at", Descending: descending,
 	}}
+	if placed {
+		list.Filter.State = cmp.Or(list.Filter.State, asks.StateAll)
+		if list.Show.Held, err = h.Kit.RequirePlace(r, in.Issue, in.Artifact); err != nil {
+			return AskListV2{}, err
+		}
+	}
 	if in.Source != "" {
 		source, err := h.source(r.Context(), caller, in.Source)
 		if err != nil {
@@ -172,6 +182,20 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 		answer.Count = answer.Total
 	}
 	return answer, nil
+}
+
+func refusePlace(in *askops.ListInput) error {
+	switch {
+	case in.Issue == "" && in.Artifact == "":
+		return nil
+	case in.Issue != "" && in.Artifact != "":
+		return apicode.Refuse(apicode.InvalidQuery, "issue, artifact: an ask stands on an issue or on a project's document; send one of them")
+	case in.Source != "":
+		return apicode.Refuse(apicode.InvalidQuery, "source: the questions of a document are read without issue and artifact; send source alone")
+	case strings.TrimPrefix(in.Sort, "-") == "priority":
+		return apicode.Refuse(apicode.InvalidQuery, "sort: the asks of an issue or a document are in the order of created_at; send sort=created_at, sort=-created_at or no sort")
+	}
+	return nil
 }
 
 func given[T any](sent routing.Optional[T]) *T {

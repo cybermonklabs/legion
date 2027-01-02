@@ -367,8 +367,11 @@ func OpenQuestions(key, spec string) Case {
 
 // Filter narrows Across. A zero field narrows nothing.
 type Filter struct {
-	State    string
-	Projects []string
+	// Issue and Artifact are what the asks stand on. Under one of them State is that of the ask alone, so
+	// an open ask of a closed issue is open.
+	Issue, Artifact string
+	State           string
+	Projects        []string
 	// WaitsOn is a login that the asks wait on.
 	WaitsOn       *string
 	WaitsOnNobody bool
@@ -386,11 +389,17 @@ type Filter struct {
 func Across(credential []byte, filter Filter, page *Page) Case {
 	return Case{page: page, hangs: reworded, resolved: true, write: func(s *statement) {
 		s.terms, s.listed = append(s.terms, s.sees(credential)), true
-		if filter.State == rows.StateOpen {
+		if filter.State == rows.StateOpen && filter.Issue == "" && filter.Artifact == "" {
 			s.where(`a.open and a.issue_open`, rows.Open, rows.IssueOpen)
 			s.openAtCut(filter)
 		} else {
 			s.inState(filter.State)
+		}
+		if filter.Issue != "" {
+			s.where(`a.issue_key = `+s.arg(filter.Issue), rows.IssueKey)
+		}
+		if filter.Artifact != "" {
+			s.where(`a.artifact_id = `+s.arg(filter.Artifact), rows.ArtifactID)
 		}
 		if len(filter.Projects) > 0 {
 			s.where(`a.project_key = any(`+s.arg(filter.Projects)+`::text[])`, rows.ProjectKey)

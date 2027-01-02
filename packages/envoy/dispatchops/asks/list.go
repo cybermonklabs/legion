@@ -22,7 +22,10 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 		Path:   "/asks",
 		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +
 			"whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, " +
-			"resolved or all. project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
+			"resolved or all. issue=<key> or artifact=<id> keeps the asks on that issue or on that project's document, the oldest first, in " +
+			"every state where no state is given, each state as the ask itself has it, so an open ask on a closed issue is open " +
+			"(404 ISSUE_NOT_FOUND and ARTIFACT_NOT_FOUND where the caller reads no such one; an issue's document is 400 ARTIFACT_LINKED, a file of an agent's " +
+			"conversation 400 ARTIFACT_AGENT_OWNED, and both filters in one request, or one of them with source or sort=priority, 400 INVALID_QUERY). project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
 			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person named " +
 			"at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has " +
 			"signed in with is 400 ASSIGNEE_NOT_ALLOWED, and keeps no ask for a limited member), and waiting_on=none the asks no step names anybody for. " +
@@ -56,7 +59,8 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 				"(agent= or author_session=), each at its newest state event at or before the cut, with its newest reply then; include=thread gives each thread as it stood at the cut. " +
 				"total, count, waiting_on_human and waiting_on_agent count the asks open then, and as_of is the cut. sort=created_at is the one order: " +
 				"every other sort, the default among them, is 400 " + contracts.DispatchAsOfNotServed + ", and so are waiting_on, source, from, to, a state other than open, " +
-				"and a request that names neither a project nor an agent, both, or more than one project.",
+				"and a request that names neither a project nor an agent, both, or more than one project. With issue= or artifact=, and neither a project nor an agent, the list holds the asks " +
+				"that stood there then, in each state, the oldest first; an issue or a document made after the cut is 404.",
 		},
 		AbsentFields: absent.AskV2Fields("/items/*"),
 		Authorities: []routing.AuthorityRule{
@@ -73,6 +77,10 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed},
 			{Condition: apicode.QuestionSourceWithoutDocument, Code: apicode.NotFound},
 			{Condition: apicode.AskListSourceMalformed, Code: apicode.InvalidQuery},
+			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
+			{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound},
+			{Condition: apicode.DocumentOfIssue, Code: apicode.ArtifactLinked},
+			{Condition: apicode.DocumentOfConversation, Code: apicode.ArtifactAgentOwned},
 		},
 	},
 	Answers: routing.AnswerForm{NoETag: "At the present its as_of is the read's statement_timestamp() (asking.Asks.List)."},
@@ -84,6 +92,8 @@ type ListInput struct {
 	Limit         int                         `query:"limit" minimum:"1" maximum:"200" default:"50"`
 	Offset        int                         `query:"offset" minimum:"0" default:"0"`
 	State         string                      `query:"state" closedset:"ask_state_or_all"`
+	Issue         string                      `query:"issue"`
+	Artifact      string                      `query:"artifact"`
 	Project       []string                    `query:"project,explode"`
 	WaitingOn     routing.QueryFilter[string] `query:"waiting_on"`
 	Agent         string                      `query:"agent"`
@@ -92,7 +102,7 @@ type ListInput struct {
 	From          routing.Optional[time.Time] `query:"from"`
 	To            routing.Optional[time.Time] `query:"to"`
 	Include       []string                    `query:"include" enum:"thread,mark" renders:"thread"`
-	Sort          string                      `query:"sort" enum:"priority,-priority,created_at,-created_at" default:"priority"`
+	Sort          string                      `query:"sort" enum:"priority,-priority,created_at,-created_at"`
 }
 
 // Page is the page that the input names.
