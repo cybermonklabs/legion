@@ -221,11 +221,7 @@ func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
 				}
 				return
 			}
-			if tc.order == "legacy listing only" {
-				if got.StoppedBy != xpRoot || got.Generation != 1 || got.LastDispatchSeq != park.Revision || got.ReadmittedSeq != 0 {
-					t.Errorf("the older Dispatch listing changed the held root: %+v", got)
-				}
-			} else if tc.disposition == "" && (got.StoppedBy != "" || got.Generation != 2 || got.ReadmittedSeq != todo.Revision) {
+			if tc.disposition == "" && (got.StoppedBy != "" || got.Generation != 2 || got.ReadmittedSeq != todo.Revision) {
 				t.Errorf("the root did not readmit on the person's Todo at revision %d: %+v", todo.Revision, got)
 			}
 			if tc.disposition == "verified" && (got.Status != record.DoneStatus || got.ClosedOnChecksAt == nil ||
