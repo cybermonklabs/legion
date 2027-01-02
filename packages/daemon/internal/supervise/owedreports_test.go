@@ -232,6 +232,44 @@ func TestTheDaemonsEndOverAProcessItFoundGoneIsReportedWhereItLeavesTheClaimOver
 	}
 }
 
+// TestAFreshSessionOverAProcessTheDaemonFoundGoneReportsTheEndWhereItLeavesTheClaimOver: a person's fresh session of
+// a claim whose process a read found gone ends that session through the daemon's end over a dead process
+// (freshSessionOf, deadEnd) before it launches the new agent. On a done issue that end reports the queued, over
+// claim first, as the fresh session of an idle claim does through the daemon's end; on an open issue no report
+// names an over claim.
+func TestAFreshSessionOverAProcessTheDaemonFoundGoneReportsTheEndWhereItLeavesTheClaimOver(t *testing.T) {
+	t.Parallel()
+	for _, done := range []bool{true, false} {
+		t.Run(fmt.Sprintf("issue done %t", done), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateWorking)
+			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			if got := h.m.ReadProcess(h.ctx); got != ProcessGone {
+				t.Fatalf("the read of the claim's process answered %q, want %q", got, ProcessGone)
+			}
+			if done {
+				h.store.leaveWorkflow(h.claim().Issue)
+			}
+			reports := watchReports(h)
+			h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
+			seen := reports()
+			over := slices.IndexFunc(seen, func(r reported) bool { return ClaimOver(&r.claim) })
+			if !done {
+				if over >= 0 {
+					t.Fatalf("the fresh session on an open issue told the daemon %v, with an over claim at %d; want none over",
+						states(seen), over)
+				}
+				return
+			}
+			if over != 0 || seen[0].state != StateQueued {
+				t.Fatalf("the fresh session on a done issue told the daemon %v, over claim at %d; want the queued, over end first",
+					states(seen), over)
+			}
+		})
+	}
+}
+
 // requireOverReport requires one report, of the queued state of a claim the store marked over, where over, and
 // none otherwise.
 func requireOverReport(t *testing.T, seen []reported, over bool) {

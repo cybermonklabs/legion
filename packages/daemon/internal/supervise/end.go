@@ -447,8 +447,8 @@ func (m *Machine) endKeepsTask(kind endKind) bool {
 
 // endReportsOver reports whether an end's write reports the claim's durable state where the write leaves the claim
 // over (ClaimOver): a stop of a worker or an architect, its own exit or another end of its process, or the daemon's
-// end of its session, over a running process or one it already found gone (deadEnd), on a done issue. The claim then
-// runs no process, and a claim that holds task custody is not launched again on a done issue but to start the
+// end of its session, also over a process it already found gone (deadEnd), on a done issue. The claim then runs no
+// process, and a claim that holds task custody is not launched again on a done issue but to start the
 // issue's own retro task (RetroAfterClose), whose new launch a release does not stop, so the daemon's task
 // observation of that state wakes the issue's task reconcile, which releases a task the claim no longer works; an
 // architect's claim holds an owner's task so. An end that leaves the claim queued on an open issue reports nothing,

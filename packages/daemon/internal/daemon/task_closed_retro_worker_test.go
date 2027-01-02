@@ -573,9 +573,9 @@ func TestTheFailureOfTheRetroAgentsClaimReleasesItsTask(t *testing.T) {
 			t.Fatalf("the failure of the retro's agent's claim woke the task reconcile of %s, want %s", got, custodyTestIssue)
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatalf("the failure of the retro's agent's claim woke no task reconcile of %s within 30s: Dispatch keeps the failed "+
-			"worker's task held until the roster's next pass, which reads an issue with a task launch on record "+
-			"(HeldTaskIssues) and which the next controller tick asks for at the latest", custodyTestIssue)
+		t.Fatalf("the failure of the retro's agent's claim woke no task reconcile of %s within 30s: Dispatch keeps "+
+			"the failed worker's task held until the roster's next pass, which reads an issue with a task launch on "+
+			"record (HeldTaskIssues) and which the next controller tick asks for at the latest", custodyTestIssue)
 	}
 	why := "the reconcile the failure of the retro's agent's claim woke, with the retro after the close still open"
 	rig.reconcile()
@@ -990,8 +990,9 @@ func TestTheRetrosEndWakesTheReleaseOfItsWorkersTask(t *testing.T) {
 			t.Fatalf("the retro's issue_close woke the task reconcile of %s, want %s", got, custodyTestIssue)
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatalf("the retro's issue_close woke no task reconcile of %s within 30s: nothing else wakes a done issue's reconcile "+
-			"once its last retro after the close ends, so Dispatch keeps the retro worker's task held", custodyTestIssue)
+		t.Fatalf("the retro's issue_close woke no task reconcile of %s within 30s: without that wake Dispatch keeps the "+
+			"retro worker's task held until the roster's next pass, which reads an issue with a task launch on record "+
+			"(HeldTaskIssues) and which the next controller tick asks for at the latest", custodyTestIssue)
 	}
 	// The issue_close itself ended the worker's process, so the woken reconcile stops nothing; it closes the
 	// task in Dispatch and records the launch's end.
