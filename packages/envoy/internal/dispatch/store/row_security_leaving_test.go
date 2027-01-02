@@ -34,7 +34,7 @@ func seedLeavingRows(t *testing.T, database *Store) {
 	changeRow(t, database, `insert into comments (id, issue_key, author, body) values ($1, 'ALPHA-1', $2, 'A comment.')`, leavingComment, carol)
 	changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'ALPHA-1', $2, 'A message.')`, leavingMessage, carol)
 	changeRow(t, database, `insert into asks (id, issue_key, author, question) values ($1, 'ALPHA-1', $2, 'Which project?')`, leavingQuestion, carol)
-	facts.FollowAsk(t, database.Pool, leavingQuestion, "s1")
+	followInBothPlaces(t, database, leavingQuestion)
 	changeRow(t, database, `insert into user_ask_snooze (login, ask_id, snoozed_until) values ('carol', $1, now())`, leavingQuestion)
 	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at)
 		values ($1, $2, 'ALPHA', 'what is late?', now() + interval '1 hour')`, leavingRequest, carol)
@@ -44,6 +44,12 @@ func seedLeavingRows(t *testing.T, database *Store) {
 			select $1, 1 + count(*), 'item', jsonb_build_object('kind', $2::text, 'id', $3::text) from going_events`, leavingRequest, kind, id)
 	}
 	wantLeavingProjects(t, database, "at first", map[string]string{"ask_followers": "ALPHA", "user_ask_snooze": "ALPHA", "going_events": "ALPHA", "going_request_sources": "ALPHA"})
+}
+
+func followInBothPlaces(t *testing.T, database *Store, question string) {
+	t.Helper()
+	facts.FollowAsk(t, database.Pool, question, "s1")
+	changeRow(t, database, `insert into ask_followers (ask_id, session_id) values ($1, 's1')`, question)
 }
 
 func wantLeavingProjects(t *testing.T, database *Store, when string, want map[string]string) {
@@ -64,7 +70,7 @@ func wantLeavingProjects(t *testing.T, database *Store, when string, want map[st
 func TestTheKeyFillHasNoStepForATableThatLeaves(t *testing.T) {
 	t.Parallel()
 	filled := map[string]bool{}
-	for _, fill := range rowSecurityKeyFills() {
+	for _, fill := range beforeDroppedCopies(RowSecurityClasses).keyFills() {
 		filled[fill.table] = true
 	}
 	for _, table := range outOfTheFill {
@@ -82,9 +88,10 @@ func TestTheKeyFillHasNoStepForATableThatLeaves(t *testing.T) {
 func TestNoPropagationWritesATableThatLeaves(t *testing.T) {
 	t.Parallel()
 	written := map[string]bool{}
-	installed := activePropagationTables(RowSecurityClasses)
-	for _, parent := range slices.Sorted(maps.Keys(RowSecurityClasses)) {
-		for _, step := range RowSecurityClasses.propagationSteps(parent, installed) {
+	classes := beforeDroppedCopies(RowSecurityClasses)
+	installed := activePropagationTables(classes)
+	for _, parent := range slices.Sorted(maps.Keys(classes)) {
+		for _, step := range classes.propagationSteps(parent, installed) {
 			written[step.table] = true
 			if slices.Contains(outOfTheFill, step.table) {
 				t.Errorf("a change of %s writes %s, which a later release drops", parent, step.table)

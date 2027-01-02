@@ -23,8 +23,8 @@ func TestGoingStoredKeyChecksDoNotProveItsOriginalWriterDecision(t *testing.T) {
 		if err := SetViewer(ctx, tx, Viewer{Person: "carol", HeldTo: project, Open: true, Sees: []string{project}}); err != nil {
 			return err
 		}
-		facts.Exec(t, tx, `insert into going_requests (id,author,project,words,ends_at)
-			values ($1,'{"kind":"user","id":"carol"}',$2,'writer decision evidence',now()+interval '1 hour')`, id, project)
+		facts.Exec(t, tx, `insert into going_requests (id,author,project)
+			values ($1,'{"kind":"user","id":"carol"}',$2)`, id, project)
 		return nil
 	}); err != nil {
 		t.Fatal(err)

@@ -44,8 +44,8 @@ func TestTheCommandBarsAnswerBelongsToEachOfItsSources(t *testing.T) {
 		{"an issue that an agent held whom nobody stored", []source{{"issue", "HOME-1"}, {"session", "unknown"}}, "unknown", []string{"AGENT", "HOME", "LATER"}},
 		{"an issue whose claim named a project", []source{{"issue", "HOME-1"}, {"session", "claiming"}, {"project", "CLAIM"}}, "claiming", []string{"AGENT", "CLAIM", "HOME", "LATER"}},
 	} {
-		facts.Row(t, database.Pool, &request, `insert into going_requests (author, project, words, ends_at)
-			values ('{"kind":"user","id":"carol"}', 'HOME', 'what is late?', now() + interval '1 hour') returning id::text`)
+		facts.Row(t, database.Pool, &request, `insert into going_requests (author, project)
+			values ('{"kind":"user","id":"carol"}', 'HOME') returning id::text`)
 		for _, one := range asked.sources {
 			changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, $2, $3)`, request, one.kind, one.id)
 		}
@@ -92,8 +92,8 @@ func TestAnAnswerAboutAHeldIssueIsClosedWithoutItsAgent(t *testing.T) {
 	ask := func(issue string) string {
 		t.Helper()
 		var request string
-		facts.Row(t, database.Pool, &request, `insert into going_requests (author, project, words, ends_at)
-			values ('{"kind":"user","id":"carol"}', 'HOME', 'who holds it?', now() + interval '1 hour') returning id::text`)
+		facts.Row(t, database.Pool, &request, `insert into going_requests (author, project)
+			values ('{"kind":"user","id":"carol"}', 'HOME') returning id::text`)
 		changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', $2)`, request, issue)
 		return request
 	}

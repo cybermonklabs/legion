@@ -28,7 +28,7 @@ func readWholeRows(t *testing.T, database *Store, table string) string {
 // TestTwoTablesLeaveTheKeyFill gives the two tables other names, so a trigger or a batch that still uses one fails.
 func TestTwoTablesLeaveTheKeyFill(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openMigratedTestStore(t, leavingVersion)
 	seedLeavingRows(t, database)
 	followers, events := readWholeRows(t, database, "ask_followers"), readWholeRows(t, database, "going_events")
 	changeRow(t, database, `alter table ask_followers rename to ask_followers_gone`)
@@ -137,9 +137,9 @@ func TestTheStepsOfTwoTablesAreDoneWhereverTheFillStood(t *testing.T) {
 	}
 }
 
-// TestTheStepsOfTwoTablesStayDoneAfterEveryMigration: a migration opens steps of the command bar's tables again, and no
+// TestTheStepsOfTwoTablesStayDoneWhileTheTablesStand: a migration opens steps of the command bar's tables again, and no
 // server of this release would end the step of going_events after that.
-func TestTheStepsOfTwoTablesStayDoneAfterEveryMigration(t *testing.T) {
+func TestTheStepsOfTwoTablesStayDoneWhileTheTablesStand(t *testing.T) {
 	t.Parallel()
 	before := migrationBefore(t, 20270101150100)
 	database := openMigratedTestStore(t, before)
@@ -150,7 +150,7 @@ func TestTheStepsOfTwoTablesStayDoneAfterEveryMigration(t *testing.T) {
 	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at)
 		select distinct name, '2026-12-20 10:00:00Z'::timestamptz, '2026-12-21 10:00:00Z'::timestamptz from unnest($1::text[]) ended (name)
 		on conflict (table_name) do update set started_at = excluded.started_at, done_at = excluded.done_at`, tables)
-	migrateAbove(t, database, before, math.MaxInt)
+	migrateAbove(t, database, before, leavingVersion)
 	var open []string
 	if err := database.Pool.QueryRow(t.Context(), `select array_agg(table_name order by table_name) filter (where done_at is null) from key_fills`).Scan(&open); err != nil {
 		t.Fatal(err)
@@ -162,6 +162,33 @@ func TestTheStepsOfTwoTablesStayDoneAfterEveryMigration(t *testing.T) {
 		if slices.Contains(open, table) {
 			t.Errorf("after the migrations the step of %s is open, want it done", table)
 		}
+	}
+}
+
+// TestAStepOfADroppedTableKeepsNoKeyFillOpen runs what the guide "Running Dispatch" gives for the time after a restore.
+func TestAStepOfADroppedTableKeepsNoKeyFillOpen(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openMigratedTestStore(t, leavingVersion)
+	if marks := readLeavingMarks(t, database); len(marks) != len(outOfTheFill) {
+		t.Fatalf("control: before the drop key_fills holds the steps %v, want one for each of %q", marks, outOfTheFill)
+	}
+	migrateAbove(t, database, leavingVersion, math.MaxInt)
+	if marks := readLeavingMarks(t, database); len(marks) != 0 {
+		t.Errorf("after the drop key_fills holds the steps %v, want none of a table that is gone", marks)
+	}
+	fillRowSecurityKeys(t, database)
+	changeRow(t, database, `update key_fills set next_block = 0, stale = 0, done_at = null`)
+	if left, err := keyFillsLeft(ctx, database.Pool); err != nil || len(left) == 0 {
+		t.Fatalf("control: after the restore the key fill has %q left (%v), want its steps", left, err)
+	}
+	fillRowSecurityKeys(t, database)
+	changeRow(t, database, `insert into key_fills (table_name) select unnest($1::text[])`, outOfTheFill)
+	if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := keyFillsLeft(ctx, database.Pool); err != nil || len(left) != len(outOfTheFill) {
+		t.Errorf("control: with the rows of the dropped tables the key fill has %q left (%v), want the steps of both", left, err)
 	}
 }
 
@@ -177,7 +204,7 @@ func TestTheDownFileGivesTwoTablesBackToTheKeyFill(t *testing.T) {
 	database := openMigratedTestStore(t, leavingVersion)
 	seedLeavingRows(t, database)
 	changeRow(t, database, `insert into asks (id, issue_key, author, question) values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'And this one?')`, late)
-	facts.FollowAsk(t, database.Pool, late, "s1")
+	followInBothPlaces(t, database, late)
 	facts.LetRowsDiffer(t, database.Pool)
 	projectOf := func(question string) (project string) {
 		t.Helper()
@@ -226,12 +253,7 @@ func TestTheDownFileGivesTwoTablesBackToTheKeyFill(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	earlier := maps.Clone(RowSecurityClasses)
-	for _, name := range outOfTheFill {
-		table := earlier[name]
-		table.Leaving = false
-		earlier[name] = table
-	}
+	earlier := beforeLeaving(RowSecurityClasses)
 	if err := database.fillKeys(ctx, discardLog, earlier, earlier.keyFills()); err != nil {
 		t.Fatalf("the key fill of the release before: %v", err)
 	}
