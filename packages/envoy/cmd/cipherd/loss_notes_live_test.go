@@ -5,7 +5,6 @@ package main
 import (
 	"crypto/ecdsa"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -192,7 +191,7 @@ func (s *lossStand) requireBack(t *testing.T, before inside, token string, lost 
 	testwait.WithinPolling(t, time.Until(lost.Add(backBound)), pathAskEvery, before.name+" to be back", func() bool {
 		var err error
 		after.conn, err = after.signInAt(after.url, token)
-		if err != nil && !errors.Is(err, nats.ErrAuthorization) {
+		if err != nil && !after.wasRefused(err) {
 			t.Fatal(err)
 		}
 		return err == nil
