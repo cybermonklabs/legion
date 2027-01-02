@@ -77,8 +77,10 @@ var lineRows = []lineRow{
 	{"h1", "lostworker", "the implementer passed, the tester's launches failed three times and the owner sent the issue to the controller", ""},
 	{"s1", "stoppedbeside", "the owner stopped the first task at its reviewer while the second task runs", ""},
 	{"w1", "returnwaits", "the reviewer returned the first task, which waits at its first place for its agent, busy with the second", ""},
+	{"w2", "passedwaits", "the first task passed its last check at an older commit and waits for a later check, while the second task is pending", ""},
 	{"t1", "twotasks", "a plan of two tasks: the first passed its steps, the second works", ""},
 	{"c1", "atstep", "control: the implementer passed, the tester's run is open", ""},
+	{"k1", "atstep", "as c1, and the old outbox holds one job of each of the three kinds that the new daemon does not know", "oldkinds"},
 	{"c2", "returned", "control: the tester failed the work, the implementer's second run is open", ""},
 	{"c3", "stopped", "the owner stopped the only task at the tester's step", ""},
 }
@@ -122,9 +124,12 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		k.linger = 2 * time.Hour
 	}
 	k.every = k.speak
+	if restart == "oldkinds" {
+		k.stored = k.holdsOldKinds
+	}
 	var deliver func(string, time.Time)
 	k.before = func() {
-		if k.conn, err = pgx.Connect(ctx, k.r.dispatch.database); err != nil {
+		if k.conn, err = pgx.Connect(ctx, withoutPool(k.t, k.r.dispatch.database)); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = k.conn.Close(ctx) })
@@ -142,7 +147,7 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 			}
 			k.note("BY HAND what a deployment holds already, %d rows: %.110s", tag.RowsAffected(), statement)
 		}
-		if slices.Contains([]string{"twotasks", "stoppedbeside", "returnwaits", "linger"}, k.stands) || restart == "unknownpull" {
+		if slices.Contains([]string{"twotasks", "stoppedbeside", "returnwaits", "passedwaits", "linger"}, k.stands) || restart == "unknownpull" {
 			return
 		}
 		deliver = k.signedPulls()
@@ -235,6 +240,9 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		k.watch(40*time.Second, never)
 		k.show("40 seconds after the import, with every agent silent")
 		k.carried("40 seconds after the import")
+		if k.stands == "step" {
+			k.oldKinds(restart == "oldkinds")
+		}
 		if k.stands == "lostworker" {
 			k.note("HELD, for a reader: %d prompts, launches %s", len(k.prompts), k.launchesFrom(0))
 		}
@@ -301,6 +309,47 @@ func (k *lineTake) lingers() {
 	k.show("90 seconds after the end of the linger")
 	k.carried("90 seconds after the end of the linger")
 	k.note("LINGER after its end: %q; launches %s", tree(), k.launchesFrom(0))
+}
+
+// holdsOldKinds writes into the old store, before any migration of the new release, one open job of each kind
+// that the old release ran for a base branch that moved, with the payloads that release wrote.
+func (k *lineTake) holdsOldKinds(dsn string) {
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, withoutPool(k.t, dsn))
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var read int64
+	for _, job := range []struct{ kind, issue, payload string }{
+		{"base_settlement", k.facts.Issue, `{}`},
+		{"base_recheck", k.facts.Project, fmt.Sprintf(`{"repo": %q, "branch": "main", "moved": [{"repo": %q, "number": %d, "issue": %q, "branch": "legion/%s"}]}`, liveRepo, liveRepo, k.facts.Number, k.facts.Issue, k.facts.Issue)},
+		{"base_merge_read", k.facts.Project, fmt.Sprintf(`{"repo": %q, "branch": "main", "pulls": [{"repo": %q, "number": %d, "fence": "2027-01-01T00:00:00Z", "once": false}]}`, liveRepo, liveRepo, k.facts.Number)},
+	} {
+		if err := conn.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, $2, $3::jsonb, 0, now(), '') returning id`,
+			job.kind, job.issue, job.payload).Scan(&read); err != nil {
+			k.t.Fatalf("queue a %s in the old store: %v", job.kind, err)
+		}
+	}
+	if _, err := conn.Exec(ctx, `insert into base_merge_read_outcomes (outbox_id, repo, number, outcome) values ($1, $2, $3, 'answered')`, read, liveRepo, k.facts.Number); err != nil {
+		k.t.Fatal(err)
+	}
+	k.note("BY HAND one open job of each of base_settlement, base_recheck and base_merge_read, and one outcome, before the migrations")
+}
+
+func (k *lineTake) oldKinds(held bool) {
+	pool := k.r.st.Pool()
+	rows := textRows(k.t, pool, `select kind || ' of ' || issue || ' attempts ' || attempts || ' due in ' || date_trunc('second', next_at - now()) || ' error ' || coalesce(nullif(last_error, ''), '-')
+		from outbox where kind like 'base\_%' and $1 <> '' order by id`, k.r.key)
+	others := textRows(k.t, pool, `select id || ' ' || kind || ' of ' || issue || ' attempts ' || attempts || ' error ' || coalesce(nullif(last_error, ''), '-')
+		from outbox where kind not like 'base\_%' and $1 <> '' order by id`, k.r.key)
+	k.note("HELD JOBS of the three old kinds: %q; every other job still queued: %q", rows, others)
+	if !held {
+		return
+	}
+	outcomes := textRows(k.t, pool, `select outbox_id || ' ' || repo || ' ' || number || ' ' || outcome from base_merge_read_outcomes where $1 <> ''`, k.r.key)
+	k.check("the-three-old-jobs-stay", len(rows) == 3 && len(outcomes) == 1, "%q, outcomes %q", rows, outcomes)
+	k.check("no-other-job-fails-beside-them", !slices.ContainsFunc(others, func(job string) bool { return !strings.HasSuffix(job, " error -") }), "%q", others)
 }
 
 func lineNATS(t *testing.T) string {

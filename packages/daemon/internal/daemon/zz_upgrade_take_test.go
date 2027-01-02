@@ -156,6 +156,7 @@ type takeRun struct {
 	boardEnv  []string
 	wakeEvery time.Duration
 	linger    time.Duration
+	stored    func(dsn string)
 	before    func()
 	checker   claim.Role
 }
@@ -205,7 +206,7 @@ func takeOld(k *takeRun) {
 func closeMoved(k *takeRun) {
 	takeOld(k)
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, k.r.dispatch.database)
+	conn, err := pgx.Connect(ctx, withoutPool(k.t, k.r.dispatch.database))
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -565,6 +566,9 @@ func (k *takeRun) boot() {
 		cfg.ControllerWakeInterval = k.wakeEvery
 	}
 	cfg.PostgresDSN = copyDatabase(t, "upg_"+row.store+"_daemon")
+	if k.stored != nil {
+		k.stored(cfg.PostgresDSN)
+	}
 	proof := newLiveProofWithConfig(t, cfg, board == nil, false)
 	proof.cfg.Project, proof.cfg.AdmissionCap, proof.cfg.Models = facts.Project, 8, []string{planProberModel, otherProberModel}
 	proof.cfg.Projects = map[string]config.Project{facts.Project: {ProductionCheck: k.checker}}
@@ -1382,7 +1386,7 @@ func copyDatabase(t *testing.T, from string) string {
 	t.Helper()
 	ctx := context.Background()
 	server := os.Getenv("LEGION_TEST_PG_DSN")
-	admin, err := pgx.Connect(ctx, server)
+	admin, err := pgx.Connect(ctx, withoutPool(t, server))
 	if err != nil {
 		t.Fatal(err)
 	}

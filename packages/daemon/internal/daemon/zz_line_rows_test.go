@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -199,6 +200,23 @@ func unpackStores(t *testing.T, archive, into string) []string {
 	return stores
 }
 
+// withoutPool takes out of dsn the settings that only a pool reads: PostgreSQL's own programs refuse them.
+func withoutPool(t *testing.T, dsn string) string {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	for name := range query {
+		if strings.HasPrefix(name, "pool_") {
+			query.Del(name)
+		}
+	}
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
+}
+
 func restoreStore(t *testing.T, left, store string) {
 	t.Helper()
 	ctx := context.Background()
@@ -211,7 +229,7 @@ func restoreStore(t *testing.T, left, store string) {
 		t.Fatalf("the identities of %s: %d, %v", store, len(identities), err)
 	}
 	server := os.Getenv("LEGION_TEST_PG_DSN")
-	admin, err := pgx.Connect(ctx, server)
+	admin, err := pgx.Connect(ctx, withoutPool(t, server))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +243,7 @@ func restoreStore(t *testing.T, left, store string) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		dsn = withoutPool(t, dsn)
 		if text, err := exec.Command(program, "--no-owner", "--no-privileges", "--exit-on-error", "--dbname="+dsn, filepath.Join(left, identities[i].File)).CombinedOutput(); err != nil {
 			t.Fatalf("restore %s: %v\n%s", name, err, text)
 		}
