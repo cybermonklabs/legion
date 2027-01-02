@@ -170,7 +170,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
 				texts = &movedTaskTexts{movedTaskClient: client, saved: map[uint64]*report.SavedTaskText{}}
 				w.agentRuns, w.dispatch = runs, texts
-				notices = newTaskwayNotices(registry, st, texts, w.taskWorkHold, nobodyWaits,
+				notices = newTaskwayNotices(registry.Runs, st, texts, w.taskWorkHold, nobodyWaits,
 					func(_ context.Context, msg notify.Message) error {
 						told = append(told, msg)
 						return nil

@@ -748,6 +748,21 @@ func (t *taskwayRuns) ordered(token claim.Token, generation uint64) bool {
 	return ordered && run.Generation == generation
 }
 
+// openRuns are the runs whose launcher has said that their conversation is open. A launcher that goes on with an interrupted
+// turn says so only after it has begun that turn, so a message to one of these runs does not get ahead of it.
+func (t *taskwayRuns) openRuns() map[claim.Token]taskway.Run {
+	agents, registry, _ := t.held()
+	if agents == nil || registry == nil {
+		return nil
+	}
+	runs := registry.Runs()
+	maps.DeleteFunc(runs, func(token claim.Token, run taskway.Run) bool {
+		state, _ := agents.State(token)
+		return state.Generation != run.Generation || state.Conversation == ""
+	})
+	return runs
+}
+
 // stateTold says whether the launcher of the living run of a claim has said its state to this daemon
 // since its start, which says whether a turn of the run is open.
 func (t *taskwayRuns) stateTold(token claim.Token, generation uint64) bool {
@@ -894,13 +909,12 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		p.agentRuns.opensController(c)
 	}
 	p.agentRuns.opens(opening)
-	_, registry, _ := p.agentRuns.held()
 	var send func(context.Context, notify.Message) error
 	if w.outbox != nil {
 		send = w.outbox.reportSender
 		w.outbox.agentRuns = p.agentRuns
 	}
-	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
+	notices := newTaskwayNotices(p.agentRuns.openRuns, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
 	unsaved := w.unsavedConversations(st)

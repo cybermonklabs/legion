@@ -376,7 +376,7 @@ func (r *turnTaskRig) serves() {
 	runs.mu.Unlock()
 	runs.rereads(queue.retryTold)
 	r.w, r.runs, r.passes = w, runs, passes
-	r.notices = newTaskwayNotices(r.registry, r.st, r.board, w.taskWorkHold, w.declaredWaitStands, send, "LEGION",
+	r.notices = newTaskwayNotices(r.registry.Runs, r.st, r.board, w.taskWorkHold, w.declaredWaitStands, send, "LEGION",
 		func() time.Time { return r.at }, quietLogger())
 	if r.command {
 		r.registry.Ordered(r.worker, taskway.Run{Generation: r.machine.Claim().Generation, PodUID: turnTaskPod})
