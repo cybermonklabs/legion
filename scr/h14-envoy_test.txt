@@ -1,0 +1,1576 @@
+=== RUN   TestDirectSendActsOnEachAnswer
+=== PAUSE TestDirectSendActsOnEachAnswer
+=== NAME  
+=== RUN   TestDirectTellsAnOutageFromAnAbsence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence
+=== NAME  
+=== RUN   TestAListLetsNATSAnswerThePresenceReadWhereTheRolesAreAway
+=== PAUSE TestAListLetsNATSAnswerThePresenceReadWhereTheRolesAreAway
+=== NAME  
+=== RUN   TestAListThatAsksAboutSeveralSessionsFailsOnce
+=== PAUSE TestAListThatAsksAboutSeveralSessionsFailsOnce
+=== NAME  
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== NAME  
+=== RUN   TestDirectReadsTheHolderOfARoleAtTheRoleService
+=== PAUSE TestDirectReadsTheHolderOfARoleAtTheRoleService
+=== NAME  
+=== RUN   TestPrivateCopyRefusalIsTheEndpointsWord
+=== PAUSE TestPrivateCopyRefusalIsTheEndpointsWord
+=== NAME  
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== PAUSE TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== NAME  
+=== RUN   TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat
+=== PAUSE TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat
+=== NAME  
+=== RUN   TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry
+=== PAUSE TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry
+=== NAME  
+=== RUN   TestTheRoleServiceTellsAReaderWhoHoldsARole
+=== PAUSE TestTheRoleServiceTellsAReaderWhoHoldsARole
+=== NAME  
+=== RUN   TestADirectoryWithoutARoleReaderCannotSayWhoHoldsARole
+=== PAUSE TestADirectoryWithoutARoleReaderCannotSayWhoHoldsARole
+=== NAME  
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant
+=== NAME  
+=== RUN   TestAReadThatIsNotAllowedIsNamedOnceAMinute
+=== PAUSE TestAReadThatIsNotAllowedIsNamedOnceAMinute
+=== NAME  
+=== RUN   TestARoleSendsRequestIsOneThatTheContractTakes
+=== PAUSE TestARoleSendsRequestIsOneThatTheContractTakes
+=== NAME  
+=== RUN   TestARoleSendThatIsTooLargeNeverLeaves
+=== PAUSE TestARoleSendThatIsTooLargeNeverLeaves
+=== NAME  
+=== RUN   TestEachErrorOfTheClientHasItsOutcome
+=== PAUSE TestEachErrorOfTheClientHasItsOutcome
+=== NAME  
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== NAME  
+=== RUN   TestRoleSendsThatWaitAreToldOnceAMinute
+=== PAUSE TestRoleSendsThatWaitAreToldOnceAMinute
+=== NAME  
+=== RUN   TestAnOutageIsToldAtErrorAfterFiveMinutes
+=== PAUSE TestAnOutageIsToldAtErrorAfterFiveMinutes
+=== NAME  
+=== RUN   TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave
+=== PAUSE TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave
+=== NAME  
+=== RUN   TestABurstOfRoleSendsIsNotTurnedAway
+=== PAUSE TestABurstOfRoleSendsIsNotTurnedAway
+=== NAME  
+=== RUN   TestARoleSendJudgesItsLimitOnTheProcessClock
+=== PAUSE TestARoleSendJudgesItsLimitOnTheProcessClock
+=== NAME  
+=== RUN   TestARoleCallerIsOneSubjectToken
+=== PAUSE TestARoleCallerIsOneSubjectToken
+=== NAME  
+=== CONT  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/connected
+=== PAUSE TestDirectSendActsOnEachAnswer/connected
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/no_receiver
+=== PAUSE TestDirectSendActsOnEachAnswer/no_receiver
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/connected,_and_the_stream_holds_it_already
+=== PAUSE TestDirectSendActsOnEachAnswer/connected,_and_the_stream_holds_it_already
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/stopped
+=== PAUSE TestDirectSendActsOnEachAnswer/stopped
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/stopped,_for_a_session_that_is_connected_only
+=== PAUSE TestDirectSendActsOnEachAnswer/stopped,_for_a_session_that_is_connected_only
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/stopped,_for_a_session_that_is_connected_only,_and_the_message_is_stored
+=== PAUSE TestDirectSendActsOnEachAnswer/stopped,_for_a_session_that_is_connected_only,_and_the_message_is_stored
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/handed_off
+=== PAUSE TestDirectSendActsOnEachAnswer/handed_off
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/handed_off,_and_the_hand-off_is_stored
+=== PAUSE TestDirectSendActsOnEachAnswer/handed_off,_and_the_hand-off_is_stored
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/connected,_and_the_message_is_stored,_and_its_limit_passes_meanwhile
+=== PAUSE TestDirectSendActsOnEachAnswer/connected,_and_the_message_is_stored,_and_its_limit_passes_meanwhile
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/unknown
+=== PAUSE TestDirectSendActsOnEachAnswer/unknown
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/refused
+=== PAUSE TestDirectSendActsOnEachAnswer/refused
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/outside_projects
+=== PAUSE TestDirectSendActsOnEachAnswer/outside_projects
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/ErrUnavailable
+=== PAUSE TestDirectSendActsOnEachAnswer/ErrUnavailable
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/ErrMayHaveActed
+=== PAUSE TestDirectSendActsOnEachAnswer/ErrMayHaveActed
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/ErrBadRequest
+=== PAUSE TestDirectSendActsOnEachAnswer/ErrBadRequest
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/a_request_past_the_server's_limit
+=== PAUSE TestDirectSendActsOnEachAnswer/a_request_past_the_server's_limit
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/a_copy_that_is_too_large_for_the_stream,_and_a_small_one_that_fits
+=== PAUSE TestDirectSendActsOnEachAnswer/a_copy_that_is_too_large_for_the_stream,_and_a_small_one_that_fits
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/no_acknowledgement
+=== PAUSE TestDirectSendActsOnEachAnswer/no_acknowledgement
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/no_acknowledgement_of_the_first_try,_and_the_second_refused_as_too_large
+=== PAUSE TestDirectSendActsOnEachAnswer/no_acknowledgement_of_the_first_try,_and_the_second_refused_as_too_large
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/an_earlier_try_that_is_still_being_stored
+=== PAUSE TestDirectSendActsOnEachAnswer/an_earlier_try_that_is_still_being_stored
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/a_full_stream
+=== PAUSE TestDirectSendActsOnEachAnswer/a_full_stream
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/a_refused_right
+=== PAUSE TestDirectSendActsOnEachAnswer/a_refused_right
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/a_key_that_is_no_publication_id
+=== PAUSE TestDirectSendActsOnEachAnswer/a_key_that_is_no_publication_id
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/a_direct_message_whose_receiver_proves_its_first_handling
+=== PAUSE TestDirectSendActsOnEachAnswer/a_direct_message_whose_receiver_proves_its_first_handling
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/a_direct_message_whose_receiver_proves_nothing
+=== PAUSE TestDirectSendActsOnEachAnswer/a_direct_message_whose_receiver_proves_nothing
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/an_id_with_a_dot
+=== PAUSE TestDirectSendActsOnEachAnswer/an_id_with_a_dot
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/an_id_with_a_star
+=== PAUSE TestDirectSendActsOnEachAnswer/an_id_with_a_star
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/an_id_with_a_>
+=== PAUSE TestDirectSendActsOnEachAnswer/an_id_with_a_>
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/an_id_with_a_space
+=== PAUSE TestDirectSendActsOnEachAnswer/an_id_with_a_space
+=== NAME  TestDirectSendActsOnEachAnswer
+=== RUN   TestDirectSendActsOnEachAnswer/past_its_limit
+=== PAUSE TestDirectSendActsOnEachAnswer/past_its_limit
+=== NAME  TestDirectSendActsOnEachAnswer
+=== CONT  TestDirectSendActsOnEachAnswer/connected
+--- PASS: TestDirectSendActsOnEachAnswer/connected (0.00s)
+=== CONT  TestDirectSendActsOnEachAnswer/an_id_with_a_>
+--- PASS: TestDirectSendActsOnEachAnswer/an_id_with_a_> (0.00s)
+=== CONT  TestADirectoryWithoutARoleReaderCannotSayWhoHoldsARole
+--- PASS: TestADirectoryWithoutARoleReaderCannotSayWhoHoldsARole (0.00s)
+=== CONT  TestARoleCallerIsOneSubjectToken
+--- PASS: TestARoleCallerIsOneSubjectToken (0.00s)
+=== CONT  TestARoleSendJudgesItsLimitOnTheProcessClock
+=== RUN   TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_-24h0m0s,_limit_passed_false
+=== PAUSE TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_-24h0m0s,_limit_passed_false
+=== NAME  TestARoleSendJudgesItsLimitOnTheProcessClock
+=== RUN   TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_-24h0m0s,_limit_passed_true
+=== PAUSE TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_-24h0m0s,_limit_passed_true
+=== NAME  TestARoleSendJudgesItsLimitOnTheProcessClock
+=== RUN   TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_24h0m0s,_limit_passed_false
+=== PAUSE TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_24h0m0s,_limit_passed_false
+=== NAME  TestARoleSendJudgesItsLimitOnTheProcessClock
+=== RUN   TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_24h0m0s,_limit_passed_true
+=== PAUSE TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_24h0m0s,_limit_passed_true
+=== NAME  TestARoleSendJudgesItsLimitOnTheProcessClock
+=== CONT  TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_-24h0m0s,_limit_passed_false
+=== CONT  TestDirectSendActsOnEachAnswer/an_id_with_a_star
+--- PASS: TestDirectSendActsOnEachAnswer/an_id_with_a_star (0.00s)
+=== CONT  TestDirectSendActsOnEachAnswer/an_id_with_a_dot
+--- PASS: TestDirectSendActsOnEachAnswer/an_id_with_a_dot (0.00s)
+=== CONT  TestDirectSendActsOnEachAnswer/a_direct_message_whose_receiver_proves_nothing
+--- PASS: TestDirectSendActsOnEachAnswer/a_direct_message_whose_receiver_proves_nothing (0.00s)
+=== CONT  TestDirectSendActsOnEachAnswer/a_direct_message_whose_receiver_proves_its_first_handling
+--- PASS: TestDirectSendActsOnEachAnswer/a_direct_message_whose_receiver_proves_its_first_handling (0.00s)
+=== CONT  TestDirectSendActsOnEachAnswer/a_key_that_is_no_publication_id
+--- PASS: TestDirectSendActsOnEachAnswer/a_key_that_is_no_publication_id (0.00s)
+=== CONT  TestDirectSendActsOnEachAnswer/a_refused_right
+--- PASS: TestDirectSendActsOnEachAnswer/a_refused_right (0.00s)
+=== CONT  TestDirectSendActsOnEachAnswer/a_full_stream
+--- PASS: TestDirectSendActsOnEachAnswer/a_full_stream (0.00s)
+=== CONT  TestDirectSendActsOnEachAnswer/an_earlier_try_that_is_still_being_stored
+--- PASS: TestDirectSendActsOnEachAnswer/an_earlier_try_that_is_still_being_stored (0.00s)
+=== CONT  TestDirectSendActsOnEachAnswer/no_acknowledgement_of_the_first_try,_and_the_second_refused_as_too_large
+--- PASS: TestDirectSendActsOnEachAnswer/no_acknowledgement_of_the_first_try,_and_the_second_refused_as_too_large (0.00s)
+=== CONT  TestDirectSendActsOnEachAnswer/no_acknowledgement
+--- PASS: TestDirectSendActsOnEachAnswer/no_acknowledgement (0.00s)
+=== CONT  TestDirectSendActsOnEachAnswer/a_copy_that_is_too_large_for_the_stream,_and_a_small_one_that_fits
+=== CONT  TestDirectSendActsOnEachAnswer/a_request_past_the_server's_limit
+=== CONT  TestAnOutageIsToldAtErrorAfterFiveMinutes
+--- PASS: TestDirectSendActsOnEachAnswer/a_request_past_the_server's_limit (0.00s)
+=== CONT  TestARoleSendThatIsTooLargeNeverLeaves
+=== CONT  TestDirectSendActsOnEachAnswer/handed_off
+=== RUN   TestARoleSendThatIsTooLargeNeverLeaves/past_what_the_connection_takes
+=== PAUSE TestARoleSendThatIsTooLargeNeverLeaves/past_what_the_connection_takes
+=== NAME  TestARoleSendThatIsTooLargeNeverLeaves
+=== RUN   TestARoleSendThatIsTooLargeNeverLeaves/past_what_the_role_service_takes
+=== PAUSE TestARoleSendThatIsTooLargeNeverLeaves/past_what_the_role_service_takes
+=== NAME  TestARoleSendThatIsTooLargeNeverLeaves
+=== RUN   TestARoleSendThatIsTooLargeNeverLeaves/before_the_first_connection
+=== CONT  TestDirectSendActsOnEachAnswer/ErrBadRequest
+=== CONT  TestDirectSendActsOnEachAnswer/ErrMayHaveActed
+=== CONT  TestDirectSendActsOnEachAnswer/no_receiver
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== CONT  TestDirectSendActsOnEachAnswer/connected,_and_the_stream_holds_it_already
+=== CONT  TestRoleSendsThatWaitAreToldOnceAMinute
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant
+=== CONT  TestDirectSendActsOnEachAnswer/outside_projects
+=== CONT  TestEachErrorOfTheClientHasItsOutcome
+=== RUN   TestEachErrorOfTheClientHasItsOutcome/too_large
+=== PAUSE TestEachErrorOfTheClientHasItsOutcome/too_large
+=== NAME  TestEachErrorOfTheClientHasItsOutcome
+=== RUN   TestEachErrorOfTheClientHasItsOutcome/refused
+=== PAUSE TestEachErrorOfTheClientHasItsOutcome/refused
+=== NAME  TestEachErrorOfTheClientHasItsOutcome
+=== RUN   TestEachErrorOfTheClientHasItsOutcome/nobody_listens
+=== PAUSE TestEachErrorOfTheClientHasItsOutcome/nobody_listens
+=== NAME  TestEachErrorOfTheClientHasItsOutcome
+=== RUN   TestEachErrorOfTheClientHasItsOutcome/reconnecting
+=== PAUSE TestEachErrorOfTheClientHasItsOutcome/reconnecting
+=== NAME  TestEachErrorOfTheClientHasItsOutcome
+=== RUN   TestEachErrorOfTheClientHasItsOutcome/closed
+=== PAUSE TestEachErrorOfTheClientHasItsOutcome/closed
+=== NAME  TestEachErrorOfTheClientHasItsOutcome
+=== RUN   TestEachErrorOfTheClientHasItsOutcome/its_limit_passed_before_it_left
+=== PAUSE TestEachErrorOfTheClientHasItsOutcome/its_limit_passed_before_it_left
+=== NAME  TestEachErrorOfTheClientHasItsOutcome
+=== RUN   TestEachErrorOfTheClientHasItsOutcome/no_answer_in_time
+=== PAUSE TestEachErrorOfTheClientHasItsOutcome/no_answer_in_time
+=== NAME  TestEachErrorOfTheClientHasItsOutcome
+=== CONT  TestDirectSendActsOnEachAnswer/refused
+=== CONT  TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave
+=== RUN   TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave/the_hold_ends_first
+=== PAUSE TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave/the_hold_ends_first
+=== NAME  TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave
+=== RUN   TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave/the_hold_stands
+=== PAUSE TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave/the_hold_stands
+=== NAME  TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave
+=== CONT  TestDirectSendActsOnEachAnswer/connected,_and_the_message_is_stored,_and_its_limit_passes_meanwhile
+=== CONT  TestTheRoleServiceTellsAReaderWhoHoldsARole
+=== CONT  TestDirectReadsTheHolderOfARoleAtTheRoleService
+=== RUN   TestEachErrorOfTheClientHasItsOutcome/lost_with_its_connection
+=== PAUSE TestEachErrorOfTheClientHasItsOutcome/lost_with_its_connection
+=== NAME  TestEachErrorOfTheClientHasItsOutcome
+=== RUN   TestEachErrorOfTheClientHasItsOutcome/an_error_that_nobody_knows
+=== PAUSE TestEachErrorOfTheClientHasItsOutcome/an_error_that_nobody_knows
+=== NAME  TestEachErrorOfTheClientHasItsOutcome
+=== RUN   TestEachErrorOfTheClientHasItsOutcome/a_refused_right,_alone_and_beside_other_sends
+=== PAUSE TestEachErrorOfTheClientHasItsOutcome/a_refused_right,_alone_and_beside_other_sends
+=== NAME  TestEachErrorOfTheClientHasItsOutcome
+=== CONT  TestDirectSendActsOnEachAnswer/unknown
+=== CONT  TestDirectSendActsOnEachAnswer/stopped,_for_a_session_that_is_connected_only
+=== CONT  TestDirectSendActsOnEachAnswer/stopped,_for_a_session_that_is_connected_only,_and_the_message_is_stored
+=== CONT  TestDirectSendActsOnEachAnswer/handed_off,_and_the_hand-off_is_stored
+=== CONT  TestDirectSendActsOnEachAnswer/stopped
+=== RUN   TestAnOutageIsToldAtErrorAfterFiveMinutes/one_message_alone
+=== PAUSE TestARoleSendThatIsTooLargeNeverLeaves/before_the_first_connection
+--- PASS: TestDirectSendActsOnEachAnswer/ErrBadRequest (0.00s)
+=== NAME  TestARoleSendThatIsTooLargeNeverLeaves
+--- PASS: TestDirectSendActsOnEachAnswer/a_copy_that_is_too_large_for_the_stream,_and_a_small_one_that_fits (0.00s)
+--- PASS: TestDirectSendActsOnEachAnswer/handed_off (0.00s)
+--- PASS: TestDirectSendActsOnEachAnswer/ErrMayHaveActed (0.00s)
+--- PASS: TestDirectSendActsOnEachAnswer/no_receiver (0.00s)
+--- PASS: TestDirectSendActsOnEachAnswer/connected,_and_the_stream_holds_it_already (0.00s)
+--- PASS: TestDirectSendActsOnEachAnswer/outside_projects (0.00s)
+=== RUN   TestARoleSendThatIsTooLargeNeverLeaves/a_request_that_the_contract_refuses
+--- PASS: TestDirectSendActsOnEachAnswer/refused (0.00s)
+--- PASS: TestDirectSendActsOnEachAnswer/connected,_and_the_message_is_stored,_and_its_limit_passes_meanwhile (0.00s)
+--- PASS: TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_-24h0m0s,_limit_passed_false (0.00s)
+=== CONT  TestAReadThatIsNotAllowedIsNamedOnceAMinute
+=== PAUSE TestARoleSendThatIsTooLargeNeverLeaves/a_request_that_the_contract_refuses
+=== NAME  TestARoleSendThatIsTooLargeNeverLeaves
+=== RUN   TestARoleSendThatIsTooLargeNeverLeaves/a_role_that_no_session_can_claim
+=== PAUSE TestARoleSendThatIsTooLargeNeverLeaves/a_role_that_no_session_can_claim
+=== NAME  TestARoleSendThatIsTooLargeNeverLeaves
+=== CONT  TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat
+=== CONT  TestDirectSendActsOnEachAnswer/ErrUnavailable
+--- PASS: TestDirectSendActsOnEachAnswer/ErrUnavailable (0.00s)
+=== CONT  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== CONT  TestARoleSendsRequestIsOneThatTheContractTakes
+=== RUN   TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_of_its_project
+=== PAUSE TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_of_its_project
+=== NAME  TestARoleSendsRequestIsOneThatTheContractTakes
+=== RUN   TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_of_another_project
+=== PAUSE TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_of_another_project
+=== NAME  TestARoleSendsRequestIsOneThatTheContractTakes
+=== RUN   TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_whose_name_holds_its_project
+=== PAUSE TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_whose_name_holds_its_project
+=== NAME  TestARoleSendsRequestIsOneThatTheContractTakes
+=== RUN   TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_with_no_project
+=== PAUSE TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_with_no_project
+=== NAME  TestARoleSendsRequestIsOneThatTheContractTakes
+=== RUN   TestARoleSendsRequestIsOneThatTheContractTakes/an_event_with_a_child_in_its_project
+=== PAUSE TestARoleSendsRequestIsOneThatTheContractTakes/an_event_with_a_child_in_its_project
+=== NAME  TestARoleSendsRequestIsOneThatTheContractTakes
+=== RUN   TestARoleSendsRequestIsOneThatTheContractTakes/an_event_with_a_child_in_another_project
+=== PAUSE TestARoleSendsRequestIsOneThatTheContractTakes/an_event_with_a_child_in_another_project
+=== NAME  TestARoleSendsRequestIsOneThatTheContractTakes
+=== RUN   TestARoleSendsRequestIsOneThatTheContractTakes/an_event_for_a_running_controller
+=== PAUSE TestARoleSendsRequestIsOneThatTheContractTakes/an_event_for_a_running_controller
+=== NAME  TestARoleSendsRequestIsOneThatTheContractTakes
+=== RUN   TestARoleSendsRequestIsOneThatTheContractTakes/a_post_before_the_first_connection
+=== PAUSE TestARoleSendsRequestIsOneThatTheContractTakes/a_post_before_the_first_connection
+=== NAME  TestARoleSendsRequestIsOneThatTheContractTakes
+=== CONT  TestPrivateCopyRefusalIsTheEndpointsWord
+=== RUN   TestPrivateCopyRefusalIsTheEndpointsWord/it_is_gone
+=== PAUSE TestPrivateCopyRefusalIsTheEndpointsWord/it_is_gone
+=== NAME  TestPrivateCopyRefusalIsTheEndpointsWord
+=== RUN   TestPrivateCopyRefusalIsTheEndpointsWord/nobody_knows_it
+=== PAUSE TestPrivateCopyRefusalIsTheEndpointsWord/nobody_knows_it
+=== NAME  TestPrivateCopyRefusalIsTheEndpointsWord
+=== RUN   TestPrivateCopyRefusalIsTheEndpointsWord/the_answer_is_another_session's
+=== PAUSE TestPrivateCopyRefusalIsTheEndpointsWord/the_answer_is_another_session's
+=== NAME  TestPrivateCopyRefusalIsTheEndpointsWord
+=== RUN   TestPrivateCopyRefusalIsTheEndpointsWord/nothing_answers
+=== PAUSE TestPrivateCopyRefusalIsTheEndpointsWord/nothing_answers
+=== NAME  TestPrivateCopyRefusalIsTheEndpointsWord
+=== RUN   TestPrivateCopyRefusalIsTheEndpointsWord/its_token_lacks_the_project
+=== PAUSE TestPrivateCopyRefusalIsTheEndpointsWord/its_token_lacks_the_project
+=== NAME  TestPrivateCopyRefusalIsTheEndpointsWord
+=== RUN   TestPrivateCopyRefusalIsTheEndpointsWord/its_token_holds_the_project
+=== PAUSE TestPrivateCopyRefusalIsTheEndpointsWord/its_token_holds_the_project
+=== NAME  TestPrivateCopyRefusalIsTheEndpointsWord
+=== RUN   TestPrivateCopyRefusalIsTheEndpointsWord/it_does_not_answer
+=== PAUSE TestPrivateCopyRefusalIsTheEndpointsWord/it_does_not_answer
+=== NAME  TestPrivateCopyRefusalIsTheEndpointsWord
+=== RUN   TestPrivateCopyRefusalIsTheEndpointsWord/it_is_stopped
+=== PAUSE TestPrivateCopyRefusalIsTheEndpointsWord/it_is_stopped
+=== NAME  TestPrivateCopyRefusalIsTheEndpointsWord
+=== RUN   TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_that_runs
+=== CONT  TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry
+=== PAUSE TestAnOutageIsToldAtErrorAfterFiveMinutes/one_message_alone
+--- PASS: TestDirectSendActsOnEachAnswer/unknown (0.00s)
+--- PASS: TestDirectSendActsOnEachAnswer/stopped,_for_a_session_that_is_connected_only (0.00s)
+--- PASS: TestDirectSendActsOnEachAnswer/stopped,_for_a_session_that_is_connected_only,_and_the_message_is_stored (0.00s)
+--- PASS: TestDirectSendActsOnEachAnswer/handed_off,_and_the_hand-off_is_stored (0.00s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/300_seconds_old
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/300_seconds_old
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/301_seconds_old,_and_the_endpoint_is_away
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/301_seconds_old,_and_the_endpoint_is_away
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_is_away
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_is_away
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_finds_it_live
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_finds_it_live
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_finds_it_unresponsive
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/delivered_
+=== CONT  TestAListLetsNATSAnswerThePresenceReadWhereTheRolesAreAway
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/delivered_
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/stored_
+=== CONT  TestAListThatAsksAboutSeveralSessionsFailsOnce
+=== RUN   TestAListThatAsksAboutSeveralSessionsFailsOnce/no_answer_that_Dispatch_can_use
+=== PAUSE TestAListThatAsksAboutSeveralSessionsFailsOnce/no_answer_that_Dispatch_can_use
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_finds_it_unresponsive
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_does_not_know_it
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_does_not_know_it
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_has_it_stopped
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_has_it_stopped
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_has_it_gone
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_has_it_gone
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_answers_as_to_a_send
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_answers_as_to_a_send
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/3600_seconds_old,_and_the_endpoint_does_not_know_it
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/3600_seconds_old,_and_the_endpoint_does_not_know_it
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/3601_seconds_old,_and_the_endpoint_does_not_know_it
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/3601_seconds_old,_and_the_endpoint_does_not_know_it
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/3601_seconds_old,_and_the_endpoint_finds_it_unresponsive
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/3601_seconds_old,_and_the_endpoint_finds_it_unresponsive
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/never_there,_and_the_endpoint_finds_it_unresponsive
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/never_there,_and_the_endpoint_finds_it_unresponsive
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/never_there,_and_the_endpoint_has_it_stopped
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/never_there,_and_the_endpoint_has_it_stopped
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+=== RUN   TestDirectJudgesASessionByItsPresenceAndTheEndpoint/never_there,_and_the_endpoint_is_away
+=== PAUSE TestDirectJudgesASessionByItsPresenceAndTheEndpoint/never_there,_and_the_endpoint_is_away
+=== NAME  TestDirectJudgesASessionByItsPresenceAndTheEndpoint
+--- PASS: TestAListLetsNATSAnswerThePresenceReadWhereTheRolesAreAway (0.00s)
+=== NAME  TestAListThatAsksAboutSeveralSessionsFailsOnce
+=== RUN   TestAListThatAsksAboutSeveralSessionsFailsOnce/refilling
+=== PAUSE TestAListThatAsksAboutSeveralSessionsFailsOnce/refilling
+=== NAME  TestAListThatAsksAboutSeveralSessionsFailsOnce
+=== CONT  TestDirectSendActsOnEachAnswer/past_its_limit
+--- PASS: TestDirectSendActsOnEachAnswer/past_its_limit (0.00s)
+=== CONT  TestDirectSendActsOnEachAnswer/an_id_with_a_space
+--- PASS: TestDirectSendActsOnEachAnswer/an_id_with_a_space (0.00s)
+=== CONT  TestABurstOfRoleSendsIsNotTurnedAway
+=== RUN   TestABurstOfRoleSendsIsNotTurnedAway/a_role_service_that_serves_32_at_once
+=== PAUSE TestABurstOfRoleSendsIsNotTurnedAway/a_role_service_that_serves_32_at_once
+=== NAME  TestABurstOfRoleSendsIsNotTurnedAway
+=== RUN   TestABurstOfRoleSendsIsNotTurnedAway/a_role_service_that_does_not_answer
+=== PAUSE TestABurstOfRoleSendsIsNotTurnedAway/a_role_service_that_does_not_answer
+=== NAME  TestABurstOfRoleSendsIsNotTurnedAway
+=== RUN   TestABurstOfRoleSendsIsNotTurnedAway/a_hold_that_ends_while_a_send_waits_for_its_place
+=== PAUSE TestABurstOfRoleSendsIsNotTurnedAway/a_hold_that_ends_while_a_send_waits_for_its_place
+=== NAME  TestABurstOfRoleSendsIsNotTurnedAway
+=== CONT  TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_24h0m0s,_limit_passed_true
+--- PASS: TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_24h0m0s,_limit_passed_true (0.00s)
+=== CONT  TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave/the_hold_stands
+--- PASS: TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave/the_hold_stands (0.00s)
+=== CONT  TestEachErrorOfTheClientHasItsOutcome/too_large
+--- PASS: TestEachErrorOfTheClientHasItsOutcome/too_large (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence
+=== CONT  TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave/the_hold_ends_first
+=== PAUSE TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_that_runs
+=== NAME  TestDirectReadsTheHolderOfARoleAtTheRoleService
+=== RUN   TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_whose_other_process_wrote_its_presence_last
+=== NAME  TestAnOutageIsToldAtErrorAfterFiveMinutes
+=== RUN   TestAnOutageIsToldAtErrorAfterFiveMinutes/a_message_that_failed_once_and_never_came_back
+=== RUN   TestAReadThatIsNotAllowedIsNamedOnceAMinute/not_allowed
+=== PAUSE TestAReadThatIsNotAllowedIsNamedOnceAMinute/not_allowed
+=== NAME  TestAReadThatIsNotAllowedIsNamedOnceAMinute
+=== RUN   TestAReadThatIsNotAllowedIsNamedOnceAMinute/right_refused
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/stored_
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_holder_lapsed
+=== CONT  TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_-24h0m0s,_limit_passed_true
+=== CONT  TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_24h0m0s,_limit_passed_false
+=== CONT  TestEachErrorOfTheClientHasItsOutcome/a_refused_right,_alone_and_beside_other_sends
+=== PAUSE TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_whose_other_process_wrote_its_presence_last
+=== NAME  TestDirectReadsTheHolderOfARoleAtTheRoleService
+=== RUN   TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_whose_presence_does_not_know_the_process
+=== PAUSE TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_whose_presence_does_not_know_the_process
+=== NAME  TestDirectReadsTheHolderOfARoleAtTheRoleService
+=== RUN   TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_that_stopped
+=== PAUSE TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_that_stopped
+=== NAME  TestDirectReadsTheHolderOfARoleAtTheRoleService
+=== RUN   TestDirectReadsTheHolderOfARoleAtTheRoleService/nobody
+=== PAUSE TestDirectReadsTheHolderOfARoleAtTheRoleService/nobody
+=== NAME  TestDirectReadsTheHolderOfARoleAtTheRoleService
+=== RUN   TestDirectReadsTheHolderOfARoleAtTheRoleService/a_role_service_that_does_not_answer
+=== PAUSE TestDirectReadsTheHolderOfARoleAtTheRoleService/a_role_service_that_does_not_answer
+=== NAME  TestDirectReadsTheHolderOfARoleAtTheRoleService
+=== CONT  TestEachErrorOfTheClientHasItsOutcome/an_error_that_nobody_knows
+=== PAUSE TestAnOutageIsToldAtErrorAfterFiveMinutes/a_message_that_failed_once_and_never_came_back
+=== NAME  TestAnOutageIsToldAtErrorAfterFiveMinutes
+--- PASS: TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave/the_hold_ends_first (0.00s)
+--- PASS: TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave (0.00s)
+=== CONT  TestEachErrorOfTheClientHasItsOutcome/lost_with_its_connection
+=== RUN   TestAnOutageIsToldAtErrorAfterFiveMinutes/two_messages_that_failed_together
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/a_role_that_nobody_has_claimed,_ever_or_since_its_leases_were_lost,_or_whose_holder's_session_the_caller_may_not_see_in_a_project_it_sees
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_holder_lapsed
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_forbidden_caller
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_forbidden_caller
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_topic_not_in_project
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_topic_not_in_project
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/status_400
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/status_400
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/status_409
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/status_409
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/status_403
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/status_403
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/status_500
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/status_500
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/status_a_later_word
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/status_a_later_word
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/an_answer_that_cannot_be_read
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/an_answer_that_cannot_be_read
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_session_stopped
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_session_stopped
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_unclaimed
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_unclaimed
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_sender_mismatch
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_sender_mismatch
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_forbidden_mode
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_forbidden_mode
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_no_source_session
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_no_source_session
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_too_large
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_too_large
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_key_taken
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_key_taken
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/unavailable_
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/unavailable_
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/unavailable_sender_rate_limited
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/unavailable_sender_rate_limited
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/unavailable_maybe_stored
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/unavailable_maybe_stored
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/ended_expired
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/ended_expired
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+=== RUN   TestEachAnswerOfTheRoleServiceHasItsOutcome/ended_recipient_refused
+=== PAUSE TestEachAnswerOfTheRoleServiceHasItsOutcome/ended_recipient_refused
+=== NAME  TestEachAnswerOfTheRoleServiceHasItsOutcome
+--- PASS: TestEachErrorOfTheClientHasItsOutcome/an_error_that_nobody_knows (0.00s)
+=== CONT  TestEachErrorOfTheClientHasItsOutcome/no_answer_in_time
+--- PASS: TestEachErrorOfTheClientHasItsOutcome/no_answer_in_time (0.00s)
+=== CONT  TestEachErrorOfTheClientHasItsOutcome/closed
+--- PASS: TestEachErrorOfTheClientHasItsOutcome/closed (0.00s)
+=== CONT  TestEachErrorOfTheClientHasItsOutcome/reconnecting
+--- PASS: TestEachErrorOfTheClientHasItsOutcome/reconnecting (0.00s)
+=== CONT  TestEachErrorOfTheClientHasItsOutcome/nobody_listens
+--- PASS: TestEachErrorOfTheClientHasItsOutcome/nobody_listens (0.00s)
+=== CONT  TestEachErrorOfTheClientHasItsOutcome/refused
+--- PASS: TestEachErrorOfTheClientHasItsOutcome/refused (0.00s)
+=== CONT  TestARoleSendThatIsTooLargeNeverLeaves/past_what_the_connection_takes
+=== CONT  TestEachErrorOfTheClientHasItsOutcome/its_limit_passed_before_it_left
+--- PASS: TestEachErrorOfTheClientHasItsOutcome/its_limit_passed_before_it_left (0.00s)
+=== CONT  TestARoleSendThatIsTooLargeNeverLeaves/a_role_that_no_session_can_claim
+--- PASS: TestARoleSendThatIsTooLargeNeverLeaves/a_role_that_no_session_can_claim (0.00s)
+=== CONT  TestARoleSendThatIsTooLargeNeverLeaves/a_request_that_the_contract_refuses
+--- PASS: TestARoleSendThatIsTooLargeNeverLeaves/a_request_that_the_contract_refuses (0.00s)
+=== CONT  TestARoleSendThatIsTooLargeNeverLeaves/before_the_first_connection
+--- PASS: TestDirectSendActsOnEachAnswer/stopped (0.02s)
+--- PASS: TestDirectSendActsOnEachAnswer (0.00s)
+--- PASS: TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_-24h0m0s,_limit_passed_true (0.02s)
+=== CONT  TestARoleSendThatIsTooLargeNeverLeaves/past_what_the_role_service_takes
+=== PAUSE TestAReadThatIsNotAllowedIsNamedOnceAMinute/right_refused
+=== NAME  TestAReadThatIsNotAllowedIsNamedOnceAMinute
+=== CONT  TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_of_its_project
+--- PASS: TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_of_its_project (0.00s)
+=== CONT  TestARoleSendsRequestIsOneThatTheContractTakes/a_post_before_the_first_connection
+=== CONT  TestPrivateCopyRefusalIsTheEndpointsWord/it_is_gone
+--- PASS: TestRoleSendsThatWaitAreToldOnceAMinute (0.05s)
+2027/01/02 09:42:23 INFO envoy nats connected name=TestEachErrorOfTheClientHasItsOutcome/a_refused_right,_alone_and_beside_other_sends server="1 of 1"
+--- PASS: TestARoleSendJudgesItsLimitOnTheProcessClock/wait_clock_offset_24h0m0s,_limit_passed_false (0.03s)
+--- PASS: TestARoleSendJudgesItsLimitOnTheProcessClock (0.00s)
+=== CONT  TestARoleSendsRequestIsOneThatTheContractTakes/an_event_with_a_child_in_another_project
+--- PASS: TestARoleSendsRequestIsOneThatTheContractTakes/an_event_with_a_child_in_another_project (0.00s)
+=== CONT  TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_with_no_project
+--- PASS: TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_with_no_project (0.00s)
+=== CONT  TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_whose_name_holds_its_project
+--- PASS: TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_whose_name_holds_its_project (0.00s)
+=== CONT  TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_of_another_project
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/a_role_that_nobody_has_claimed,_ever_or_since_its_leases_were_lost,_or_whose_holder's_session_the_caller_may_not_see_in_a_project_it_sees
+--- PASS: TestPrivateCopyRefusalIsTheEndpointsWord/it_is_gone (0.00s)
+=== CONT  TestARoleSendsRequestIsOneThatTheContractTakes/an_event_with_a_child_in_its_project
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/a_role_in_a_project_the_caller's_token_does_not_see
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/a_role_in_a_project_the_caller's_token_does_not_see
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/an_unavailable_read,_to_ask_again_after_a_second
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/an_unavailable_read,_to_ask_again_after_a_second
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/a_lease_a_live_holder's_client_instance_holds
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/a_lease_a_live_holder's_client_instance_holds
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/a_lease_an_unresponsive_holder_holds_whose_connections_sent_no_instance_id
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/a_lease_an_unresponsive_holder_holds_whose_connections_sent_no_instance_id
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/a_lease_a_gone_holder_with_no_presence_still_holds
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/a_lease_a_gone_holder_with_no_presence_still_holds
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/a_released_lease_has_no_holder_and_the_epoch_of_its_last_holder
+=== PAUSE TestAnOutageIsToldAtErrorAfterFiveMinutes/two_messages_that_failed_together
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/a_released_lease_has_no_holder_and_the_epoch_of_its_last_holder
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/an_answer_that_the_contract_refuses
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/an_answer_that_the_contract_refuses
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/a_bare_status
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/a_bare_status
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/nobody_listening
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/nobody_listening
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/no_connection
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/no_connection
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/a_lost_connection
+=== NAME  TestAnOutageIsToldAtErrorAfterFiveMinutes
+=== CONT  TestARoleSendsRequestIsOneThatTheContractTakes/an_event_for_a_running_controller
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/a_lost_connection
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/no_answer
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/no_answer
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+=== RUN   TestEachReadAnswerIsReadAsItIsMeant/a_name_that_no_claim_can_have
+=== PAUSE TestEachReadAnswerIsReadAsItIsMeant/a_name_that_no_claim_can_have
+=== NAME  TestEachReadAnswerIsReadAsItIsMeant
+--- PASS: TestARoleSendsRequestIsOneThatTheContractTakes/an_event_with_a_child_in_its_project (0.00s)
+=== CONT  TestPrivateCopyRefusalIsTheEndpointsWord/its_token_holds_the_project
+--- PASS: TestPrivateCopyRefusalIsTheEndpointsWord/its_token_holds_the_project (0.00s)
+=== CONT  TestPrivateCopyRefusalIsTheEndpointsWord/its_token_lacks_the_project
+--- PASS: TestPrivateCopyRefusalIsTheEndpointsWord/its_token_lacks_the_project (0.00s)
+=== CONT  TestPrivateCopyRefusalIsTheEndpointsWord/nothing_answers
+--- PASS: TestPrivateCopyRefusalIsTheEndpointsWord/nothing_answers (0.00s)
+=== CONT  TestPrivateCopyRefusalIsTheEndpointsWord/the_answer_is_another_session's
+--- PASS: TestPrivateCopyRefusalIsTheEndpointsWord/the_answer_is_another_session's (0.00s)
+=== CONT  TestPrivateCopyRefusalIsTheEndpointsWord/nobody_knows_it
+--- PASS: TestPrivateCopyRefusalIsTheEndpointsWord/nobody_knows_it (0.00s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/300_seconds_old
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/300_seconds_old (0.00s)
+=== CONT  TestAListThatAsksAboutSeveralSessionsFailsOnce/no_answer_that_Dispatch_can_use
+=== CONT  TestPrivateCopyRefusalIsTheEndpointsWord/it_does_not_answer
+--- PASS: TestPrivateCopyRefusalIsTheEndpointsWord/it_does_not_answer (0.00s)
+=== CONT  TestABurstOfRoleSendsIsNotTurnedAway/a_role_service_that_serves_32_at_once
+--- PASS: TestAListThatAsksAboutSeveralSessionsFailsOnce/no_answer_that_Dispatch_can_use (0.00s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/never_there,_and_the_endpoint_is_away
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/never_there,_and_the_endpoint_is_away (0.00s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/never_there,_and_the_endpoint_has_it_stopped
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/never_there,_and_the_endpoint_has_it_stopped (0.00s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/never_there,_and_the_endpoint_finds_it_unresponsive
+=== CONT  TestPrivateCopyRefusalIsTheEndpointsWord/it_is_stopped
+--- PASS: TestARoleSendsRequestIsOneThatTheContractTakes/an_event_for_a_running_controller (0.00s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/3601_seconds_old,_and_the_endpoint_finds_it_unresponsive
+--- PASS: TestPrivateCopyRefusalIsTheEndpointsWord/it_is_stopped (0.00s)
+--- PASS: TestPrivateCopyRefusalIsTheEndpointsWord (0.00s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/3601_seconds_old,_and_the_endpoint_does_not_know_it
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/3601_seconds_old,_and_the_endpoint_finds_it_unresponsive (0.00s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/3600_seconds_old,_and_the_endpoint_does_not_know_it
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_answers_as_to_a_send
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/never_there,_and_the_endpoint_finds_it_unresponsive (0.02s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_has_it_gone
+--- PASS: TestARoleSendsRequestIsOneThatTheContractTakes/a_post_before_the_first_connection (0.04s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_has_it_stopped
+--- PASS: TestEachErrorOfTheClientHasItsOutcome/lost_with_its_connection (0.05s)
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/3601_seconds_old,_and_the_endpoint_does_not_know_it (0.02s)
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_has_it_stopped (0.00s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_finds_it_unresponsive
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_finds_it_unresponsive (0.00s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_finds_it_live
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_finds_it_live (0.00s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_is_away
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_is_away (0.00s)
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/301_seconds_old,_and_the_endpoint_is_away
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/301_seconds_old,_and_the_endpoint_is_away (0.00s)
+=== CONT  TestABurstOfRoleSendsIsNotTurnedAway/a_hold_that_ends_while_a_send_waits_for_its_place
+--- PASS: TestABurstOfRoleSendsIsNotTurnedAway/a_hold_that_ends_while_a_send_waits_for_its_place (0.00s)
+=== CONT  TestAListThatAsksAboutSeveralSessionsFailsOnce/refilling
+--- PASS: TestAListThatAsksAboutSeveralSessionsFailsOnce/refilling (0.00s)
+--- PASS: TestAListThatAsksAboutSeveralSessionsFailsOnce (0.00s)
+=== CONT  TestABurstOfRoleSendsIsNotTurnedAway/a_role_service_that_does_not_answer
+=== CONT  TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_does_not_know_it
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/3600_seconds_old,_and_the_endpoint_does_not_know_it (0.03s)
+=== CONT  TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_that_runs
+--- PASS: TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_that_runs (0.00s)
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_does_not_know_it (0.00s)
+=== CONT  TestDirectReadsTheHolderOfARoleAtTheRoleService/a_role_service_that_does_not_answer
+--- PASS: TestDirectReadsTheHolderOfARoleAtTheRoleService/a_role_service_that_does_not_answer (0.00s)
+=== CONT  TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_that_stopped
+--- PASS: TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_that_stopped (0.00s)
+=== CONT  TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_whose_presence_does_not_know_the_process
+--- PASS: TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_whose_presence_does_not_know_the_process (0.00s)
+=== CONT  TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_whose_other_process_wrote_its_presence_last
+--- PASS: TestDirectReadsTheHolderOfARoleAtTheRoleService/a_session_whose_other_process_wrote_its_presence_last (0.00s)
+=== CONT  TestDirectReadsTheHolderOfARoleAtTheRoleService/nobody
+--- PASS: TestDirectReadsTheHolderOfARoleAtTheRoleService/nobody (0.00s)
+--- PASS: TestDirectReadsTheHolderOfARoleAtTheRoleService (0.02s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/delivered_
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/delivered_ (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/status_a_later_word
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/status_a_later_word (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/ended_expired
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/ended_expired (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/unavailable_maybe_stored
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/unavailable_maybe_stored (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/unavailable_sender_rate_limited
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/unavailable_sender_rate_limited (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/unavailable_
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_answers_as_to_a_send (0.01s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_key_taken
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_key_taken (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_too_large
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_too_large (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_no_source_session
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_no_source_session (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_forbidden_mode
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_forbidden_mode (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_sender_mismatch
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_sender_mismatch (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_unclaimed
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_unclaimed (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_session_stopped
+--- PASS: TestARoleSendsRequestIsOneThatTheContractTakes/a_post_to_a_role_of_another_project (0.04s)
+--- PASS: TestARoleSendsRequestIsOneThatTheContractTakes (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/an_answer_that_cannot_be_read
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_session_stopped (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/status_500
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/an_answer_that_cannot_be_read (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/status_403
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/status_500 (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/status_409
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/status_403 (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/status_400
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/status_409 (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_topic_not_in_project
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/status_400 (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_forbidden_caller
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_topic_not_in_project (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_holder_lapsed
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_forbidden_caller (0.00s)
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/stored_
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/refused_holder_lapsed (0.00s)
+=== CONT  TestAReadThatIsNotAllowedIsNamedOnceAMinute/not_allowed
+--- PASS: TestAReadThatIsNotAllowedIsNamedOnceAMinute/not_allowed (0.00s)
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/stored_ (0.00s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/a_role_that_nobody_has_claimed,_ever_or_since_its_leases_were_lost,_or_whose_holder's_session_the_caller_may_not_see_in_a_project_it_sees
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/a_role_that_nobody_has_claimed,_ever_or_since_its_leases_were_lost,_or_whose_holder's_session_the_caller_may_not_see_in_a_project_it_sees (0.00s)
+=== CONT  TestAReadThatIsNotAllowedIsNamedOnceAMinute/right_refused
+--- PASS: TestAReadThatIsNotAllowedIsNamedOnceAMinute/right_refused (0.00s)
+--- PASS: TestAReadThatIsNotAllowedIsNamedOnceAMinute (0.03s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/a_name_that_no_claim_can_have
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/a_name_that_no_claim_can_have (0.00s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/a_lost_connection
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/a_lost_connection (0.00s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/no_connection
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/no_connection (0.00s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/nobody_listening
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/nobody_listening (0.00s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/a_bare_status
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/a_bare_status (0.00s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/an_answer_that_the_contract_refuses
+=== CONT  TestEachAnswerOfTheRoleServiceHasItsOutcome/ended_recipient_refused
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/ended_recipient_refused (0.00s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/a_released_lease_has_no_holder_and_the_epoch_of_its_last_holder
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/a_released_lease_has_no_holder_and_the_epoch_of_its_last_holder (0.00s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/a_lease_a_gone_holder_with_no_presence_still_holds
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint/30_minutes_old,_and_the_endpoint_has_it_gone (0.01s)
+--- PASS: TestDirectJudgesASessionByItsPresenceAndTheEndpoint (0.00s)
+--- PASS: TestABurstOfRoleSendsIsNotTurnedAway/a_role_service_that_does_not_answer (0.03s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/a_lease_a_live_holder's_client_instance_holds
+=== CONT  TestAnOutageIsToldAtErrorAfterFiveMinutes/one_message_alone
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/a_lease_a_gone_holder_with_no_presence_still_holds (0.00s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/no_answer
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome/unavailable_ (0.03s)
+--- PASS: TestEachAnswerOfTheRoleServiceHasItsOutcome (0.04s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/a_lease_an_unresponsive_holder_holds_whose_connections_sent_no_instance_id
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/no_answer (0.00s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/a_role_in_a_project_the_caller's_token_does_not_see
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/a_role_in_a_project_the_caller's_token_does_not_see (0.00s)
+2027/01/02 09:42:23 INFO envoy nats connected name=TestABurstOfRoleSendsIsNotTurnedAway/a_role_service_that_serves_32_at_once server="1 of 1"
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/a_lease_a_live_holder's_client_instance_holds (0.00s)
+=== CONT  TestAnOutageIsToldAtErrorAfterFiveMinutes/a_message_that_failed_once_and_never_came_back
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/a_lease_an_unresponsive_holder_holds_whose_connections_sent_no_instance_id (0.00s)
+--- PASS: TestAnOutageIsToldAtErrorAfterFiveMinutes/a_message_that_failed_once_and_never_came_back (0.00s)
+=== CONT  TestEachReadAnswerIsReadAsItIsMeant/an_unavailable_read,_to_ask_again_after_a_second
+=== CONT  TestAnOutageIsToldAtErrorAfterFiveMinutes/two_messages_that_failed_together
+--- PASS: TestAnOutageIsToldAtErrorAfterFiveMinutes/two_messages_that_failed_together (0.02s)
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/an_unavailable_read,_to_ask_again_after_a_second (0.02s)
+2027/01/02 09:42:23 INFO envoy nats connected name=TestDirectTellsAnOutageFromAnAbsence server="1 of 1"
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant/an_answer_that_the_contract_refuses (0.08s)
+--- PASS: TestEachReadAnswerIsReadAsItIsMeant (0.05s)
+--- PASS: TestAnOutageIsToldAtErrorAfterFiveMinutes/one_message_alone (0.08s)
+--- PASS: TestAnOutageIsToldAtErrorAfterFiveMinutes (0.05s)
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Sessions,_its_caller's_end
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Sessions,_its_caller's_end
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Sessions,_busy
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Sessions,_busy
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Sessions,_refilling
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Sessions,_refilling
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_right_to_read_the_presence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_right_to_read_the_presence
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_right_to_send_to_an_endpoint
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_right_to_send_to_an_endpoint
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_right_to_an_endpoint's_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_right_to_an_endpoint's_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Sessions,_an_answer_past_the_largest_message
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Sessions,_an_answer_past_the_largest_message
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Sessions,_a_refused_request
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Sessions,_a_refused_request
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Sessions,_a_request_past_the_limit
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Sessions,_a_request_past_the_limit
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_its_caller's_end
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_its_caller's_end
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_busy
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_busy
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_refilling
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_refilling
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_right_to_read_the_presence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_right_to_read_the_presence
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_right_to_send_to_an_endpoint
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_right_to_send_to_an_endpoint
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_right_to_an_endpoint's_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_right_to_an_endpoint's_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_an_answer_past_the_largest_message
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_an_answer_past_the_largest_message
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_a_refused_request
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_a_refused_request
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_a_request_past_the_limit
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_a_request_past_the_limit
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Session,_no_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Session,_no_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Session,_its_caller's_end
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Session,_its_caller's_end
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Session,_busy
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Session,_busy
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Session,_refilling
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Session,_refilling
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Session,_no_right_to_read_the_presence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Session,_no_right_to_read_the_presence
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Session,_no_right_to_send_to_an_endpoint
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Session,_no_right_to_send_to_an_endpoint
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Session,_no_right_to_an_endpoint's_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Session,_no_right_to_an_endpoint's_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Session,_an_answer_past_the_largest_message
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Session,_an_answer_past_the_largest_message
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Session,_a_refused_request
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Session,_a_refused_request
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Session,_a_request_past_the_limit
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Session,_a_request_past_the_limit
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_its_caller's_end
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_its_caller's_end
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_busy
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_busy
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_refilling
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_refilling
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_right_to_read_the_presence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_right_to_read_the_presence
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_right_to_send_to_an_endpoint
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_right_to_send_to_an_endpoint
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_right_to_an_endpoint's_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_right_to_an_endpoint's_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_an_answer_past_the_largest_message
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_an_answer_past_the_largest_message
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_a_refused_request
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_a_refused_request
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_a_request_past_the_limit
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_a_request_past_the_limit
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_its_caller's_end
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_its_caller's_end
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_busy
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_busy
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_refilling
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_refilling
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_right_to_read_the_presence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_right_to_read_the_presence
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_right_to_send_to_an_endpoint
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_right_to_send_to_an_endpoint
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_right_to_an_endpoint's_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_right_to_an_endpoint's_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_an_answer_past_the_largest_message
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_an_answer_past_the_largest_message
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_a_refused_request
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_a_refused_request
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_a_request_past_the_limit
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_a_request_past_the_limit
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_its_caller's_end
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_its_caller's_end
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_busy
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_busy
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_refilling
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_refilling
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_right_to_read_the_presence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_right_to_read_the_presence
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_right_to_send_to_an_endpoint
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_right_to_send_to_an_endpoint
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_right_to_an_endpoint's_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_right_to_an_endpoint's_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_an_answer_past_the_largest_message
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_an_answer_past_the_largest_message
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_a_refused_request
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_a_refused_request
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_a_request_past_the_limit
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_a_request_past_the_limit
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Successors,_no_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Successors,_no_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Successors,_its_caller's_end
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Successors,_its_caller's_end
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Successors,_busy
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Successors,_busy
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Successors,_refilling
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Successors,_refilling
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Successors,_no_right_to_read_the_presence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Successors,_no_right_to_read_the_presence
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Successors,_no_right_to_send_to_an_endpoint
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Successors,_no_right_to_send_to_an_endpoint
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Successors,_no_right_to_an_endpoint's_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Successors,_no_right_to_an_endpoint's_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Successors,_an_answer_past_the_largest_message
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Successors,_an_answer_past_the_largest_message
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Successors,_a_refused_request
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Successors,_a_refused_request
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Successors,_a_request_past_the_limit
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Successors,_a_request_past_the_limit
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_its_caller's_end
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_its_caller's_end
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_busy
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_busy
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_refilling
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_refilling
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_right_to_read_the_presence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_right_to_read_the_presence
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_right_to_send_to_an_endpoint
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_right_to_send_to_an_endpoint
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_right_to_an_endpoint's_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_right_to_an_endpoint's_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_an_answer_past_the_largest_message
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_an_answer_past_the_largest_message
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_a_refused_request
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_a_refused_request
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_a_request_past_the_limit
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_a_request_past_the_limit
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/ListInterests,_its_caller's_end
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/ListInterests,_its_caller's_end
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/ListInterests,_busy
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/ListInterests,_busy
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/ListInterests,_refilling
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/ListInterests,_refilling
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_right_to_read_the_presence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_right_to_read_the_presence
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_right_to_send_to_an_endpoint
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_right_to_send_to_an_endpoint
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_right_to_an_endpoint's_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_right_to_an_endpoint's_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/ListInterests,_an_answer_past_the_largest_message
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/ListInterests,_an_answer_past_the_largest_message
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/ListInterests,_a_refused_request
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/ListInterests,_a_refused_request
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/ListInterests,_a_request_past_the_limit
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/ListInterests,_a_request_past_the_limit
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_its_caller's_end
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_its_caller's_end
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_busy
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_busy
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_refilling
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_refilling
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_right_to_read_the_presence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_right_to_read_the_presence
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_right_to_send_to_an_endpoint
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_right_to_send_to_an_endpoint
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_right_to_an_endpoint's_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_right_to_an_endpoint's_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_an_answer_past_the_largest_message
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_an_answer_past_the_largest_message
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_a_refused_request
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_a_refused_request
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_a_request_past_the_limit
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_a_request_past_the_limit
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_its_caller's_end
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_its_caller's_end
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_busy
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_busy
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_refilling
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_refilling
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_right_to_read_the_presence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_right_to_read_the_presence
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_right_to_send_to_an_endpoint
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_right_to_send_to_an_endpoint
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_right_to_an_endpoint's_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_right_to_an_endpoint's_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_an_answer_past_the_largest_message
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_an_answer_past_the_largest_message
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_a_refused_request
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_a_refused_request
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_a_request_past_the_limit
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_a_request_past_the_limit
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Interest,_no_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Interest,_no_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Interest,_its_caller's_end
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Interest,_its_caller's_end
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Interest,_busy
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Interest,_busy
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Interest,_refilling
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Interest,_refilling
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Interest,_no_right_to_read_the_presence
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Interest,_no_right_to_read_the_presence
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Interest,_no_right_to_send_to_an_endpoint
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Interest,_no_right_to_send_to_an_endpoint
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Interest,_no_right_to_an_endpoint's_answer
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Interest,_no_right_to_an_endpoint's_answer
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Interest,_an_answer_past_the_largest_message
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Interest,_an_answer_past_the_largest_message
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Interest,_a_refused_request
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Interest,_a_refused_request
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== RUN   TestDirectTellsAnOutageFromAnAbsence/Interest,_a_request_past_the_limit
+=== PAUSE TestDirectTellsAnOutageFromAnAbsence/Interest,_a_request_past_the_limit
+=== NAME  TestDirectTellsAnOutageFromAnAbsence
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_answer
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Interest,_a_request_past_the_limit
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Interest,_a_request_past_the_limit (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Interest,_a_refused_request
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Interest,_a_refused_request (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Interest,_an_answer_past_the_largest_message
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Interest,_an_answer_past_the_largest_message (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Interest,_no_right_to_an_endpoint's_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Interest,_no_right_to_an_endpoint's_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Interest,_no_right_to_send_to_an_endpoint
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Interest,_no_right_to_send_to_an_endpoint (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Interest,_no_right_to_read_the_presence
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Interest,_no_right_to_read_the_presence (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Interest,_refilling
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Interest,_refilling (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Interest,_busy
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Interest,_busy (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Interest,_its_caller's_end
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Interest,_its_caller's_end (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Interest,_no_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Interest,_no_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_a_request_past_the_limit
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_a_request_past_the_limit (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_a_refused_request
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_a_refused_request (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_an_answer_past_the_largest_message
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_an_answer_past_the_largest_message (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_right_to_an_endpoint's_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_right_to_an_endpoint's_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_right_to_send_to_an_endpoint
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_right_to_send_to_an_endpoint (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_right_to_read_the_presence
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_right_to_read_the_presence (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_refilling
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_refilling (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_busy
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_busy (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_its_caller's_end
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_its_caller's_end (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveRegistration,_no_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_a_request_past_the_limit
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_a_request_past_the_limit (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_a_refused_request
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_a_refused_request (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_an_answer_past_the_largest_message
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_an_answer_past_the_largest_message (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_right_to_an_endpoint's_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_right_to_an_endpoint's_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_right_to_send_to_an_endpoint
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_right_to_send_to_an_endpoint (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_right_to_read_the_presence
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_right_to_read_the_presence (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_refilling
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_refilling (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_busy
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_busy (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_its_caller's_end
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_its_caller's_end (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionPlugin,_no_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/ListInterests,_a_request_past_the_limit
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/ListInterests,_a_request_past_the_limit (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/ListInterests,_a_refused_request
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/ListInterests,_a_refused_request (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/ListInterests,_an_answer_past_the_largest_message
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/ListInterests,_an_answer_past_the_largest_message (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_right_to_an_endpoint's_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_right_to_an_endpoint's_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_right_to_send_to_an_endpoint
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_right_to_send_to_an_endpoint (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_right_to_read_the_presence
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_right_to_read_the_presence (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/ListInterests,_refilling
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/ListInterests,_refilling (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/ListInterests,_busy
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/ListInterests,_busy (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/ListInterests,_its_caller's_end
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/ListInterests,_its_caller's_end (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/ListInterests,_no_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_a_request_past_the_limit
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_a_request_past_the_limit (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_a_refused_request
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_a_refused_request (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_an_answer_past_the_largest_message
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_an_answer_past_the_largest_message (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_right_to_an_endpoint's_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_right_to_an_endpoint's_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_right_to_send_to_an_endpoint
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_right_to_send_to_an_endpoint (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_right_to_read_the_presence
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_right_to_read_the_presence (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_refilling
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_refilling (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_busy
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_busy (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_its_caller's_end
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_its_caller's_end (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Unsubscribe,_no_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Successors,_a_request_past_the_limit
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Successors,_a_request_past_the_limit (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Successors,_a_refused_request
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Successors,_a_refused_request (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Successors,_an_answer_past_the_largest_message
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Successors,_an_answer_past_the_largest_message (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Successors,_no_right_to_an_endpoint's_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Successors,_no_right_to_an_endpoint's_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Successors,_no_right_to_send_to_an_endpoint
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Successors,_no_right_to_send_to_an_endpoint (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Successors,_no_right_to_read_the_presence
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Successors,_no_right_to_read_the_presence (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Successors,_refilling
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Successors,_refilling (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Successors,_busy
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Successors,_busy (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Successors,_its_caller's_end
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Successors,_its_caller's_end (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Successors,_no_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Successors,_no_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_a_request_past_the_limit
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_a_request_past_the_limit (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_a_refused_request
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_a_refused_request (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_an_answer_past_the_largest_message
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_an_answer_past_the_largest_message (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_right_to_an_endpoint's_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_right_to_an_endpoint's_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_right_to_send_to_an_endpoint
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_right_to_send_to_an_endpoint (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_right_to_read_the_presence
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_right_to_read_the_presence (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_refilling
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_refilling (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_busy
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_busy (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_its_caller's_end
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_its_caller's_end (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/StoppedMoveOwner,_no_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_a_request_past_the_limit
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_a_request_past_the_limit (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_a_refused_request
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_a_refused_request (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_an_answer_past_the_largest_message
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_an_answer_past_the_largest_message (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_right_to_an_endpoint's_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_right_to_an_endpoint's_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_right_to_send_to_an_endpoint
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Session,_busy
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Session,_busy (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_right_to_read_the_presence
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_right_to_read_the_presence (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_refilling
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_refilling (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_busy
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_busy (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_its_caller's_end
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_its_caller's_end (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_a_request_past_the_limit
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_a_request_past_the_limit (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_a_refused_request
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_a_refused_request (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_an_answer_past_the_largest_message
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_an_answer_past_the_largest_message (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_right_to_an_endpoint's_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_right_to_an_endpoint's_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_right_to_send_to_an_endpoint
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_right_to_send_to_an_endpoint (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_right_to_read_the_presence
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_right_to_read_the_presence (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_refilling
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_refilling (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_busy
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_busy (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_its_caller's_end
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_its_caller's_end (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionIncludingStopped,_no_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Session,_a_request_past_the_limit
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Session,_a_request_past_the_limit (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Session,_a_refused_request
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Session,_a_refused_request (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Session,_an_answer_past_the_largest_message
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Session,_an_answer_past_the_largest_message (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Session,_no_right_to_an_endpoint's_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Session,_no_right_to_an_endpoint's_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Session,_no_right_to_send_to_an_endpoint
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Session,_no_right_to_send_to_an_endpoint (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Session,_no_right_to_read_the_presence
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Session,_no_right_to_read_the_presence (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Session,_refilling
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Session,_refilling (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_its_caller's_end
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_its_caller's_end (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Session,_its_caller's_end
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Session,_its_caller's_end (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Session,_no_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Session,_no_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_a_request_past_the_limit
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_a_request_past_the_limit (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_a_refused_request
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_a_refused_request (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_an_answer_past_the_largest_message
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_an_answer_past_the_largest_message (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_right_to_an_endpoint's_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_right_to_an_endpoint's_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_right_to_send_to_an_endpoint
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_right_to_send_to_an_endpoint (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_right_to_read_the_presence
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_right_to_read_the_presence (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_refilling
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_refilling (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_busy
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_busy (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_right_to_send_to_an_endpoint
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/SessionsByID,_no_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Sessions,_a_request_past_the_limit
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Sessions,_a_refused_request
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Sessions,_an_answer_past_the_largest_message
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_right_to_an_endpoint's_answer
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_right_to_send_to_an_endpoint (0.00s)
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Sessions,_a_request_past_the_limit (0.00s)
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Sessions,_a_refused_request (0.00s)
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Sessions,_an_answer_past_the_largest_message (0.00s)
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_right_to_an_endpoint's_answer (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Sessions,_busy
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_right_to_read_the_presence
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Sessions,_refilling
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Sessions,_busy (0.00s)
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_right_to_read_the_presence (0.00s)
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Sessions,_refilling (0.00s)
+=== CONT  TestDirectTellsAnOutageFromAnAbsence/Sessions,_its_caller's_end
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Sessions,_its_caller's_end (0.00s)
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/Sessions,_no_answer (0.00s)
+--- PASS: TestARoleSendThatIsTooLargeNeverLeaves/past_what_the_connection_takes (0.19s)
+2027/01/02 09:42:23 INFO envoy nats connected name=TestDirectTellsAnOutageFromAnAbsence server="1 of 1"
+2027/01/02 09:42:23 ERROR envoy nats async error name=TestDirectTellsAnOutageFromAnAbsence error="nats: permissions violation: Permissions Violation for Subscription to \"_INBOX.direct-refusals.probe\""
+--- PASS: TestDirectTellsAnOutageFromAnAbsence/LiveMoveRegistration,_no_right_to_send_to_an_endpoint (0.01s)
+--- PASS: TestDirectTellsAnOutageFromAnAbsence (0.20s)
+2027/01/02 09:42:23 INFO envoy nats disconnected name=TestDirectTellsAnOutageFromAnAbsence
+2027/01/02 09:42:23 INFO envoy nats connection closed name=TestDirectTellsAnOutageFromAnAbsence
+2027/01/02 09:42:23 INFO envoy nats disconnected name=TestDirectTellsAnOutageFromAnAbsence
+2027/01/02 09:42:23 INFO envoy nats connection closed name=TestDirectTellsAnOutageFromAnAbsence
+2027/01/02 09:42:23 INFO envoy nats disconnected name=TestABurstOfRoleSendsIsNotTurnedAway/a_role_service_that_serves_32_at_once
+2027/01/02 09:42:23 INFO envoy nats connection closed name=TestABurstOfRoleSendsIsNotTurnedAway/a_role_service_that_serves_32_at_once
+--- PASS: TestABurstOfRoleSendsIsNotTurnedAway/a_role_service_that_serves_32_at_once (0.21s)
+--- PASS: TestABurstOfRoleSendsIsNotTurnedAway (0.00s)
+--- PASS: TestARoleSendThatIsTooLargeNeverLeaves/past_what_the_role_service_takes (0.27s)
+2027/01/02 09:42:23 INFO envoy nats connected name=TestTheRoleServiceTellsAReaderWhoHoldsARole server="1 of 1"
+--- PASS: TestARoleSendThatIsTooLargeNeverLeaves/before_the_first_connection (0.29s)
+--- PASS: TestARoleSendThatIsTooLargeNeverLeaves (0.01s)
+2027/01/02 09:42:23 INFO envoy nats connected name=TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry server="1 of 1"
+2027/01/02 09:42:23 INFO envoy message ID key available=false
+2027/01/02 09:42:23 INFO envoy nats connected name=TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry server="1 of 1"
+2027/01/02 09:42:23 INFO envoy nats connected name=TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat server="1 of 1"
+2027/01/02 09:42:23 INFO envoy message ID key available=false
+2027/01/02 09:42:23 INFO envoy nats connected name=TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat server="1 of 1"
+=== RUN   TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry/ses_agent_stops_between_tries
+=== PAUSE TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry/ses_agent_stops_between_tries
+=== NAME  TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry
+=== RUN   TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry/ses_command_stops_between_tries
+=== PAUSE TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry/ses_command_stops_between_tries
+=== NAME  TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry
+=== CONT  TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry/ses_agent_stops_between_tries
+=== CONT  TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry/ses_command_stops_between_tries
+=== NAME  TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat
+    directories_test.go:294: after both tries the stream holds map[notifications.dispatch.agent.TEST.ses_sent_at_the_listener_first:1] of ses_sent_at_the_listener_first, want map[notifications.agent.ses_sent_at_the_listener_first:1]
+2027/01/02 09:42:23 INFO envoy nats connected name=TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps server="1 of 1"
+2027/01/02 09:42:23 INFO envoy nats recovery cancelled name=TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat
+2027/01/02 09:42:23 INFO envoy nats disconnected name=TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat
+2027/01/02 09:42:23 INFO envoy nats connection closed name=TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat
+2027/01/02 09:42:23 INFO envoy nats disconnected name=TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat
+2027/01/02 09:42:23 INFO envoy nats connection closed name=TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat
+    client.go:26: the test's NATS client lines:
+        time=2027-01-02T09:42:23.500Z level=INFO msg="envoy message ID key" available=false
+    client.go:26: the test's NATS client lines:
+        time=2027-01-02T09:42:23.488Z level=INFO msg="envoy message ID key" available=false
+    client.go:26: the test's NATS client lines:
+        time=2027-01-02T09:42:23.444Z level=INFO msg="envoy message ID key" available=false
+        time=2027-01-02T09:42:23.488Z level=INFO msg="envoy nats recovery cancelled" name=bustest-provision
+        time=2027-01-02T09:42:23.488Z level=INFO msg="envoy nats disconnected" name=bustest-provision
+        time=2027-01-02T09:42:23.488Z level=INFO msg="envoy nats connection closed" name=bustest-provision
+2027/01/02 09:42:23 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=0 entries=1 delete_markers=0 outcome=completed
+2027/01/02 09:42:23 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=1 entries=2 delete_markers=0 outcome=completed
+--- FAIL: TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat (0.75s)
+2027/01/02 09:42:23 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=1 entries=3 delete_markers=0 outcome=completed
+2027/01/02 09:42:23 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=1 entries=4 delete_markers=0 outcome=completed
+2027/01/02 09:42:24 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=1 entries=5 delete_markers=0 outcome=completed
+2027/01/02 09:42:24 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=1 entries=6 delete_markers=0 outcome=completed
+2027/01/02 09:42:24 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=1 entries=7 delete_markers=0 outcome=completed
+2027/01/02 09:42:24 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=0 entries=8 delete_markers=0 outcome=completed
+2027/01/02 09:42:24 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=1 entries=9 delete_markers=0 outcome=completed
+2027/01/02 09:42:24 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=0 entries=10 delete_markers=0 outcome=completed
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Session_ses_live
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Session_ses_live (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Session_ses_runs_unregistered
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Session_ses_runs_unregistered (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Session_ses_stopped
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Session_ses_stopped (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Session_ses_fits_no_key
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Session_ses_fits_no_key (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionPlugin_ses_live
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionPlugin_ses_live (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionPlugin_ses_stopped
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionPlugin_ses_stopped (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionsByID_ses_fits_no_key
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionsByID_ses_fits_no_key (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionsByID_ses_two_roles
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionsByID_ses_two_roles (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionsByID_ses_live
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionsByID_ses_live (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionsByID_ses_unknown
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionsByID_ses_unknown (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionIncludingStopped_ses_stopped
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionIncludingStopped_ses_stopped (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionIncludingStopped_ses_runs_unregistered
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionIncludingStopped_ses_runs_unregistered (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionIncludingStopped_ses_stopped_agent
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionIncludingStopped_ses_stopped_agent (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionIncludingStopped_ses_unknown
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionIncludingStopped_ses_unknown (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionIncludingStopped_ses_live
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/SessionIncludingStopped_ses_live (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/LiveMoveRegistration_ses_live
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/LiveMoveRegistration_ses_live (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/LiveMoveRegistration_ses_stopped
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/LiveMoveRegistration_ses_stopped (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/LiveMoveRegistration_ses_fits_no_key
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/LiveMoveRegistration_ses_fits_no_key (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveOwner_ses_live
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveOwner_ses_live (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveOwner_ses_unknown
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveOwner_ses_unknown (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveOwner_ses_fits_no_key
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveOwner_ses_fits_no_key (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveOwner_ses_stopped
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveOwner_ses_stopped (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveRegistration_ses_stopped
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveRegistration_ses_stopped (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveRegistration_ses_live
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveRegistration_ses_live (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveRegistration_ses_unknown
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveRegistration_ses_unknown (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveRegistration_ses_fits_no_key
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/StoppedMoveRegistration_ses_fits_no_key (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Successors_ses_replaced
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Successors_ses_replaced (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Successors_ses_live
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Successors_ses_live (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Successors_ses_fits_no_key
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Successors_ses_fits_no_key (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Interest_ses_following
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Interest_ses_following (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Interest_ses_following_wider
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Interest_ses_following_wider (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Interest_ses_stopped_agent
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Interest_ses_stopped_agent (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Interest_ses_unknown
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Interest_ses_unknown (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+=== RUN   TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Interest_ses_fits_no_key
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps/Interest_ses_fits_no_key (0.00s)
+=== NAME  TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+2027/01/02 09:42:24 INFO envoy nats disconnected name=TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+2027/01/02 09:42:24 INFO envoy nats connection closed name=TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps
+2027/01/02 09:42:24 WARN known session store watcher stopped error="known session store watcher stopped"
+2027/01/02 09:42:24 WARN known session store watcher stopped error="known session store watcher stopped"
+2027/01/02 09:42:24 WARN known session store watcher stopped error="known session store watcher stopped"
+2027/01/02 09:42:24 WARN known session store watcher stopped error="known session store watcher stopped"
+2027/01/02 09:42:24 WARN known session store watcher stopped error="known session store watcher stopped"
+2027/01/02 09:42:24 WARN known session store watcher stopped error="known session store watcher stopped"
+2027/01/02 09:42:24 WARN known session store watcher stopped error="known session store watcher stopped"
+2027/01/02 09:42:24 WARN known session store watcher stopped error="known session store watcher stopped"
+2027/01/02 09:42:24 WARN known session store watcher stopped error="known session store watcher stopped"
+2027/01/02 09:42:24 WARN known session store watcher stopped error="known session store watcher stopped"
+--- PASS: TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps (1.14s)
+--- PASS: TestEachErrorOfTheClientHasItsOutcome/a_refused_right,_alone_and_beside_other_sends (2.04s)
+--- PASS: TestEachErrorOfTheClientHasItsOutcome (0.00s)
+2027/01/02 09:42:25 INFO envoy nats disconnected name=TestEachErrorOfTheClientHasItsOutcome/a_refused_right,_alone_and_beside_other_sends
+2027/01/02 09:42:25 INFO envoy nats connection closed name=TestEachErrorOfTheClientHasItsOutcome/a_refused_right,_alone_and_beside_other_sends
+--- PASS: TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry/ses_command_stops_between_tries (9.12s)
+2027/01/02 09:42:32 INFO envoy nats recovery cancelled name=TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry
+2027/01/02 09:42:32 INFO envoy nats disconnected name=TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry
+2027/01/02 09:42:32 INFO envoy nats connection closed name=TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry
+2027/01/02 09:42:32 INFO envoy nats disconnected name=TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry
+2027/01/02 09:42:32 INFO envoy nats connection closed name=TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry
+--- PASS: TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry/ses_agent_stops_between_tries (9.12s)
+--- PASS: TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry (0.62s)
+2027/01/02 09:42:33 INFO envoy nats disconnected name=TestTheRoleServiceTellsAReaderWhoHoldsARole
+2027/01/02 09:42:33 INFO envoy nats connection closed name=TestTheRoleServiceTellsAReaderWhoHoldsARole
+--- PASS: TestTheRoleServiceTellsAReaderWhoHoldsARole (10.32s)
+FAIL
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found

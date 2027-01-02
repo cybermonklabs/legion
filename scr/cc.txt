@@ -1,2 +1,646 @@
-//packages/cipher-client:bun_test
-//packages/cipher-client:typecheck
+bun test v1.4.4 (38afee6c8)
+
+scripts/print-trade.test.ts:
+(pass) a trade prints its introspection's scope and projects, and never the token [141.83ms]
+(pass) an answer naming no project prints an empty list, not a missing one [156.82ms]
+(pass) with no account token it trades nothing and exits 2 naming the variable [134.06ms]
+(pass) an introspection the broker refuses exits 4 with its status and words [140.96ms]
+
+src/pane-identity.test.ts:
+(pass) a pane identity trades its registrar's subject under the pane-session type and reads no token file [0.53ms]
+(pass) a pane identity with no registrar is refused, naming the variable [0.24ms]
+
+src/token-file.test.ts:
+(pass) token file signs a proof with the key in the key directory [4.65ms]
+(pass) token file rereads after each rename [5.10ms]
+(pass) token file refuses an expired token [4.81ms]
+(pass) token file refuses a token for another session [1.92ms]
+(pass) token file never trades [2.87ms]
+(pass) missing {} kind fails closed [4.26ms]
+(pass) missing {"asOf":"2025-01-01T00:00:00Z"} kind fails closed [3.61ms]
+(pass) the default path cannot masquerade as the {} kind [6.28ms]
+(pass) the default path cannot masquerade as the {"asOf":"2025-01-01T00:00:00Z"} kind [5.63ms]
+
+src/__tests__/renewal.test.ts:
+(pass) the token in hand is reused until half its life, then traded again [13.38ms]
+(pass) the renewal corpus: an hour's token renews at its half life [3.22ms]
+(pass) the renewal corpus: the broker's default of 900 s renews 450 s after it lands [3.37ms]
+(pass) the renewal corpus: ten minutes' token renews five minutes after it lands [2.01ms]
+(pass) the renewal corpus: a token of 302 s renews at its half life, not soon after it lands [3.53ms]
+(pass) the renewal corpus: a token of an odd number of seconds renews at the half second [2.58ms]
+(pass) the renewal corpus: five minutes' token renews at its half life [4.30ms]
+(pass) the renewal corpus: a restricted member's machine login of 270 s is reused until its half life [3.69ms]
+(pass) the renewal corpus: a minute's token renews at its half life [3.69ms]
+(pass) the renewal corpus: a token of 2 s renews after a second [2.02ms]
+(pass) the renewal corpus: the broker's shortest token, 1 s, renews after half a second [2.19ms]
+(pass) the renewal corpus: a token that lapses as it lands is traded again at once [0.13ms]
+(pass) the renewal corpus: a token already past its expiry is traded again at once [0.16ms]
+(pass) two callers that need a token at once make one trade [2.39ms]
+(pass) a caller that joins a trade under way ends at its own signal [2.68ms]
+(pass) the starter's signal ends its own wait, and never the trade another caller waits on [6.55ms]
+(pass) a broker that does not answer leaves the token in hand working until it lapses [3.71ms]
+(pass) an answer the library refuses names the broker only where its URL is plain, and keeps no cause [4.65ms]
+(pass) an answer this client refuses names the broker only where its URL is plain, and keeps no cause [17.91ms]
+(pass) a token pasted as the broker's URL is refused, and named in no part [0.45ms]
+(pass) a trade that got no answer names the failure by its class [6.62ms]
+(pass) a refusal of the identity stops at once, whatever is in hand [3.68ms]
+(pass) the broker's rate limit leaves the token in hand working until it lapses [8.95ms]
+(pass) Retry-After: a live token in hand is answered at once and the broker is not asked before the wait ends [4.29ms]
+(pass) a trade answered 408 with an OAuth error is final: false [6.39ms]
+(pass) a trade answered 429 with an OAuth error is final: false [5.73ms]
+(pass) a trade answered 400 with an OAuth error is final: true [3.41ms]
+(pass) a trade answered 403 with an OAuth error is final: true [6.90ms]
+(pass) a broker asking for a nonce is answered with one in the next proof [6.35ms]
+(pass) a sign-in the issuer ended drops the token in hand, while an issuer that is down keeps it [28.99ms]
+(pass) a broker's refusal of a person's trade names their sign-in [17.24ms]
+(pass) drop() makes the next token() trade, and leaves a trade under way alone [6.17ms]
+(pass) a client says why it has no token until a trade brings one [9.20ms]
+(pass) a token that a caller joined is of a trade from before the call, and the next one is not [12.10ms]
+
+src/__tests__/pool-identity.test.ts:
+(pass) the pool posts Go's JSON body to the security token service, the projected token as a jwt [17.27ms]
+(pass) generateIdToken is called on the pool's account, with the federated token as bearer and includeEmail [7.87ms]
+(pass) the pool answers the token generateIdToken minted, as a machine's Google identity token [5.88ms]
+(pass) a security token service that refuses is an error naming it, its status and its code [8.13ms]
+(pass) a redirect from the security token service is refused, and its target is asked nothing [7.79ms]
+(pass) a security token service that redirects is refused with its status and nothing of its body [6.68ms]
+(pass) a security token service that answers no access_token is an error naming it [7.54ms]
+(pass) generateIdToken refusing is an error naming it, its status and its code [14.53ms]
+(pass) generateIdToken answering no token is an error naming it [10.14ms]
+(pass) an IAM Credentials refusal names the pool's account by its variable, never as written [14.87ms]
+(pass) an answer that is not JSON is named without its text, which could be a token [11.12ms]
+(pass) the security token service and IAM Credentials are named only where their URL is plain [15.42ms]
+(pass) a service that does not answer is named by the class of the failure, with no cause [16.68ms]
+(pass) an external credential that cannot be read stops the pool before either service is asked [10.93ms]
+(pass) AGENT_SECRETS_MACHINE_IDENTITY=pool with its four variables is the pool source [1.01ms]
+(pass) a pool identity's words quote none of its three settings that may hold a secret [0.32ms]
+(pass) AGENT_SECRETS_MACHINE_IDENTITY=pool with any of its four variables missing is refused naming it [0.29ms]
+(pass) a person's trade on a pool machine shows the broker the minted token as the machine actor [19.32ms]
+(pass) with the security token service refusing, a person's trade fails naming it and the broker is asked nothing [21.25ms]
+(pass) with generateIdToken refusing, a person's trade fails naming it and the broker is asked nothing [12.96ms]
+
+src/__tests__/signin-pass-over.test.ts:
+(pass) a sign-in with no sign-in client and no enrollment is passed over: the machine trades as itself, and the broker is asked nothing about the sign-in [56.14ms]
+(pass) a sign-in with no sign-in client whose enrollment the broker answers ENROLLMENT_NOT_LIVE is passed over, after one signed check [13.00ms]
+(pass) a sign-in with no sign-in client whose enrollment the broker answers PROOF_INVALID with not live is passed over, after one signed check [15.39ms]
+(pass) a sign-in with no sign-in client whose enrollment is live is refused as before, and nothing trades [8.26ms]
+(pass) a check the broker answers with anything but live or not live is refused naming the check, its status and its code, and never the broker's text [8.65ms]
+(pass) an enrollment check refusal does not print a sign-in's non-email person [15.84ms]
+(pass) an invalid sign-in key stops the enrollment check with a setting diagnostic [10.31ms]
+(pass) a PROOF_INVALID that does not say not live (key is not the enrolled key) is refused naming the check, and nothing trades [9.46ms]
+(pass) a PROOF_INVALID that does not say not live (iat outside 1m0s) is refused naming the check, and nothing trades [15.05ms]
+(pass) a PROOF_INVALID that does not say not live (htm/htu do not match the request) is refused naming the check, and nothing trades [18.38ms]
+(pass) a redirect (302) is no answer of the broker's, whatever its body says: the check is refused, its target is asked nothing, and nothing trades [6.69ms]
+(pass) a redirect (307) is no answer of the broker's, whatever its body says: the check is refused, its target is asked nothing, and nothing trades [6.06ms]
+(pass) a code that is not one word of the broker's form is left out of the refusal [6.14ms]
+(pass) a check that reaches no broker (ECONNREFUSED) is refused naming the check and the runtime's code, and passes nothing over [0.92ms]
+(pass) a check that reaches no broker (ConnectionRefused) is refused naming the check and the runtime's code, and passes nothing over [0.44ms]
+(pass) a check whose answer's body stalls is refused naming the timeout, not the status [2.18ms]
+(pass) a sign-in made with another client than this machine has, holding no enrollment, is passed over [9.59ms]
+(pass) control: a sign-in this machine can renew (its record names this machine's client) is the person's, and the broker is asked nothing about its enrollment [23.80ms]
+(pass) control: a sign-in this machine can renew (its record names no client) is the person's, and the broker is asked nothing about its enrollment [18.66ms]
+
+src/__tests__/signins.test.ts:
+(pass) the directory is the variable's, else the XDG state directory's, else HOME's [0.24ms]
+(pass) a directory that is not there is nobody signed in, and no error [4.94ms]
+(pass) one sign-in is the one a session acts under, read as Go wrote it [6.86ms]
+(pass) a member Go leaves out reads as empty [5.06ms]
+(pass) two sign-ins and nobody named is refused naming both, until one is named [5.19ms]
+(pass) a person named who is not signed in here is refused naming who is, never the name given [10.67ms]
+(pass) with the person trade off, no sign-in is chosen and the store is not read [9.30ms]
+(pass) a record missing a person, a refresh token or a box key is refused naming its file [9.25ms]
+(pass) a record that is no JSON is refused naming its file, and quotes none of it [4.12ms]
+(pass) only the directory's .json files that are not directories are records [3.43ms]
+(pass) a sign-in's session name is Go's SessionFor [0.30ms]
+(pass) a sign-in client is both variables or neither [2.89ms]
+(pass) an environment that names no sign-in client takes the settings file's, whole, and one that names a client reads no file [6.44ms]
+(pass) a secret file that cannot be read is refused naming the variable, never its path or the secret [2.67ms]
+(pass) an issuer that is no http or https URL is refused naming the variable alone [2.16ms]
+
+src/__tests__/machine-identities.test.ts:
+(pass) every machine identity reads the corpus's variables in order [0.75ms]
+
+src/__tests__/oauth-refusal.test.ts:
+(pass) the 4xx that name no refusal are the 408 and the 429, and no 5xx names one [0.63ms]
+
+src/__tests__/broker-code-echo.test.ts:
+(pass) a broker refusal's error code > names no part of the subject token a broker lowercased into the code [6.24ms]
+(pass) a broker refusal's error code > still shows a code the clients handle [5.42ms]
+
+src/__tests__/registration.test.ts:
+(pass) a pod trade waits for its registration however long it takes [42.48ms]
+(pass) an unregistered session is logged once, again every 30 minutes while it lasts, and once when it ends [162.65ms]
+(pass) a call past its deadline is told its session's registration is pending, and the next call takes the token once it lands [8.23ms]
+(pass) a call that joins a wait under way stops with its own signal and cuts no wait short, and a call with no deadline does not return [4.42ms]
+(pass) calls past their deadline are not kept by the trade they stopped waiting for [6.59ms]
+(pass) every other refusal stays permanent [0.42ms]
+
+src/__tests__/broker-refusal-echo.test.ts:
+(pass) a broker refusal > names no part of the subject token the broker echoes in its error_description [4.48ms]
+
+src/__tests__/trade-progress.test.ts:
+(pass) a trade still reading its identity says it has not reached the broker, never that the broker did not answer [1.27ms]
+(pass) a request that never left this machine says so, never that the broker did not answer [1.01ms]
+(pass) a request sent again for a nonce that never leaves this machine says so [0.99ms]
+(pass) an answer whose body never ends says the broker began answering, never that it did not answer [1.04ms]
+(pass) through the runtime's fetch, a request held in its TLS handshake has not left this machine [2.24ms]
+(pass) a request the broker took and did not answer says no answer came back, and when its body was read [3.78ms]
+(pass) a trade's request carries its form whole, framed by its length [2.98ms]
+
+src/__tests__/github-actions-identity.test.ts:
+(pass) asks GitHub for the audience with the request token and trades the value [51.98ms]
+(pass) asks GitHub again for every trade [11.64ms]
+(pass) a refusal names its status and nothing the answer said [3.03ms]
+(pass) follows no redirect: 301 [6.35ms]
+(pass) follows no redirect: 302 [3.74ms]
+(pass) follows no redirect: 303 [1.10ms]
+(pass) follows no redirect: 307 [5.80ms]
+(pass) follows no redirect: 308 [3.47ms]
+(pass) refuses a plain-http request URL off loopback [4.82ms]
+(pass) refuses an answer with no value [8.48ms]
+
+src/__tests__/proxy-placeholder-refusal-text.test.ts:
+(pass) the broker's refusal of a placeholder trade prints whole [0.30ms]
+(pass) control: a refusal of another wording is still withheld [0.23ms]
+
+src/__tests__/refusal-corpus.test.ts:
+(pass) the broker's refusals as it writes them > the broker's library refusal codes are shown in the public error [0.35ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. ada@example.com's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`." prints whole [0.25ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. ada@example.com's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`." prints whole [0.18ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. ada@example.com's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The Google account this token was minted for no longer holds ada@example.com: another account holds that address now, and the broker takes no sign-in of the account it replaced." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The machine login the subject token belongs to has ended." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The machine login has ended." prints whole [0.16ms]
+23 |       expect(refusal.message, code).toContain(`HTTP 400 ${code}`);
+24 |     }
+25 |   });
+26 | 
+27 |   test.each(corpus)("%p prints whole", (description) => {
+28 |     expect(isKnownBrokerRefusal(description, sent)).toBe(true);
+                                                         ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/work/test-data/tests/_tmp/1f41cc5df1e838fd6181c371ed1ed918/ws/packages/cipher-client/src/__tests__/refusal-corpus.test.ts:28:53)
+(fail) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The operator has ended the pod or the account that this trade comes from: trade from another pod, or with a token that was made since." prints whole [0.28ms]
+23 |       expect(refusal.message, code).toContain(`HTTP 400 ${code}`);
+24 |     }
+25 |   });
+26 | 
+27 |   test.each(corpus)("%p prints whole", (description) => {
+28 |     expect(isKnownBrokerRefusal(description, sent)).toBe(true);
+                                                         ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/work/test-data/tests/_tmp/1f41cc5df1e838fd6181c371ed1ed918/ws/packages/cipher-client/src/__tests__/refusal-corpus.test.ts:28:53)
+(fail) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The actor token was refused: the Google token names no issue time (iat)." prints whole [0.21ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. Another live machine login holds the key this proof was signed with. A machine makes a key of its own." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. A live read token is bound to the key this proof was signed with. Make a new key." prints whole [0.21ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The token names a project its person cannot see: DSP." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: its entry names the project DSP, which its person ada@example.com cannot see." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: its entry names no project, and its person ada@example.com is a restricted member, who sees only the projects that name them." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Dispatch could not be asked whether the token's person sees the projects it names; try again." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Dispatch could not be asked whether the token's person sees every public project; try again." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. Send envoy_member=true exactly once to ask for the word member of the token's rights." prints whole [0.19ms]
+(pass) the broker's refusals as it writes them > "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Access to a project was lost while this request was decided; try again." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The sign-in names no project, and its person ada@example.com is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as 'projects'." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. Claim 'iss' from token names no issuer this broker's exchange takes." prints whole [0.15ms]
+(pass) the broker's refusals as it writes them > "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the pod acts for ada@example.com, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. The person pods' cluster could not be asked whom this pod acts for; try again." prints whole [0.18ms]
+(pass) the broker's refusals as it writes them > "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. The pod's roster is unavailable; try again." prints whole [0.15ms]
+(pass) the broker's refusals as it writes them > "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity of ada@example.com: one of their Dispatch sign-ins, which holds it until 90 days after the last token minted under it expires. Trade under it with that sign-in, or ask under a name of your own." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity of ada@example.com: their sign-in on a machine or their machine login, which holds it until 90 days after the last token minted under it expires. Trade under it as that identity, or ask under a name of your own." prints whole [0.19ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: another person, who holds it until 90 days after the last token minted under it expires. Ask under a name of your own." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: a machine's own Google identity, which holds it until 90 days after the last token minted under it expires. Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`, or ask under a name of your own." prints whole [0.19ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: a machine's own Google identity, which holds it until 90 days after the last token minted under it expires and may not trade under it now. Ask under a name of your own." prints whole [0.18ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: a Kubernetes service account's pods, which hold it until 90 days after the last token minted under it expires. Ask under a name of your own." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: the instances of an OIDC issuer's workload account, which hold it until 90 days after the last token minted under it expires. Ask under a name of your own." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: a GitHub Actions workflow, which holds it until 90 days after the last token minted under it expires. Ask under a name of your own." prints whole [0.19ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity, which holds it until 90 days after the last token minted under it expires. Ask under a name of your own." prints whole [0.18ms]
+(pass) the broker's refusals as it writes them > "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Whether the machine this sign-in acts through may write under the session name could not be decided; try again." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "pod_session_not_registered: No registration says this pod may write under the session name 'ses_corpus'. A pod writes under a session name its deployment registered for it." prints whole [0.19ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. Refused: this pod's registration for session 'ses_corpus' is bound to another key; a role trades only for its own session." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. Refused: this pod's registration for session 'ses_corpus' was released; a pod trades only under a registration its registrar has not released." prints whole [0.19ms]
+(pass) the broker's refusals as it writes them > "session_name_not_this_registrars: The session name 'ses_corpus' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "session_name_not_this_registrars: The session name 'ses_corpus' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. A trade for the approve capability's proxy placeholder asks for the scope read, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. A person's read trade sends a DPoP-Holder proof: the box key proves the sign-in and is bound to no read token, so the token is bound to a key made for its holder." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The DPoP-Holder header binds a read token to its holder's key, and this trade does not ask for the scope read. Ask for it, or send no DPoP-Holder header." prints whole [0.19ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The DPoP-Holder proof was refused: a trade sends one, a DPoP proof of this request signed with the key it embeds, spent nowhere before." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The DPoP-Holder proof is signed with the key the DPoP proof is signed with, and the holder's key is a key of its own." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. ada@example.com's sign-in on this machine holds no launcher credential yet, and a read trade makes none. Sign in with `agent-secrets login` first." prints whole [0.19ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. ada@example.com's sign-in on this machine holds a launcher credential that has lapsed, and a read trade renews none. One ordinary trade of the sign-in renews it, as `agent-secrets` makes; then trade for read again." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true. Trade for read without the parameter." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The 'as_of' parameter names a cut, and only a trade that asks for the scope read may name one." prints whole [0.31ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The 'as_of' parameter is not an RFC 3339 time with at most six fractional digits." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The 'as_of' parameter names the zero time, which is no cut: a trade that reads the present names no cut." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The 'as_of' parameter names a time later than this trade, and a cut is a time that has passed." prints whole [0.20ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The scope 'read' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope." prints whole [0.19ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. A Dispatch sign-in is minted whole with its approved scopes and cannot trade for 'read'." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The requested scope is invalid, unknown, or malformed. A result entry's run is granted the scope results alone, and its trade may not ask for the scope read." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The requested scope is invalid, unknown, or malformed. A deploy entry's run is granted the scope deploys alone, and its trade may not ask for the scope read." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token is bound to no pod: system:serviceaccount:legion:worker presented a token bound to no pod, which proves only that the account exists." prints whole [0.19ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:worker." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the identity's entry does not name the issuer of its token: the entry of system:serviceaccount:legion:worker names the issuers ['home' 'other'], and its token is of 'third'." prints whole [0.18ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the entry fixes the session name its tokens carry: system:serviceaccount:legion:worker's tokens all name the session legion-broker, which every pod of it may use, so its pods are registered for no name." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the entry fixes the session name its tokens carry: system:serviceaccount:legion:worker's tokens all name the session example-probe or example-probe-sender, which every pod of it may use, so its pods are registered for no name." prints whole [0.18ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names an unusable session: the registration of system:serviceaccount:legion:worker names a session of 230 bytes; a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names an unusable session: the registration of system:serviceaccount:legion:worker names a session that opens legion-daemon:, which only a Legion daemon's own entry fixes, so no request names one for itself." prints whole [0.20ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: cybermonklabs/legion ran cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/main, whose job is written in cybermonklabs/actions/.github/workflows/build.yaml@refs/heads/main; an entry lists the workflow a job runs in." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no such claim: the subject token's workflow_ref example-org/other/.github/workflows/ci.yaml@refs/heads/main is not cybermonklabs/legion/<path>@refs/heads/main: its repository, the path of its workflow file and its ref." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the workflow .github/workflows/ci.yaml of cybermonklabs/legion on refs/heads/main." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: two entries list this identity: the result entries of the workflow .github/workflows/ci.yaml of cybermonklabs/legion under the ref patterns refs/heads/*, refs/heads/main all match refs/heads/main; list the workflow under patterns no ref matches two of." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: a run of cybermonklabs/legion on refs/heads/legion/INFRA-1 ran a job written in cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/legion/INFRA-1, and the result entry of that workflow takes it at refs/heads/main: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it." prints whole [0.25ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: a run of example-org/other on refs/heads/topic ran a job written in cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/main, the workflow of a result entry of cybermonklabs/legion, and a result entry takes the runs of its own repository alone." prints whole [0.18ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no such claim: the subject token's repository_id claim is not a canonical positive decimal string." prints whole [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: the subject token's repository_id does not match the deploy entry." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: the deploy entry of cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/main requires job_workflow_ref cybermonklabs/legion/.github/workflows/dispatch-record.yaml@refs/heads/main." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no such claim: the subject token's sha claim is not 40 lowercase hex characters, or 64 for a SHA-256 repository." prints whole [0.20ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no such claim: the subject token's run_id claim is not a positive decimal number a signed 64-bit integer holds." prints whole [0.20ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no such claim: the subject token carries no email claim, so it names no account (ask for it with format=full)." prints whole [0.91ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the Google account builder@legion-prod.iam.gserviceaccount.com." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token's email address is not verified: builder@legion-prod.iam.gserviceaccount.com presented a token whose email_verified is not true." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: a token that names no person names no project: builder@legion-prod.iam.gserviceaccount.com is the service builder and names no person, and the request named DSP INFRA." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: a token that names no person names no project: system:serviceaccount:legion:worker reads as the service builder and names no person, and the request named DSP INFRA." prints whole [0.15ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no Compute Engine claims: builder@legion-prod.iam.gserviceaccount.com presented a token carrying no Compute Engine identity, and its entry takes machines of the project legion-prod named worker-*." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the machine is not one the entry allows: builder@legion-prod.iam.gserviceaccount.com presented a token minted in the project other-project, and its entry takes machines of legion-prod." prints whole [0.15ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the machine is not one the entry allows: builder@legion-prod.iam.gserviceaccount.com presented a token minted on the instance box-1, and its entry takes the names worker-*." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the person's token came with no machine acting for them: a person signs in on a machine, so the machine's own Google identity token is presented as the actor token (urn:envoy:params:oauth:token-type:machine-google-identity)." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no such claim: the actor token carries no email claim, so it names no machine (ask for it with format=full)." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the Google account builder@legion-prod.iam.gserviceaccount.com, which the actor token names as the machine." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token's email address is not verified: the machine builder@legion-prod.iam.gserviceaccount.com presented an actor token whose email_verified is not true." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no such claim: the subject token carries no sub claim, so it names no person." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no such claim: the subject token carries no email claim of an address's shape, so it names no person." prints whole [0.15ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the person's Google account is not in the sign-in domain: ada@example.com signed in, and this broker takes the Google Workspace domain BROKER_SIGNIN_DOMAIN names; sign in again with `agent-secrets login` as an account of that domain." prints whole [0.15ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no such claim: the subject token names no machine credential id, so it is not a machine login's token." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no such claim: the machine credential records no approver to act for." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names a session the entry does not fix: system:serviceaccount:legion:worker's tokens name the session legion-broker." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names a session the entry does not fix: system:serviceaccount:legion:worker's tokens name the session example-probe or example-probe-sender or example-probe-native." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names a session the entry does not fix: cybermonklabs/legion/.github/workflows/ci.yaml's tokens name the session ci-results:cybermonklabs/legion/.github/workflows/ci.yaml." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names no session and the entry fixes several: system:serviceaccount:legion:worker's tokens name the session example-probe or example-probe=sender,1." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names no session and the entry fixes none: system:serviceaccount:legion:worker is listed with no session of its own, so the request names one." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names no session and the entry fixes none: cybermonklabs/legion/.github/workflows/ci.yaml is listed with no session of its own, so the request names one." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names no session and the entry fixes none: system:serviceaccount:legion:worker is the account of a person's pod, whose token writes under the session its trade names, and this trade names none." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names an unusable session: builder@legion-prod.iam.gserviceaccount.com named a session of 230 bytes; a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names an unusable session: cybermonklabs/legion/.github/workflows/ci.yaml named a session of 230 bytes; a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names an unusable session: builder@legion-prod.iam.gserviceaccount.com named a session that opens legion-daemon:, which only a Legion daemon's own entry fixes, so no request names one for itself." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names an unusable session: cybermonklabs/legion/.github/workflows/ci.yaml named a session that opens legion-daemon:, which only a Legion daemon's own entry fixes, so no request names one for itself." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no such claim: the subject token carries no repository claim." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the subject token carries no such claim: the subject token's sub claim is not a non-empty string." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names projects other than the one its entry gives: system:serviceaccount:legion:worker's entry names no project, and the request named DSP INFRA." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names projects other than the one its entry gives: cybermonklabs/legion/.github/workflows/ci.yaml writes the project DSP that its entry names, and the request named INFRA." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names projects other than the one its entry gives: system:serviceaccount:legion:worker's entry gives its token the projects public,DSP,OPS, and the request named PUB, which that list does not name." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names projects other than the one its entry gives: cybermonklabs/legion/.github/workflows/ci.yaml's entry gives its token the projects DSP, and the request named PUB, which that list does not name." prints whole [0.15ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: a restricted member's machine login names exactly one project: ada@example.com is a restricted member, who sees only the projects that name them, and the trade asked for 2; set AGENT_SECRETS_PROJECTS to the one project this session works on." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the machine login's approver is of no member kind the decision was told: ada@example.com's machine login was decided with member kind 0." prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: a restricted member's Dispatch sign-in is given no token: ada@example.com is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead." prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the subject token was not minted for legion-broker, which is the audience this broker accepts from https://kubernetes.default.svc." prints whole [0.14ms]
+23 |       expect(refusal.message, code).toContain(`HTTP 400 ${code}`);
+24 |     }
+25 |   });
+26 | 
+27 |   test.each(corpus)("%p prints whole", (description) => {
+28 |     expect(isKnownBrokerRefusal(description, sent)).toBe(true);
+                                                         ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/work/test-data/tests/_tmp/1f41cc5df1e838fd6181c371ed1ed918/ws/packages/cipher-client/src/__tests__/refusal-corpus.test.ts:28:53)
+(fail) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the Google token names no issue time (iat)." prints whole [0.21ms]
+23 |       expect(refusal.message, code).toContain(`HTTP 400 ${code}`);
+24 |     }
+25 |   });
+26 | 
+27 |   test.each(corpus)("%p prints whole", (description) => {
+28 |     expect(isKnownBrokerRefusal(description, sent)).toBe(true);
+                                                         ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/work/test-data/tests/_tmp/1f41cc5df1e838fd6181c371ed1ed918/ws/packages/cipher-client/src/__tests__/refusal-corpus.test.ts:28:53)
+(fail) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the Google token names no expiry (exp)." prints whole [0.18ms]
+23 |       expect(refusal.message, code).toContain(`HTTP 400 ${code}`);
+24 |     }
+25 |   });
+26 | 
+27 |   test.each(corpus)("%p prints whole", (description) => {
+28 |     expect(isKnownBrokerRefusal(description, sent)).toBe(true);
+                                                         ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/work/test-data/tests/_tmp/1f41cc5df1e838fd6181c371ed1ed918/ws/packages/cipher-client/src/__tests__/refusal-corpus.test.ts:28:53)
+(fail) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the Google token's issue time (iat) is still to come." prints whole [0.17ms]
+23 |       expect(refusal.message, code).toContain(`HTTP 400 ${code}`);
+24 |     }
+25 |   });
+26 | 
+27 |   test.each(corpus)("%p prints whole", (description) => {
+28 |     expect(isKnownBrokerRefusal(description, sent)).toBe(true);
+                                                         ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/work/test-data/tests/_tmp/1f41cc5df1e838fd6181c371ed1ed918/ws/packages/cipher-client/src/__tests__/refusal-corpus.test.ts:28:53)
+(fail) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the Google token lives 1h35m0s from its issue, and Google issues tokens for 1h0m0s at most." prints whole [0.16ms]
+(pass) the broker's refusals as it writes them > "RATE_LIMITED: too many token requests; try again later" prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off" prints whole [0.15ms]
+(pass) the broker's refusals as it writes them > "SCOPE_INVALID: a device login names exactly one scope, machine or dispatch" prints whole [0.12ms]
+(pass) the broker's refusals as it writes them > "SCOPE_NOT_CONSENTABLE: the scope \"approve\" is not consentable; a Dispatch sign-in may approve only person, p0, issue-create" prints whole [0.13ms]
+(pass) the broker's refusals as it writes them > "ACTIONS_ON_MACHINE_LOGIN: a machine login's launcher_credential detail carries no actions member, not even an empty list" prints whole [0.14ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. ada@example.com's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`." with a token in its slot is withheld [0.29ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. ada@example.com's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`." with a token in its slot is withheld [0.21ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. ada@example.com's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`." with a token in its slot is withheld [0.18ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The Google account this token was minted for no longer holds ada@example.com: another account holds that address now, and the broker takes no sign-in of the account it replaced." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: its entry names the project DSP, which its person ada@example.com cannot see." with a token in its slot is withheld [0.19ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: its entry names no project, and its person ada@example.com is a restricted member, who sees only the projects that name them." with a token in its slot is withheld [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The sign-in names no project, and its person ada@example.com is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as 'projects'." with a token in its slot is withheld [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the pod acts for ada@example.com, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity of ada@example.com: one of their Dispatch sign-ins, which holds it until 90 days after the last token minted under it expires. Trade under it with that sign-in, or ask under a name of your own." with a token in its slot is withheld [0.21ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity of ada@example.com: their sign-in on a machine or their machine login, which holds it until 90 days after the last token minted under it expires. Trade under it as that identity, or ask under a name of your own." with a token in its slot is withheld [0.18ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: another person, who holds it until 90 days after the last token minted under it expires. Ask under a name of your own." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: a machine's own Google identity, which holds it until 90 days after the last token minted under it expires. Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`, or ask under a name of your own." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: a machine's own Google identity, which holds it until 90 days after the last token minted under it expires and may not trade under it now. Ask under a name of your own." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: a Kubernetes service account's pods, which hold it until 90 days after the last token minted under it expires. Ask under a name of your own." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: the instances of an OIDC issuer's workload account, which hold it until 90 days after the last token minted under it expires. Ask under a name of your own." with a token in its slot is withheld [0.18ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: a GitHub Actions workflow, which holds it until 90 days after the last token minted under it expires. Ask under a name of your own." with a token in its slot is withheld [0.18ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity, which holds it until 90 days after the last token minted under it expires. Ask under a name of your own." with a token in its slot is withheld [0.17ms]
+(pass) the broker's refusals as it writes them > "pod_session_not_registered: No registration says this pod may write under the session name 'ses_corpus'. A pod writes under a session name its deployment registered for it." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. Refused: this pod's registration for session 'ses_corpus' is bound to another key; a role trades only for its own session." with a token in its slot is withheld [0.15ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. Refused: this pod's registration for session 'ses_corpus' was released; a pod trades only under a registration its registrar has not released." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > "session_name_not_this_registrars: The session name 'ses_corpus' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds." with a token in its slot is withheld [0.18ms]
+(pass) the broker's refusals as it writes them > "session_name_not_this_registrars: The session name 'ses_corpus' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. ada@example.com's sign-in on this machine holds no launcher credential yet, and a read trade makes none. Sign in with `agent-secrets login` first." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. ada@example.com's sign-in on this machine holds a launcher credential that has lapsed, and a read trade renews none. One ordinary trade of the sign-in renews it, as `agent-secrets` makes; then trade for read again." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the person's Google account is not in the sign-in domain: ada@example.com signed in, and this broker takes the Google Workspace domain BROKER_SIGNIN_DOMAIN names; sign in again with `agent-secrets login` as an account of that domain." with a token in its slot is withheld [0.17ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: a restricted member's machine login names exactly one project: ada@example.com is a restricted member, who sees only the projects that name them, and the trade asked for 2; set AGENT_SECRETS_PROJECTS to the one project this session works on." with a token in its slot is withheld [0.19ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the machine login's approver is of no member kind the decision was told: ada@example.com's machine login was decided with member kind 0." with a token in its slot is withheld [0.19ms]
+(pass) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: a restricted member's Dispatch sign-in is given no token: ada@example.com is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead." with a token in its slot is withheld [0.16ms]
+(pass) the broker's refusals as it writes them > an earlier broker's held-name refusal prints whole [0.33ms]
+(pass) the broker's refusals as it writes them > a policy refusal of another wording, with the token cut every 9 characters, is withheld [0.19ms]
+(pass) the broker's refusals as it writes them > a policy refusal of another wording, with the token hex, is withheld [0.20ms]
+(pass) the broker's refusals as it writes them > a policy refusal of another wording, with the token reversed, is withheld [0.14ms]
+
+src/__tests__/person-route.test.ts:
+(pass) with a sign-in, the trade is the person's: their subject, the machine's actor, no launcher_credential, the caller's session [29.83ms]
+(pass) a person's trade names the projects AGENT_SECRETS_PROJECTS lists, sorted, and names none when it lists none [25.48ms]
+(pass) a restricted member's trade that names no project fails for good and says what to set, and with a project the same sign-in trades at once [52.72ms]
+(pass) with no session of its own, the person trades under the sign-in's name, never AGENT_SECRETS_SESSION [36.39ms]
+(pass) the person's proof carries the box key's public JWK, the key the broker bound the sign-in to [15.13ms]
+(pass) a person's read trade asks for scope read, sends no launcher_credential and reads an answer with no credential_id [18.07ms]
+(pass) a person's read trade signs its DPoP proof with the box key, sends a DPoP-Holder proof with a key of its own, and signs every later proof with that key [38.17ms]
+(pass) a trade that asks for no scope sends no scope, no cut and no holder proof [34.41ms]
+(pass) with no sign-in, the client is the machine's own: launcher_credential=false, tradeSession and a fresh key [27.19ms]
+(pass) a sign-in with no sign-in client configured, whose enrollment is live, is refused naming both variables and where to set them, in fixed words, and nothing trades [22.60ms]
+(pass) a sign-in client the environment leaves out is the machine's settings file's, as agent-secrets reads it, and the person trades [20.89ms]
+(pass) a sign-in client configured by half is refused, and nothing trades [12.56ms]
+(pass) two sign-ins with nobody named are refused naming AGENT_SECRETS_PERSON, and nothing trades [28.24ms]
+(pass) a box key that does not import is refused naming whose key it is, and nothing trades [20.47ms]
+(pass) a sign-in made with another client than the configured one, whose enrollment is live, is refused, and nothing trades [11.72ms]
+(pass) a sign-in record that cannot be read is refused rather than passed over, and nothing trades [17.22ms]
+(pass) with PERSON_SIGNIN_TRADE=off, a machine with a sign-in trades itself: its own subject, no actor, tradeSession and a key of its own [18.08ms]
+(pass) with PERSON_SIGNIN_TRADE=off, a store that refuses the person's trade refuses nothing: two sign-ins and nobody named, or a record that cannot be read [23.44ms]
+(pass) a PERSON_SIGNIN_TRADE that is neither off nor blank is refused naming the variable and its cure, never its value, and nothing trades [12.44ms]
+(pass) a blank PERSON_SIGNIN_TRADE is unset: the person signed in here is traded as before [19.69ms]
+
+src/__tests__/proxy-placeholder.test.ts:
+(pass) a sign-in is traded for the proxy placeholder and how the session reaches the proxy [18.91ms]
+(pass) the proxy password is read independently of the application placeholder and held for redaction [3.37ms]
+(pass) an answer that is not a proxy placeholder is refused and never handed out [102.49ms]
+(pass) a broker's refusal of the placeholder trade is thrown as the trade's refusal [4.53ms]
+(pass) Retry-After: a placeholder answered 503 asking 5 s is traded again after 5 s [3.76ms]
+(pass) Retry-After: with no signal, a broker that answers 503 every time fails within 2 minutes naming the outage [21.78ms]
+(pass) Retry-After: with a signal, the wait ends when the signal does [4.84ms]
+
+src/__tests__/deploy-entry-refusal-text.test.ts:
+(pass) the deploy identity refusals print whole [0.28ms]
+(pass) control: the deploy recorder refusal cannot print arbitrary text [0.16ms]
+(pass) the read refusal of a result entry's and a deploy entry's trade prints whole [0.19ms]
+
+src/__tests__/refusal-description.test.ts:
+(pass) an error_description that is a number is a refusal with no text [2.24ms]
+(pass) an error_description that is an object is a refusal with no text [4.40ms]
+(pass) an error_description that is a list is a refusal with no text [1.80ms]
+(pass) an error_description that is null is a refusal with no text [2.25ms]
+
+src/__tests__/sources.test.ts:
+(pass) a projected token is read from its file at every read, trimmed [3.87ms]
+(pass) a projected token file that is missing or empty is an error naming its variable, never an empty token [5.76ms]
+(pass) each token-file identity reads its file at every read and sends its own type [4.28ms]
+(pass) an oidc token file that is missing or empty is an error naming its variable, never a service-account token [3.80ms]
+(pass) a token pasted into the token file's variable is named in no error [0.72ms]
+(pass) a machine's identity token is asked for with format=full, the audience and the header [3.92ms]
+(pass) a metadata server that refuses is an error naming the variable that names it [2.72ms]
+(pass) a metadata host, a host that resolves nowhere, is named in no error [4.35ms]
+(pass) a metadata host, a host with a user part, is named in no error [2.24ms]
+(pass) no proxy variable can take the identity token [10.18ms]
+(pass) a machine's identity names GCE_METADATA_HOST only while it is set [0.36ms]
+(pass) a machine's identity names an audience that is no clean URL by its variable, never its value [0.32ms]
+
+src/__tests__/environment.test.ts:
+(pass) a machine that names no identity trades nothing, and that is no error [0.37ms]
+(pass) an identity named with its variables missing is refused naming them [0.37ms]
+(pass) github-actions names its variables, never the URL or the token [0.31ms]
+(pass) invalid AGENT_SECRETS_URL case 0 names the variable alone [4.83ms]
+(pass) invalid AGENT_SECRETS_URL case 1 names the variable alone [4.56ms]
+(pass) invalid AGENT_SECRETS_URL case 2 names the variable alone [4.27ms]
+(pass) a machine's client this factory builds asks the broker for no launcher credential [12.25ms]
+(pass) a kubernetes role trades with its own agent-secrets key, sending urn:envoy:params:oauth:token-type:kubernetes-service-account [12.64ms]
+(pass) a oidc role trades with its own agent-secrets key, sending urn:ietf:params:oauth:token-type:jwt [15.75ms]
+(pass) a role key that cannot be read or parsed refuses the trade, naming AGENT_SECRETS_KEY_DIR and not the path [16.05ms]
+(pass) the projects a person's trade names are AGENT_SECRETS_PROJECTS, read by the broker's grammar [0.58ms]
+(pass) the session a trade writes under is the caller's own, and the variable's where it has none [0.25ms]
+(pass) a process that turns the person trade off is refused a device login's trade [23.62ms]
+(pass) device-login is an identity of its own, named with its variables [0.52ms]
+(pass) a caller acting as no session trades under the session variable, else the login's own name [52.69ms]
+(pass) a device login's read trade asks for read and its cut, proved with the login's key beside a holder key of its own [52.14ms]
+(pass) a device login takes an http broker on this machine's loopback alone [3.81ms]
+
+src/__tests__/mail-path.test.ts:
+(pass) a trade without the path options sends the body and the client headers of before [3.85ms]
+(pass) replaced sessions go with each trade until an admission [9.94ms]
+(pass) a program that names its paths asks for the word member [6.22ms]
+(pass) only the newest sixteen replaced sessions are named [9.22ms]
+(pass) a placeholder trade names no path and no replaced session [3.37ms]
+(pass) a token to try again is asked for each half minute until the problem is gone [6.84ms]
+(pass) a trade that failed for a token to try again is made again a half minute later [16.90ms]
+(pass) a token of another list whose answer says "access projects" names "projects access" [8.97ms]
+(pass) a token of another list whose answer says "projects words\nof a newer broker" names "projects" [5.66ms]
+(pass) a token of another list whose answer says "words\nof a newer broker" names "" [6.06ms]
+(pass) a token of another list names what differs, and is traded again at its half-life alone [3.22ms]
+(pass) an answer whose envoy_sends is "own" says so [8.14ms]
+(pass) an answer whose envoy_sends is undefined says so [11.69ms]
+(pass) an answer whose envoy_path is malformed is no token: 7 [6.95ms]
+(pass) an answer whose envoy_path_problem is malformed is no token: 7 [2.72ms]
+(pass) an answer whose envoy_list_differs is malformed is no token: 7 [1.82ms]
+(pass) an answer whose envoy_sends is malformed is no token: true [5.99ms]
+(pass) an answer whose envoy_path_place is malformed is no token: "1" [2.85ms]
+(pass) an answer whose envoy_path_place is malformed is no token: -1 [3.62ms]
+(pass) a token file hands on the path and its problem: an older file [6.80ms]
+(pass) a token file hands on the path and its problem: a path [6.38ms]
+(pass) a token file hands on the path and its problem: the path of a session that never moved [10.69ms]
+(pass) a token file hands on the path and its problem: the path of a session that moved there and back [2.69ms]
+(pass) a token file hands on the path and its problem: a path and a problem [4.63ms]
+(pass) a token file hands on the path and its problem: another list [3.33ms]
+(pass) a token file hands on the path and its problem: another list in words that are not known [2.68ms]
+(pass) a token file hands on the path and its problem: a problem alone [4.77ms]
+(pass) a token file hands on the path and its problem: own sends [5.02ms]
+(pass) a token file hands on the path and its problem: a path that is no text [3.41ms]
+(pass) a token file hands on the path and its problem: a problem that is no text [4.78ms]
+(pass) a token file hands on the path and its problem: differences that are no text [5.92ms]
+(pass) a token file hands on the path and its problem: a word on sends that is no text [7.08ms]
+(pass) a token file hands on the path and its problem: a place that is no count [10.95ms]
+(pass) a token file hands on the path and its problem: a place below 0 [10.95ms]
+
+src/__tests__/person-identity.test.ts:
+(pass) each read refreshes once, with the client in the form, and answers the person's ID token [8.47ms]
+(pass) an answer with no ID token is an error [14.11ms]
+(pass) a refresh token the issuer no longer honours ends the sign-in, naming agent-secrets login [6.55ms]
+(pass) an ended sign-in whose person is no address keeps the person nowhere a printer reads [0.27ms]
+(pass) an issuer's refusal prints its status and code, never the text that echoes what it was sent [4.04ms]
+(pass) an issuer with user info is named by its variable alone, in its text and its cause [7.39ms]
+(pass) an issuer that is down is an ordinary error, and the next read asks again [5.80ms]
+(pass) an issuer's 400 naming invalid_grant ends the sign-in: true [6.03ms]
+(pass) an issuer's 401 naming invalid_grant ends the sign-in: true [2.70ms]
+(pass) an issuer's 403 naming invalid_grant ends the sign-in: false [2.55ms]
+(pass) an issuer's 429 naming invalid_grant ends the sign-in: false [2.72ms]
+(pass) an issuer's 500 naming invalid_grant ends the sign-in: false [2.45ms]
+(pass) an issuer's 503 naming invalid_grant ends the sign-in: false [5.45ms]
+(pass) a discovery that failed is not kept: the next read asks the issuer again [5.81ms]
+(pass) a record made with another sign-in client is refused before any request [2.70ms]
+
+src/__tests__/box-key.test.ts:
+(pass) an agent box's machine trade > proves the key its person's launcher enrolled, the key.pem in AGENT_SECRETS_KEY_DIR [15.97ms]
+(pass) an agent box's machine trade > with no file of a launcher's in AGENT_SECRETS_KEY_DIR proves a key of each client's own [25.05ms]
+(pass) an agent box's machine trade > while its launcher's enrollment.pending is fresh, waits for the key.pem and the enrollment the launcher writes [12.51ms]
+(pass) an agent box's machine trade > with no fresh enrollment.pending, does not wait [11.85ms]
+(pass) an agent box's machine trade > a launcher's enrollment that did not finish refuses the trade, proving no key of its own [27.49ms]
+(pass) an agent box's machine trade > an enrollment that fails while the client waits on a fresh enrollment.pending refuses the trade [11.23ms]
+(pass) an agent box's machine trade > a person's sign-in on the box does not trade in place of an enrollment that did not finish [19.91ms]
+(pass) an agent box's machine trade > a wait that runs out with enrollment.pending still fresh refuses the client, naming what is missing [14.28ms]
+(pass) an agent box's machine trade > another machine identity beside a key.pem proves a key of its own [7.09ms]
+(pass) an agent box's machine trade > a key.pem that cannot be read or parsed refuses the trade, naming AGENT_SECRETS_KEY_DIR and not the path [11.54ms]
+
+src/__tests__/held-tokens.test.ts:
+(pass) a trade holds its tokens an hour past their lapse, not for the process's life [7.73ms]
+(pass) the retry loop's own log goes through the scrub where no caller replaces it [18.46ms]
+
+src/__tests__/retry-loop.test.ts:
+(pass) pending, then granted: traded again on the short schedule, said once, and once more when the token lands [1.96ms]
+(pass) B1: pending, then a broker that never answers: each trade times out and is traded again, with a line at each wait [2.16ms]
+(pass) B2: pending, then a 503, then granted: the 503 is traded again, and the caller takes the token [0.95ms]
+(pass) B3: the broker cannot ask Dispatch a member kind through a 57 s restart of Dispatch, then grants: traded again with no person's action, and the caller takes the token [1.05ms]
+(pass) refused: the loop ends at once, and a call before the next slot is told the same with no trade [0.83ms]
+(pass) connect refused twice, then granted: each refused connection is a trade, and the wait doubles [2.30ms]
+(pass) never answers: the trade ends at its own timeout, and each caller is told what it waited for [1.14ms]
+(pass) B3: seven callers during a pending wait, a NATS reconnect's every 2 s, wake nothing [4.43ms]
+(pass) a registration that lands just after a trade at the cap is traded for within one capped wait, 30 s [1.81ms]
+(pass) inside the renewal window, a caller whose deadline ends before the loop's first trade answers takes the live token in hand [1.94ms]
+(pass) after close, a waiting caller is told the client is closed, and nothing is traded again [1.03ms]
+(pass) after close, a fail-fast caller behind a failed trade is told the client is closed, not that it is retried [0.73ms]
+(pass) fail-fast: a caller behind a refused connection is told at once, and a wait-for-ready caller waits on [4.03ms]
+(pass) fail-fast: a caller behind a 503 is told at once, and a pending registration still waits within its deadline [1.07ms]
+(pass) Retry-After: a trade answered 503 asking 45 s trades again no sooner than 45 s [2.58ms]
+(pass) Retry-After: a trade answered 503 asking 5 s trades at its own 15 s step [0.89ms]
+(pass) Retry-After: a trade answered 503 asking 90 s waits 60 s [0.88ms]
+
+src/__tests__/authority.test.ts:
+(pass) a session builds its send subject from its sign-in's answer alone [22.06ms]
+(pass) an answer without a sound authority still gives its token [26.61ms]
+(pass) a renewed token brings its own authority, and the earlier one keeps its own [6.14ms]
+
+src/__tests__/refusal-printed.test.ts:
+(pass) a refusal echoing the subject token prints none of it through console.warn [49.51ms]
+(pass) a refusal echoing the subject token, thrown and uncaught, prints none of it [34.89ms]
+
+src/__tests__/released-registration-refusal.test.ts:
+(pass) the refusal of a released registration prints whole, and no trade cures it [6.99ms]
+(pass) the same refusal naming a session the trade did not send is withheld [3.76ms]
+
+src/__tests__/membership-held.test.ts:
+(pass) membership_held is not a final refusal [9.34ms]
+(pass) membership_held answers the token in hand while it is live [12.33ms]
+(pass) each wording of membership_held prints whole for the person the trade names [0.31ms]
+
+src/__tests__/settings-file.test.ts:
+(pass) reads every setting recognized by the shared settings contract [6.02ms]
+(pass) no HOME, or no file under it, is no settings and no refusal [3.84ms]
+(pass) KEY=value lines, comments and blank lines, each read as it stands [5.61ms]
+(pass) refuses a settings file with missing separator without printing its contents [5.30ms]
+(pass) refuses a settings file with unknown key without printing its contents [5.70ms]
+(pass) refuses a settings file with test-only setting without printing its contents [5.35ms]
+(pass) refuses a settings file with unsupported byte-order mark without printing its contents [11.88ms]
+(pass) refuses a settings file with overlong line without printing its contents [6.01ms]
+(pass) Go's white space, U+0085 among it, is taken off a line, its key and its value [7.81ms]
+(pass) a line's length is its bytes in the file, before they are read as UTF-8 [16.08ms]
+(pass) refuses a settings file with writable mode 400 [3.46ms]
+(pass) refuses a settings file with writable mode 386 [5.82ms]
+(pass) reads a settings file others may read but cannot write [7.45ms]
+(pass) refuses a directory in place of the settings file [7.80ms]
+
+src/__tests__/wire.test.ts:
+(pass) the wire corpus holds this client [212.21ms]
+
+src/__tests__/dpop.test.ts:
+(pass) a token endpoint proof carries jti, htm, htu and iat, and nothing else [0.67ms]
+(pass) the proof's embedded key is the public half alone, and signs the proof [4.87ms]
+(pass) a query and a fragment are no part of the target URI [0.33ms]
+(pass) user info is no part of the target URI, so a URL's password never reaches a proof [0.43ms]
+(pass) each proof carries a jti of its own [0.32ms]
+(pass) a request presenting an access token names it in ath, and only then [0.45ms]
+(pass) the server's nonce is carried once it has sent one [0.29ms]
+(pass) a box key's proof verifies with the public key its own header carries [1.35ms]
+(pass) a box key's public JWK is the key's own public half, and carries no private member [0.34ms]
+(pass) a box key that is not P-256 is refused, naming whose it is [1.25ms]
+(pass) a box key that does not parse, as a body that is no key, is refused naming none of it [0.33ms]
+(pass) a box key that does not parse, as no PEM at all, is refused naming none of it [0.17ms]
+(pass) connectionProof verifies with jose [5.97ms]
+(pass) an imported box key's connection proof verifies [6.43ms]
+(pass) connectionProof refuses a connection with no token or no nonce, naming which [0.34ms]
+(pass) the Go signer's committed connection proof verifies with jose [0.93ms]
+(pass) the committed TypeScript connection proof is this signer's, and verifies [4.03ms]
+
+src/__tests__/renewal-stall.test.ts:
+(pass) a stall shorter than half the token's life, from the renewal on, leaves every caller a live token [16.15ms]
+(pass) a stall that holds most of the second half, ending with room for a trade, still leaves every caller a live token [15.76ms]
+(pass) a renewal that starts late, at its first caller, still lands before the token lapses [7.26ms]
+(pass) the control: the same stall from a renewal 300 s before the expiry lapses the token [12.24ms]
+
+src/__tests__/session-name-not-this-registrars.test.ts:
+(pass) the refusal of a session name another daemon holds prints whole, and no trade cures it [7.43ms]
+(pass) the refusal of a session name bound to no daemon prints whole, and no trade cures it [4.15ms]
+(pass) the same refusal naming a session the trade did not send is withheld [5.37ms]
+
+6 tests failed:
+(fail) the broker's refusals as it writes them > "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The operator has ended the pod or the account that this trade comes from: trade from another pod, or with a token that was made since." prints whole [0.28ms]
+(fail) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The actor token was refused: the Google token names no issue time (iat)." prints whole [0.21ms]
+(fail) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the Google token names no issue time (iat)." prints whole [0.21ms]
+(fail) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the Google token names no expiry (exp)." prints whole [0.18ms]
+(fail) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the Google token's issue time (iat) is still to come." prints whole [0.17ms]
+(fail) the broker's refusals as it writes them > "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the Google token lives 1h35m0s from its issue, and Google issues tokens for 1h0m0s at most." prints whole [0.16ms]
+
+ 476 pass
+ 6 fail
+ 4129 expect() calls
+Ran 482 tests across 36 files. [3.98s]

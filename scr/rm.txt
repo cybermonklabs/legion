@@ -1,0 +1,34 @@
+=== RUN   TestRealMailService_ConfirmsAMessageThatCameLiveAndOneByAPage
+=== PAUSE TestRealMailService_ConfirmsAMessageThatCameLiveAndOneByAPage
+=== NAME  
+=== RUN   TestRealMailService_PassesARefusedMessageAndTellsItsSender
+=== PAUSE TestRealMailService_PassesARefusedMessageAndTellsItsSender
+=== NAME  
+=== RUN   TestRealMailService_GivesANewSessionTheRestOfTheOldOnesMail
+=== PAUSE TestRealMailService_GivesANewSessionTheRestOfTheOldOnesMail
+=== NAME  
+=== RUN   TestRealMailService_TakesAProjectAwayAndBringsItsMailAgain
+=== PAUSE TestRealMailService_TakesAProjectAwayAndBringsItsMailAgain
+=== NAME  
+=== RUN   TestRealMailService_ShowsMailThatIsGivenAgainWithItsTime
+=== PAUSE TestRealMailService_ShowsMailThatIsGivenAgainWithItsTime
+=== NAME  
+=== CONT  TestRealMailService_ConfirmsAMessageThatCameLiveAndOneByAPage
+    real_mail_service_live_test.go:658: testnats: the cluster's stores are in memory, in /dev/shm/testnats-owned-2139847451
+=== CONT  TestRealMailService_ShowsMailThatIsGivenAgainWithItsTime
+    real_mail_service_live_test.go:885: testnats: the cluster's stores are in memory, in /dev/shm/testnats-owned-562537975
+=== CONT  TestRealMailService_GivesANewSessionTheRestOfTheOldOnesMail
+    real_mail_service_live_test.go:749: testnats: the cluster's stores are in memory, in /dev/shm/testnats-owned-4120184268
+    real_mail_service_live_test.go:749: put _read_service in envoy_presence: publish to $KV.envoy_presence._read_service: nats: no responders available for request
+--- FAIL: TestRealMailService_GivesANewSessionTheRestOfTheOldOnesMail (3.22s)
+=== CONT  TestRealMailService_TakesAProjectAwayAndBringsItsMailAgain
+    real_mail_service_live_test.go:808: testnats: the cluster's stores are in memory, in /dev/shm/testnats-owned-2905588548
+--- PASS: TestRealMailService_ShowsMailThatIsGivenAgainWithItsTime (4.38s)
+=== CONT  TestRealMailService_PassesARefusedMessageAndTellsItsSender
+    real_mail_service_live_test.go:705: testnats: the cluster's stores are in memory, in /dev/shm/testnats-owned-3248331956
+--- PASS: TestRealMailService_ConfirmsAMessageThatCameLiveAndOneByAPage (6.73s)
+--- PASS: TestRealMailService_PassesARefusedMessageAndTellsItsSender (3.29s)
+--- PASS: TestRealMailService_TakesAProjectAwayAndBringsItsMailAgain (8.96s)
+FAIL
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # commit-own.sh "<subject>": commits everything in own-sends/packages and pushes it to scratch/INFRA-9025-own-sends
-set -euo pipefail; cd /legion/scratch/tmp/own-sends
+set -euo pipefail; case "$1" in -*) echo 'usage: give a subject' >&2; exit 2;; esac; cd /legion/scratch/tmp/own-sends
 export GIT_AUTHOR_NAME='legion-implementer[bot]' GIT_AUTHOR_EMAIL='343353655+legion-implementer[bot]@users.noreply.github.com'; export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 git add -A packages; git diff --cached --quiet || git commit -q -m "$1
 

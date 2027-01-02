@@ -1,0 +1,198 @@
+######## outbox/backlog_claims_test.go
+diff --git a/packages/envoy/internal/dispatch/outbox/backlog_claims_test.go b/packages/envoy/internal/dispatch/outbox/backlog_claims_test.go
+index 1e80b7fe765..a7c72860353 100644
+--- a/packages/envoy/internal/dispatch/outbox/backlog_claims_test.go
++++ b/packages/envoy/internal/dispatch/outbox/backlog_claims_test.go
+@@ -57,3 +57,3 @@ func TestAMentionCopyStillNeedsTheOtherHoldersSession(t *testing.T) {
+ 	comment := seedThreadComment(t, database, "T-1", "", author, nil)
+-	event := appendCommentEvent(t, database, events.NewBroker().RecordRecipients(), "comment.created", author, model.Comment{ID: comment}, roleHolder)
++	event := appendCommentEvent(t, database, events.NewBroker(), "comment.created", author, model.Comment{ID: comment}, roleHolder)
+ 	if !event.Notify {
+@@ -102,3 +102,3 @@ func TestTheBacklogCountsACopyWaitingOnARefusedRoleMention(t *testing.T) {
+ 	comment := seedThreadComment(t, database, "T-1", "", backlogAlice, nil)
+-	event := appendCommentEvent(t, database, events.NewBroker().RecordRecipients(), "comment.created", backlogAlice, model.Comment{
++	event := appendCommentEvent(t, database, events.NewBroker(), "comment.created", backlogAlice, model.Comment{
+ 		ID: comment, Mentions: []model.Mention{{Target: target, Delivery: "steer"}},
+######## outbox/delivery_intents_old_hold_compat_test.go
+diff --git a/packages/envoy/internal/dispatch/outbox/delivery_intents_old_hold_compat_test.go b/packages/envoy/internal/dispatch/outbox/delivery_intents_old_hold_compat_test.go
+index ede184b336b..498fb1ec65a 100644
+--- a/packages/envoy/internal/dispatch/outbox/delivery_intents_old_hold_compat_test.go
++++ b/packages/envoy/internal/dispatch/outbox/delivery_intents_old_hold_compat_test.go
+@@ -152,4 +152,2 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
+ 	}
+-	// The base's sweep reads the owed predicate and its bound send takes a free attempt's claim.
+-	// This models those two steps, then the sender stops after the HTTP send and before settle.
+ 	tag, err = database.Pool.Exec(ctx, `
+@@ -296,5 +294,2 @@ func oldHoldSend(t *testing.T, endpoint, session, body, key string) {
+ 
+-// oldHoldListener substitutes only the listener's HTTP/registry. Each send is published to the
+-// real stream with the message ID used by AgentSendEnvelope and PublishAckByKeyOn; its response
+-// reflects JetStream's actual duplicate acknowledgement. Neither branch decides copies itself.
+ func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStreamContext) string {
+######## outbox/delivery_state_test.go
+diff --git a/packages/envoy/internal/dispatch/outbox/delivery_state_test.go b/packages/envoy/internal/dispatch/outbox/delivery_state_test.go
+index f61e6d79e17..899f70b165a 100644
+--- a/packages/envoy/internal/dispatch/outbox/delivery_state_test.go
++++ b/packages/envoy/internal/dispatch/outbox/delivery_state_test.go
+@@ -3,3 +3,2 @@ package outbox
+ import (
+-	"io/fs"
+ 	"reflect"
+@@ -8,4 +7,2 @@ import (
+ 
+-	"github.com/jackc/pgerrcode"
+-
+ 	"github.com/sjawhar/envoy/internal/dispatch/events"
+@@ -272,48 +269,2 @@ func TestDeliveryStateControllerWakeMovesTheStateAlone(t *testing.T) {
+ 
+-func TestDeliveryStateRejectsLegacyChangesAfterStateOnlyActivation(t *testing.T) {
+-	t.Parallel()
+-	database := storetest.Open(t)
+-	broker := events.NewBroker()
+-	seedIssue(t, database, "T-1", nil)
+-	id := seedUnpublishedEvents(t, database, broker, 1)[0]
+-	before := committedEvent(t, database, id)
+-	version := deliveryVersion(t, database, id)
+-	_, err := database.Pool.Exec(t.Context(),
+-		`update events set published_destinations = array['notifications.agent.old'] where id = $1`, id)
+-	if !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+-		t.Fatalf("state-only legacy write returned %v, want SQLSTATE 55000", err)
+-	}
+-	if committedEvent(t, database, id) != before || deliveryVersion(t, database, id) != version {
+-		t.Fatal("a rejected legacy write changed the event or its delivery state")
+-	}
+-}
+-
+-func TestDeliveryStateRollbackRefusesUnreconciledValues(t *testing.T) {
+-	t.Parallel()
+-	database := storetest.Open(t)
+-	broker := events.NewBroker()
+-	seedIssue(t, database, "T-1", nil)
+-	id := seedUnpublishedEvents(t, database, broker, 1)[0]
+-	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state
+-		set published_destinations = array['notifications.agent.new'] where id = $1`, id); err != nil {
+-		t.Fatal(err)
+-	}
+-	for _, file := range []string{deliveryStateOnlyDown, "20261229085819_event_delivery_state.down.sql"} {
+-		down, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		if err := storetest.RunScript(t.Context(), database.Pool, string(down)); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+-			t.Fatalf("%s over an unreconciled event returned %v, want SQLSTATE 55000", file, err)
+-		}
+-	}
+-	var legacy bool
+-	var reached []string
+-	if err := database.Pool.QueryRow(t.Context(), `select (select legacy_writes from event_delivery_rollout), published_destinations
+-		from event_delivery_state where id = $1`, id).Scan(&legacy, &reached); err != nil || legacy ||
+-		!reflect.DeepEqual(reached, []string{"notifications.agent.new"}) {
+-		t.Fatalf("the refused rollbacks left legacy_writes %t and destinations %v, %v; want both as they stood", legacy, reached, err)
+-	}
+-}
+-
+ func committedEvent(t *testing.T, database *store.Store, id int64) [3]string {
+######## outbox/session_form_test.go
+diff --git a/packages/envoy/internal/dispatch/outbox/session_form_test.go b/packages/envoy/internal/dispatch/outbox/session_form_test.go
+index acee43b6d19..69221481870 100644
+--- a/packages/envoy/internal/dispatch/outbox/session_form_test.go
++++ b/packages/envoy/internal/dispatch/outbox/session_form_test.go
+@@ -62,4 +62,4 @@ func TestEachCopyForASessionGoesWhereTheSwitchPlacesIt(t *testing.T) {
+ 				rig := newRoomRig(t, path, form)
+-				if set.recorded {
+-					rig.broker.RecordRecipients()
++				if !set.recorded {
++					rig.broker.LeaveRecipients()
+ 				}
+@@ -118,4 +118,4 @@ func TestACopyStoredBeforeTheSwitchTurnedIsNotStoredAgain(t *testing.T) {
+ 				rig := newRoomRig(t, path, !before)
+-				if set.recorded {
+-					rig.broker.RecordRecipients()
++				if !set.recorded {
++					rig.broker.LeaveRecipients()
+ 				}
+@@ -278,3 +278,3 @@ func TestASessionsAnswersHoldACopyThatDispatchRecordedOnItsForm(t *testing.T) {
+ 	} {
+-		items, err := sessionanswers.List(read.ctx, rig.database.Pool, *model.ServerViewer, "asker", at.Add(-72*time.Hour), false)
++		items, err := sessionanswers.List(read.ctx, rig.database.Pool, *model.ServerViewer, "asker", at.Add(-72*time.Hour), false, false)
+ 		if err != nil || len(items) != 1 || items[0].ID != replyID {
+@@ -308,3 +308,3 @@ func answersOf(t *testing.T, rig *roleRig, session string) []string {
+ 	t.Helper()
+-	items, err := sessionanswers.List(t.Context(), rig.database.Pool, *model.ServerViewer, session, databaseNow(t, rig.database).Add(-72*time.Hour), false)
++	items, err := sessionanswers.List(t.Context(), rig.database.Pool, *model.ServerViewer, session, databaseNow(t, rig.database).Add(-72*time.Hour), false, false)
+ 	if err != nil {
+@@ -324,3 +324,2 @@ func TestEachRecordedRecipientGetsOneCopyOnDispatchsFormAndListsTheItemOnce(t *t
+ 	rig := newRoleRig(t)
+-	rig.broker.RecordRecipients()
+ 	event, replyID := oweReply(t, rig, "asker", "router", "claimant")
+@@ -390,3 +389,2 @@ func TestARecordedSessionThatDispatchsFormCannotName(t *testing.T) {
+ 			rig := newRoleRig(t)
+-			rig.broker.RecordRecipients()
+ 			var logged logtest.Recorder
+######## outbox/role_limit_test.go
+diff --git a/packages/envoy/internal/dispatch/outbox/role_limit_test.go b/packages/envoy/internal/dispatch/outbox/role_limit_test.go
+index df4decf590b..799d4ec195a 100644
+--- a/packages/envoy/internal/dispatch/outbox/role_limit_test.go
++++ b/packages/envoy/internal/dispatch/outbox/role_limit_test.go
+@@ -21,2 +21,3 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
++	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+ 	"github.com/sjawhar/envoy/internal/testwait"
+@@ -263,3 +264,3 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
+ 			}
+-			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
++			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message, rig.carriedMessage} {
+ 				rig.told.tell(row.rest, row.first)
+@@ -425,3 +426,3 @@ func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
+ 	rig := newTriedRig(t, true)
+-	tracer := &statementTracer{}
++	tracer := &storetest.StatementArgsRecorder{}
+ 	deps := rig.outbox.deps
+@@ -429,3 +430,3 @@ func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
+ 	rig.outbox = holding(t, deps)
+-	openings := func() int { return len(tracer.matching("open_try_at = excluded.open_try_at")) }
++	openings := func() int { return len(tracer.Matching("open_try_at = excluded.open_try_at")) }
+ 
+@@ -470,4 +471,4 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
+ 					rig := newTriedRig(t, true)
+-					if atCommit {
+-						rig.broker.RecordRecipients()
++					if !atCommit {
++						rig.broker.LeaveRecipients()
+ 					}
+@@ -506,4 +507,4 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
+ 			rig := newTriedRig(t, true)
+-			if atCommit {
+-				rig.broker.RecordRecipients()
++			if !atCommit {
++				rig.broker.LeaveRecipients()
+ 			}
+@@ -632,4 +633,4 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
+ 			rig := newTriedRig(t, true)
+-			if row.recorded {
+-				rig.broker.RecordRecipients()
++			if !row.recorded {
++				rig.broker.LeaveRecipients()
+ 			}
+@@ -812,3 +813,2 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
+ 			rig := newTriedRig(t, true)
+-			rig.broker.RecordRecipients()
+ 			event := rig.event(t)
+@@ -834,3 +834,2 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
+ 		rig := newTriedRig(t, false)
+-		rig.broker.RecordRecipients()
+ 		event := rig.event(t)
+@@ -1194,3 +1193,2 @@ func TestTheFirstTryOutlivesTheRecipientsDeletion(t *testing.T) {
+ 	rig := newTriedRig(t, true)
+-	rig.broker.RecordRecipients()
+ 	tried, unknown, waited := rig.event(t), rig.event(t), rig.event(t)
+######## outbox/role_keep_test.go
+diff --git a/packages/envoy/internal/dispatch/outbox/role_keep_test.go b/packages/envoy/internal/dispatch/outbox/role_keep_test.go
+index b83a7e28759..e8a7aa44f61 100644
+--- a/packages/envoy/internal/dispatch/outbox/role_keep_test.go
++++ b/packages/envoy/internal/dispatch/outbox/role_keep_test.go
+@@ -497,3 +497,3 @@ func TestARoleRouteToAnUnresponsiveHolderErrsWithNothingKept(t *testing.T) {
+ 
+-// A role token that nobody holds and no claim can take (roles.Keepable) is skipped as it was before
++// A role token that nobody holds and no claim can take (roleresolution.Keepable) is skipped as it was before
+ // the kept lane: the route counts as reached, the batch sends nothing for it, and nothing is kept,

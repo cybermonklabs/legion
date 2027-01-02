@@ -1,0 +1,810 @@
+=== RUN   TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder
+=== PAUSE TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder
+=== NAME  
+=== RUN   TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey
+=== PAUSE TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey
+=== NAME  
+=== RUN   TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote
+=== PAUSE TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote
+=== NAME  
+=== RUN   TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
+=== PAUSE TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
+=== NAME  
+=== RUN   TestKeptRoleForwardsExposeOnlyTheReadersMentionKey
+=== PAUSE TestKeptRoleForwardsExposeOnlyTheReadersMentionKey
+=== NAME  
+=== RUN   TestDispatchMentionResolvesASessionTheCacheHasNotRefilled
+=== PAUSE TestDispatchMentionResolvesASessionTheCacheHasNotRefilled
+=== NAME  
+=== RUN   TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled
+=== PAUSE TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled
+=== NAME  
+=== RUN   TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer
+=== PAUSE TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer
+=== NAME  
+=== RUN   TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills
+=== PAUSE TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills
+=== NAME  
+=== RUN   TestDispatchQueuesATargetedMessageForASessionNoStoreHolds
+2027/01/02 09:24:42 INFO envoy message ID key available=false
+2027/01/02 09:24:42 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=17 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:42 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=20 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:42 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:42 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:42 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=9 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:42 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=12 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:42 INFO envoy message ID key available=false
+2027/01/02 09:24:42 INFO envoy message ID key available=false
+2027/01/02 09:24:43 INFO envoy nats recovery cancelled name="receive-test pod-a"
+2027/01/02 09:24:43 INFO envoy nats disconnected name="receive-test pod-a"
+2027/01/02 09:24:43 INFO envoy nats connection closed name="receive-test pod-a"
+2027/01/02 09:24:43 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:43 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:43 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:43 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:43 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:43 INFO envoy nats recovery cancelled name=envoy
+--- PASS: TestDispatchQueuesATargetedMessageForASessionNoStoreHolds (1.78s)
+=== NAME  
+=== RUN   TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn
+=== PAUSE TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn
+=== NAME  
+=== RUN   TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole
+=== PAUSE TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole
+=== NAME  
+=== RUN   TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences
+=== PAUSE TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences
+=== NAME  
+=== RUN   TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain
+=== PAUSE TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain
+=== NAME  
+=== RUN   TestAParentSubscriptionRespectsTheChildsProject
+=== PAUSE TestAParentSubscriptionRespectsTheChildsProject
+=== NAME  
+=== RUN   TestAnIssueSubscriptionConcealsPrivateRelationships
+=== PAUSE TestAnIssueSubscriptionConcealsPrivateRelationships
+=== NAME  
+=== RUN   TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange
+=== RUN   TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange/between_heartbeats
+2027/01/02 09:24:43 INFO envoy message ID key available=false
+2027/01/02 09:24:43 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:43 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:44 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:44 INFO envoy message ID key available=false
+2027/01/02 09:24:44 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=9 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:44 INFO envoy message ID key available=false
+2027/01/02 09:24:44 INFO envoy message ID key available=false
+2027/01/02 09:24:44 INFO envoy nats disconnected name="receive-test pod-a"
+2027/01/02 09:24:44 INFO envoy nats connection closed name="receive-test pod-a"
+2027/01/02 09:24:44 INFO envoy nats recovery cancelled name="receive-test pod-a"
+2027/01/02 09:24:44 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:44 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:44 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:44 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:44 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:44 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:44 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:44 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:44 INFO envoy nats connection closed name=envoy
+--- PASS: TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange/between_heartbeats (0.87s)
+=== NAME  TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange
+=== RUN   TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange/after_a_key_change_with_continuity
+2027/01/02 09:24:44 INFO envoy message ID key available=false
+2027/01/02 09:24:44 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:44 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:44 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:44 INFO envoy message ID key available=false
+2027/01/02 09:24:44 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:45 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:45 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:45 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:45 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:45 INFO envoy nats connection closed name=envoy
+--- PASS: TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange/after_a_key_change_with_continuity (0.58s)
+=== NAME  TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange
+--- PASS: TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange (1.45s)
+=== NAME  
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== NAME  
+=== CONT  TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder
+=== CONT  TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer
+=== CONT  TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences
+=== CONT  TestAParentSubscriptionRespectsTheChildsProject
+=== RUN   TestAParentSubscriptionRespectsTheChildsProject/child.status
+=== PAUSE TestAParentSubscriptionRespectsTheChildsProject/child.status
+=== CONT  TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole
+=== RUN   TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(2)_no_takeover,_the_holder_continues:_it_receives_each_once
+=== PAUSE TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(2)_no_takeover,_the_holder_continues:_it_receives_each_once
+=== NAME  TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole
+=== RUN   TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(5)_only_Dispatch's_own_principal_may_mark_a_send_with_a_role,_and_its_refreshed_token_is_taken
+=== NAME  TestAParentSubscriptionRespectsTheChildsProject
+=== RUN   TestAParentSubscriptionRespectsTheChildsProject/child.added
+=== PAUSE TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(5)_only_Dispatch's_own_principal_may_mark_a_send_with_a_role,_and_its_refreshed_token_is_taken
+=== PAUSE TestAParentSubscriptionRespectsTheChildsProject/child.added
+=== NAME  TestAParentSubscriptionRespectsTheChildsProject
+=== RUN   TestAParentSubscriptionRespectsTheChildsProject/child.removed
+=== PAUSE TestAParentSubscriptionRespectsTheChildsProject/child.removed
+=== NAME  TestAParentSubscriptionRespectsTheChildsProject
+=== NAME  TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole
+=== RUN   TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(8)_R's_claim_is_gone_before_Dispatch's_send_for_R_arrives:_the_send_is_refused_404_with_code_role_not_kept_and_nothing_kept,_and_R's_wake_is_reported
+=== PAUSE TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(8)_R's_claim_is_gone_before_Dispatch's_send_for_R_arrives:_the_send_is_refused_404_with_code_role_not_kept_and_nothing_kept,_and_R's_wake_is_reported
+=== NAME  TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole
+=== RUN   TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(9)_a_send_for_R_that_asks_connected_only,_whose_claim_names_another_session,_is_refused_409_and_keeps_nothing
+=== CONT  TestAParentSubscriptionRespectsTheChildsProject/child.removed
+=== CONT  TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills
+=== CONT  TestAParentSubscriptionRespectsTheChildsProject/child.status
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== PAUSE TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(9)_a_send_for_R_that_asks_connected_only,_whose_claim_names_another_session,_is_refused_409_and_keeps_nothing
+=== NAME  TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole
+=== CONT  TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO envoy message ID key available=true fingerprint=0408f8fc23d1
+2027/01/02 09:24:45 INFO envoy message ID key available=true fingerprint=0408f8fc23d1
+2027/01/02 09:24:45 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=13 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=32 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=10 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=12 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=14 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=16 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=21 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=25 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=9 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=4 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=20 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=11 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=15 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO envoy message ID key available=true fingerprint=0408f8fc23d1
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=22 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=39 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=64 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=15 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=21 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=42 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_kept_from_the_outbox row=absent topics=[notifications.role.kept-from-the-outbox]
+2027/01/02 09:24:45 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=17 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_kept_from_the_outbox row=absent topics=[notifications.role.kept-from-the-outbox]
+2027/01/02 09:24:45 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=17 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=20 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=20 entries=0 delete_markers=0 outcome=completed
+{"time":"2027-01-02T09:24:45.947969726Z","level":"WARN","msg":"known-session record not written after an interest change","machine_id":"test","ts":"2027-01-02T09:24:45.947963526Z","session_id":"ses_kept_from_the_outbox","error":"read the session's interests: the session's interest row is missing: the bucket holds no row for the session"}
+2027/01/02 09:24:45 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO envoy message ID key available=false
+2027/01/02 09:24:45 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:46 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_keyed_pair_holder row=absent topics=[notifications.role.keyed-pair-forward]
+--- PASS: TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain (0.63s)
+=== CONT  TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
+2027/01/02 09:24:46 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_keyed_pair_holder row=absent topics=[notifications.role.keyed-pair-forward]
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy
+--- PASS: TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder (0.69s)
+=== CONT  TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=11 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=16 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=14 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 WARN role claims watcher stopped error="role claims watcher stopped"
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 WARN session registry watcher stopped error="session registry watcher stopped"
+2027/01/02 09:24:46 INFO envoy message ID key available=true fingerprint=0408f8fc23d1
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:46 WARN interest registry watcher stopped error="interest registry watcher stopped"
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_b_mentioned_second row=absent topics=[notifications.role.kept-for-two-mentioned-sessions]
+2027/01/02 09:24:46 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=9 entries=1 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=14 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_b_mentioned_second row=absent topics=[notifications.role.kept-for-two-mentioned-sessions]
+{"time":"2027-01-02T09:24:46.357302512Z","level":"WARN","msg":"known-session record not written after an interest change","machine_id":"test","ts":"2027-01-02T09:24:46.357292872Z","session_id":"ses_b_mentioned_second","error":"read the session's interests: the session's interest row is missing: the bucket holds no row for the session"}
+2027/01/02 09:24:46 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=9 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=8 entries=1 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy
+--- PASS: TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey (0.43s)
+=== CONT  TestDispatchMentionResolvesASessionTheCacheHasNotRefilled
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/received_with_an_unseen_prefetched_message
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/received_with_an_unseen_prefetched_message
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/done_with_an_unseen_prefetched_message
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/done_with_an_unseen_prefetched_message
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/registration_with_an_unseen_prefetched_message
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/registration_with_an_unseen_prefetched_message
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/removed
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/removed
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/stream_identity
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/stream_identity
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/admission
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/admission
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/consumer_removed
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/consumer_removed
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/consumer_replaced
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/consumer_replaced
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/stale_done_after_stream_replacement
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/stale_done_after_stream_replacement
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_after_a_minute
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_after_a_minute
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_after_the_edge_withholds_its_first_copy
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_after_the_edge_withholds_its_first_copy
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== RUN   TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_though_the_stream_takes_neither_of_its_records_at_first
+=== PAUSE TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_though_the_stream_takes_neither_of_its_records_at_first
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+=== CONT  TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy
+--- PASS: TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences (1.21s)
+=== CONT  TestAnIssueSubscriptionConcealsPrivateRelationships
+2027/01/02 09:24:46 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=31 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=40 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=4 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=4 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=14 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+--- PASS: TestAParentSubscriptionRespectsTheChildsProject/child.status (1.32s)
+=== CONT  TestAParentSubscriptionRespectsTheChildsProject/child.added
+2027/01/02 09:24:46 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=13 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=24 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=15 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:46 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:46 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:46 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:46 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=17 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=14 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+--- PASS: TestAParentSubscriptionRespectsTheChildsProject/child.removed (1.44s)
+=== CONT  TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=22 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=23 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=13 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO envoy message ID key available=false
+2027/01/02 09:24:46 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:46 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=22 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=21 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO envoy nats disconnected name="receive-test pod-a"
+2027/01/02 09:24:47 INFO envoy nats connection closed name="receive-test pod-a"
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name="receive-test pod-a"
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:47 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_mentioned_by_the_held_comment row=absent topics=[notifications.role.kept-for-the-mentioned-session]
+--- PASS: TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills (1.71s)
+=== CONT  TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote
+2027/01/02 09:24:47 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_mentioned_by_the_held_comment row=absent topics=[notifications.role.kept-for-the-mentioned-session]
+{"time":"2027-01-02T09:24:47.121560694Z","level":"WARN","msg":"known-session record not written after an interest change","machine_id":"test","ts":"2027-01-02T09:24:47.121550494Z","session_id":"ses_mentioned_by_the_held_comment","error":"read the session's interests: the session's interest row is missing: the bucket holds no row for the session"}
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy
+--- PASS: TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey (0.40s)
+=== CONT  TestKeptRoleForwardsExposeOnlyTheReadersMentionKey
+=== RUN   TestKeptRoleForwardsExposeOnlyTheReadersMentionKey/immediate=false
+=== PAUSE TestKeptRoleForwardsExposeOnlyTheReadersMentionKey/immediate=false
+=== NAME  TestKeptRoleForwardsExposeOnlyTheReadersMentionKey
+=== RUN   TestKeptRoleForwardsExposeOnlyTheReadersMentionKey/immediate=true
+=== PAUSE TestKeptRoleForwardsExposeOnlyTheReadersMentionKey/immediate=true
+=== NAME  TestKeptRoleForwardsExposeOnlyTheReadersMentionKey
+=== CONT  TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(8)_R's_claim_is_gone_before_Dispatch's_send_for_R_arrives:_the_send_is_refused_404_with_code_role_not_kept_and_nothing_kept,_and_R's_wake_is_reported
+2027/01/02 09:24:47 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=15 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=16 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name="receive-test pod-a"
+2027/01/02 09:24:47 INFO envoy nats disconnected name="receive-test pod-a"
+2027/01/02 09:24:47 INFO envoy nats connection closed name="receive-test pod-a"
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:47 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_past_the_drains_cursor row=absent topics=[notifications.role.kept-past-the-drains-cursor]
+2027/01/02 09:24:47 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_past_the_drains_cursor row=absent topics=[notifications.role.kept-past-the-drains-cursor]
+{"time":"2027-01-02T09:24:47.386998891Z","level":"WARN","msg":"known-session record not written after an interest change","machine_id":"test","ts":"2027-01-02T09:24:47.386991601Z","session_id":"ses_past_the_drains_cursor","error":"read the session's interests: the session's interest row is missing: the bucket holds no row for the session"}
+2027/01/02 09:24:47 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=13 entries=0 delete_markers=0 outcome=completed
+--- PASS: TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer (2.06s)
+=== CONT  TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(5)_only_Dispatch's_own_principal_may_mark_a_send_with_a_role,_and_its_refreshed_token_is_taken
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=11 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=11 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=9 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_past_the_drains_cursor row=absent topics=[notifications.role.kept-past-the-drains-cursor]
+2027/01/02 09:24:47 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=12 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_past_the_drains_cursor row=absent topics=[notifications.role.kept-past-the-drains-cursor]
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy
+--- PASS: TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote (0.49s)
+=== CONT  TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(9)_a_send_for_R_that_asks_connected_only,_whose_claim_names_another_session,_is_refused_409_and_keeps_nothing
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:47 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+--- PASS: TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn (1.57s)
+=== CONT  TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(2)_no_takeover,_the_holder_continues:_it_receives_each_once
+2027/01/02 09:24:47 INFO envoy nats disconnected name="receive-test pod-a"
+2027/01/02 09:24:47 INFO envoy nats connection closed name="receive-test pod-a"
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name="receive-test pod-a"
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy
+--- PASS: TestAnIssueSubscriptionConcealsPrivateRelationships (1.07s)
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/received_with_an_unseen_prefetched_message
+2027/01/02 09:24:47 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=16 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=30 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=13 entries=0 delete_markers=0 outcome=completed
+--- PASS: TestDispatchMentionResolvesASessionTheCacheHasNotRefilled (1.28s)
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/consumer_removed
+2027/01/02 09:24:47 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=4 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:47 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:47 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:47 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:47 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=13 entries=0 delete_markers=0 outcome=completed
+--- PASS: TestAParentSubscriptionRespectsTheChildsProject/child.added (1.13s)
+--- PASS: TestAParentSubscriptionRespectsTheChildsProject (0.00s)
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_though_the_stream_takes_neither_of_its_records_at_first
+2027/01/02 09:24:47 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=12 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=17 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=11 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO envoy message ID key available=false
+2027/01/02 09:24:47 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=10 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=24 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:47 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=23 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=6 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=8 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO envoy nats disconnected name="receive-test pod-a"
+2027/01/02 09:24:48 INFO envoy nats connection closed name="receive-test pod-a"
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name="receive-test pod-a"
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+--- PASS: TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled (1.66s)
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_after_the_edge_withholds_its_first_copy
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy
+--- PASS: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/consumer_removed (0.51s)
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_after_a_minute
+2027/01/02 09:24:48 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=16 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO envoy nats disconnected name="receive-test pod-a"
+2027/01/02 09:24:48 INFO envoy nats connection closed name="receive-test pod-a"
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name="receive-test pod-a"
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+--- PASS: TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(8)_R's_claim_is_gone_before_Dispatch's_send_for_R_arrives:_the_send_is_refused_404_with_code_role_not_kept_and_nothing_kept,_and_R's_wake_is_reported (1.13s)
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/consumer_replaced
+2027/01/02 09:24:48 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=4 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=10 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=13 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy
+--- PASS: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/received_with_an_unseen_prefetched_message (1.03s)
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/removed
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats disconnected name="receive-test pod-a"
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:48 INFO envoy nats connection closed name="receive-test pod-a"
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name="receive-test pod-a"
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy-session-consumers
+--- PASS: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/consumer_replaced (0.45s)
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/admission
+2027/01/02 09:24:48 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:48 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:48 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:48 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=10 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=14 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+--- PASS: TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(5)_only_Dispatch's_own_principal_may_mark_a_send_with_a_role,_and_its_refreshed_token_is_taken (1.42s)
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/stale_done_after_stream_replacement
+2027/01/02 09:24:48 INFO envoy message ID key available=false
+2027/01/02 09:24:48 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=11 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:48 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=13 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=34 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=2 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy
+--- PASS: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/removed (0.45s)
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/registration_with_an_unseen_prefetched_message
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy
+--- PASS: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/admission (0.42s)
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/stream_identity
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=11 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=16 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO envoy nats disconnected name="receive-test pod-a"
+2027/01/02 09:24:49 INFO envoy nats connection closed name="receive-test pod-a"
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name="receive-test pod-a"
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:49 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=2 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=17 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=15 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+--- PASS: TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(2)_no_takeover,_the_holder_continues:_it_receives_each_once (1.77s)
+=== CONT  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/done_with_an_unseen_prefetched_message
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=3 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=8 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=25 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy
+--- PASS: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/stale_done_after_stream_replacement (0.82s)
+=== CONT  TestKeptRoleForwardsExposeOnlyTheReadersMentionKey/immediate=false
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name="receive-test pod-a"
+2027/01/02 09:24:49 INFO envoy nats disconnected name="receive-test pod-a"
+2027/01/02 09:24:49 INFO envoy nats connection closed name="receive-test pod-a"
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy
+--- PASS: TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole/(9)_a_send_for_R_that_asks_connected_only,_whose_claim_names_another_session,_is_refused_409_and_keeps_nothing (2.28s)
+--- PASS: TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole (0.01s)
+=== CONT  TestKeptRoleForwardsExposeOnlyTheReadersMentionKey/immediate=true
+2027/01/02 09:24:49 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=16 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=16 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:49 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:49 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:49 INFO envoy nats connection closed name=envoy
+--- PASS: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/stream_identity (0.67s)
+--- PASS: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_though_the_stream_takes_neither_of_its_records_at_first (2.08s)
+2027/01/02 09:24:49 INFO envoy message ID key available=false
+2027/01/02 09:24:49 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=7 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:49 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_recipient_metadata_reader row=absent topics=[notifications.role.recipient-metadata]
+2027/01/02 09:24:50 WARN registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row session_id=ses_recipient_metadata_reader row=absent topics=[notifications.role.recipient-metadata]
+{"time":"2027-01-02T09:24:50.010864694Z","level":"WARN","msg":"known-session record not written after an interest change","machine_id":"test","ts":"2027-01-02T09:24:50.010856084Z","session_id":"ses_recipient_metadata_reader","error":"read the session's interests: the session's interest row is missing: the bucket holds no row for the session"}
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_after_a_minute
+    session_relay_test.go:1171: the bus answered a forged receipt, before the relay reached the session, with first handling at 0001-01-01 00:00:00 +0000 UTC (bus: window elapsed before the publish to "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS" was flushed: context deadline exceeded), want none within the lookup's second
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy
+    listener_rig_test.go:81: listener auth log:
+    main_test.go:2988: listener log:
+        {"time":"2027-01-02T09:24:48.45633859Z","level":"INFO","msg":"session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound","machine_id":"test","ts":"2027-01-02T09:24:48.4563144Z","inactive_threshold":"2h21m0s"}
+        {"time":"2027-01-02T09:24:48.860293186Z","level":"DEBUG","msg":"listener subscribe weighed the session's role claims","machine_id":"test","ts":"2027-01-02T09:24:48.860285996Z","session_id":"ses_fixture_target","roles":null,"renewed":null,"superseded":null}
+        {"time":"2027-01-02T09:24:48.860521386Z","level":"INFO","msg":"listener subscribe","machine_id":"test","ts":"2027-01-02T09:24:48.860517076Z","session_id":"ses_fixture_target","topics":[],"port":0,"self_subscribed":true,"dir":"","plugin":"","plugin_version":"","host":"","machine_label":"","client_instance_id":""}
+        {"time":"2027-01-02T09:24:48.860590366Z","level":"INFO","msg":"listener registration accepted","machine_id":"test","ts":"2027-01-02T09:24:48.860587226Z","outcome":"accepted","status":200}
+        {"time":"2027-01-02T09:24:48.860759836Z","level":"INFO","msg":"session relays follow the receive-term election","machine_id":"test","ts":"2027-01-02T09:24:48.860756596Z","relaying":true}
+        {"time":"2027-01-02T09:24:48.881801026Z","level":"INFO","msg":"session relay paused: the session answered no frame within the receipt wait; it sends again after the pause backoff, or at once at a registration of the session, or at the edge a role claim, heard after the frame it paused on went out","machine_id":"test","ts":"2027-01-02T09:24:48.881793036Z","session_id":"ses_fixture_target","receipt_wait":"3s","backoff":"2s"}
+        {"time":"2027-01-02T09:24:48.926802955Z","level":"INFO","msg":"listener send","machine_id":"test","ts":"2027-01-02T09:24:48.926791845Z","request_id":"f1b3314431cb39f77878e63c079520fb","route":"/v1/messages/send","credential":"","principal":"","peer":"192.0.2.1:1234","target_session":"ses_fixture_target","event_id":"b9111ddf7fa4ca2a9f5f801e00a04da4","source":"dispatch","source_session":"","outcome":"accepted","status":200,"role":""}
+2027/01/02 09:24:50 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=27 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:50 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=27 entries=0 delete_markers=0 outcome=completed
+--- FAIL: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_after_a_minute (1.81s)
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy
+--- PASS: TestKeptRoleForwardsExposeOnlyTheReadersMentionKey/immediate=false (0.40s)
+2027/01/02 09:24:50 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=5 entries=0 delete_markers=0 outcome=completed
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy
+--- PASS: TestKeptRoleForwardsExposeOnlyTheReadersMentionKey/immediate=true (0.27s)
+--- PASS: TestKeptRoleForwardsExposeOnlyTheReadersMentionKey (0.00s)
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy-session-consumers
+--- PASS: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/registration_with_an_unseen_prefetched_message (1.07s)
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy
+--- PASS: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/direct_Send_becomes_one_user_turn_after_the_edge_withholds_its_first_copy (2.16s)
+--- PASS: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff/done_with_an_unseen_prefetched_message (0.90s)
+=== NAME  TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff
+    main_test.go:2988: listener log:
+        {"time":"2027-01-02T09:24:45.768637278Z","level":"INFO","msg":"session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound","machine_id":"test","ts":"2027-01-02T09:24:45.768630258Z","inactive_threshold":"2h21m0s"}
+        {"time":"2027-01-02T09:24:45.841178877Z","level":"INFO","msg":"session relays follow the receive-term election","machine_id":"test","ts":"2027-01-02T09:24:45.841169557Z","relaying":true}
+        {"time":"2027-01-02T09:24:46.052953845Z","level":"DEBUG","msg":"listener subscribe weighed the session's role claims","machine_id":"test","ts":"2027-01-02T09:24:46.052928925Z","session_id":"ses_unreachable","roles":null,"renewed":null,"superseded":null}
+        {"time":"2027-01-02T09:24:46.053370995Z","level":"INFO","msg":"listener subscribe","machine_id":"test","ts":"2027-01-02T09:24:46.053365905Z","session_id":"ses_unreachable","topics":[],"port":0,"self_subscribed":true,"dir":"","plugin":"","plugin_version":"","host":"","machine_label":"","client_instance_id":""}
+        {"time":"2027-01-02T09:24:46.053509445Z","level":"INFO","msg":"listener registration accepted","machine_id":"test","ts":"2027-01-02T09:24:46.053501745Z","outcome":"accepted","status":200}
+        {"time":"2027-01-02T09:24:46.177535773Z","level":"INFO","msg":"session relay paused: the session answered no frame within the receipt wait; it sends again after the pause backoff, or at once at a registration of the session, or at the edge a role claim, heard after the frame it paused on went out","machine_id":"test","ts":"2027-01-02T09:24:46.177526793Z","session_id":"ses_unreachable","receipt_wait":"3s","backoff":"2s"}
+        {"time":"2027-01-02T09:24:46.190552773Z","level":"INFO","msg":"session relay ends its pause probe and restarts at the ack floor","machine_id":"test","ts":"2027-01-02T09:24:46.190544693Z","session_id":"ses_unreachable","cause":"reply"}
+        {"time":"2027-01-02T09:24:50.353058191Z","level":"INFO","msg":"session relay stopped; it gave the server back the messages it held, so they are delivered again at once rather than after the consumer's ack wait","machine_id":"test","ts":"2027-01-02T09:24:50.353047271Z","session_id":"ses_unreachable","relay_machine_id":"test-machine","reason":"listener_stopping","returned":0}
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2027/01/02 09:24:50 INFO envoy nats disconnected name=envoy
+2027/01/02 09:24:50 INFO envoy nats connection closed name=envoy
+--- FAIL: TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff (1.16s)
+FAIL
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found

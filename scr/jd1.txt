@@ -1,0 +1,677 @@
+######## outbox/role_test.go
+diff --git a/packages/envoy/internal/dispatch/outbox/role_test.go b/packages/envoy/internal/dispatch/outbox/role_test.go
+index 4b6b3be32cf..1abdcd309c5 100644
+--- a/packages/envoy/internal/dispatch/outbox/role_test.go
++++ b/packages/envoy/internal/dispatch/outbox/role_test.go
+@@ -43,5 +43,5 @@ const roleHolder = "role-holder"
+ // is claimed by roleHolder, a live self-subscribed session, so a role route is forwarded to it with
+ // a Request that the test publisher answers. It judges that session on the package's own windows,
+-// as roles.Buckets does (roles.Windows).
++// as roleresolution.Buckets does (roleresolution.Windows).
+ type heldRoles struct{ roleresolution.Windows }
+ 
+@@ -70,5 +70,5 @@ var errRoleBucketUnreachable = errors.New("the role bucket is unreachable")
+ // unreadableRoleClaims is a role-claim store whose every read of a claim fails, the shape of a
+ // role bucket the outbox cannot reach: the resolution answers a read error, and the role
+-// destination it resolves stays pending with nothing sent (roles.ResolveHolder, forwardOf).
++// destination it resolves stays pending with nothing sent (roleresolution.ResolveHolder, forwardOf).
+ type unreadableRoleClaims struct{}
+ 
+@@ -157,5 +157,5 @@ func newRoleRigOn(t *testing.T, url string, client *envoybustest.Client, conn *n
+ 
+ // deps is the outbox's dependencies as cmd/dispatch wires them: role routes resolved through
+-// roles.Buckets on the outbox's own client with the compiled window lengths and the rig's
++// roleresolution.Buckets on the outbox's own client with the compiled window lengths and the rig's
+ // fixed session clock. That client also reads a role's kept lane and its drain cursor, which a
+ // keep's handover makes its pass over (Deps.KeptLanes).
+######## outbox/recipients.go
+diff --git a/packages/envoy/internal/dispatch/outbox/recipients.go b/packages/envoy/internal/dispatch/outbox/recipients.go
+index 54949aed10a..bb6d1b6f967 100644
+--- a/packages/envoy/internal/dispatch/outbox/recipients.go
++++ b/packages/envoy/internal/dispatch/outbox/recipients.go
+@@ -127,10 +127,5 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
+ 		return nil
+ 	}
+-	alone := event.outcome.reached
+-	if len(event.outcome.whileHeld) != 0 {
+-		alone = slices.DeleteFunc(slices.Clone(alone), func(subject string) bool {
+-			return slices.Contains(event.outcome.whileHeld, subject)
+-		})
+-	}
++	reachedWhileHeldAlone := event.reachedWhileHeldAlone()
+ 	var rows []eventRecipient
+ 	for index, dest := range event.destinationsOf {
+@@ -143,5 +138,5 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
+ 		}
+ 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread,
+-			Place: index + 1, WhileHeld: !recorded && reachedAddressee(event.outcome.whileHeld, dest) && !reachedAddressee(alone, dest)}
++			Place: index + 1, WhileHeld: reachedWhileHeldAlone(dest)}
+ 		if dest.role == "" {
+ 			session, ok := subjectnames.AgentSession(dest.subject)
+@@ -163,4 +158,18 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
+ }
+ 
++// reachedWhileHeldAlone returns the function that reports whether e reached a destination only by copies
++// that count while this outbox holds the lock. Call it for the event, not once for each recipient: it goes
++// through the event's subjects, and the whole batch waits for the event's rows.
++func (e *batchEvent) reachedWhileHeldAlone() func(dest destination) bool {
++	whileHeld := make(map[string]bool, len(e.outcome.whileHeld))
++	for _, subject := range e.outcome.whileHeld {
++		whileHeld[subject] = true
++	}
++	outside := slices.DeleteFunc(slices.Clone(e.outcome.reached), func(subject string) bool { return whileHeld[subject] })
++	return func(dest destination) bool {
++		return reachedAddressee(e.outcome.whileHeld, dest) && !reachedAddressee(e.destinations, dest) && !reachedAddressee(outside, dest)
++	}
++}
++
+ // reachedAddressee reports whether subjects hold a form of dest's own subject (subjectnames.OldForm)
+ // or, where dest is a session, another subject of that session (subjectnames.SessionOfSubject): the
+@@ -189,31 +198,4 @@ func insertRecipientRows(rowsOfEvents string) string {
+ }
+ 
+-type unrecordedCopy struct {
+-	kind, subject, reason, copied string
+-}
+-
+-func unrecordedCopies(event *batchEvent) []unrecordedCopy {
+-	if !model.PersonWordsEvent(event.event.Actor.Kind, event.event.Type) {
+-		return nil
+-	}
+-	var copies []unrecordedCopy
+-	for _, dest := range event.destinationsOf {
+-		if len(dest.subject) <= model.MaxRecordedSubjectBytes || !slices.Contains(event.outcome.reached, dest.subject) {
+-			continue
+-		}
+-		left := unrecordedCopy{kind: model.RecipientKindSession, subject: dest.subject, reason: dest.reason, copied: "sent"}
+-		if dest.role != "" {
+-			left.kind = model.RecipientKindRole
+-		}
+-		if dest.forward != nil && dest.forward.skip != "" {
+-			left.copied = "not sent: " + dest.forward.skip
+-		} else if dest.forward != nil && dest.forward.keptFor != "" {
+-			left.copied = "kept for the role's next holder"
+-		}
+-		copies = append(copies, left)
+-	}
+-	return copies
+-}
+-
+ // Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.
+ func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
+######## outbox/role_orders_test.go
+diff --git a/packages/envoy/internal/dispatch/outbox/role_orders_test.go b/packages/envoy/internal/dispatch/outbox/role_orders_test.go
+index dc24190e129..9cb21ce5ffc 100644
+--- a/packages/envoy/internal/dispatch/outbox/role_orders_test.go
++++ b/packages/envoy/internal/dispatch/outbox/role_orders_test.go
+@@ -63,9 +63,11 @@ const (
+ 	nextAge       orderNext = "its time runs out"
+ 
+-	// aFollows and aHoldsRoute are how a comment also comes to a, as a copy of its event. A message has
+-	// no other copy.
+-	aFollows    orderReader = "a follows the thread"
+-	aHoldsRoute orderReader = "a holds the issue's role"
+-	noCopies    orderReader = "a message"
++	// aFollows and aHoldsRoute are how a comment also comes to a, as a copy of its event. A post of the
++	// messages route starts a thread of its own, so it has no other copy, and neither has one that an older
++	// build wrote.
++	aFollows       orderReader = "a follows the thread"
++	aHoldsRoute    orderReader = "a holds the issue's role"
++	noCopies       orderReader = "a message"
++	carriedMessage orderReader = "a message of an older build"
+ 
+ 	copiesDuring orderCopies = "copies go during the first try"
+@@ -97,15 +99,10 @@ func (o order) String() string {
+ }
+ 
+-func (o order) kind() string {
+-	if o.reader == noCopies {
+-		return "message"
+-	}
+-	return "comment"
+-}
+-
+ func (o order) replies() bool { return o.next == nextReply || o.next == nextLateReply }
+ 
+ func (o order) turns() bool { return o.next == nextTurn || o.next == nextTurnEmpty }
+ 
++func (o order) hasCopies() bool { return o.reader == aFollows || o.reader == aHoldsRoute }
++
+ // ends is whether the first try settles the post, so that Dispatch has nothing left to try.
+ func (o order) ends() bool {
+@@ -124,4 +121,5 @@ type orderPart int
+ const (
+ 	ofMessages orderPart = iota
++	ofCarriedMessages
+ 	besideFollower
+ 	besideFollowerLost
+@@ -146,4 +144,5 @@ var orderParts = [orderPartCount]struct {
+ }{
+ 	ofMessages:         {copiesNone, noCopies, func(bool) bool { return true }},
++	ofCarriedMessages:  {copiesNone, carriedMessage, func(bool) bool { return true }},
+ 	besideFollower:     {copiesDuring, aFollows, answerCame},
+ 	besideFollowerLost: {copiesDuring, aFollows, answerWasLost},
+@@ -166,4 +165,13 @@ func answerWasLost(lost bool) bool { return lost }
+ type orderCounts [orderPartCount]int
+ 
++// of is part's number. A message that an older build wrote has the orders and the ends of one that this build
++// writes.
++func (c orderCounts) of(part orderPart) int {
++	if part == ofCarriedMessages {
++		part = ofMessages
++	}
++	return c[part]
++}
++
+ type impossibleOrder struct {
+ 	why    string
+@@ -222,4 +230,5 @@ var namedOrders = []order{
+ 	{reader: aFollows, copies: copiesLast, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextTry},
+ 	{reader: noCopies, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
++	{reader: carriedMessage, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
+ 	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
+ 	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextTry},
+@@ -293,5 +302,5 @@ var orderLimits = []struct {
+ 			(o.try == tryLost || o.try == tryVanished) && wrong == "f is shown the comment again as a copy")
+ 	}},
+-	{"a refusal of the listener ends a post, and stands on the attempt's line alone where no answer of the role service was lost", orderCounts{ofMessages: 24, besideFollower: 8, besideRoute: 8, beforeFollower: 15, beforeRoute: 15, endedFollow
++	{"a refusal of the listener ends a post, and stands on the attempt's line alone where no answer of the role service was lost", orderCounts{ofMessages: 8, besideFollower: 8, besideRoute: 8, beforeFollower: 15, beforeRoute: 15, endedFollowe
+ 		if o.fromListener {
+ 			return o.turns() && o.read == readsNoMode && (strings.Contains(wrong, "and 0 comments tell of it") || wrong == "nobody has the post, and f holds the role")
+@@ -381,4 +390,9 @@ func orderLimit(o order, wrong string) string {
+ func TestNoOrderLosesOrRepeatsARolesMessage(t *testing.T) { playEveryOrder(t, ofMessages) }
+ 
++//nolint:paralleltest // see above.
++func TestNoOrderLosesOrRepeatsARolesCarriedMessage(t *testing.T) {
++	playEveryOrder(t, ofCarriedMessages)
++}
++
+ //nolint:paralleltest // see above.
+ func TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower(t *testing.T) {
+@@ -421,4 +435,9 @@ func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer(t *t
+ }
+ 
++//nolint:paralleltest // see above.
++func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer(t *testing.T) {
++	playOrders(t, beforeRouteLost, true)
++}
++
+ //nolint:paralleltest // see above.
+ func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower(t *testing.T) {
+@@ -443,13 +462,18 @@ func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswe
+ var ordersPlayed = orderCounts{ofMessages: 1208, besideFollower: 470, besideFollowerLost: 737, besideRoute: 470, besideRouteLost: 737, beforeFollower: 568, beforeFollowerLost: 743, beforeRoute: 568, beforeRouteLost: 737, endedFollower: 571
+ 
+-// playEveryOrder plays the orders of part side by side in a few worlds. It fails where another number of orders
+-// ran, or where a reason leaves out or a limit excuses another number than it says, so that no change of them
+-// takes orders away unseen.
++// playEveryOrder plays the orders of part side by side in a few worlds, with the comment's recipients recorded by
++// its write. It fails where another number of orders ran, or where a reason leaves out or a limit excuses another
++// number than it says, so that no change of them takes orders away unseen.
+ func playEveryOrder(t *testing.T, part orderPart) {
++	t.Helper()
++	playOrders(t, part, false)
++}
++
++func playOrders(t *testing.T, part orderPart, byLookup bool) {
+ 	t.Helper()
+ 	const worlds = 4
+ 	orders, left := everyOrder(part)
+ 	for index, row := range impossibleOrders {
+-		if want := row.orders[part]; left[index] != want {
++		if want := row.orders.of(part); left[index] != want {
+ 			t.Errorf("%d orders are left out, want %d: %s", left[index], want, row.why)
+ 		}
+@@ -463,4 +487,7 @@ func playEveryOrder(t *testing.T, part orderPart) {
+ 				t.Parallel()
+ 				world := newOrderWorld(t)
++				if byLookup {
++					world.broker.LeaveRecipients()
++				}
+ 				for index := first; index < len(orders); index += worlds {
+ 					wrong := world.run(t, orders[index])
+@@ -480,10 +507,10 @@ func playEveryOrder(t *testing.T, part orderPart) {
+ 	})
+ 	for _, limit := range orderLimits {
+-		if want := limit.ends[part]; limits[limit.name] != want {
++		if want := limit.ends.of(part); limits[limit.name] != want {
+ 			t.Errorf("%d ends are within a limit, want %d: %s", limits[limit.name], want, limit.name)
+ 		}
+ 	}
+ 	t.Logf("ran %d orders in %s", ran, time.Since(began).Round(time.Second))
+-	if want := ordersPlayed[part]; ran != want {
++	if want := ordersPlayed.of(part); ran != want {
+ 		t.Errorf("ran %d orders, want %d", ran, want)
+ 	}
+######## outbox/publisher.go
+diff --git a/packages/envoy/internal/dispatch/outbox/publisher.go b/packages/envoy/internal/dispatch/outbox/publisher.go
+index 8a7ba742845..d67275a90d3 100644
+--- a/packages/envoy/internal/dispatch/outbox/publisher.go
++++ b/packages/envoy/internal/dispatch/outbox/publisher.go
+@@ -119,5 +119,5 @@ type Deps struct {
+ 	// the claim rather than at their next timed retry (startControllerWakes). It only wakes the
+ 	// outbox and decides no send, so cmd/dispatch runs it on the shared client
+-	// (roles.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
++	// (roleresolution.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
+ 	// does when that client replaces a closed connection, is called again after
+ 	// controllerWatchRetry, and one that keeps failing, as while the role bucket does not exist, at
+@@ -595,5 +595,4 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID,
+ 			event.outcome.accountedIntents = event.accountedIntents
+ 			event.outcome.recipients = deps.recipientsOf(event)
+-			event.outcome.unrecorded = unrecordedCopies(event)
+ 			event.outcome.unmarked = !event.marked
+ 			event.outcome.earlierTrace = event.earlierTrace
+@@ -980,10 +979,7 @@ type outcome struct {
+ 	// reached is every destination the batch reached, in the order of the event's destinations,
+ 	// and refused every one NATS refused for good, with its error (sendState refused).
+-	reached []string
+-	refused []refusedDestination
+-	// unrecorded are those of reached that the record leaves out of published_destinations
+-	// (unrecordedCopies).
+-	unrecorded []unrecordedCopy
+-	whileHeld  []string
++	reached   []string
++	refused   []refusedDestination
++	whileHeld []string
+ 	// attempts and failure are the backed-off event's attempt count and why it failed.
+ 	attempts int
+@@ -1394,7 +1390,4 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
+ 		until = append(until, result.until)
+ 		for _, topic := range result.reached {
+-			if slices.ContainsFunc(result.unrecorded, func(left unrecordedCopy) bool { return left.subject == topic }) {
+-				continue
+-			}
+ 			reachedIDs = append(reachedIDs, result.id)
+ 			reachedTopics = append(reachedTopics, topic)
+@@ -1552,11 +1545,4 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
+ 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
+ 	}
+-	for _, result := range outcomes {
+-		// Logged whatever the event's state: the batch that publishes it may send that subject nothing.
+-		for _, left := range result.unrecorded {
+-			deps.log().Warn("dispatch outbox: a subject is too long for published_destinations, so the event's record leaves it out",
+-				"event_id", result.id, "kind", left.kind, "reason", left.reason, "bytes", len(left.subject), "copy", left.copied)
+-		}
+-	}
+ 	return holds, events, nil
+ }
+@@ -1617,5 +1603,6 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
+ 	dependencySources := make(map[string]struct{})
+ 	ownSources := make(map[string]struct{})
+-	var taskChanges, finalized []int64
++	var finalized []int64
++	var sourceEvents []taskSourceEvent
+ 	want := newWanted()
+ 	var notices placedNotices
+@@ -1651,11 +1638,11 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
+ 				ownSources[source] = struct{}{}
+ 			}
+-			switch event.event.Type {
+-			case report.TaskChangedEvent:
+-				taskChanges = append(taskChanges, event.event.ID)
+-			case "pull_request.finalized":
++			if event.event.Type == "pull_request.finalized" {
+ 				finalized = append(finalized, event.event.ID)
+ 			}
+ 		}
++		if source, wakes := taskHolderSource(event.event, event.record); wakes {
++			sourceEvents = append(sourceEvents, taskSourceEvent{id: event.event.ID, source: source})
++		}
+ 		_, _ = eventDestinations(event, want)
+ 	}
+@@ -1664,6 +1651,5 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
+ 	var found *lookups
+ 	var dependentIssues map[string][]taskDependentIssue
+-	var grantTargets map[int64]taskDependentIssue
+-	var joinedTargets map[int64][]taskDependentIssue
++	var grantTargets, joinedTargets map[int64][]taskDependentIssue
+ 	var dependencyErr error
+ 	db := deps.queryer()
+@@ -1678,6 +1664,6 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
+ 				slices.Sorted(maps.Keys(ownSources)), deps.TaskPlanDependents)
+ 		}
+-		if dependencyErr == nil && len(taskChanges) != 0 {
+-			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, db, taskChanges)
++		if dependencyErr == nil && len(sourceEvents) != 0 {
++			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, db, sourceEvents)
+ 		}
+ 		if dependencyErr == nil && len(finalized) != 0 {
+@@ -1691,18 +1677,17 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
+ 	for _, event := range resolvable {
+ 		to, err := eventDestinations(event, found)
+-		source, wakes, own := taskDependencySource(event.event, event.record)
++		source, wakes := taskHolderSource(event.event, event.record)
+ 		if wakes {
+ 			if dependencyErr != nil {
+ 				err = errors.Join(err, dependencyErr)
+ 			} else {
+-				var targets []taskDependentIssue
+-				for _, target := range dependentIssues[source] {
+-					if target.issue != source || own {
+-						targets = append(targets, target)
++				targets := slices.Clone(grantTargets[event.event.ID])
++				if _, dependents, own := taskDependencySource(event.event, event.record); dependents {
++					for _, target := range dependentIssues[source] {
++						if target.issue != source || own {
++							targets = append(targets, target)
++						}
+ 					}
+ 				}
+-				if target, held := grantTargets[event.event.ID]; held {
+-					targets = append(targets, target)
+-				}
+ 				targets = append(targets, joinedTargets[event.event.ID]...)
+ 				for _, target := range targets {
+@@ -1756,4 +1741,18 @@ func taskDependencySource(event model.Event, record *recordIssue) (source string
+ }
+ 
++// taskHolderSource names the issue whose tasks an event changes: for each event that wakes the issue's
++// dependents, and for each other one at which the daemon of a task's holder reads the issue again.
++func taskHolderSource(event model.Event, record *recordIssue) (source string, wakes bool) {
++	if source, wakes, _ := taskDependencySource(event, record); wakes {
++		return source, true
++	}
++	if event.IssueKey == nil || event.ArtifactID != nil {
++		return "", false
++	}
++	update, _ := issueOf(event)
++	return *event.IssueKey, report.ChangesIssueTasks(event.Type, report.IssueUpdate{Changed: update.Changed, Status: update.Status,
++		StatusRights: update.StatusRights, LegionLabelChange: update.LegionLabelChange})
++}
++
+ type taskDependentIssue struct {
+ 	project string
+@@ -1761,27 +1760,62 @@ type taskDependentIssue struct {
+ }
+ 
+-// A team can hold a task without depending on it. A delayed event asks the
+-// currently executing issue to reread its grants.
+-func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []int64) (map[int64]taskDependentIssue, error) {
++// taskSourceEvent is an event of the issue source that changes its tasks (taskHolderSource). A plan
++// record has no issue of its own, so the source stands beside its id.
++type taskSourceEvent struct {
++	id     int64
++	source string
++}
++
++// readTaskGrantWakeTargets answers the issues whose teams hold or held a task of an event's source. A
++// team can hold a task without depending on it.
++//
++// The daemon of a team in the source's own project reads the source's events itself, and is asked only
++// to reread the open grant of a changed task. The daemon of another project hears of the source by
++// these wakes alone: every event of the source wakes the holder, also of a closed or cancelled task,
++// and a change of a task wakes each open issue that has held it, since a release takes the holder out
++// of the slot before the event is sent. A private source wakes them too: the wake names the team's
++// issue and no other.
++//
++// The slot is read when the event is sent. A holder that another plan took out of it in the seconds
++// before is not found, and its daemon learns of the event at its next hourly read of the source.
++//
++// The lateral with offset 0 takes the team's issue out of the attempt before the join. Under the row
++// rules Postgres gives an index no condition that holds the operator ->>, which is not leakproof, and
++// would read every issue of the team's project for each attempt.
++func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, events []taskSourceEvent) (map[int64][]taskDependentIssue, error) {
++	ids, sources := make([]int64, len(events)), make([]string, len(events))
++	for i, event := range events {
++		ids[i], sources[i] = event.id, event.source
++	}
+ 	rows, err := db.Query(ctx, `
+-		select e.id, team.project_key, team.key
+-		from events e
+-		join issues source on source.key = e.issue_key
+-		join projects project on project.key = source.project_key
++		select distinct e.id, team.project_key, team.key
++		from unnest($1::bigint[], $2::text[]) as changed(id, source)
++		join events e on e.id = changed.id
++		join issues source on source.key = changed.source
++		join workflow_task_slots s on s.issue_key = source.key
++		cross join lateral (
++			select e.type = $3 and coalesce(e.payload->>'task' in (s.task_key, s.task_id), false) as task
++		) changes
+ 		cross join lateral (
+-			select s.attempt, s.closed_at, s.cancelled from workflow_task_slots s
+-			where s.issue_key = e.issue_key and (s.task_key = e.payload->>'task' or s.task_id = e.payload->>'task')
+-			order by (s.task_key = e.payload->>'task') desc, s.task_key limit 1
+-		) slot
+-		join workflow_task_attempts a on a.issue_key = e.issue_key and a.id = slot.attempt
+-		join issues team on team.key = a.task->>'team_issue' and team.project_key = a.team_project
+-		where e.id = any($1::bigint[]) and slot.closed_at is null and not slot.cancelled
+-		  and team.key <> source.key and (team.project_key = source.project_key or project.visibility <> 'private')
+-	`, eventIDs)
++			select a.id, a.task->>'team_issue' as team_issue, a.team_project
++			from workflow_task_attempts a
++			where a.issue_key = s.issue_key and a.task_key = s.task_key and (a.id = s.attempt or changes.task)
++			offset 0
++		) a
++		join issues team on team.key = a.team_issue and team.project_key = a.team_project
++		where team.key <> source.key and case when team.project_key = source.project_key
++			then changes.task and a.id = s.attempt and s.closed_at is null and not s.cancelled
++			else a.id = s.attempt or team.closed_at is null end
++		order by e.id, team.project_key, team.key
++	`, ids, sources, report.TaskChangedEvent)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read task grant wake destinations: %w", err)
+ 	}
++	return readWakeTargets(rows)
++}
++
++func readWakeTargets(rows pgx.Rows) (map[int64][]taskDependentIssue, error) {
+ 	defer rows.Close()
+-	targets := make(map[int64]taskDependentIssue)
++	targets := make(map[int64][]taskDependentIssue)
+ 	for rows.Next() {
+ 		var id int64
+@@ -1790,5 +1824,5 @@ func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []
+ 			return nil, err
+ 		}
+-		targets[id] = target
++		targets[id] = append(targets[id], target)
+ 	}
+ 	return targets, rows.Err()
+@@ -1811,15 +1845,5 @@ func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs [
+ 		return nil, fmt.Errorf("read joined delivery wake destinations: %w", err)
+ 	}
+-	defer rows.Close()
+-	targets := make(map[int64][]taskDependentIssue)
+-	for rows.Next() {
+-		var id int64
+-		var target taskDependentIssue
+-		if err := rows.Scan(&id, &target.project, &target.issue); err != nil {
+-			return nil, err
+-		}
+-		targets[id] = append(targets[id], target)
+-	}
+-	return targets, rows.Err()
++	return readWakeTargets(rows)
+ }
+ 
+@@ -2064,12 +2088,9 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
+ 	d.intentTargets, d.commentID = intentTargetsOf(eventIntents), intentCommentOf(eventIntents)
+ 	d.lostAnswers = lostAnswersOf(eventIntents)
+-	// Add one destination per pending attempt-1 delivery intent of this event that this build
+-	// relays and whose place no later attempt has, BEFORE any other copy of the event so
+-	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
+ 	for _, ei := range eventIntents {
+ 		if ei.intent.State != model.IntentPending {
+ 			d.accountedIntents = append(d.accountedIntents, ei.intent.ID)
+ 		}
+-		if ei.laterRelease || ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.leftToLater {
++		if ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.leftToLater {
+ 			continue
+ 		}
+######## outbox/role.go
+diff --git a/packages/envoy/internal/dispatch/outbox/role.go b/packages/envoy/internal/dispatch/outbox/role.go
+index e68077caec5..55267df196a 100644
+--- a/packages/envoy/internal/dispatch/outbox/role.go
++++ b/packages/envoy/internal/dispatch/outbox/role.go
+@@ -39,5 +39,5 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
+ 
+ // roleForward is how a role route of one event reaches the role's holder: Dispatch resolves the
+-// holder itself (roles.ResolveHolder, the one resolution the listener's role routes and its role
++// holder itself (roleresolution.ResolveHolder, the one resolution the listener's role routes and its role
+ // lane use) and forwards to the holder's own subject, as a copy addressed to that session goes, so
+ // nothing of Dispatch's crosses notifications.role.*. Exactly one of five holds:
+@@ -79,5 +79,5 @@ type roleForward struct {
+ 	// resolvedAt is when the resolution that chose holder was made (forwardOf), which every
+ 	// forward carries: a forward to a live holder's send judges it against
+-	// roles.ForwardFenceAge (forward), and the batch's record dates the role's claim by it
++	// roleresolution.ForwardFenceAge (forward), and the batch's record dates the role's claim by it
+ 	// (deliveredGraph).
+ 	resolvedAt time.Time
+@@ -91,5 +91,5 @@ type roleForward struct {
+ }
+ 
+-// errStaleRoleResolution is a forward whose resolution was roles.ForwardFenceAge old or older when
++// errStaleRoleResolution is a forward whose resolution was roleresolution.ForwardFenceAge old or older when
+ // its send started (roleForward.forward): it sends nothing and leaves the destination pending, and
+ // the outbox's next read of the event resolves the role's holder again.
+@@ -463,5 +463,5 @@ func forwardOf(project, role string, item contracts.Envelope, resolution roleres
+ // skipped: one whose token no claim can ever name, or one that nobody holds and whose name is longer
+ // than a new claim takes. A copy kept for it would wait for a claim that cannot be made and expire
+-// unread. That is the rule of the claim route and of the listener's own keep (roles.Keepable), which
++// unread. That is the rule of the claim route and of the listener's own keep (roleresolution.Keepable), which
+ // the two writers of a role's kept lane must agree on.
+ func (f *roleForward) keepOrSkip(role string, claim roleresolution.State, skipped string) {
+@@ -507,5 +507,5 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
+ // and answers the request with nothing.
+ //
+-// A forward whose resolution is roles.ForwardFenceAge old or older when its send starts sends
++// A forward whose resolution is roleresolution.ForwardFenceAge old or older when its send starts sends
+ // nothing (errStaleRoleResolution) and the destination stays pending, so the next read of the
+ // event resolves the holder again: a takeover's copy of the previous holder's role messages reads
+@@ -517,8 +517,8 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
+ // publish - can be stored on the previous holder's subject after that takeover record has ended,
+ // and no copy would carry it to the role's next holder. So the stream's acknowledgement is judged
+-// again on this process's clock (Deps.now): a forward stored later than roles.ForwardFenceAge and
++// again on this process's clock (Deps.now): a forward stored later than roleresolution.ForwardFenceAge and
+ // its acknowledgement window (roleForwardAckTimeout, the wait its Request runs under) after its
+-// resolution is no delivery (roles.ForwardStoredTooLate). Its answer wraps
+-// roles.ErrForwardStoredTooLate, so the destination stays pending and the next read of the event
++// resolution is no delivery (roleresolution.ForwardStoredTooLate). Its answer wraps
++// roleresolution.ErrForwardStoredTooLate, so the destination stays pending and the next read of the event
+ // resolves the holder again, as a stale resolution's does. The copy stored on the previous holder's
+ // subject stays there, and the next holder is forwarded the event under the same key the stream
+######## outbox/role_expiry.go
+diff --git a/packages/envoy/internal/dispatch/outbox/role_expiry.go b/packages/envoy/internal/dispatch/outbox/role_expiry.go
+index 91295f0722f..60b5886d949 100644
+--- a/packages/envoy/internal/dispatch/outbox/role_expiry.go
++++ b/packages/envoy/internal/dispatch/outbox/role_expiry.go
+@@ -19,4 +19,5 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+ 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
++	"github.com/sjawhar/envoy/listenerwire"
+ 	"github.com/sjawhar/envoy/roleholder"
+ 	"github.com/sjawhar/envoy/roleresolution"
+@@ -38,8 +39,83 @@ func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed
+ 	ctx = store.WithBackgroundPass(ctx)
+ 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
++	endsFull, endsFailed := o.settleRecordedKeptEnds(ctx, hold)
+ 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
+ 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
+ 	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
+-	return readFull || keepFull || postFull, readFailed || keepFailed || postFailed || pruneFailed
++	return readFull || endsFull || keepFull || postFull, readFailed || endsFailed || keepFailed || postFailed || pruneFailed
++}
++
++const recordedKeptEndsQuery = `
++	select k.envelope_id, k.role, k.post_kind, k.post_id::text from kept_delivery_expiries k
++	where exists (select 1 from comment_deliveries d where ` + store.KeptAttemptQueuedSQL + `)
++	order by k.recorded_at, k.envelope_id, k.role, k.post_id
++	limit $1`
++
++func (o *Outbox) settleRecordedKeptEnds(ctx context.Context, hold fence) (full, failed bool) {
++	if o.deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
++		return false, false
++	}
++	read, cancel := context.WithTimeout(ctx, recordTimeout)
++	rows, err := o.deps.Store.Pool.Query(read, recordedKeptEndsQuery, batchSize)
++	var ends []store.KeptDeliveryExpiry
++	if err == nil {
++		ends, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.KeptDeliveryExpiry, error) {
++			var end store.KeptDeliveryExpiry
++			return end, row.Scan(&end.EnvelopeID, &end.Role, &end.PostKind, &end.PostID)
++		})
++	}
++	cancel()
++	if err != nil {
++		if !lostToContextEnd(ctx, err) {
++			slog.Error("dispatch outbox: read the ends of kept copies an earlier build recorded and left", "error", err)
++		}
++		return false, true
++	}
++	for _, end := range ends {
++		if ctx.Err() != nil || o.pastDeadline(hold) {
++			return false, false
++		}
++		if err := settleRecordedKeptEnd(ctx, o.deps, o.instance, end); err != nil {
++			if errors.Is(err, errNotTheHolder) {
++				slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the ends of kept copies an earlier build recorded are left to the hold's next pass",
++					"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID)
++				return false, false
++			}
++			if !lostToContextEnd(ctx, err) {
++				slog.Error("dispatch outbox: settle the attempts under the end of a kept copy an earlier build recorded",
++					"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID, "error", err)
++			}
++			return false, true
++		}
++	}
++	return len(ends) == batchSize, false
++}
++
++func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, end store.KeptDeliveryExpiry) error {
++	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
++	defer cancel()
++	post := listenerwire.DispatchPost{Kind: end.PostKind, ID: end.PostID}
++	var settled int
++	var how store.KeptDeliveryEnd
++	if err := inHolderTransaction(ctx, deps, instance, "end of kept copy "+end.EnvelopeID, func(ctx context.Context, tx pgx.Tx) (written holderWrite, err error) {
++		attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+end.Role)
++		if err != nil || !held {
++			return holderWrite{}, err
++		}
++		if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
++			return holderWrite{}, err
++		}
++		var found bool
++		if how, found, err = store.ReadKeptDeliveryExpiry(ctx, tx, end); err != nil || !found {
++			return holderWrite{}, err
++		}
++		settled, written, err = attempts.failCarried(ctx, deps, tx, end, how)
++		return written, err
++	}); err != nil {
++		return err
++	}
++	slog.Info("dispatch outbox: the end of a kept copy an earlier build recorded and left is settled; its unanswered attempts are settled undelivered",
++		"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID, "forward_unconfirmed", how.ForwardUnconfirmed, "settled", settled)
++	return nil
+ }
+ 
+@@ -53,5 +129,5 @@ func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (fai
+ 	prune, cancel := context.WithTimeout(ctx, recordTimeout)
+ 	defer cancel()
+-	pruned, err := deleteKeptDeliveryExpiries(prune, o.deps.Store.Pool, o.instance)
++	pruned, err := store.PruneKeptDeliveryExpiries(prune, o.deps.Store.Pool, publisherHold, o.instance)
+ 	if err != nil {
+ 		if !lostToContextEnd(ctx, err) {
+@@ -68,14 +144,4 @@ func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (fai
+ }
+ 
+-func deleteKeptDeliveryExpiries(ctx context.Context, pool *store.Pool, holder uuid.UUID) (int64, error) {
+-	tag, err := pool.Exec(ctx, `
+-		delete from kept_delivery_expiries
+-		where recorded_at < now() - make_interval(secs => $1)
+-		  and not (post_kind = 'comment' and `+model.LaterReleasePostSQL("kept_delivery_expiries.post_id")+`)
+-		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())
+-	`, store.KeptDeliveryExpiryRetention.Seconds(), publisherHold, holder)
+-	return tag.RowsAffected(), err
+-}
+-
+ var errNotTheHolder = errors.New("the publisher hold is not this process's")
+ 
+@@ -333,5 +399,5 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full,
+ 			continue
+ 		case event == nil:
+-			cannot = append(cannot, cannotKeep{held: held, tell: endedFor("the event's row is gone")})
++			cannot = append(cannot, cannotKeep{held: held, tell: endedInOwnWords("the event's row is gone")})
+ 			continue
+ 		case taken:

@@ -1,0 +1,232 @@
+09307574e0f7d9a24bf2c64c5586ebd30235fc52
+packages/envoy/ARCHITECTURE.md
+packages/envoy/cmd/dispatch/boot_config_features.go
+packages/envoy/cmd/dispatch/role_delivery_test.go
+packages/envoy/cmd/dispatch/settings_nats.go
+packages/envoy/cmd/dispatch/startup_message_bus.go
+packages/envoy/cmd/listener/BUILD.bazel
+packages/envoy/cmd/role-service/README.md
+packages/envoy/docs/architecture.md
+packages/envoy/envoybus/envoybustest/fixture.go
+packages/envoy/infra/docs/gcp-dispatch-inputs.md
+packages/envoy/internal/dispatch/api/apitest/comment_delivery_fallback_copy.go
+packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
+packages/envoy/internal/dispatch/api/apitest/testserver/deliveries_read_as_before.go
+packages/envoy/internal/dispatch/api/apitest/testserver/delivery_intents_rig.go
+packages/envoy/internal/dispatch/api/conversations/comment_delivery_reply.go
+packages/envoy/internal/dispatch/api/conversations/message_delivery.go
+packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go
+packages/envoy/internal/dispatch/api/conversations/relay_intent.go
+packages/envoy/internal/dispatch/api/conversations/relay_message_intent.go
+packages/envoy/internal/dispatch/api/conversations/resolved_delivery.go
+packages/envoy/internal/dispatch/envoy/directories_test.go
+packages/envoy/internal/dispatch/envoy/role_holders.go
+packages/envoy/internal/dispatch/outbox/backlog_claims_test.go
+packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go
+packages/envoy/internal/dispatch/outbox/delivery_intents_old_hold_compat_test.go
+packages/envoy/internal/dispatch/outbox/delivery_intents_retry_test.go
+packages/envoy/internal/dispatch/outbox/delivery_intents_rig_test.go
+packages/envoy/internal/dispatch/outbox/delivery_state_review_test.go
+packages/envoy/internal/dispatch/outbox/delivery_state_test.go
+packages/envoy/internal/dispatch/outbox/edit_failed_mention_test.go
+packages/envoy/internal/dispatch/outbox/intents_copy.go
+packages/envoy/internal/dispatch/outbox/marked_event_test.go
+packages/envoy/internal/dispatch/outbox/publisher.go
+packages/envoy/internal/dispatch/outbox/recipients.go
+packages/envoy/internal/dispatch/outbox/release1_copies_test.go
+packages/envoy/internal/dispatch/outbox/release1_senders_test.go
+packages/envoy/internal/dispatch/outbox/role.go
+packages/envoy/internal/dispatch/outbox/role_expiry.go
+packages/envoy/internal/dispatch/outbox/role_keep_test.go
+packages/envoy/internal/dispatch/outbox/role_limit_test.go
+packages/envoy/internal/dispatch/outbox/role_once_dispatch_test.go
+packages/envoy/internal/dispatch/outbox/role_once_programs_test.go
+packages/envoy/internal/dispatch/outbox/role_orders_test.go
+packages/envoy/internal/dispatch/outbox/role_orders_world_test.go
+packages/envoy/internal/dispatch/outbox/role_test.go
+packages/envoy/internal/dispatch/outbox/role_undelivered_comment.go
+packages/envoy/internal/dispatch/outbox/session_form_test.go
+packages/envoy/roleresolution/roleresolution.go
+
+Auto-merging docs/site/src/content/docs/dispatch/envoy.md
+Auto-merging docs/site/src/content/docs/dispatch/running-dispatch.md
+Auto-merging packages/envoy/ARCHITECTURE.md
+CONFLICT (content): Merge conflict in packages/envoy/ARCHITECTURE.md
+Auto-merging packages/envoy/cmd/dispatch/BUILD.bazel
+Auto-merging packages/envoy/cmd/dispatch/boot_config.go
+Auto-merging packages/envoy/cmd/dispatch/boot_config_core.go
+Auto-merging packages/envoy/cmd/dispatch/boot_config_features.go
+CONFLICT (content): Merge conflict in packages/envoy/cmd/dispatch/boot_config_features.go
+Auto-merging packages/envoy/cmd/dispatch/config_check_test.go
+Auto-merging packages/envoy/cmd/dispatch/main_test.go
+Auto-merging packages/envoy/cmd/dispatch/migrate_test.go
+Auto-merging packages/envoy/cmd/dispatch/outbox_connection_live_test.go
+Auto-merging packages/envoy/cmd/dispatch/role_delivery_test.go
+CONFLICT (content): Merge conflict in packages/envoy/cmd/dispatch/role_delivery_test.go
+Auto-merging packages/envoy/cmd/dispatch/role_service_programs_test.go
+Auto-merging packages/envoy/cmd/dispatch/settings.go
+Auto-merging packages/envoy/cmd/dispatch/settings_nats.go
+CONFLICT (content): Merge conflict in packages/envoy/cmd/dispatch/settings_nats.go
+Auto-merging packages/envoy/cmd/dispatch/settings_testhooks.go
+Auto-merging packages/envoy/cmd/dispatch/shutdown_test.go
+Auto-merging packages/envoy/cmd/dispatch/startup_http.go
+Auto-merging packages/envoy/cmd/dispatch/startup_message_bus.go
+CONFLICT (content): Merge conflict in packages/envoy/cmd/dispatch/startup_message_bus.go
+Auto-merging packages/envoy/cmd/dispatch/startup_services.go
+Auto-merging packages/envoy/cmd/listener/BUILD.bazel
+CONFLICT (content): Merge conflict in packages/envoy/cmd/listener/BUILD.bazel
+Auto-merging packages/envoy/cmd/listener/session_relay_test.go
+Auto-merging packages/envoy/cmd/listener/testdata/dispatch-frames.json
+Auto-merging packages/envoy/cmd/role-service/README.md
+CONFLICT (content): Merge conflict in packages/envoy/cmd/role-service/README.md
+Auto-merging packages/envoy/deploy/README.md
+Auto-merging packages/envoy/docs/architecture.md
+CONFLICT (content): Merge conflict in packages/envoy/docs/architecture.md
+Auto-merging packages/envoy/envoybus/envoybustest/fixture.go
+CONFLICT (content): Merge conflict in packages/envoy/envoybus/envoybustest/fixture.go
+Auto-merging packages/envoy/infra/docs/gcp-dispatch-inputs.md
+CONFLICT (content): Merge conflict in packages/envoy/infra/docs/gcp-dispatch-inputs.md
+Auto-merging packages/envoy/infra/docs/nats-hub.md
+Auto-merging packages/envoy/infra/gcp/BUILD.bazel
+Auto-merging packages/envoy/infra/gcp/dispatch.go
+Auto-merging packages/envoy/infra/gcp/dispatch_connections_test.go
+Auto-merging packages/envoy/infra/gcp/dispatch_test.go
+Auto-merging packages/envoy/infra/provider/provider_test.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/apitest/comment_delivery_fallback_copy.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/comment_delivery_fallback_copy.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/rewrite_define.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/routedrives/display_trees_routes_seed.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/apitest/testserver/deliveries_read_as_before.go deleted in 5e8362a35361ade14f1cbecd0902bb9333aef4f7 and modified in 5c811306f3c00409a5868214d13480aa335876a9.  Version 5c811306f3c00409a5868214d13480aa335876a9 of packages/envoy/internal/dispatch/api/apitest/testserver/deliveries_read_as_before.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/delivery_intents_rig.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/testserver/delivery_intents_rig.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/session_answers.go
+Auto-merging packages/envoy/internal/dispatch/api/conversations/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/conversations/bridge_conversations_testhooks.go
+Auto-merging packages/envoy/internal/dispatch/api/conversations/bridge_rest_testhooks.go
+Auto-merging packages/envoy/internal/dispatch/api/conversations/bridge_shared_testhooks.go
+Auto-merging packages/envoy/internal/dispatch/api/conversations/broadcasts.go
+Auto-merging packages/envoy/internal/dispatch/api/conversations/comment_delivery_reply.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/conversations/comment_delivery_reply.go
+Auto-merging packages/envoy/internal/dispatch/api/conversations/kept_role_reply.go
+Auto-merging packages/envoy/internal/dispatch/api/conversations/message_delivery.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/conversations/message_delivery.go
+Auto-merging packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go
+Auto-merging packages/envoy/internal/dispatch/api/conversations/relay_intent.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/conversations/relay_intent.go
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/conversations/relay_message_intent.go deleted in 5c811306f3c00409a5868214d13480aa335876a9 and modified in 5e8362a35361ade14f1cbecd0902bb9333aef4f7.  Version 5e8362a35361ade14f1cbecd0902bb9333aef4f7 of packages/envoy/internal/dispatch/api/conversations/relay_message_intent.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/api/conversations/resolved_delivery.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/conversations/resolved_delivery.go
+Auto-merging packages/envoy/internal/dispatch/api/conversations/role_route_reply.go
+Auto-merging packages/envoy/internal/dispatch/api/conversations/role_send.go
+Auto-merging packages/envoy/internal/dispatch/api/core/agents.go
+Auto-merging packages/envoy/internal/dispatch/api/core/conversationkit/subscribers.go
+Auto-merging packages/envoy/internal/dispatch/api/server.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/sight/session_answers_writers_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/sight/sight_plant_followers_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/sight/write_recipients_sight_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/writes/static_recipients_bound_test.go
+Auto-merging packages/envoy/internal/dispatch/deliveryaudit/deliveryaudit_test.go
+Auto-merging packages/envoy/internal/dispatch/envoy/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/envoy/directories_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/envoy/directories_test.go
+Auto-merging packages/envoy/internal/dispatch/envoy/listener_fixtures_test.go
+Auto-merging packages/envoy/internal/dispatch/envoy/role_holders.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/envoy/role_holders.go
+Auto-merging packages/envoy/internal/dispatch/envoy/role_holders_test.go
+Auto-merging packages/envoy/internal/dispatch/graphcensus/census_roles_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/outbox/backlog_claims_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/backlog_claims_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/backlog_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/batch.go
+Auto-merging packages/envoy/internal/dispatch/outbox/controller_feed_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/controller_feed_writes_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/delivery_intents_old_hold_compat_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/delivery_intents_old_hold_compat_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/delivery_intents_retry_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/delivery_intents_retry_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/delivery_intents_rig_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/delivery_intents_rig_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/delivery_state_faults_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/delivery_state_review_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/delivery_state_review_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/delivery_state_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/delivery_state_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/doc.go
+Auto-merging packages/envoy/internal/dispatch/outbox/edit_failed_mention_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/edit_failed_mention_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/fault_resend_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/final_notice_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/intents.go
+Auto-merging packages/envoy/internal/dispatch/outbox/intents_copy.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/intents_copy.go
+Auto-merging packages/envoy/internal/dispatch/outbox/lane_batch_state_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/lane_copies_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/limited_member_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/live_delivery_recorded_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/live_delivery_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/marked_event_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/marked_event_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/notice_origins_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/oldest_unsent_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/order_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/outbox_nohooks_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/owed.go
+Auto-merging packages/envoy/internal/dispatch/outbox/owner_lane_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/payload_decode_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/protected_projects_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/publish_order_delivery_model_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/publisher.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/publisher.go
+Auto-merging packages/envoy/internal/dispatch/outbox/publisher_mentions_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/publishorder/README.md
+Auto-merging packages/envoy/internal/dispatch/outbox/recipients.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/recipients.go
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/outbox/release1_copies_test.go deleted in 5c811306f3c00409a5868214d13480aa335876a9 and modified in 5e8362a35361ade14f1cbecd0902bb9333aef4f7.  Version 5e8362a35361ade14f1cbecd0902bb9333aef4f7 of packages/envoy/internal/dispatch/outbox/release1_copies_test.go left in tree.
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/outbox/release1_senders_test.go deleted in 5c811306f3c00409a5868214d13480aa335876a9 and modified in 5e8362a35361ade14f1cbecd0902bb9333aef4f7.  Version 5e8362a35361ade14f1cbecd0902bb9333aef4f7 of packages/envoy/internal/dispatch/outbox/release1_senders_test.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/outbox/role.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/role.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_expiry.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/role_expiry.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_expiry_bounds_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_expiry_copy_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_expiry_delivery_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_expiry_notices.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_keep_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/role_keep_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_limit_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/role_limit_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_once_dispatch_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/role_once_dispatch_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_once_programs_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/role_once_programs_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_once_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_orders_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/role_orders_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_orders_world_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/role_orders_world_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_service_ends_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/role_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_tries.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_undelivered_comment.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/role_undelivered_comment.go
+Auto-merging packages/envoy/internal/dispatch/outbox/role_undelivered_comment_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/session_form_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/outbox/session_form_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/stopped_pass_test.go
+Auto-merging packages/envoy/internal/dispatch/outbox/testhooks.go
+Auto-merging packages/envoy/loadtest/BUILD.bazel
+Auto-merging packages/envoy/roleresolution/roleresolution.go
+CONFLICT (content): Merge conflict in packages/envoy/roleresolution/roleresolution.go
+Auto-merging scripts/BUILD.bazel
+Auto-merging scripts/e2e/dispatch-delivery-intents.sh
+Auto-merging scripts/e2e/dispatch-delivery-intents.ts
+Auto-merging scripts/e2e/docs/dispatch-delivery-intents.md

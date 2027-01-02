@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # commit-half.sh "<subject>": commits everything in sess-half and pushes it to scratch/INFRA-9025-sess-half
-set -euo pipefail; cd /legion/scratch/tmp/sess-half
+set -euo pipefail; case "$1" in -*) echo 'usage: give a subject' >&2; exit 2;; esac; cd /legion/scratch/tmp/sess-half
 export GIT_AUTHOR_NAME='legion-implementer[bot]' GIT_AUTHOR_EMAIL='343353655+legion-implementer[bot]@users.noreply.github.com'; export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 git add -A packages docs scripts .dispatch bazel; git diff --cached --quiet || git commit -q -m "$1
 
