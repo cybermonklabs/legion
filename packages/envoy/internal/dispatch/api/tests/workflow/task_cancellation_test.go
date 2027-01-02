@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
@@ -34,8 +35,10 @@ func TestLastTaskCancellation(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		bindPull bool
+		joined   bool
 	}{
 		{name: "reported work"},
+		{name: "reported work without its own merge", joined: true},
 		{name: "bound pull before the first attempt", bindPull: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,11 +55,17 @@ func TestLastTaskCancellation(t *testing.T) {
 			origin := mergewindowtest.NewOrigin(t)
 			checkout := origin.Clone(t)
 			base := origin.SHA("main")
-			head := origin.Commit(t, checkout, base, "Implement the change", map[string]string{"work.txt": "work\n"})
+			commits := origin.Import(t, checkout,
+				mergewindowtest.ImportedCommit{Parent: base, Message: "Implement the change", Files: map[string]string{"work.txt": "work\n"}},
+				mergewindowtest.ImportedCommit{Parent: "#0", Message: "Retain the change", Files: map[string]string{"archive.txt": "retained\n"}},
+			)
+			head, archived := commits[0], commits[1]
+			if !tc.joined {
+				origin.Push(t, checkout, head, archived)
+			}
 			sibling := origin.Commit(t, checkout, base, "Implement unrelated work", map[string]string{"sibling.txt": "sibling\n"})
-			archived := origin.Commit(t, checkout, head, "Retain the change", map[string]string{"archive.txt": "retained\n"})
 			const unrelatedTag, retainedTag = "unrelated-work", "retained-work"
-			origin.Git(t, checkout, "push", "origin", sibling+":refs/tags/"+unrelatedTag, archived+":refs/tags/"+retainedTag)
+			origin.Git(t, checkout, "push", "origin", sibling+":refs/tags/"+unrelatedTag)
 			readTag := func(tag string) string {
 				t.Helper()
 				ref := "refs/tags/" + tag
@@ -66,7 +75,7 @@ func TestLastTaskCancellation(t *testing.T) {
 				}
 				return sha
 			}
-			for _, tag := range []string{unrelatedTag, retainedTag} {
+			serveTag := func(tag string) {
 				tip := readTag(tag)
 				testserver.ServeDispositionArchive(t, rig, tag, tip)
 				common := origin.Git(t, checkout, "merge-base", head, tip)
@@ -74,11 +83,15 @@ func TestLastTaskCancellation(t *testing.T) {
 					fmt.Fprintf(w, `{"merge_base_commit":{"sha":%q}}`, common)
 				})
 			}
+			serveTag(unrelatedTag)
 
 			const original = ":::plan_task{#work role=\"implementer\"}\nImplement the pending change.\n:::\n"
 			document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", original, "The implementation is no longer needed.\n")
 			plan := uuid.NewString()
 			work := map[string]any{"id": "work", "role": "implementer", "repository": repo}
+			if tc.joined {
+				work["merges"] = false
+			}
 			if tc.bindPull {
 				repositoryID, pullID := apitest.TestPullIDs(repo, pull)
 				serveTaskArchivePullHead(rig, repo, pull, repositoryID, pullID, head)
@@ -107,11 +120,15 @@ func TestLastTaskCancellation(t *testing.T) {
 			}
 			var attempt, binding string
 			var worker testserver.TourCaller
+			launchRevision := head
+			if tc.joined {
+				launchRevision = base
+			}
 			if !tc.bindPull {
 				attempt = testserver.TakeDispositionTask(t, rig, readSlot(read()), team)
 				worker, binding = rig.Worker(t, "session-original-worker"), uuid.NewString()
 				apitest.WantStatus(t, "confirm the original launch", rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, report.Binding{
-					TeamRun: team, Session: worker.Token, BindingID: binding, Repository: repo, Revision: head, ReadinessRevision: rig.LaunchRevision(t, attempt),
+					TeamRun: team, Session: worker.Token, BindingID: binding, Repository: repo, Revision: launchRevision, ReadinessRevision: rig.LaunchRevision(t, attempt),
 				}), http.StatusOK)
 			}
 			selected := read()
@@ -155,6 +172,14 @@ func TestLastTaskCancellation(t *testing.T) {
 					t.Fatalf("refused change altered the agreed check: before %+v, after %+v", checkBefore, check)
 				}
 			}
+			if tc.joined {
+				probe := exec.CommandContext(ctx, "git", "cat-file", "--batch-check")
+				probe.Dir, probe.Env = origin.Repository(), origin.Environment()
+				probe.Stdin = strings.NewReader(head + "\n" + archived + "\n")
+				if out, err := probe.CombinedOutput(); err != nil || string(out) != head+" missing\n"+archived+" missing\n" {
+					t.Fatalf("the reported commit and its archival descendant must exist only in the clone: %s (%v)", out, err)
+				}
+			}
 			amendment := apitest.WithFields(versionOne, map[string]any{
 				"version": 2, "tasks": []any{}, "plan_attempt": custody.Attempt, "architect_session": holder,
 			})
@@ -176,6 +201,9 @@ func TestLastTaskCancellation(t *testing.T) {
 				t.Fatalf("the sibling archive was refused for a different reason: %s", wrong.Body)
 			}
 			requireUnchanged()
+			origin.Git(t, checkout, "push", "origin", archived+":refs/tags/"+retainedTag)
+			origin.Git(t, origin.Repository(), "merge-base", "--is-ancestor", head, archived)
+			serveTag(retainedTag)
 
 			archive.Tag = retainedTag
 			amendment["archives"] = []workflowstore.TaskArchive{archive}
@@ -235,7 +263,7 @@ func TestLastTaskCancellation(t *testing.T) {
 			originalAttempt := apitest.TaskAttemptIn(t, *before.TaskWorkflow, attempt)
 			if originalAttempt.Report == nil || originalAttempt.Report.Commit != head || originalAttempt.Delivered ||
 				len(originalAttempt.Launches) != 1 || originalAttempt.Launches[0].Session != worker.Token ||
-				originalAttempt.Launches[0].Placement == nil || originalAttempt.Launches[0].Placement.Revision != head {
+				originalAttempt.Launches[0].Placement == nil || originalAttempt.Launches[0].Placement.Revision != launchRevision {
 				t.Fatalf("the original launch did not report the unmerged revision %s: %+v", head, originalAttempt)
 			}
 

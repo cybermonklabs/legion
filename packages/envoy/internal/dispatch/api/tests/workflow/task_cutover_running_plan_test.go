@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"testing"
@@ -21,6 +22,139 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+func TestAnImportedAttemptCycleKeepsItsLivePredecessorOnce(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	worker := rig.Worker(t, "session-cyclic-predecessor")
+	unrelated := rig.Worker(t, "session-cyclic-unrelated")
+	importID, planID, team := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	a, b, binding := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	shipped, checked, receipt := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	kept := []map[string]any{
+		{"id": "shipped", "role": "implementer", "merges": false},
+		apitest.GraphTester("check", "shipped"),
+	}
+	repair := map[string]any{"id": "work", "role": "reviewer"}
+	marked := apitest.WithFields(repair, map[string]any{"fixes_defect": receipt})
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": importID, "team_run": team,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": append(slices.Clone(kept), marked)},
+		"attempts": []map[string]any{
+			{"id": a, "task": "work", "team_run": team, "previous_attempt": b, "launches": []map[string]any{
+				{"number": 1, "session": worker.Token, "binding_id": binding,
+					"placement": map[string]any{"workspace": "issue", "place_key": "default/work"}},
+			}},
+			{"id": b, "task": "work", "team_run": team, "current": true, "previous_attempt": a},
+			{"id": shipped, "task": "shipped", "team_run": team},
+			{"id": checked, "task": "check", "team_run": team, "inputs": []report.AttemptInput{{Attempt: shipped, Attests: true}},
+				"launches": []map[string]any{{"number": 1, "session": unrelated.Token, "binding_id": uuid.NewString(),
+					"retired": true, "placement": map[string]any{"workspace": "issue", "place_key": "default/check"}}},
+				"report": report.Receipt{ID: receipt, Issue: rig.Issue.Key, Run: checked, Launch: 1, Session: unrelated.Token,
+					Status: report.Historical, Facts: report.Facts{Summary: "The shipped work failed", Verdict: "fail", Commit: apitest.TaskWorkflowHead}}},
+		},
+	}), importID, planID, 1)
+	apitest.SeedExec(t, rig.Database, "the imported repair's existing defect",
+		`insert into workflow_task_defects (issue_key, attempt, receipt) values ($1, $2, $3)`, rig.Issue.Key, shipped, receipt)
+
+	selectPlan := func(id string, generation int, tasks []map[string]any, cancellations ...report.PlanTaskCancellation) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Call(t, http.MethodPut, "/plans/"+id, rig.Daemon, map[string]any{
+			"source": "default", "generation": generation, "tasks": tasks, "cancellations": cancellations,
+		})
+	}
+	untagged, cancelled := uuid.NewString(), uuid.NewString()
+	apitest.WantStatus(t, "remove just the selected definition's repair marker",
+		selectPlan(untagged, 2, append(slices.Clone(kept), repair)), http.StatusOK)
+	read := func() (*workflowstore.TaskWorkflow, workflowstore.RunLaunch) {
+		t.Helper()
+		workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		launch, err := workflowstore.ReadRunLaunch(t.Context(), rig.Database.Pool, rig.Issue.Key, a, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return workflow, launch
+	}
+	workflow, bindingBefore := read()
+	slot := apitest.TaskSlotIn(t, *workflow, "work")
+	selectedTask := workflow.Plan.TaskByKey(slot.Key)
+	held, earlier := workflow.Attempt(b), workflow.Attempt(a)
+	if workflow.Plan == nil || workflow.Plan.ID != untagged || selectedTask == nil || selectedTask.FixesDefect != "" ||
+		!slices.Equal(workflow.Defects, []report.TaskDefect{{Attempt: shipped, Receipt: receipt}}) ||
+		slot.Attempt != b || held == nil || earlier == nil || held.Previous != a || earlier.Previous != b ||
+		len(held.Launches) != 0 || earlier.Definition.FixesDefect != receipt ||
+		len(earlier.Launches) != 1 || earlier.Launches[0].EndedAt != nil ||
+		bindingBefore.Session != worker.Token || bindingBefore.BindingID != binding || bindingBefore.Retired {
+		t.Fatal("the unmarked plan did not retain the imported cycle, the original live binding and its defect")
+	}
+	count := 0
+	for attempt, launch := range workflow.UnendedTaskLaunches(held) {
+		if count != 0 || attempt.ID != a || launch.Number != 1 || launch.Session != worker.Token {
+			t.Fatalf("unexpected launch in the imported custody: attempt %s, launch %d", attempt.ID, launch.Number)
+		}
+		count++
+	}
+	if count != 1 {
+		t.Fatal("the launch census skipped the imported live predecessor")
+	}
+
+	const reason = "Stop this repair without stopping the other work."
+	const prefix = "Task `work` was cancelled."
+	const body = prefix + " Reason: " + reason
+	noticeID := func(want int) string {
+		t.Helper()
+		var id string
+		var count, addressed int
+		err := rig.Database.Pool.QueryRow(t.Context(), `
+			select coalesce(min(m.id::text), ''), count(*),
+				count(*) filter (where m.body = $1 and m.target = 'session:' || $2 and i.addressee = $2 and i.delivery = 'aside')
+			from messages m left join delivery_intents i on i.post_kind = 'message' and i.post_id = m.id
+			where left(m.body, length($3::text)) = $3`, body, worker.Token, prefix).Scan(&id, &count, &addressed)
+		if err != nil || count != want || addressed != want {
+			t.Fatalf("cancellation notices: total %d, for original worker %d, want %d: %v", count, addressed, want, err)
+		}
+		return id
+	}
+	apitest.RequireRefused(t, selectPlan(cancelled, 3, kept), http.StatusBadRequest, apicode.PlanInput.Name(), "running defect repair task work")
+	afterRefusal, bindingAfter := read()
+	if afterRefusal.Plan.ID != untagged || afterRefusal.Revision != workflow.Revision ||
+		!reflect.DeepEqual(apitest.TaskSlotIn(t, *afterRefusal, "work"), slot) ||
+		!reflect.DeepEqual(afterRefusal.Attempt(a), earlier) || !reflect.DeepEqual(bindingAfter, bindingBefore) {
+		t.Fatal("a reasonless omission changed the selected plan, the retry's custody or the live predecessor")
+	}
+	noticeID(0)
+
+	disposition := report.PlanTaskCancellation{Task: "work", Reason: reason}
+	first := apitest.WantStatus(t, "cancel the original repair with a reason", selectPlan(cancelled, 3, kept, disposition), http.StatusOK)
+	id := noticeID(1)
+	replay := apitest.WantStatus(t, "replay the cancellation", selectPlan(cancelled, 3, kept, disposition), http.StatusOK)
+	if noticeID(1) != id || replay.Body.String() != first.Body.String() {
+		t.Fatal("the cancellation replay changed the reply or the original worker's notice")
+	}
+	afterCancel, _ := read()
+	removed := apitest.TaskSlotIn(t, *afterCancel, "work")
+	if afterCancel.Plan.ID != cancelled || removed.Attempt != b || !removed.Cancelled || removed.CancelReason == nil || *removed.CancelReason != reason {
+		t.Fatalf("explicit cancellation did not record the reason against the selected retry: %+v", removed)
+	}
+	route := rig.RequireMounted(t, http.MethodGet, "/messages/{id}")
+	getNotice := func(caller testserver.TourCaller) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Serve(rig.Request(t, route, testserver.TourRequest{
+			Path: map[string]string{"id": id}, Query: url.Values{"session": {caller.Token}}, As: caller,
+		}, ""))
+	}
+	message := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "read the reason as the original worker", getNotice(worker), http.StatusOK))
+	if message.ID != id || message.Target == nil || *message.Target != "session:"+worker.Token || message.Body != body {
+		t.Fatalf("the original worker did not read the exact cancellation notice: %+v", message)
+	}
+	if response := getNotice(unrelated); response.Code != http.StatusNotFound && response.Code != http.StatusForbidden {
+		t.Fatalf("an unrelated authenticated worker read the reason: HTTP %d", response.Code)
+	}
+	t.Log("cyclic repair: omission refused with no notice; cancellation and replay kept one authenticated reason for the original worker")
+}
 
 func TestTaskCutoverImportedPlanKeepsRunningWhenAnEquivalentSelectionIsRefused(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)

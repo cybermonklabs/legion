@@ -207,16 +207,33 @@ func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstor
 	if err := RedactVisiblePlanVersions(ctx, tx, []workflowstore.MadePlan{{Plan: selected}}); err != nil {
 		return model.PlanRecord{}, err
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, selected.Issue)
+	attempts, matched, err := selectedPlanAttempts(ctx, tx, selected)
 	if err != nil {
 		return model.PlanRecord{}, err
 	}
-	if workflow.Plan == nil || workflow.Plan.ID != selected.ID || workflow.Plan.Document == nil || *workflow.Plan.Document != *selected.Document {
+	if !matched {
 		return model.PlanRecord{}, core.ErrReportStale
+	}
+	record := core.PlanRecord(selected)
+	record.Attempts = attempts
+	return record, nil
+}
+
+func selectedPlanAttempts(ctx context.Context, tx pgx.Tx, selected workflowstore.Plan) ([]model.PlanAttemptSummary, bool, error) {
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, selected.Issue)
+	if err != nil {
+		return nil, false, err
+	}
+	if workflow.Plan == nil || workflow.Plan.ID != selected.ID || workflow.Plan.Generation != selected.Generation ||
+		workflow.Plan.Document == nil || selected.Document == nil || *workflow.Plan.Document != *selected.Document {
+		return nil, false, nil
+	}
+	if len(workflow.Attempts) == 0 {
+		return nil, true, nil
 	}
 	waits, err := workflow.TaskWaits(ctx, tx)
 	if err != nil {
-		return model.PlanRecord{}, err
+		return nil, false, err
 	}
 	waiting := make(map[string]bool)
 	for _, wait := range waits {
@@ -224,20 +241,20 @@ func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstor
 			waiting[wait.Attempt] = true
 		}
 	}
-	record := core.PlanRecord(selected)
+	var attempts []model.PlanAttemptSummary
 	for _, slot := range workflow.Tasks {
 		if slot.ClosedAt != nil || slot.Cancelled {
 			continue
 		}
 		attempt := workflow.Attempt(slot.Attempt)
-		if attempt == nil || !attempt.Current || attempt.PlanID != selected.ID || attempt.TaskKey != slot.Key || attempt.Report != nil {
+		if attempt == nil || !attempt.Current || attempt.TaskKey != slot.Key || attempt.Report != nil {
 			continue
 		}
 		state := "waiting"
 		if launch := attempt.LatestLaunch(); launch != nil && launch.Session != "" && !launch.Retired && launch.EndedAt == nil && !waiting[attempt.ID] {
 			state = "running"
 		}
-		record.Attempts = append(record.Attempts, model.PlanAttemptSummary{Task: slot.ID, TaskKey: slot.Key, Attempt: attempt.ID, State: state})
+		attempts = append(attempts, model.PlanAttemptSummary{Task: slot.ID, TaskKey: slot.Key, Attempt: attempt.ID, State: state})
 	}
-	return record, nil
+	return attempts, true, nil
 }

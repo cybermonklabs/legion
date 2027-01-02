@@ -680,6 +680,35 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
+func TestRegisterPlanReturnsRetainedAttemptsFromTheSelection(t *testing.T) {
+	t.Parallel()
+	h, _, d := authoredPlanHarness(t)
+	architect := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	build, guide := authoredPlanBlock("build", "implementer"), authoredPlanBlock("guide", "implementer")
+	d.giveAuthoredPlan(planDoc, 1, build, guide)
+	build.Text = "Build the new widget."
+	d.giveAuthoredPlan(planDoc, 2, build, guide)
+	requireRegisteredPlan(t, registerPlan(h, architect, typedPlanIssue, planDoc, 1), 1, "build", "guide")
+
+	const buildKey, guideKey = typedPlanIssue + "/plan-md#build@1", typedPlanIssue + "/plan-md#guide@1"
+	const building, writing = "d27c9590-ba8d-488f-8297-4655a74712b3", "87f8bb35-cfb8-431b-8995-26b9f7e79b0d"
+	d.replyPlan = func(selected dispatch.WorkflowPlan) dispatch.WorkflowPlan {
+		selected.Attempts = []dispatch.PlanAttemptSummary{
+			{Task: "build", TaskKey: buildKey, Attempt: building, State: "running"},
+			{Task: "guide", TaskKey: guideKey, Attempt: writing, State: "waiting"},
+		}
+		return selected
+	}
+	got := requireRegisteredPlan(t, registerPlan(h, architect, typedPlanIssue, planDoc, 2), 2)
+	want := []RegisteredAttempt{
+		{Task: "build", TaskKey: buildKey, Attempt: building, State: "running"},
+		{Task: "guide", TaskKey: guideKey, Attempt: writing, State: "waiting"},
+	}
+	if !slices.Equal(got.Attempts, want) {
+		t.Fatalf("registered attempts = %+v, want the committed selection's running and waiting attempts %+v", got.Attempts, want)
+	}
+}
+
 func roleBlock(name string, typ plan.Type) dispatch.DocumentBlock {
 	return dispatch.DocumentBlock{ID: name, Type: plan.RoleBlockType, Attributes: map[string]string{"type": string(typ)}, Text: "# " + name}
 }

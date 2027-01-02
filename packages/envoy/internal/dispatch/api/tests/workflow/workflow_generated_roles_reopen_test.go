@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -231,6 +232,79 @@ func TestARetroStartedBeforeAReopenStaysTheMergesOneRun(t *testing.T) {
 	}
 	r.requireTakeRefused(t, generatedRetroKey(2, firstKey))
 	r.requireClosed(t)
+}
+
+func TestNewWorkUsesOnlyTheFreshReviewAtTheSameRevision(t *testing.T) {
+	t.Parallel()
+	r := newReopenRig(t)
+	delivery := firstReopenMerge
+	work := map[string]any{"id": delivery.task, "role": "implementer", "merges": true}
+	review := map[string]any{"id": "review", "role": "reviewer", "attests": []string{delivery.task}, "merges": false}
+	selectPlan := func(generation int, tasks []map[string]any, cancellations ...report.PlanTaskCancellation) {
+		t.Helper()
+		apitest.WantStatus(t, "select the next plan of the issue", r.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), r.Daemon, map[string]any{
+			"source": "default", "generation": generation, "tasks": tasks, "cancellations": cancellations,
+		}), http.StatusOK)
+	}
+	selectPlan(1, []map[string]any{work, review})
+	openNextChangePulls(t, r.TaskSettlementFixture, nextChangeWork{head: delivery.head, pull: delivery.number})
+	producer := r.Take(t, delivery.task, r.Team)
+	writer := r.Worker(t, "session-first-writer")
+	r.ReportFor(t, producer, r.ConfirmAt(t, producer, writer, delivery.head), writer, report.Facts{
+		Summary: "Published the first change", Commit: delivery.head, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: delivery.number},
+	})
+	old := r.Take(t, "review", r.Team)
+	oldReviewer := r.Worker(t, "session-first-reviewer")
+	oldBinding := r.ConfirmAt(t, old, oldReviewer, delivery.head)
+	oldReport := r.ReportReview(t, old, oldBinding, oldReviewer, "pass")
+	initial := r.Workflow(t)
+	oldSlot := apitest.TaskSlotIn(t, initial, "review")
+	if a := apitest.TaskAttemptIn(t, initial, old); !a.Current || !a.PassStands || a.Report == nil ||
+		a.Report.ID != oldReport.ID || a.Report.Commit != delivery.head {
+		t.Fatalf("first change did not record the review's current pass: %+v", a)
+	}
+	nextChangeWork{head: delivery.head, merge: delivery.landed, pull: delivery.number}.merged(t, r.TaskSettlementFixture)
+	r.passCheck(t, delivery)
+	r.requireClosed(t)
+
+	reopened := apitest.ChangeIssue(t, r.Handler, r.Issue.Key, map[string]string{"status": "todo"}, "alice")
+	if reopened.Status != "todo" || !r.Workflow(t).Open {
+		t.Fatalf("the person's new-work request did not reopen the issue: status %q", reopened.Status)
+	}
+	selectPlan(2, []map[string]any{work}, report.PlanTaskCancellation{Task: "review", Reason: "The new work needs its own review."})
+	apitest.WantStatus(t, "record the first reviewer's exact launch end", r.Call(t, http.MethodPut,
+		"/runs/"+old+"/launches/1/execution", r.Daemon, report.LaunchExecution{
+			TeamRun: r.Team, BindingID: oldBinding, EndedAt: new(time.Now().UTC()),
+		}), http.StatusOK)
+	consumer := map[string]any{"id": "next", "role": "reviewer", "needs": []string{"review"}}
+	selectPlan(2, []map[string]any{work, review, consumer})
+	apitest.SetIssueStatus(t, r.Handler, r.Issue.Key, "in_progress")
+	fresh := r.Take(t, "review", r.Team)
+	freshReviewer := r.Worker(t, "session-next-reviewer")
+	freshBinding := r.ConfirmAt(t, fresh, freshReviewer, delivery.head)
+	before := r.Workflow(t)
+	earlier, pending := apitest.TaskAttemptIn(t, before, old), apitest.TaskAttemptIn(t, before, fresh)
+	if earlier.Current || earlier.PassStands || earlier.Report == nil || earlier.Report.ID != oldReport.ID ||
+		earlier.LatestLaunch() == nil || !earlier.LatestLaunch().Retired ||
+		!pending.Current || pending.Previous != old || pending.TaskKey != oldSlot.Key || pending.Report != nil ||
+		apitest.TaskSlotIn(t, before, "next").Ready {
+		t.Fatalf("the old report must not release the new work: old %+v, fresh %+v", earlier, pending)
+	}
+	freshReport := r.ReportReview(t, fresh, freshBinding, freshReviewer, "pass")
+	after := r.Workflow(t)
+	active, history := apitest.TaskAttemptIn(t, after, fresh), apitest.TaskAttemptIn(t, after, old)
+	if fresh == old || active.Report == nil || active.Report.Commit != delivery.head || active.Report.ID != freshReport.ID ||
+		!active.Current || !active.PassStands || history.Current || history.PassStands || history.Report == nil ||
+		history.Report.Commit != delivery.head || history.Report.ID != oldReport.ID || apitest.TaskSlotIn(t, after, "review").Attempt != fresh {
+		t.Fatalf("the new pass must stand at the unchanged revision without reviving the old one: old %+v, fresh %+v", history, active)
+	}
+	next := r.Take(t, "next", r.Team)
+	if inputs := apitest.TaskAttemptIn(t, r.Workflow(t), next).Inputs; len(inputs) != 1 || inputs[0].Attempt != fresh {
+		t.Fatalf("the next task consumed %+v, want the fresh review %s alone", inputs, fresh)
+	}
+	t.Logf("same revision %s: old attempt %s receipt %s no longer stands; fresh attempt %s receipt %s passed and unlocked %s",
+		delivery.head, old, oldReport.ID, fresh, freshReport.ID, next)
 }
 
 func TestAPlanEditKeepsItsInputCheckAndRetainedWork(t *testing.T) {

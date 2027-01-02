@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"fmt"
+	"iter"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -34,17 +35,32 @@ func (w *TaskWorkflow) retiredOutsideLaunchesWithoutEnd(slot *TaskSlot) []Launch
 		return nil
 	}
 	var pending []LaunchEnd
-	for attempt := held; attempt != nil; attempt = w.outsideCustodyPredecessor(attempt) {
-		for _, launch := range attempt.Launches {
-			if launch.Retired && launch.ScopeEndedAt == nil {
-				pending = append(pending, LaunchEnd{Attempt: attempt.ID, Number: launch.Number})
-			}
+	for attempt, launch := range w.UnendedTaskLaunches(held) {
+		if launch.Retired {
+			pending = append(pending, LaunchEnd{Attempt: attempt.ID, Number: launch.Number})
 		}
 	}
 	return pending
 }
 
-func (w *TaskWorkflow) outsideCustodyPredecessor(attempt *TaskAttempt) *TaskAttempt {
+// UnendedTaskLaunches yields each launch that still needs an end under the held custody, with the attempt that owns it.
+func (w *TaskWorkflow) UnendedTaskLaunches(held *TaskAttempt) iter.Seq2[*TaskAttempt, *AttemptLaunch] {
+	return func(yield func(*TaskAttempt, *AttemptLaunch) bool) {
+		seen := make(map[string]bool)
+		for attempt := held; attempt != nil && !seen[attempt.ID]; attempt = w.custodyPredecessor(attempt) {
+			seen[attempt.ID] = true
+			outside := attempt.TeamIssue != "" && attempt.TeamIssue != w.Issue
+			for i := range attempt.Launches {
+				launch := &attempt.Launches[i]
+				if launch.ScopeEndedAt == nil && (outside || !launch.Retired && launch.EndedAt == nil) && !yield(attempt, launch) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (w *TaskWorkflow) custodyPredecessor(attempt *TaskAttempt) *TaskAttempt {
 	// Older rows used Previous for both replacement and fresh grants.
 	previous := attempt.Previous
 	if custody := w.byAttempt[attempt.ID].custodyPrevious; custody != nil {

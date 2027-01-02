@@ -95,6 +95,9 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 		}
 	}
 	registered.Added = &added
+	for _, attempt := range selected.Attempts {
+		registered.Attempts = append(registered.Attempts, RegisteredAttempt(attempt))
+	}
 	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registered})
 }
 

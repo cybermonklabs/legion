@@ -239,7 +239,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 			continue
 		}
 		a.CustodyPrevious = new("")
-		if prior := w.outsideCustodyPredecessor(a); prior != nil {
+		if prior := w.custodyPredecessor(a); prior != nil {
 			a.CustodyPrevious = &prior.ID
 		}
 	}
