@@ -16,8 +16,8 @@
 --                   its clearing, from merge_bot_operator_stop_fences.changes.
 --   removed_unanswered, removed_gone
 --                   how many send records a stop's confirmation reported and removed while the row
---                   was the repository's latest change: records of sends that returned after their
---                   context ended, and records of sends whose process left the registry. Each such
+--                   was the repository's latest change: records of sends that their context cut off
+--                   before an answer, and records of sends whose process left the registry. Each such
 --                   send may have reached GitHub. removed_at is the time of the last removal, null
 --                   where none was removed. The removal and these counts commit together.
 -- At most one stop stands for a repository (merge_bot_operator_stops_standing), and the row of a
@@ -34,8 +34,9 @@
 -- bot records its process instance, which every row holds, reads the stop, and sends only where no
 -- stop stands; it reads the stop once more right before the call goes out, and deletes the row where
 -- that read refuses the call.
--- A sender deletes its record if it sent nothing or the call returned before its context ended.
--- A call that returned after the context ended is unanswered. A stop reads the records after its
+-- A sender deletes its record if it sent nothing, if the call returned before its context ended,
+-- or if GitHub answered the call. A call that its context cut off before an answer is unanswered.
+-- A stop reads the records after its
 -- commit, waits for its senders to settle them, and reports any remaining, unanswered or gone
 -- senders; an unanswered row counts as unanswered only. It removes only the unanswered or gone
 -- records it reported, under the repositories' fences, and counts them on the repository's latest
