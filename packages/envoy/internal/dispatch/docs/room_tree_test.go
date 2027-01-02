@@ -61,6 +61,11 @@ func keptTreeProblem(view *crdt.ApplyView, rendering *roomRendering) string {
 	if weight != rendering.tree.weight {
 		return fmt.Sprintf("the room's tree weighs %d, and its %d kept blocks %d", rendering.tree.weight, kept, weight)
 	}
+	rendering.resident.mu.Lock()
+	defer rendering.resident.mu.Unlock()
+	if charged := rendering.resident.tree; charged != weight {
+		return fmt.Sprintf("the room is charged %d for its tree, and its %d kept blocks weigh %d", charged, kept, weight)
+	}
 	return ""
 }
 
