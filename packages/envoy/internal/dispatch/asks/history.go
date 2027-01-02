@@ -92,7 +92,7 @@ func ScanReach(row pgx.Row) (string, Reach, error) {
 // reworded, the oldest first; every answer that it was given, where answers asks for them, the first
 // one first; the sessions that follow it, the first to follow first; and its reach. The function
 // returned gives them once the batch has closed.
-func (r *Reads) QueueHistoriesUnchecked(ctx context.Context, batch *pgx.Batch, ids []string, answers bool) func() map[string]History {
+func (r *Reads) QueueHistoriesUnchecked(ctx context.Context, batch *pgx.Batch, ids []string, answers bool) func() map[string]*History {
 	edits := queueEach(batch, "ask edits", editsStatement(ctx, `, e.id, e.payload->'rewrite'`), ids, func(row pgx.Row) (string, model.AskEdit, error) {
 		return r.scanEdit(ctx, row)
 	})
@@ -102,10 +102,10 @@ func (r *Reads) QueueHistoriesUnchecked(ctx context.Context, batch *pgx.Batch, i
 		given = QueueAnswersUnchecked(ctx, batch, ids)
 	}
 	reaches := queueEach(batch, "ask reach", rows.ReachesUnchecked, ids, ScanReach)
-	return func() map[string]History {
-		histories, answered := make(map[string]History, len(ids)), given()
+	return func() map[string]*History {
+		histories, answered := make(map[string]*History, len(ids)), given()
 		for _, id := range ids {
-			history := History{Edits: edits[id], Answers: answered[id], Followers: followers[id]}
+			history := &History{Edits: edits[id], Answers: answered[id], Followers: followers[id]}
 			if reach := reaches[id]; len(reach) > 0 {
 				history.Reach = reach[0]
 			}
