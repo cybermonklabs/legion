@@ -96,13 +96,13 @@ func TestList_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 	if len(entries) != 1 || entries[0].SessionID != "ses_live" {
 		t.Fatalf("expected only ses_live, got %v", entries)
 	}
-	before := r.LastSeen(context.Background(), "ses_expired")
+	before := r.LastSeenEntry(context.Background(), "ses_expired").UpdatedAt
 	if before != updated {
 		t.Fatalf("LastSeen before removal = %d, want the expired entry's UpdatedAt %d", before, updated)
 	}
 
 	waitForCacheSize(t, r, 1)
-	if after := r.LastSeen(context.Background(), "ses_expired"); after != before {
+	if after := r.LastSeenEntry(context.Background(), "ses_expired").UpdatedAt; after != before {
 		t.Fatalf("LastSeen after removal = %d, want %d as before it", after, before)
 	}
 	if _, err := r.Get("ses_live"); err != nil {
@@ -135,7 +135,7 @@ func TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 	if _, err := r.Get("ses_short"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Get(ses_short) after its deadline = %v, want ErrKeyNotFound", err)
 	}
-	if got := r.LastSeen(context.Background(), "ses_short"); got != created.UnixMilli() {
+	if got := r.LastSeenEntry(context.Background(), "ses_short").UpdatedAt; got != created.UnixMilli() {
 		t.Fatalf("LastSeen(ses_short) after removal = %d, want %d", got, created.UnixMilli())
 	}
 }
@@ -150,11 +150,11 @@ func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 		entry:     SessionEntry{UpdatedAt: clock.Now().Add(-2 * time.Minute).UnixMilli()},
 		expiresAt: clock.Now().Add(-time.Minute),
 	}
-	if got := r.LastSeen(context.Background(), "ses_lapsed"); got != 0 {
+	if got := r.LastSeenEntry(context.Background(), "ses_lapsed").UpdatedAt; got != 0 {
 		t.Fatalf("LastSeen(ses_lapsed) = %d, want 0 for an expired record", got)
 	}
-	if ids := r.GoneIDs(); len(ids) != 0 {
-		t.Fatalf("GoneIDs() = %v, want none for an expired record", ids)
+	if ids := goneIDs(t, r); len(ids) != 0 {
+		t.Fatalf("the gone sessions = %v, want none for an expired record", ids)
 	}
 	if !lastSeenHeld(r, "ses_lapsed") {
 		t.Fatal("LastSeen or GoneIDs removed a record: a read must change nothing")
@@ -163,19 +163,19 @@ func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 	created := clock.Now()
 	r.applyWatched(watchedPut(t, "ses_gone", 1, created, SessionEntry{Port: 1, UpdatedAt: created.UnixMilli()}))
 	r.applyWatched(watchedDelete("ses_gone", 2))
-	if got := r.LastSeen(context.Background(), "ses_gone"); got != created.UnixMilli() {
+	if got := r.LastSeenEntry(context.Background(), "ses_gone").UpdatedAt; got != created.UnixMilli() {
 		t.Fatalf("LastSeen(ses_gone) = %d, want %d", got, created.UnixMilli())
 	}
-	if ids := r.GoneIDs(); !slices.Equal(ids, []string{"ses_gone"}) {
-		t.Fatalf("GoneIDs() = %v, want [ses_gone]", ids)
+	if ids := goneIDs(t, r); !slices.Equal(ids, []string{"ses_gone"}) {
+		t.Fatalf("the gone sessions = %v, want [ses_gone]", ids)
 	}
 	clock.Advance(2 * ttl)
 	waitFor(t, "ses_gone's last heartbeat to expire", func() bool { return !lastSeenHeld(r, "ses_gone") })
-	if got := r.LastSeen(context.Background(), "ses_gone"); got != 0 {
+	if got := r.LastSeenEntry(context.Background(), "ses_gone").UpdatedAt; got != 0 {
 		t.Fatalf("LastSeen(ses_gone) after its deadline = %d, want 0", got)
 	}
-	if ids := r.GoneIDs(); len(ids) != 0 {
-		t.Fatalf("GoneIDs() after the deadline = %v, want none", ids)
+	if ids := goneIDs(t, r); len(ids) != 0 {
+		t.Fatalf("the gone sessions after the deadline = %v, want none", ids)
 	}
 }
 
@@ -201,11 +201,11 @@ func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("live sessions = %+v, want none", entries)
 	}
-	if got := r.LastSeen(context.Background(), "ses_lapsed"); got == 0 {
+	if got := r.LastSeenEntry(context.Background(), "ses_lapsed").UpdatedAt; got == 0 {
 		t.Fatal("last seen timestamp was lost before its retention TTL")
 	}
-	if ids := r.GoneIDs(); !slices.Equal(ids, []string{"ses_lapsed"}) {
-		t.Fatalf("GoneIDs() = %v, want [ses_lapsed]", ids)
+	if ids := goneIDs(t, r); !slices.Equal(ids, []string{"ses_lapsed"}) {
+		t.Fatalf("the gone sessions = %v, want [ses_lapsed]", ids)
 	}
 
 	hold(t, r, map[string]cachedSession{
@@ -214,11 +214,11 @@ func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
 	if _, err := r.Get("ses_lapsed"); err != nil {
 		t.Fatalf("Get(reregistered): %v", err)
 	}
-	if got := r.LastSeen(context.Background(), "ses_lapsed"); got != 0 {
+	if got := r.LastSeenEntry(context.Background(), "ses_lapsed").UpdatedAt; got != 0 {
 		t.Fatalf("last seen = %d after re-registration, want removed diagnostic", got)
 	}
-	if ids := r.GoneIDs(); len(ids) != 0 {
-		t.Fatalf("GoneIDs() after re-registration = %v, want none", ids)
+	if ids := goneIDs(t, r); len(ids) != 0 {
+		t.Fatalf("the gone sessions after re-registration = %v, want none", ids)
 	}
 }
 
@@ -235,12 +235,25 @@ func TestGoneIDsListsARowPastTheGoneHorizonBeforeItsDeadline(t *testing.T) {
 	if _, state := r.Lookup("ses_past_horizon"); state != Gone {
 		t.Fatalf("Lookup(ses_past_horizon) reads %s, want gone", state)
 	}
-	if got := r.LastSeen(context.Background(), "ses_past_horizon"); got != 0 {
+	if got := r.LastSeenEntry(context.Background(), "ses_past_horizon").UpdatedAt; got != 0 {
 		t.Fatalf("LastSeen(ses_past_horizon) = %d, want 0: the row has not left the copy", got)
 	}
-	if ids := r.GoneIDs(); !slices.Equal(ids, []string{"ses_past_horizon"}) {
-		t.Fatalf("GoneIDs() = %v, want [ses_past_horizon]", ids)
+	if ids := goneIDs(t, r); !slices.Equal(ids, []string{"ses_past_horizon"}) {
+		t.Fatalf("the gone sessions = %v, want [ses_past_horizon]", ids)
 	}
+}
+
+func goneIDs(t *testing.T, r *SessionRegistry) []string {
+	t.Helper()
+	var gone []ListEntry
+	if _, err := r.List(WithGone(&gone)); err != nil {
+		t.Fatalf("list the sessions: %v", err)
+	}
+	ids := make([]string, len(gone))
+	for i, row := range gone {
+		ids[i] = row.SessionID
+	}
+	return ids
 }
 
 func pollSessionList(t *testing.T, r *SessionRegistry, want int) []ListEntry {

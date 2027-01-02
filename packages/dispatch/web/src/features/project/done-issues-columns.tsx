@@ -15,7 +15,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { ProgressChips } from "../issue/ProgressChips";
-import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
@@ -196,42 +195,42 @@ export function TwoLineTitle({ issue }: { issue: Item["issue"] }): ReactNode {
   const more =
     issue.open_asks > 0 ||
     issue.parent !== null ||
-    issue.route_status === "no_holder" ||
     issue.progress.children !== null ||
     issue.progress.tasks !== null;
   return (
     <div className="line-clamp-2 max-h-10 min-w-0 break-words" title={issue.title}>
-      {more ? (
-        <>
-          <span aria-hidden className="float-right h-5 w-0" />
-          <span className="clear-both float-right flex h-5 max-w-full items-center justify-end gap-1 pl-2">
-            <span className="flex h-5 min-w-0 flex-wrap items-center gap-x-1 overflow-hidden before:h-5 before:content-[''] *:h-5 *:py-0 empty:hidden">
-              {issue.open_asks > 0 ? <Count attention value={issue.open_asks} /> : null}
-              <ProgressChips progress={issue.progress} />
+      <div>
+        {more ? (
+          <>
+            <span aria-hidden className="float-right h-5 w-0" />
+            <span className="clear-both float-right flex h-5 max-w-full items-center justify-end gap-1 pl-2">
+              <span className="flex h-5 min-w-0 flex-wrap items-center gap-x-1 overflow-hidden before:h-5 before:content-[''] *:h-5 *:py-0 empty:hidden">
+                {issue.open_asks > 0 ? <Count attention value={issue.open_asks} /> : null}
+                <ProgressChips progress={issue.progress} />
+              </span>
+              {issue.parent === null ? null : (
+                <Link
+                  className={`ds-press min-h-0! min-w-0! shrink-0 whitespace-nowrap text-xs ${linkText} ${linkHoverText}`}
+                  title={`Part of ${issue.parent}`}
+                  to={buildIssuePath({ key: issue.parent, kind: "issue" })}
+                  {...referenceTriggerProps({ key: issue.parent, kind: "issue" })}
+                >
+                  {issue.parent}
+                </Link>
+              )}
             </span>
-            <UnreachableRouteMarker issue={issue} />
-            {issue.parent === null ? null : (
-              <Link
-                className={`ds-press min-h-0! min-w-0! shrink-0 whitespace-nowrap text-xs ${linkText} ${linkHoverText}`}
-                title={`Part of ${issue.parent}`}
-                to={buildIssuePath({ key: issue.parent, kind: "issue" })}
-                {...referenceTriggerProps({ key: issue.parent, kind: "issue" })}
-              >
-                {issue.parent}
-              </Link>
-            )}
-          </span>
-        </>
-      ) : null}
-      <Link
-        aria-label={`${issue.key} ${issue.title}`}
-        className={`inline! ${textPrimaryOnCanvas} ${linkHoverText}`}
-        data-issue-link
-        to={buildIssuePath({ key: issue.key, kind: "issue" })}
-        {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
-      >
-        {issue.title}
-      </Link>
+          </>
+        ) : null}
+        <Link
+          aria-label={`${issue.key} ${issue.title}`}
+          className={`inline! ${textPrimaryOnCanvas} ${linkHoverText}`}
+          data-issue-link
+          to={buildIssuePath({ key: issue.key, kind: "issue" })}
+          {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
+        >
+          {issue.title}
+        </Link>
+      </div>
     </div>
   );
 }
