@@ -276,7 +276,14 @@ func (k *Keeper) takeOver(ctx context.Context, c *call, r *reading, d mailrules.
 
 func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules.ListEntry, mark *mailrules.WholeWanted, gap *mailrules.Gap) error {
 	list := r.bodies[entry.WriteID]
-	rights := func(record *stores.Session) error {
+	known := r.finished != nil && r.counts && r.finished.WriteID == entry.WriteID
+	edit := func(record *stores.Session) error {
+		if list.CameBy != nil && *list.CameBy == record.PlaceSetFor {
+			record.FirstListOpen = false
+		}
+		if known {
+			return nil
+		}
 		record.ContextID = list.ContextID
 		if entry.Kind == "list" && r.finished != nil && r.finished.Kind == "handover" {
 			record.GivenAgain = nil
@@ -291,11 +298,7 @@ func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules
 		numbers.MaybeUpTo = mailrules.MailboxSeq{MailboxID: r.Mailboxes.Name, Seq: r.Mailboxes.Info.State.LastSeq}
 		return forms.PutNumbers(record, numbers)
 	}
-	known := r.finished != nil && r.counts && r.finished.WriteID == entry.WriteID
-	if known {
-		rights = nil
-	}
-	if err := k.tell(ctx, c, r, gap, rights, !known); err != nil {
+	if err := k.tell(ctx, c, r, gap, edit, !known); err != nil {
 		return err
 	}
 	kept, err := forms.Kept(entry, list)

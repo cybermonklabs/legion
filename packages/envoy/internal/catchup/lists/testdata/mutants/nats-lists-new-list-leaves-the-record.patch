@@ -3,12 +3,12 @@
 # must fail: TestEachNewListWritesTheRecord
 --- a/packages/envoy/internal/catchup/lists/settle.go
 +++ b/packages/envoy/internal/catchup/lists/settle.go
-@@ -275,7 +275,7 @@
- 	if known {
- 		rights = nil
+@@ -298,7 +298,7 @@
+ 		numbers.MaybeUpTo = mailrules.MailboxSeq{MailboxID: r.Mailboxes.Name, Seq: r.Mailboxes.Info.State.LastSeq}
+ 		return forms.PutNumbers(record, numbers)
  	}
--	if err := k.tell(ctx, c, r, gap, rights, !known); err != nil {
-+	if err := k.tell(ctx, c, r, gap, rights, false); err != nil {
+-	if err := k.tell(ctx, c, r, gap, edit, !known); err != nil {
++	if err := k.tell(ctx, c, r, gap, edit, false); err != nil {
  		return err
  	}
  	kept, err := forms.Kept(entry, list)
