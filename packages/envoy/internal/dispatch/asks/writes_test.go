@@ -572,6 +572,10 @@ func TestAWriteNeedsTheLockOfItsAsksOwner(t *testing.T) {
 			_, err := RefreshAnchors(ctx, u, lock, []RefreshedAnchor{{ID: id, Quote: "the crew"}}, alice)
 			return Ask{}, nil, err
 		},
+		"RespellAnchor": func(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (Ask, *Event, error) {
+			_, err := RespellAnchor(ctx, u.writes.Tx(), lock, id)
+			return Ask{}, nil, err
+		},
 		"Follow": func(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (Ask, *Event, error) {
 			return eventOf(Follow(ctx, u, lock, id, "reader", alice, followLockAt))
 		},

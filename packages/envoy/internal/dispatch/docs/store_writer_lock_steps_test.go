@@ -105,7 +105,6 @@ const (
 	docsAskRowStatement          = "insert into asks ("
 	docsEventStatement           = "with appended as ( insert into events ("
 	docsTupleStatement           = "with written as ("
-	docsPlainTupleStatement      = "insert into graph_tuples ("
 	docsCursorStatement          = "insert into block_index_event_cursors (build_commit,"
 	docsMarkingStatement         = "with held as ( select b.artifact_id from document_block_versions b"
 	docsCommentRowStatement      = "update comments c set node_kind"
