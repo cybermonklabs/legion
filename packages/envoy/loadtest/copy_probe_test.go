@@ -430,8 +430,21 @@ func TestACopyThatHoldsAnotherPrivateProjectOrALimitedMemberIsRefused(t *testing
 	if !slices.Equal(others, []string{"OPEN public", "THIRD public"}) {
 		t.Errorf("the switch of the probe projects left the others %v, want both public", others)
 	}
+	exec(switches + `('PROBEA', 1, 'committed', 'dispatch-private-projects', now()), ('PROBEB', 1, 'committed', 'alice', now()), ('PROBEB', 2, 'cancelled', 'alice', now())`)
 	if _, err := copyDatabase(ctx, target, copyOptions{ProbeVisibility: model.ProjectPublic}); err != nil {
 		t.Fatal(err)
+	}
+	if err := check(); err != nil {
+		t.Errorf("a copy whose probe projects are public again after a switch to private is refused: %v", err)
+	}
+	var ended []string
+	if err := database.Pool.QueryRow(ctx, `select array_agg(project_key || ' ' || rows || ' ' || state order by project_key) from (
+		select distinct on (project_key) project_key, state, count(*) over (partition by project_key) as rows
+		from project_privacy_preparations where project_key like 'PROBE%' order by project_key, revision desc) newest`).Scan(&ended); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"PROBEA 2 cancelled", "PROBEB 2 cancelled"}; !slices.Equal(ended, want) {
+		t.Errorf("the switch of the probe projects to public left their switches to private %v, want %v", ended, want)
 	}
 	exec(`insert into people (email, member_kind) values ('outside@example.com', $1)`, string(model.MemberRestricted))
 	if err := check(); err == nil || !strings.Contains(err.Error(), "limited members: 1") || strings.Contains(err.Error(), "outside@example.com") {

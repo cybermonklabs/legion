@@ -572,10 +572,38 @@ func switchProbeProjects(ctx context.Context, pool *store.Pool, visibility strin
 	if err != nil {
 		return err
 	}
+	if visibility == model.ProjectPublic {
+		if err := endProbeSwitches(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the switch of the probe projects to %s: %w", visibility, err)
 	}
 	logger.Print(strings.Join(set, ", "))
+	return nil
+}
+
+// endProbeSwitches ends each probe project's standing switch to private, as a person's switch to public
+// does. Dispatch makes a public project private again while its newest switch says so.
+func endProbeSwitches(ctx context.Context, tx pgx.Tx) error {
+	var kept bool
+	if err := tx.QueryRow(ctx, `select to_regclass('public.project_privacy_preparations') is not null`).Scan(&kept); err != nil {
+		return fmt.Errorf("look for the switches of the probe projects: %w", err)
+	}
+	if !kept {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+		select project_key, greatest((extract(epoch from clock_timestamp()) * 1000000)::bigint, revision + 1), 'cancelled', $1, clock_timestamp()
+		from (
+			select distinct on (project_key) project_key, revision, state
+			from project_privacy_preparations where project_key in ($2, $3) order by project_key, revision desc
+		) newest where state <> 'cancelled'
+	`, probeReaderAB, probeProjectA, probeProjectB); err != nil {
+		return fmt.Errorf("end the switch of the probe projects to private: %w", err)
+	}
 	return nil
 }
 
@@ -628,7 +656,7 @@ func requireNothingPrivate(ctx context.Context, pool *store.Pool) error {
 	}
 	remedy := fmt.Sprintf("make %s and %s public with loadgen copy -probe-visibility public, and any other project public (projects.visibility) and any limited member full (people.member_kind) in the copy's database", probeProjectA, probeProjectB)
 	if len(switching) > 0 {
-		remedy += "; that does not end a switch to private, so for each project whose switch stands also add a row with state cancelled and a revision above its others to project_privacy_preparations there"
+		remedy += fmt.Sprintf("; that ends the switch to private of %s and %s alone, so for each other project whose switch stands also add a row with state cancelled and a revision above its others to project_privacy_preparations there", probeProjectA, probeProjectB)
 	}
 	return fmt.Errorf("the copy holds what production does not, and Dispatch answers by other paths while it does (%s): %s", strings.Join(held, "; "), remedy)
 }

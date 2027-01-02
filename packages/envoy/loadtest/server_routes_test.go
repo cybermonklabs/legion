@@ -172,7 +172,8 @@ func requestBody(t *testing.T, method, pattern string) (*jsonschema.Schema, []st
 // sends it with only fields it declares, naming what it reads where its query names that. The
 // fields come from the server's own route rows (the OpenAPI documents it renders), and the page,
 // order and cut keys from its decoder's types, so a read the server adds, or a field it adds to
-// one, fails here by name until it is classed.
+// one, fails here by name until it is classed. A row for a read that the server does not mount
+// stays only where mixAddresses moves that read to a route the server declares.
 func TestEveryReadOfTheServerSendsTheQueryItDeclares(t *testing.T) {
 	t.Parallel()
 	modifiers := serverQueryModifiers(t)
@@ -207,9 +208,10 @@ func TestEveryReadOfTheServerSendsTheQueryItDeclares(t *testing.T) {
 			reads = append(reads, route)
 		}
 	}
+	declarations, mounts := serverDeclarations(t), declaredMounts()
 	for mount := range mixReadQueries {
-		if _, ok := declared[mount]; !ok {
-			t.Errorf("mixReadQueries holds %s, which is no workload read the server mounts", mount)
+		if _, ok := declared[mount]; !ok && !movedTo(declarations, mount, func(to string) bool { return mounts[mountPattern(mountOf(to))] }) {
+			t.Errorf("mixReadQueries holds %s, which is no workload read the server mounts, and mixAddresses moves it to no route of the server", mount)
 		}
 	}
 	if len(reads) < 200 {

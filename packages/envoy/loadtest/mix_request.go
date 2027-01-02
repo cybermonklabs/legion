@@ -263,7 +263,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	}
 	query := e.Query
 	if share := s.plainShare(e); share > 0 && !req.browser {
-		req.plain = r.Float64() < share
+		req.plain = r.Float64()*(1-e.browserShare()) < share
 	}
 	modeled, person := s.sizedQuery(r, e, req, b.String())
 	if person != "" {
@@ -356,6 +356,13 @@ func (e *mixEntry) drawCaller(r *rand.Rand, ids, people []string) mixRequest {
 
 func (e *mixEntry) drawBrowser(r *rand.Rand) bool {
 	return e.browserDraw > 0 && r.Float64() < e.browserDraw
+}
+
+func (e *mixEntry) browserShare() float64 {
+	if e.total == 0 {
+		return 0
+	}
+	return e.browserDraw * (e.rates[mixPersonKind] + e.rates[mixAnonymousKind]) / e.total
 }
 
 var mixAsksReads = map[string]bool{

@@ -205,6 +205,7 @@ func TestEachFormOfAnOldRequestHasItsNewForm(t *testing.T) {
 		{mount: "GET /api/v1/references", path: "/api/v1/references?to=dispatch%3A%2F%2FFIXT-1", want: "GET /api/v2/references?to=dispatch%3A%2F%2FFIXT-1&limit=200", pages: true},
 		{mount: "GET /api/v1/references/questions", path: "/api/v1/references/questions?kind=comment&id=" + id, want: "GET /api/v2/asks?source=comment:" + id + "&limit=200", pages: true},
 		{mount: "GET /api/v1/projects/{key}/related", path: "/api/v1/projects/FIXT/related?title=two+words", want: `POST /api/v2/projects/FIXT/related-searches application/json {"title":"two words"}`},
+		{mount: "GET /api/v1/near-copy-checks", path: "/api/v1/near-copy-checks?project=FIXT", want: "GET /api/v2/projects/FIXT/near-copy-checks"},
 		{mount: "GET /api/v1/artifacts/{id}/text", path: "/api/v1/artifacts/" + id + "/text?blocks=true", want: "GET /api/v2/artifacts/" + id + "?include=text,blocks"},
 		{mount: "GET /api/v1/artifacts/{id}/changes", path: "/api/v1/artifacts/" + id + "/changes?from=1&to=2", want: "GET /api/v2/artifacts/" + id + "/changes?version_from=1&version_to=2"},
 		{mount: "GET /api/v1/projects/{key}/artifacts", path: "/api/v1/projects/FIXT/artifacts?unlinked=true", want: "GET /api/v2/projects/FIXT/artifacts?issue=none&limit=200", pages: true},

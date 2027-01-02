@@ -231,6 +231,16 @@ func TestAReadIsSentWithoutGzipForTheShareOfItsRoute(t *testing.T) {
 	plain := itemsRoute(some, itemOf(1, 100, "ACME-1"))
 	plain.Plain = 0.25
 	d := itemsDrawer(t, itemsOf(t, plain, itemsRoute(none, itemOf(1, 100, "ACME-1"))), 1, some, none)
+	for _, e := range d.s.entries {
+		if e.Name == some {
+			e.rates[mixPersonKind] = e.total
+			e.finish()
+			e.browserDraw = 0.6
+			if share := e.browserShare(); math.Abs(share-0.3) > 0.001 {
+				t.Fatalf("UNKNOWN: %g of the requests of %s come from a browser, want 0.3", share, some)
+			}
+		}
+	}
 	r := rand.New(rand.NewPCG(3, 17))
 	sent, without := map[string]float64{}, map[string]float64{}
 	for range 10000 {
@@ -241,6 +251,9 @@ func TestAReadIsSentWithoutGzipForTheShareOfItsRoute(t *testing.T) {
 		sent[req.entry.Name]++
 		if req.plain {
 			without[req.entry.Name]++
+		}
+		if req.plain && req.browser {
+			t.Fatalf("a browser's request of %s goes without gzip", req.entry.Name)
 		}
 	}
 	if share := without[some] / sent[some]; math.Abs(share-0.25) > 0.03 {
