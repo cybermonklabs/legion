@@ -372,7 +372,8 @@ func (s *metadataServer) account(w http.ResponseWriter, r *http.Request, rest st
 func (s *metadataServer) token(w http.ResponseWriter, r *http.Request) {
 	var token *oauth2.Token
 	if s.placeholder {
-		token = &oauth2.Token{AccessToken: actorPlaceholderToken, TokenType: "Bearer", Expiry: s.now().Add(placeholderLifetime)}
+		http.Error(w, "plant: an actor's endpoint answers no token", http.StatusNotFound)
+		return
 	} else {
 		scopes := requestedScopes(r.URL.Query()["scopes"])
 		if len(scopes) == 0 {
