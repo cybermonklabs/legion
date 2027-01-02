@@ -1430,6 +1430,50 @@ async function startHeldLoad(page: Page, key: string, address: string): Promise<
 
 // SLOW(>=2s): eight loads of the page, each with its script and then its issue held back.
 // If this test fails because it is brittle, delete it.
+const probe1024 = (page: Page) =>
+  page.evaluate(() => {
+    const se = document.scrollingElement;
+    const main = document.querySelector('[data-testid="main-content"]');
+    const boxes = [...document.querySelectorAll(".\\@container\\/tab")].map((box) => {
+      let scroller: Element | null = box.parentElement;
+      while (scroller !== null && !/auto|scroll/.test(getComputedStyle(scroller).overflowY))
+        scroller = scroller.parentElement;
+      return {
+        busy: box.closest('[aria-busy="true"]') !== null,
+        scroller:
+          scroller === null
+            ? null
+            : {
+                tag: scroller.tagName,
+                testid: scroller.getAttribute("data-testid"),
+                client: scroller.clientWidth,
+                offset: (scroller as HTMLElement).offsetWidth,
+                sh: scroller.scrollHeight,
+                ch: scroller.clientHeight,
+                gutter: getComputedStyle(scroller).scrollbarGutter,
+              },
+        testid: box.getAttribute("data-testid"),
+        width: box.getBoundingClientRect().width,
+      };
+    });
+    return {
+      boxes,
+      docClient: document.documentElement.clientWidth,
+      inner: window.innerWidth,
+      main:
+        main === null
+          ? null
+          : {
+              client: main.clientWidth,
+              offset: (main as HTMLElement).offsetWidth,
+              sh: main.scrollHeight,
+              ch: main.clientHeight,
+              oy: getComputedStyle(main).overflowY,
+            },
+      se: se === null ? null : { sh: se.scrollHeight, ch: se.clientHeight },
+    };
+  });
+
 test("the loading frame stands where the issue page comes, through both of its waits @phone", async ({
   browser,
   hasTouch,
@@ -1451,6 +1495,7 @@ test("the loading frame stands where the issue page comes, through both of its w
       const first = await placesOf(parts);
       expect(first, `the frame draws other parts at ${width} px`).toHaveLength(4);
       const beside = await placesOf(contents.filter({ visible: true }));
+      console.log("PROBE1024 frame", width, hasTouch, JSON.stringify(await probe1024(page)));
 
       load.letScriptRun();
       await expect(issuePage(page), "the page's script did not run").toBeAttached();
@@ -1486,6 +1531,7 @@ test("the loading frame stands where the issue page comes, through both of its w
           ).toBeLessThanOrEqual(2);
         }
       }
+      console.log("PROBE1024 page", width, hasTouch, JSON.stringify(await probe1024(page)));
       const pane = contentsPane(page).locator("..").filter({ visible: true });
       const column = await placesOf(pane);
       expect(

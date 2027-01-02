@@ -755,7 +755,6 @@ html[data-issue-page-drawn] {
 
 .dispatch-doc .milkdown [data-markdown-table-scroll] {
   max-width: 100%;
-  overflow-x: auto;
 }
 
 .dispatch-doc .milkdown [data-markdown-table-scroll] > table {
