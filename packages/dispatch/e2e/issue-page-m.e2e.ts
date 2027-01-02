@@ -5317,10 +5317,7 @@ test("the note of a copy from a question's asker covers no words, with a mouse, 
         document.execCommand = () => false;
       });
       await page.setViewportSize({ height: DESKTOP.height, width });
-      await gotoIssue(page, `/issues/${issue.key}/conversation`);
-      await nodeRow(page, ask.id).first().focus();
-      await openDetails(page);
-      const facts = focusedNodeFacts(page);
+      const facts = await rowFacts(page, issue.key, `ask/${ask.id}`);
       await facts
         .getByRole("button", { expanded: false, name: factsAsker.actor.origin.session_title })
         .click();
@@ -5369,10 +5366,7 @@ test("on a wide touch screen the press areas of a question's copy handles cover 
     await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    await gotoIssue(page, `/issues/${issue.key}/conversation`);
-    await nodeRow(page, ask.id).first().focus();
-    await openDetails(page);
-    const facts = focusedNodeFacts(page);
+    const facts = await rowFacts(page, issue.key, `ask/${ask.id}`);
     await facts
       .getByRole("button", { expanded: false, name: factsAsker.actor.origin.session_title })
       .tap();
