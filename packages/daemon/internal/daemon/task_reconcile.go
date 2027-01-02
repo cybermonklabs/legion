@@ -2686,7 +2686,9 @@ func (q *taskIssueQueue) readTaskReopenedAncestors(ctx context.Context, snapshot
 		return err
 	}
 	records := recordsByKey(rows)
-	if !admit.NeedsReopenedAncestors(*fact, records[fact.Key]) {
+	if child := records[fact.Key]; child == nil || child.Project != w.dispatchProject ||
+		claim.IsTreeRoot(child.Key, child.Tree) || fact.Parent != intake.ParentKey(child.Parent) ||
+		!admit.NeedsReopenedAncestors(*fact, child) {
 		return nil
 	}
 	if !fact.TaskBoundKnown && (needsReopenTaskBinding(*fact, records[fact.Key], records[fact.Parent]) ||
