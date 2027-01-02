@@ -21,10 +21,10 @@ var textTables = []struct {
 	{"message", "comments", access.PostClause},
 }
 
-// QueueTextDocuments finds the document of each text, in one statement for each kind of text. found has
-// no text that caller may not see, and none that belongs to no document. The project of a document that
-// it names can still be one that caller may not see. Each statement works out what caller may see, and it
-// is kept (access.KeepReader).
+// QueueTextDocuments finds the document of each text, in one statement for each kind of text. An artifact
+// is its own document, and is not read here. Of the other kinds, found has no text that caller may not see,
+// and none that belongs to no document. A document that found names can be one that is not there, or that
+// caller may not see. Each statement works out what caller may see, and it is kept (access.KeepReader).
 func QueueTextDocuments(ctx context.Context, b *pgx.Batch, caller model.Actor, texts []TextSource, found map[TextSource]string) error {
 	credential, err := access.CredentialArgument(caller)
 	if err != nil {
