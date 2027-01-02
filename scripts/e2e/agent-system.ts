@@ -47,6 +47,8 @@ MODEL_TOKEN_COMMAND prints the key of the model; the copy runs it again every te
                            the listener, mailbox over the agent's own mailbox, and moves starts as
                            listener until envoy-admin moves a session
   --without-plugins        the pods do not have the Envoy and Legion plugins of the image
+  --second DIR             the /opt/legion of a second worker image. COMMAND finds the two names of an image in
+                           AGENT_SYSTEM_IMAGE and AGENT_SYSTEM_SECOND_IMAGE, and can move the daemon to either
   --model URL              the base URL of Anthropic's messages API ($MODEL_GATEWAY_URL)
   --model-name NAME        the model of every agent but Codex (claude-sonnet-5-6)
   --codex-model NAME       the model of Codex, which it asks for at URL/v1 (gpt-6.2-sol-daybreak)
@@ -70,6 +72,7 @@ const { values, positionals } = parseArgs({
     settings: text,
     mail: { ...text, default: "open" },
     "without-plugins": { type: "boolean" },
+    second: text,
     program: { ...text, default: "omp" },
     model: { ...text, default: process.env.MODEL_GATEWAY_URL ?? "http://127.0.0.1:1" },
     "model-name": { ...text, default: "claude-sonnet-5-6" },
@@ -99,6 +102,7 @@ if (
   !way ||
   !values.binaries ||
   !existsSync(join(values.binaries, "commit")) ||
+  (values.second && !existsSync(join(values.second, "bin/legion"))) ||
   (objectFormat !== "sha1" && objectFormat !== "sha256")
 ) {
   console.error(usage);
@@ -127,6 +131,10 @@ const listenerName = "envoy-listener.services.svc";
 const natsName = "envoy-hub.services.svc";
 const outside = [dispatchName, listenerName, natsName, ...githubNames];
 const image = `agent-system.example/legion-worker@sha256:${"0".repeat(64)}`;
+const second = values.second && {
+  image: image.replaceAll("0", "1"),
+  legion: resolve(values.second),
+};
 
 /** Every file and directory that the build made for the worker image, at its place there. */
 function builtOver(): Record<string, string> {
@@ -250,6 +258,7 @@ async function start() {
     directory,
     over: { ...builtOver(), ...doorsOver(built), ...github.over },
     gone,
+    second: second || undefined,
     podEnv: { ...imageEnv, ...github.podEnv },
     hosts: outside,
   };
@@ -369,6 +378,8 @@ async function start() {
     env: {
       ...cluster.env,
       PATH: `${bin}:${process.env.PATH}`,
+      AGENT_SYSTEM_IMAGE: image,
+      AGENT_SYSTEM_SECOND_IMAGE: second ? second.image : "",
       AGENT_STAGING: join(import.meta.dir, "agent-staging.ts"),
       AGENT_STAGING_CONTEXT: "kind-agent-system",
       AGENT_STAGING_NAMESPACE: namespace,

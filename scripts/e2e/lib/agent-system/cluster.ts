@@ -21,6 +21,7 @@ export type ClusterSettings = {
   directory: string;
   over: Record<string, string>;
   gone: string[];
+  second?: { image: string; legion: string };
   podEnv: Record<string, string>;
   hosts: string[];
 };
@@ -136,6 +137,7 @@ export async function startCluster(settings: ClusterSettings): Promise<Cluster> 
     logs: { port: logs, cert, key: certKey },
     over: { ...settings.over, [sandboxController]: program("agent-sandbox-controller") },
     gone: settings.gone,
+    second: settings.second,
     env: settings.podEnv,
     hosts: settings.hosts,
     entrypoints: [[/agent-sandbox-controller/, [sandboxController]]],

@@ -34,6 +34,8 @@ export type NodeSettings = {
   over: Record<string, string>;
   /** Paths that no pod has but the one with which the daemon tests the image: that test wants the plugins. */
   gone: string[];
+  /** A second worker image: a pod whose container names it has this directory as its /opt/legion. */
+  second?: { image: string; legion: string };
   env: Record<string, string>;
   /** Names of programs outside the cluster, which run on this machine too. */
   hosts: string[];
@@ -131,8 +133,18 @@ class Container {
 
   private mounts(): string {
     const { volumes, settings, directory } = this.pod;
-    const gone = this.pod.pod.metadata.name.startsWith("legion-probe-") ? [] : settings.gone;
-    const over = Object.entries(settings.over)
+    const second = settings.second?.image === this.spec.image ? settings.second : undefined;
+    const probes = this.pod.pod.metadata.name.startsWith("legion-probe-");
+    const gone = second || probes ? [] : settings.gone;
+    const files = second
+      ? {
+          "/opt/legion": second.legion,
+          ...Object.fromEntries(
+            Object.entries(settings.over).filter(([path]) => !path.startsWith("/opt/legion/"))
+          ),
+        }
+      : settings.over;
+    const over = Object.entries(files)
       .filter(([path]) => !gone.includes(path))
       .map(([path, source]) => ({ path, source, how: "ro" }));
     const own = (this.spec.volumeMounts ?? []).map((mount: Kube) => {
