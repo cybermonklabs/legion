@@ -2,13 +2,8 @@ import { afterEach, jest, test } from "bun:test"
 import { randomBytes } from "node:crypto"
 import { appendFile, mkdir } from "node:fs/promises"
 import { join } from "node:path"
-import type { DeliveryCapability } from "@legion/contracts"
-import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import { RelayHeader } from "@legion/envoy-client/relay-frame"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
-import type { EnvoyClient } from "@legion/envoy-client/transport"
+import type { EnvoyClient, Interest } from "@legion/envoy-client/transport"
 import { wallNow } from "@legion/test-fixtures/deadline"
 import {
   type TemporaryDirectoryMaker,
@@ -16,6 +11,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories"
 import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import { errors } from "@nats-io/nats-core"
+import { claudeMailHarness } from "../src/claude-mail-harness"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -28,7 +24,9 @@ import type {
   ChannelNotifier,
   ChannelSessionOptions,
 } from "../src/envoy-channel-server"
+import { modSession } from "../src/mod-session"
 import type { SessionIdentity } from "../src/session-identity"
+import { StandInEnvoy } from "./stand-in-envoy"
 
 export const openDelivery = {
   isOpen: () => true,
@@ -258,53 +256,10 @@ export class FakeNats implements ChannelConnection {
     })
   }
 
-  emitRelay(
-    sessionID: string,
-    frame: {
-      readonly subject: string
-      readonly seq: number
-      readonly raw: string
-      readonly reply: string
-      readonly delivered?: number
-      readonly storedAt?: string
-      readonly streamID?: string
-      readonly gap?: boolean
-    },
-  ): void {
-    const subject = deliverSubject(sessionID)
-    const headers = new Map<string, string>([
-      [RelayHeader.subject, frame.subject],
-      [RelayHeader.streamSeq, String(frame.seq)],
-      [RelayHeader.streamID, frame.streamID ?? "stream-1"],
-      [RelayHeader.delivered, String(frame.delivered ?? 1)],
-      [RelayHeader.storedAt, frame.storedAt ?? new Date().toISOString()],
-      ...(frame.gap === true ? [[RelayHeader.gap, "true"] as [string, string]] : []),
-    ])
-    this.enqueue(subject, {
-      subject,
-      data: new TextEncoder().encode(frame.raw),
-      reply: frame.reply,
-      headers: { get: (name) => headers.get(name) },
-    })
-  }
-
   private enqueue(subject: string, message: ChannelBrokerMessage): void {
     const queue = this.subscriptions.get(subject)
     if (queue === undefined) throw new Error(`no subscription for ${subject}`)
     this.deliver(queue, message)
-  }
-
-  emitProbe(sessionID: string, reply: string): boolean {
-    const subject = deliverSubject(sessionID)
-    const queue = this.subscriptions.get(subject)
-    if (queue === undefined) return false
-    this.deliver(queue, {
-      subject,
-      data: new Uint8Array(),
-      reply,
-      headers: { get: (name) => (name === RelayHeader.probe ? "1" : undefined) },
-    })
-    return true
   }
 
   private deliver(queue: Queue, message: ChannelBrokerMessage): void {
@@ -350,10 +305,7 @@ export function heldNotifier() {
   return { notifier, written, pending }
 }
 
-export type FakeClient = Pick<
-  EnvoyClient,
-  "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
->
+export type FakeClient = Pick<EnvoyClient, "getRole" | "getInterest">
 
 export function settled(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>()
@@ -384,63 +336,6 @@ export function settledWithState<T>(
   return waitSettled(what, promise).catch((error: unknown) => {
     throw new Error(`${String(error)}; ${state()}`, { cause: error })
   })
-}
-
-export function observedClient(client: FakeClient): {
-  readonly client: FakeClient
-  describe(): string
-} {
-  const claims: string[] = []
-  let answeredHolder: string | undefined
-  const awaited = new Set<{ readonly call: string; readonly at: number }>()
-  let lastRegistration: number | undefined
-  const observe = async <T>(call: string, run: () => Promise<T>): Promise<T> => {
-    const entry = { call, at: Date.now() }
-    awaited.add(entry)
-    try {
-      return await run()
-    } finally {
-      awaited.delete(entry)
-    }
-  }
-  return {
-    client: {
-      subscribe: (input) => {
-        lastRegistration = Date.now()
-        return observe(`subscribe ${input.sessionID}`, () => client.subscribe(input))
-      },
-      unsubscribe: (input) =>
-        observe(`unsubscribe ${input.sessionID}`, () => client.unsubscribe(input)),
-      unregisterSession: (input) =>
-        observe(`unregister ${input.sessionID}`, () => client.unregisterSession(input)),
-      setRole: (input) =>
-        observe(`setRole ${input.sessionID} ${input.role}`, async () => {
-          try {
-            const result = await client.setRole(input)
-            claims.push(result.claimed ? "claimed" : "refused")
-            return result
-          } catch (error) {
-            claims.push(`threw ${error instanceof Error ? error.message : String(error)}`)
-            throw error
-          }
-        }),
-      getRole: (role) =>
-        observe(`getRole ${role}`, async () => {
-          const info = await client.getRole(role)
-          answeredHolder = info.holder
-          return info
-        }),
-      getInterest: (sessionID) =>
-        observe(`getInterest ${sessionID}`, () => client.getInterest(sessionID)),
-    },
-    describe: () =>
-      [
-        `claims [${claims.join(", ")}]`,
-        `getRole last answered ${answeredHolder === undefined ? "never" : `holder "${answeredHolder}"`}`,
-        `calls awaited [${[...awaited].map(({ call, at }) => `${call} for ${Date.now() - at} ms`).join(", ")}]`,
-        `last registration ${lastRegistration === undefined ? "never" : `${Date.now() - lastRegistration} ms ago`}`,
-      ].join("; "),
-  }
 }
 
 const hostWrites = new Set<Promise<void>>()
@@ -494,60 +389,40 @@ export function shellQuote(path: string): string {
   return `'${path.replaceAll("'", "'\\''")}'`
 }
 
-export function noInterest(sessionID = "ses_claude"): SubscribeResult {
+export function noInterest(sessionID = "ses_claude"): Interest {
   return {
     session_id: sessionID,
     machine_id: "devbox",
     dir: "/tmp",
     topics: [`notifications.agent.${sessionID}`],
-    delivery: consumerDelivery(sessionID),
   }
 }
 
 export function recordingClient(calls: string[], overrides: Partial<FakeClient> = {}): FakeClient {
   return {
-    subscribe: async (input) => {
-      calls.push(`subscribe ${input.sessionID} [${input.capabilities?.join(",") ?? ""}]`)
-      return noInterest(input.sessionID)
-    },
-    unsubscribe: async (input) => {
-      calls.push(`unsubscribe ${input.sessionID} ${input.topics.join(",")}`)
-    },
-    unregisterSession: async ({ sessionID }) => {
-      calls.push(`unregister ${sessionID}`)
-    },
-    setRole: async (input) => {
-      calls.push(
-        `setRole ${input.sessionID} ${input.role}${input.soft ? " soft" : ""}${input.previousSessionID === undefined ? "" : ` previous=${input.previousSessionID}`}`,
-      )
-      return { claimed: true, interest: noInterest(), warnings: [] }
-    },
     getRole: async (role) => ({ role, holder: "ses_claude", last_seen: 1, state: "live" }),
     getInterest: async (sessionID) => {
       calls.push("getInterest")
-      return {
-        ...noInterest(),
-        session_id: sessionID,
-        topics: [`notifications.agent.${sessionID}`],
-      }
+      return noInterest(sessionID)
     },
     ...overrides,
   }
 }
 
-function testCapabilities(): readonly DeliveryCapability[] {
-  return ["aside", "steer"]
-}
-
-type RecordedOptions = Extract<ChannelSessionOptions, { readonly hostRecords: object }>
-type UnrecordedOptions = Exclude<ChannelSessionOptions, RecordedOptions>
+const noMod = () =>
+  modSession({
+    link: {
+      connected: () => false,
+      request: () => Promise.reject(new Error("no mod runs in this test")),
+    },
+    warn: () => undefined,
+  })
 
 function baseOptions(identity: SessionIdentity, stateDirectory: string) {
   return {
     identity,
-    connection: new FakeNats(),
     notifier: new FakeNotifier(),
-    capabilities: testCapabilities,
+    native: new StandInEnvoy().options(claudeMailHarness(noMod())),
     client: recordingClient([]),
     heartbeatMs: 60_000,
     configFile: sessionConfigFile("claude", process.env),
@@ -555,7 +430,6 @@ function baseOptions(identity: SessionIdentity, stateDirectory: string) {
     clientInstanceID: randomBytes(16).toString("hex"),
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
-    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   }
 }
 
@@ -591,11 +465,11 @@ function writesRows(
   }
 }
 
-export function optionsWithRecords(
+export function sessionOptions(
   identity: SessionIdentity,
   stateDirectory: string,
-  extra: Partial<RecordedOptions> = {},
-): RecordedOptions {
+  extra: Partial<ChannelSessionOptions> = {},
+): ChannelSessionOptions {
   const options = { ...baseOptions(identity, stateDirectory), ...extra }
   if (options.hostRecords !== undefined) return { ...options, hostRecords: options.hostRecords }
   return {
@@ -603,28 +477,6 @@ export function optionsWithRecords(
     notifier: writesRows(options.notifier, identity, stateDirectory),
     hostRecords: { configDir: stateDirectory, requiresKeeper: false },
   }
-}
-
-export function optionsWithoutRecords(
-  identity: SessionIdentity,
-  stateDirectory: string,
-  extra: Partial<UnrecordedOptions> = {},
-): UnrecordedOptions {
-  return { ...baseOptions(identity, stateDirectory), ...extra }
-}
-
-export function sessionOptions(...args: Parameters<typeof optionsWithRecords>): RecordedOptions {
-  return optionsWithRecords(...args)
-}
-
-export const PATHS = [
-  ["with records", optionsWithRecords],
-  ["without records", optionsWithoutRecords],
-] as const
-export type OptionsOn = (typeof PATHS)[number][1]
-
-export function testOnBothPaths(name: string, run: (optionsOn: OptionsOn) => Promise<void>): void {
-  for (const [path, optionsOn] of PATHS) test(`${name} (${path})`, () => run(optionsOn))
 }
 
 export const directSubject = "notifications.agent.ses_claude"

@@ -1,10 +1,9 @@
-import { describe, expect, jest, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { type DispatchConfigResolution } from "../dispatch-config";
 import { type EnvoyConfig, readEnvoyConfig } from "../envoy-config";
 import {
   type EnvoyEnvironment,
@@ -25,12 +24,6 @@ function envoyAsToken(settings: EnvoySettings) {
   return { ...rest, token: credential?.secret() };
 }
 
-function dispatchAsToken(resolution: DispatchConfigResolution) {
-  if (!resolution.enabled) return resolution;
-  const { credential, ...rest } = resolution;
-  return { ...rest, token: credential.secret() };
-}
-
 function errorOf(config: EnvoyConfig): string {
   if (config.kind !== "failed") throw new Error(`read ${config.path} without an error`);
   return config.error;
@@ -41,15 +34,6 @@ const tempDir = temporaryDirectories("envoy-settings");
 const ENVIRONMENT_TOKEN = fixtureSecret("envoy");
 const FILE_TOKEN = fixtureSecret("file");
 const POINTER_TOKEN = fixtureSecret("pointer");
-
-async function onHeldClock<T>(read: () => Promise<T>): Promise<T> {
-  jest.useFakeTimers();
-  try {
-    return await read();
-  } finally {
-    jest.useRealTimers();
-  }
-}
 
 async function configFrom(contents: unknown) {
   const file = path.join(tempDir(), "envoy.json");

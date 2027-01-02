@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
@@ -18,19 +18,12 @@ import {
   useEnvoyStackDirectory,
 } from "../../test/envoy-stack";
 import { brokerCredential } from "../broker-credential";
-import { readEnvoyConfig } from "../envoy-config";
-import { type EnvoyEnvironment, envoySettings } from "../envoy-settings";
 import {
   BROKER_REDIAL_CAP_MS,
   BROKER_REDIAL_POLL_MS,
   natsConnectionOptions,
 } from "../nats-connection";
-import {
-  brokerNatsCredential,
-  keepNatsCredential,
-  type NatsCredential,
-  TRADE_DEADLINE_MS,
-} from "../nats-credential";
+import { brokerNatsCredential, keepNatsCredential, TRADE_DEADLINE_MS } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
 
 setDefaultTimeout(HANG_GUARD_MS);
@@ -59,220 +52,7 @@ function verifiedProof(sig: string): {
   return read;
 }
 
-const configFile = () => path.join(tempDir(), "envoy.json");
-
-async function resolved(
-  env: EnvoyEnvironment,
-  file?: unknown,
-  config = configFile()
-): Promise<NatsCredential | { readonly off: string }> {
-  if (file !== undefined) writeFileSync(config, JSON.stringify(file));
-  const settings = await envoySettings(
-    env,
-    await readEnvoyConfig(config, env, { cwd: tempDir() }),
-    { session: "ses_a" }
-  );
-  if (!settings.enabled) throw new Error(`Envoy is off: ${settings.error ?? settings.notice}`);
-  if ("off" in settings.inbound) return settings.inbound;
-  if (!("natsCredential" in settings.inbound)) throw new Error("inbound is the relay socket");
-  return settings.inbound.natsCredential;
-}
-
-describe("which credential a session connects to NATS with", () => {
-  test("a broker route, no seed and no NATS_AUTH resolves to none", async () => {
-    expect(await resolved(podEnvironment("http://broker.test"))).toEqual({
-      kind: "none",
-    });
-    expect(
-      await resolved({
-        ...podEnvironment("http://broker.test"),
-        NATS_AUTH: "",
-      })
-    ).toEqual({
-      kind: "none",
-    });
-  });
-
-  test("a seed and no NATS_AUTH resolves to the seed, as it does today", async () => {
-    expect(
-      await resolved({
-        ...podEnvironment("http://broker.test"),
-        NATS_NKEY_SEED: "SUSEED",
-      })
-    ).toEqual({
-      kind: "seed",
-      seed: { value: "SUSEED", source: "NATS_NKEY_SEED" },
-    });
-  });
-
-  test("NATS_AUTH=broker with a broker route resolves to the session's broker token", async () => {
-    const credential = await resolved({
-      ...podEnvironment("http://broker.test"),
-      NATS_AUTH: "broker",
-    });
-    expect("kind" in credential && credential.kind).toBe("broker");
-  });
-
-  test("envoy.natsAuth broker resolves to it too, and NATS_AUTH overrides it", async () => {
-    const env = podEnvironment("http://broker.test");
-    const file = {
-      envoy: {
-        natsUrls: ["nats://nats.internal.example:4222"],
-        natsAuth: "broker",
-      },
-    };
-    const fromFile = await resolved(env, file);
-    expect("kind" in fromFile && fromFile.kind).toBe("broker");
-    expect(await resolved({ ...env, NATS_AUTH: "none" }, file)).toEqual({
-      kind: "none",
-    });
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a hub with no auth service is refused naming the setting that chose the broker token", async () => {
-    const env = podEnvironment("http://broker.test");
-    const config = configFile();
-    const fromFile = await resolved(
-      env,
-      {
-        envoy: {
-          natsUrls: ["nats://nats.internal.example:4222"],
-          natsAuth: "broker",
-        },
-      },
-      config
-    );
-    if (!("kind" in fromFile) || fromFile.kind !== "broker")
-      throw new Error("no broker credential");
-    expect(() => fromFile.broker.authenticator(undefined)).toThrow(
-      new Error(
-        `envoy.natsAuth in ${config} is broker, but the NATS server sent no nonce to sign: it runs no auth service, so take natsAuth out of that file for this hub`
-      )
-    );
-    const fromVariable = await resolved({ ...env, NATS_AUTH: "broker" });
-    if (!("kind" in fromVariable) || fromVariable.kind !== "broker")
-      throw new Error("no broker credential");
-    expect(() => fromVariable.broker.authenticator(undefined)).toThrow(
-      "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service, so unset NATS_AUTH for this hub"
-    );
-  });
-
-  test("envoy.natsAuth broker goes only to the servers written beside it", async () => {
-    const env = podEnvironment("http://broker.test");
-    for (const natsUrls of [["nats://nats.elsewhere.example:4222"], undefined]) {
-      const config = configFile();
-      expect(await resolved(env, { envoy: { natsUrls, natsAuth: "broker" } }, config)).toEqual({
-        off: `ENVOY_NATS_URL names other servers than ${config}'s envoy.natsUrls; set NATS_AUTH=broker for them`,
-      });
-    }
-    const fromVariable = await resolved(
-      { ...env, NATS_AUTH: "broker" },
-      { envoy: { natsUrls: ["nats://nats.elsewhere.example:4222"] } }
-    );
-    expect("kind" in fromVariable && fromVariable.kind).toBe("broker");
-  });
-
-  test("NATS_AUTH=none resolves to none", async () => {
-    expect(
-      await resolved({
-        ...podEnvironment("http://broker.test"),
-        NATS_AUTH: "none",
-      })
-    ).toEqual({
-      kind: "none",
-    });
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("NATS_AUTH=broker with a key dir and no machine identity resolves inbound off", async () => {
-    const env: EnvoyEnvironment = {
-      HOME: tempDir(),
-      ENVOY_NATS_URL: "nats://nats.internal.example:4222",
-      AGENT_SECRETS_URL: "http://broker.test",
-      AGENT_SECRETS_KEY_DIR: tempDir(),
-      NATS_AUTH: "broker",
-    };
-    expect(await resolved(env)).toEqual({
-      off: "NATS_AUTH is broker, but AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine proves",
-    });
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("NATS_AUTH=broker with no broker resolves inbound off naming the gap", async () => {
-    const env = {
-      ...podEnvironment("http://broker.test"),
-      AGENT_SECRETS_URL: "",
-      NATS_AUTH: "broker",
-    };
-    expect(await resolved(env)).toEqual({
-      off: "NATS_AUTH is broker, but AGENT_SECRETS_URL names no secrets broker to trade it at",
-    });
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("NATS_AUTH=broker beside a seed resolves inbound off naming both", async () => {
-    const env = {
-      ...podEnvironment("http://broker.test"),
-      NATS_AUTH: "broker",
-      NATS_NKEY_SEED: "SUSEED",
-    };
-    expect(await resolved(env)).toEqual({
-      off: "NATS_AUTH is broker, and NATS_NKEY_SEED names an nkey seed: set one of the two",
-    });
-  });
-
-  test("NATS_AUTH=none beside a seed resolves to the seed", async () => {
-    const env = {
-      ...podEnvironment("http://broker.test"),
-      NATS_AUTH: "none",
-      NATS_NKEY_SEED: "SUSEED",
-    };
-    expect(await resolved(env)).toEqual({
-      kind: "seed",
-      seed: { value: "SUSEED", source: "NATS_NKEY_SEED" },
-    });
-  });
-
-  test("another value resolves inbound off naming the setting and its two values, not the value", async () => {
-    const env = podEnvironment("http://broker.test");
-    expect(await resolved({ ...env, NATS_AUTH: "SUAPASTEDSEED" })).toEqual({
-      off: "NATS_AUTH is neither broker nor none",
-    });
-    const config = configFile();
-    expect(await resolved(env, { envoy: { natsAuth: "Broker" } }, config)).toEqual({
-      off: `envoy.natsAuth in ${config} is neither broker nor none`,
-    });
-  });
-
-  test("a caller that opens no NATS connection resolves no credential", async () => {
-    const env = {
-      ...podEnvironment("http://broker.test"),
-      NATS_AUTH: "broker",
-    };
-    const config = await readEnvoyConfig(configFile(), env, {
-      cwd: tempDir(),
-    });
-    const settings = await envoySettings(env, config, { nats: false });
-    expect(settings.enabled && settings.inbound).toEqual({
-      off: "this session opens no NATS connection",
-    });
-  });
-
-  test("NATS_AUTH=broker for a caller that names no session resolves inbound off naming it", async () => {
-    const env = {
-      ...podEnvironment("http://broker.test"),
-      NATS_AUTH: "broker",
-    };
-    const config = await readEnvoyConfig(configFile(), env, {
-      cwd: tempDir(),
-    });
-    const settings = await envoySettings(env, config, {});
-    expect(settings.enabled && settings.inbound).toEqual({
-      off: "NATS_AUTH is broker, but this process names no session for its NATS connection's token",
-      noSessionNamed: true,
-    });
-  });
-
+describe("the broker token's authenticator", () => {
   test("a broker token whose session name reads none trades nothing and says so", async () => {
     const broker = stubBroker(600);
     let session = "";
@@ -288,9 +68,7 @@ describe("which credential a session connects to NATS with", () => {
     expect(broker.state.trades).toBe(1);
     expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_named"]);
   });
-});
 
-describe("the broker token's authenticator", () => {
   test("authenticator signs the server's nonce", async () => {
     const broker = stubBroker(600);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
@@ -728,8 +506,6 @@ describe.skipIf(!envoyStackEnabled)(
       },
       REVOKED_ROW_MS
     );
-
-    const SWITCH_ROW_MS = 120_000;
 
     const NO_AUTH_ROW_MS = 120_000;
 

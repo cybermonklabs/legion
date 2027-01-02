@@ -498,10 +498,11 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
     hub.answered.filter(
       (answer) => answer.name === one.name && answer.at >= dropped && !answer.admitted
     ).length >= 3;
+  const refusesUntil = dropped + 20_000;
   const admitBy = dropped + 45_000;
   await time.until(
-    "the hub's third refusal of the client that keeps redialing",
-    () => refusedThrice(backoff) || Date.now() > admitBy
+    "the hub's third refusal of the client that keeps redialing, and 20 s of refusals",
+    () => (refusedThrice(backoff) && Date.now() >= refusesUntil) || Date.now() > admitBy
   );
   if (!refusedThrice(backoff)) {
     throw new Error(

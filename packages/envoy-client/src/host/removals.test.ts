@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { turn } from "@legion/test-fixtures/fake-clock";
 import { DispatchServiceError, type UnsubscribeRequest } from "../dispatch-http";
 import { FollowedTopics, removalTopics } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";

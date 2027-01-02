@@ -33,7 +33,7 @@ export async function startSession(
   const envoy = options.envoy ?? new StandInEnvoy()
   const machine = options.machine ?? (await new Machine().create())
   const process = await claudeProcess("a terminal", machine, {
-    native: envoy.options,
+    envoy,
     ...(options.client === undefined ? {} : { client: options.client }),
     ...(options.heartbeatMs === undefined ? {} : { heartbeatMs: options.heartbeatMs }),
     ...(options.claudeStartedAt === undefined ? {} : { claudeStartedAt: options.claudeStartedAt }),

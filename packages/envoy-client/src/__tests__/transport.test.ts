@@ -1515,16 +1515,6 @@ describe("EnvoyClient", () => {
   const notSent = () =>
     Response.json({ error: NOT_SENT_ERROR }, { status: 503, headers: { "Retry-After": "1" } });
 
-  const lostAnswer = (): never => {
-    throw new DOMException("The operation timed out.", "TimeoutError");
-  };
-  const noConnection = (): never => {
-    throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
-  };
-  const answered = (status: number, code?: string) => () =>
-    Response.json({ error: "refused", code }, { status });
-  const notWritten = answered(503, "role_claim_not_written");
-
   test("a send the listener did not send on any attempt is that answer: nothing was stored", async () => {
     const recorded = recordFetch([notSent(), notSent()]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });

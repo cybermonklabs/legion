@@ -1,6 +1,7 @@
 import type { NativePath, TokenPathRequest } from "@legion/envoy-client/host/session-transport"
 import type { DeliveryModes } from "@legion/envoy-client/host/transport-path"
 import { systemClock } from "@legion/envoy-client/native/clock"
+import type { NatsServers } from "@legion/envoy-client/nats-connection"
 import type { NatsToken } from "@legion/envoy-client/nats-credential"
 import { NATIVE_SERVERS, pathToken } from "@legion/envoy-client/test/path-token"
 import type { RoleAnswer } from "@legion/envoy-client/test/stand-in-library"
@@ -8,21 +9,18 @@ import type { ChannelConnection } from "../src/channel-topics"
 import type { NativeSessionOptions } from "../src/native-channel"
 import type { nativeDial } from "../src/native-dial"
 import { NO_CONNECTION } from "../src/native-stream"
-import { FakeNats } from "./channel-session-harness"
 import { openConnection, type RoleDesk, StandInLibrary } from "./stand-in-library"
 
 export class StandInEnvoy {
   readonly libraries: StandInLibrary[] = []
   readonly requests: TokenPathRequest[] = []
-  readonly relays: FakeNats[] = []
   roleAnswer: RoleAnswer | undefined = { kind: "held" }
   modes: DeliveryModes = { kind: "known", takes: ["aside", "btw", "steer"] }
   stream: ChannelConnection = NO_CONNECTION
-  servers: PathServers = NATIVE_SERVERS
+  servers: NatsServers = NATIVE_SERVERS
   dial: ReturnType<typeof nativeDial> | undefined
   #path: "native" | "legacy"
   #held: NatsToken | undefined
-  #relay: RelayStart | undefined
   #tokens = 0
 
   constructor(
@@ -60,7 +58,6 @@ export class StandInEnvoy {
     servers: this.servers,
     harness,
     clock: this.desk?.clock ?? systemClock,
-    removalRequestsAndReports: true,
     deliveryModes: () => this.modes,
     useStream: (connection) => {
       this.stream = connection
@@ -69,20 +66,6 @@ export class StandInEnvoy {
       await tokens?.trade()
       return { connection: openConnection(), rights: undefined, current: () => true }
     },
-    dialRelay: async (_session, given) => {
-      await given.tokens?.trade()
-      this.#relay = given
-      const dial = (): FakeNats => {
-        const connection = new FakeNats()
-        this.relays.push(connection)
-        return connection
-      }
-      return {
-        connection: dial(),
-        stop: () => undefined,
-        reopen: async () => ({ connection: dial() }),
-      }
-    },
     ...this.dial,
   })
 
@@ -90,12 +73,6 @@ export class StandInEnvoy {
     const library = this.libraries.at(-1)
     if (library === undefined) throw new Error("no library runs")
     return library
-  }
-
-  get relay(): FakeNats {
-    const relay = this.relays.at(-1)
-    if (relay === undefined) throw new Error("no relay runs")
-    return relay
   }
 
   order(data: string, answers?: string[]): void {
@@ -110,15 +87,9 @@ export class StandInEnvoy {
     )
   }
 
-  async moveToRelay(): Promise<void> {
+  async moveToOldPath(): Promise<void> {
     this.#path = "legacy"
     this.#held = undefined
     await this.library.signIn()
-  }
-
-  async moveToNative(): Promise<void> {
-    this.#path = "native"
-    this.#held = undefined
-    await this.#relay?.tokens?.trade().catch(() => undefined)
   }
 }

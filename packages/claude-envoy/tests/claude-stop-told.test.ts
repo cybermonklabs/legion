@@ -58,7 +58,7 @@ async function staysAway(
   outcome: "stop-not-known" | "withdrawn",
   lines = 0,
 ): Promise<void> {
-  expect(await process.settled(process.relay(raw))).toBe("done")
+  expect(await process.settled(process.give(raw))).toBe("handled")
   expect(await machine.shown()).toBe(lines)
   expect(await machine.outcome()).toBe(outcome)
 }
@@ -70,7 +70,7 @@ async function retryReachesOnce(
 ): Promise<void> {
   const retry = personMail({ attempt: 2, post })
   machine.dispatch.stores(retry)
-  expect(await process.settled(process.relay(retry, 20))).toBe("done")
+  expect(await process.settled(process.give(retry, 20))).toBe("handled")
   expect(await machine.shown()).toBe(1)
 }
 
@@ -84,13 +84,13 @@ async function withdrawn(host: Host, raw: string, store: "up" | "down", post = f
   machine.dispatch.stores(raw)
   const process = await claudeProcess(host, machine)
   process.harness("has not written it")
-  const reply = process.relay(raw)
+  const reply = process.give(raw)
   await until("Claude Code to hold the message", process.holds)
   if (store === "down") process.refuses("everything")
   const named = await process.stop()
   if (store === "up") {
     expect(named).toEqual([MESSAGE])
-    expect(await process.settled(reply)).toBe("done")
+    expect(await process.settled(reply)).toBe("handled")
     expect(await machine.outcome()).toBe("withdrawn")
   } else {
     expect(named).toEqual([])
@@ -159,7 +159,7 @@ async function bothWait(place: BusyReply, modes: Order) {
   const replies: string[] = []
   for (const mail of mails) {
     machine.dispatch.stores(mail)
-    replies.push(process.relay(mail, replies.length + 1))
+    replies.push(process.give(mail, replies.length + 1))
     await until("the message to wait behind the reply", async () => {
       return (await waiting(process, machine)) === replies.length
     })
@@ -199,7 +199,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       machine.dispatch.stores(raw)
       const process = await claudeProcess(host, machine, { clockOffset: () => -HOUR })
       process.harness("has not written it")
-      const first = process.relay(raw)
+      const first = process.give(raw)
       await until("Claude Code to hold the message", process.holds)
       const atDispatch = Date.now() + HOUR
       const issuedAt = order === "before" ? atDispatch - MINUTE : atDispatch + MINUTE
@@ -207,14 +207,14 @@ describe("a message whose person was told of a Stop does not come back", () => {
       if (order === "before") machine.dispatch.stores(retry)
       const named = await process.stop()
       expect(named).toEqual([MESSAGE])
-      expect(await process.settled(first)).toBe("done")
+      expect(await process.settled(first)).toBe("handled")
       machine.dispatch.takesStop(named)
       if (order === "after") machine.dispatch.stores(retry)
 
       machine.dispatch.refusesTakes = { status: 503, code: "UNAVAILABLE" }
       process.harness("writes its row")
       process.startTurn()
-      expect(await process.settled(process.relay(retry, 2, { delivered: 1 }))).toBe("done")
+      expect(await process.settled(process.give(retry, 2))).toBe("handled")
       expect(await machine.shown()).toBe(shown)
     },
   )
@@ -226,15 +226,15 @@ describe("a message whose person was told of a Stop does not come back", () => {
     machine.dispatch.stores(raw)
     const process = await claudeProcess("the bridge of a pod", machine)
     process.harness("has not written it")
-    const first = process.relay(raw)
+    const first = process.give(raw)
     await until("Claude Code to hold the message", process.holds)
     machine.dispatch.stores(retry)
     process.harness("writes its row")
-    expect(await process.settled(process.relay(retry, 2))).toBe("done")
+    expect(await process.settled(process.give(retry, 2))).toBe("handled")
     expect(await machine.shown()).toBe(1)
 
     expect(await process.stop()).toEqual([])
-    expect(await process.settled(first)).toBe("done")
+    expect(await process.settled(first)).toBe("handled")
     expect(await machine.shown()).toBe(1)
     await told(process, STOP_WITHDREW)
   })
@@ -255,7 +255,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
 
       process.harness("writes its row")
       process.startTurn()
-      for (const reply of replies) expect(await process.settled(reply)).toBe("done")
+      for (const reply of replies) expect(await process.settled(reply)).toBe("handled")
       expect(await machine.shown()).toBe(place.lines)
       if (isTakenBack) await told(process, STOP_WITHDREW)
       else {
@@ -270,7 +270,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
 
       const back = await restart(host, machine, process)
       for (const [index, mail] of mails.entries()) {
-        expect(await back.settled(back.relay(mail, index + 1))).toBe("done")
+        expect(await back.settled(back.give(mail, index + 1))).toBe("handled")
       }
       expect(await machine.shown()).toBe(place.lines)
       expect([...process.prompts, ...back.prompts]).toEqual([])
@@ -292,7 +292,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       const back = await restart(host, machine, process)
       await until("both attempts to be read at Dispatch", () => back.dispatch.reads.length === 2)
       for (const [index, mail] of mails.entries()) {
-        expect(await back.settled(back.relay(mail, index + 1))).toBe("done")
+        expect(await back.settled(back.give(mail, index + 1))).toBe("handled")
       }
       await back.kill()
       expect(back.dispatch.replies).toEqual([])
@@ -320,7 +320,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       const third = await restart(host, machine, back)
       await until("the first attempt to be read at Dispatch", () => third.dispatch.reads.length > 0)
       for (const [index, mail] of mails.entries()) {
-        expect(await third.settled(third.relay(mail, index + 1))).toBe("done")
+        expect(await third.settled(third.give(mail, index + 1))).toBe("handled")
       }
       expect(third.dispatch.replies).toEqual([])
       expect(await machine.shown()).toBe(0)
@@ -337,7 +337,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       const mail = personMail({ attempt, mode: attempt === 1 ? "steer" : "aside" })
       process.harness(harness)
       machine.dispatch.stores(mail)
-      process.relay(mail, attempt)
+      process.give(mail, attempt)
       await until("the bridge to get it", () => process.link.copies() === attempt)
     }
     expect(await process.stop()).toEqual([])
@@ -354,13 +354,13 @@ describe("a message whose person was told of a Stop does not come back", () => {
     process.harness("has not written it")
     const [raw, aside] = [personMail(), personMail({ attempt: 2, mode: "btw" })]
     machine.dispatch.stores(raw)
-    const first = process.relay(raw)
+    const first = process.give(raw)
     await until("Claude Code to hold the message", process.holds)
     machine.dispatch.stores(aside)
-    expect(await process.settled(process.relay(aside, 2, { delivered: 1 }))).toBe("done")
+    expect(await process.settled(process.give(aside, 2))).toBe("handled")
 
     expect(await process.stop()).toEqual([])
-    expect(await process.settled(first)).toBe("done")
+    expect(await process.settled(first)).toBe("handled")
     await until("the first attempt to be told of", () => process.dispatch.replies.length === 2)
     expect(process.dispatch.replies.map(({ body }) => body)).toEqual([
       expect.objectContaining({ attempt: 2, body: sideAnswer(WORDS) }),
@@ -375,7 +375,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
     machine.dispatch.stores(raw)
     const process = await claudeProcess("a terminal", machine)
     process.harness("wrote it behind a busy reply")
-    const reply = process.relay(raw)
+    const reply = process.give(raw)
     await until("the message to have its line", async () => (await machine.shown()) === 1)
     return { machine, process, raw, reply }
   }
@@ -383,7 +383,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
   test("on a terminal, a Stop while a message has its line, and no request carried it, says that its outcome is not known, and the message stays away after a restart", async () => {
     const { machine, process, raw, reply } = await withStandingLine()
     expect(await process.stop()).toEqual([])
-    expect(await process.settled(reply)).toBe("done")
+    expect(await process.settled(reply)).toBe("handled")
     expect(process.dispatch.replies).toEqual([notice(CLAUDE_STOP_NOT_KNOWN)])
     expect(await machine.stopNotes()).toBe(1)
 
@@ -398,7 +398,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
     async (when) => {
       const { machine, process, reply } = await withStandingLine()
       await process.stop()
-      expect(await process.settled(reply)).toBe("done")
+      expect(await process.settled(reply)).toBe("handled")
       const back =
         when === "after a restart" ? await restart("a terminal", machine, process) : process
       back.harness("writes its row")
@@ -407,7 +407,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       const retry = personMail({ attempt: 2, mode: "aside" })
       machine.dispatch.stores(retry)
       for (let time = 0; time < 2; time += 1) {
-        expect(await back.settled(back.relay(retry, 20))).toBe("done")
+        expect(await back.settled(back.give(retry, 20))).toBe("handled")
         expect(await machine.shown()).toBe(2)
       }
     },
@@ -421,7 +421,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       machine.dispatch.readsWaitFor = reads.promise
       const retry = personMail({ attempt: 2, mode: retryMode })
       machine.dispatch.stores(retry)
-      const replies = [reply, process.relay(retry, 2)]
+      const replies = [reply, process.give(retry, 2)]
       await until("Dispatch to be asked about the Retry", () => machine.dispatch.reads.length === 1)
 
       const named = await process.stop()
@@ -430,7 +430,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       reads.resolve()
       process.harness("writes its row")
       process.startTurn()
-      for (const each of replies) expect(await process.settled(each)).toBe("done")
+      for (const each of replies) expect(await process.settled(each)).toBe("handled")
       expect(toldOf(process)).toEqual([[1, CLAUDE_STOP_NOT_KNOWN]])
       expect(await machine.outcome(2)).toBe("withdrawn")
       expect(await machine.shown()).toBe(1)
@@ -445,9 +445,9 @@ describe("a message whose person was told of a Stop does not come back", () => {
 
     process.harness("writes its row")
     process.startTurn()
-    expect(await process.settled(reply)).toBe("done")
+    expect(await process.settled(reply)).toBe("handled")
     const back = await restart("a terminal", machine, process)
-    expect(await back.settled(back.relay(raw))).toBe("done")
+    expect(await back.settled(back.give(raw))).toBe("handled")
     expect([await machine.shown(), await machine.stopNotes()]).toEqual([1, 0])
     expect(process.dispatch.replies).toHaveLength(1)
     expect(back.dispatch.replies).toEqual([])
@@ -473,13 +473,13 @@ describe("a message whose person was told of a Stop does not come back", () => {
       machine.dispatch.storesAccepted(raw)
       const process = await claudeProcess("a terminal", machine)
       process.harness("wrote it behind a busy reply")
-      const reply = process.relay(raw)
+      const reply = process.give(raw)
       await until("the card to have its line", async () => (await machine.shown()) === 1)
       expect(await process.stop()).toEqual([])
 
       process.harness("writes its row")
       process.startTurn()
-      expect(await process.settled(reply)).toBe("done")
+      expect(await process.settled(reply)).toBe("handled")
       expect(await machine.shown()).toBe(1)
       expect(process.dispatch.replies).toEqual(isDirect ? [notice(CLAUDE_STOP_NOT_KNOWN)] : [])
     },
@@ -534,7 +534,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       machine.dispatch.stores(raw)
       const process = await claudeProcess(host, machine)
       process.harness("took it and lost its row")
-      process.relay(raw)
+      process.give(raw)
       await until("Claude Code to hold the message", process.holds)
       process.refuses("saves")
       expect(await process.stop()).toEqual([])
@@ -557,7 +557,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       machine.dispatch.stores(raw)
       const process = await claudeProcess(host, machine)
       process.refuses("everything")
-      process.relay(raw)
+      process.give(raw)
       await settled()
       expect(await process.stop()).toEqual([])
       await told(process, STOP_NOT_SAVED)
@@ -624,7 +624,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
     else machine.dispatch.storesFailed(raw, error)
     if (retried) machine.dispatch.stores(personMail({ attempt: 2 }))
     const process = await claudeProcess(host, machine)
-    expect(await process.settled(process.relay(raw))).toBe("done")
+    expect(await process.settled(process.give(raw))).toBe("handled")
     expect(await machine.shown()).toBe(1)
     expect(await machine.outcome()).toBe("conversation")
   })
@@ -636,7 +636,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       const machine = await new Machine().create()
       machine.dispatch.stores(raw)
       const process = await claudeProcess(host, machine)
-      expect(await process.settled(process.relay(raw))).toBe("done")
+      expect(await process.settled(process.give(raw))).toBe("handled")
       expect(await machine.shown()).toBe(1)
       expect(process.dispatch.accepts).toEqual([`${MESSAGE}#1`])
       expect(process.dispatch.reads).toEqual([])
@@ -659,7 +659,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       machine.dispatch.silent = true
       const process = await claudeProcess(host, machine)
       for (let time = 0; time < 4; time += 1) {
-        expect(await process.settled(process.relay(raw))).toBe("nak")
+        expect(await process.settled(process.give(raw))).toBe("not-now")
       }
       expect(await machine.shown("ship the release")).toBe(0)
       expect(await machine.outcome()).toBeUndefined()
@@ -684,8 +684,8 @@ describe("a message whose person was told of a Stop does not come back", () => {
         machine.dispatch.refusesReads = { status: 401, code: "UNAUTHENTICATED" }
         const claude = await claudeProcess(host, machine)
         const goesBack = async (raw: string): Promise<void> => {
-          const reply = claude.relay(raw, mails.indexOf(raw) + 1)
-          expect(await claude.settled(reply)).toBe("nak")
+          const reply = claude.give(raw, mails.indexOf(raw) + 1)
+          expect(await claude.settled(reply)).toBe("not-now")
         }
         for (const raw of [...mails, ...mails]) await goesBack(raw)
         expect(lines).toHaveLength(1)
@@ -717,9 +717,9 @@ describe("a message whose person was told of a Stop does not come back", () => {
       machine.dispatch.storesFailed(raw, STOP_NOT_SAVED)
       machine.dispatch.refusesReads = refusal
       const process = await claudeProcess(host, machine)
-      for (const answer of ["nak", "nak", "done"]) {
+      for (const answer of ["not-now", "not-now", "handled"]) {
         expect(await machine.outcome()).toBeUndefined()
-        expect(await process.settled(process.relay(raw))).toBe(answer)
+        expect(await process.settled(process.give(raw))).toBe(answer)
       }
       expect(await machine.shown("message not shown")).toBe(1)
       expect(await machine.shown("")).toBe(1)
@@ -738,12 +738,12 @@ describe("a message whose person was told of a Stop does not come back", () => {
       const asking = Promise.withResolvers<void>()
       machine.dispatch.readsWaitFor = asking.promise
       const process = await claudeProcess(host, machine)
-      const reply = process.relay(raw)
+      const reply = process.give(raw)
       await until("Dispatch to be asked", () => process.dispatch.reads.length > 0)
       expect(await process.stop()).toEqual([MESSAGE])
       machine.dispatch.silent = true
       asking.resolve()
-      expect(await process.settled(reply)).toBe("done")
+      expect(await process.settled(reply)).toBe("handled")
       expect(await machine.outcome()).toBe("withdrawn")
       expect(await machine.shown()).toBe(0)
     },
@@ -773,7 +773,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       machine.dispatch.stores(raw)
       const process = await claudeProcess(host, machine)
       process.harness("took it and lost its row")
-      process.relay(raw)
+      process.give(raw)
       await until("Claude Code to hold the message", process.holds)
       process.refuses("saves")
       await process.stop()
@@ -781,7 +781,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       await process.writeLostRow()
 
       const back = await restart(host, machine, process)
-      expect(await back.settled(back.relay(raw))).toBe("done")
+      expect(await back.settled(back.give(raw))).toBe("handled")
       expect(await machine.shown()).toBe(1)
       expect(await machine.outcome()).toBe("conversation")
       expect(back.dispatch.reads).toEqual([])
@@ -826,7 +826,7 @@ interface Place {
   readonly reach: (process: ClaudeProcess, raw: string) => Promise<string | undefined>
   readonly afterStop?: (process: ClaudeProcess) => void
   readonly named: boolean
-  readonly answer?: "done" | "nak"
+  readonly answer?: "handled" | "not-now"
   readonly outcome: "withdrawn" | "conversation" | "stop-not-known"
 }
 const POD: readonly Host[] = ["the bridge of a pod"]
@@ -843,13 +843,13 @@ const PLACES: readonly Place[] = [
     hosts: POD,
     async reach(process, raw) {
       await process.link.lose("withheld")
-      const reply = process.relay(raw)
+      const reply = process.give(raw)
       await until("the plugin to hold the message", process.holds)
       return reply
     },
     afterStop: (process) => process.link.giveAbilities(),
     named: true,
-    answer: "done",
+    answer: "handled",
     outcome: "withdrawn",
   },
   {
@@ -858,12 +858,12 @@ const PLACES: readonly Place[] = [
     async reach(process, raw) {
       process.dispatch.storesAccepted(raw)
       process.harness("has not written it")
-      const reply = process.relay(raw)
+      const reply = process.give(raw)
       await until("the bridge to hold the message", process.holds)
       return reply
     },
     named: true,
-    answer: "done",
+    answer: "handled",
     outcome: "withdrawn",
   },
   {
@@ -871,13 +871,13 @@ const PLACES: readonly Place[] = [
     hosts: POD,
     async reach(process, raw) {
       process.harness("has not written it")
-      const reply = process.relay(raw)
+      const reply = process.give(raw)
       await until("the bridge to hold the message", process.holds)
       await process.link.lose("given")
       return reply
     },
     named: false,
-    answer: "nak",
+    answer: "not-now",
     outcome: "conversation",
   },
   {
@@ -885,24 +885,24 @@ const PLACES: readonly Place[] = [
     hosts: ["a terminal"],
     async reach(process, raw) {
       process.harness("wrote it and has not named its row")
-      const reply = process.relay(raw)
+      const reply = process.give(raw)
       await until("Claude Code to write the message", process.holds)
       return reply
     },
     named: false,
-    answer: "done",
+    answer: "handled",
     outcome: "stop-not-known",
   },
   {
     where: "is in the conversation",
     hosts: HOSTS,
     async reach(process, raw) {
-      const reply = process.relay(raw)
-      expect(await process.settled(reply)).toBe("done")
+      const reply = process.give(raw)
+      expect(await process.settled(reply)).toBe("handled")
       return reply
     },
     named: false,
-    answer: "done",
+    answer: "handled",
     outcome: "conversation",
   },
 ]
@@ -921,7 +921,7 @@ async function waitingOnce(form: Form, isGiven = false) {
   storesFor(form, machine, raw)
   const process = await claudeProcess("the bridge of a pod", machine)
   process.harness(isGiven ? "took it and lost its row" : "has not written it")
-  const again = process.relay(raw)
+  const again = process.give(raw)
   await until("the bridge to hold the message", process.holds)
   return { machine, process, raw, again }
 }
@@ -930,9 +930,9 @@ async function waitingTwice(form: Form, isGiven: boolean) {
   const once = await waitingOnce(form, isGiven)
   const { process, raw } = once
   await process.link.lose("given")
-  expect(await process.settled(once.again)).toBe("nak")
+  expect(await process.settled(once.again)).toBe("not-now")
   process.harness("has not written it")
-  const again = process.relay(raw)
+  const again = process.give(raw)
   await until("the bridge to get the second copy", () => process.link.copies() === 2)
   return { ...once, again }
 }
@@ -943,17 +943,17 @@ async function comingAgain(form: Form, step: "prepares it" | "reads its whole bo
   storesFor(form, machine, raw)
   const process = await claudeProcess("the bridge of a pod", machine)
   process.harness("took it and lost its row")
-  const first = process.relay(raw)
+  const first = process.give(raw)
   await until("the bridge to hold the message", process.holds)
   await process.link.lose("given")
-  expect(await process.settled(first)).toBe("nak")
+  expect(await process.settled(first)).toBe("not-now")
 
   const { dispatch } = machine
   const told = Promise.withResolvers<void>()
   const body = Promise.withResolvers<void>()
   dispatch.reads.length = 0
   dispatch.readsWaitFor = told.promise
-  const again = process.relay(raw)
+  const again = process.give(raw)
   await until("Dispatch to be asked what the person was told", () => dispatch.reads.length === 1)
   dispatch.readsWaitFor = body.promise
   if (step === "reads its whole body") {
@@ -985,13 +985,13 @@ describe("a Stop names a message by where it is, and only once that is saved", (
     if (reply !== undefined && answer !== undefined) {
       expect(await process.settled(reply)).toBe(answer)
     }
-    expect(await process.settled(process.relay(raw))).toBe("done")
+    expect(await process.settled(process.give(raw))).toBe("handled")
     const shown = outcome === "withdrawn" ? 0 : 1
     expect(await machine.shown()).toBe(shown)
     expect(await machine.outcome()).toBe(outcome)
 
     const back = await restart(host, machine, process)
-    expect(await back.settled(back.relay(raw))).toBe("done")
+    expect(await back.settled(back.give(raw))).toBe("handled")
     expect(await machine.shown()).toBe(shown)
     const notices = outcome === "stop-not-known" ? [notice(CLAUDE_STOP_NOT_KNOWN)] : []
     expect([...process.dispatch.replies, ...back.dispatch.replies]).toEqual(notices)
@@ -1007,7 +1007,7 @@ describe("a Stop names a message by where it is, and only once that is saved", (
       const { machine, process, again } =
         copies === "twice" ? await waitingTwice(form, false) : await waitingOnce(form)
       process.link.withdraw()
-      expect(await process.settled(again)).toBe("done")
+      expect(await process.settled(again)).toBe("handled")
       expect(process.dispatch.replies).toEqual([notice(expect.stringContaining("did not run"))])
       expect(await machine.outcome()).toBe("refused")
     },
@@ -1018,14 +1018,14 @@ describe("a Stop names a message by where it is, and only once that is saved", (
     async (form) => {
       const { machine, process, raw, again } = await waitingOnce(form)
       await process.link.lose("given")
-      expect(await process.settled(again)).toBe("nak")
+      expect(await process.settled(again)).toBe("not-now")
       expect(await process.stop()).toEqual([])
 
       process.startTurn()
-      const second = process.relay(raw)
+      const second = process.give(raw)
       await until("the bridge to hold the second copy", process.holds)
       process.link.withdraw()
-      expect(await process.settled(second)).toBe("done")
+      expect(await process.settled(second)).toBe("handled")
       expect(process.dispatch.replies).toEqual([notice(expect.stringContaining("did not run"))])
       expect(await machine.outcome()).toBe("refused")
     },
@@ -1037,7 +1037,7 @@ describe("a Stop names a message by where it is, and only once that is saved", (
     machine.dispatch.stores(raw)
     const process = await claudeProcess("the bridge of a pod", machine)
     process.harness("has not written it")
-    process.relay(raw)
+    process.give(raw)
     await until("the bridge to hold the message", process.holds)
     await process.leaveWithoutRecords()
     expect(await process.stop()).toEqual([])
@@ -1064,13 +1064,13 @@ describe("a Stop names a message by where it is, and only once that is saved", (
       const stopping = process.stop()
       goOn()
       expect(await stopping).toEqual([])
-      expect(await process.settled(again)).toBe("done")
+      expect(await process.settled(again)).toBe("handled")
       expect(await machine.outcome()).toBe(outcome)
       const notices = outcome === "conversation" ? [] : [notice(CLAUDE_STOP_NOT_KNOWN)]
       expect(process.dispatch.replies).toEqual(notices)
 
       const back = await restart("the bridge of a pod", machine, process)
-      expect(await back.settled(back.relay(raw))).toBe("done")
+      expect(await back.settled(back.give(raw))).toBe("handled")
       expect(await machine.shown()).toBe(outcome === "conversation" ? 1 : 0)
     },
   )
@@ -1088,7 +1088,7 @@ describe("a Stop names a message by where it is, and only once that is saved", (
       if (outcome === "conversation") await process.link.echo()
       const named = await process.stop()
       machine.dispatch.takesStop(named)
-      expect(await process.settled(again)).toBe("done")
+      expect(await process.settled(again)).toBe("handled")
       const shown = outcome === "conversation" ? 1 : 0
       expect(await machine.shown()).toBe(shown)
       expect(named).toEqual(outcome === "withdrawn" ? [MESSAGE] : [])
@@ -1097,7 +1097,7 @@ describe("a Stop names a message by where it is, and only once that is saved", (
       expect(process.dispatch.replies).toEqual(notices)
 
       const back = await restart("the bridge of a pod", machine, process)
-      expect(await back.settled(back.relay(raw))).toBe("done")
+      expect(await back.settled(back.give(raw))).toBe("handled")
       expect(await machine.shown()).toBe(shown)
     },
   )
@@ -1113,42 +1113,42 @@ describe("a Stop names a message by where it is, and only once that is saved", (
       const isSecond = given !== "Claude Code may have the first copy"
       const { machine, process, raw, again } = await waitingOnce(form, !isSecond)
       await process.link.lose("given")
-      expect(await process.settled(again)).toBe("nak")
+      expect(await process.settled(again)).toBe("not-now")
       if (isSecond) {
         process.link.withdraw()
         process.harness("took it and lost its row")
-        const second = process.relay(raw)
+        const second = process.give(raw)
         await until("the bridge to hold the second copy", process.holds)
         await process.link.lose("given")
-        expect(await process.settled(second)).toBe("nak")
+        expect(await process.settled(second)).toBe("not-now")
       }
       expect(await process.stop()).toEqual([])
 
       process.startTurn()
       process.harness("has not written it")
-      const last = process.relay(raw)
+      const last = process.give(raw)
       await until("the bridge to hold the last copy", process.holds)
       expect(await process.stop()).toEqual([])
-      expect(await process.settled(last)).toBe("done")
+      expect(await process.settled(last)).toBe("handled")
       expect(await machine.outcome()).toBe("stop-not-known")
       expect(process.dispatch.replies).toEqual([notice(CLAUDE_STOP_NOT_KNOWN)])
 
       process.startTurn()
       const stopped = personMail({ attempt: 2 })
       storesFor(form, machine, stopped)
-      const retry = process.relay(stopped, 20)
+      const retry = process.give(stopped, 20)
       await until("the bridge to hold the Retry", process.holds)
       const named = await process.stop()
       expect(named).toEqual([MESSAGE])
       machine.dispatch.takesStop(named)
-      expect(await process.settled(retry)).toBe("done")
+      expect(await process.settled(retry)).toBe("handled")
       expect(await machine.shown()).toBe(0)
 
       process.startTurn()
       process.harness("writes its row")
       const running = personMail({ attempt: 3 })
       storesFor(form, machine, running)
-      expect(await process.settled(process.relay(running, 21))).toBe("done")
+      expect(await process.settled(process.give(running, 21))).toBe("handled")
       expect(await machine.shown()).toBe(1)
       expect(process.dispatch.replies).toHaveLength(1)
     },
@@ -1160,7 +1160,7 @@ describe("a Stop of a message that an earlier process took, and whose row is mis
     machine.dispatch.stores(raw)
     const process = await claudeProcess(host, machine)
     process.harness("took it and lost its row")
-    process.relay(raw)
+    process.give(raw)
     await until("Claude Code to hold the message", process.holds)
     return await restart(host, machine, process)
   }
@@ -1189,13 +1189,13 @@ describe("a Stop of a message that an earlier process took, and whose row is mis
       const asking = Promise.withResolvers<void>()
       if (isAsking) machine.dispatch.readsWaitFor = asking.promise
       back.harness("has not written it")
-      const reply = back.relay(raw)
+      const reply = back.give(raw)
       await until(`the moment when the process ${moment}`, () =>
         isAsking ? back.dispatch.reads.length > 0 : back.holds(),
       )
       const named = await back.stop()
       asking.resolve()
-      expect(await back.settled(reply)).toBe("done")
+      expect(await back.settled(reply)).toBe("handled")
       expect(named).toEqual(outcome === "withdrawn" ? [MESSAGE] : [])
       machine.dispatch.takesStop(named)
       const notices = outcome === "withdrawn" ? [] : [notice(CLAUDE_STOP_NOT_KNOWN)]
@@ -1228,11 +1228,11 @@ describe("a later copy of a message that still waits at the bridge is the same m
     let later = first
     const breakLink = async () => {
       await back.link.lose("given")
-      expect(await back.settled(later)).toBe("nak")
+      expect(await back.settled(later)).toBe("not-now")
     }
     const comeAgain = async () => {
       const copies = back.link.copies()
-      later = back.relay(raw)
+      later = back.give(raw)
       await until("the bridge to get the later copy", () => back.link.copies() === copies + 1)
     }
     if (way === "its link broke") await breakLink()
@@ -1257,13 +1257,13 @@ describe("a later copy of a message that still waits at the bridge is the same m
     async (form, way) => {
       const { machine, process, back, raw, first, later, copies } = await laterCopy(form, way)
       await back.link.send()
-      expect(await back.settled(later)).toBe("done")
-      expect(await back.settled(back.relay(raw))).toBe("done")
+      expect(await back.settled(later)).toBe("handled")
+      expect(await back.settled(back.give(raw))).toBe("handled")
       expect(await machine.shown()).toBe(1)
       expect(await outcomes(machine)).toEqual(["conversation"])
       expect([...process.dispatch.replies, ...back.dispatch.replies]).toEqual([])
       expect(back.link.copies()).toBe(copies)
-      if (way === "its link broke") expect(process.ends(first)).toEqual(["nak"])
+      if (way === "its link broke") expect(process.answerTo(first)).toBe("not-now")
     },
   )
 
@@ -1274,11 +1274,11 @@ describe("a later copy of a message that still waits at the bridge is the same m
       const named = await back.stop()
       expect(named).toEqual([MESSAGE])
       machine.dispatch.takesStop(named)
-      expect(await back.settled(later)).toBe("done")
+      expect(await back.settled(later)).toBe("handled")
       back.startTurn()
       back.harness("writes its row")
       await back.link.send()
-      expect(await back.settled(back.relay(raw))).toBe("done")
+      expect(await back.settled(back.give(raw))).toBe("handled")
       expect(await machine.shown()).toBe(0)
       expect(await outcomes(machine)).toEqual(["withdrawn"])
       expect([...process.dispatch.replies, ...back.dispatch.replies]).toEqual([])
@@ -1290,9 +1290,9 @@ describe("a later copy of a message that still waits at the bridge is the same m
     async (form, way) => {
       const { machine, back, raw, later } = await laterCopy(form, way)
       back.link.drop()
-      expect(await back.settled(later)).toBe("nak")
+      expect(await back.settled(later)).toBe("not-now")
       back.harness("writes its row")
-      expect(await back.settled(back.relay(raw))).toBe("done")
+      expect(await back.settled(back.give(raw))).toBe("handled")
       expect(await machine.shown()).toBe(1)
       expect(await outcomes(machine)).toEqual(["conversation"])
       expect(back.dispatch.replies).toEqual([])
@@ -1304,14 +1304,14 @@ describe("a later copy of a message that still waits at the bridge is the same m
     async (form) => {
       const { machine, process, again: first } = await waitingOnce(form, true)
       await process.link.lose("given")
-      expect(await process.settled(first)).toBe("nak")
+      expect(await process.settled(first)).toBe("not-now")
       process.harness("has not written it")
       const mail = personMail({ attempt: 2 })
       storesFor(form, machine, mail)
-      const retry = process.relay(mail, 20)
+      const retry = process.give(mail, 20)
       await until("the bridge to get the Retry", () => process.link.copies() === 2)
       expect(await process.stop()).toEqual([MESSAGE])
-      expect(await process.settled(retry)).toBe("done")
+      expect(await process.settled(retry)).toBe("handled")
       expect(await machine.shown()).toBe(0)
       expect(await outcomes(machine)).toEqual(["withdrawn"])
       expect(process.dispatch.replies).toEqual([])
@@ -1325,8 +1325,8 @@ describe("a later copy of a message that still waits at the bridge is the same m
       process.harness("writes its row")
       await process.link.echo()
       goOn()
-      expect(await process.settled(again)).toBe("nak")
-      expect(await process.settled(process.relay(raw))).toBe("done")
+      expect(await process.settled(again)).toBe("not-now")
+      expect(await process.settled(process.give(raw))).toBe("handled")
       expect(await machine.shown("")).toBe(1)
       expect(await outcomes(machine)).toEqual(["conversation"])
       expect(process.dispatch.replies).toEqual([])
@@ -1351,7 +1351,7 @@ describe("a withdrawal that was saved and never told is told at the next start",
     await staysAway(machine, back, raw, "stop-not-known")
 
     const third = await restart(host, machine, back)
-    expect(await third.settled(third.relay(raw))).toBe("done")
+    expect(await third.settled(third.give(raw))).toBe("handled")
     expect(third.dispatch.reads).toEqual([])
     expect(third.dispatch.replies).toEqual([])
   })
@@ -1399,7 +1399,7 @@ describe("a withdrawal that was saved and never told is told at the next start",
     machine.dispatch.takesStop([MESSAGE])
     const process = await claudeProcess("a terminal", machine, { heartbeatMs: 25 })
     await until("Dispatch to be asked", () => process.dispatch.reads.length > 0)
-    expect(await process.settled(process.relay(raw))).toBe("done")
+    expect(await process.settled(process.give(raw))).toBe("handled")
     expect(process.dispatch.reads).toHaveLength(1)
     expect(process.dispatch.replies).toEqual([])
     expect(await machine.outcome()).toBe("withdrawn")

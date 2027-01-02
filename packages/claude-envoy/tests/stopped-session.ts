@@ -4,18 +4,17 @@ import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import type { HostWord } from "@legion/envoy-client/host/session-transport"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
-import { EnvoyApiError } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { turn as nextTurn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import {
   MOD_MIN_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
@@ -48,8 +47,6 @@ import { createInboxNotifier } from "../src/legion-inbox"
 import { createModSeat } from "../src/mod-holder"
 import { ModRequestLateError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
-import type { NativeSessionOptions } from "../src/native-channel"
-import { NO_CONNECTION } from "../src/native-stream"
 import {
   forgetNotesOf,
   noteClearedSession,
@@ -60,16 +57,14 @@ import {
 import { createUserTurnRouter, type TellSession } from "../src/user-turn-router"
 import {
   type FakeClient,
-  FakeNats,
-  noInterest,
-  optionsWithoutRecords,
   recordingClient,
   sessionOptions,
   storeCalls,
 } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
-import { NO_TRANSCRIPT } from "./no-transcript"
+import { StandInEnvoy } from "./stand-in-envoy"
 import { wholeLines } from "./whole-lines"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
 export const MESSAGE = "44444444-4444-4444-8444-444444444444"
@@ -227,7 +222,7 @@ export class Machine {
   async begun(raw: string, ...steps: readonly ("queued" | "started" | "withdrawn")[]) {
     const runtime = createClaudeRecordRuntime({ binding: PEOPLE, records: this.#records() })
     const rendered = renderInbound(raw, SESSION, legacyAgentSubject(SESSION))
-    const identity = frameIdentity(PEOPLE.sessionId, rendered)
+    const identity = frameIdentity(PEOPLE.sessionId, rendered, "mail:m-1")
     const command = rendered.delivery?.body ?? ""
     await runtime.append([
       runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),
@@ -321,7 +316,7 @@ interface Claude {
   }
   readonly holds: () => boolean
   readonly link?: BridgeLink
-  readonly mod?: ModSession
+  readonly mod: ModSession
   readonly startTurn: () => string
   readonly endTurn: (reason?: ModTurnReason) => Promise<void>
   readonly escapeAsAStepBegins?: () => Promise<void>
@@ -530,6 +525,7 @@ async function bridge(first: Around): Promise<Claude> {
         }),
       },
       holds: () => held.length > 0 || (withheld.length > 0 && handed > 0),
+      mod,
       link: {
         async lose(abilities) {
           const earlier = offers
@@ -873,9 +869,8 @@ export async function claudeProcess(
     readonly lateRowMs?: number
     readonly claudeStartedAt?: number
     readonly clockOffset?: () => number
-    readonly keepsRecords?: boolean
     readonly plugin?: Claude["nextPlugin"]
-    readonly native?: (harness: NativeSessionOptions["harness"]) => NativeSessionOptions
+    readonly envoy?: StandInEnvoy
     readonly client?: Partial<FakeClient>
     readonly startsAs?: string
     readonly reads?: string
@@ -942,95 +937,74 @@ export async function claudeProcess(
   const { handoffPid = process.pid } = options
   const handoff = sessionHandoffFile(machine.stateDirectory, handoffPid)
   await writeSessionHandoff(handoff, options.reads ?? SESSION)
-  const nats = new FakeNats()
+  const { envoy = new StandInEnvoy() } = options
   const openings: Opening[] = []
   const store = storeCalls()
-  let refusesRegistrations = false
   let refusesOpening = false
   let refusedOpenings = 0
-  let refusedRegistrations = 0
-  let acceptedAfterRefusal = 0
   let openingHeld: () => Promise<void> = async () => undefined
   let lockTried: () => void = () => undefined
   const shared = {
     ...claude.options,
-    connection: nats,
     configFile,
     dispatch: around.dispatch,
     ...(options.clockOffset === undefined ? {} : { clockOffset: options.clockOffset }),
     handoffPid,
-    registrationSettleMs: 50,
     heartbeatMs: options.heartbeatMs ?? 60_000,
-    client: recordingClient([], {
-      async subscribe({ sessionID }) {
-        if (!refusesRegistrations) {
-          if (refusedRegistrations > 0) acceptedAfterRefusal += 1
-          return noInterest(sessionID)
-        }
-        refusedRegistrations += 1
-        throw new EnvoyApiError({
-          method: "POST",
-          url: "http://listener/v1/interests/subscribe",
-          status: 409,
-          responseBody: JSON.stringify({ error: "the listener takes no session" }),
-        })
-      },
-      ...options.client,
-    }),
-    ...(options.native === undefined || claude.mod === undefined
-      ? {}
-      : { native: options.native(claudeMailHarness(claude.mod)), connection: NO_CONNECTION }),
+    client: recordingClient([], options.client),
+    native: envoy.options(claudeMailHarness(claude.mod)),
   }
   const session = await startChannelSession(
-    options.keepsRecords === false
-      ? optionsWithoutRecords(identity, machine.stateDirectory, shared)
-      : sessionOptions(identity, machine.stateDirectory, {
-          ...shared,
-          hostRecords: {
-            file: (sessionId) => claudeHostRecordsFile(machine.configDir, sessionId),
-            async open({ binding, listenerTopics, steps }) {
-              await openingHeld()
-              if (refusesOpening) {
-                refusedOpenings += 1
-                return { kind: "unavailable", reason: "the records' store did not open" }
-              }
-              const { configDir } = machine
-              const records = createClaudeHostRecords({
-                binding,
-                claudeStartedAt: options.claudeStartedAt,
-                configDir,
-                steps: {
-                  ...steps,
-                  check() {
-                    lockTried()
-                    steps.check()
-                  },
+    sessionOptions(identity, machine.stateDirectory, {
+        ...shared,
+        hostRecords: {
+          file: (sessionId) => claudeHostRecordsFile(machine.configDir, sessionId),
+          async open({ binding, listenerTopics, steps }) {
+            await openingHeld()
+            if (refusesOpening) {
+              refusedOpenings += 1
+              return { kind: "unavailable", reason: "the records' store did not open" }
+            }
+            const { configDir } = machine
+            const records = createClaudeHostRecords({
+              binding,
+              claudeStartedAt: options.claudeStartedAt,
+              configDir,
+              steps: {
+                ...steps,
+                check() {
+                  lockTried()
+                  steps.check()
                 },
-              })
-              const view = await takeOverClaudeRecords({
-                binding,
-                records,
-                stateDirectory: machine.stateDirectory,
-                listenerTopics,
-              })
-              if (view.kind !== "found") return view
-              const opening: Opening = { refuses: "nothing" }
-              openings.push(opening)
-              return {
-                kind: "found",
-                value: { records: throughOutages(store.of(records), opening), view: view.value },
-              }
-            },
+              },
+            })
+            const view = await takeOverClaudeRecords({
+              binding,
+              records,
+              stateDirectory: machine.stateDirectory,
+              listenerTopics,
+            })
+            if (view.kind !== "found") return view
+            const opening: Opening = { refuses: "nothing" }
+            openings.push(opening)
+            return {
+              kind: "found",
+              value: { records: throughOutages(store.of(records), opening), view: view.value },
+            }
           },
-        }),
+        },
+      }),
     claudeTurnStopParts,
   )
   claude.refreshStopState?.()
   await nextTurn()
-  let relayed = 0
+  const words = new Map<string, Promise<HostWord>>()
+  const answered = new Map<string, HostWord>()
   const switchTo = async (next: string): Promise<void> => {
     await writeSessionHandoff(handoff, next)
-    await until(`the relay of ${next} to open`, () => nats.subscriptions.has(deliverSubject(next)))
+    await until(`the library of ${next} to open`, () =>
+      envoy.libraries.some(({ isClosed, options }) => !isClosed && options.session === next),
+    )
   }
   const live = {
     ran,
@@ -1163,39 +1137,21 @@ export async function claudeProcess(
       if (opening === undefined) throw new Error("the session has no records open")
       opening.refuses = what
     },
-    relay(
-      raw: string,
-      seq = 1,
-      frame: { readonly delivered?: number; readonly storedAt?: string } = {},
-    ): string {
-      relayed += 1
-      const reply = `_INBOX.${relayed}`
-      nats.emitRelay(SESSION, {
-        subject: legacyAgentSubject(SESSION),
-        seq,
-        raw,
-        reply,
-        delivered: relayed,
-        ...frame,
-      })
-      return reply
+    give(raw: string, mail = 1, item: Parameters<StandInEnvoy["library"]["give"]>[2] = {}): string {
+      const key = `m-${mail} ${words.size + 1}`
+      const word = envoy.library.give(`m-${mail}`, raw, item)
+      words.set(key, word)
+      void word.then((each) => answered.set(key, each))
+      return key
     },
-    settled: (reply: string): Promise<string> => nats.settled(reply),
-    ends: (reply: string): readonly string[] =>
-      nats.repliesOn(reply).filter((body) => body === "done" || body === "nak"),
+    async settled(key: string): Promise<HostWord> {
+      return await settled(`the answer to ${key}`, words.get(key) ?? Promise.reject(new Error(key)))
+    },
+    answerTo: (key: string): HostWord | undefined => answered.get(key),
     async stop(): Promise<readonly string[]> {
       const outcome = await session.turnStop?.stopTurn(turn)
       if (outcome?.outcome !== "stopped") throw new Error(JSON.stringify(outcome))
       return outcome.withdrawn
-    },
-    refuseRegistrations(refused: boolean) {
-      refusesRegistrations = refused
-    },
-    get registrationRefusals() {
-      return refusedRegistrations
-    },
-    get registrationRecoveries() {
-      return acceptedAfterRefusal
     },
     startTurn() {
       turn = claude.startTurn()

@@ -13,20 +13,22 @@ import { createNativeRegistry, type NativeRegistry } from "./native-registry";
 import type { RecordRuntime } from "./record-runtime";
 import type { Binding } from "./records";
 import type { NativeSessionPayload } from "./records-native";
-import { T0 } from "./records-test-fixtures";
+import { BINDING, T0 } from "./records-test-fixtures";
 import type { SessionGiven, SessionMailOpening } from "./session-mail";
 import {
   list,
   message,
-  NEXT,
   type NewRecord,
-  NextWorld,
   news,
-  PROTO,
+  NEXT,
+  NextWorld,
   type Process,
+  PROTO,
   ProtoWorld,
-  REMOVED,
   RemovalAgent,
+  removalMessage,
+  REMOVED,
+  roleCopy,
   SESSION,
   World,
 } from "./session-mail-host-test-fixtures";

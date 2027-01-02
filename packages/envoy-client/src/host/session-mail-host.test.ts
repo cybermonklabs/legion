@@ -13,6 +13,8 @@ import {
   currentReceipt,
   known,
   page,
+  list as standing,
+  STORED,
   withOptions,
 } from "../../test/native/session-bench";
 import { bearerCredential } from "../bearer";
@@ -39,7 +41,7 @@ import {
   type ReplacedSession,
   replacedChain,
 } from "./records-native";
-import { BINDING, EFFECT, found, HOUR, T0 } from "./records-test-fixtures";
+import { BINDING, EFFECT, found, HOUR, RECEIPT, ROW, T0 } from "./records-test-fixtures";
 import { followChange, savedFollows } from "./saved-follows";
 import type { SessionItem, SessionNews } from "./session-mail";
 import type {

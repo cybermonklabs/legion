@@ -16,7 +16,7 @@ async function running() {
   const process = await claudeProcess("a terminal", machine, { command: () => command.promise })
   const raw = personMail({ body: "/cost", attempt: 1 })
   machine.dispatch.stores(raw)
-  process.relay(raw)
+  process.give(raw)
   await until("the command to run", () => process.ran.length === 1)
   return { command, machine, process, raw }
 }
@@ -25,15 +25,15 @@ type Running = Awaited<ReturnType<typeof running>>
 
 async function comesAgain({ machine, process, raw }: Running): Promise<string> {
   machine.dispatch.stores(LATER)
-  const again = process.relay(raw, 2)
-  expect(await process.settled(process.relay(LATER, 3))).toBe("done")
-  expect(process.ends(again)).toEqual([])
+  const again = process.give(raw, 2)
+  expect(await process.settled(process.give(LATER, 3))).toBe("handled")
+  expect(process.answerTo(again)).toBeUndefined()
   expect(process.dispatch.replies).toEqual([])
   return again
 }
 
 async function answeredOnce({ machine, process }: Running, again: string): Promise<void> {
-  expect(await process.settled(again)).toBe("done")
+  expect(await process.settled(again)).toBe("handled")
   expect(process.dispatch.replies).toEqual([
     expect.objectContaining({ body: expect.objectContaining({ body: RESULT }) }),
   ])
@@ -56,7 +56,7 @@ test("a command that ends while another session is open is answered once", async
   command.resolve(RESULT)
   await until("the result to be saved", async () => (await machine.outcome()) !== undefined)
   await process.comeBack()
-  await answeredOnce(left, process.relay(raw, 2))
+  await answeredOnce(left, process.give(raw, 2))
 })
 
 test("a Stop does not take back a command that runs on from before its session came back", async () => {
@@ -75,7 +75,7 @@ test("while another terminal runs a command, each copy goes back, the log says o
   const raw = personMail({ body: "/cost", attempt: 1 })
   machine.dispatch.stores(raw)
   await machine.begun(raw, "queued", "started")
-  const { dispatch, ran, relay, settled } = await claudeProcess("a terminal", machine)
+  const { dispatch, ran, give, settled } = await claudeProcess("a terminal", machine)
 
   const logged: string[] = []
   const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
@@ -84,20 +84,20 @@ test("while another terminal runs a command, each copy goes back, the log says o
   })
   const ends: string[] = []
   try {
-    for (let copy = 0; copy < 4; copy += 1) ends.push(await settled(relay(raw)))
+    for (let copy = 0; copy < 4; copy += 1) ends.push(await settled(give(raw)))
   } finally {
     stderr.mockRestore()
   }
   expect({ ends, logged, told: dispatch.replies, outcome: await machine.outcome() }).toEqual({
-    ends: ["nak", "nak", "nak", "nak"],
+    ends: ["not-now", "not-now", "not-now", "not-now"],
     logged: [expect.stringContaining(`since ${new CommandAtWorkError().message}`)],
     told: [],
     outcome: undefined,
   })
 
   await first.end()
-  expect(await settled(relay(raw))).toBe("done")
-  expect(await settled(relay(raw, 2))).toBe("done")
+  expect(await settled(give(raw))).toBe("handled")
+  expect(await settled(give(raw, 2))).toBe("handled")
   const notKnown = expect.stringContaining("its result is not known")
   expect(dispatch.replies).toEqual([
     expect.objectContaining({ body: expect.objectContaining({ body: notKnown }) }),

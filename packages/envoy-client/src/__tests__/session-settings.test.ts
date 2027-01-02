@@ -93,7 +93,12 @@ test("only the current Codex pane thread can use the pane registration for Dispa
   const chosen = {
     path: writeFile(path.join(home, "envoy.json"), {
       dispatch: dispatchOn,
-      envoy: { ...envoyOn, token: FILE_TOKEN },
+      envoy: {
+        ...envoyOn,
+        inbound: "nats",
+        nativeNatsUrls: ["nats://native.internal.example:4222"],
+        token: FILE_TOKEN,
+      },
     }),
     error: null,
   } as const;
@@ -136,7 +141,7 @@ test("only the current Codex pane thread can use the pane registration for Dispa
   expect(parentSettings.envoy).toMatchObject({
     enabled: true,
     credential: { scheme: "DPoP" },
-    inbound: { natsCredential: { kind: "broker" } },
+    inbound: { servers: { urls: ["nats://native.internal.example:4222"] } },
   });
   expect(await sessionEnvoySettings(chosen, env, { cwd: home, session: parent })).toMatchObject({
     enabled: true,
@@ -856,7 +861,11 @@ describe("the OpenCode-era file", () => {
     expect(settings.notice).toBe(
       `no envoy.json at ${neutral}: Dispatch and Envoy are off; ${move}`
     );
-    const envoyOn = { HOME: home, ENVOY_NATS_URL: "nats://nats.internal.example:4222" };
+    const envoyOn = {
+      HOME: home,
+      ENVOY_NATS_URL: "nats://nats.internal.example:4222",
+      ENVOY_INBOUND: "off",
+    };
     expect((await sessionSettings(chosen, envoyOn, { cwd: tempDir() })).notice).toBe(
       `no envoy.json at ${neutral}: Dispatch is off; ${move}`
     );
