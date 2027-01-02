@@ -850,8 +850,6 @@ restart_reading() {
       prompts: [$talk[:$next // ($talk | length)][] | select(.at > $from and said) | .text]}'
 }
 
-# frozen_reading RUN DIR makes run.json of the readings of a run of frozen-pod, with what restart_reading makes of them.
-# A look counts until the fault ends, and in a pod that is replaced until the first one that finds the old pod gone.
 frozen_reading() {
   restart_reading "$2" | jq --arg run "$1" --slurpfile talk "$2/conversation.json" --slurpfile looks "$2/looks.jsonl" \
     --slurpfile published "$2/published.json" --slurpfile agents "$2/agents.json" --slurpfile claims "$2/claims.json" "$talk"'
@@ -987,7 +985,6 @@ self_test_readings() {
   up_at='' down_at=1050
   restart_reading "$work" >"$work/run.json" && judge_pod_restart pod-ends "$work/run.json"
   jq -r 'select((.prompts | length) != 1) | "the prompts of pod-ends are \(.prompts)"' "$work/run.json"
-  # The same conversation, when the pod was paused and not deleted: the looks are 5 seconds apart, the last one finds the new pod.
   looks() {
     jq -cn --argjson from "$1" --argjson to "$2" --argjson change "$3" '
       range($from; $to; 5) | {at: ., pods: [{uid: "O", probe: {period: 10, failures: 30}, unready: null, ending: null}]} |
@@ -1274,14 +1271,12 @@ hung() {
   hung_reading "$what" "$role" "$issue" "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
 }
 
-# take_before writes what the agent is before the fault.
 take_before() {
   take work agents pod
   jq -n --slurpfile work "$dir/work.json" --slurpfile agents "$dir/agents.json" --slurpfile pod "$dir/pod.json" \
     "$talk$state"' state($work[0]; $agents[0]; $pod[0])' >"$dir/before.json"
 }
 
-# watches SECONDS JQ: looks at the pods of the issue every 5 seconds until JQ holds of all looks, and fails after SECONDS.
 watches() {
   local end=$((SECONDS + $1)) at
   while :; do
@@ -1293,9 +1288,9 @@ watches() {
   done
 }
 
-# freezes does the run of $what. Kubernetes marks a launcher that does not answer after 5 minutes.
 # shellcheck disable=SC2016
 freezes() {
+  local again=(conversation published work agents pod claims)
   talks 1800 'place($run) != null' || unknown "the agent did not begin its call"
   take_before
   : >"$dir/looks.jsonl"
@@ -1304,8 +1299,11 @@ freezes() {
       sleep 60
       down_at=$(date +%s)
       staging "do" pause-pod >"$dir/paused.json" || unknown "the pod is not paused"
-      watches 900 'last.pods | length > 0 and all(.uid != $before[0].pod)' || true
-      talks 1200 'any(.[]; .at > $from and acts)' || true
+      if watches 900 'last.pods | length > 0 and all(.uid != $before[0].pod)'; then
+        talks 1200 'any(.[]; .at > $from and acts)' || true
+      else
+        again=(published work pod claims)
+      fi
       ;;
     tool-call)
       down_at=$(jq "$talk"' call("tool-call").began' "$dir/conversation.json")
@@ -1323,7 +1321,7 @@ freezes() {
       watches 180 false || true
       ;;
   esac
-  take conversation published work agents pod claims
+  take "${again[@]}"
   frozen_reading "$what" "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
 }
 

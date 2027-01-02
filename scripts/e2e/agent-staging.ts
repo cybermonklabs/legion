@@ -920,7 +920,6 @@ function freeze(pids: string, seconds = 30): string {
   return `{ sleep ${seconds}; kill -CONT ${pids}; } >/dev/null 2>&1 & kill -STOP ${pids}`;
 }
 
-// pauseTree stops the process top and each one below it, and looks again for those that began meanwhile.
 function pauseTree(top: number) {
   const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
   const stopped = new Set<number>();
@@ -1840,7 +1839,9 @@ async function selfTest() {
     status: {
       phase: "Running",
       containerStatuses: [{ name: "roles", ready: true, restartCount: 1 }],
-      conditions: [{ type: "ContainersReady", status: "True", lastTransitionTime: "1970-01-01T00:01:00Z" }],
+      conditions: [
+        { type: "ContainersReady", status: "True", lastTransitionTime: "1970-01-01T00:01:00Z" },
+      ],
     },
     ...more,
   });
@@ -1862,7 +1863,11 @@ async function selfTest() {
           containerStatuses: [{ name: "roles", ready: false, restartCount: 1 }],
           conditions: [
             { type: "Ready", status: "False", lastTransitionTime: "1970-01-01T00:00:01Z" },
-            { type: "ContainersReady", status: "False", lastTransitionTime: "1970-01-01T00:01:30Z" },
+            {
+              type: "ContainersReady",
+              status: "False",
+              lastTransitionTime: "1970-01-01T00:01:30Z",
+            },
           ],
         },
       })
@@ -1871,16 +1876,43 @@ async function selfTest() {
   );
   same("a pod without a probe", lookAt(item({ spec: {} })).probe, null);
 
-  const agent = { token: "x-t-1-implementer", role: "implementer", generation: 2, state: "running" };
+  const agent = {
+    token: "x-t-1-implementer",
+    role: "implementer",
+    generation: 2,
+    state: "running",
+  };
   same(
     "the claims",
     [
-      { ...agent, inTurn: true, session: "s", lastDeathCause: "no answer", locator: { sandbox: { podUid: "u" } } },
+      {
+        ...agent,
+        inTurn: true,
+        session: "s",
+        lastDeathCause: "no answer",
+        locator: { sandbox: { podUid: "u" } },
+      },
       { ...agent, inTurn: false, session: "", lastStartFailure: "no pod" },
     ].map(claimSaid),
     [
-      { agent: agent.token, role: "implementer", state: "running", generation: 2, pod: "u", died: "no answer", failed: null },
-      { agent: agent.token, role: "implementer", state: "running", generation: 2, pod: null, died: null, failed: "no pod" },
+      {
+        agent: agent.token,
+        role: "implementer",
+        state: "running",
+        generation: 2,
+        pod: "u",
+        died: "no answer",
+        failed: null,
+      },
+      {
+        agent: agent.token,
+        role: "implementer",
+        state: "running",
+        generation: 2,
+        pod: null,
+        died: null,
+        failed: "no pod",
+      },
     ]
   );
   const tree = (

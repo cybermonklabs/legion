@@ -51,6 +51,11 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
 
+- `do ISSUE pause-pod` stops each process of the launcher's container with SIGSTOP, the first one too, and prints how many it stopped.
+  It looks again until no process runs, and fails when one still runs after 5 seconds.
+  The first process of a container can be stopped from inside in gVisor alone, so the order fails in a pod on the node's own kernel.
+  Nothing lets the processes go on.
+
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
 
@@ -94,6 +99,12 @@ Times are in Unix seconds.
 - `work`: Dispatch's workflow of the issue.
 
 - `pod`: `name`, `uid`, `node`, `phase`, and `ready` and `restarts` of the launcher's container, or null without a pod.
+
+- `pods`: each pod of the issue, also one that is ending, with what `pod` prints and `probe`, `unready` and `ending`.
+  `probe` has the `period` and the `failures` of the readiness probe of the launcher's container, or is null without one.
+  `unready` is the time since which a container of the pod is not ready, and `ending` is the time of the order to delete the pod, or each is null.
+
+- `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
 
 - `agents`: for each agent that runs, `role`, `agent`, `program`, `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
