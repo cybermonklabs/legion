@@ -15,7 +15,7 @@ case ${1-} in
   quality)
     modules=(quality_run_test quality_score_test quality_outcome_test
              quality_gate_test quality_leave_out_test quality_output_test quality_candidates_test
-             quality_dispatch_test)
+             quality_dispatch_test quality_times_test)
     ;;
   sides)
     modules=(quality_sides_test.PairedRunTest quality_sides_test.SeparateRunsTest

@@ -86,31 +86,44 @@ const appendRows = 8192
 
 var appendCut = appendRows
 
+const (
+	appendRelation = iota
+	appendBlockState
+	appendValue
+	appendParts
+)
+
+func appendPart(tuple Tuple) int {
+	switch {
+	case tuple.ToKind != KindValue:
+		return appendRelation
+	case tuple.FromKind == blockKind && tuple.Attribute == AttributeState:
+		return appendBlockState
+	default:
+		return appendValue
+	}
+}
+
 func appendOrder(tuples int, tuple func(index int) Tuple, baseAt int) (order []int, majors []int64, before int, baseSlot int64) {
-	relations := 0
+	var next [appendParts]int64
 	for index := range tuples {
-		if tuple(index).ToKind != KindValue {
-			relations++
+		for later := appendPart(tuple(index)) + 1; later < appendParts; later++ {
+			next[later]++
 		}
 	}
 	places := make([]int64, tuples)
-	relation, value := int64(0), int64(relations)
-	baseSlot = int64(relations)
+	baseSlot = next[appendValue]
 	for index := range tuples {
 		if index == baseAt {
-			baseSlot = value
-			value++
+			baseSlot = next[appendValue]
+			next[appendValue]++
 		}
-		if tuple(index).ToKind == KindValue {
-			places[index] = value
-			value++
-		} else {
-			places[index] = relation
-			relation++
-		}
+		part := appendPart(tuple(index))
+		places[index] = next[part]
+		next[part]++
 	}
 	if baseAt >= tuples {
-		baseSlot = value
+		baseSlot = next[appendValue]
 	}
 	order = make([]int, tuples)
 	majors = make([]int64, tuples)
@@ -172,10 +185,8 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 	if len(nodes) == 0 {
 		counted(b.QueueBuilt("append graph tuples", `
 			insert into graph_tuples (`+tupleWriteColumns+`)
-			select `+tupleWriteColumns+` from (`+stated+`) appended
-			order by major, minor
-			on conflict do nothing
-		`, build), write.appended)
+			select `+storedTupleColumns+` from `+storedTuples(stated, projectOfNode)+`
+			order by major, minor`+repeatKey, build), write.appended)
 		return
 	}
 	at := tupleArrayCount + 2
@@ -224,14 +235,10 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 			where graph_nodes.kind = moved.kind and graph_nodes.id = moved.id
 		)
 		insert into graph_tuples (`+tupleWriteColumns+`)
-		select `+tupleWriteColumns+` from (
-			`+stated+`
+		select `+storedTupleColumns+` from `+storedTuples(stated+`
 			union all
-			select `+tupleWriteColumns+`, major, minor from based
-		) appended
-		order by major, minor
-		on conflict do nothing
-	`, build), write.appended)
+			select `+tupleWriteColumns+`, major, minor from based`, projectOfNode)+`
+		order by major, minor`+repeatKey, build), write.appended)
 }
 
 func queueChangedByRun(b *store.WriteBatch, changes []Tuple, run string, appended *int64) {
@@ -249,14 +256,10 @@ func queueChangedByRun(b *store.WriteBatch, changes []Tuple, run string, appende
 			where asserted
 		)
 		insert into graph_tuples (`+tupleWriteColumns+`)
-		select `+tupleWriteColumns+` from (
-			select `+tupleWriteColumns+`, major, minor from changes change
+		select `+storedTupleColumns+` from `+storedTuples(`select `+tupleWriteColumns+`, major, minor from changes change
 			where not exists (
-				select 1 from changes_held held where held.from_kind = change.from_kind and held.from_id = change.from_id)
-		) appended
-		order by major, minor
-		on conflict do nothing
-	`, func() ([]any, error) {
+				select 1 from changes_held held where held.from_kind = change.from_kind and held.from_id = change.from_id)`, projectOfNode)+`
+		order by major, minor`+repeatKey, func() ([]any, error) {
 		params, err := tupleParams(changes)
 		if err != nil {
 			return nil, err

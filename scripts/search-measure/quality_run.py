@@ -28,7 +28,7 @@ from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnost
 
 MODES = ("full", "keywords_only")
 ITEM_KINDS = ("issue", "document", "comment", "message", "ask")
-DEGRADED_REASONS = ("embedder_unavailable", "meaning_timeout", "indexes_building", "")
+DEGRADED_REASONS = ("embedder_unavailable", "meaning_timeout", "meaning_partial", "indexes_building", "")
 RERANK_FALLBACKS = ("timed_out", "failed")
 SEARCH_FILTERS = {"project": "project", "author": "author", "since": "from"}
 _UUID = r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
@@ -359,6 +359,18 @@ def _run_input(path, *, half="all", set_issue=REFERENCE_SET_ISSUE):
     return query_set.version, queries
 
 
+def search_parameters(text, filters, mode, limit):
+    """The query of one search: its text, its filters other than a blank project, and its mode."""
+    parameters = {"q": text, "limit": limit}
+    for name, parameter in SEARCH_FILTERS.items():
+        value = filters.get(name)
+        if value is not None and (name != "project" or value.strip()):
+            parameters[parameter] = value
+    if mode == "keywords_only":
+        parameters["keywords_only"] = "true"
+    return parameters
+
+
 def _wall():
     return datetime.now(timezone.utc)
 
@@ -427,6 +439,8 @@ class _SearchDispatch(ReadOnlyDispatch):
             raise RunRefused("search answered 200 without an object")
         if status == 200 and not isinstance(body.get("items"), list):
             raise RunRefused("search answered 200 without a list of items")
+        if status == 200 and not all(map(_is_result, body["items"])):
+            raise RunRefused("search answered 200 with an item that is no search result")
         body = body or {}
         results = body.get("items", [])
         receipt = {
@@ -437,6 +451,10 @@ class _SearchDispatch(ReadOnlyDispatch):
         if isinstance(search_id, str) and re.fullmatch(_UUID, search_id):
             receipt["search_id"] = search_id
         return started, receipt, [_result(row, rank) for rank, row in enumerate(results, 1)]
+
+
+def _is_result(row):
+    return isinstance(row, dict) and "id" in row and "kind" in row and isinstance(row.get("owner") or {}, dict)
 
 
 def _result(row, rank):
@@ -854,13 +872,7 @@ def _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, 
         return {"id": qid, "requests": requests, "results": results}
 
     for row, (qid, text, filters) in enumerate(queries, 1):
-        parameters = {"q": text, "limit": limit}
-        for name, parameter in SEARCH_FILTERS.items():
-            value = filters.get(name)
-            if value is not None and (name != "project" or value.strip()):
-                parameters[parameter] = value
-        if mode == "keywords_only":
-            parameters["keywords_only"] = "true"
+        parameters = search_parameters(text, filters, mode, limit)
         for side in sides if row % 2 else sides[::-1]:
             side.lines.append(ask(side, row, qid, parameters))
         if row % 25 == 0 or row == len(queries):

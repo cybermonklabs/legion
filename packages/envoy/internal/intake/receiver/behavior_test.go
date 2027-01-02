@@ -70,27 +70,43 @@ func TestA2MiBAndA25MiBBodyReadBackWholeBeforeThe2xx(t *testing.T) {
 	}
 }
 
-func TestADeliveryNotStoredWithinTheBoundGets503(t *testing.T) {
+func testIngressDelay(route delivery.Route) time.Duration {
+	if route == delivery.Slack {
+		return 900 * time.Millisecond
+	}
+	return 1400 * time.Millisecond
+}
+
+func TestADeliveryNotStoredWithinTheBoundGets503EvenWithTransportDelay(t *testing.T) {
 	t.Parallel()
 	for _, route := range receiver.Routes() {
 		t.Run(string(route.Route), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				var confirmed atomic.Bool
 				served := newRouteRig(t, func(c *receiver.Config) {
 					c.Other = &recordingQueue{put: func(context.Context, delivery.Message) error {
 						time.Sleep(9 * time.Second)
+						confirmed.Store(true)
 						return nil
 					}}
 				})
 				before := time.Now()
+				ingressDelay := testIngressDelay(route.Route)
+				time.Sleep(ingressDelay / 2)
 				answer := served.serve(signedRequest(t, route.Route, route.Path, eventBody(t, route.Route)))
-				bound := 8 * time.Second
+				status := answer.Code
+				time.Sleep(ingressDelay / 2)
+				elapsed := time.Since(before)
+				wireLimit, workBudget := 8*time.Second, 6500*time.Millisecond
 				if route.Route == delivery.Slack {
-					bound = 2500 * time.Millisecond
+					wireLimit, workBudget = 2500*time.Millisecond, time.Second
 				}
-				require.Equal(t, http.StatusServiceUnavailable, answer.Code)
-				require.Less(t, time.Since(before), bound)
-				require.GreaterOrEqual(t, time.Since(before), bound-250*time.Millisecond)
 				time.Sleep(9 * time.Second)
+				synctest.Wait()
+				require.True(t, confirmed.Load(), "the delayed publish must confirm after the reply")
+				require.Equal(t, http.StatusServiceUnavailable, status)
+				require.Less(t, elapsed, wireLimit)
+				require.Equal(t, ingressDelay+workBudget, elapsed)
 				require.Equal(t, http.StatusServiceUnavailable, answer.Code, "a late acknowledgement changed the answer")
 				require.Empty(t, intaketest.LinesOf(t, served.logs, "intake stored"), "a late acknowledgement produced a stored observation")
 			})

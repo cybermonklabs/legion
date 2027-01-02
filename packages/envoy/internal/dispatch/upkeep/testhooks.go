@@ -48,11 +48,13 @@ func (h runnerHooks) runBeforeActivationFill(ctx context.Context, tx pgx.Tx, err
 	return h.beforeActivationFill(ctx, tx)
 }
 
-func (h runnerHooks) runBeforeWindowsDrop(ctx context.Context) error {
-	if h.beforeWindowsDrop == nil {
-		return nil
+func (h runnerHooks) runBeforeWindowsDrop(ctx context.Context, drop func() error) error {
+	if h.beforeWindowsDrop != nil {
+		if err := h.beforeWindowsDrop(ctx); err != nil {
+			return err
+		}
 	}
-	return h.beforeWindowsDrop(ctx)
+	return drop()
 }
 
 func (h runnerHooks) runBeforeHeldRetry() {

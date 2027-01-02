@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/google/uuid"
@@ -13,6 +14,72 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
+
+func canonicalDirectory(dir string) (string, error) {
+	if dir == "" {
+		return "", fmt.Errorf("workspace directory is empty: %w", ErrWriter)
+	}
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("workspace directory %q is not absolute: %w", dir, ErrWriter)
+	}
+	canonical, err := resolveDirectory(dir)
+	if err == nil {
+		return canonical, nil
+	}
+	return "", fmt.Errorf("resolve workspace directory %q: %w: %w", dir, ErrWriter, err)
+}
+
+func resolveDirectory(dir string) (string, error) {
+	real, err := filepath.EvalSymlinks(dir)
+	if !errors.Is(err, os.ErrNotExist) {
+		return real, err
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		return "", &os.PathError{Op: "resolve", Path: dir, Err: os.ErrNotExist}
+	}
+	sep := strings.LastIndexByte(dir, os.PathSeparator)
+	if sep <= len(filepath.VolumeName(dir)) {
+		return filepath.Clean(dir), nil
+	}
+	parent, err := resolveDirectory(dir[:sep])
+	if err != nil {
+		return "", err
+	}
+	resolved := filepath.Join(parent, dir[sep+1:])
+	if _, err := os.Lstat(resolved); err == nil {
+		return filepath.EvalSymlinks(resolved)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return resolved, nil
+}
+
+const directoryClaimsSQL = `with claims as (
+	select id, owner, root_id, workspace ->> 'dir' as dir from sessions
+		where state = 'open' and workspace ->> 'executor_id' = $1
+	union
+	select s.id, s.owner, s.root_id, started.dir from sessions s
+		cross join lateral unnest(s.open_calls) as open(call_id)
+		cross join lateral (
+			select e.body ->> 'workspace_dir' as dir from events e
+			where e.session_id = s.id and e.call_id = open.call_id and e.kind = 'tool_started'
+				and e.body ->> 'executor_id' = $1 and e.body ? 'workspace_dir'
+			limit 1
+		) started
+		where s.unfinished
+	union
+	select s.id, s.owner, s.root_id, started.dir from executor_stops stop
+		join sessions s on s.id = stop.session_id
+		cross join lateral (
+			select e.body ->> 'workspace_dir' as dir from events e
+			where e.session_id = stop.session_id and e.call_id = stop.call_id and e.kind = 'tool_started'
+				and e.body ->> 'executor_id' = $1 and e.body ? 'workspace_dir'
+			limit 1
+		) started
+		where stop.executor_id = $1
+	)
+	select id, owner, dir from claims where id <> $2
+	  and (owner <> $3 or (owner = 'service:unrecorded' and root_id <> $4))`
 
 func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner event.Actor, root uuid.UUID, operator bool, except uuid.UUID) error {
 	if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionWorkspace, ws.ExecutorID)); err != nil {
@@ -25,7 +92,7 @@ func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner 
 	if err != nil {
 		return err
 	}
-	dir := path.Clean(ws.Dir)
+	dir := ws.Dir
 	conflict := func(sid uuid.UUID) error {
 		return fmt.Errorf("directory %s on executor %s is in use by session %s of another owner: %w", ws.Dir, ws.ExecutorID, sid, ErrForbidden)
 	}
@@ -34,9 +101,7 @@ func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner 
 		owner string
 	}
 	var indirect []claim
-	rows, err := tx.Query(ctx, pg.Read(`select id, owner, workspace ->> 'dir' from sessions
-		where state = 'open' and workspace is not null and workspace ->> 'executor_id' = $1 and id <> $2
-		  and (owner <> $3 or (owner = 'service:unrecorded' and root_id <> $4))`, ws.ExecutorID, except, authority.actor, authority.legacyRoot))
+	rows, err := tx.Query(ctx, pg.Read(directoryClaimsSQL, ws.ExecutorID, except, authority.actor, authority.legacyRoot))
 	if err != nil {
 		return err
 	}
@@ -47,7 +112,7 @@ func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner 
 		if err := rows.Scan(&c.sid, &c.owner, &otherDir); err != nil {
 			return err
 		}
-		otherDir = path.Clean(otherDir)
+		otherDir = filepath.Clean(otherDir)
 		if !containsDirectory(dir, otherDir) && !containsDirectory(otherDir, dir) {
 			continue
 		}
@@ -103,4 +168,38 @@ func directoryOwner(ctx context.Context, tx pg.Tx, owner string, root uuid.UUID)
 		result.legacyRoot = uuid.Nil
 	}
 	return result, nil
+}
+
+func (l *PG) ToolExecutors(ctx context.Context, sid uuid.UUID) ([]string, error) {
+	rows, err := l.pool.QueryText(ctx, `select distinct start.body ->> 'executor_id'
+		from events start
+		where start.session_id = $1 and start.kind = 'tool_started' and start.author = 'executor'
+		and start.body ->> 'namespace' = 'true'
+		and coalesce(start.body ->> 'executor_id', '') <> ''
+		order by 1`, sid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// CanStopToolSession authorizes a session-wide stop by the current holder.
+// Quarantine itself authorizes cleanup at the epoch that set it, even though
+// that transaction clears the lease. Use the database clock, as fencing does.
+func (l *PG) CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error) {
+	var ok bool
+	err := l.pool.QueryRowText(ctx, `select exists (
+		select 1 from sessions where id = $1 and lease_epoch = $2
+		and (quarantined or (lease_owner is not null and lease_expires_at > clock_timestamp()))
+	)`, sid, epoch).Scan(&ok)
+	return ok, err
 }

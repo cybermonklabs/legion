@@ -28,6 +28,7 @@ import {
 } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
+import { MAX_REFERENCE_TARGET_BYTES } from "@legion/contracts/dispatch-text-rules";
 import {
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
@@ -37,6 +38,7 @@ import { PATH_KEEPS_BYTES } from "@legion/contracts/dispatch-tools-constants";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { asksForLegion, onlyAsked, partsAskedIn, withoutVersions } from "../../test/issue-answers";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { problemAnswer, routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
@@ -304,8 +306,6 @@ function issueComponents(
 
 type ArchitectureSourceState = "one" | "several" | "none" | "project-not-found" | "fails";
 
-const ISSUE_PATH = /^\/api\/v[12]\/issues\/ACME-17[56]$/;
-
 async function createIssueWithComponents(
   components: IssueComponents,
   source: ArchitectureSourceState = "one"
@@ -363,8 +363,8 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const request = { url: String(url), init: init ?? {} };
       requests.push(request);
-      if (new URL(request.url).pathname === "/api/v1/issues/resolve") {
-        return response({ key: "DSP-41" });
+      if (new URL(request.url).pathname === "/api/v2/issues") {
+        return response(pageOf([{ key: "DSP-41" }]));
       }
       return response({
         id: "ask-1",
@@ -396,7 +396,7 @@ describe("executeDispatchTool", () => {
 
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual(["/api/v1/issues/resolve?ref=owner%2Frepo%2341", "/api/v2/issues/DSP-41/asks"]);
+    ).toEqual(["/api/v2/issues?ref=owner%2Frepo%2341", "/api/v2/issues/DSP-41/asks"]);
     expect(JSON.parse(requests[1]?.init.body as string)).toMatchObject({
       question: releaseQuestion,
       actor: {
@@ -452,7 +452,8 @@ describe("executeDispatchTool", () => {
   test("hands the agent the request and status, not a gateway's HTML, when Dispatch's host answers non-2xx", async () => {
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      requests.push(`${init?.method ?? "GET"} ${new URL(String(url)).pathname}`);
+      const target = new URL(String(url));
+      requests.push(`${init?.method ?? "GET"} ${target.pathname}${target.search}`);
       return new Response(
         "<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>",
         {
@@ -495,7 +496,7 @@ describe("executeDispatchTool", () => {
 
     const read = await run("dispatch_read", { issue: "DSP-1" });
     expect(read).toStartWith(
-      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
+      "GET http://dispatch.test/api/v2/issues/DSP-1?include=open_asks&include=progress&include=reach answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
     );
     expect(read).not.toContain("<");
     expect(read).toEndWith("so a retry may succeed.");
@@ -571,7 +572,7 @@ describe("executeDispatchTool", () => {
     );
 
     expect(message).toStartWith(
-      "GET http://dispatch.test/api/v1/issues/resolve?ref=owner%2Frepo%2312 answered 404 Not Found"
+      "GET http://dispatch.test/api/v2/issues?ref=owner%2Frepo%2312 answered 404 Not Found"
     );
     expect(message).not.toContain("create it first");
   });
@@ -601,7 +602,7 @@ describe("executeDispatchTool", () => {
       const issueRead = async (url: RequestInfo | URL): Promise<Response> => {
         requested.push(String(url));
         const { pathname } = new URL(String(url));
-        if (pathname === "/api/v1/issues/DSP-42") {
+        if (pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             title: "Dispatch issue",
@@ -727,12 +728,16 @@ describe("executeDispatchTool", () => {
       const body = JSON.parse(String(init?.body));
       requests.push(body);
       return response(
-        routeAnswer("POST /api/v2/issues/{key}/asks", {
-          id: "ask-1",
-          issue_key: "DSP-41",
-          question: body.question,
-          urgency: "med",
-        })
+        routeAnswer(
+          "POST /api/v2/issues/{key}/asks",
+          {
+            id: "ask-1",
+            issue_key: "DSP-41",
+            question: body.question,
+            urgency: "med",
+          },
+          201
+        )
       );
     };
 
@@ -824,6 +829,22 @@ describe("executeDispatchTool", () => {
       "--body is required (string)",
       "unknown flag --message",
     ]);
+  });
+
+  test.each([
+    ["due", "due needs --due-date. Use --due-date '' to clear the deadline."],
+    ["set", "Give at least one of --name, --order, --task or --clear-tasks."],
+  ])("milestone %s names the missing flag and how to proceed", async (action, problem) => {
+    const rejected = executeDispatchTool({
+      tool: "dispatch_milestone",
+      args: { action, issue: "DSP-42", id: "first-eval" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+    });
+    await expect(rejected).rejects.toMatchObject({ problems: [problem] });
   });
 
   // If this test fails because it is brittle, delete it.
@@ -951,10 +972,11 @@ describe("executeDispatchTool", () => {
 
   function replyToAskServer(requests: string[]): typeof fetch {
     return (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const pathname = new URL(String(url)).pathname;
+      const { pathname, searchParams } = new URL(String(url));
       requests.push(pathname);
-      if (pathname === "/api/v1/issues/DSP-41") {
-        return response({ key: "DSP-41", open_asks: openAsks });
+      if (pathname === "/api/v2/issues/DSP-41") {
+        const issue = { key: "DSP-41", open_asks: openAsks };
+        return response(onlyAsked(issue, ["open_asks"], searchParams));
       }
       if (pathname === "/api/v1/issues/DSP-41/comments" && init?.method === "POST") {
         return response({ id: "comment-1", issue_key: "DSP-41" }, 201);
@@ -992,7 +1014,7 @@ describe("executeDispatchTool", () => {
     ]);
     expect(failure.message).not.toContain("Allowed flags");
     expect(failure.message).toContain("Example:");
-    expect(requests).toEqual(["/api/v1/issues/DSP-41"]);
+    expect(requests).toEqual(["/api/v2/issues/DSP-41"]);
   });
 
   test("replies under the ask an 8-character prefix names", async () => {
@@ -1001,7 +1023,7 @@ describe("executeDispatchTool", () => {
     const result = await replyToAsk("89abcdef", replyToAskServer(requests));
 
     expect(result.text).toContain("Replied on ask 89abcdef-0000-4000-8000-000000000003");
-    expect(requests).toEqual(["/api/v1/issues/DSP-41", "/api/v1/issues/DSP-41/comments"]);
+    expect(requests).toEqual(["/api/v2/issues/DSP-41", "/api/v1/issues/DSP-41/comments"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1019,7 +1041,7 @@ describe("executeDispatchTool", () => {
       `reply_to_ask deadbeef names no open ask of this issue. The open asks of this issue are: 01234567… ${firstReleaseQuestion}, 01234567… ${secondReleaseQuestion}, 89abcdef… A third release. When?.`,
     ]);
     expect(failure.message).not.toContain("Allowed flags");
-    expect(requests).toEqual(["/api/v1/issues/DSP-41"]);
+    expect(requests).toEqual(["/api/v2/issues/DSP-41"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1037,7 +1059,7 @@ describe("executeDispatchTool", () => {
       `reply_to_ask 01234567 names 2 open asks of this issue. Write more of the id. The open asks of this issue are: 01234567… ${firstReleaseQuestion}, 01234567… ${secondReleaseQuestion}, 89abcdef… A third release. When?.`,
     ]);
     expect(failure.message).not.toContain("Allowed flags");
-    expect(requests).toEqual(["/api/v1/issues/DSP-41"]);
+    expect(requests).toEqual(["/api/v2/issues/DSP-41"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1047,7 +1069,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = (async (url: RequestInfo | URL): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
       requests.push(pathname);
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return response({ key: "DSP-41", open_asks: unworded });
       }
       throw new Error(`unexpected request: ${pathname}`);
@@ -1064,7 +1086,7 @@ describe("executeDispatchTool", () => {
     expect(failure.problems).toEqual([
       `reply_to_ask deadbeef names no open ask of this issue. The open asks of this issue are: 01234567… ${firstReleaseQuestion}, 01234567… ${secondReleaseQuestion}, 89abcdef… left out by Dispatch.`,
     ]);
-    expect(requests).toEqual(["/api/v1/issues/DSP-41"]);
+    expect(requests).toEqual(["/api/v2/issues/DSP-41"]);
   });
 
   test("each of ten dispatch_ask arguments shapes the ask's request", async () => {
@@ -1158,7 +1180,7 @@ describe("executeDispatchTool", () => {
       let request: { body: Record<string, unknown>; path: string } | undefined;
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/issues/DSP-41") {
+        if (target.pathname === "/api/v2/issues/DSP-41") {
           return response({
             artifacts: [{ id: "artifact-spec", primary: true }],
             key: "DSP-41",
@@ -1203,12 +1225,16 @@ describe("executeDispatchTool", () => {
                 { artifact_id: null, issue_key: "DSP-41" },
               ] as const);
           return response(
-            routeAnswer(route, {
-              ...owner,
-              id: "ask-1",
-              question: body["question"],
-              urgency: body["urgency"] ?? "med",
-            })
+            routeAnswer(
+              route,
+              {
+                ...owner,
+                id: "ask-1",
+                question: body["question"],
+                urgency: body["urgency"] ?? "med",
+              },
+              201
+            )
           );
         }
         throw new Error(`unexpected request for ${field}: ${target.pathname}`);
@@ -2353,8 +2379,8 @@ describe("executeDispatchTool", () => {
     return recordingDispatch((method, path) => {
       const posted = { id: "comment-2", issue_key: null, ask_id: null };
       switch (`${method} ${path}`) {
-        case "GET /api/v1/issues/resolve?ref=owner%2Frepo%235":
-          return response({ key: "ALP-8" });
+        case "GET /api/v2/issues?ref=owner%2Frepo%235":
+          return response(pageOf([{ key: "ALP-8" }]));
         case "GET /api/v1/projects/CORE/artifacts/runbook":
         case "GET /api/v1/projects/CORE/artifacts/runbook.md":
           return response(runbook);
@@ -2498,7 +2524,9 @@ describe("executeDispatchTool", () => {
         : response({
             key: "LEGION-3",
             primary_artifact_id: "spec-1",
-            artifacts: [{ id: "spec-1", slug: "spec", name: "spec.md", primary: true }],
+            artifacts: [
+              { id: "spec-1", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+            ],
           })
     );
 
@@ -2753,7 +2781,9 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/issues/resolve") return response({ key: "LEGION-42" });
+      if (target.pathname === "/api/v2/issues") {
+        return response(pageOf([{ key: "LEGION-42" }]));
+      }
       if (target.pathname === "/api/v2/issues/LEGION-42/messages") {
         return response({ id: "message-42", issue_key: "LEGION-42" });
       }
@@ -2773,7 +2803,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.details).toMatchObject({ issue: "LEGION-42" });
     expect(requests).toEqual([
-      "/api/v1/issues/resolve?ref=owner%2Frepo%2342",
+      "/api/v2/issues?ref=owner%2Frepo%2342",
       "/api/v2/issues/LEGION-42/messages",
     ]);
     expect(execCalls).toBe(0);
@@ -4116,7 +4146,7 @@ describe("executeDispatchTool", () => {
           }
           return agentStates({ session_id: "session-one", title: "Live registry title" });
         }
-        if (target.pathname === "/api/v1/issues/DSP-1") {
+        if (target.pathname === "/api/v2/issues/DSP-1") {
           return response({
             key: "DSP-1",
             title: "Claimed work",
@@ -4124,7 +4154,7 @@ describe("executeDispatchTool", () => {
             priority: null,
             assignee: null,
             claim,
-            holder_state: holderState,
+            reach: { holder_state: holderState },
             components: {
               mode: "inherit",
               ids: [],
@@ -4205,7 +4235,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/agents/states") {
         return agentStates({ session_id: "session-stalled", title: "Live registry title" });
       }
-      if (target.pathname === "/api/v1/issues/DSP-1") {
+      if (target.pathname === "/api/v2/issues/DSP-1") {
         return response({
           key: "DSP-1",
           title: "Claimed work",
@@ -4216,9 +4246,11 @@ describe("executeDispatchTool", () => {
             actor: { kind: "session", id: "session-stalled", origin: { session_title: "Stamped" } },
             at: "2026-09-24T06:00:00Z",
           },
-          holder_state: "unresponsive",
-          last_seen: "2026-09-24T06:30:00Z",
-          takeable_at: "2026-09-24T06:50:00Z",
+          reach: {
+            holder_state: "unresponsive",
+            last_seen: "2026-09-24T06:30:00Z",
+            takeable_at: "2026-09-24T06:50:00Z",
+          },
           components: {
             mode: "inherit",
             ids: [],
@@ -4591,30 +4623,35 @@ describe("executeDispatchTool", () => {
     expect(result.text).not.toContain("not running");
   });
 
-  describe("dispatch_issues of more claims than one read of states names", () => {
+  describe("dispatch_issues names the sessions that hold its rows", () => {
+    const rowsHeldBy = (sessions: readonly string[]) =>
+      sessions.map((id, at) => ({
+        key: `ACME-${at}`,
+        title: "Claimed work",
+        status: "doing",
+        priority: null,
+        rank: "a",
+        labels: [],
+        parent: null,
+        assignee: null,
+        updated_at: "2026-09-24T06:00:00Z",
+        last_seq: 1,
+        open_asks: 0,
+        progress: { tasks: null, children: null },
+        claim: {
+          actor: { kind: "session", id, origin: { session_title: `Stamped ${id}` } },
+          at: "2026-09-24T06:00:00Z",
+        },
+        route: null,
+        route_status: null,
+        route_holder: null,
+      }));
     const holders = Array.from({ length: KNOWN_SESSIONS_MAX + 50 }, (_, at) => `ses-${at}`);
-    const rows = [...holders, "ses-0"].map((id, at) => ({
-      key: `ACME-${at}`,
-      title: "Claimed work",
-      status: "doing",
-      priority: null,
-      rank: "a",
-      labels: [],
-      parent: null,
-      assignee: null,
-      updated_at: "2026-09-24T06:00:00Z",
-      last_seq: 1,
-      open_asks: 0,
-      progress: { tasks: null, children: null },
-      claim: {
-        actor: { kind: "session", id, origin: { session_title: `Stamped ${id}` } },
-        at: "2026-09-24T06:00:00Z",
-      },
-      route: null,
-      route_status: null,
-      route_holder: null,
-    }));
-    const listed = async (statesOf: (ids: readonly string[]) => Response) => {
+    const moreThanOneRead = rowsHeldBy([...holders, "ses-0"]);
+    const listed = async (
+      rows: ReturnType<typeof rowsHeldBy>,
+      statesOf: (ids: readonly string[]) => Response
+    ) => {
       const asked: string[][] = [];
       const result = await executeDispatchTool({
         tool: "dispatch_issues",
@@ -4638,7 +4675,7 @@ describe("executeDispatchTool", () => {
     };
 
     test("each holder is named once, and only one without a state has an unknown liveness", async () => {
-      const { asked, lines } = await listed((ids) =>
+      const { asked, lines } = await listed(moreThanOneRead, (ids) =>
         agentStates(
           ...ids
             .filter((id) => id !== "ses-7")
@@ -4649,7 +4686,7 @@ describe("executeDispatchTool", () => {
       expect(asked.map((ids) => ids.length)).toEqual([KNOWN_SESSIONS_MAX, 50]);
       expect(asked.flat()).toEqual(holders);
       expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual(
-        rows.map(({ claim }) =>
+        moreThanOneRead.map(({ claim }) =>
           claim.actor.id === "ses-7"
             ? "claimed by Stamped ses-7 since 2026-09-24T06:00:00Z · liveness unknown"
             : `claimed by Running ${claim.actor.id} since 2026-09-24T06:00:00Z`
@@ -4658,18 +4695,34 @@ describe("executeDispatchTool", () => {
     });
 
     test("one refused read leaves every liveness unknown, and calls no holder gone", async () => {
-      const { lines } = await listed((ids) =>
+      const { lines } = await listed(moreThanOneRead, (ids) =>
         ids.includes("ses-0")
           ? agentStates(...ids.map((id) => ({ session_id: id, title: `Running ${id}` })))
           : response({ code: "ENVOY_UNAVAILABLE", error: "no answer" }, 503)
       );
 
       expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual(
-        rows.map(
+        moreThanOneRead.map(
           ({ claim }) =>
             `claimed by Stamped ${claim.actor.id} since 2026-09-24T06:00:00Z · liveness unknown`
         )
       );
+    });
+
+    test("an id too long to ask for stays out of the one request, and the running holder beside it keeps its title", async () => {
+      const tooLong = "s".repeat(MAX_REFERENCE_TARGET_BYTES + 1);
+
+      const { asked, lines } = await listed(rowsHeldBy([tooLong, "ses-running"]), (ids) =>
+        ids.includes(tooLong)
+          ? response({ code: "INVALID_QUERY", error: "an id is too long" }, 400)
+          : agentStates(...ids.map((id) => ({ session_id: id, title: `Running ${id}` })))
+      );
+
+      expect(asked).toEqual([["ses-running"]]);
+      expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual([
+        `claimed by Stamped ${tooLong} since 2026-09-24T06:00:00Z · liveness unknown`,
+        "claimed by Running ses-running since 2026-09-24T06:00:00Z",
+      ]);
     });
   });
 
@@ -4779,18 +4832,22 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_read says whether the issue's route reaches anyone", async () => {
-    const read = async (reach: Record<string, unknown>) => {
+    const read = async ({ route, progress, claim = null, ...reach }: Record<string, unknown>) => {
       const agentCalls: string[] = [];
+      const titles: Readonly<Record<string, string>> = {
+        "ses-claimer": "Implementer",
+        "ses-sre": "SRE on call",
+      };
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-        const pathname = new URL(String(url)).pathname;
-        if (pathname === "/api/v1/issues/DSP-42") {
+        const { pathname, search, searchParams } = new URL(String(url));
+        if (pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             title: "Dispatch issue",
             status: "todo",
             priority: 2,
             assignee: null,
-            claim: null,
+            claim,
             components: {
               mode: "inherit",
               ids: [],
@@ -4807,12 +4864,16 @@ describe("executeDispatchTool", () => {
             repo: null,
             resolved_repo: null,
             due_date: null,
-            ...reach,
+            route,
+            progress,
+            reach,
           });
         }
         if (pathname === "/api/v2/agents/states") {
-          agentCalls.push(pathname);
-          return agentStates({ session_id: "ses-sre", title: "SRE on call" });
+          agentCalls.push(pathname + search);
+          return agentStates(
+            ...searchParams.getAll("id").map((id) => ({ session_id: id, title: titles[id] }))
+          );
         }
         if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
         if (pathname === "/api/v2/issues/DSP-42/reference-summary") return response(EMPTY_SUMMARY);
@@ -4831,12 +4892,12 @@ describe("executeDispatchTool", () => {
         exec: repoExec("owner/repo"),
         fetchImpl: fetchImpl as typeof fetch,
       });
-      return { text: result.text, agentCalls: agentCalls.length };
+      return { text: result.text, agentCalls };
     };
 
     const unheld = await read({ route: "role:sre", route_status: "no_holder", route_holder: null });
     expect(unheld.text).toContain("Route: role:sre (nobody holds it right now)\n");
-    expect(unheld.agentCalls).toBe(0);
+    expect(unheld.agentCalls).toEqual([]);
     const gone = await read({
       route: "session:ses-gone",
       route_status: "no_holder",
@@ -4873,7 +4934,25 @@ describe("executeDispatchTool", () => {
     );
     const held = await read({ route: "role:sre", route_status: "live", route_holder: "ses-sre" });
     expect(held.text).toContain("Route: role:sre (held by SRE on call)\n");
-    expect(held.agentCalls).toBe(1);
+    expect(held.agentCalls).toEqual(["/api/v2/agents/states?id=ses-sre"]);
+    const heldByTwo = await read({
+      claim: { actor: { kind: "session", id: "ses-claimer" }, at: "2026-09-24T06:00:00Z" },
+      route: "role:sre",
+      route_status: "live",
+      route_holder: "ses-sre",
+    });
+    expect(heldByTwo.text).toContain("Claimed by: Implementer since 2026-09-24T06:00:00Z\n");
+    expect(heldByTwo.text).toContain("Route: role:sre (held by SRE on call)\n");
+    expect(heldByTwo.agentCalls).toEqual(["/api/v2/agents/states?id=ses-claimer&id=ses-sre"]);
+    const unresponsive = await read({
+      route: "role:sre",
+      route_status: "holder_unresponsive",
+      route_holder: "ses-sre",
+    });
+    expect(unresponsive.text).toContain(
+      "Route: role:sre (its holder ses-sre is unresponsive: messages wait for it)\n"
+    );
+    expect(unresponsive.agentCalls).toEqual([]);
     const unrouted = await read({ route: null, route_status: null, route_holder: null });
     expect(unrouted.text).toContain("Route: none\n");
     expect(unrouted.text).toContain(
@@ -4893,7 +4972,7 @@ describe("executeDispatchTool", () => {
     const read = async (coverage: Record<string, unknown> | null | number) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const pathname = new URL(String(url)).pathname;
-        if (pathname === "/api/v1/issues/DSP-7") {
+        if (pathname === "/api/v2/issues/DSP-7") {
           return response({
             key: "DSP-7",
             title: "Covered",
@@ -4918,8 +4997,6 @@ describe("executeDispatchTool", () => {
             resolved_repo: null,
             due_date: null,
             route: null,
-            route_status: null,
-            route_holder: null,
           });
         }
         if (pathname === "/api/v1/issues/DSP-7/coverage") {
@@ -5042,7 +5119,7 @@ describe("executeDispatchTool", () => {
     const documentBytes = new TextEncoder().encode(markdown).length;
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
-      if (pathname === "/api/v1/issues/DSP-8") {
+      if (pathname === "/api/v2/issues/DSP-8") {
         return response({
           key: "DSP-8",
           title: "Planned",
@@ -6029,7 +6106,7 @@ describe("executeDispatchTool", () => {
     const read = async (repo: Record<string, unknown>) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const pathname = new URL(String(url)).pathname;
-        if (pathname === "/api/v1/issues/DSP-42") {
+        if (pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             title: "Dispatch issue",
@@ -6088,62 +6165,55 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test.each([
-    ["with", true],
-    ["without", false],
-  ] as const)(
-    "limits prints the server's bounds %s ask-specific limits",
-    async (_with, hasAskLimits) => {
-      const requests: string[] = [];
-      const bounds = {
-        block_units: DISPATCH_BLOCK_UNITS,
-        item_blocks: DISPATCH_ITEM_BLOCKS,
-        ask_options: 8,
-        ask_units: DISPATCH_EVENT_BODY_MAX,
-        ...(hasAskLimits ? { ask_question_units: 1_000, approval_summary_units: 1_000 } : {}),
-        event_body_units: DISPATCH_EVENT_BODY_MAX,
-        request_bytes: 1_048_576,
-        document_bytes: 1_048_576,
-        handoff_bytes: 32_768,
-      };
-      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-        requests.push(new URL(String(url)).pathname);
-        return response(bounds);
-      };
+  test("limits prints the server's bounds, and keeps the rest of the schema read out of its details", async () => {
+    const requests: string[] = [];
+    const limits = {
+      block_units: DISPATCH_BLOCK_UNITS,
+      item_blocks: DISPATCH_ITEM_BLOCKS,
+      ask_options: 8,
+      ask_units: DISPATCH_EVENT_BODY_MAX,
+      ask_question_units: 1_000,
+      approval_summary_units: 1_000,
+      event_body_units: DISPATCH_EVENT_BODY_MAX,
+      request_bytes: 1_048_576,
+      document_bytes: 1_048_576,
+      handoff_bytes: 32_768,
+      file_bytes: 26_214_400,
+      file_too_large: "file too large",
+    };
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      requests.push(new URL(String(url)).pathname);
+      return response(routeAnswer("GET /api/v2/schema", { version: 26, limits }));
+    };
 
-      const result = await executeDispatchTool({
-        tool: "dispatch_limits",
-        args: {},
-        cwd: "/workspace",
-        host: "omp",
-        sessionId: "session-1",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-      });
+    const result = await executeDispatchTool({
+      tool: "dispatch_limits",
+      args: {},
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-1",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
 
-      expect(requests).toEqual(["/api/v2/limit-set"]);
-      expect(result.details).toEqual(bounds);
-      expect(result.text.split("\n")).toEqual([
-        "One block of a body - a paragraph, list, quote, table or code block: 32,000 characters (UTF-16 units).",
-        "Blocks in one body: 32,768.",
-        "An ask's question and its options together: 32,000 characters (UTF-16 units).",
-        ...(hasAskLimits
-          ? [
-              "An ask question when opened through the API: 1,000 characters (UTF-16 units).",
-              "An approval request's summary: 1,000 characters (UTF-16 units).",
-            ]
-          : []),
-        "Options on one ask: 8.",
-        "The body an event carries whole: 32,000 characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.",
-        "One request: 1,048,576 bytes.",
-        "One markdown document: 1,048,576 bytes.",
-        "One handoff body: 32,768 bytes.",
-        "Dispatch holds every write to these bounds and refuses a longer text, naming the block or the field that passed one.",
-      ]);
-    }
-  );
+    expect(requests).toEqual(["/api/v2/schema"]);
+    expect(result.details).toEqual(limits);
+    expect(result.text.split("\n")).toEqual([
+      "One block of a body - a paragraph, list, quote, table or code block: 32,000 characters (UTF-16 units).",
+      "Blocks in one body: 32,768.",
+      "An ask's question and its options together: 32,000 characters (UTF-16 units).",
+      "An ask question when opened through the API: 1,000 characters (UTF-16 units).",
+      "An approval request's summary: 1,000 characters (UTF-16 units).",
+      "Options on one ask: 8.",
+      "The body an event carries whole: 32,000 characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.",
+      "One request: 1,048,576 bytes.",
+      "One markdown document: 1,048,576 bytes.",
+      "One handoff body: 32,768 bytes.",
+      "Dispatch holds every write to these bounds and refuses a longer text, naming the block or the field that passed one.",
+    ]);
+  });
 
   test("dispatch_whoami returns the session and the personal token's owner", async () => {
     const requests: string[] = [];
@@ -6777,7 +6847,7 @@ describe("executeDispatchTool", () => {
         pathname,
         ...(init?.body === undefined ? {} : { body: JSON.parse(String(init.body)) }),
       });
-      if (!ISSUE_PATH.test(pathname)) {
+      if (pathname !== "/api/v2/issues/ACME-175") {
         throw new Error(`unexpected request: ${method} ${pathname}`);
       }
       if (method === "GET") {
@@ -6826,7 +6896,7 @@ describe("executeDispatchTool", () => {
     });
     expect(followedAsk(result.details)).toBeNull();
     expect(requests).toEqual([
-      { method: "GET", pathname: "/api/v1/issues/ACME-175" },
+      { method: "GET", pathname: "/api/v2/issues/ACME-175" },
       {
         method: "PATCH",
         pathname: "/api/v2/issues/ACME-175",
@@ -6924,7 +6994,7 @@ describe("executeDispatchTool", () => {
         pathname,
         ...(init?.body === undefined ? {} : { body: JSON.parse(String(init.body)) }),
       });
-      if (!ISSUE_PATH.test(pathname)) {
+      if (pathname !== "/api/v2/issues/ACME-176") {
         throw new Error(`unexpected request: ${method} ${pathname}`);
       }
       if (method === "GET") {
@@ -6968,7 +7038,7 @@ describe("executeDispatchTool", () => {
       },
     });
     expect(requests).toEqual([
-      { method: "GET", pathname: "/api/v1/issues/ACME-176" },
+      { method: "GET", pathname: "/api/v2/issues/ACME-176" },
       {
         method: "PATCH",
         pathname: "/api/v2/issues/ACME-176",
@@ -7166,7 +7236,7 @@ describe("executeDispatchTool", () => {
     ).rejects.toThrow(/title is 1 characters over the 1000-character limit \(1001\/1000\)/);
   });
 
-  const closeRead = "GET /api/v1/issues/ACME-175";
+  const closeRead = "GET /api/v2/issues/ACME-175";
   const closeNote = "POST /api/v2/issues/ACME-175/messages";
   const closePatch = "PATCH /api/v2/issues/ACME-175";
   const closePreview = `${closePatch} as a dry run`;
@@ -7196,7 +7266,7 @@ describe("executeDispatchTool", () => {
         return response({ issue: { key: "ACME-175", status: "done" }, changed: [] });
       }
       if (pathname === "/api/v2/issues/ACME-175/messages") return answers.message();
-      if (!ISSUE_PATH.test(pathname)) {
+      if (pathname !== "/api/v2/issues/ACME-175") {
         throw new Error(`unexpected request: ${method} ${pathname}`);
       }
       if (method === "GET") {
@@ -8001,7 +8071,7 @@ describe("executeDispatchTool", () => {
     ) as Record<string, unknown>;
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
@@ -8010,6 +8080,7 @@ describe("executeDispatchTool", () => {
               id: "artifact-42",
               slug: "spec",
               name: "spec.md",
+              kind: "doc",
               primary: true,
               approval: { state: "draft", latest_version: 3, carries_version: null },
             },
@@ -8573,7 +8644,7 @@ describe("executeDispatchTool", () => {
     const fetchFor = (key: string) =>
       (async (url: RequestInfo | URL) => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/issues/resolve") return response({ key });
+        if (target.pathname === "/api/v2/issues") return response(pageOf([{ key }]));
         if (target.pathname === `/api/v1/comments/${commentID}`) {
           return response({
             comment: {
@@ -8642,7 +8713,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Native workspace",
@@ -8653,17 +8724,19 @@ describe("executeDispatchTool", () => {
               id: "artifact-42",
               slug: "spec",
               name: "spec.md",
+              kind: "doc",
               primary: true,
               project: "DSP",
-              versions: [{ version: 1 }, { version: 2 }],
+              version_count: 2,
             },
             {
               id: "artifact-43",
               slug: "notes-md",
               name: "notes.md",
+              kind: "doc",
               primary: false,
               project: "DSP",
-              versions: [{ version: 1 }],
+              version_count: 1,
               approval: { state: "approved", version: 1, by: { kind: "user", id: "sami" } },
             },
           ],
@@ -9764,11 +9837,13 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
-          artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+          artifacts: [
+            { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+          ],
           open_asks: [
             {
               id: "ask-1",
@@ -9780,6 +9855,9 @@ describe("executeDispatchTool", () => {
             },
           ],
         });
+      }
+      if (target.pathname === "/api/v1/artifacts/artifact-42") {
+        return response({ id: "artifact-42", kind: "doc", versions: [{ number: 3 }] });
       }
       if (target.pathname === "/api/v1/artifacts/artifact-42/versions/3") {
         return response({ markdown: "Version three" });
@@ -9817,7 +9895,8 @@ describe("executeDispatchTool", () => {
     });
     expect(followedAsk(result.details)).toBeNull();
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
+      "/api/v2/issues/DSP-42?include=open_asks",
+      "/api/v1/artifacts/artifact-42",
       "/api/v1/artifacts/artifact-42/versions/3",
       "/api/v1/issues/DSP-42/comments",
       "/api/v2/artifacts/artifact-42/reviews?limit=200&offset=0",
@@ -9848,11 +9927,13 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
-          artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+          artifacts: [
+            { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+          ],
           open_asks: [
             {
               id: "ask-open",
@@ -9982,7 +10063,7 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
+      "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v1/artifacts/artifact-42/text",
       "/api/v1/issues/DSP-42/comments",
     ]);
@@ -10157,31 +10238,17 @@ describe("executeDispatchTool", () => {
     ],
     open_asks: [],
   };
-  function issueWithVersionsAsked(
-    issue: {
-      readonly artifacts: readonly { readonly versions: readonly unknown[] }[];
-      readonly [field: string]: unknown;
-    },
-    target: URL
-  ): unknown {
-    if (target.searchParams.get("versions") !== "latest") return issue;
-    return {
-      ...issue,
-      artifacts: issue.artifacts.map((artifact) => ({
-        ...artifact,
-        versions: artifact.versions.slice(-1),
-        version_count: artifact.versions.length,
-      })),
-    };
-  }
   function fileServer(requests: string[]) {
     return (async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/issues/DSP-42") {
-        return response(issueWithVersionsAsked(fileIssue, target));
+      if (target.pathname === "/api/v2/issues/DSP-42") {
+        return response({ ...fileIssue, artifacts: fileIssue.artifacts.map(withoutVersions) });
       }
-      if (target.pathname === "/api/v1/artifacts/file-7") return response(fileIssue.artifacts[1]);
+      const whole = fileIssue.artifacts.find(
+        ({ id }) => target.pathname === `/api/v1/artifacts/${id}`
+      );
+      if (whole !== undefined) return response(whole);
       if (target.pathname === "/api/v1/artifacts/file-7/versions/3") {
         return response({ code: "NOT_FOUND", error: "artifact version not found" }, 404);
       }
@@ -10238,12 +10305,13 @@ describe("executeDispatchTool", () => {
       "artifact version not found"
     );
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
+      "/api/v2/issues/DSP-42?include=open_asks",
+      "/api/v1/artifacts/file-7",
       "/api/v1/artifacts/file-7/versions/2",
-      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
+      "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v1/artifacts/file-7",
       "/api/v1/artifacts/file-7/versions/1",
-      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
+      "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v1/artifacts/file-7",
       "/api/v1/artifacts/file-7/versions/3",
     ]);
@@ -10270,7 +10338,8 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
+      "/api/v2/issues/DSP-42?include=open_asks",
+      "/api/v1/artifacts/image-8",
       "/api/v1/artifacts/image-8/versions/1",
     ]);
   });
@@ -10294,18 +10363,13 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/issues/DSP-42") {
-        return response(
-          issueWithVersionsAsked(
-            {
-              key: "DSP-42",
-              primary_artifact_id: "artifact-42",
-              artifacts: [plan],
-              open_asks: [],
-            },
-            target
-          )
-        );
+      if (target.pathname === "/api/v2/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          primary_artifact_id: "artifact-42",
+          artifacts: [withoutVersions(plan)],
+          open_asks: [],
+        });
       }
       if (target.pathname === "/api/v1/artifacts/plan-9") return response(plan);
       if (target.pathname === "/api/v1/artifacts/plan-9/versions/1") {
@@ -10344,10 +10408,11 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
+      "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v1/artifacts/plan-9",
       "/api/v1/artifacts/plan-9/versions/1",
-      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
+      "/api/v2/issues/DSP-42?include=open_asks",
+      "/api/v1/artifacts/plan-9",
       "/api/v1/artifacts/plan-9/versions/2",
       "/api/v1/issues/DSP-42/comments",
       "/api/v2/artifacts/plan-9/reviews?limit=200&offset=0",
@@ -10484,11 +10549,13 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
-          artifacts: [{ id: "artifact-42", slug: "spec", name: "garrett-reply-draft.md" }],
+          artifacts: [
+            { id: "artifact-42", slug: "spec", name: "garrett-reply-draft.md", kind: "doc" },
+          ],
           open_asks: [],
         });
       }
@@ -10529,11 +10596,13 @@ describe("executeDispatchTool", () => {
     async ({ header, approvedVersion }) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/issues/DSP-42") {
+        if (target.pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             primary_artifact_id: "artifact-42",
-            artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+            artifacts: [
+              { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+            ],
             open_asks: [],
           });
         }
@@ -10681,15 +10750,20 @@ describe("executeDispatchTool", () => {
     const readDocument = async (text: unknown, args: Record<string, unknown> = {}) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/issues/DSP-42") {
+        if (target.pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             primary_artifact_id: "artifact-42",
-            artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+            artifacts: [
+              { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+            ],
             open_asks: [],
           });
         }
         if (target.pathname === "/api/v1/artifacts/artifact-42/text") return response(text);
+        if (target.pathname === "/api/v1/artifacts/artifact-42") {
+          return response({ id: "artifact-42", kind: "doc", versions: [{ number: 3 }] });
+        }
         if (target.pathname === "/api/v1/artifacts/artifact-42/versions/3") {
           return response({
             number: 3,
@@ -10999,12 +11073,12 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           artifacts: [
-            { id: "artifact-first", slug: "target", name: "wrong.md" },
-            { id: "target", slug: "right", name: "right.md" },
+            { id: "artifact-first", slug: "target", name: "wrong.md", kind: "doc" },
+            { id: "target", slug: "right", name: "right.md", kind: "doc" },
           ],
           open_asks: [],
         });
@@ -12264,7 +12338,7 @@ describe("executeDispatchTool", () => {
     const posts: Array<{ path: string; body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
@@ -12273,6 +12347,7 @@ describe("executeDispatchTool", () => {
               id: "artifact-42",
               slug: "spec",
               name: "spec.md",
+              kind: "doc",
               primary: true,
               approval: { state: "draft", latest_version: 3, carries_version: null },
             },
@@ -12344,16 +12419,17 @@ describe("executeDispatchTool", () => {
     ) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/issues/DSP-42") {
+        if (target.pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             primary_artifact_id: "artifact-42",
-            ...(tree === undefined ? {} : { conversation_nodes: tree }),
+            ...onlyAsked({ conversation_nodes: tree }, ["conversation_nodes"], target.searchParams),
             artifacts: [
               {
                 id: "artifact-42",
                 slug: "spec",
                 name: "spec.md",
+                kind: "doc",
                 primary: true,
                 approval: { state: "draft", latest_version: 3, carries_version: null },
               },
@@ -12439,7 +12515,7 @@ describe("executeDispatchTool", () => {
   test("dispatch_request_approval says a repeat changed nothing and quotes the open request's question", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
@@ -12448,6 +12524,7 @@ describe("executeDispatchTool", () => {
               id: "artifact-42",
               slug: "spec",
               name: "spec.md",
+              kind: "doc",
               primary: true,
               approval: { state: "awaiting", latest_version: 3, carries_version: null },
             },
@@ -12504,7 +12581,7 @@ describe("executeDispatchTool", () => {
   test("dispatch_request_approval on a document approved at its current version opens nothing", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
@@ -12513,6 +12590,7 @@ describe("executeDispatchTool", () => {
               id: "artifact-42",
               slug: "spec",
               name: "spec.md",
+              kind: "doc",
               primary: true,
               approval: { state: "approved", latest_version: 3, version: 3, carries_version: null },
             },
@@ -12575,7 +12653,7 @@ describe("executeDispatchTool", () => {
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
         requests.push(target.pathname);
-        if (target.pathname === "/api/v1/issues/DSP-42") {
+        if (target.pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             primary_artifact_id: "artifact-42",
@@ -12584,6 +12662,7 @@ describe("executeDispatchTool", () => {
                 id: "artifact-42",
                 slug: "spec",
                 name: "spec.md",
+                kind: "doc",
                 primary: true,
                 approval: { state: "draft", latest_version: 4, carries_version: null },
               },
@@ -13426,11 +13505,13 @@ describe("executeDispatchTool", () => {
       const edits: unknown[] = [];
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/issues/DSP-42") {
+        if (target.pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             primary_artifact_id: "artifact-42",
-            artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+            artifacts: [
+              { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+            ],
             open_asks: [],
           });
         }
@@ -13527,7 +13608,7 @@ describe("executeDispatchTool", () => {
       for (const source of ["insert", "backfill", undefined] as const) {
         const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
           const target = new URL(String(url));
-          if (target.pathname === "/api/v1/issues/DSP-42") {
+          if (target.pathname === "/api/v2/issues/DSP-42") {
             return response({
               key: "DSP-42",
               primary_artifact_id: "artifact-42",
@@ -13537,6 +13618,7 @@ describe("executeDispatchTool", () => {
                   id: "artifact-42",
                   slug: "spec",
                   name: "spec.md",
+                  kind: "doc",
                   primary: true,
                   approval: {
                     state,
@@ -13551,6 +13633,9 @@ describe("executeDispatchTool", () => {
                 },
               ],
             });
+          }
+          if (target.pathname === "/api/v1/artifacts/artifact-42") {
+            return response({ id: "artifact-42", kind: "doc", versions: [{ number: 3 }] });
           }
           if (target.pathname === "/api/v1/artifacts/artifact-42/versions/3") {
             return response({ markdown: "# Spec", number: 3, sha256: hash });
@@ -13640,18 +13725,19 @@ describe("executeDispatchTool", () => {
     for (const { approval, line } of cases) {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/issues/DSP-42") {
+        if (target.pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             primary_artifact_id: "artifact-42",
             open_asks: [],
             artifacts: [
-              { id: "artifact-42", slug: "spec", name: "spec.md", primary: true },
+              { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
               {
                 id: "artifact-43",
                 slug: "plan-md",
                 role: "plan",
                 name: "plan.md",
+                kind: "doc",
                 approval: { ...approval, content_sha256: hash, content_sha256_source: "insert" },
               },
             ],
@@ -13681,7 +13767,7 @@ describe("executeDispatchTool", () => {
     const hash = "cd".repeat(32);
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Native workspace",
@@ -13689,11 +13775,19 @@ describe("executeDispatchTool", () => {
           primary_artifact_id: "artifact-42",
           open_asks: [],
           artifacts: [
-            { id: "artifact-42", slug: "spec", name: "spec.md", primary: true, project: "DSP" },
+            {
+              id: "artifact-42",
+              slug: "spec",
+              name: "spec.md",
+              kind: "doc",
+              primary: true,
+              project: "DSP",
+            },
             {
               id: "artifact-43",
               slug: "plan-md",
               name: "plan.md",
+              kind: "doc",
               role: "plan",
               primary: false,
               project: "DSP",
@@ -13774,7 +13868,7 @@ describe("executeDispatchTool", () => {
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Native workspace",
@@ -13782,7 +13876,14 @@ describe("executeDispatchTool", () => {
           primary_artifact_id: "artifact-42",
           open_asks: [],
           artifacts: [
-            { id: "artifact-42", slug: "spec", name: "spec.md", primary: true, project: "DSP" },
+            {
+              id: "artifact-42",
+              slug: "spec",
+              name: "spec.md",
+              kind: "doc",
+              primary: true,
+              project: "DSP",
+            },
             issuePlan,
           ],
         });
@@ -13862,7 +13963,7 @@ describe("executeDispatchTool", () => {
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Native workspace",
@@ -13967,7 +14068,7 @@ describe("executeDispatchTool", () => {
   test("dispatch_doc_read tells the agent when the document's approval went stale", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
@@ -13976,6 +14077,7 @@ describe("executeDispatchTool", () => {
               id: "artifact-42",
               slug: "spec",
               name: "spec.md",
+              kind: "doc",
               primary: true,
               approval: {
                 state: "stale",
@@ -14017,7 +14119,7 @@ describe("executeDispatchTool", () => {
     for (const waitingOn of ["agent", "human"] as const) {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/issues/DSP-42") {
+        if (target.pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             primary_artifact_id: "artifact-42",
@@ -14026,6 +14128,7 @@ describe("executeDispatchTool", () => {
                 id: "artifact-42",
                 slug: "spec",
                 name: "spec.md",
+                kind: "doc",
                 primary: true,
                 approval: {
                   state: "awaiting",
@@ -14067,7 +14170,7 @@ describe("executeDispatchTool", () => {
   test("doc-read reports approval for the selected version while the live document awaits review", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === "/api/v1/issues/DSP-42") {
+      if (pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
@@ -14313,7 +14416,7 @@ describe("executeDispatchTool", () => {
       const events = [...otherEvents, selectedEvent].sort((left, right) => left.seq - right.seq);
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const { pathname } = new URL(String(url));
-        if (pathname === "/api/v1/issues/DSP-42") {
+        if (pathname === "/api/v2/issues/DSP-42") {
           return answer({
             key: "DSP-42",
             primary_artifact_id: "artifact-42",
@@ -14754,7 +14857,7 @@ describe("executeDispatchTool", () => {
   const issueDispatch = (artifacts: readonly Pick<Artifact, "id" | "slug" | "name" | "kind">[]) =>
     (async (url: RequestInfo | URL): Promise<Response> => {
       const request = new URL(String(url));
-      if (request.pathname === "/api/v1/issues/DSP-42") {
+      if (request.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-spec",
@@ -15119,7 +15222,7 @@ describe("executeDispatchTool", () => {
       const request = { url: String(url), init: init ?? {} };
       requests.push(request);
       const path = new URL(request.url).pathname;
-      if (path === "/api/v1/issues/DSP-42") {
+      if (path === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
@@ -15128,6 +15231,7 @@ describe("executeDispatchTool", () => {
               id: "artifact-42",
               slug: "spec",
               name: "spec.md",
+              kind: "doc",
               primary: true,
             },
           ],
@@ -15176,13 +15280,13 @@ describe("executeDispatchTool", () => {
       const request = { url: String(url), init: init ?? {} };
       requests.push(request);
       const path = new URL(request.url).pathname;
-      if (path === "/api/v1/issues/DSP-42") {
+      if (path === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
           artifacts: [
-            { id: "artifact-7", slug: "notes", name: "notes.md", primary: false },
-            { id: "artifact-42", slug: "spec", name: "spec.md", primary: true },
+            { id: "artifact-7", slug: "notes", name: "notes.md", kind: "doc", primary: false },
+            { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
           ],
         });
       }
@@ -15217,11 +15321,13 @@ describe("executeDispatchTool", () => {
       const textRead = editTextRead(url);
       if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
-      if (path === "/api/v1/issues/DSP-42") {
+      if (path === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
-          artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+          artifacts: [
+            { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+          ],
         });
       }
       if (path === "/api/v1/artifacts/artifact-42/edits") {
@@ -15275,11 +15381,13 @@ describe("executeDispatchTool", () => {
       const textRead = editTextRead(url);
       if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
-      if (path === "/api/v1/issues/DSP-42") {
+      if (path === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
-          artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+          artifacts: [
+            { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+          ],
         });
       }
       if (path === "/api/v1/artifacts/artifact-42/edits") {
@@ -15336,11 +15444,13 @@ describe("executeDispatchTool", () => {
       const textRead = editTextRead(url);
       if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
-      if (path === "/api/v1/issues/DSP-42") {
+      if (path === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
-          artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+          artifacts: [
+            { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+          ],
         });
       }
       if (path === "/api/v1/artifacts/artifact-42/edits") {
@@ -15402,11 +15512,13 @@ describe("executeDispatchTool", () => {
       const textRead = editTextRead(url);
       if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
-      if (path === "/api/v1/issues/DSP-42") {
+      if (path === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
-          artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+          artifacts: [
+            { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+          ],
         });
       }
       if (path === "/api/v1/artifacts/artifact-42/edits") {
@@ -15501,11 +15613,13 @@ describe("executeDispatchTool", () => {
         const textRead = editTextRead(url);
         if (textRead !== undefined) return textRead;
         const path = new URL(String(url)).pathname;
-        if (path === "/api/v1/issues/DSP-42") {
+        if (path === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             primary_artifact_id: "artifact-42",
-            artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+            artifacts: [
+              { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+            ],
           });
         }
         if (path === "/api/v1/artifacts/artifact-42/edits") return response(body);
@@ -15568,11 +15682,13 @@ describe("executeDispatchTool", () => {
       const textRead = editTextRead(url);
       if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
-      if (path === "/api/v1/issues/DSP-42") {
+      if (path === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
-          artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+          artifacts: [
+            { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+          ],
         });
       }
       if (path === "/api/v1/artifacts/artifact-42/edits") {
@@ -15605,13 +15721,13 @@ describe("executeDispatchTool", () => {
   test("names the issue's document slugs and display names when the requested one is missing", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const path = new URL(String(url)).pathname;
-      if (path === "/api/v1/issues/DSP-42") {
+      if (path === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
           artifacts: [
-            { id: "artifact-42", slug: "spec", name: "spec.md", primary: true },
-            { id: "artifact-43", slug: "notes", name: "notes.md", primary: false },
+            { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+            { id: "artifact-43", slug: "notes", name: "notes.md", kind: "doc", primary: false },
           ],
         });
       }
@@ -15658,7 +15774,7 @@ describe("executeDispatchTool", () => {
     ];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const path = new URL(String(url)).pathname;
-      if (path === "/api/v1/issues/DSP-1234") {
+      if (path === "/api/v2/issues/DSP-1234") {
         return response({ key: "DSP-1234", primary_artifact_id: "artifact-42", artifacts });
       }
       if (path === "/api/v1/issues/DSP-1234/artifacts/prediction-P1-md") {
@@ -15729,7 +15845,7 @@ describe("executeDispatchTool", () => {
     const slug = (name: string) => name.replaceAll(".", "-");
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const path = new URL(String(url)).pathname;
-      if (path === "/api/v1/issues/DSP-7") {
+      if (path === "/api/v2/issues/DSP-7") {
         return response({
           key: "DSP-7",
           primary_artifact_id: "none",
@@ -15950,13 +16066,17 @@ describe("executeDispatchTool", () => {
       if (request.pathname.endsWith("/asks")) {
         return init?.method === "POST"
           ? response(
-              routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-                id: "ask-42",
-                issue_key: null,
-                artifact_id: artifact.id,
-                question: runbookQuestion,
-                urgency: "med",
-              })
+              routeAnswer(
+                "POST /api/v2/artifacts/{id}/asks",
+                {
+                  id: "ask-42",
+                  issue_key: null,
+                  artifact_id: artifact.id,
+                  question: runbookQuestion,
+                  urgency: "med",
+                },
+                201
+              )
             )
           : response([]);
       }
@@ -16044,13 +16164,17 @@ describe("executeDispatchTool", () => {
         if (request.pathname.endsWith("/asks")) {
           return init?.method === "POST"
             ? response(
-                routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-                  id: "ask-42",
-                  issue_key: null,
-                  artifact_id: artifact.id,
-                  question: runbookQuestion,
-                  urgency: "med",
-                })
+                routeAnswer(
+                  "POST /api/v2/artifacts/{id}/asks",
+                  {
+                    id: "ask-42",
+                    issue_key: null,
+                    artifact_id: artifact.id,
+                    question: runbookQuestion,
+                    urgency: "med",
+                  },
+                  201
+                )
               )
             : response([]);
         }
@@ -18322,13 +18446,9 @@ describe("executeDispatchTool", () => {
         const request = { url: String(url), init: init ?? {} };
         requests.push(request);
         const target = new URL(request.url);
-        if (target.pathname === "/api/v1/issues/resolve") {
-          return new Response(JSON.stringify({ code: "NOT_FOUND", error: "issue not found" }), {
-            status: 404,
-            headers: { "Content-Type": "application/json" },
-          });
+        if (target.pathname === "/api/v2/issues") {
+          return response(init?.method === "POST" ? { key: "DSP-42" } : pageOf([]));
         }
-        if (target.pathname === "/api/v2/issues") return response({ key: "DSP-42" });
         if (target.pathname === "/api/v2/issues/DSP-42/messages") {
           return response({ id: "message-42", issue_key: "DSP-42" });
         }
@@ -18413,11 +18533,13 @@ describe("executeDispatchTool", () => {
       const request = { url: String(url), init: init ?? {} };
       requests.push(request);
       const path = new URL(request.url).pathname;
-      if (path === "/api/v1/issues/DSP-42") {
+      if (path === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
-          artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+          artifacts: [
+            { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+          ],
         });
       }
       if (path === "/api/v1/issues/DSP-42/comments") {
@@ -19705,7 +19827,7 @@ describe("executeDispatchTool", () => {
             joined_thread: joined,
           });
         }
-        if (pathname === "/api/v1/issues/DSP-1") {
+        if (pathname === "/api/v2/issues/DSP-1") {
           return response({
             key: "DSP-1",
             artifacts: [{ id: "spec", slug: "spec", name: "spec", kind: "doc", primary: true }],
@@ -20768,7 +20890,7 @@ describe("executeDispatchTool", () => {
     const readIssue = async (key: string, answer = issueReferences(key)) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === `/api/v1/issues/${key}`) {
+        if (target.pathname === `/api/v2/issues/${key}`) {
           return response({
             key,
             title: `Issue ${key}`,
@@ -21547,7 +21669,7 @@ describe("executeDispatchTool", () => {
   test("the event log names the service account of an event a service token wrote", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -21594,7 +21716,7 @@ describe("executeDispatchTool", () => {
   test("reading an issue summary does not subscribe the session to the issue", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42" && !asksForLegion(target.searchParams)) {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -21772,7 +21894,7 @@ describe("executeDispatchTool", () => {
   test("keeps an issue summary readable when its references are unavailable", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
-      if (pathname === "/api/v1/issues/DSP-42") {
+      if (pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -22049,7 +22171,7 @@ describe("executeDispatchTool", () => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         requests.push(target.pathname);
-        if (target.pathname === "/api/v1/issues/DSP-42") {
+        if (target.pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             title: "Ship the parser",
@@ -22871,7 +22993,7 @@ describe("executeDispatchTool", () => {
     async (publicUrl, link) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const pathname = new URL(String(url)).pathname;
-        if (pathname === "/api/v1/issues/DSP-42") {
+        if (pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             title: "Dispatch issue",
@@ -22921,7 +23043,7 @@ describe("executeDispatchTool", () => {
   test("names a gateway's 404 page on the reference routes rather than reading it as unavailable", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === "/api/v1/issues/DSP-42") {
+      if (pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -22993,7 +23115,10 @@ describe("executeDispatchTool", () => {
     });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (
+        target.pathname === "/api/v2/issues/DSP-42" &&
+        !partsAskedIn(target.searchParams).includes("check_in")
+      ) {
         issueRequested.resolve();
         return issue.promise;
       }
@@ -23064,7 +23189,7 @@ describe("executeDispatchTool", () => {
   test("names the issues a forced create went past on its issue.created line", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -23133,7 +23258,7 @@ describe("executeDispatchTool", () => {
     });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -23190,7 +23315,7 @@ describe("executeDispatchTool", () => {
     const createdLine = async (forced: { past: string[] } | undefined): Promise<string> => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/issues/DSP-42") {
+        if (target.pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             title: "Dispatch issue",
@@ -23264,7 +23389,7 @@ describe("executeDispatchTool", () => {
     });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -23453,7 +23578,7 @@ describe("executeDispatchTool", () => {
     for (const key of ["DSP-42", "DSP-43"]) {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === `/api/v1/issues/${key}`) {
+        if (target.pathname === `/api/v2/issues/${key}`) {
           return response({
             key,
             title: "Attribution move",
@@ -23514,7 +23639,7 @@ describe("executeDispatchTool", () => {
   test("reads each review of a document from a Dispatch log reference, with its version, reviewer and reason", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -23641,7 +23766,7 @@ describe("executeDispatchTool", () => {
     const askId = "f44e6e26-794f-44db-a64f-2d1847da392f";
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -23723,7 +23848,7 @@ describe("executeDispatchTool", () => {
     const askId = "f44e6e26-794f-44db-a64f-2d1847da392f";
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -23785,7 +23910,7 @@ describe("executeDispatchTool", () => {
     const s1 = { kind: "session", id: "s1" };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -23865,7 +23990,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requested.push(target.pathname);
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -23892,7 +24017,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toBe("Key: DSP-42\nEvents:\n- none");
-    expect(requested).toEqual(["/api/v1/issues/DSP-42", "/api/v1/issues/DSP-42/events"]);
+    expect(requested).toEqual(["/api/v2/issues/DSP-42", "/api/v1/issues/DSP-42/events"]);
   });
 
   test("reads an issue from its URL on the public dashboard", async () => {
@@ -23900,7 +24025,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requested.push(`${target.origin}${target.pathname}`);
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -23933,49 +24058,52 @@ describe("executeDispatchTool", () => {
 
       expect(result.text).toBe("Key: DSP-42\nEvents:\n- none");
       expect(requested).toEqual([
-        "http://dispatch.test/api/v1/issues/DSP-42",
+        "http://dispatch.test/api/v2/issues/DSP-42",
         "http://dispatch.test/api/v1/issues/DSP-42/events",
       ]);
     }
   });
 
   test("maps the SPA's version selector on dashboard URLs to a named-version read", async () => {
-    for (const [ref, artifactPath, versionsPath] of [
+    for (const [ref, ...paths] of [
       [
         "http://dispatch.test/issues/DSP-42/artifacts/notes?v=3",
-        "/api/v1/issues/DSP-42",
+        "/api/v2/issues/DSP-42",
+        "/api/v1/artifacts/artifact-43",
         "/api/v1/artifacts/artifact-43/versions/3",
       ],
       [
         "http://dispatch.test/issues/DSP-42/spec?v=2",
-        "/api/v1/issues/DSP-42",
+        "/api/v2/issues/DSP-42",
+        "/api/v1/artifacts/artifact-42",
         "/api/v1/artifacts/artifact-42/versions/2",
       ],
       [
         "http://dispatch.test/projects/CORE/documents/runbook?version=5",
         "/api/v1/projects/CORE/artifacts/runbook",
+        "/api/v1/artifacts/doc-1",
         "/api/v1/artifacts/doc-1/versions/5",
       ],
-    ] as const) {
+    ]) {
       const requested: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const path = new URL(String(url)).pathname;
         requested.push(path);
-        if (path === "/api/v1/issues/DSP-42") {
+        if (path === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
             primary_artifact_id: "artifact-42",
             open_asks: [],
             artifacts: [
-              { id: "artifact-42", slug: "spec", name: "spec.md", primary: true },
-              { id: "artifact-43", slug: "notes", name: "notes.md", primary: false },
+              { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+              { id: "artifact-43", slug: "notes", name: "notes.md", kind: "doc", primary: false },
             ],
           });
         }
         if (path === "/api/v1/projects/CORE/artifacts/runbook") {
           return response({ id: "doc-1", project: "CORE", slug: "runbook", name: "runbook.md" });
         }
-        if (path === versionsPath) return response({ markdown: "# v", version: { number: 1 } });
+        if (path === paths.at(-1)) return response({ markdown: "# v", version: { number: 1 } });
         return response([]);
       };
       const result = await executeDispatchTool({
@@ -23989,7 +24117,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
       expect(result.text).toContain("# v");
-      expect(requested.slice(0, 2)).toEqual([artifactPath, versionsPath]);
+      expect(requested.slice(0, 3)).toEqual(paths);
     }
   });
 
@@ -24000,7 +24128,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const path = new URL(String(url)).pathname;
       requested.push(path);
-      if (path === "/api/v1/issues/DSP-42") {
+      if (path === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -24168,7 +24296,7 @@ describe("executeDispatchTool", () => {
         });
       }
       if (target.pathname === "/api/v1/references") return response(emptyGraph("ask"));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({ issue: { key: "DSP-42", title: "An issue", status: "todo" } });
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -24225,7 +24353,7 @@ describe("executeDispatchTool", () => {
   test("reads the children listing from a Dispatch children reference", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -24263,7 +24391,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requested.push(target.pathname);
-      if (target.pathname === "/api/v1/issues/ACME-10") {
+      if (target.pathname === "/api/v2/issues/ACME-10") {
         return response({
           key: "ACME-10",
           title: "Export",
@@ -24330,8 +24458,8 @@ describe("executeDispatchTool", () => {
     });
 
     expect([...requested].sort()).toEqual([
-      "/api/v1/issues/ACME-10",
       "/api/v1/issues/ACME-10/comments",
+      "/api/v2/issues/ACME-10",
     ]);
     expect(result).toEqual({
       text: [
@@ -24357,8 +24485,8 @@ describe("executeDispatchTool", () => {
   test("refuses the comments reference of an issue Dispatch does not hold", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/ACME-404") {
-        return response({ code: "NOT_FOUND", error: "no issue ACME-404" }, 404);
+      if (target.pathname === "/api/v2/issues/ACME-404") {
+        return response({ code: "ISSUE_NOT_FOUND", error: "no issue ACME-404" }, 404);
       }
       if (target.pathname === "/api/v1/issues/ACME-404/comments") return response([]);
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -24749,9 +24877,9 @@ test("a path value that names nothing, as a tool call gives it, is refused befor
   expect(comment).toBeInstanceOf(ToolInputError);
   expect((comment as Error).message).toContain("comment must be a bare comment id");
   for (const [tool, args, place] of [
-    ["dispatch_read", { issue: ".." }, '/api/v1/issues/{".."}'],
+    ["dispatch_read", { issue: ".." }, '/api/v2/issues/{".."}'],
     ["dispatch_claim", { issue: "" }, "/api/v2/issues/{empty}/claim"],
-    ["dispatch_read", { issue: "." }, '/api/v1/issues/{"."}'],
+    ["dispatch_read", { issue: "." }, '/api/v2/issues/{"."}'],
     ["dispatch_result", { retract: " ", reason: "Wrong commit." }, '/api/v2/results/{" "}/state'],
   ] as const) {
     const refusal = await call(tool, args);
@@ -25474,7 +25602,7 @@ const commentReadFixture =
   async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const method = init?.method ?? "GET";
     const { pathname } = new URL(String(url));
-    if (pathname === "/api/v1/issues/CORE-1") {
+    if (pathname === "/api/v2/issues/CORE-1") {
       return response({ issue: { key: "CORE-1", title: "An issue", status: "todo" } });
     }
     if (
@@ -25610,8 +25738,8 @@ for (const [tool, args, ownerKind, ownerName, kind, ownerPath, standing] of [
     "issue",
     "NOPE-9",
     "comment",
-    /^\/api\/v1\/issues\/NOPE-9$/,
-    { issue: { key: "NOPE-9", title: "An issue", status: "todo" } },
+    /^\/api\/v2\/issues\/NOPE-9$/,
+    { key: "NOPE-9", title: "An issue", status: "todo" },
   ],
   [
     "dispatch_delete_message",
@@ -25619,8 +25747,8 @@ for (const [tool, args, ownerKind, ownerName, kind, ownerPath, standing] of [
     "issue",
     "NOPE-9",
     "message",
-    /^\/api\/v1\/issues\/NOPE-9$/,
-    { issue: { key: "NOPE-9", title: "An issue", status: "todo" } },
+    /^\/api\/v2\/issues\/NOPE-9$/,
+    { key: "NOPE-9", title: "An issue", status: "todo" },
   ],
   [
     "dispatch_read",
@@ -25628,8 +25756,8 @@ for (const [tool, args, ownerKind, ownerName, kind, ownerPath, standing] of [
     "issue",
     "NOPE-9",
     "ask",
-    /^\/api\/v1\/issues\/NOPE-9$/,
-    { issue: { key: "NOPE-9", title: "An issue", status: "todo" } },
+    /^\/api\/v2\/issues\/NOPE-9$/,
+    { key: "NOPE-9", title: "An issue", status: "todo" },
   ],
   [
     "dispatch_read",
@@ -25861,10 +25989,10 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
       const post = "11111111-2222-4333-8444-555555555555";
       const method = init?.method ?? "GET";
       const { pathname } = new URL(String(url));
-      if (method === "GET" && /^\/api\/v1\/issues\/[^/]+$/.test(pathname)) {
+      if (method === "GET" && /^\/api\/v2\/issues\/[^/]+$/.test(pathname)) {
         return issueStands
-          ? response({ issue: { key: "CORE-1", title: "An issue", status: "todo" } })
-          : response({ code: "NOT_FOUND", error: "not found" }, 404);
+          ? response({ key: "CORE-1", title: "An issue", status: "todo" })
+          : response({ code: "ISSUE_NOT_FOUND", error: "not found" }, 404);
       }
       const comment = pathname === `/api/v1/comments/${post}`;
       if (method === "GET" && (comment || pathname === `/api/v1/messages/${post}`)) {
@@ -25917,10 +26045,10 @@ for (const [name, args, issueStands, named] of [
   test(`dispatch_read names what it could not find for ${name}`, async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (/^\/api\/v1\/issues\/[^/]+$/.test(pathname)) {
+      if (/^\/api\/v2\/issues\/[^/]+$/.test(pathname)) {
         return issueStands
-          ? response({ issue: { key: "CORE-1", title: "An issue", status: "todo" } })
-          : response({ code: "NOT_FOUND", error: "not found" }, 404);
+          ? response({ key: "CORE-1", title: "An issue", status: "todo" })
+          : response({ code: "ISSUE_NOT_FOUND", error: "not found" }, 404);
       }
       return response({ code: "NOT_FOUND", error: "not found" }, 404);
     };
@@ -26269,11 +26397,13 @@ test("a document's anchored thread prints a deleted comment with no body", async
   const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
     const target = new URL(String(url));
     requests.push(target.pathname);
-    if (target.pathname === "/api/v1/issues/DSP-42") {
+    if (target.pathname === "/api/v2/issues/DSP-42") {
       return response({
         key: "DSP-42",
         primary_artifact_id: "artifact-42",
-        artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+        artifacts: [
+          { id: "artifact-42", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+        ],
         open_asks: [],
       });
     }
@@ -26710,14 +26840,14 @@ for (const { tool, args, writes } of askWriteTools) {
 test("an issue document reference resolves to the document's id as the Dispatch tools resolve it", async () => {
   const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
     const target = new URL(String(url));
-    if (target.pathname !== "/api/v1/issues/DSP-42")
+    if (target.pathname !== "/api/v2/issues/DSP-42")
       throw new Error(`unexpected request: ${target.pathname}`);
     return response({
       key: "DSP-42",
       primary_artifact_id: "artifact-42",
       artifacts: [
-        { id: "artifact-42", slug: "spec-md", name: "spec.md", primary: true },
-        { id: "artifact-43", slug: "notes-md", name: "notes.md", primary: false },
+        { id: "artifact-42", slug: "spec-md", name: "spec.md", kind: "doc", primary: true },
+        { id: "artifact-43", slug: "notes-md", name: "notes.md", kind: "doc", primary: false },
       ],
     });
   };
@@ -26745,8 +26875,8 @@ test("a reference that is one document's slug and another's filename is the slug
       key: "DSP-42",
       primary_artifact_id: "artifact-spec",
       artifacts: [
-        { id: "artifact-spec", slug: "spec", name: "spec.md", primary: true },
-        { id: "artifact-notes", slug: "notes-md", name: "notes.md", primary: false },
+        { id: "artifact-spec", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+        { id: "artifact-notes", slug: "notes-md", name: "notes.md", kind: "doc", primary: false },
         { id: "artifact-v2", slug: "spec-v2", name: "spec v2", kind: "doc", primary: false },
         { id: "artifact-v2-2", slug: "spec-v2-2", name: "spec-v2", kind: "doc", primary: false },
         { id: "artifact-draft", slug: "draft-md", name: "draft.md", kind: "doc", primary: false },
@@ -26784,7 +26914,7 @@ test("the open ask block test refuses another caller in that caller's own words"
     (state: "open" | "answered") =>
     async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42") {
         return response({
           key: "DSP-42",
           primary_artifact_id: "artifact-42",
@@ -26793,6 +26923,7 @@ test("the open ask block test refuses another caller in that caller's own words"
               id: "artifact-42",
               slug: "spec",
               name: "spec.md",
+              kind: "doc",
               primary: true,
               approval: { state: "draft", latest_version: 4, carries_version: null },
             },

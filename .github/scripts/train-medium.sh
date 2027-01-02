@@ -53,7 +53,6 @@ extra_args=()
 if [[ -n $mode ]]; then
   extra_args+=(--flaky_test_attempts=1 --runs_per_test=1 --build_event_json_file_path_conversion=false)
   extra_args+=("--invocation_id=$TRAIN_MEDIUM_INVOCATION")
-  extra_args+=("--disk_cache=${work%/*}/action-cache")
 fi
 if [[ $mode == --replay ]]; then
   printf '%s\n' "${@:4}" > "$work/labels"

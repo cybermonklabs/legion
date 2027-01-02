@@ -199,6 +199,7 @@ a {
   --color-primary: var(--color-rail-badge);
   --color-on-primary: var(--color-rail);
   --color-link: var(--color-rail-accent);
+  --color-link-hover: var(--color-rail-accent-hover);
 }
 
 [data-palette="icon-rail"] {
@@ -550,17 +551,6 @@ html[data-issue-page-drawn] {
 @media (any-pointer: coarse) {
   .field-control {
     isolation: isolate;
-  }
-
-  .field-search::before {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    inset-block: min(0px, calc(50% - 22px));
-  }
-
-  .field-search > input {
-    position: relative;
   }
 }
 
@@ -1047,6 +1037,12 @@ html[data-issue-page-drawn]
   position: absolute;
   visibility: hidden;
   width: var(--ask-measure-width);
+}
+
+.proof-typed-block-ask[data-ask-returned-height] > [data-proof-block-content] {
+  height: var(--ask-returned-height);
+  margin-bottom: var(--ask-returned-margin);
+  overflow: clip;
 }
 
 .proof-typed-block-ask[data-ask-original]:not([data-ask-measure]):has(
