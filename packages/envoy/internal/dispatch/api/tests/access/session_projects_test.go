@@ -56,10 +56,10 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 	for _, agent := range worked {
 		token := "token-of-" + agent.session
 		proved := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
-		proved.Session, proved.Person = agent.session, agentsPerson
 		if agent.projectSetting != "" {
-			proved.Scope = cipheroauth.ScopeSettings
+			proved = apitest.ConsentedToken(rig.Caller.Jkt, cipheroauth.ScopePerson+" "+cipheroauth.ScopeSettings)
 		}
+		proved.Session, proved.Person = agent.session, agentsPerson
 		rig.Broker.Says(token, proved)
 		for _, project := range agent.issues {
 			apitest.RequireTaken(t, agent.session+"'s comment in "+project,
