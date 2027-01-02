@@ -438,7 +438,9 @@ func checkWholeSecondRun(out *result, staging string, n int, set []string, batch
 			"its set of %s do not fit in its command, which the bot keeps below %d bytes", staging, n, tests, botCommandLimit))
 	case botCommandLimit-known > botCommandRoom:
 		out.fail("staging %s: the second run, push %d, repeats the whole run, although the names of its set of %s fit in its command: with them, the lines of "+
-			"the command that the check knows take %d bytes, which leaves %d of the bot's %d for its scripts and settings, more than the %d the check allows them",
+			"the command that the check knows take %d bytes, which leaves %d of the bot's %d for its scripts and settings, more than the %d the check allows them; "+
+			"the bot also repeats the whole run when it reads again a stored result that does not list all its failed tests or all its tests with no output, "+
+			"and the check does not read the bot's stored results",
 			staging, n, tests, known, botCommandLimit-known, botCommandLimit, botCommandRoom)
 	default:
 		out.unread("staging %s: the second run, push %d, repeats the whole run: with the names of its set of %s, the lines of the command that the check knows "+

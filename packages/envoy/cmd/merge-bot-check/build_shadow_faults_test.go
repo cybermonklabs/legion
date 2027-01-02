@@ -128,6 +128,8 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"staging-holds-a-member-twice": "FAIL: group " + shadowGroupID + " holds 1 member, fewer than its size 2, while #102 was ready",
 		"full-second-run-after-a-first-run-test-with-no-output": "staging " + g + ": the second run, push 2, repeats the whole run and names no test, as the bot does " +
 			"when a test of its first run, //b:b_test, has no output",
+		"second-run-that-repeats-the-whole-run-although-the-names-fit": "the check allows them; the bot also repeats the whole run when it reads again a stored result " +
+			"that does not list all its failed tests or all its tests with no output, and the check does not read the bot's stored results",
 	}
 	unusedBase := "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
 		", so the train's new failures are unknown: part "
