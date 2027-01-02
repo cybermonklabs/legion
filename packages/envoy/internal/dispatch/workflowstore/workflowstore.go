@@ -44,9 +44,6 @@
 // For task-form plans this package owns task custody, launch authorization,
 // report standing, failure rounds and evidence of delivery. A caller holds the
 // issue lock across a write's read and transition; history never grants custody.
-//
-// This package and prioritystore use graphstore's vocabulary. Their table columns match
-// the corresponding columns in graph_nodes and graph_tuples.
 package workflowstore
 
 import (
