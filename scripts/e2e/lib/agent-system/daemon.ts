@@ -5,7 +5,7 @@ import type { Kube } from "./api";
 import { apply, type Cluster } from "./cluster";
 import { type Model, modelSettings, tokenOf } from "./models";
 import { tell, until } from "./processes";
-import { keep, machines, random, type Services } from "./services";
+import { keep, random, type Services } from "./services";
 
 export const namespace = "legion";
 export const daemonName = "legion-daemon";
@@ -75,13 +75,12 @@ export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
         session_store: "postgres",
         session_dsn_secret: "SESSION_DSN",
         resources: { issue: { cpu: "1", memory: "1Gi" } },
-        pod: { env: { ENVOY_MACHINE_ID: machines.listener } },
+        pod: { env: { ENVOY_MACHINE_ID: "agent-system" } },
       },
     },
   };
   const secrets = structuredClone(broker.daemonConfig) as Kube;
   secrets.runtime.kubernetes.agent_secrets.token_file = "/var/run/legion-broker/login";
-  secrets.nats_daemon_service_token_file = "/var/run/legion-broker/nats";
   return [secrets, model.config, own.github.config, own.settings].reduce(laidOver, base);
 }
 
@@ -204,11 +203,7 @@ export async function startDaemon(own: DaemonSettings) {
             {
               name: "broker",
               projected: {
-                sources: [
-                  token("login", "cipher"),
-                  token("exchange", "legion-broker-exchange"),
-                  token("nats", "envoy-nats"),
-                ],
+                sources: [token("login", "cipher"), token("exchange", "legion-broker-exchange")],
               },
             },
             { name: "state", emptyDir: {} },
