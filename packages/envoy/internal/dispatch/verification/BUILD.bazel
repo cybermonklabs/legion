@@ -6,6 +6,7 @@ go_library(
         "decide.go",
         "repos.go",
         "task_evidence.go",
+        "writer_text.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/verification",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -24,9 +25,11 @@ go_test(
     srcs = [
         "decide_test.go",
         "repos_test.go",
+        "writer_text_test.go",
     ],
     embed = [":verification"],
     deps = [
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/workflowstore",
         "@com_github_stretchr_testify//require",
