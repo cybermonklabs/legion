@@ -235,7 +235,7 @@ func (w *world) step(s Step) {
 	case "removals_stay":
 		w.stores.removalsStay = time.Now().Add(s.For.d())
 	case "list_waits":
-		w.listWaitsUntil = time.Now().Add(s.For.d())
+		w.listWaitsUntil, w.listWait = time.Now().Add(s.For.d()), cmp.Or(s.Within.d(), 20*time.Second)
 	case "place_stays":
 		w.stores.placeStays = time.Now().Add(s.For.d())
 	case "mail_says_more":
