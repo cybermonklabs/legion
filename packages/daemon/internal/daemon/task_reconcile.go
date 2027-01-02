@@ -292,7 +292,7 @@ func (q *taskIssueQueue) reconcileWithStopLimit(ctx context.Context, hint intake
 func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents, stopThrough int64) (err error) {
 	defer func() {
 		if err == nil {
-			q.work.letWaitingRetrosGo(hint.Issue)
+			q.work.letWaitingRetrosGo(hint.Issue, func(string) bool { return true })
 		}
 	}()
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
@@ -319,6 +319,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 			return q.withUnstoredEvent(ctx, hint, events, err)
 		}
 	}
+	q.work.letWithdrawnRetrosGo(snapshot)
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil

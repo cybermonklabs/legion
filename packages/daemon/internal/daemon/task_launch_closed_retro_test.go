@@ -700,6 +700,29 @@ func (p *pacedLaunchRig) theRootLeaves(leave rootLeave) {
 	}
 }
 
+func TestAPlansWorkerNamedLikeTheRetroStartsNoMoreOnceItsIssueCloses(t *testing.T) {
+	t.Parallel()
+	for role, spawns := range map[claim.Role]int{claim.RoleImplementer: 0, claim.RoleRetro: 1} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			p := newRetroRig(t, "")
+			worker, err := claim.AgentToken(p.project, p.issue, claim.Agent(taskSlotName(taskAgentKey(*p.dispatch.snapshot, p.dispatch.snapshot.Attempts[0]))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.st.AdmitTaskClaim(p.ctx, supervise.Claim{Token: worker, Project: p.project, Issue: p.issue, Tree: p.issue,
+				Role: role, State: supervise.StateQueued}); err != nil {
+				t.Fatal(err)
+			}
+			p.closeTheIssue()
+			p.deliverSettled()
+			if got := len(p.rt.CallsOf("Spawn")); got != spawns {
+				t.Fatalf("after the close the stored %s with the retro's name got %d processes, want %d", role, got, spawns)
+			}
+		})
+	}
+}
+
 func TestTheRetroOfAClosedChildOutlivesItsRoot(t *testing.T) {
 	t.Parallel()
 	for _, leave := range rootLeaves {
@@ -1123,8 +1146,16 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 			running(p)
 			p.dispatch.change(func() { p.dispatch.unread = contradictedLaunch })
 		}},
+		"the retro is idle and its team closed its plan": {then: func(p *pacedLaunchRig) {
+			running(p)
+			p.dispatch.change(func() { closeTeamPlan(p.dispatch.snapshot) })
+		}},
 		"the retro is idle and a session's todo leaves the issue closed":      {then: setToTodo(running), kept: true},
 		"the retro has reported and a session's todo leaves the issue closed": {then: setToTodo(reported)},
+		"a session's todo leaves the issue closed and its team closed its plan": {then: setToTodo(func(p *pacedLaunchRig) {
+			running(p)
+			p.dispatch.change(func() { closeTeamPlan(p.dispatch.snapshot) })
+		})},
 		"the retro has reported": {then: reported},
 		"the retro has reported and its turn goes on": {kept: true, then: func(p *pacedLaunchRig) {
 			reported(p)

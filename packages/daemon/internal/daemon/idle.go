@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -164,7 +167,10 @@ func (w *workflowRuntime) workerOfClosedIssueStands(ctx context.Context, issue s
 		return false, err
 	}
 	workers, err := w.heldTaskCloseWorkers(ctx, snapshot, local.verifiedClose)
-	return len(workers) != 0, err
+	return slices.ContainsFunc(workers, func(worker intake.TaskCloseWorker) bool {
+		attempt, _ := taskAttemptOf(snapshot, worker.Attempt)
+		return !strings.HasPrefix(worker.Task, claim.RetroTaskPrefix) || teamHoldsPlan(snapshot, attempt, w.dispatchProject)
+	}), err
 }
 
 func (w *workflowRuntime) closedLeftPod(ctx context.Context, issue string, decision workflow.IdleDecision, holding bool) error {
