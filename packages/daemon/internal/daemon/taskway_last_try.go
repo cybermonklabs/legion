@@ -39,6 +39,7 @@ func (t *taskwayRuns) lastTry(ctx context.Context, token claim.Token, ended shim
 	if failure := ended.End.Error; failure != nil {
 		spent.Detail = cmp.Or(failure.Message, failure.Code)
 		spent.CannotClear = failure.Retryable != nil && !*failure.Retryable && failure.Code != journal.CodeModelRefused
+		spent.TooLong = failure.Code == journal.CodeContextOverflow
 	}
 	if err := decide(ctx, token, spent); err != nil {
 		return fmt.Errorf("decide the last try in turn %s of %s: %w", ended.End.Turn, token, err)

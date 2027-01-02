@@ -14,13 +14,15 @@ import (
 // too, which fails the claim of each role. It is not set for a refusal of the content by the model. That
 // one and new tries that ran out end a worker as exhausted, and an architect keeps its process and its
 // state, so its next message gets a new try. The launcher sends the end of a turn again until the daemon
-// answers, so the same fact can come more than once.
+// answers, so the same fact can come more than once. TooLong says that the error is the length of the
+// conversation, which only a new conversation ends.
 type NewTriesSpent struct {
 	Claim       claim.Token
 	Generation  uint64
 	Turn        string
 	Detail      string
 	CannotClear bool
+	TooLong     bool
 }
 
 func (NewTriesSpent) isEvent() {}
@@ -30,6 +32,7 @@ func newTriesSpent(m *Machine, ctx context.Context, ev Event) error {
 	state, why := StateExhausted, "the launcher tries no more after a model error"
 	if spent.CannotClear {
 		state, why = StateFailed, "a provider error that cannot clear ended a turn of this claim's agent"
+		m.claim.SessionRun.TooLong = spent.TooLong
 	} else if !m.exhausts() {
 		m.log.Warn("supervise: the launcher tries no more after a model error on the architect; an architect does not end for it",
 			"generation", spent.Generation, "turn", spent.Turn, "error", spent.Detail)

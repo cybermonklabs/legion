@@ -344,7 +344,7 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		var controller int
 		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
 			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 0 {
-			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want none: a root architect's failure stays on its issue", n, controller, err)
+			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want none: the daemon starts it again", n, controller, err)
 		}
 		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice', 'controller_notice')`, root.Key)
 	}
@@ -379,7 +379,9 @@ func TestAnOwnerThatFailsAtAnErrorThatCannotClearIsStartedOnlyByAnOrder(t *testi
 		"a child's": {func(t *testing.T, pool *pgxpool.Pool) record.Issue {
 			failedOwnerChild(t, pool, "ses", false)
 			return record.Issue{Key: "LEGION-209"}
-		}, "The daemon does not start it again"},
+		}, "The daemon does not start it again, and its notices come to you until it runs again. Escalate to the controller to have it started again. " +
+			"Find the cause and end it. When the cause is gone, start the architect again in its conversation with " +
+			"`legion controller retry --claim legion-legion-legion-209-architect`."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -416,6 +418,86 @@ func TestAnOwnerThatFailsAtAnErrorThatCannotClearIsStartedOnlyByAnOrder(t *testi
 				Reason: "400 an error that no new try clears", Cause: supervise.CauseProviderError})
 			if n := starts(); n != 1 {
 				t.Errorf("the failure left %d queued starts of the architect, want the one that was ordered", n)
+			}
+		})
+	}
+}
+
+func TestTheControllerHearsOnceOfARootArchitectThatTheDaemonDoesNotStartAgain(t *testing.T) {
+	t.Parallel()
+	const (
+		token = "legion-legion-legion-208-architect"
+		retry = "`legion controller retry --claim " + token + "`"
+		fresh = "`legion controller new-conversation --claim " + token + "`"
+	)
+	readyAt := stepClock.Add(-time.Hour)
+	working := func(t *testing.T, pool *pgxpool.Pool) {
+		root := stepRoot(t, pool, phase.Implementing)
+		seedAt(t, pool, root, phase.Implementing)
+	}
+	for name, tc := range map[string]struct {
+		seed  func(t *testing.T, pool *pgxpool.Pool)
+		cause supervise.FailureCause
+		long  bool
+		order string
+	}{
+		"a model error while the issue is worked on":  {seed: working, cause: supervise.CauseProviderError, order: retry},
+		"a conversation that is too long":             {seed: working, cause: supervise.CauseProviderError, long: true, order: fresh},
+		"a start that the daemon does not try again":  {seed: working, cause: supervise.CauseLaunchRefused, order: retry},
+		"a model error at the acceptance of the root": {seed: func(t *testing.T, pool *pgxpool.Pool) { acceptingRoot(t, pool) }, cause: supervise.CauseProviderError, order: retry},
+		"a start that is queued already": {cause: supervise.CauseProviderError, seed: func(t *testing.T, pool *pgxpool.Pool) {
+			working(t, pool)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1}, stepClock)
+				if err != nil {
+					return err
+				}
+				return record.NewStore().Enqueue(t.Context(), tx, row)
+			})
+		}},
+		"a pod that the controller heard of since the architect was ready": {cause: supervise.CauseProviderError, seed: func(t *testing.T, pool *pgxpool.Pool) {
+			working(t, pool)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				if err := record.TellController(t.Context(), tx, record.NewStore(), record.ControllerWord{Issue: "LEGION-208", Key: "LEGION-208",
+					At: readyAt.Add(time.Minute), Role: claim.RoleArchitect, Text: "its pod cannot start"}, stepClock); err != nil {
+					return err
+				}
+				_, err := tx.Exec(t.Context(), `delete from outbox where kind = 'controller_notice'`)
+				return err
+			})
+		}},
+		"an issue that does not run": {cause: supervise.CauseProviderError, seed: func(t *testing.T, pool *pgxpool.Pool) {
+			working(t, pool)
+			execSQL(t, pool, `update issues set status = 'backlog' where key = $1`, "LEGION-208")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			tc.seed(t, pool)
+			engine := stepEngine(nil)
+			fail := func(id string, ready time.Time) []string {
+				applyOwned(t, pool, engine, id, intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect,
+					Reason: "the error of the model", Cause: tc.cause, TooLong: tc.long, LastReady: ready})
+				return outboxStrings(t, pool, `select payload->>'reason' from outbox where kind = 'controller_notice' and issue = $1 order by id`, "LEGION-208")
+			}
+
+			told := fail("failed", readyAt)
+			if tc.order == "" {
+				if len(told) != 0 {
+					t.Fatalf("the controller heard %q, want nothing", told)
+				}
+				return
+			}
+			if len(told) != 1 || !strings.Contains(told[0], "The error: the error of the model") || !strings.Contains(told[0], tc.order) ||
+				strings.Count(told[0], "`legion controller ") != 1 {
+				t.Fatalf("the controller heard %q, want one notice with the error and the one order %s", told, tc.order)
+			}
+			if told := fail("failed before it was ready again", readyAt); len(told) != 1 {
+				t.Errorf("the controller heard %q after a failure of an architect that was not ready since the first, want no second notice", told)
+			}
+			if told := fail("failed after it was ready again", stepClock.Add(time.Minute)); len(told) != 2 {
+				t.Errorf("the controller heard %q after a failure of an architect that was ready since the first, want a second notice", told)
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -246,6 +248,40 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 		return ""
 	}
 	return fmt.Sprintf(" It is the owner of %[1]s's acceptance, which only it is told, %[2]s. Where it fails at each start for a cause that stays, ask whether to park %[1]s.", issue.Key, start)
+}
+
+func (e *Engine) tellOfFailedRoot(ctx context.Context, tx pgx.Tx, root record.Issue, restart ownerRestart, fact intake.ClaimFailed) error {
+	if restart != ownerElsewhere && restart != ownerCannotClear {
+		return nil
+	}
+	architect, err := record.OwnerClaim(root)
+	if err != nil {
+		return err
+	}
+	run, err := e.store.RoleRun(ctx, tx, architect, root, claim.RoleArchitect)
+	if err != nil || architectStartQueued(run, root.Phase) {
+		return err
+	}
+	return record.TellController(ctx, tx, e.store, record.ControllerWord{Issue: root.Key, Key: root.Key, At: e.now(), Since: &fact.LastReady,
+		Role: claim.RoleArchitect, Text: FailedRootArchitect(fact, architect)}, e.now())
+}
+
+// FailedRootArchitect is the notice to the project's controller that the claim of a root issue's architect failed
+// and that the daemon does not start it again.
+func FailedRootArchitect(fact intake.ClaimFailed, architect claim.Token) string {
+	return fmt.Sprintf("The architect of %s failed, and the daemon does not start it again. No other architect hears of it. The error: %s\n\n"+
+		"%s You need no order for it. Then tell the people of the issue. "+
+		"The daemon sends no second notice for this issue until its architect was ready again.",
+		fact.Issue, cmp.Or(fact.Reason, "none"), orderOfFailedArchitect(fact, architect))
+}
+
+func orderOfFailedArchitect(fact intake.ClaimFailed, architect claim.Token) string {
+	if fact.TooLong {
+		return "Its conversation is longer than the model takes, so a start in that conversation fails again. Start it in a new conversation with " +
+			record.ControllerOrder("new-conversation", architect) + ". The old conversation stays saved."
+	}
+	return "Find the cause and end it. When the cause is gone, start the architect again in its conversation with " +
+		record.ControllerOrder("retry", architect) + "."
 }
 
 func stoppedAtAcceptance(s TaskScope) bool {

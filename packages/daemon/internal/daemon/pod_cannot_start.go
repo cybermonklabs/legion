@@ -164,14 +164,7 @@ func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx p
 }
 
 func (w *workflowRuntime) tellController(ctx context.Context, tx pgx.Tx, issue string, at time.Time, unlessAfter *time.Time, role claim.Role, reason string) error {
-	if first, err := record.PodTroubleTold(ctx, tx, issue, at, unlessAfter); err != nil || !first {
-		return err
-	}
-	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: "worker-died", Role: role, Reason: reason}, w.clockNow())
-	if err != nil {
-		return err
-	}
-	return w.records.Enqueue(ctx, tx, row)
+	return record.TellController(ctx, tx, w.records, record.ControllerWord{Issue: issue, Key: issue, At: at, Since: unlessAfter, Role: role, Text: reason}, w.clockNow())
 }
 
 func countPodFailures(ctx context.Context, tx pgx.Tx, issue string, inRow, updates, freezes time.Time) (count podCount, err error) {

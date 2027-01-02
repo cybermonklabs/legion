@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -357,13 +358,22 @@ func TestAnArchitectAtTheLastTryOfItsLauncherKeepsItsProcessAndTakesItsNextTry(t
 
 func TestAnArchitectWhoseModelErrorNoNewTryClearsFails(t *testing.T) {
 	t.Parallel()
-	r := newArchitectRig(t, "LEGION-209")
-	r.told(t, cannotClear(t, "400", failedTurnEnd(t, 7, "turn-1", 1, time.Time{}, true)))
-	if c := r.m.Claim(); c.State != supervise.StateFailed || c.FailureCause != supervise.CauseProviderError {
-		t.Fatalf("the architect is %s with the cause %q after an error that no new try clears, want %s with %q",
-			c.State, c.FailureCause, supervise.StateFailed, supervise.CauseProviderError)
-	}
-	if len(r.rt.CallsOf("Stop")) == 0 {
-		t.Fatal("the architect's process was not stopped when its claim failed")
+	for code, tooLong := range map[string]bool{"400": false, journal.CodeContextOverflow: true} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			r := newArchitectRig(t, "LEGION-209")
+			r.told(t, cannotClear(t, code, failedTurnEnd(t, 7, "turn-1", 1, time.Time{}, true)))
+			c := r.m.Claim()
+			if c.State != supervise.StateFailed || c.FailureCause != supervise.CauseProviderError {
+				t.Fatalf("the architect is %s with the cause %q after an error that no new try clears, want %s with %q",
+					c.State, c.FailureCause, supervise.StateFailed, supervise.CauseProviderError)
+			}
+			if fact := intake.ClaimFailedOf(c, supervise.Limits{}); fact.TooLong != tooLong {
+				t.Errorf("the failed claim says that its conversation is too long: %t, want %t", fact.TooLong, tooLong)
+			}
+			if len(r.rt.CallsOf("Stop")) == 0 {
+				t.Fatal("the architect's process was not stopped when its claim failed")
+			}
+		})
 	}
 }
