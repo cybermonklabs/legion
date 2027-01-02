@@ -5,12 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/wholelist"
 	"github.com/spf13/cobra"
@@ -31,31 +32,6 @@ var (
 	architectureOwner = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	architectureName  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
-
-type projectRow struct {
-	Key               string  `json:"key"`
-	Name              string  `json:"name"`
-	ProvenSessions    bool    `json:"proven_sessions"`
-	CreatedAt         string  `json:"created_at"`
-	DefaultAssignee   *string `json:"default_assignee"`
-	DefaultRepository *string `json:"default_repository"`
-}
-
-type projectPage[T any] struct {
-	Items  []T `json:"items"`
-	Total  int `json:"total"`
-	Limit  int `json:"limit"`
-	Offset int `json:"offset"`
-}
-
-type architectureSource struct {
-	Repo       string  `json:"repo"`
-	Branch     string  `json:"branch"`
-	LastSyncAt *string `json:"last_sync_at"`
-	LastCommit *string `json:"last_commit"`
-	LastError  *string `json:"last_error"`
-	Components int     `json:"components"`
-}
 
 type projectArg struct {
 	name  string
@@ -122,59 +98,51 @@ func projectWantsAll(x dispatchcli.Exec) (bool, error) {
 	return all, nil
 }
 
-func projectPageQuery(x dispatchcli.Exec) (url.Values, error) {
+func projectPageQuery(x dispatchcli.Exec) (dispatchwire.PageQuery, error) {
 	flags := x.Command().Flags()
 	limit, _ := flags.GetInt("limit")
 	offset, _ := flags.GetInt("offset")
 	if limit < 1 || limit > projectPageLimitMax {
-		return nil, clikit.Usage(fmt.Sprintf("--limit must be from 1 to %d.", projectPageLimitMax))
+		return dispatchwire.PageQuery{}, clikit.Usage(fmt.Sprintf("--limit must be from 1 to %d.", projectPageLimitMax))
 	}
 	if offset < 0 {
-		return nil, clikit.Usage("--offset must be zero or greater.")
+		return dispatchwire.PageQuery{}, clikit.Usage("--offset must be zero or greater.")
 	}
-	query := url.Values{"limit": {strconv.Itoa(limit)}}
-	if offset > 0 {
-		query.Set("offset", strconv.Itoa(offset))
-	}
-	return query, nil
+	return dispatchwire.PageQuery{Limit: limit, Offset: offset}, nil
 }
 
-func projectReadAll(ctx context.Context, x dispatchcli.Exec, step string, path map[string]string, key string) ([]json.RawMessage, []byte, error) {
+func projectReadAll[T any](ctx context.Context, x dispatchcli.Exec, step string, path map[string]string, key func(T) string) ([]T, []byte, error) {
 	read := func(ctx context.Context, limit, offset int) (wholelist.Page[json.RawMessage], error) {
-		var page wholelist.Page[json.RawMessage]
-		query := url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}
+		var page projects.WholeListPage[json.RawMessage]
+		query := projects.WholeListQuery{PageQuery: dispatchwire.PageQuery{Limit: limit, Offset: offset}}.Values()
 		_, err := x.Step(ctx, step, dispatchcli.StepInput{Path: path, Query: query}, &page)
-		return page, err
+		return wholelist.Page[json.RawMessage]{Items: page.Items, Total: page.Total}, err
 	}
-	keyOf := func(row json.RawMessage) string {
-		var fields map[string]json.RawMessage
-		_ = json.Unmarshal(row, &fields)
-		return string(fields[key])
+	keyOf := func(raw json.RawMessage) string {
+		var row T
+		_ = json.Unmarshal(raw, &row)
+		return key(row)
 	}
-	rows, err := wholelist.Read(ctx, read, keyOf, wholelist.KeptChanging)
+	raw, err := wholelist.Read(ctx, read, keyOf, wholelist.KeptChanging)
 	if err != nil {
 		return nil, nil, err
 	}
-	body, err := json.Marshal(struct {
-		Items []json.RawMessage `json:"items"`
-		Total int               `json:"total"`
-	}{rows, len(rows)})
-	if err != nil {
-		return nil, nil, err
-	}
-	return rows, append(body, '\n'), nil
-}
-
-func projectRowsOf[T any](raw []json.RawMessage) ([]T, error) {
 	rows := make([]T, 0, len(raw))
 	for _, r := range raw {
 		var row T
 		if err := json.Unmarshal(r, &row); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		rows = append(rows, row)
 	}
-	return rows, nil
+	body, err := json.Marshal(struct {
+		Items []json.RawMessage `json:"items"`
+		Total int               `json:"total"`
+	}{raw, len(raw)})
+	if err != nil {
+		return nil, nil, err
+	}
+	return rows, append(body, '\n'), nil
 }
 
 func projectNextPage(offset, count, total int) string {
