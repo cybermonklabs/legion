@@ -209,6 +209,7 @@ func TestAWakeOnTheSharedSubjectResumesTheSuspendedActor(t *testing.T) {
 	a.stillSuspended(t, "a shared-subject wake for a session that no claim holds")
 
 	const id = "wake-of-the-testers-session"
+	t.Logf("%d", id)
 	a.publish(t, id, map[string]any{"kind": intake.ListenerWakeAgent, "session": a.session})
 	a.resumed(t, "a shared-subject wake for the tester's session")
 	if marks := a.marks(t, id); marks != 1 {
