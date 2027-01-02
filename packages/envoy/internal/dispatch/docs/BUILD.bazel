@@ -647,6 +647,7 @@ go_test(
         "edit_notices_loop_test.go",
         "edit_notices_test.go",
         "edit_offsets_hooks_test.go",
+        "edit_places_generated_test.go",
         "edit_places_test.go",
         "edit_read_backs_hooks_test.go",
         "edit_rebuild_plain_hooks_test.go",
