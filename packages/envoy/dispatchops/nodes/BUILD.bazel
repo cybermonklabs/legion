@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "nodes",
+    srcs = ["node.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchops/nodes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/model",
+    ],
+)
