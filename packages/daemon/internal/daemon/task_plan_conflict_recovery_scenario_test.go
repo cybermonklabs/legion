@@ -292,11 +292,14 @@ func TestARunningPlanWithoutAnAttesterReturnsAMergeConflictToItsArchitectAndRetr
 		slot := typedPlanSlot(t, view(), mergerID)
 		return slot.LaunchReady || slot.Attempt != "" && slot.Attempt != merger.start.Run
 	}) {
-		t.Fatalf("the merger did not start again on pull request #%d after the added reviewer passed %s: %+v; daemon takes %v; merger claim %v",
-			pull, resolved, typedPlanSlot(t, view(), mergerID),
-			conflictRecoveryKeys(t, r.st.Pool(), `select row_to_json(l)::text from task_take_requests l where issue = $1`, r.key, nil),
-			conflictRecoveryKeys(t, r.st.Pool(), `select json_build_object('state', state, 'failure', failure, 'start_failure', last_start_failure, 'generation', generation)::text
-				from claims where issue = $1 and role = 'merger'`, r.key, nil))
+		t.Fatalf("the merger did not start again on pull request #%d after the added reviewer passed %s: ready %t, launch ready %t, attempt %s; merger takes %v; claims %v; deliveries %v; outbox %v",
+			pull, resolved, typedPlanSlot(t, view(), mergerID).Ready, typedPlanSlot(t, view(), mergerID).LaunchReady, typedPlanSlot(t, view(), mergerID).Attempt,
+			conflictRecoveryKeys(t, r.st.Pool(), `select readiness_revision || ':' || coalesce(attempt::text, '-') || ':' || refused from task_take_requests
+				where issue = $1 and task_key like 'generated/merger/%'`, r.key, nil),
+			conflictRecoveryKeys(t, r.st.Pool(), `select role || ':' || state || ':' || failure || ':' || last_start_failure from claims where issue = $1`, r.key, nil),
+			conflictRecoveryKeys(t, r.st.Pool(), `select c.role || ':' || left(p.task, 60) || ':' || (p.delivered_at is not null) || ':' || (p.confirmed_at is not null)
+				from pending_task_deliveries p join claims c on c.token = p.claim_token where c.issue = $1`, r.key, nil),
+			conflictRecoveryKeys(t, r.st.Pool(), `select kind from outbox where issue = $1`, r.key, nil))
 	}
 	again := takeAttestationTask(r, client, mergerID, claim.RoleMerger, resolved, pull)
 	t.Run("the merger retries on the same pull request", func(t *testing.T) {
