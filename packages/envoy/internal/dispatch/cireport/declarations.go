@@ -55,7 +55,8 @@ func (h held) follow(r reportAt, applies func(string) bool) held {
 	}
 	for block, tests := range h {
 		for testID, files := range tests {
-			if _, declared := next[block][testID]; !declared && !fileChanged(files, r.files, testID) {
+			sameTree := files.tree != "" && files.tree == r.files.tree
+			if _, declared := next[block][testID]; !declared && !fileChanged(files, r.files, testID) && !sameTree {
 				next.add(block, testID, files)
 			}
 		}
