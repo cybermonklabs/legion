@@ -49,7 +49,7 @@ func TestARenewedLeasePastTheFirstKeepsARunLiveAndAnEndedLeaseDoesNot(t *testing
 	for _, statement := range []string{
 		`alter table graph_nodes disable trigger interaction_guard_update`,
 		`update graph_nodes set attributes = jsonb_set(attributes, '{ends_at}', to_jsonb(now() - interval '1 minute'))
-			where kind = 'interaction' and id in ('` + renewed + `', '` + ended + `')`,
+			where kind = 'interaction' and id = '` + renewed + `'`,
 		`alter table graph_nodes enable trigger interaction_guard_update`,
 		`update going_requests set lease_ends_at = now() - interval '1 second' where id = '` + ended + `'`,
 	} {

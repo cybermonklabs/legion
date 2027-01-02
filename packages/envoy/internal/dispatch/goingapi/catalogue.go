@@ -27,7 +27,10 @@ import (
 // route gives it; People names the body members that name a person, where
 // the schema's format does not say so. Label, on a read that lists records, names the member of each
 // record that the bar shows a person choosing among them, a member of a member by both names joined
-// with a dot ("kind.id"); Of is the pattern of the path that names
+// with a dot ("kind.id"), and Content names the members of each record that are its own words (an
+// ask's question, a comment's body and its suggestion), which every change of the record compares,
+// where a label that Content does not name is a name, which only a removal of the record compares;
+// Of is the pattern of the path that names
 // one of those records ("/artifacts/{id}"), whose last placeholder a record fills from its member of
 // that name, or else from its id or its key, and Noun what such a record is called in a person's
 // words ("document"). The bar reads such a list as the person to find the record a write's path
@@ -72,6 +75,7 @@ type Declared struct {
 	Choices       map[string]Choice
 	People        []string
 	Label         string
+	Content       []string
 	Of            string
 	After         string
 	Noun          string
@@ -268,7 +272,7 @@ type Parameter struct {
 // catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
-// Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Heading, Count, Words, Example,
+// Records, Prefix, Fills, Choices, People, Label, Content, Of, Noun, Row, Heading, Count, Words, Example,
 // Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves and Unfilled are as the route declares them,
 // Records naming each read, Copied its read and Same a write by the name of its operation in the
 // catalogue, and Of a served pattern; Needs holds the arm's.
@@ -297,6 +301,7 @@ type Operation struct {
 	Choices       map[string]Choice
 	People        []string
 	Label         string
+	Content       []string
 	Of            string
 	After         string
 	Noun          string
@@ -390,6 +395,8 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 				"or takes its body from its answer and also states body members", operation.Name)
 		case (operation.Of != "" || operation.Noun != "") && (operation.Writes() || operation.Noun == "" || !strings.HasSuffix(operation.Of, "}")):
 			return Catalogue{}, fmt.Errorf("%s names the records it lists by %q and %q: a read that lists records names both a path that ends in a placeholder and a noun", operation.Name, operation.Of, operation.Noun)
+		case len(operation.Content) != 0 && operation.Of == "":
+			return Catalogue{}, fmt.Errorf("%s names the own words of the records it lists, and no path that names one of them (Of)", operation.Name)
 		case operation.After != "" && (operation.Of == "" || !slices.ContainsFunc(operation.Query, func(parameter Parameter) bool { return parameter.Name == operation.After }) ||
 			!slices.ContainsFunc(operation.Query, func(parameter Parameter) bool { return parameter.Name == "sort" })):
 			return Catalogue{}, fmt.Errorf("%s pages above a record by %q, and it lists no records by Of or takes no such query key beside sort", operation.Name, operation.After)

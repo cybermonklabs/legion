@@ -102,6 +102,9 @@
     "tool": {
       "type": "string"
     },
+    "tries": {
+      "type": "integer"
+    },
     "unchanged": {
       "type": "boolean"
     },

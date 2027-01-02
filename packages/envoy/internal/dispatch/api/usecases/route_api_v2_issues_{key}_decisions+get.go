@@ -52,7 +52,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the issue's spec, each with every link it holds, and an issue with no spec answers none; it changes neither " +
 			"document nor open_questions. " +
 			"index_owed names the documents whose block index is behind, as GET /api/v1/issues/{key}/decisions answers it. 404 ISSUE_NOT_FOUND.",
-		Going:    goingapi.Declared{Of: "/issues/{key}/decisions/{block_id}", Noun: "decision", Label: "heading"},
+		Going:    goingapi.Declared{Of: "/issues/{key}/decisions/{block_id}", Noun: "decision", Label: "heading", Content: []string{"heading"}},
 		Handler:  (&Server{Server: s}).listIssueDecisionsV2,
 		Resource: "decisions", Kind: core.KindCollectionForAPI, Key: "{block_id}",
 		Query:    apiissues.IssueDecisionsV2Query{},

@@ -474,6 +474,50 @@ test("a run that ended can be hidden, and hiding it forgets the run", async () =
   expect(keptRuns()).toHaveLength(0);
 });
 
+test("an ended run's chip takes Tab at open and then at hide; Enter on open opens its run, and Enter on hide forgets it", async () => {
+  open = showPage({ run: changeRun({ state: "done" }) });
+  await chip();
+  const user = userEvent.setup();
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByTestId("going-chip-open"));
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByTestId("going-chip-hide"));
+  await user.tab({ shift: true });
+  await user.keyboard("{Enter}");
+  expect(open.onOpen).toHaveBeenCalled();
+  expect(openRunAsked("bar")).toBe("run-1");
+  await user.tab();
+  await user.keyboard("{Enter}");
+  await waitFor(() => {
+    expect(screen.queryByTestId("going-chip")).toBeNull();
+  });
+  expect(keptRuns()).toHaveLength(0);
+});
+
+test("Enter on an ended run's hide gives the focus back to where the person was before the chip", async () => {
+  const before = document.body.insertBefore(
+    document.createElement("button"),
+    document.body.firstChild
+  );
+  before.textContent = "Elsewhere";
+  try {
+    open = showPage({ run: changeRun({ state: "done" }) });
+    await chip();
+    const user = userEvent.setup();
+    act(() => before.focus());
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByTestId("going-chip-hide"));
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.queryByTestId("going-chip")).toBeNull();
+    });
+    expect(document.activeElement).toBe(before);
+  } finally {
+    before.remove();
+  }
+});
+
 test("a run that still works cannot be hidden from the page", async () => {
   open = showPage({ run: changeRun({}) });
   await chip();

@@ -394,12 +394,13 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 					})
 					writes.Put(leaving)
 				}
+				apitest.SeedExec(t, w.Db, "make this call the row's third try", `update going_plan_rows set tries = 2 where run_id = $1::uuid`, claimed.ID)
 				step := 1
 				for _, saved := range claimed.History {
 					step = max(step, saved.Step+1)
 				}
 				_, refusal = apiMoveGoing.AgentListenerCallForTest(planner, ctx, agentwire.CallRequest{Run: claimed.ID, LeaseToken: claimed.LeaseToken, Step: step + row.Row, Call: 1,
-					Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments, Last: true})
+					Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
 				if written := strings.Contains(tc.holds(t, w, ferry), apitest.HarbourCode); written == loses {
 					t.Errorf("the target holds the secret: %t (the call answered %v), want %t", written, refusal, !loses)
 				}

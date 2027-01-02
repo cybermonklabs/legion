@@ -51,7 +51,12 @@ func (w *walkedWorld) get(_ context.Context, target string) (int, json.RawMessag
 	}
 	members := []string{"id", "key", "session_id", "address"}
 	if read.Of != "" {
-		members = append(members, strings.Trim(read.Of[strings.LastIndex(read.Of, "/")+1:], "{}"))
+		segments := strings.Split(read.Of, "/")
+		of := strings.Trim(segments[len(segments)-1], "{}")
+		if !strings.HasSuffix(read.Pattern, "}") {
+			id = walkedSegment(read, of, segments[len(segments)-2])
+		}
+		members = append(members, of)
 	}
 	answer, err := json.Marshal(w.instance(schema, "", id, members, true, 0))
 	if err != nil {
@@ -180,6 +185,28 @@ func walkedText(schema map[string]any, name string) string {
 	return "Words of the " + strings.ReplaceAll(name, "_", " ")
 }
 
+func walkedSegment(operation goingapi.Operation, name, before string) string {
+	switch {
+	case operation.Picks[name] != nil:
+		return fmt.Sprint(operation.Picks[name])
+	case name == "key" && before == "projects":
+		return "DEMO"
+	case name == "key":
+		return "DEMO-7"
+	case name == "email":
+		return "sam@d.example"
+	case name == "number":
+		return "7"
+	case name == "owner":
+		return "acme"
+	case name == "repo":
+		return "specs"
+	case name == "task":
+		return "review"
+	}
+	return walkedID
+}
+
 func (w *walkedWorld) call(operation goingapi.Operation) (goingapi.Call, error) {
 	segments := strings.Split(operation.Pattern, "/")
 	for at, segment := range segments {
@@ -187,26 +214,7 @@ func (w *walkedWorld) call(operation goingapi.Operation) (goingapi.Call, error) 
 		if !placeholder {
 			continue
 		}
-		switch name = strings.TrimSuffix(name, "}"); {
-		case operation.Picks[name] != nil:
-			segments[at] = fmt.Sprint(operation.Picks[name])
-		case name == "key" && segments[at-1] == "projects":
-			segments[at] = "DEMO"
-		case name == "key":
-			segments[at] = "DEMO-7"
-		case name == "email":
-			segments[at] = "sam@d.example"
-		case name == "number":
-			segments[at] = "7"
-		case name == "owner":
-			segments[at] = "acme"
-		case name == "repo":
-			segments[at] = "specs"
-		case name == "task":
-			segments[at] = "review"
-		default:
-			segments[at] = walkedID
-		}
+		segments[at] = walkedSegment(operation, strings.TrimSuffix(name, "}"), segments[at-1])
 	}
 	call := goingapi.Call{Method: operation.Method, Path: strings.Join(segments, "/")}
 	var schema map[string]any
@@ -296,7 +304,7 @@ func TestEveryWriteRowNamesEachRecordItNamesAndShowsNoBareID(t *testing.T) {
 	}
 	t.Logf("walked %d writes: %d rows, %d not built", walked, rows, len(unwalked))
 	for _, one := range unwalked {
-		t.Logf("not built: %s", one)
+		t.Errorf("a write builds no row: %s", one)
 	}
 }
 

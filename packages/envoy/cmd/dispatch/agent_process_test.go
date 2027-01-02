@@ -487,7 +487,7 @@ func aloneInContainer(t *testing.T) int64 {
 		t.Skipf("a kernel kill ends whatever shares the container, so this test runs only alone in a container whose memory limit is at most %d GiB, with %s=1",
 			raceContainerMost>>30, raceAloneEnv)
 	}
-	limit := memorybudget.ContainerLimit()
+	limit := containerLimit()
 	if limit <= 0 || limit > raceContainerMost {
 		t.Fatalf("%s=1 says that this test is alone in a container limited to at most %d GiB, but its memory limit is %d bytes", raceAloneEnv, raceContainerMost>>30, limit)
 	}

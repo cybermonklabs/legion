@@ -86,14 +86,14 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller core.Resolv
 		if err := goingplan.CheckVisibility(ctx, reader.Lookups, row); err != nil {
 			return nil, err
 		}
-		rows = append(rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number}, Tool: row.Tool, Arguments: row.Arguments})
+		rows = append(rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number}, Tool: row.Tool, Arguments: row.Arguments, Tries: row.Tries})
 	}
 	return a.unroutedFiledRows(ctx, run, plan, rows)
 }
 
 type goingTry struct {
-	final bool
-	named *agentwire.Error
+	final, spent bool
+	named        *agentwire.Error
 }
 
 func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted core.ResolvedCaller, try goingTry) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
@@ -267,7 +267,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	landing := goingplan.Landing{Plan: plan.Number, Row: row.Number, Step: request.Step, Call: request.Call}
 	skip := func(why string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 		landing.Answer = agentwire.CallAnswer{Status: http.StatusFailedDependency, Body: apirefusal.AgentBody(apicode.AgentRowSkipped, why)}
-		if _, err := a.finishGoingCall(ctx, request, landing, "skipped"); err != nil {
+		if _, err := a.finishGoingCall(ctx, request, landing, "skipped", false); err != nil {
 			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		return none, GoingAgentRefusal(apicode.AgentRowSkipped, "%s", why)
@@ -492,7 +492,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		code = apicode.AgentCallFailed
 	}
 	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, told), ContentType: "application/json"}
-	kept, err := a.finishGoingCall(ctx, request, landing, "failed")
+	kept, err := a.finishGoingCall(ctx, request, landing, "failed", false)
 	if err != nil {
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
@@ -618,14 +618,14 @@ type goingUnchanged struct {
 	Unchanged bool   `json:"unchanged"`
 }
 
-func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallRequest, landing goingplan.Landing, state string) (agentwire.CallAnswer, error) {
+func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallRequest, landing goingplan.Landing, state string, unsent bool) (agentwire.CallAnswer, error) {
 	var none agentwire.CallAnswer
 	tx, err := a.S.Begin(ctx)
 	if err != nil {
 		return none, err
 	}
 	defer tx.Rollback(ctx)
-	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); errors.Is(err, pgx.ErrNoRows) {
+	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); errors.Is(err, pgx.ErrNoRows) && !unsent {
 		return a.keepEndedRunLanding(ctx, tx, req, landing, state)
 	} else if err != nil {
 		return none, err
@@ -639,14 +639,28 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 			return l.Answer, nil
 		}
 	}
-	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
+	failing := state == "failed"
+	if unsent {
+		approved, err := goingplan.RowApproved(ctx, tx, req.Run, landing.Plan, landing.Row)
+		if err != nil {
+			return none, err
+		}
+		if !approved {
+			landing.Answer = agentwire.CallAnswer{Status: http.StatusAccepted, ContentType: "application/json",
+				Body: apirefusal.AgentBody(apicode.AgentCallUnknown, goingRowUnknownWords)}
+			state = "unknown"
+		} else {
+			landing.Answer, state = a.unmadeCallOutcome(ctx, tx, req, landing.Answer)
+		}
+	}
+	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil && !(failing && refusal.HasCode(apicode.AgentSignInUnavailable)) {
 		return none, refusal
 	}
 	lease, err := goingrun.ReadLease(ctx, tx, req.Run, req.LeaseToken)
 	if err != nil {
 		return none, err
 	}
-	if err := Of(a.S).confirmGoingApproval(ctx, tx, req.Run, landing.Plan, lease.Login); err != nil {
+	if err := Of(a.S).confirmGoingApproval(ctx, tx, req.Run, landing.Plan, lease.Login); err != nil && !(failing && errors.Is(err, identity.ErrSignInUnavailable)) {
 		return none, err
 	}
 	if err := goingplan.KeepLanding(ctx, tx, req.Run, landing, state); err != nil {
@@ -697,11 +711,22 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
 		return Of(a.S).GoingWorkerError(agentwire.CallCall, req.Run, err)
 	}
-	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
+	caller, refusal := a.authorizeCallOn(ctx, tx, req, true)
+	if refusal != nil {
 		return refusal
 	}
 	plan.State = "waiting"
 	plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
+	if review := plan.Rows[index].Review; review != nil && review.Outcome == goingplan.ReviewPassed {
+		reason, err := Of(a.S).autoReviewHolds(ctx, tx, plan.Rows[index], model.CanonicalLogin(caller.Actor.ID))
+		if err != nil {
+			return Of(a.S).GoingWorkerError(agentwire.CallCall, req.Run, err)
+		}
+		if reason != "" {
+			waits := reviewWaits(reason)
+			plan.Rows[index].Review = &waits
+		}
+	}
 	plan.Version, err = goingplan.Version(plan)
 	if err == nil {
 		err = goingplan.UpdateReview(ctx, tx, plan)

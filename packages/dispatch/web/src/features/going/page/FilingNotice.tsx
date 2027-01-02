@@ -1,10 +1,12 @@
-import { Button } from "@legion/design/ui";
-import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { Button, IconButton } from "@legion/design/ui";
+import { type ReactNode, type RefObject, useEffect, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { refusedOutright } from "../../../api/client";
+import { ARM_ON_PRESS } from "../../../components/focus-place";
+import { usePanelFocusReturn } from "../../../components/panel-focus-return";
 import { newSendKey } from "../../../lib/send-key";
 import { textPrimaryOnSurface } from "../../../theme/classes";
-import { borderDefault, surfaceBg, textMutedOnSurface } from "../../../theme/shell-classes";
+import { borderDefault, surfaceBg } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import {
   filedIssue,
@@ -40,9 +42,11 @@ function filedWords(issue: string, notes: readonly string[]): string {
 
 function Notice({
   filing,
+  place,
   speak,
 }: {
   readonly filing: Filing;
+  readonly place: RefObject<HTMLDivElement | null>;
   readonly speak: (words: string) => void;
 }): ReactNode {
   const navigate = useNavigate();
@@ -98,7 +102,14 @@ function Notice({
   }
   if (waiting) {
     return (
-      <div className={CARD} data-filing="waiting" data-testid="going-filing" {...hold}>
+      <div
+        className={CARD}
+        data-filing="waiting"
+        data-testid="going-filing"
+        {...hold}
+        {...ARM_ON_PRESS}
+        ref={place}
+      >
         <span className="min-w-0 flex-1">{said}</span>
         <Button
           onClick={() => {
@@ -123,7 +134,13 @@ function Notice({
   }
   if (!filed) {
     return (
-      <div className={CARD} data-filing="failed" data-testid="going-filing">
+      <div
+        className={CARD}
+        data-filing="failed"
+        data-testid="going-filing"
+        {...ARM_ON_PRESS}
+        ref={place}
+      >
         <span className="min-w-0 flex-1">{said}</span>
         <Button
           onClick={() => {
@@ -155,19 +172,19 @@ function Notice({
         >
           Try again
         </Button>
-        <button
-          aria-label="Hide this notice"
-          className={`-m-1 min-h-8 rounded px-2 ${textMutedOnSurface}`}
-          onClick={forget}
-          type="button"
-        >
-          ×
-        </button>
+        <IconButton icon="close" label="Hide this notice" onClick={forget} />
       </div>
     );
   }
   return (
-    <div className={CARD} data-filing="filed" data-testid="going-filing" {...hold}>
+    <div
+      className={CARD}
+      data-filing="filed"
+      data-testid="going-filing"
+      {...hold}
+      {...ARM_ON_PRESS}
+      ref={place}
+    >
       <span className="min-w-0 flex-1">{said}</span>
       {undone ? null : (
         <Button
@@ -192,6 +209,7 @@ function Notice({
 export function FilingNotice({ barOpen }: { readonly barOpen: boolean }): ReactNode {
   const filing = useSyncExternalStore(subscribeFiling, keptFiling);
   const [spoken, setSpoken] = useState("");
+  const place = usePanelFocusReturn<HTMLDivElement>();
   if (filing === undefined && spoken !== "") setSpoken("");
   return (
     <>
@@ -199,7 +217,7 @@ export function FilingNotice({ barOpen }: { readonly barOpen: boolean }): ReactN
         {spoken}
       </p>
       {filing === undefined || barOpen ? null : (
-        <Notice filing={filing} key={filing.run} speak={setSpoken} />
+        <Notice filing={filing} key={filing.run} place={place} speak={setSpoken} />
       )}
     </>
   );

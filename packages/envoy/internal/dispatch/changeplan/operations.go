@@ -15,8 +15,6 @@ import (
 )
 
 const (
-	noWrite       = "none"
-	noRoute       = "none"
 	documentText  = "text of a document"
 	maxWrites     = 4
 	nothingMargin = 1.5
@@ -70,31 +68,6 @@ const changeQuestion = "Count the changes in Dispatch that `request` asks the as
 
 const fewerChanges = "None: `request` asks for fewer than %d changes."
 
-// ChooseOperations is the names of the catalogue's write operations that request asks for, in the
-// order chosen, and none when it asks for no write. Typed judgments choose them, against the request
-// and the page it was typed on, from one choice that holds every write of the catalogue and an
-// explicit answer that the words ask for none. Each write is offered as what it does to which kind
-// of record, the first sentence of its route's description, and an example of words that ask for
-// it. Every write that changes a document's text is one option, and code chooses which of them
-// plans the change. A write whose route names another that makes its change is offered only for
-// the members it alone carries, and the other write's offer names the changes it makes for it;
-// when such a write is chosen, a further call asks whether the words ask for one of those members,
-// and the other write stands in for it when they do not. The words ask for no write when the
-// answer that there is none, taken one and a half times, is more likely than every write
-// together; otherwise the most likely write is the first, so that near writes which share the
-// likelihood do not lose to none. A second call shows the write chosen for the first change and
-// asks, for each change up to the fourth, which write makes it, among every write and the answer
-// that there is no such change; these questions do not wait on each other's answers. Each change
-// is read by the rule of the first: it is kept unless the answer that there is no such change,
-// taken one and a half times, is more likely than every write together, also after an earlier
-// change that answered there is none, since the questions are asked apart and one can miss a
-// change another finds. A write chosen for an earlier change may make a later one too, and is
-// then not chosen twice.
-func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
-	chosen, _, err := chooseWrites(ctx, source, request, catalogue)
-	return chosen, err
-}
-
 func chooseWrites(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, []string, error) {
 	c, err := newChooser(ctx, source, request, catalogue)
 	if err != nil || len(c.writes) == 0 {
@@ -127,7 +100,7 @@ type chooser struct {
 
 func (c chooser) choose() ([]string, []string, error) {
 	found, err := c.decide(map[string]agentloop.Question{
-		"route": c.choice(c.options(nil, noWrite, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
+		"route": c.choice(c.options(nil, none, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -139,7 +112,7 @@ func (c chooser) choose() ([]string, []string, error) {
 	changes := []string{route}
 	questions := map[string]agentloop.Question{}
 	for number := 2; number <= maxWrites; number++ {
-		questions[changeID(number)] = c.choice(c.options(changes, noRoute, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
+		questions[changeID(number)] = c.choice(c.options(changes, none, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
 	}
 	later, err := c.decide(questions)
 	if err != nil {
@@ -273,9 +246,9 @@ func (c chooser) inOrder(options map[string]string) json.RawMessage {
 		switch {
 		case a == b:
 			return 0
-		case a == noWrite:
+		case a == none:
 			return -1
-		case b == noWrite:
+		case b == none:
 			return 1
 		}
 		return strings.Compare(a, b)
@@ -491,7 +464,7 @@ func chosenLikelihood(answer agentloop.Decision) float64 {
 
 func chosenWrite(answer agentloop.Decision) string {
 	best, writes := bestWrite(answer)
-	if best == "" || answer.Probabilities[noWrite]*nothingMargin > writes {
+	if best == "" || answer.Probabilities[none]*nothingMargin > writes {
 		return ""
 	}
 	return best
@@ -499,14 +472,14 @@ func chosenWrite(answer agentloop.Decision) string {
 
 func bestWrite(answer agentloop.Decision) (string, float64) {
 	if len(answer.Probabilities) == 0 {
-		if answer.Choice == noWrite {
+		if answer.Choice == none {
 			return "", 0
 		}
 		return answer.Choice, answer.Confidence
 	}
 	best, writes := "", 0.0
 	for _, name := range slices.Sorted(maps.Keys(answer.Probabilities)) {
-		if name == noWrite {
+		if name == none {
 			continue
 		}
 		writes += answer.Probabilities[name]

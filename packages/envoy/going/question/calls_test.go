@@ -59,6 +59,7 @@ func TestAFastQuestionWritesItsAnswerWithinItsCalls(t *testing.T) {
 		{name: "the web", request: Request{Words: "when is high tide at the ferry harbour"}, run: func() *fakeRun {
 			run := ferryRun("High tide is at 14:20, per [the harbour's tide page](1).")
 			run.yes = map[string]bool{askWebSearch: true}
+			run.picks = map[string]string{meantPrefix + "FERRY": meantPublic}
 			run.outside = map[string]string{"web_search when is high tide at the ferry harbour": harbourResults}
 			return run
 		}},
@@ -82,12 +83,12 @@ func TestAFastQuestionWritesItsAnswerWithinItsCalls(t *testing.T) {
 				run.records = []string{"FERRY", "P1"}
 				return run
 			}},
-		{name: "general knowledge and records that the first decision says need the web", request: Request{Words: "what is a timetable, and how many sailings does FERRY-7 plan"},
+		{name: "general knowledge and records that the first decision says need the web", request: Request{Words: "what is a timetable, and how many sailings are planned a day"},
 			unsaid: doOutside, searched: true, run: func() *fakeRun {
 				run := ferryRun("A timetable lists when each trip leaves, often 2 or 3 times a day. [FERRY-7](1) plans 3 sailings a day. It is P1.")
 				run.yes = map[string]bool{aspectGeneral: true, aspectRecords: true, aspectDiscussion: true, aspectWeb: true}
 				run.records = []string{"FERRY", "P1"}
-				run.outside = map[string]string{"web_search what is a timetable, and how many sailings does FERRY-7 plan": `{"results":[]}`}
+				run.outside = map[string]string{"web_search what is a timetable, and how many sailings are planned a day": `{"results":[]}`}
 				return run
 			}},
 	}

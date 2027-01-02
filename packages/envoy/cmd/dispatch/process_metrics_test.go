@@ -260,9 +260,21 @@ func commandBarRunState(t *testing.T, process *dispatchProcess, id string) strin
 	return run.State
 }
 
+func containerLimit() int64 {
+	read, err := os.ReadFile("/sys/fs/cgroup/memory.max")
+	if err != nil {
+		return 0
+	}
+	limit, err := strconv.ParseInt(strings.TrimSpace(string(read)), 10, 64)
+	if err != nil || limit <= 0 {
+		return 0
+	}
+	return limit
+}
+
 func containerGoLimit(t *testing.T) float64 {
 	t.Helper()
-	container := memorybudget.ContainerLimit()
+	container := containerLimit()
 	if container <= 0 {
 		t.Logf("this container holds no memory limit (/sys/fs/cgroup/memory.max), so the Go limit checked is Go's own none")
 		return math.MaxInt64

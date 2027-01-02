@@ -136,7 +136,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 		})
 		testserver.GoingWritesOf(w.Server).Put(stopping)
 		agent, first := testserver.AgentOf(w.Server, process)
-		agent.Instance, agent.RowTime = "first-owner", time.Hour
+		agent.Instance = "first-owner"
 		claim, refusal := apiMoveGoing.AgentListenerClaimForTest(first, process, agentwire.ClaimRequest{Instance: agent.Instance})
 		if refusal != nil || claim.Run == nil {
 			t.Fatalf("the first planner claims the approved run: %+v, %v", claim.Run, refusal)

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -56,6 +56,29 @@ test("a waiting plan's header is a sentence of its rows with the server's summar
     expect(
       screen.getByRole("radiogroup", { name: "Approvals for this conversation" })
     ).toBeTruthy();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Enter on the plan's approval mode opens its setting, and Escape closes the setting, leaves the plan open and puts the focus on the setting's own control", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    const mode = within(header()).getByRole("button", { name: "Approval: Ask" });
+    act(() => mode.focus());
+    await bar.user.keyboard("{Enter}");
+    expect(
+      screen.getByRole("radiogroup", { name: "Approvals for this conversation" })
+    ).toBeTruthy();
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Approvals for this conversation" })
+    ).toBeNull();
+    expect(plan()).toBeTruthy();
+    expect(document.activeElement?.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(document.activeElement?.textContent).toContain("Approvals: Ask");
   } finally {
     bar.restore();
   }

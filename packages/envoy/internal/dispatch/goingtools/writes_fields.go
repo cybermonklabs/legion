@@ -33,10 +33,6 @@ type fieldWrite struct {
 	unplanned []Route
 }
 
-func (write fieldWrite) tool(spec toolspec.DispatchTool) Tool {
-	return Tool{Spec: spec, Routes: write.routes, Class: write.class}
-}
-
 var endedCloseMembers = func() map[string]Member {
 	members := map[string]Member{"expected_sequence": {To: "expected_revision"}}
 	for _, spec := range toolspec.DispatchTools {

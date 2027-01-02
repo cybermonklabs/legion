@@ -44,6 +44,7 @@ go_test(
         "going_link_words_test.go",
         "going_new_issue_test.go",
         "going_plan_already_so_test.go",
+        "going_plan_before_walk_test.go",
         "going_plan_call_made_test.go",
         "going_plan_call_stop_test.go",
         "going_plan_caller_test.go",

@@ -201,7 +201,7 @@ func (a *AgentListener) unroutedFiledRows(ctx context.Context, run string, plan 
 		if slices.ContainsFunc(rows, func(pending agentwire.PlanRun) bool { return pending.Row == row.Number }) {
 			return rows, nil
 		}
-		return append(rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number}, Tool: row.Tool, Arguments: row.Arguments}), nil
+		return append(rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number}, Tool: row.Tool, Arguments: row.Arguments, Tries: row.Tries}), nil
 	}
 	return rows, nil
 }

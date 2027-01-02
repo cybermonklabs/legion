@@ -275,7 +275,7 @@ func (r *catalogueReader) Projects() ([]string, bool) {
 	for at, project := range r.a.projects {
 		projects[at] = strings.TrimSpace(project.Key + " " + project.Name)
 	}
-	return projects, r.a.projectsRead.whole && !r.a.projectsRead.moved && !r.a.projectsRead.unread
+	return projects, r.a.projectsWhole()
 }
 
 // Read makes a read that settles a value of the read chosen, and keeps one read of the bound for
