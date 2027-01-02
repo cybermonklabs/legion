@@ -50,13 +50,13 @@ func TestARetroOfAClosedIssueWhoseStartAPauseCutShortStartsAgainWhenTheEndLandsA
 	if c := r.machine.Claim(); !supervise.ClaimOver(&c) {
 		t.Fatalf("the premise: the implementer of the done %s is %s with over %t, want it queued and over", pauseIssue, c.State, c.Over)
 	}
-	if err := r.machine.StartTaskProcess(r.ctx, "", supervise.EndsWithIssue, nil); err == nil || r.launches() != 0 {
+	if err := r.machine.StartTaskProcess(r.ctx, "", false, supervise.EndsWithIssue, nil); err == nil || r.launches() != 0 {
 		t.Fatalf("the control: a start that ends with the issue answered %v after %d launch(es); want it refused before the runtime, since the claim is over",
 			err, r.launches())
 	}
 
 	started := make(chan error, 1)
-	go func() { started <- r.machine.StartTaskProcess(r.ctx, "", retro, nil) }()
+	go func() { started <- r.machine.StartTaskProcess(r.ctx, "", false, retro, nil) }()
 	var early error
 	answered := false
 	reached := testwait.Holds(pauseWakeWait, testwait.Poll, func() bool {
@@ -128,11 +128,11 @@ func TestARetroOfAClosedIssueWhoseStartAPauseCutShortStartsAgainWhenTheEndLandsA
 		t.Fatalf("after the end the implementer is %s with over %t and process %+v; want it queued and over again, as the done issue's claim",
 			c.State, c.Over, c.Locator)
 	}
-	if err := r.machine.StartTaskProcess(r.ctx, "", supervise.EndsWithIssue, nil); err == nil || r.launches() != 1 {
+	if err := r.machine.StartTaskProcess(r.ctx, "", false, supervise.EndsWithIssue, nil); err == nil || r.launches() != 1 {
 		t.Fatalf("the control: after the end a start that ends with the issue answered %v after %d launch(es); want it refused, since the claim is over",
 			err, r.launches())
 	}
-	if err := r.machine.StartTaskProcess(r.ctx, "", retro, nil); err != nil {
+	if err := r.machine.StartTaskProcess(r.ctx, "", false, retro, nil); err != nil {
 		t.Fatalf("the roster's start of the retro after the end answered %v, want it started\nlog:\n%s", err, r.logs.String())
 	}
 	if n := r.launches(); n != 2 {

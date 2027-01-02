@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
@@ -298,6 +299,13 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 	if err != nil {
 		return nil, err
 	}
+	if typ == reflect.TypeFor[apiissues.PatchIssueV2Input]() {
+		if json.Unmarshal(data, &decoded.Members) == nil {
+			if err := apiissues.RefuseIssuePartSiblings(decoded.Members); err != nil {
+				return nil, err
+			}
+		}
+	}
 	value := reflect.New(typ)
 	read, err := core.DecodeJSONValue(bytes.NewReader(data), value.Interface(), d.tooLarge)
 	if err == nil && !d.TextChecked {
@@ -313,8 +321,10 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 		}
 		return nil, err
 	}
-	if err := json.Unmarshal(data, &decoded.Members); err != nil {
-		return nil, core.InvalidJSONBody(err)
+	if decoded.Members == nil {
+		if err := json.Unmarshal(data, &decoded.Members); err != nil {
+			return nil, core.InvalidJSONBody(err)
+		}
 	}
 	decoded.Raw = data
 	decoded.Body = value.Elem().Interface()
