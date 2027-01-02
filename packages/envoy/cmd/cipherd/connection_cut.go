@@ -44,9 +44,6 @@ const (
 
 	kindUnknown = "kind_unknown"
 
-	endsPoolSize       = 3
-	connectionsOfALook = 1
-
 	cutSignedIn = "broker: the login that cuts NATS connections signed in"
 	cutUnnamed  = "broker: the login that cuts NATS connections signed in at a server that the setting does not name, so no connection is cut there and no end counts as done"
 	cutOfOne    = "broker: cut a NATS connection"

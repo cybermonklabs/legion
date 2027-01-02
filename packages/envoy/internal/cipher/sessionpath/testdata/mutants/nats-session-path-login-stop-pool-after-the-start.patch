@@ -3,26 +3,17 @@
 # must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub-before-its-first-sign-in
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -272,17 +272,17 @@
+@@ -263,12 +263,12 @@
+ 	fatal(err)
+ 	defer login.Close()
+ 	holdPool := login.Database.Pool
++	fatal(login.Database.Start(ctx))
+ 	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
+ 		holdPool, err = login.Database.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Database.Schema}.PrepareRead)
  		fatal(err)
- 		defer pathPool.Close()
+ 		defer holdPool.Close()
  	}
--	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
--		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
--		fatal(err)
--		defer holdPool.Close()
--	}
- 	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
- 		endsPool, err = login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
- 		fatal(err)
- 		defer endsPool.Close()
- 	}
- 	fatal(login.Start(ctx))
-+	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
-+		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
-+		fatal(err)
-+		defer holdPool.Close()
-+	}
+-	fatal(login.Database.Start(ctx))
  	holdFloor := &signedrecord.Floor{}
  	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
  	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example

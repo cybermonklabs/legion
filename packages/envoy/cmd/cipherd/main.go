@@ -45,7 +45,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -85,7 +84,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // buildCommit is the legion commit this binary was built from. The image build stamps it
@@ -261,27 +259,16 @@ func main() {
 	fatal(err)
 	fatal(st.Migrate(ctx))
 	registry := metrics.New()
-	natsMetrics := natscallout.NewMetrics(registry)
-	login, err := natslogin.OpenDatabase(ctx, cfg.NATS, st, natsMetrics)
+	login, err := natslogin.Open(ctx, natslogin.Options{NATS: cfg.NATS, Fallback: st, Registry: registry, Log: slog.Default(), Program: "cipher"})
 	fatal(err)
 	defer login.Close()
-	pathPool, holdPool, endsPool := login.Pool, login.Pool, login.Pool
-	if cfg.NATS.Enabled() {
-		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, natslogin.PrepareSignIn(login.Schema))
-		fatal(err)
-		defer pathPool.Close()
-	}
+	holdPool := login.Database.Pool
 	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
-		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
+		holdPool, err = login.Database.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Database.Schema}.PrepareRead)
 		fatal(err)
 		defer holdPool.Close()
 	}
-	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
-		endsPool, err = login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
-		fatal(err)
-		defer endsPool.Close()
-	}
-	fatal(login.Start(ctx))
+	fatal(login.Database.Start(ctx))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
 	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example
@@ -300,7 +287,7 @@ func main() {
 	secretStore := opened.Store
 	slog.Info("secret store", "store", storeBackend.Name(), "credentials", opened.Credentials)
 	fatal(personContainersRefusal(cfg.PersonContainers, storeBackend.Name(), opened.Writer, profiles.Kinds()))
-	logUnusableStoredSessions(ctx, st.Pool, login.Pool, login.Ready(), registry, slog.Default())
+	logUnusableStoredSessions(ctx, st.Pool, login.Database.Pool, login.Database.Ready(), registry, slog.Default())
 	projectClient := projectAccessClient(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
 	var projectRepositories api.ProjectRepositoriesReader
 	if client := projectRepositoriesClient(cfg.ProjectRepositoriesURL, cfg.ProjectRepositoriesTokenFile); client != nil {
@@ -461,10 +448,7 @@ func main() {
 	}
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
-	paths := natslogin.NewPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
-	paths.Store.PoolReadsByKey = pathPool != login.Pool
-	paths.Log()
-	natslogin.WatchPool(registry, pathPool, login.Pool)
+	login.Paths.Log()
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
 		AccessLifetime:  time.Duration(cfg.AccessTokenSeconds) * time.Second,
@@ -475,7 +459,7 @@ func main() {
 		Approve:          approveSettings,
 		DispatchSignIn:   cfg.DispatchSignIn,
 		IntrospectionNow: introspectionNow,
-		Paths:            pathsInTokens(paths),
+		Paths:            pathsInTokens(login.Paths),
 	}, oauthStore)
 	fatal(err)
 	if provider.DeviceGrant() {
@@ -517,7 +501,7 @@ func main() {
 	fatal(settingsfields.Merge(settingsFields, identities.SettingsFields))
 	detached := &api.Detached{}
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
-	introspect := natsIntrospect(provider, natsMetrics)
+	introspect := natsIntrospect(provider, login.Metrics)
 	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock, Groups: followGroupSet(serving, st, registry),
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
@@ -541,10 +525,10 @@ func main() {
 				slog.Warn("broker: the other pods were not told to reread a secret", "secret", name, "error", err)
 			}
 		},
-		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
-		NATSEnds:     endRoutes(cfg.NATS, login),
-		NATSLogin:    &api.NATSLogin{Introspect: introspect, Database: login.KnownID},
-		SessionPaths: pathRoutes(cfg, paths, natsTokens),
+		NATSHold:     holdRoutes(cfg, login.Database, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
+		NATSEnds:     endRoutes(cfg.NATS, login.Database),
+		NATSLogin:    &api.NATSLogin{Introspect: introspect, Database: login.Database.KnownID},
+		SessionPaths: pathRoutes(cfg, login.Paths, natsTokens),
 	}
 	deps.OrdinaryGrades = newOrdinaryGradeService(cfg.OrdinaryGrades, st, secretStore, cfg.Secrets.Prefix(),
 		newGitHubApp(cfg, retry, kms), &http.Client{Timeout: ordinaryGradeProviderTimeout})
@@ -627,22 +611,13 @@ func main() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
-		deps := natscallout.Deps{
-			Introspect: introspect, ServiceToken: natsTokens.Verify,
-			DaemonProjects: identities.Registry.ProjectsForAccount,
-			Paths:          paths.AtTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.HoldList, Label: login.Label,
-			Log: slog.Default(), Metrics: natsMetrics,
-			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
-			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
-			Program:             "cipher",
-		}
+		deps := login.Deps(identities, introspect)
 		if cfg.NATS.HoldRead {
-			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
+			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Database.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
 		startCut := func() {}
 		if cfg.NATS.ServerNames != nil {
-			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(endsPoolSize - connectionsOfALook)
-			cut, err := newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
+			cut, err := newConnectionCut(cfg.NATS, login.Database, login.Ends, oauthStore, registry)
 			fatal(err)
 			startCut = func() { cut.run(ctx) }
 			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(slices.Concat(cfg.NATS.ServerNames, cfg.NATS.NativeServerNames), ","))
@@ -650,8 +625,7 @@ func main() {
 			slog.Info("NATS connection cut", "state", "off",
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
-		deps.LetsIn = cfg.NATS.PathsLetIn
-		fatal(callout.Start(ctx, cfg.NATS, deps, startCut, fatal))
+		fatal(callout.Start(ctx, login, deps, startCut, fatal))
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
@@ -686,7 +660,7 @@ func main() {
 		fatal(err)
 	}
 	go sweeper.Run(ctx)
-	go paths.Sweep(ctx, sweeper.Interval)
+	go login.Paths.Sweep(ctx, sweeper.Interval)
 	close(serveStarted)
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)
