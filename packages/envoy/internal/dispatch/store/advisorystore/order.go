@@ -26,7 +26,10 @@ package advisorystore
 // owed index job, the migration run's shared-key session, the index builds of a release before that
 // job and the ClickHouse migration runner take their lock with no other; the meaning vector index
 // build only tries its lock, and holds it while it takes a project's owner lock to record a graph's
-// first try; a step of
+// first try; the lock of a
+// document's rows in document_words comes after the document's room, since a removal takes it last,
+// in the trigger of its versions, and the step that stores those rows takes no other lock but the
+// lease of the first fill, before it; a step of
 // a meaning vector partition only tries the partition attach's lock, and the step that attaches takes
 // the project's owner lock before it; the kept backlink counts' worker tries the expansion's key, or the
 // keys of the asks it
@@ -105,8 +108,6 @@ package advisorystore
 // of them take turns before either commits, or takes no priority members' lock, as the embed
 // worker, the passes over the vectors and the block index's window arm (docs' windowItem and
 // windowDocument) do.
-// This package's README.md states it between its order markers
-// (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
 	DutyLease.Name,
 	Migration.Name,
@@ -140,6 +141,7 @@ var Order = []string{
 	IssueRank.Name,
 	ProjectCopies.Name,
 	DocumentRoom.Name,
+	DocumentWords.Name,
 	SpecTerms.Name,
 	PriorityRank.Name,
 	SlackChannels.Name,
