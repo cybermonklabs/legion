@@ -104,12 +104,13 @@ func TestAParkedRootWaitsForItsPersonsTodoAndItsNextArchitectGetsTheKeptAnswer(t
 	for _, root := range roots {
 		before := parkedStoryIssue(t, r, root.key)
 		code, body := p.provenAs(controller, http.MethodPatch, "/api/v2/issues/"+root.key, map[string]any{"status": "todo", "expected_sequence": before.LastSeq})
-		moved := parkedStoryNewest(t, r, root.key, "issue.updated")
-		if code != http.StatusOK || moved.Seq <= before.LastSeq || moved.Actor != (scratchActor{Kind: "session", ID: controller}) || moved.status() != "todo" {
-			t.Fatalf("premise: the controller's todo on the stopped %s = %d %s, newest move %+v; want Dispatch to take it in the controller's name",
-				root.key, code, answerNote(body), moved)
+		if code < 400 || code > 499 {
+			t.Fatalf("the controller's todo on the stopped %s = %d %s, want Dispatch to refuse it with a 4xx", root.key, code, answerNote(body))
 		}
-		root.shown = "todo"
+		if after := parkedStoryIssue(t, r, root.key); after.LastSeq != before.LastSeq {
+			t.Fatalf("the controller's refused todo on the stopped %s moved its Dispatch sequence from %d to %d, want no new event",
+				root.key, before.LastSeq, after.LastSeq)
+		}
 	}
 	parkedStoryStill(t, r, roots, "the controller's todo")
 
@@ -126,7 +127,6 @@ func TestAParkedRootWaitsForItsPersonsTodoAndItsNextArchitectGetsTheKeptAnswer(t
 	}
 
 	for _, root := range roots {
-		r.person(http.MethodPatch, "/api/v1/issues/"+root.key, map[string]any{"status": root.parked}, http.StatusOK, nil)
 		r.person(http.MethodPatch, "/api/v1/issues/"+root.key, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	}
 	for _, root := range roots {
