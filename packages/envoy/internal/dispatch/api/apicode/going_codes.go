@@ -11,7 +11,7 @@ var (
 	// of one shared token apart, so such a run would be readable by nobody - the model called,
 	// the deployment's paced quota spent, and every reader of it answered 404. It is refused
 	// where that is cheap and plain, before anything is recorded.
-	GoingAskerNamesNobody = both("GOING_ASKER_NAMES_NOBODY", http.StatusForbidden, "The credential names nobody, such as the deployment's shared token, so the run it asked for would be nobody's to read. Ask under a credential that names a session, a person or a workload.")
+	GoingAskerNamesNobody = both("GOING_ASKER_NAMES_NOBODY", http.StatusForbidden, "The credential names nobody, such as the deployment's shared token, so the run it asked for would be nobody's to read. Ask under a credential that names an agent, a person or a workload.")
 	GoingInput            = both("GOING_INPUT", http.StatusBadRequest, "The question or run is invalid: for example its words are blank, context.issue is not an issue key, context.path or context.block is too long, or a run's kind, level or line is not one the route takes.")
 	// GoingRequestNotFound is the one answer an answer run's stream gives for every run a caller
 	// may not read: a run the record does not hold, an id that is not a uuid, and a run that is

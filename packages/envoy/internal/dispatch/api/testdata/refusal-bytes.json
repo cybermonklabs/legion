@@ -7,7 +7,7 @@
         "\u003c/api/v2/agents/6aa5f170-2fe7-4444-a65a-01da43530be1/interrupts\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"AGENT_NO_ANSWER\",\"error\":\"no session is listening for the stop request\",\"cause\":\"no_responder\"}\n"
+    "body": "{\"code\":\"AGENT_NO_ANSWER\",\"error\":\"no agent is listening for the stop request\",\"cause\":\"no_responder\"}\n"
   },
   "v1/agents-envoy-unavailable": {
     "status": 503,
@@ -1016,7 +1016,7 @@
     "headers": {
       "Link": ["\u003c/api/v2/messages/{id}/replies\u003e; rel=\"successor-version\""]
     },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds role:golden-reviewer, so Dispatch cannot tell whether this session may answer this delivery\"}\n",
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds role:golden-reviewer, so Dispatch cannot tell whether this agent may answer this delivery\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
@@ -1028,7 +1028,7 @@
     "headers": {
       "Link": ["\u003c/api/v2/messages/{id}/replies\u003e; rel=\"successor-version\""]
     },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say which sessions replaced the one this delivery went to, so Dispatch cannot tell whether this session may answer it\"}\n",
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say which agents replaced the one this delivery went to, so Dispatch cannot tell whether this agent may answer it\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
@@ -1213,7 +1213,7 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_no_answer\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"no session is listening for the stop request\",\"code\":\"AGENT_NO_ANSWER\",\"error\":\"no session is listening for the stop request\",\"cause\":\"no_responder\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_no_answer\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"no agent is listening for the stop request\",\"code\":\"AGENT_NO_ANSWER\",\"error\":\"no agent is listening for the stop request\",\"cause\":\"no_responder\"}\n"
   },
   "v2/ambiguous-target": {
     "status": 409,

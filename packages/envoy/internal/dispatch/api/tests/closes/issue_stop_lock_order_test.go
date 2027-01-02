@@ -213,7 +213,7 @@ func TestACloseRefusesAWaitingIssueAddedWhileItWaitsForItsLocks(t *testing.T) {
 		t.Fatalf("release the row of %s: %v", blocker, err)
 	}
 	refused := apitest.AwaitResponse(t, responses)
-	want := "the issues that wait for " + blocker + " changed"
+	want := "the issues that need " + blocker + " changed"
 	if refused.Code != http.StatusConflict || apitest.RefusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() ||
 		!strings.Contains(refused.Body.String(), want) {
 		t.Fatalf("close %s after %s began to wait for it: HTTP %d %s, want 409 PARENT_CONTENDED naming %q", blocker, waiting, refused.Code, refused.Body, want)

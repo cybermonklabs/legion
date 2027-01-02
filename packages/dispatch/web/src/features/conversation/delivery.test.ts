@@ -36,7 +36,7 @@ test("every failed attempt that was tried says that a Retry is a new request, an
   expect(failureGuidance({ state: "failed" })).toBe(retryGuidance);
   expect(failureGuidance({ neverTried: true, state: "failed" })).toBeUndefined();
   expect(failureGuidance({ answeredWithError: true, state: "failed" })).toBe(
-    `The session answered with an error. ${retryGuidance}`
+    `The agent answered with an error. ${retryGuidance}`
   );
   for (const state of ["pending", "sent", "queued"] as const) {
     expect(failureGuidance({ state })).toBeUndefined();

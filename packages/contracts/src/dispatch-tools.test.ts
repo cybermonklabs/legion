@@ -1168,7 +1168,7 @@ describe("dispatchToolSpecs", () => {
     );
     expect(refusal("dispatch_read", { issue: "DSP-1", comment: "c" })).toBe(READ_COMMENT_RULE);
     expect(refusal("dispatch_read", {})).toBe(
-      "Use issue, project or ref. A project alone lists its documents. To select one, add artifact."
+      "Use issue, project or ref. A project alone lists the artifacts that no issue holds. To select one, add artifact."
     );
   });
 

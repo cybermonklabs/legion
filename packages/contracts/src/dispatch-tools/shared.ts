@@ -772,7 +772,7 @@ const messageValidation: NonNullable<DispatchToolSpec["validation"]> = {
 
 const readOwner = documentOwnerValidation(false);
 const READ_OWNER_RULE =
-  "Use issue, project or ref. A project alone lists its documents. To select one, add artifact.";
+  "Use issue, project or ref. A project alone lists the artifacts that no issue holds. To select one, add artifact.";
 const READ_MESSAGE_RULE =
   "Use message without issue, project, artifact, ref or comment to read a conversation.";
 const READ_COMMENT_RULE =

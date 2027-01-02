@@ -31,7 +31,7 @@ const (
 	MayHaveArrivedAdvice = "An agent that held this role may have received it and acted on it. " + lookFirst
 
 	lookFirst = "Check whether the work is done before you ask for it again."
-	sendAgain = "To deliver it, find the session that should hold this role, and send it the work again."
+	sendAgain = "To deliver it, find the agent that should hold this role, and send it the work again."
 	inTheLog  = "The details are in the server's log."
 )
 

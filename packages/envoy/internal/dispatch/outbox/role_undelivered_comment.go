@@ -37,7 +37,7 @@ func endedInOwnWords(why string) tellCopy {
 func endedAfterEveryKeep(doubt bool, _ string) rolesend.Account {
 	why := keptForEveryTry
 	if !doubt {
-		why += ", and no session took it"
+		why += ", and no agent took it"
 	}
 	known := rolesend.TellCopy(doubt, why)
 	known.Own = true

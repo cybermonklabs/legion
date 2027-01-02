@@ -1852,25 +1852,25 @@ test("shows a compact blocker link only when asks await the viewer", async () =>
   }
 });
 
-test("Documents offers New document beside Blocked on you while its list loads and after the list failed, and Issues does not", async () => {
+test("Artifacts offers New document beside Asks waiting on you while its list loads and after the list failed, and Issues does not", async () => {
   const user = userEvent.setup();
   const page = renderPage("/projects/CORE/documents", undefined, "alice", 1);
   const list = Promise.withResolvers<never>();
   page.listProjectArtifacts.mockReturnValue(list.promise);
   try {
     const create = await screen.findByRole("button", { name: "New document" });
-    const blocked = await screen.findByRole("link", { name: "Blocked on you · 1" });
-    expect(screen.getByLabelText("Loading project documents")).toBeTruthy();
+    const blocked = await screen.findByRole("link", { name: "Asks waiting on you · 1" });
+    expect(screen.getByLabelText("Loading project artifacts")).toBeTruthy();
     expect(create.compareDocumentPosition(blocked)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     await user.click(create);
     await user.paste("Design notes");
     await act(async () => list.reject(new ApiError(400, { code: "BAD", error: "no list" })));
-    expect(await screen.findByText("Could not load documents.")).toBeTruthy();
+    expect(await screen.findByText("Could not load artifacts.")).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Design notes");
     await user.click(screen.getByRole("tab", { name: "Issues" }));
     expect(screen.queryByRole("button", { name: "New document" })).not.toBeInTheDocument();
     expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("tab", { name: "Documents" }));
+    await user.click(screen.getByRole("tab", { name: "Artifacts" }));
     expect(screen.getByRole("button", { name: "New document" })).toBeTruthy();
     expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
   } finally {

@@ -72,11 +72,11 @@ func askHoldsState(ctx context.Context, q store.Queryer, reads model.Viewer, who
 	ask, held := questions.Questions[blockID]
 	if !held {
 		return core.Errorf(apicode.AskHoldsState,
-			"the %s %s is an :::ask block, and an ask holds the question's state, not the block: no ask holds this question yet, so nothing was written",
+			"the %s %s is an :::ask block, and an ask holds its state, not the block: no ask stands for this block yet, so nothing was written",
 			target.kind, target.address)
 	}
 	return core.Errorf(apicode.AskHoldsState,
-		"the %s %s is an :::ask block: the ask %s holds the question's state. Write the state on the ask. Nothing was written.",
+		"the %s %s is an :::ask block: the ask %s holds its state. Write the state on the ask. Nothing was written.",
 		target.kind, target.address, refs.AskRef(ask))
 }
 

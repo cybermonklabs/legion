@@ -279,8 +279,8 @@ func TestTheIssueListFiltersBySessionAndKeepsPausedCheckInsAndClosedIssues(t *te
 	}
 	for _, refused := range []struct{ target, code, says string }{
 		{"/api/v2/issues?check_in=a:b", "INVALID_INPUT", "no session id"},
-		{"/api/v2/issues?check_in=" + apitest.AnswersSession + "&changed_after=0", "INVALID_QUERY", "goes to another session"},
-		{"/api/v2/projects/ANS/issues?check_in=" + apitest.AnswersSession + "&changed_after=0", "INVALID_QUERY", "goes to another session"},
+		{"/api/v2/issues?check_in=" + apitest.AnswersSession + "&changed_after=0", "INVALID_QUERY", "goes to another agent"},
+		{"/api/v2/projects/ANS/issues?check_in=" + apitest.AnswersSession + "&changed_after=0", "INVALID_QUERY", "goes to another agent"},
 		{"/api/v2/issues?check_in=" + apitest.AnswersSession + "&as_of=" + f.clock.Now().Format(time.RFC3339), "AS_OF_NOT_SERVED", "check_in"},
 	} {
 		response := f.send(t, http.MethodGet, refused.target, nil, "alice")

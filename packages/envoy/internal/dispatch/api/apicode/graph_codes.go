@@ -36,7 +36,7 @@ var (
 )
 
 var (
-	AskHoldsState        = both("ASK_HOLDS_STATE", http.StatusConflict, "The node is an ask block in a document, and the ask holds the question's state; the error names the ask, or says that no ask holds the question yet, and nothing is written.")
+	AskHoldsState        = both("ASK_HOLDS_STATE", http.StatusConflict, "The node is an ask block in a document, and the ask holds its state; the error names the ask, or says that no ask stands for the block yet, and nothing is written.")
 	ConstraintInput      = both("CONSTRAINT_INPUT", http.StatusBadRequest, "A constraint is neither a standard with its reference nor a measurement with its value and where it was taken; the error names the fields.")
 	FindingInput         = both("FINDING_INPUT", http.StatusBadRequest, "A finding holds no text.")
 	LensInput            = v2Only("LENS_INPUT", http.StatusBadRequest, "A lens names no node it is invoked on, or a finding of it holds no text.")

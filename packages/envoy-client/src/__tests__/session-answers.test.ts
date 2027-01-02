@@ -139,7 +139,7 @@ describe("renderSessionAnswers", () => {
         expect(rendered).toContain(`outcome: ${outcome.replaceAll("_", " ")}`);
         expect(rendered).toContain(text.replace(/^/gm, "    "));
         expect(rendered?.split("\n")).not.toContain(text.split("\n")[1]);
-        if (outcome === "not_known") expect(rendered).toContain("the session recorded no outcome");
+        if (outcome === "not_known") expect(rendered).toContain("the agent recorded no outcome");
       }
     }
   });

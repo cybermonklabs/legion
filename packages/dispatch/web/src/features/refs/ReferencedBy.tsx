@@ -45,7 +45,7 @@ const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   blocked_by: DISPATCH_NAMES.needed_by,
   child_of: "Child issue",
   followed_by: "Follower",
-  needs: "needed by",
+  needs: DISPATCH_NAMES.needed_by,
   owned_by: "Owned item",
   replies_to: "Reply",
   serves: "served by",

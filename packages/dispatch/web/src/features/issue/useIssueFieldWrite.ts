@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -60,7 +61,7 @@ interface Held<Value> {
 const FIELD_WORDS: Readonly<Record<IssueField, string>> = {
   assignee: "assignee",
   due_date: "due date",
-  priority: "priority level",
+  priority: DISPATCH_NAMES.priority_level.toLowerCase(),
   repo: "repository",
 };
 

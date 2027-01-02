@@ -103,14 +103,14 @@ func (s *Server) runAskRewrite(ctx context.Context, run AskRewriteRun) {
 	}()
 	subject, err := reviewer.AskSubject(ctx, s.Deps.Store, run.AskID)
 	if err != nil {
-		s.failAskRewrite(ctx, run, "Dispatch could not read the question")
+		s.failAskRewrite(ctx, run, "Dispatch could not read the ask")
 		s.Log().Warn("dispatch: read an ask to rewrite", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return
 	}
 	subject.Reader, subject.Viewer = run.By.ID, run.Viewer
 	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, subject)
 	if err != nil {
-		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the question")
+		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the ask")
 		s.Log().Warn("dispatch: read the record of an ask to rewrite", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return
 	}

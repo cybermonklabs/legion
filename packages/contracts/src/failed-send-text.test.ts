@@ -46,6 +46,12 @@ for (const { name, reason, attempt, words, never = false } of [
     words: `Envoy stored the message for the role, and no agent confirmed in time that it read it; the message may already have been delivered. Dispatch tried at <${first_tried_at}> and gave up within a minute.`,
   },
   {
+    name: "a role's stored cause reads as the agent and keeps its code",
+    reason: "no running session holds this role (`session_stopped`)",
+    attempt: {},
+    words: "no running agent holds this role (`session_stopped`)",
+  },
+  {
     name: "a reason that ends its own sentence gets no second full stop",
     reason: "The listener did not answer.",
     attempt: { stopped_at },

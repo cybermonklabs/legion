@@ -28,7 +28,7 @@ const DirectSendReceiptWait = 750 * time.Millisecond
 
 const receiptAnswerMargin = time.Second
 
-const acceptWaitDescription = "The header Prefer: wait=N says that the session still waits N whole seconds for the answer. " +
+const acceptWaitDescription = "The header Prefer: wait=N says that the agent still waits N whole seconds for the answer. " +
 	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
 	"and accepts nothing by the record after it. "
 
@@ -53,7 +53,7 @@ func receiptEnd(r *http.Request) (end time.Time, said bool) {
 	return time.Time{}, false
 }
 
-const acceptForbiddenSession = "session may accept only its own delivery"
+const acceptForbiddenSession = "an agent may accept only its own delivery"
 
 type directSendReceiptReader interface {
 	DirectSendReceivedAt(context.Context, string, string, int, string, string) (time.Time, string, error)

@@ -182,7 +182,7 @@ func (s *Server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 		return "", false
 	}
 	if session == "" {
-		core.WriteError(w, r, apicode.SessionRequired, "a direct conversation is read as a session in it: name yours in ?session=")
+		core.WriteError(w, r, apicode.SessionRequired, "a direct conversation is read as an agent in it: name your session id in ?session=")
 		return "", false
 	}
 	if err := s.RefuseNamedConversationSession(r.Context(), s.Database(), caller, session); err != nil {
@@ -196,7 +196,7 @@ func (s *Server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 	}
 	if !in {
 		core.WriteError(w, r, apicode.ThreadForbidden,
-			"session "+session+" is not in this direct conversation and did not replace its session")
+			"session "+session+" is not in this direct conversation and did not replace its agent")
 		return "", false
 	}
 	if named := core.RequestSession(r); named != "" {

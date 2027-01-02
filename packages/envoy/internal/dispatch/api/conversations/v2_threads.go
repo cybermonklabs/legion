@@ -151,7 +151,7 @@ type AcceptDeliveryStateInput struct {
 
 type AcceptedMessageDeliveryV2 struct {
 	core.AcceptedDelivery
-	AlreadyAccepted bool `json:"already_accepted,omitempty" description:"True where an earlier request of this session accepted the attempt. A caller that got that request's answer carries nothing out. Left out otherwise."`
+	AlreadyAccepted bool `json:"already_accepted,omitempty" description:"True where an earlier request of this agent accepted the attempt. A caller that got that request's answer carries nothing out. Left out otherwise."`
 }
 
 type MessageRepliesV2Query struct {

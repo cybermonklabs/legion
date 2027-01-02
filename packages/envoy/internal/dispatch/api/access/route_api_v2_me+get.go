@@ -35,9 +35,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"project_lost is true for a token that was held to one project and lost it, and left out for every other credential. " +
 			"scopes is the " +
 			"OAuth scopes the credential holds, [] for none: person acts as the person on the routes the dashboard " +
-			"reaches, approve settles what a person settles, and p0 makes work P0: it sets an issue's own priority 0, " +
-			"and it lets a move under a parent, a clear of an issue's own priority and a new issue with no priority " +
-			"make an issue P0 by the priority it takes from an issue above it, though the parent's architect files " +
+			"reaches, approve accepts what a person accepts, and p0 makes work P0: it sets an issue's own priority level 0, " +
+			"and it lets a move under a parent, a clear of an issue's own priority level and a new issue with no priority level " +
+			"make an issue P0 by the priority level it takes from an issue above it, though the parent's architect files " +
 			"such a new issue without it (a person at a browser holds all, a personal token holds p0 only where " +
 			"its maker gave it, a Dispatch sign-in's broker-issued token holds it only where its person ticked it, and " +
 			"no other broker-issued token, shared token or service-account token holds it). Read-only credentials " +

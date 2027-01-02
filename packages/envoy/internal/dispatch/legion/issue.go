@@ -282,7 +282,7 @@ func UnclearedChildStop(ctx context.Context, q interface {
 		order by seq desc limit 1
 	), stops as (
 		select seq, case when `+ManagingParentParkNoticeSQL+` then
-			case when event.actor->>'id' <> $3 then 'Another session parked this child. The stop came from an ancestor.' end
+			case when event.actor->>'id' <> $3 then 'Another agent parked this child. The stop came from an ancestor.' end
 		else coalesce((`+RecordedStopReasonSQL+`), case
 			when type = 'issue.updated' and payload->'changed' ? 'status'
 				and payload->>'status' = any($2)
@@ -292,7 +292,7 @@ func UnclearedChildStop(ctx context.Context, q interface {
 						and previous.payload ? 'status'
 					order by previous.seq desc limit 1) <> all($2)
 				then case when `+managingParentParkEventSQL+` then
-					case when event.actor->>'id' <> $3 then 'Another session parked this child.' end
+					case when event.actor->>'id' <> $3 then 'Another agent parked this child.' end
 					else `+statusStopReasonSQL+` end
 		end) end as reason
 		from events event where issue_key = $1

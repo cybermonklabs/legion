@@ -397,7 +397,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1
 		switch {
 		case forward.skip != "" && resolution.State == roleresolution.Unclaimed:
-			cannot = append(cannot, cannotKeep{held: held, tell: endedInOwnWords("no session holds this role, and its name is too long for a new claim")})
+			cannot = append(cannot, cannotKeep{held: held, tell: endedInOwnWords("no agent holds this role, and its name is too long for a new claim")})
 		case forward.skip != "":
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
 		case held.pastRoleLimit(deps.now()):

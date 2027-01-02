@@ -22,5 +22,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 })
 
 type issueDecisionsViewQuery struct {
-	View string `query:"view" enum:"spec-marks" description:"Read only decisions that shaped blocks in the issue's primary document, without duplicate compatibility members or open questions."`
+	View string `query:"view" enum:"spec-marks" description:"Read only decisions that shaped blocks in the issue's primary document, without duplicate compatibility members or open asks."`
 }

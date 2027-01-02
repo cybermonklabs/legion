@@ -598,7 +598,7 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
     await page.goto("/?group=waiting-on");
     await expect(rows).toHaveCount(2);
     await expect(page.getByRole("heading", { name: "Waiting on you" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Open asks" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Needs you" })).toHaveCount(0);
 
     const card = await askCard(page, clarifying.id);
     const thread = card.getByTestId(`thread-${clarifying.id}`);

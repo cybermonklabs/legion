@@ -430,7 +430,7 @@ test("an accepted attempt stored as failed reads out its failure, and promises n
     ).toBeVisible();
     expect(screen.queryByText(/not yet confirmed in its conversation/)).not.toBeInTheDocument();
     expect(screen.queryByText(/won't deliver it twice/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/The session answered with an error/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/The agent answered with an error/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -486,7 +486,7 @@ test("an attempt the session answered with an error says so and goes out again i
   try {
     expect(
       screen.getByText(
-        `Failed: side turn failed. The session answered with an error. ${retryGuidance}`
+        `Failed: side turn failed. The agent answered with an error. ${retryGuidance}`
       )
     ).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Retry" }));

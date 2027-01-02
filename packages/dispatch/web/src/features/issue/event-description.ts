@@ -10,6 +10,7 @@ import type {
   NodeChangedPageEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import {
   askQuestionProse,
   askResolvedParts,
@@ -113,7 +114,7 @@ const NODE_KIND_WORDS: Readonly<Record<string, string | undefined>> = {
   ask: "ask",
   check: "check",
   comment: "post",
-  requirement: "statement",
+  requirement: DISPATCH_NAMES.statement.toLowerCase(),
 };
 
 function nodeKind(node: ChangedNodeLine): string {

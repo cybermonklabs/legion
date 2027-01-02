@@ -64,7 +64,7 @@ var (
 )
 
 var (
-	RewriteNoModel = v2Only("REWRITE_NO_MODEL", http.StatusServiceUnavailable, "This deployment sets no model group for Rewrite and Define, so it does not rewrite a question.")
+	RewriteNoModel = v2Only("REWRITE_NO_MODEL", http.StatusServiceUnavailable, "This deployment sets no model group for Rewrite and Define, so it does not rewrite an ask.")
 )
 
 var (

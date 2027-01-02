@@ -23,7 +23,7 @@ func TestAPostThatTheRoleServiceEndedSaysWhatIsKnown(t *testing.T) {
 		{"refused", rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"},
 			"Dispatch did not deliver POST to the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"Envoy already holds another message under its id (`key_taken`). " +
-				"To deliver it, find the session that should hold this role, and send it the work again."},
+				"To deliver it, find the agent that should hold this role, and send it the work again."},
 		{"stored, and no read was recorded", rolesend.Answer{Outcome: rolesend.EndedByEnvoy, Reason: "expired"},
 			"No read of POST by the role `ROLE` was recorded. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"no session confirmed it in time (`expired`). " + rolesend.MayHaveArrivedAdvice},

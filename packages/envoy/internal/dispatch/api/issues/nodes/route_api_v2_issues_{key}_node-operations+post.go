@@ -44,14 +44,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"source, each one the writer reads, else 400 INFORMED_BY_UNREADABLE; set replaces the whole list, [] clears it, " +
 			"and the source rule of under does not apply to it. A credential that " +
 			"holds approve, which a signed-in browser's does, writes a node at state settled and accepts, takes back to proposed, deletes and " +
-			"restores any node; another writes proposed, its edit of a settled node makes it proposed again but for a change " +
+			"restores any node; another writes proposed, its edit of an accepted node makes it proposed again but for a change " +
 			"of informed_by alone, it deletes " +
 			"only a node it wrote itself that was never accepted, and it restores only such a node whose delete it wrote: " +
 			"itself is the same author, kind and id acting through one session its credential proved both times, or, " +
 			"with no proved session, through one token, or, with neither, one person at the browser both times, so two " +
 			"sessions of one person are two writers, an act at the browser is no token's, and the shared bearer is nobody; " +
-			"else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. An edit of a settled node by a credential that holds " +
-			"approve keeps it settled and names that writer as the one who accepted it. delete and " +
+			"else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. An edit of an accepted node by a credential that holds " +
+			"approve keeps it accepted and names that writer as the one who accepted it. delete and " +
 			"restore act on the node alone, and restore brings back the state the node held before its delete. These four " +
 			"read no text, under, after, serves, informed_by or fields, and a write that names one of those with them is 400 NODE_OPERATION_INPUT. A restore " +
 			"brings a node back only under a source a create could name, or for a check under a statement it serves, " +
@@ -79,8 +79,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"current answer of the ask under names. The branch is the head, what stands under it, and each ask and comment that " +
 			"responds to a row of the branch, with what stands under it; the read GET /api/v2/issues/{key}/tree?view=conversation names " +
 			"it on each row. A supersession is written proposed, also by a credential that holds approve, and settle is a person's " +
-			"agreement; there node takes op:N, the supersession that op N of the same write made. While its branch holds no " +
-			"statement that is not gone it supersedes the branch without an agreement, and with one the statements wait for it. " +
+			"acceptance; there node takes op:N, the supersession that op N of the same write made. While its branch holds no " +
+			"statement that is not gone it supersedes the branch without an acceptance, and with one the statements wait for it. " +
 			"settle, unsettle, delete and restore follow the rules above; text, set and move of one are 400 NODE_OPERATION_INPUT. A " +
 			"head takes one supersession that is not gone, and an answer that replaces a superseded one is a new head: a second create " +
 			"or restore is 409 SUPERSESSION_EXISTS. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +

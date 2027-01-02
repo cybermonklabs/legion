@@ -223,7 +223,7 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	}
 	if comment.IssueKey == nil && comment.ArtifactID == nil && actor.Kind == "session" &&
 		actor.ID != *comment.DirectSessionID && actor.ID != comment.Author.ActingSession() {
-		core.WriteError(w, r, apicode.ThreadForbidden, "session "+actor.ID+" is not the session of this direct conversation")
+		core.WriteError(w, r, apicode.ThreadForbidden, "session "+actor.ID+" is not the agent of this direct conversation")
 		return
 	}
 	if comment.DeletedAt != nil {

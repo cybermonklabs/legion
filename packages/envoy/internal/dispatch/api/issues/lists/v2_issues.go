@@ -129,8 +129,8 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no "+
 	"issue); parent=<key> an issue's children, where the reader may see that issue (a key of an issue it may not see "+
 	"answers what a key of no issue answers); label=, repeatable, the issues carrying every label named; priority=, "+
-	"repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a "+
-	"child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve "+
+	"repeatable, 0 to 3 or none, a value matching the priority level each issue resolves to, its resolved_priority, so a "+
+	"child with no priority level of its own under a P0 issue is listed under 0, and none listing the issues that resolve "+
 	"none; advances=, repeatable, a priority id, none for the work that advances no "+
 	"live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the "+
 	"issues the advances values answer, those whose own row names a priority a value matches and no issue above them "+
@@ -164,8 +164,8 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"the reader may not see it, so the row reads as a root; its route reads no_holder where the reader may not see "+
 	"the session that it reaches or the project of its role, which route_status= reads alike; of such a session that holds its claim, last_seen "+
 	"is null, holder_state is gone and takeable_at is now if the claim can be taken now, and else holder_state is "+
-	"unknown; blocked_by and needs list only the blockers the reader may "+
-	"see; progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
+	"unknown; blocked_by and needs list only the needed issues the reader may "+
+	"see; progress counts only the children it may see; resolved_priority is the priority level the row resolves to "+
 	"whatever project the issue it comes from, or any issue between, is in, which priority= reads alike, and "+
 	"priority_from is null where the reader may not see the project of the issue it names; and advances lists no "+
 	"entry inherited from, or through, an issue the reader may not see, which advances= and own= read alike (none "+

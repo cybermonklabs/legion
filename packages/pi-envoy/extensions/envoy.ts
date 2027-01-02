@@ -1156,7 +1156,7 @@ class CommandLateError extends Error {
   override readonly name = "CommandLateError";
 
   constructor() {
-    super("the session could not start the command in time");
+    super("the agent could not start the command in time");
   }
 }
 

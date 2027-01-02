@@ -16,7 +16,7 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 	Pattern: "/api/v1/artifacts/{id}/approval-requests",
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightPath,
-	Description: "Open an approval ask for a document's latest version, with an optional summary, and with include_verification for the issue's Verification document beside it (409 NO_VERIFICATION_DOCUMENT when it has none), each at its own current version; the answer reviews every document the ask names. include_verification is for the issue's spec alone: on any other document, the Verification document itself included, it is 409 NOT_SPEC_DOCUMENT. A document a human approved before carries that approval on the ask (approval.approved: version, carries_version, at, by); carries_version is the version its review carries, null for an approval that is no carry or whose review is unknown. Older events may omit that member. An open ask follows later versions of any document it names and waits on its agent until this route hands the same row back to a person, save that an ask waiting on the person keeps its turn, quietly, over a version a settlement writes that holds the text the ask names, byte for byte or, for a version another renderer version stored or none stamped, as Dispatch renders that text now, or that differs from it only in the server-owned attributes of its ask blocks, each block agreeing with its ask, as the version a person's answer, resolve or decline writes does; a version a route writes (a named version, an upload, an edit) moves it to its agent whatever text it holds. Every answer carries coverage, one line per statement of the issue's spec with no check, or the single line `the spec marks no requirements` for a spec that marks none (GET /api/v1/issues/{key}/coverage), and none at all for a spec every statement of which has a check; it is empty for a document that is not a spec, never names a missing plan task, and a gap refuses nothing. A coverage read that fails answers coverage_unread true and records the request all the same. A request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS). A second definition of a term of the root's list of terms breaks it too. The refusal names each text and its rule. A version that the request names and the parser refuses is a finding of its document (rule unreadable). spec_form says what Dispatch read in a covered document. Its unread lists the approved versions under the root that Dispatch could not read while it made the term list." +
+	Description: "Open an approval ask for a document's latest version, with an optional summary, and with include_verification for the issue's Verification document beside it (409 NO_VERIFICATION_DOCUMENT when it has none), each at its own current version; the answer reviews every document the ask names. include_verification is for the issue's spec alone: on any other document, the Verification document itself included, it is 409 NOT_SPEC_DOCUMENT. A document a person approved before carries that approval on the ask (approval.approved: version, carries_version, at, by); carries_version is the version its review carries, null for an approval that is no carry or whose review is unknown. Older events may omit that member. An open ask follows later versions of any document it names and waits on its agent until this route hands the same row back to a person, save that an ask waiting on the person keeps its turn, quietly, over a version a settlement writes that holds the text the ask names, byte for byte or, for a version another renderer version stored or none stamped, as Dispatch renders that text now, or that differs from it only in the server-owned attributes of its ask blocks, each block agreeing with its ask, as the version a person's answer, resolve or decline writes does; a version a route writes (a named version, an upload, an edit) moves it to its agent whatever text it holds. Every answer carries coverage, one line per statement of the issue's spec with no check, or the single line `the spec marks no requirements` for a spec that marks none (GET /api/v1/issues/{key}/coverage), and none at all for a spec every statement of which has a check; it is empty for a document that is not a spec, never names a missing plan task, and a gap refuses nothing. A coverage read that fails answers coverage_unread true and records the request all the same. A request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS). A second definition of a term of the root's list of terms breaks it too. The refusal names each text and its rule. A version that the request names and the parser refuses is a finding of its document (rule unreadable). spec_form says what Dispatch read in a covered document. Its unread lists the approved versions under the root that Dispatch could not read while it made the term list." +
 		"\n\n" +
 		"include_verification selects the issue document with role verification. " +
 		"For an older issue document without a stored role, Dispatch also accepts the reserved slug verification-md. " +
@@ -35,9 +35,9 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 		"approval. Dispatch updates an open approval ask in place when a named document gets a later version. " +
 		"It rewrites the question and emits ask.edited. The open request waits on the agent while any " +
 		"requested_version is lower than its document's current version. Only the first move that leaves a " +
-		"version pending since the request opened or returned to the human notifies followers. A preceding " +
+		"version pending since the request opened or returned to the person notifies followers. A preceding " +
 		"thread reply does not suppress this notice. A later move carries quiet: true and notify: false until " +
-		"the agent returns the request to the human. A person's answer, resolve, decline, close or reopen of an " +
+		"the agent returns the request to the person. A person's answer, resolve, decline, close or reopen of an " +
 		"ask writes one version, which changes only its block's state, answered_by and answered_at when that is " +
 		"the version's whole change: a standing approval carries to it and the row keeps its turn, but a close " +
 		"withdraws the row and its version carries no approval, until the reopen's carries it. If text that a " +
@@ -50,13 +50,13 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 		"Dispatch answers that request with Approve in the approver's name and emits ask.answered only when every named " +
 		"document stands approved at its named version. A repeat request depends on " +
 		"whose turn the open ask records. When a new version or a thread reply since the last hand-back " +
-		"leaves the request waiting on the agent, another call returns it to the human. A changed summary or " +
+		"leaves the request waiting on the agent, another call returns it to the person. A changed summary or " +
 		"an added document first rewrites the question and emits ask.edited. Omit summary to keep it. The " +
 		"hand-back sets each requested_version to its current version and emits ask.handed_back. The " +
-		"hand-back itself does not change edited_at. If the human already has the turn, repeating the summary " +
+		"hand-back itself does not change edited_at. If the person already has the turn, repeating the summary " +
 		"or omitting it returns 200 without changing the request. Adding a new follower can still emit " +
 		"ask.follower_added. A different summary or an additional document returns 409 " +
-		"APPROVAL_WAITS_ON_HUMAN and changes nothing while the human has the turn. Opening or handing back a " +
+		"APPROVAL_WAITS_ON_HUMAN and changes nothing while the person has the turn. Opening or handing back a " +
 		"request returns 201. The response contains the resulting document approval, including waiting_on " +
 		"while the approval awaits a response. The response reports coverage and, for a document in scope, " +
 		"the form of The Spec.\n\n" +
@@ -64,7 +64,7 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 		"a descendant issue's spec and Verification document under its nearest configured root. The gate also " +
 		"covers the root's terms.md, whose slug is terms-md. The gate covers no other document of the root " +
 		"itself. A nested root covers its own descendants. The enclosing root does not cover those " +
-		"descendants. Dispatch checks each covered document at the version the request presents to the human. " +
+		"descendants. Dispatch checks each covered document at the version the request presents to the person. " +
 		"With no open request, it checks the documents and versions this call names. With an open request, " +
 		"Dispatch checks its recorded documents and versions and any documents this call adds. A statement " +
 		fmt.Sprintf("must have %s. A prose sentence must have at most %d words. A procedure sentence "+

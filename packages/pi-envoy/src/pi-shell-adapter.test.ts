@@ -73,7 +73,7 @@ describe("Pi production adapter: createPiShellAdapter", () => {
       expect([first.started, next.started]).toEqual([false, false]);
       expect(next.report).toContain("launcher");
       expect(first.report).toBe(
-        "!printf private_marker\n\nThe command was not run: the launcher runs shell commands for this session."
+        "!printf private_marker\n\nThe command was not run: the launcher runs shell commands for this agent."
       );
       expect(next.report).toBe(first.report);
       expect(testCommands.get(sid)).toBeUndefined();

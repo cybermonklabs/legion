@@ -139,7 +139,7 @@ export const decisionsPrompt: JudgePrompt<z.infer<typeof DecisionsOutput>> = {
     [
       "You check how a design spec records the choices that its agent made alone.",
       "",
-      "Read only `spec.md` in this directory. It is the spec. Its `## Statements` part lists statements of what must be true. Each statement names its source after `From:`, which is a person's answer, comment or message. Its `## Design` part says how the work meets the statements. Its `## Decisions` part holds the agent's own decisions, each a `:::decision` block.",
+      "Read only `spec.md` in this directory. It is the spec. Its `## Statements` part, or `## Requirements` in an older spec, lists statements of what must be true. Each statement names its source after `From:`, which is a person's answer, comment or message. Its `## Design` part says how the work meets the statements. Its `## Decisions` part holds the agent's own decisions, each a `:::decision` block.",
       "",
       "1. Find each choice that `## Design` makes and that no statement holds. A choice is a point where the design could be different, such as a value, a format, a limit, a tool, an owner, an order or a name.",
       "2. For each choice, find whether a decision block of `## Decisions` holds it (`recorded`).",
@@ -214,7 +214,7 @@ export const checkablePrompt: JudgePrompt<z.infer<typeof CheckableOutput>> = {
     [
       "You are an agent that must check finished work against a design spec. A person approved the spec. You get the spec and nothing else.",
       "",
-      "Read only `spec.md` in this directory. Its `## Statements` part lists statements of what must be true, and the mark `**R<n>.**` starts each one.",
+      "Read only `spec.md` in this directory. Its `## Statements` part, or `## Requirements` in an older spec, lists statements of what must be true, and the mark `**R<n>.**` starts each one.",
       "",
       "For each statement, write how you will check that the finished work meets it: what you run, read or measure, and which result shows that the work meets it. If the spec does not let you say how to check a statement, write `uncheckable` true and give the reason in `check`. Use only `spec.md`. Do not guess a fact that the spec does not give.",
       "",

@@ -70,8 +70,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the first that Dispatch stored for the issue; roles has one entry for each role with a claim, [] when none " +
 			"has one; slot is the index of the slot the issue holds, or null; waiting_line is {place, length}, place " +
 			"counted from 1 and length the number of issues in the daemon's waiting line, or null where that line does " +
-			"not name the issue; blocked_by lists the issues that block it in the daemon's order, [] when none, and needs " +
-			"is the same list: for a parent in awaiting_children they are the daemon's open child issues, not blocker " +
+			"not name the issue; blocked_by lists the issues that it needs in the daemon's order, [] when none, and needs " +
+			"is the same list: for a parent in awaiting_children they are the daemon's open child issues, not needs " +
 			"links; and waiting_on is what the issue waits on from a person, {kind, ask, artifact_id, gate_version, " +
 			"since, answered_at, answered_by}, each member but kind absent where the daemon wrote none. waiting_on is " +
 			"null when there is no wait, and also when what the daemon stored does not decode or names no kind, which " +

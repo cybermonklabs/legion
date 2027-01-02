@@ -258,10 +258,13 @@ describe("recoverSessionAnswersSnapshot", () => {
     const url = "https://dispatch.example";
     const directory = sessionDirectory(env, session);
     mkdirSync(directory, { recursive: true });
+    const author = { ...sameId.author, act: { session: "0123456789abcdef" } };
     const throughAgent: SessionAnswer = {
       ...sameId,
-      author: { ...sameId.author, act: { session: "0123456789abcdef" } },
-      text: "acting through session 0123456789abcdef",
+      author,
+      deleted_at: hoursAgo(1),
+      deleted_by: author,
+      text: `${hoursAgo(9)} · user ben@example.com, acting through session 0123456789abcdef · mentioned you`,
     };
     const items = [waiting, taken, throughAgent];
     const reason = "Dispatch did not answer within 800 ms";
@@ -291,7 +294,7 @@ describe("recoverSessionAnswersSnapshot", () => {
       SESSION_ANSWERS_MARKER,
       "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]"
     );
-    const earlier = earlierMarker.replace(
+    const earlier = earlierMarker.replaceAll(
       "user ben@example.com, acting through agent ",
       "user ben@example.com, acting through session "
     );
@@ -318,6 +321,34 @@ describe("recoverSessionAnswersSnapshot", () => {
     );
     expect(sessionAnswersReadLineFailure(listText(items, { now: NOW }))).toBeUndefined();
     expect(sessionAnswersReadLineFailure(sessionAnswersFailureLine(reason))).toBeUndefined();
+  });
+
+  test("an earlier release's list at the character limit recovers, though today's words leave room for one item more", () => {
+    const env = { XDG_STATE_HOME: directories() };
+    const session = "ses_limit";
+    const url = "https://dispatch.example";
+    const directory = sessionDirectory(env, session);
+    mkdirSync(directory, { recursive: true });
+    const pair = (length: number) => [
+      waiting,
+      message("m-long", hoursAgo(2), "x".repeat(length)),
+    ];
+    const shownAt = (length: number) => renderSessionAnswers(pair(length), { now: NOW }).shown;
+    let length = 7_999;
+    while (shownAt(length).length < 2) length -= 1;
+    const items = pair(length);
+    writeFileSync(
+      join(directory, "answers.json"),
+      JSON.stringify({ dispatch_url: url, read_at: hoursAgo(0), total: 2, items })
+    );
+    const earlier = [
+      "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]",
+      renderSessionAnswerItem(waiting),
+      leftOut(1),
+    ].join("\n\n");
+    const snapshot = recoverSessionAnswersSnapshot(earlier, { session, url, env, now: () => NOW });
+    expect(snapshot?.items).toEqual(items);
+    expect(snapshot?.shown).toEqual(shownAt(length));
   });
 
   test("a fixed old cut recovers using that cut, not the wall clock; a mismatched or absent cache proves nothing", () => {

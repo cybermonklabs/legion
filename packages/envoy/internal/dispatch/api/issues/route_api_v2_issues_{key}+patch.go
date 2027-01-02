@@ -59,12 +59,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			issuekit.LimitedPrioritiesDescription+
 			issuekit.LimitedRouteDescription+
 			issueFoldDescription+
-			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
+			"needs_add and needs_remove are each a list of issue keys (at most %d) whose needs links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
 			"non-null needs or blocked_by, and a key in both, or an added key that would leave the issue more than %d links "+
 			"that its writer may see, is 400 BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential "+
-			"does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait "+
-			"on itself is 409 ISSUE_CYCLE; a removed key is not checked. A closed issue refuses both (409 "+
+			"does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue need "+
+			"itself is 409 ISSUE_CYCLE; a removed key is not checked. A closed issue refuses both (409 "+
 			"ISSUE_CLOSED), and so do status-change options (400 STATUS_CHANGE_INPUT). A write of either alone that "+
 			"changes no link appends no event. The answer to a write that carries either holds needs_change "+
 			"{added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when "+
@@ -73,7 +73,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
 			"that sequence. parent null keeps a parent that the caller does not see and is answered as for an issue with no parent; the other fields are judged with the parent that stays. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
-			"make it wait on itself, or whose check would read the issues under more than 1,024 top issues, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
+			"make it need itself, or whose check would read the issues under more than 1,024 top issues, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
 			"a close while an issue below is open, and a move of an open issue under a closed issue "+
 			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
 			"moves each closed issue above it of such a project to in_progress in the same write. "+
@@ -100,31 +100,31 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the status-change form leaves out each issue of a private project that the credential does not name, "+
 			"and each issue that it reaches only through such an issue (a descendant below it): it does not "+
 			"move or unlink those issues, and neither its answer nor its dry run names them, and "+
-			"the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of "+
+			"the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority level of "+
 			"0 needs the p0 scope or the project's registered controller on its own broker credential when the write "+
-			"makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a "+
+			"makes the issue's own priority level 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a "+
 			"WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 "+
 			"ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no "+
-			"priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). "+
+			"priority level of its own takes the priority level of the nearest issue above it that has one (resolved_priority). "+
 			"A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless "+
 			"the written project's registered controller uses its own broker credential. A clear of the issue's "+
-			"own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless "+
+			"own priority level (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless "+
 			"the written project's registered controller uses its own broker credential. Non-P0 means a resolved "+
-			"priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes "+
+			"priority level of 1 to 3 or none. Each descendant that takes its priority level through the issue also becomes "+
 			"P0. The controller's credential must prove the registered session, and Dispatch binds a controller for P0 "+
 			"only when its project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it. Without either authority, Dispatch "+
-			"refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED "+
+			"refuses such a move or clear at the same step as setting priority level 0. It returns 403 OAUTH_SCOPE_REQUIRED "+
 			"with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole "+
 			"chain above the issue as the write leaves it, its issues of projects the credential cannot see included. "+
-			"A move that leaves each resolved priority as it was needs no scope, as "+
-			"a move of an issue that keeps a priority of its own does, and a move that sets no parent (parent null) "+
-			"needs no p0 either, since a detach only turns a priority that the issue took from above into none; nor "+
-			"does unlink_children, since a child it makes a root keeps its own priority and a child with none then "+
-			"takes none. For a close that names priority 0, clears the issue's own priority or names a parent, from "+
-			"a credential without p0, the write checks the issue's priorities and controller authority before it "+
-			"settles the issue's documents. If the priority or controller changes after that read, a close can settle "+
+			"A move that leaves each resolved priority level as it was needs no scope, as "+
+			"a move of an issue that keeps a priority level of its own does, and a move that sets no parent (parent null) "+
+			"needs no p0 either, since a detach only turns a priority level that the issue took from above into none; nor "+
+			"does unlink_children, since a child it makes a root keeps its own priority level and a child with none then "+
+			"takes none. For a close that names priority level 0, clears the issue's own priority level or names a parent, from "+
+			"a credential without p0, the write checks the issue's priority levels and controller authority before it "+
+			"settles the issue's documents. If the priority level or controller changes after that read, a close can settle "+
 			"the documents and then be refused. A write that keeps "+
-			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
+			"priority level 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority level that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
 			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText+checkInPatchText+milestonePatchText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
 		Handler:  write,

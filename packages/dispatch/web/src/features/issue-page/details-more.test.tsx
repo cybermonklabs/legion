@@ -1409,7 +1409,7 @@ test("a failed read of the focused question says so in its facts, with Retry", a
   let reads = 0;
   const getAsk = spyOn(api, "getAsk").mockImplementation(async () => {
     reads += 1;
-    if (reads === 1) throw new Error("Dispatch could not read the question");
+    if (reads === 1) throw new Error("Dispatch could not read the ask");
     return PLANNERS_READ;
   });
   await warmMarkdownRenderer();

@@ -470,7 +470,7 @@ describe("each read command with and without --as-of", () => {
         "the total count",
         "the waiting ask count",
         "the unread thread count",
-        "the count of Asks waiting on you",
+        "the count of Waiting on you",
         "the counts by type",
       ],
     });

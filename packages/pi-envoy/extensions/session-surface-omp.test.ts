@@ -97,7 +97,7 @@ async function shellSession(): Promise<SurfaceSession> {
   return shellSessionPromise;
 }
 
-const SHELL_HEADING = "A person ran this shell command in this session from Dispatch.";
+const SHELL_HEADING = "A person ran this shell command here from Dispatch.";
 
 async function probe(session: SurfaceSession): Promise<Request> {
   const expected = session.turns.length;
@@ -368,7 +368,7 @@ test.skipIf(skip)(
       const first = await session.send(command);
       const second = await session.send("!printf hi");
       expect(await session.reply(second, "the reply to the second command")).toBe(
-        `!printf hi\n\nThe command was not run: this session is still running ${command}.`
+        `!printf hi\n\nThe command was not run: the agent is still running ${command}.`
       );
       await Bun.write(released, "");
       expect(await session.reply(first, "the reply to the first command once released")).toBe(

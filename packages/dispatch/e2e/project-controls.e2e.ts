@@ -26,8 +26,8 @@ async function expectOneClearPress(control: Locator, width: number) {
 const middle = (box: Box) => (box.top + box.bottom) / 2;
 
 for (const width of WIDTHS) {
-  // SLOW(>=2s): a project with a waiting question and a document, its page opened by touch.
-  test(`at ${width} px New document stands ${width < 768 ? "in a row of its own under the tabs" : "at the right of the tabs' row"}, its form opens in a row under the head, and one line parts the upload area from the documents`, async ({
+  // SLOW(>=2s): a project with a waiting ask and a document, its page opened by touch.
+  test(`at ${width} px New document stands ${width < 768 ? "in a row of its own under the tabs" : "at the right of the tabs' row"}, its form opens in a row under the head, and one line parts the upload area from the artifacts`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
@@ -46,16 +46,16 @@ for (const width of WIDTHS) {
       const page = await context.newPage();
       await page.goto("/projects/CORE/documents");
       const create = page.getByRole("button", { exact: true, name: "New document" });
-      const blocked = page.getByRole("link", { exact: true, name: "Blocked on you · 1" });
+      const blocked = page.getByRole("link", { exact: true, name: "Asks waiting on you · 1" });
       const document = page.getByRole("link", { exact: true, name: "Runbook" });
-      const documents = page.getByRole("region", { exact: true, name: "Project documents" });
+      const documents = page.getByRole("region", { exact: true, name: "Project artifacts" });
       await expect(create).toBeVisible();
       await expect(blocked).toBeVisible();
       await expect(document).toBeVisible();
       await expectOneClearPress(create, width);
 
       const button = await drawnBox(create, "New document");
-      const pill = await drawnBox(blocked, "Blocked on you");
+      const pill = await drawnBox(blocked, "Asks waiting on you");
       const tabs = await drawnBox(
         page.getByRole("tablist", { exact: true, name: "Project" }),
         "the tabs"
@@ -64,12 +64,12 @@ for (const width of WIDTHS) {
       if (width < 768) {
         expect(button.top, "New document under the tabs").toBeGreaterThanOrEqual(tabs.bottom);
         expect(button.left, "New document at the start of its row").toBeCloseTo(panel.left, 0);
-        expect(pill.bottom, "Blocked on you over the tabs").toBeLessThanOrEqual(tabs.top);
+        expect(pill.bottom, "Asks waiting on you over the tabs").toBeLessThanOrEqual(tabs.top);
       } else {
         expect(middle(button), "New document in the tabs' row").toBeGreaterThan(tabs.top);
         expect(middle(button), "New document in the tabs' row").toBeLessThan(tabs.bottom);
         expect(middle(pill), "one row").toBeCloseTo(middle(button), 0);
-        expect(pill.left - button.right, "New document beside Blocked on you").toBeCloseTo(8, 0);
+        expect(pill.left - button.right, "New document beside Asks waiting on you").toBeCloseTo(8, 0);
         expect(pill.right, "the end of the row").toBeCloseTo(panel.right, 0);
       }
       expect(button.bottom, "New document over the panel").toBeLessThanOrEqual(panel.top);
@@ -78,7 +78,7 @@ for (const width of WIDTHS) {
         page.getByText("Drop a file here, or choose one to upload.").locator(".."),
         "the upload area"
       );
-      const row = await drawnBox(document, "the first document");
+      const row = await drawnBox(document, "the first artifact");
       const lines = await documents.evaluate(
         (region, [from, to]) =>
           [...region.querySelectorAll("*")]
@@ -93,7 +93,7 @@ for (const width of WIDTHS) {
             .filter((y) => y > from + 1 && y < to),
         [area.bottom, row.top] as const
       );
-      expect(lines, "the lines between the upload area and the first document").toHaveLength(1);
+      expect(lines, "the lines between the upload area and the first artifact").toHaveLength(1);
 
       await create.tap();
       const form = page.getByRole("form", { exact: true, name: "New document" });
@@ -102,7 +102,7 @@ for (const width of WIDTHS) {
       expect(opened.left, "the form from the start of its row").toBeCloseTo(panel.left, 0);
       expect(opened.right, "the form to the end of its row").toBeCloseTo(panel.right, 0);
       expect(opened.top, "the form under the button").toBeGreaterThanOrEqual(button.bottom);
-      expect(await drawnBox(blocked, "Blocked on you, the form open")).toEqual(pill);
+      expect(await drawnBox(blocked, "Asks waiting on you, the form open")).toEqual(pill);
       expect(await drawnBox(create, "New document, the form open")).toEqual(button);
       await expectOneClearPress(create, width);
       await form.getByRole("button", { exact: true, name: "Cancel" }).tap();
@@ -242,8 +242,8 @@ for (const width of WIDTHS) {
   });
 }
 
-// SLOW(>=2s): a project with a waiting question, its Issues and Documents opened at one width.
-test("where a long project name leaves the tabs' row no room, a tab's own controls and Blocked on you go to the next row together, at its right end", async ({
+// SLOW(>=2s): a project with a waiting ask, its Issues and Artifacts opened at one width.
+test("where a long project name leaves the tabs' row no room, a tab's own controls and Asks waiting on you go to the next row together, at its right end", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "A project whose name fills half of its head" });
@@ -256,13 +256,13 @@ test("where a long project name leaves the tabs' row no room, a tab's own contro
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 820 } });
   try {
     const page = await context.newPage();
-    const blocked = page.getByRole("link", { exact: true, name: "Blocked on you · 1" });
-    for (const [tab, control] of [
-      ["Issues", page.getByRole("group", { exact: true, name: "Issue view" })],
-      ["Documents", page.getByRole("button", { exact: true, name: "New document" })],
+    const blocked = page.getByRole("link", { exact: true, name: "Asks waiting on you · 1" });
+    for (const [tab, segment, control] of [
+      ["Issues", "issues", page.getByRole("group", { exact: true, name: "Issue view" })],
+      ["Artifacts", "documents", page.getByRole("button", { exact: true, name: "New document" })],
     ] as const) {
-      await page.goto(`/projects/CORE/${tab.toLowerCase()}`);
-      const pill = await drawnBox(blocked, `${tab}: Blocked on you`);
+      await page.goto(`/projects/CORE/${segment}`);
+      const pill = await drawnBox(blocked, `${tab}: Asks waiting on you`);
       const own = await drawnBox(control, `${tab}: the tab's own control`);
       const tabs = await drawnBox(
         page.getByRole("tablist", { exact: true, name: "Project" }),

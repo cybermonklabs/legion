@@ -16,16 +16,16 @@ export function dispatch_read() {
     order: 4200,
     example: { issue: "DSP-1" },
     description:
-      "Read an issue, a document summary, an ask, a comment thread, a message conversation or a block. Use dispatch doc-read for document text and versions. " +
-      "Use issue alone for its summary, or add artifact to summarize one document. Project alone lists the artifacts that no issue holds. " +
-      "Add artifact to project for one document. Use ref to name a specific item. " +
+      "Read an issue, an artifact summary, an ask, a comment thread, a message conversation or a block. Use dispatch doc-read for document text and versions. " +
+      "Use issue alone for its summary, or add artifact to summarize one artifact. Project alone lists the artifacts that no issue holds. " +
+      "Add artifact to project for one of them. Use ref to name a specific item. " +
       "Use comment alone to read a comment thread or a direct conversation by its root ID. " +
       "A message is stored as a comment with the same ID, so comment reads it too. " +
       "Artifacts lists documents, pictures and files. Progress shows completed and total lines of the spec's checklist, including nested ones, and direct children. " +
       "Priority level shows the resolved one, with (from KEY) only if inherited. No resolved priority level means no line. " +
       "Coverage reports missing checks for marked statements other than proposals. Once there is a plan, it also reports missing plan tasks. " +
       "It counts checks and tasks from readable descendant documents as well as this issue. Proposed checks and tasks do not fill gaps. " +
-      "Coverage gaps do not fail the read. A document summary gives its version count and any approval. " +
+      "Coverage gaps do not fail the read. An artifact summary gives its version count and any approval. " +
       "Nested comment replies name their parent with Answers. Edits show when they occurred. Deletions show who deleted the post and when. " +
       "Use Referenced by and Links, when present, to trace references in and out. " +
       "Live document block reads give the text and last changed version when available. Type and attributes come from the current block, not the pinned version. " +
@@ -50,11 +50,11 @@ export function dispatch_read() {
       "Where there are more mentions, a line gives their count and the command for the rest, which uses --references.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
-      project: z.string().describe("Project key owning the document.").optional(),
+      project: z.string().describe("Project key owning the artifact.").optional(),
       artifact: z
         .string()
         .describe(
-          "Document artifact id, slug, or filename: one of the issue's, or a project document."
+          "Artifact id, slug, or filename: one of the issue's, or one of the project's."
         )
         .optional(),
       ref: z

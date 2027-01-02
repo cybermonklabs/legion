@@ -82,7 +82,7 @@ var (
 )
 
 var (
-	SessionRequired = both("SESSION_REQUIRED", http.StatusBadRequest, "A direct conversation is read as a session in it, and the request names no session.")
+	SessionRequired = both("SESSION_REQUIRED", http.StatusBadRequest, "A direct conversation is read as an agent in it, and the request names no session.")
 )
 
 var (

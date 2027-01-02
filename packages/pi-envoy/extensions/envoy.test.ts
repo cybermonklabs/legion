@@ -19813,7 +19813,7 @@ describe("envoy OMP extension", () => {
           );
           expect(replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID))?.body).toMatchObject(
             {
-              body: "!printf hi\n\nThe command was not run: this session is still running !sleep 600.",
+              body: "!printf hi\n\nThe command was not run: the agent is still running !sleep 600.",
               command_outcome: "refused",
             }
           );
@@ -20680,7 +20680,7 @@ describe("envoy OMP extension", () => {
         await replied(1);
 
         expect(replies[0]?.body).toMatchObject({
-          body: "!printf hi\n\nThe command was not run: this session is shutting down.",
+          body: "!printf hi\n\nThe command was not run: the agent is shutting down.",
           command_outcome: "not_sent",
         });
         expect(sends).toEqual([]);

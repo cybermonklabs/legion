@@ -18,8 +18,8 @@ import (
 )
 
 var (
-	errOtherSessionsTask = core.Errorf(apicode.RunReportForbidden, "a session reads its own task alone, and the credential proves another session")
-	errNoTaskReady       = core.Errorf(apicode.NoTaskReady, "no task is ready for this session")
+	errOtherSessionsTask = core.Errorf(apicode.RunReportForbidden, "an agent reads its own task alone, and the credential proves another agent")
+	errNoTaskReady       = core.Errorf(apicode.NoTaskReady, "no task is ready for this agent")
 	errNoLaunchName      = core.Errorf(apicode.RunReportInput, "reported must be <attempt>:<launch>, with the launch's number from 1")
 	launchName           = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}:[1-9][0-9]*$`)
 )

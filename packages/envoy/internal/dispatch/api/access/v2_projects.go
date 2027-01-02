@@ -33,7 +33,7 @@ const projectDefaultRepositoryText = "the repository, owner/name, an issue of th
 
 const projectProvenSessionsText = "true while the project's proven-sessions setting is on, under which a " +
 	"role-holder publication, the role a recorded result stores, and a parent's architect's filing of a child " +
-	"with no priority under a P0 issue without the p0 scope each count the writer's session only on a " +
+	"with no priority level under a P0 issue without the p0 scope each count the writer's session only on a " +
 	"credential that proves it"
 
 type projectListV2Query struct {

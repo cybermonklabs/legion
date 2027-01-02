@@ -986,7 +986,7 @@ test("a message's attempt its session answered with an error offers Retry and a 
   try {
     await screen.findByText(
       wholeText(
-        `session:s1… · failed · side turn failed. The session answered with an error. ${retryGuidance}`
+        `session:s1… · failed · side turn failed. The agent answered with an error. ${retryGuidance}`
       )
     );
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
@@ -1042,7 +1042,7 @@ test("a mention its session answered with an error offers Retry, as one that rea
   try {
     await screen.findByText(
       wholeText(
-        `session:worker… · failed · worker failed. The session answered with an error. ${retryGuidance}`
+        `session:worker… · failed · worker failed. The agent answered with an error. ${retryGuidance}`
       )
     );
     expect(document.querySelector('[data-agent-name="worker"] a')?.getAttribute("href")).toBe(
@@ -1056,7 +1056,7 @@ test("a mention its session answered with an error offers Retry, as one that rea
     view = render(tab({ "CORE-1": issueState() }, true, queryClient, true));
     await screen.findByText(
       wholeText(
-        `session:worker… · failed · worker failed. The session answered with an error. ${retryGuidance}`
+        `session:worker… · failed · worker failed. The agent answered with an error. ${retryGuidance}`
       )
     );
     screen.getByText(wholeText(`session:reviewer… · failed · reviewer failed. ${retryGuidance}`));
@@ -2846,7 +2846,7 @@ test("each of three failed reads has its own line, and a Retry takes away its li
       askRow({ id: "late", question: "Hold it?" }),
     ]);
     const before = readCounts();
-    act(() => within(line).getByRole("button", { name: "Retry loading the questions" }).focus());
+    act(() => within(line).getByRole("button", { name: "Retry loading the asks" }).focus());
     await user.keyboard("{Enter}");
     await screen.findByText("Hold it?");
     await afterFrameAndTasks();
@@ -5304,7 +5304,7 @@ for (const location of ["root", "reply"] as const) {
           scope.getByRole("list", { name: "Mention deliveries" })
         ).getAllByRole("listitem");
         expect(attempts).toHaveLength(2);
-        expect(attempts[0]).toHaveTextContent("failed · no live session s1");
+        expect(attempts[0]).toHaveTextContent("failed · no live agent s1");
         expect(attempts[1]).toHaveTextContent("sent");
         await afterFrameAndTasks();
         const surviving = [...scope.getAllByRole("button"), ...scope.getAllByRole("link")];

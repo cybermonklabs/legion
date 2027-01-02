@@ -18,14 +18,15 @@ import { offWithError } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
   hasFinalCommandOutcome,
+  isSessionAnswersList,
   readSessionAnswers,
   recoverSessionAnswersSnapshot,
+  renderSessionAnswers,
   SESSION_ANSWERS_DEADLINE_MS,
   SESSION_ANSWERS_READ_TIMEOUT_MS,
   type SessionAnswersFilterable,
   type SessionAnswersSnapshot,
   sessionAnswersAfterTakes,
-  sessionAnswersList,
   sessionAnswersPrintedTargeted,
   sessionAnswersReadLineFailure,
   sessionAnswersSettled,
@@ -564,17 +565,19 @@ async function refreshedAnswers(
   const notice = outcome.notice ?? undefined
   const reason =
     outcome.reason ?? (text === undefined ? undefined : sessionAnswersReadLineFailure(text))
-  const list = text === undefined ? undefined : sessionAnswersList(text)
-  if (outcome.snapshot !== undefined || list === undefined) {
+  if (outcome.snapshot !== undefined || text === undefined || !isSessionAnswersList(text)) {
     return { text, notice, snapshot: outcome.snapshot ?? undefined, reason }
   }
-  const snapshot = recoverSessionAnswersSnapshot(list, {
+  const snapshot = recoverSessionAnswersSnapshot(text, {
     session,
     url: left.url,
     env: process.env,
     reason,
   })
-  if (snapshot !== undefined) return { text: list, notice, snapshot, reason }
+  if (snapshot !== undefined) {
+    const { text: list } = renderSessionAnswers(snapshot.items, snapshot.options)
+    return { text: list, notice, snapshot, reason }
+  }
   return {
     reason:
       "the refresher's list came from an earlier release and could not be checked against this session's takes",

@@ -51,6 +51,7 @@ import { compareTimestamps } from "../../../lib/timestamps";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import {
+  GATE_REFUSAL,
   MARLIN,
   MARLIN_MENTION,
   MARLIN_TARGET,

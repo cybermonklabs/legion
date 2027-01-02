@@ -18,7 +18,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"legion-daemon:<P> of another project's daemon on a broker token that names P (403 ROLE_HOLDER_NOT_PROVEN " +
 		"otherwise). Where the child-status rule applies, setting a child to todo as architect requires both the " +
 		"architect's own credential and a holder published with the daemon's proof. The same proof is needed for " +
-		"the architect exception when a child inherits priority zero, and to record a result with a role. " +
+		"the architect exception when a child inherits priority level zero, and to record a result with a role. " +
 		"Turn it on during the project's rollout after the daemon and pods use their own tokens. " +
 		"While it is on, Dispatch refuses shared-token role-holder publications without changing the holders. " +
 		"Results recorded with the shared token have no role until a settings-scoped caller or the project's " +

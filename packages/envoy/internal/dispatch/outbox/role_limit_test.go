@@ -666,7 +666,7 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		for range maxRoleKeeps {
 			rig.expireNewest(t, event, false)
 		}
-		rig.requireEventTold(t, event, kept, notDelivered, "and no session took it")
+		rig.requireEventTold(t, event, kept, notDelivered, "and no agent took it")
 	})
 
 	for _, row := range []struct {
@@ -1181,9 +1181,9 @@ func TestTheFirstTryOutlivesTheRecipientsDeletion(t *testing.T) {
 		says  string
 		why   string
 	}{
-		{tried, first, notDelivered, "and no session took it"},
+		{tried, first, notDelivered, "and no agent took it"},
 		{unknown, time.Time{}, mayBeThere, lookFirst},
-		{waited, kept, notDelivered, "and no session took it"},
+		{waited, kept, notDelivered, "and no agent took it"},
 	} {
 		for range maxRoleKeeps {
 			rig.expireNewest(t, row.event, false)

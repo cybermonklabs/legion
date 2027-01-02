@@ -31,7 +31,7 @@ var (
 var (
 	// QuestionSourceWithoutDocument is an ask list's source (a document, an ask, a comment or a
 	// message) whose text belongs to no document that the caller may see.
-	QuestionSourceWithoutDocument = Condition{"question source on no document"}
+	QuestionSourceWithoutDocument = Condition{"ask source on no document"}
 )
 
 var (

@@ -35,7 +35,7 @@
       "$ref": "#/components/schemas/MovedApprovalRequest"
     },
     "session_writes_since_human": {
-      "description": "Counts the caller's messages, comments and asks on this issue since the last event by a person or the last reminder for this session on this issue, whichever came later. A count of 100 means 100 or more. The count excludes merge train acceptance records. A merge train acceptance record omits this field.",
+      "description": "Counts the caller's messages, comments and asks on this issue since the last event by a person or the last reminder for this agent on this issue, whichever came later. A count of 100 means 100 or more. The count excludes merge train acceptance records. A merge train acceptance record omits this field.",
       "type": "integer"
     },
     "suggestions": {

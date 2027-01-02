@@ -905,7 +905,7 @@ export function createLegionTool(deps: {
         "Roles on issues in `backlog` stay stopped. " +
         "The result shows the ended pause and how many items it released. A project without an active pause does not resume.\n" +
         "- `set_p0_bound (bound or unbounded, reason)` and `clear_p0_bound (reason)`: Override or restore the configured limit on P0 slots. Neither takes an issue. " +
-        "Change it only on a person's instruction and cite it in `reason`. P0 priority comes from the issue or its nearest ancestor with a priority level. " +
+        "Change it only on a person's instruction and cite it in `reason`. P0 comes from the issue or its nearest ancestor with a priority level. " +
         "P0 issues start outside the regular admission cap. The new limit applies on the change's admission pass without a restart. " +
         "A lower limit stops no running issue. At the limit, P0 issues wait in delivery-rank order. " +
         "The `p0 holders` line in `read_state` shows the effective limit and any live override. Read `configured` in the set or clear result for the configured limit.\n" +

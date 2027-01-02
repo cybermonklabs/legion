@@ -786,18 +786,12 @@ function timeTried(ms: number): string {
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
-const SESSION_STOPPED_CAUSE = "the session is stopped";
-
 /** A stored cause in the words a reader meets. The stored text stays as the servers write and
  * compare it. */
 export function deliveryCauseText(cause: string): string {
-  if (cause === ROLE_SEND_UNREAD_CAUSE) {
-    return "Envoy stored the message for the role, and no agent confirmed in time that it read it; the message may already have been delivered.";
-  }
-  if (cause === SESSION_STOPPED_CAUSE) return "the agent is stopped";
   return cause.startsWith(NO_LIVE_SESSION)
     ? `no live agent${cause.slice(NO_LIVE_SESSION.length)}`
-    : cause;
+    : (READER_CAUSES.get(cause) ?? cause);
 }
 
 /**
@@ -872,6 +866,46 @@ export const ROLE_SEND_UNCONFIRMED_CAUSE =
  */
 export const ROLE_SEND_UNREAD_CAUSE =
   "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.";
+
+/** The stored causes that name a session, each in the words of a reader. Envoy's listener writes the
+ * first, Dispatch's `rolesend.Words` the ones that end in a code, and
+ * `model.KeptDeliveryExpiredError` the last. */
+const READER_CAUSES: ReadonlyMap<string, string> = new Map([
+  ["the session is stopped", "the agent is stopped"],
+  [
+    ROLE_SEND_UNREAD_CAUSE,
+    "Envoy stored the message for the role, and no agent confirmed in time that it read it; the message may already have been delivered.",
+  ],
+  [
+    "no running session holds this role (`session_stopped`)",
+    "no running agent holds this role (`session_stopped`)",
+  ],
+  [
+    "no session holds this role, and Envoy kept nothing (`unclaimed`)",
+    "no agent holds this role, and Envoy kept nothing (`unclaimed`)",
+  ],
+  [
+    "the session that holds this role does not answer, and Envoy kept nothing (`holder_lapsed`)",
+    "the agent that holds this role does not answer, and Envoy kept nothing (`holder_lapsed`)",
+  ],
+  [
+    "the session that holds this role does not take this kind of message (`forbidden_mode`)",
+    "the agent that holds this role does not take this kind of message (`forbidden_mode`)",
+  ],
+  [
+    "no session took it, and Envoy keeps nothing that names no sender (`no_source_session`)",
+    "no agent took it, and Envoy keeps nothing that names no sender (`no_source_session`)",
+  ],
+  ["no session took it in time (`expired`)", "no agent took it in time (`expired`)"],
+  [
+    "the session that held the role could not take it (`recipient_refused`)",
+    "the agent that held the role could not take it (`recipient_refused`)",
+  ],
+  [
+    "The Envoy listener kept this message for the role, and no session took it before the listener dropped it.",
+    "The Envoy listener kept this message for the role, and no agent took it before the listener dropped it.",
+  ],
+]);
 
 /** The cause of a failed delivery for a reader who may not see the agent: it stands in the place of
  * every stored cause, so a send with it may have reached the agent. Generated into Go as

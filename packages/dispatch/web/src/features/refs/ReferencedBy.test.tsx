@@ -829,7 +829,7 @@ test("a serves edge reads as served by and a needs edge as needed by", async () 
   const panel = await screen.findByRole("region", { name: "Referenced by" });
   await within(panel).findByText("Run the suite.");
   expect(within(panel).getByRole("link", { name: "served by · CORE-1" })).toBeTruthy();
-  expect(within(panel).getByRole("link", { name: "needed by · CORE-1" })).toBeTruthy();
+  expect(within(panel).getByRole("link", { name: "Needed by · CORE-1" })).toBeTruthy();
 });
 
 test("a link reads the same under either of its names, told apart by what it comes from", async () => {

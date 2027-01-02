@@ -74,7 +74,7 @@ type NodeOperation struct {
 	Text       string            `json:"text,omitempty"`
 	Under      string            `json:"under,omitempty" description:"In a create, op:N names the node that op N of the same write made, N counting from 1."`
 	After      string            `json:"after,omitempty"`
-	Serves     []string          `json:"serves,omitempty" description:"In a create, op:N names the requirement that op N of the same write made, N counting from 1."`
+	Serves     []string          `json:"serves,omitempty" description:"In a create, op:N names the statement that op N of the same write made, N counting from 1."`
 	InformedBy []string          `json:"informed_by,omitempty"`
 	Fields     map[string]string `json:"fields,omitempty"`
 	Revision   string            `json:"revision,omitempty"`

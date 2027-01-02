@@ -31,7 +31,7 @@ import (
 type CommentReplyInput struct {
 	posts.CommentReply
 	Actor          *model.Actor                       `json:"actor"`
-	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running."`
+	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original agent of an accepted direct command Send or Aside. Omit while the command is still running."`
 }
 
 type commentRepliesV2Query struct {
@@ -170,7 +170,7 @@ func AnsweredAttempt(ctx context.Context, q core.Queryer, statement, commentID, 
 
 func CommandOutcomeRefusal(outcome bool, comment model.Comment, attempt model.CommentDelivery, actor model.Actor) error {
 	if outcome && (!model.IsCommandLine(comment.Body) || attempt.AcceptedAt == nil || core.Deref(attempt.SessionID) != actor.ID) {
-		return core.Errorf(apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
+		return core.Errorf(apicode.ReplyForbidden, "command_outcome requires the original agent of an accepted direct command Send or Aside")
 	}
 	return nil
 }
@@ -629,9 +629,9 @@ func FollowUpRefusal(actor model.Actor, answer model.Comment, input CommentReply
 	switch {
 	case input.ReplyToBlock != nil:
 		return core.Errorf(apicode.InvalidComment,
-			"a follow-up is filed under the session's first reply, so it names no block of comment %s", answer.ID)
+			"a follow-up is filed under the agent's first reply, so it names no block of comment %s", answer.ID)
 	case input.CommandOutcome != nil && (answer.Author.Kind != "session" || answer.Author.ID != actor.ID):
-		return core.Errorf(apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
+		return core.Errorf(apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original agent")
 	}
 	return nil
 }

@@ -32,14 +32,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The legion view on /ws/live sends the same body and pushes changes. The dashboard does not display the board. " +
 			"The board has " + legionBoardColumnsText + ". The step column holds an issue at a step of a role its plan defines, " +
 			"and the verifying column a merged issue whose close waits for the checks of its Verification document. " +
-			"Each card gives its issue key, title, priority, resolved_priority (its own priority, else that of the nearest ancestor with a priority), " +
-			"priority_from (the key of that ancestor, or null for its own priority), phase, slot, and roles now in a turn. " +
+			"Each card gives its issue key, title, priority, resolved_priority (its own priority level, else that of the nearest ancestor with a priority level), " +
+			"priority_from (the key of that ancestor, or null for its own priority level), phase, slot, and roles now in a turn. " +
 			"phase_since is when the issue entered its phase: when Dispatch recorded the phase changing, or when it first recorded the phase where it recorded no change. " +
 			"slot_use is working, between_turns, held_children, held_person, or held_idle. It is null for an issue without its own slot. " +
-			"The card gives blockers, under blocked_by and needs, each the same list, and what the issue waits on from a person. " +
-			"waiting identifies ready, slot, blocked, or person, with the time since waiting began and the blocking issues, under " +
+			"The card gives the issues that it needs, under blocked_by and needs, each the same list, and what the issue waits on from a person. " +
+			"waiting identifies ready, slot, blocked, or person, with the time since waiting began and the issues it needs, under " +
 			"blocked_by and needs too. For a parent in awaiting_children, blocked_by and needs list the open " +
-			"children named by the daemon, not blocker links. The card gives waiting_place, the tree root, and " +
+			"children named by the daemon, not needs links. The card gives waiting_place, the tree root, and " +
 			"children, the number of unstarted descendants without their own card for which this is the nearest ancestor card. " +
 			"The Legion package defines these rules and the waiting line in SlotUse, CardWaiting, and WaitingLine. " +
 			"The header gives slots in use, the slot cap, queue length, and the last daemon read and its error. " +

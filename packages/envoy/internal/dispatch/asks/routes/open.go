@@ -40,18 +40,18 @@ type CreateAskInput struct {
 	Urgency    string             `json:"urgency" closedset:"urgency"`
 	Anchor     *model.AnchorInput `json:"anchor"`
 	AskedOf    *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
-	Under      *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a requirement or a check of the issue, a rejected requirement or check included."`
+	Under      *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a statement or a check of the issue, a rejected statement or check included."`
 	After      *string            `json:"after" description:"With under, the dispatch:// address of the node right above the ask's place among the nodes that stand right under under, or under's own address for the first place. The ask stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the ask stands after every node under under made before it."`
 	RespondsTo *string            `json:"responds_to" description:"The dispatch:// address of an earlier ask or comment of the issue that stands right under the same node of the issue's conversation tree as this ask, dispatch://KEY/ask/<id> or dispatch://KEY/comment/<id>: the row this ask responds to. Without under the ask is written under that same node, and without after it stands after that row and the rows that respond to it."`
 	Actor      *model.Actor       `json:"actor"`
-	Comparison string             `json:"comparison" description:"The id of the comparison of this question: a UUID that the writer makes, sends with dry_run=true and then names again. With force it is the refusal that the writer was told of: the id, or its first eight hex digits. No value refuses the ask."`
+	Comparison string             `json:"comparison" description:"The id of the comparison of this ask: a UUID that the writer makes, sends with dry_run=true and then names again. With force it is the refusal that the writer was told of: the id, or its first eight hex digits. No value refuses the ask."`
 	Force      bool               `json:"force" description:"Open the ask past the refusal that comparison names, or past none. It is recorded and counted."`
 	Unread     bool               `json:"unread" description:"The writer heard no result of comparison, so the ask counts as not compared."`
 }
 
 // CreateAskQuery says whether a create on /api/v2 only compares its ask.
 type CreateAskQuery struct {
-	DryRun bool `query:"dry_run" description:"Compare the question with those that a person already answered, answer what came of it, and open nothing."`
+	DryRun bool `query:"dry_run" description:"Compare the ask with those that a person already answered, answer what came of it, and open nothing."`
 }
 
 // CreatedAsk is the answer to a create on /api/v1. Comparison is how the create left the comparison

@@ -737,7 +737,7 @@ describe("the texts a command becomes", () => {
   // If this test fails because it is brittle, delete it.
   test("mark where the output ends in the agent's copy", () => {
     const printed =
-      "A person ran this shell command in this session from Dispatch. Nothing is asked of you; this is the command and what it printed.";
+      "A person ran this shell command here from Dispatch. Nothing is asked of you; this is the command and what it printed.";
     const message = shellCommandMessage(
       shellCommandReport("!cat note", { ...ran, output: printed })
     );
@@ -747,14 +747,14 @@ describe("the texts a command becomes", () => {
   // If this test fails because it is brittle, delete it.
   test("name the command still running when one already runs", () => {
     expect(shellCommandBusyReport(line, "sleep 600")).toBe(
-      "!printf hi\n\nThe command was not run: this session is still running !sleep 600."
+      "!printf hi\n\nThe command was not run: the agent is still running !sleep 600."
     );
   });
 
   // If this test fails because it is brittle, delete it.
   test("say a session shutting down ran nothing, so that message is answered too", () => {
     expect(shellCommandShutdownReport(line)).toBe(
-      "!printf hi\n\nThe command was not run: this session is shutting down."
+      "!printf hi\n\nThe command was not run: the agent is shutting down."
     );
   });
 
@@ -783,14 +783,14 @@ describe("the texts a command becomes", () => {
       const stopped = shellCommandStoppedReport(sent);
       expect(report).toBe(`${sent}\n\n\`\`\`\none.txt\n\`\`\``);
       expect(busy).toBe(
-        `${sent}\n\nThe command was not run: this session is still running !sleep 600.`
+        `${sent}\n\nThe command was not run: the agent is still running !sleep 600.`
       );
-      expect(shutdown).toBe(`${sent}\n\nThe command was not run: this session is shutting down.`);
+      expect(shutdown).toBe(`${sent}\n\nThe command was not run: the agent is shutting down.`);
       expect(moved).toBe(
         `${sent}\n\nThe command was not run: this session is no longer the one open here.`
       );
       expect(stopped).toBe(
-        `${sent}\n\nThe command was not run: the session was stopped before the command started.`
+        `${sent}\n\nThe command was not run: the agent was stopped before the command started.`
       );
       expect(isShellCommandReport(report, sent)).toBe(true);
       expect(isShellCommandReport(busy, sent)).toBe(true);
