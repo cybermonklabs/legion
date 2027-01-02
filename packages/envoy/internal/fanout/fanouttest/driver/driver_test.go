@@ -78,20 +78,34 @@ func TestTheRecordIsWholeOnceEndHasAnswered(t *testing.T) {
 	}
 }
 
-func TestARecordWhoseTableWasCutShortDoesNotStandForWhole(t *testing.T) {
-	out := t.TempDir()
-	d, err := New(Config{Servers: []string{"nats://127.0.0.1:1"}, Sessions: 3, Out: out})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.record.messages.file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.End(); !errors.Is(err, os.ErrClosed) {
-		t.Errorf("the driver ends with %v, want that a table could not be written", err)
-	}
-	if _, err := os.Stat(filepath.Join(out, MachineFile)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the file that stands for whole tables: %v, want none", err)
+func TestTheRecordStandsForWholeWhereEachTableIs(t *testing.T) {
+	unread := errors.New("no reading of the machine")
+	for _, c := range []struct {
+		name    string
+		spoil   func(*Driver) error
+		ends    error
+		isWhole bool
+	}{
+		{"a table that was cut short", func(d *Driver) error { return d.record.messages.file.Close() }, os.ErrClosed, false},
+		{"a machine that could not be read", func(d *Driver) error {
+			d.machine = func() (fanouttest.MachineUse, error) { return fanouttest.MachineUse{}, unread }
+			return nil
+		}, unread, true},
+	} {
+		out := t.TempDir()
+		d, err := New(Config{Servers: []string{"nats://127.0.0.1:1"}, Sessions: 3, Out: out})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.spoil(d); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.End(); !errors.Is(err, c.ends) {
+			t.Errorf("with %s the driver ends with %v, want %v", c.name, err, c.ends)
+		}
+		if _, err := os.Stat(filepath.Join(out, MachineFile)); (err == nil) != c.isWhole {
+			t.Errorf("with %s: %v for the file that stands for whole tables, want it there: %v", c.name, err, c.isWhole)
+		}
 	}
 }
 
