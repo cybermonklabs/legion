@@ -43,7 +43,7 @@ type readerFunc func([]byte) (int, error)
 
 func (read readerFunc) Read(p []byte) (int, error) { return read(p) }
 
-const lateProject, otherLateProject = apitest.BrokerTestProject, "OTHER"
+const lateProject, otherLateProject, lateAdmin = apitest.BrokerTestProject, "OTHER", "late-admin@d.example"
 
 type lateWrite struct {
 	what    string
@@ -233,6 +233,18 @@ func (rig *lateRig) writes(t *testing.T) []lateWrite {
 	settings("a full member", true, keeps, "example-org/kept", unchanged)
 	settings("a full member who becomes limited", false, becomes, "example-org/late", limiting(becomes))
 
+	if rig.version == "v2" {
+		testserver.SeedMember(t, rig.Database, rig.Deps, lateAdmin, "full", "")
+		owner := rig.member(t, "full")
+		testserver.PersonalTokenOwnedBy(t, rig.Database, owner)
+		var token string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select id from agent_tokens where owner = $1`, owner).Scan(&token); err != nil {
+			t.Fatalf("read the token of %s: %v", owner, err)
+		}
+		add("an administrator who becomes limited revokes another's token", false, rig.as(lateAdmin, http.MethodDelete, "/tokens/"+token, map[string]any{}), limiting(lateAdmin),
+			count(`select count(*) from agent_tokens where id = $1 and revoked_at is not null`, token))
+	}
+
 	const shared, free = "c7000001", "c7000009"
 	moves := rig.member(t, "restricted", lateProject)
 	for nth, key := range []string{issue, other} {
@@ -307,7 +319,7 @@ func TestAWriteWhoseBodyTakesLongReadsItsCallerAgain(t *testing.T) {
 				}
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
-					rig := &lateRig{PrivateProjectRig: testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{}), version: version}
+					rig := &lateRig{PrivateProjectRig: testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Admins: []string{lateAdmin}}), version: version}
 					writes := rig.writes(t)
 					if secured {
 						storetest.TurnRowSecurityOn(t, rig.Database)

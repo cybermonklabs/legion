@@ -50,11 +50,11 @@ func (s *Server) KeepCallerPass(route ApiRoute, again, missing, next http.Handle
 	}
 }
 
-// CallerAfterBody is the request to go on with once r's body has come. Where the body took callerStands or longer, it reads the
-// caller again and asks each layer that judges by the viewer once more, so a caller who may no longer write is refused in that
-// layer's own words. It answers false after such a refusal. Whoever reads a body before the handler calls it before answering by
-// the caller or going on, and then uses neither the context nor a path value of an earlier request. callerStands is no setting,
-// since a longer one would only lengthen the time in which a change of the caller's access does not reach the write.
+// CallerAfterBody is the request to go on with once r's body has come. Where the viewer was read callerStands ago or earlier, it
+// reads it again and asks each layer that judges by it once more, so a caller who may no longer write is refused in that layer's
+// own words. It answers false after such a refusal. Whoever reads a body before the handler calls it before answering by the
+// caller or going on, and then uses neither the context nor a path value of an earlier request. callerStands is no setting, since
+// a longer one would only lengthen the time in which a change of the caller's access does not reach the write.
 func (s *Server) CallerAfterBody(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
 	pass, kept := r.Context().Value(callerPassKey{}).(*callerPass)
 	lazy, carried := r.Context().Value(RequestViewerKey{}).(*LazyViewer)

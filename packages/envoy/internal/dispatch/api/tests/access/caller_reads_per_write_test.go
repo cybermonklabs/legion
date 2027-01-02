@@ -33,6 +33,7 @@ func TestABodyThatArrivesAtOnceCostsNoReadOfTheCaller(t *testing.T) {
 	*api.ServerAgeOfCallerReadForTest(rig.Served) = func(age time.Duration) time.Duration {
 		switch {
 		case slow:
+			slow = false
 			return time.Minute
 		case age < time.Hour:
 			return 0
@@ -78,13 +79,13 @@ func TestABodyThatArrivesAtOnceCostsNoReadOfTheCaller(t *testing.T) {
 					}
 					return r
 				}
+				first, second := sent(), sent()
 				slow = false
-				atOnce := reads(t, what, sent())
+				atOnce := reads(t, what, first)
 				slow = true
-				late := reads(t, what, sent())
-				t.Logf("%s: %d reads at once and %d for a slow body", what, atOnce, late)
-				if late != atOnce+1 {
-					t.Errorf("%s: a slow body costs %d reads of the caller and one that arrives at once %d, want one more", what, late, atOnce)
+				late := reads(t, what, second)
+				if atOnce != 1 || late != 2 {
+					t.Errorf("%s: a body that arrives at once costs %d reads of the caller and a slow one %d, want 1 and 2", what, atOnce, late)
 				}
 			}
 		}

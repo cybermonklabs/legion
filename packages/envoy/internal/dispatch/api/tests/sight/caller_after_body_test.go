@@ -116,6 +116,9 @@ func (trace *bodyTrace) leave(row int, r *http.Request) {
 
 func (trace *bodyTrace) fault() string {
 	ended := slices.IndexFunc(trace.steps, func(step bodyStep) bool { return step.what == bodyEnded })
+	if handled := slices.IndexFunc(trace.steps, func(step bodyStep) bool { return step.what == bodyHandler }); handled >= 0 && (ended < 0 || handled < ended) {
+		return "its handler runs before the body came"
+	}
 	if ended < 0 || !trace.steps[ended].read || slices.ContainsFunc(trace.steps[:ended], func(step bodyStep) bool { return step.what == bodyAnswers }) {
 		return ""
 	}
@@ -316,9 +319,9 @@ func layersFlagged(flags ...api.ViewerLayerForTest) []int {
 }
 
 // TestEachV1LayerAsksForItsCallerOnceTheBodyCame and its twin for v2 send each write of the route table with a body, and
-// take the read of its caller for an old one. The layer in which the body ends asks for the caller again before it answers by
-// the caller or goes on. Then each layer gets a caller that nobody has read: a layer that reads it has its flag, and what the
-// late caller gate reads, a flagged layer further out has refused already.
+// take the read of its caller for an old one. No handler runs before the body has come, and the layer in which the body ends
+// asks for the caller again before it answers by the caller or goes on. Then each layer gets a caller that nobody has read: a
+// layer that reads it has its flag, and what the late caller gate reads, a flagged layer further out has refused already.
 func TestEachV1LayerAsksForItsCallerOnceTheBodyCame(t *testing.T) {
 	t.Parallel()
 	holdLayersToTheBody(t, core.ApiV1)
@@ -375,8 +378,10 @@ func holdLayersToTheBody(t *testing.T, version core.ApiVersionForTest) {
 				lateReaders[name] = true
 			}
 		}
+		answered := slices.IndexFunc(trace.steps, func(step bodyStep) bool { return step.what == bodyAnswers })
+		ended := slices.IndexFunc(trace.steps, func(step bodyStep) bool { return step.what == bodyEnded })
 		for _, row := range layersFlagged(api.ViewerAfterBodyForTest) {
-			if trace.early[row] {
+			if trace.early[row] && (answered < 0 || answered > ended) {
 				t.Errorf("%s: layer %d reads its caller before the body came: %v", sent, row, trace.steps)
 			}
 		}
