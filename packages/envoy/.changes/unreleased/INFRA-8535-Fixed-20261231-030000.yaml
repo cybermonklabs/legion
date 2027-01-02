@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  For two minutes after a claim, `envoy-role-service` no longer calls the role's new holder gone or unresponsive because its first heartbeat has not landed yet. Until then another agent's soft claim, a question who holds the role and a send that needs to know hear `unavailable`, and may try again. Before, a second agent could take the role in that moment. The next process of the holder's own session does not wait for this.
+time: 2026-12-31T03:00:00Z
+custom:
+  Issue: INFRA-8535

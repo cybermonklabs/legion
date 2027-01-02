@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -280,14 +281,14 @@ func (w *threadFollowWorld) requireSameAnswers(t *testing.T, previous, current *
 	return answers
 }
 
-const threadFollowFaults = `
+var threadFollowFaults = `
 	with command as (
 		select e.id, e.seq, e.actor, e.type = 'thread.follower_added' as follows,
 			e.payload->>'comment_id' as thread, e.payload->>'session_id' as session
 		from events e where e.type in ('thread.follower_added', 'thread.follower_removed')
 	),
 	link as (
-		select l.seq, l.source_event, l.who, l.asserted, l.from_id as thread, l.to_id as session
+		select l.seq, l.source_event, ` + store.TupleWriterSQL("l") + ` as who, l.asserted, l.from_id as thread, l.to_id as session
 		from graph_tuples l where l.from_kind = 'comment' and l.kind = 'followed_by'
 	),
 	first as (select l.thread, l.session, min(c.seq) as seq from link l join command c on c.id = l.source_event group by 1, 2)
