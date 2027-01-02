@@ -20,3 +20,9 @@
 - **`Full CI` at this head, run 53309884547:** 37 of 38 targets passed. `store_test_shard_2` failed on `TestTheWayBackFindsTheProjectsVectorsByThePrimaryKey/mixed_and_vacuumed` alone. Its log shows the graph pass stop three seconds earlier with "no connection of the shared pool came within the bound", `in_flight=0 pending=7`. `jobs` discards the list of graphs that the pass built. None of our 37 files concerns vectors. I run that part alone at this head.
 - **The corrected description, read whole:** its new points agree with the source. `TestTwoBuildsWriteOneAttemptInTurn` has 18 cases, rolls each back and compares no values.
 - **A second failed `merge-bot` check, by reading:** `PostCheck` now answers `CheckPostNotSent` for a refused reservation. `postPlannedFailure` then clears the attempt time, so the next pass posts without a look. A run that appears later than `CheckCreateSettledAfter` (2 minutes) then gets a second one. `main` posts twice in that case too, and clears the time for a refused token and a refused connection already. Not from the move of the journal, so no finding against R2. The repair belongs in the caller.
+
+## `c-values-kept` at this head, by tester-4
+
+- **Result `4054e4ca-6ae4-4d3e-ad13-9e684668afba`, read whole.** It ran beside v102.3.0 and v107.3.1. The head pins `42f3fd732f` (v102.3.0) as `ROLLBACK_FLOOR_COMMIT`, so these are the oldest and the newest release that count. Production's v107.0.0 did not run; the tester compared its source.
+- **Its five logs, read by me:** each exited 0. Three ran at `b24ba33d`. The two with whole servers ran at `533dbfbc`, which adds only the tester's test to it.
+- **Failures in the logs:** in `d104` (21 controls) and `7ca7` (2 controls), each failed test stands in a block marked `CONTROL FAILED AS IT MUST`.
