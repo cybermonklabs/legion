@@ -116,13 +116,17 @@ func TestEveryClientCallAsksItsRouteWithTheBearerOnlyWhenThereIsOne(t *testing.T
 				return client.Publish(t.Context(), listenerwire.PublishRequest{Topic: "notifications.team.a"})
 			}, `POST /v1/messages/publish %s ["application/json"] {"topic":"notifications.team.a"}`},
 			{func() error {
-				_, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{})
+				_, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{})
 				return err
 			}, `GET /v1/sessions %s [] `},
 			{func() error {
-				_, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{IDs: []string{"a", "b"}, Unresponsive: true})
+				_, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{IDs: []string{"a", "b"}, IncludeUnresponsive: true})
 				return err
 			}, `GET /v1/sessions?ids=a%%2Cb&include=unresponsive %s [] `},
+			{func() error {
+				_, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{IDs: []string{}})
+				return err
+			}, `GET /v1/sessions?ids= %s [] `},
 			{func() error {
 				_, err := client.Role(t.Context(), "team/lead")
 				return err
@@ -158,7 +162,7 @@ func TestATakenCallWhoseAnswerCannotBeReadIsAnUnreadError(t *testing.T) {
 		return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }
 	}
 	sessions := func(client *listenerclient.Client) error {
-		rows, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{})
+		rows, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{})
 		if err == nil && (len(rows) != 1 || rows[0].SessionID != "ses_a") {
 			return fmt.Errorf("Sessions = %+v, want the one session ses_a", rows)
 		}
@@ -233,7 +237,7 @@ func TestAURLThatDoesNotParseIsNotRepeated(t *testing.T) {
 		t.Error("a request was sent to a URL that does not parse")
 		return nil, errors.New("sent")
 	})}
-	_, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true})
+	_, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{IncludeUnresponsive: true})
 	if err == nil || !strings.Contains(err.Error(), "GET /v1/sessions") {
 		t.Fatalf("Sessions = %v, want an error naming the route", err)
 	}

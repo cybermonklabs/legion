@@ -117,7 +117,7 @@ func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
 			}
 			t.Setenv(credentialsFileVar, path)
 
-			source, reason, err := externalAccountFor(testAudience)
+			source, reason, err := externalAccountFor(testAudience, os.Getenv)
 			external, ok := source.(*ExternalAccountIdentity)
 			if err != nil || !ok || external.ServiceAccount != "robot@example.iam.gserviceaccount.com" {
 				t.Fatalf("externalAccountFor = %#v, %q, %v; want the credential acting as robot@example.iam.gserviceaccount.com", source, reason, err)

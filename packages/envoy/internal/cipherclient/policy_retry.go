@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
-	"os"
 	"time"
 )
 
@@ -29,14 +28,21 @@ type PolicyRetry struct {
 	deadline time.Time
 	step     time.Duration
 	retries  int
+	getenv   func(string) string
 }
 
-func NewPolicyRetry() PolicyRetry {
-	return PolicyRetry{started: time.Now()}
+// NewPolicyRetry starts a retry whose budget getenv gives for CIPHER_POLICY_STALE_RETRY_BUDGET.
+// With no getenv, or a value outside 3m to 1h, the budget is 5m.
+func NewPolicyRetry(getenv func(string) string) PolicyRetry {
+	return PolicyRetry{started: time.Now(), getenv: getenv}
 }
 
 func (r *PolicyRetry) Context(ctx context.Context) (context.Context, context.CancelFunc) {
-	budget, err := time.ParseDuration(os.Getenv(policyRetryBudgetEnv))
+	var setting string
+	if r.getenv != nil {
+		setting = r.getenv(policyRetryBudgetEnv)
+	}
+	budget, err := time.ParseDuration(setting)
 	if err != nil || budget < policyRetryMin || budget > policyRetryMax {
 		budget = policyRetryDefault
 	}
@@ -75,8 +81,8 @@ type policyStaleRefusal interface {
 	PolicyStaleRetryAfter() (time.Duration, bool)
 }
 
-func RetryPolicyStale[T any](ctx context.Context, log *slog.Logger, operation string, call func(context.Context) (T, error)) (T, error) {
-	retry := NewPolicyRetry()
+func RetryPolicyStale[T any](ctx context.Context, getenv func(string) string, log *slog.Logger, operation string, call func(context.Context) (T, error)) (T, error) {
+	retry := NewPolicyRetry(getenv)
 	var stale error
 	for {
 		value, err := call(ctx)

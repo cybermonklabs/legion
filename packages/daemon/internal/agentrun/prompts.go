@@ -229,7 +229,7 @@ func refusedPrompt(request savedRequest) []acp.ContentBlock {
 	}
 	if request.wait() {
 		return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("Dispatch refused a wait that you declared, so it does not hold. The answer has the status %d: %s\n\n"+
-			"The wait is still in the file `%s`. If you still have to wait, correct what the answer names and declare the wait again with `dispatch declare-wait`. "+
+			"The wait is still in the file `%s`. If you still have to wait, correct what the answer names and declare the wait again with `dispatch task wait`. "+
 			"If you do not, run `dispatch task start` and go on.", request.answer.Status, request.answer.Body, request.path))}
 	}
 	return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("A report that you saved was refused. The answer has the status %d: %s\n\n"+
@@ -245,8 +245,8 @@ const openPrompt = "Your last turn ended and left a task of yours open. Then the
 
 func silentPrompt(task journal.Launch, jobs []journal.Held) string {
 	text := fmt.Sprintf("Your turn ended, and your task `%s` of %s is still open: there is no report of it, and no wait that you declared is open.\n\n"+
-		"If work is left, go on with it. If it is done, or if you cannot do it, send your report with `dispatch report`. "+
-		"If you wait for something, say for what and until when with `dispatch declare-wait`. "+
+		"If work is left, go on with it. If it is done, or if you cannot do it, send your report with `dispatch task report`. "+
+		"If you wait for something, say for what and until when with `dispatch task wait`. "+
 		"A wait ends when your next turn starts, so declare it again if you still wait.", task.Task, task.Issue)
 	if len(jobs) > 0 {
 		text += "\n\nThese background jobs of yours still run:\n"

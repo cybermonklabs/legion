@@ -36,6 +36,10 @@ claude-envoy is the same design for Claude Code.
   A `check_in.changed` event for the session, taken before the card step renders or drops it, and each new connection to Envoy make the timer read the check-ins again; neither shows a card or reaches the model.
   `extensions/envoy.ts` only builds it and calls it from its session, inbound and connection steps, so the Dispatch plugin can take it over when the plugins split.
 
+- When the release list names this plugin for `envoy`, the package also exposes `bin/envoy` on the session's `PATH`.
+  Its launcher resolves the native executable through the optional platform package or a verified release archive.
+  [Legion CLI packages](../legion-cli/README.md) describes both.
+
 ## Invariants
 
 - A person's direct `!` line runs in the terminal session's directory with Oh My Pi's shell configuration.

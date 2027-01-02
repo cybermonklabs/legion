@@ -11,10 +11,10 @@ import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlags,
   commandHelp,
-  commandLine,
-  commandName,
   commandsHelp,
   flagName,
+  legacyCommandLine,
+  legacyCommandName,
   parseCommand,
   toolForCommand,
 } from "../dispatch-command";
@@ -37,9 +37,11 @@ function flagSection(help: string, flag: string): string {
 
 describe("the dispatch command surface", () => {
   // If this test fails because it is brittle, delete it.
-  test("every spec's example survives commandLine then parseCommand unchanged", () => {
+  test("every spec's example survives legacyCommandLine then parseCommand unchanged", () => {
     for (const spec of dispatchToolSpecs) {
-      const argv = shellWords(commandLine(spec.name, spec.example as Record<string, unknown>));
+      const argv = shellWords(
+        legacyCommandLine(spec.name, spec.example as Record<string, unknown>)
+      );
       expect(argv[0]).toBe("dispatch");
       const parsed = parseCommand(argv.slice(1), noFiles);
       expect(parsed).toEqual({ kind: "call", tool: spec.name, args: spec.example, dryRun: false });
@@ -53,7 +55,7 @@ describe("the dispatch command surface", () => {
       value: "https://daemon.internal.example",
       project: "CORE",
     };
-    const command = commandLine("dispatch_config", args);
+    const command = legacyCommandLine("dispatch_config", args);
     expect(command).toBe(
       "dispatch config set legion-daemon https://daemon.internal.example --project CORE"
     );
@@ -188,13 +190,13 @@ describe("the dispatch command surface", () => {
   // If this test fails because it is brittle, delete it.
   test("names map both ways for all tools, and no two flags of one command collide", () => {
     for (const spec of dispatchToolSpecs) {
-      expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
+      expect(toolForCommand(legacyCommandName(spec.name))).toBe(spec.name);
       const flags = commandFlags(spec.name);
       expect(new Set(flags).size).toBe(flags.length);
     }
-    expect(commandName("dispatch_issue_update")).toBe("issue-update");
-    expect(commandName("dispatch_issue_blocker_add")).toBe("issue blocker add");
-    expect(commandName("dispatch_issue_blocker_remove")).toBe("issue blocker remove");
+    expect(legacyCommandName("dispatch_issue_update")).toBe("issue-update");
+    expect(legacyCommandName("dispatch_issue_blocker_add")).toBe("issue blocker add");
+    expect(legacyCommandName("dispatch_issue_blocker_remove")).toBe("issue blocker remove");
     expect(flagName("reply_to_ask")).toBe("reply-to-ask");
   });
 
@@ -249,7 +251,7 @@ describe("the dispatch command surface", () => {
   });
 
   test("dispatch project takes its key and name as one flag each", () => {
-    expect(commandName("dispatch_project")).toBe("project");
+    expect(legacyCommandName("dispatch_project")).toBe("project");
     expect(commandFlags("dispatch_project")).toEqual(expect.arrayContaining(["--key", "--name"]));
     expect(parseCommand(["project", "--key", "SMOKE684", "--name", "Smoke"], noFiles)).toEqual({
       kind: "call",
@@ -388,7 +390,7 @@ describe("the dispatch command surface", () => {
     });
   });
 
-  test("an option label holding the separator survives commandLine then parseCommand", () => {
+  test("an option label holding the separator survives legacyCommandLine then parseCommand", () => {
     const args = {
       issue: "LEGION-2",
       question: "Q?",
@@ -398,7 +400,7 @@ describe("the dispatch command surface", () => {
         { label: "c: no description" },
       ],
     };
-    const argv = shellWords(commandLine("dispatch_ask", args));
+    const argv = shellWords(legacyCommandLine("dispatch_ask", args));
     expect(parseCommand(argv.slice(1), noFiles)).toEqual({
       kind: "call",
       tool: "dispatch_ask",
@@ -406,7 +408,7 @@ describe("the dispatch command surface", () => {
       dryRun: false,
     });
     expect(
-      commandLine("dispatch_ask", {
+      legacyCommandLine("dispatch_ask", {
         issue: "LEGION-2",
         question: "Q?",
         options: [{ label: "Ship", description: "a: b" }],
@@ -437,7 +439,7 @@ describe("the dispatch command surface", () => {
       "task take",
       "issue close",
     ]);
-    const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
+    const names = [...dispatchToolSpecs.map((spec) => legacyCommandName(spec.name)), ...outside];
     const rows = commandsHelp(hostlessTools)
       .split("\n")
       .flatMap(
@@ -456,15 +458,15 @@ describe("the dispatch command surface", () => {
   test("issue blocker add and issue blocker remove are commands of three words, and issue with any other words is the create", () => {
     const keys = ["--issue", "ACME-1", "--blocked-by", "ACME-2", "--blocked-by", "ACME-3"];
     for (const tool of ["dispatch_issue_blocker_add", "dispatch_issue_blocker_remove"]) {
-      expect(parseCommand([...commandName(tool).split(" "), ...keys], noFiles)).toEqual({
+      expect(parseCommand([...legacyCommandName(tool).split(" "), ...keys], noFiles)).toEqual({
         kind: "call",
         tool,
         args: { issue: "ACME-1", blocked_by: ["ACME-2", "ACME-3"] },
         dryRun: false,
       });
-      expect(commandHelp(tool)).toStartWith(`Usage: dispatch ${commandName(tool)} [flags]\n`);
-      expect(commandLine(tool, { issue: "ACME-1", blocked_by: ["ACME-2"] })).toBe(
-        `dispatch ${commandName(tool)} --issue ACME-1 --blocked-by ACME-2`
+      expect(commandHelp(tool)).toStartWith(`Usage: dispatch ${legacyCommandName(tool)} [flags]\n`);
+      expect(legacyCommandLine(tool, { issue: "ACME-1", blocked_by: ["ACME-2"] })).toBe(
+        `dispatch ${legacyCommandName(tool)} --issue ACME-1 --blocked-by ACME-2`
       );
     }
     expect(parseCommand(["issue", "--project", "ACME", "--title", "Blocker"], noFiles)).toEqual({
@@ -497,7 +499,7 @@ describe("the dispatch command surface", () => {
   });
 
   function commandWithClearFlag(tool: string): string {
-    return commandLine(tool, tool === "dispatch_milestone" ? { action: "set" } : {});
+    return legacyCommandLine(tool, tool === "dispatch_milestone" ? { action: "set" } : {});
   }
 
   // If this test fails because it is brittle, delete it.
@@ -546,7 +548,7 @@ describe("the dispatch command surface", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("every clear flag's value survives commandLine then parseCommand unchanged", () => {
+  test("every clear flag's value survives legacyCommandLine then parseCommand unchanged", () => {
     const checked: string[] = [];
     const specs: readonly DispatchToolSpec[] = dispatchToolSpecs;
     for (const spec of specs) {
@@ -559,7 +561,7 @@ describe("the dispatch command surface", () => {
         const prefix = commandWithClearFlag(spec.name);
         const cleared = parseCommand([...shellWords(prefix).slice(1), flag], noFiles);
         if (cleared.kind !== "call") throw new Error(`${named} was not a call: ${cleared.kind}`);
-        const line = commandLine(spec.name, cleared.args);
+        const line = legacyCommandLine(spec.name, cleared.args);
         expect(line, named).toBe(`${prefix} ${flag}`);
         expect(parseCommand(shellWords(line).slice(1), noFiles), named).toEqual(cleared);
         checked.push(named);
@@ -575,15 +577,20 @@ describe("the dispatch command surface", () => {
     );
   });
 
-  test("commandLine throws for an empty blocker list that no flag sends", () => {
+  test("legacyCommandLine throws for an empty blocker list that no flag sends", () => {
     expect(() =>
-      commandLine("dispatch_issue_blocker_add", { issue: "ACME-1", blocked_by: [] })
+      legacyCommandLine("dispatch_issue_blocker_add", { issue: "ACME-1", blocked_by: [] })
     ).toThrow("No flag of dispatch issue blocker add sends field blocked_by as [].");
   });
 
   test("issue blocker add and remove refuse --clear-blocked-by as a flag they do not take", () => {
     for (const tool of ["dispatch_issue_blocker_add", "dispatch_issue_blocker_remove"]) {
-      const argv = [...commandName(tool).split(" "), "--issue", "ACME-1", "--clear-blocked-by"];
+      const argv = [
+        ...legacyCommandName(tool).split(" "),
+        "--issue",
+        "ACME-1",
+        "--clear-blocked-by",
+      ];
       expect(parseCommand(argv, noFiles)).toEqual({
         kind: "refused",
         tool,

@@ -12,6 +12,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
 - `bin/dispatch` is the `dispatch` command, which Claude Code puts on the Bash tool's `PATH` while
   the plugin is enabled; it runs the built bundle `dist/dispatch.js`. Agents reach Dispatch
   through it (see "Dispatch" below).
+- When the release list names `claude-envoy` for `envoy`, the plugin exposes `bin/envoy` on the
+  Bash tool's `PATH`. The launcher uses a verified release archive when the host leaves out the
+  optional platform package. [Legion CLI packages](../legion-cli/README.md)
 - `.omp-plugin/plugin.json` declares an empty `mcpServers`, so Oh My Pi starts no server from this
   plugin: the channel server needs Claude Code's session identity and exits without it, and an omp
   session already gets Envoy and Dispatch from `@sjawhar/pi-envoy`. omp reads that manifest
@@ -321,38 +324,6 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   summary (the same shape as OMP on fork). `ENVOY_SESSION_ID` (QA override) disables the handoff.
 - `envoy_inbox` is local recovery state: the most recent 50 event summaries, with no envelope
   body, ordered newest first.
-- `bin/envoy-send.ts` sends direct messages through the Envoy listener's HTTP API, to the listener
-  and with the bearer a command resolves: `envoySettings` over the envoy.json
-  `envoyConfigPath("command")` chooses (the `ENVOY_CONFIG_FILE` the `open-asks` hook hands the
-  session's Bash first), with `ENVOY_URL` and `ENVOY_TOKEN_FILE` or `ENVOY_TOKEN` over its `envoy`
-  section. With Envoy off it sends nothing and exits 1, saying why. It sends through envoy-client's
-  own send (`createEnvoyClient().send`), the transport every other client uses: one idempotency key
-  on every attempt, so the listener stores the message at most once; an attempt with no answer, a
-  408 or a 5xx sent again under that key; and the listener's URL named only as `urlForText` names
-  it, never its user info. It sends the session its shell names (`ENVOY_SESSION_ID`, else
-  `CLAUDE_CODE_SESSION_ID`) as `source_session`, so the listener's limit on each session's sending
-  counts its messages. A send the listener stored without this machine's credential (a listener
-  that asks for none takes one whose broker trade failed) prints its `Sent` line, exits 0, and
-  writes one line to stderr naming why it went without the credential, and where the refusal is
-  final (a revoked sign-in) that it is, with its remedy. A send that may have arrived (an attempt
-  that got no answer, a 408 or a 5xx: the listener writes no 408, and a hop in front of it can
-  answer one after it forwarded the send) is not a
-  failure: it exits 75 (`EX_TEMPFAIL`), names the key, and prints the command that sends it again
-  under that key, which the listener drops as a repeat if the first copy arrived: `cd <dir> &&
-  [ENVOY_CONFIG_FILE=<file>] [ENVOY_URL=…] [ENVOY_TOKEN_FILE=…] [ENVOY_SESSION_ID=…] bun <the
-  envoy-send.ts it ran> --idempotency-key <key> <target> <message>`, which carries what chose the
-  listener so it goes there from any shell (`ENVOY_CONFIG_FILE` where an envoy.json was read, the
-  others where set), each word quoted so bash and zsh read it alike. Where that command would
-  hold a secret this process withholds (the message names one, say), a printed copy would send a
-  different message under the same key, and where its `ENVOY_URL` is not a plain http(s) URL (one
-  with user info of any length, say) the URL is never printed; either way only the key is printed,
-  with how to resend the original. A resend under a key exits 75 on any failure, since the send
-  before it may have arrived. A send whose idempotency key another sender's message already holds
-  stored nothing: it prints `Claude Envoy send not delivered: …`, naming that message's event id,
-  and exits 1; run again without the key, it goes under a new one. Any other refusal, one for the
-  sender's rate among them, prints the listener's own sentence after `Claude Envoy send failed: `,
-  exits 1 and is not sent again; so does a listener that refused the connection or whose name did
-  not resolve.
 
 ## What a delivered line carries
 
@@ -1054,10 +1025,8 @@ A standalone Claude Code session does not load it.
 The marketplace installs this package from npm, as `@sjawhar/claude-envoy`, into Claude
 Code's plugin cache with no `node_modules`: Claude Code never runs an install script, and it
 installs dependencies only when a supported lockfile sits beside `package.json` in the tarball,
-which this one does not ship (the monorepo's lockfile lives at the repository root). So the
-package declares no runtime dependency at all — every one of them is a `devDependency`, as
-`@sjawhar/pi-envoy`'s are — and the four executables ship as built single-file Bun
-bundles,
+which this one does not ship (the monorepo's lockfile lives at the repository root).
+The four bundle entry points ship as single-file Bun bundles,
 `dist/envoy-channel.js`, `dist/session-hook.js`, `dist/session-title-hook.js` and
 `dist/dispatch.js` (the `dispatch` command, built from `@legion/envoy-client`'s
 `bin/dispatch.ts`), with every dependency inlined (`@legion/contracts`,

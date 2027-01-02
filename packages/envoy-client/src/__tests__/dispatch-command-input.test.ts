@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { dispatchToolSpecs } from "@legion/contracts";
-import { commandHelp, commandName, parseCommand } from "../dispatch-command";
+import { commandHelp, legacyCommandName, parseCommand } from "../dispatch-command";
 import { NotUtf8Error } from "../dispatch-file-text";
 import { commit, noFiles, result, resultArgs } from "./dispatch-command-test-run";
 
@@ -24,7 +24,7 @@ describe("a bare - given to a text flag", () => {
     let commands = 0;
     let flags = 0;
     for (const spec of dispatchToolSpecs) {
-      const command = commandName(spec.name);
+      const command = legacyCommandName(spec.name);
       const rows = new Map(
         commandHelp(spec.name)
           .split("\n")

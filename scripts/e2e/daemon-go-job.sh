@@ -358,8 +358,8 @@ jq -e '
 jq -e '.worker.account == null or .worker.bucket != .bucket' <<<"$settings" >/dev/null ||
   refuse 'settings worker.account is for a worker.bucket the client cannot write; leave it out when worker.bucket is bucket, which the client writes for the shared caches'
 [ -n "$session" ] || refuse '--session or OMP_SESSION_ID is required'
-if [ -z "$title" ] && command -v envoy >/dev/null && sessions=$(timeout 5s envoy ps --json 2>/dev/null); then
-  title=$(jq -r --arg id "$session" '[.[] | select(.session_id == $id) | .title | select(type == "string" and length > 0)] | first // empty' <<<"$sessions" 2>/dev/null) || title=''
+if [ -z "$title" ] && command -v envoy >/dev/null && viewed=$(timeout 5s envoy session view "$session" --json 2>/dev/null); then
+  title=$(jq -r 'objects | .title | select(type == "string" and length > 0)' <<<"$viewed" 2>/dev/null) || title=''
 fi
 title=${title:-Daemon Go test Job}
 trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR

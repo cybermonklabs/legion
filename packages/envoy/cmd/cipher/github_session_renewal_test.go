@@ -131,13 +131,13 @@ func TestGitHubSessionRenewsOnUse(t *testing.T) {
 	})
 	t.Run("a grant revoked before its half-life stops the session before its end", func(t *testing.T) {
 		t.Parallel()
-		stand, ledger, session := startGitHubSessionLedger(t, 46*time.Second, nil)
+		stand, ledger, session := startGitHubSessionLedgerIn(t, 46*time.Second, nil, sessionC)
 		first := ledger.released(0)
 		if status, err := session.read(t.Context(), false); status != http.StatusOK || err != nil {
 			t.Fatalf("first grant did not carry a read: %d, %v", status, err)
 		}
 		c := newClient(cipheraddr.New(stand.rig.URL))
-		if _, err := c.doProof(t.Context(), session.signer, http.MethodPost, "/v1/grants/"+first.grant+"/revoke", []byte(`{"session_id":"receiver-test-session"}`)); err != nil {
+		if _, err := c.doProof(t.Context(), session.signer, http.MethodPost, "/v1/grants/"+first.grant+"/revoke", []byte(`{"session_id":"`+sessionC+`"}`)); err != nil {
 			t.Fatalf("revoke the session's grant: %v", err)
 		}
 		if status, err := session.read(t.Context(), false); status != http.StatusBadGateway || err != nil || len(githubSessionReads(stand.upstream)) != 1 {
@@ -519,10 +519,15 @@ func (g githubSessionReleased) beforeHalfLife() time.Time {
 // with a ledger as its observer, and a session against it that is ready and holds one grant.
 func startGitHubSessionLedger(t *testing.T, life time.Duration, hold func(*http.Request, string)) (*githubSessionStand, *githubSessionLedger, *githubSessionProcess) {
 	t.Helper()
+	return startGitHubSessionLedgerIn(t, life, hold, "")
+}
+
+func startGitHubSessionLedgerIn(t *testing.T, life time.Duration, hold func(*http.Request, string), agentSession string) (*githubSessionStand, *githubSessionLedger, *githubSessionProcess) {
+	t.Helper()
 	ledger := &githubSessionLedger{t: t, life: life, hold: hold}
 	stand := newGitHubSessionStand(t, ledger.observe)
 	ledger.rig.Store(stand.rig)
-	session := startRenewingGitHubSession(t, stand)
+	session := startRenewingGitHubSession(t, stand, agentSession)
 	if seen := ledger.counts(stand); seen.fresh != 1 || seen.replacing != 0 || seen.releases != 1 {
 		t.Fatalf("the session signalled readiness after %d fresh requests, %d successor requests and %d releases, want one request and its release", seen.fresh, seen.replacing, seen.releases)
 	}
@@ -708,11 +713,15 @@ type githubSessionProcess struct {
 
 // startRenewingGitHubSession starts a session against stand's broker under a new enrollment and
 // waits for its readiness.
-func startRenewingGitHubSession(t *testing.T, stand *githubSessionStand) *githubSessionProcess {
+func startRenewingGitHubSession(t *testing.T, stand *githubSessionStand, agentSession string) *githubSessionProcess {
 	t.Helper()
 	id, key := stand.rig.NewSession(t, stand.rig.Operator)
 	dir := githubSessionTestDir(t)
-	cmd, ready, stop, diagnostics := startGitHubSession(t, stand.rig.URL, writeKeyDir(t, key, id), dir, pilotReadProfile, "SSL_CERT_FILE="+stand.ca)
+	env := []string{"SSL_CERT_FILE=" + stand.ca}
+	if agentSession != "" {
+		env = append(env, "OMP_SESSION_ID="+agentSession)
+	}
+	cmd, ready, stop, diagnostics := startGitHubSessionWith(t, agentSession != "", stand.rig.URL, writeKeyDir(t, key, id), dir, dir, pilotReadProfile, env...)
 	if line, err := io.ReadAll(ready); err != nil || string(line) != "ready\n" {
 		_ = cmd.Wait()
 		t.Fatalf("not ready: %q, %v: %s", line, err, diagnostics)

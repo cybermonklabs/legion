@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  pi-dispatch refuses to load when `@sjawhar/pi-envoy` is not installed beside it. The error names `@sjawhar/pi-envoy`, and the session has no `dispatch` from pi-dispatch on `PATH`. Before, the plugin put a `dispatch` on `PATH` that had no session identity.
+time: 2027-01-02T12:15:21Z
+custom:
+  Issue: INFRA-3469

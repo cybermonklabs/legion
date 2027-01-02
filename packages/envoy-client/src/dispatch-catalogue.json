@@ -1,0 +1,1616 @@
+{
+  "schema": "legion-cli-catalogue/v1",
+  "program": "dispatch",
+  "commands": [
+    {
+      "path": ["comment", "accept"],
+      "source": "dispatch_accept_suggestion",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "comment",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["ask", "answer"],
+      "source": "dispatch_answer",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "ask",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["answer", "list"],
+      "source": "dispatch_answers",
+      "arguments": []
+    },
+    {
+      "path": ["api"],
+      "source": "dispatch_api",
+      "arguments": []
+    },
+    {
+      "path": ["architecture", "source", "list"],
+      "source": "dispatch_architecture_source",
+      "arguments": []
+    },
+    {
+      "path": ["architecture", "sync"],
+      "source": "dispatch_architecture_sync",
+      "arguments": []
+    },
+    {
+      "path": ["artifact", "upload"],
+      "source": "dispatch_artifact",
+      "arguments": []
+    },
+    {
+      "path": ["artifact", "delete"],
+      "source": "dispatch_artifact_delete",
+      "arguments": [
+        {
+          "name": "REF",
+          "binding": "artifact",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["artifact", "update"],
+      "source": "dispatch_artifact_rename",
+      "arguments": [
+        {
+          "name": "REF",
+          "binding": "artifact",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["artifact", "restore"],
+      "source": "dispatch_artifact_restore",
+      "arguments": [
+        {
+          "name": "REF",
+          "binding": "artifact",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["ask", "create"],
+      "source": "dispatch_ask",
+      "arguments": []
+    },
+    {
+      "path": ["check", "create"],
+      "source": "dispatch_check",
+      "arguments": []
+    },
+    {
+      "path": ["check", "update"],
+      "source": "dispatch_check",
+      "arguments": [
+        {
+          "name": "NODE",
+          "binding": "node",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["check", "delete"],
+      "source": "dispatch_check",
+      "arguments": [
+        {
+          "name": "NODE",
+          "binding": "node",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["issue", "claim"],
+      "source": "dispatch_claim",
+      "arguments": [
+        {
+          "name": "KEY",
+          "binding": "issue",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["issue", "release"],
+      "source": "dispatch_claim",
+      "arguments": [
+        {
+          "name": "KEY",
+          "binding": "issue",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["comment", "create"],
+      "source": "dispatch_comment",
+      "arguments": []
+    },
+    {
+      "path": ["comment", "reply"],
+      "source": "dispatch_comment",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "reply_to",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["ask", "reply"],
+      "source": "dispatch_comment",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "reply_to_ask",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["setting", "list"],
+      "source": "dispatch_config",
+      "arguments": [],
+      "fixed": {
+        "action": "list"
+      }
+    },
+    {
+      "path": ["setting", "view"],
+      "source": "dispatch_config",
+      "arguments": [
+        {
+          "name": "SETTING",
+          "binding": "setting",
+          "required": true
+        }
+      ],
+      "fixed": {
+        "action": "get"
+      }
+    },
+    {
+      "path": ["setting", "set"],
+      "source": "dispatch_config",
+      "arguments": [
+        {
+          "name": "SETTING",
+          "binding": "setting",
+          "required": true
+        },
+        {
+          "name": "VALUE",
+          "binding": "value",
+          "required": true
+        }
+      ],
+      "fixed": {
+        "action": "set"
+      }
+    },
+    {
+      "path": ["setting", "delete"],
+      "source": "dispatch_config",
+      "arguments": [
+        {
+          "name": "SETTING",
+          "binding": "setting",
+          "required": true
+        }
+      ],
+      "fixed": {
+        "action": "unset"
+      }
+    },
+    {
+      "path": ["comment", "delete"],
+      "source": "dispatch_delete_comment",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "comment",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["issue", "list"],
+      "source": "dispatch_delivery_rank",
+      "arguments": [],
+      "targets": ["--key"]
+    },
+    {
+      "path": ["deploy", "record"],
+      "source": "dispatch_deploy",
+      "arguments": []
+    },
+    {
+      "path": ["deploy", "list"],
+      "source": "dispatch_deploys",
+      "arguments": []
+    },
+    {
+      "path": ["artifact", "edit"],
+      "source": "dispatch_doc_edit",
+      "arguments": [
+        {
+          "name": "REF",
+          "binding": "ref",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["read"],
+      "source": "dispatch_doc_read",
+      "arguments": [
+        {
+          "name": "REF",
+          "binding": "ref",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["ask", "update"],
+      "source": "dispatch_edit_ask",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "ask",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["comment", "update"],
+      "source": "dispatch_edit_comment",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "comment",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["ask", "follow"],
+      "source": "dispatch_follow",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "ask",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["comment", "follow"],
+      "source": "dispatch_follow",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "comment",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["follower", "list"],
+      "source": "dispatch_followers",
+      "arguments": []
+    },
+    {
+      "path": ["read"],
+      "source": "dispatch_handoff_read",
+      "arguments": [
+        {
+          "name": "REF",
+          "binding": "issue",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["handoff", "record"],
+      "source": "dispatch_handoff_write",
+      "arguments": []
+    },
+    {
+      "path": ["inbox", "view"],
+      "source": "dispatch_inbox",
+      "arguments": []
+    },
+    {
+      "path": ["issue", "create"],
+      "source": "dispatch_issue",
+      "arguments": []
+    },
+    {
+      "path": ["issue", "update"],
+      "source": "dispatch_issue_blocker_add",
+      "arguments": [
+        {
+          "name": "KEY",
+          "binding": "issue",
+          "required": true
+        }
+      ],
+      "targets": ["--needs"]
+    },
+    {
+      "path": ["issue", "update"],
+      "source": "dispatch_issue_blocker_remove",
+      "arguments": [
+        {
+          "name": "KEY",
+          "binding": "issue",
+          "required": true
+        }
+      ],
+      "targets": ["--remove-needs"]
+    },
+    {
+      "path": ["issue", "update"],
+      "source": "dispatch_issue_update",
+      "arguments": [
+        {
+          "name": "KEY",
+          "binding": "issue",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["issue", "list"],
+      "source": "dispatch_issues",
+      "arguments": []
+    },
+    {
+      "path": ["limit", "list"],
+      "source": "dispatch_limits",
+      "arguments": []
+    },
+    {
+      "path": ["merge-bot", "shadow", "view"],
+      "source": "dispatch_merge_bot_shadow",
+      "arguments": []
+    },
+    {
+      "path": ["merge-bot", "staging", "list"],
+      "source": "dispatch_merge_bot_staging",
+      "arguments": []
+    },
+    {
+      "path": ["milestone", "list"],
+      "source": "dispatch_milestone",
+      "arguments": [],
+      "fixed": {
+        "action": "list"
+      }
+    },
+    {
+      "path": ["milestone", "set"],
+      "source": "dispatch_milestone",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "id",
+          "required": true
+        }
+      ],
+      "fixed": {
+        "action": "set"
+      }
+    },
+    {
+      "path": ["milestone", "close"],
+      "source": "dispatch_milestone",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "id",
+          "required": true
+        }
+      ],
+      "fixed": {
+        "action": "done"
+      }
+    },
+    {
+      "path": ["milestone", "reopen"],
+      "source": "dispatch_milestone",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "id",
+          "required": true
+        }
+      ],
+      "fixed": {
+        "action": "reopen"
+      }
+    },
+    {
+      "path": ["milestone", "update"],
+      "source": "dispatch_milestone",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "id",
+          "required": true
+        }
+      ],
+      "fixed": {
+        "action": "due"
+      }
+    },
+    {
+      "path": ["milestone", "delete"],
+      "source": "dispatch_milestone",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "id",
+          "required": true
+        }
+      ],
+      "fixed": {
+        "action": "remove"
+      }
+    },
+    {
+      "path": ["issue", "list"],
+      "source": "dispatch_next_issue",
+      "arguments": [],
+      "targets": ["--ready"]
+    },
+    {
+      "path": ["ask", "list"],
+      "source": "dispatch_open_asks",
+      "arguments": []
+    },
+    {
+      "path": ["artifact", "approve"],
+      "source": "dispatch_parent_approve",
+      "arguments": [
+        {
+          "name": "REF",
+          "binding": "spec_version",
+          "required": true
+        },
+        {
+          "name": "VERIFICATION_REF",
+          "binding": "verification_version",
+          "required": false
+        }
+      ],
+      "targets": ["--divides", "--carries"]
+    },
+    {
+      "path": ["artifact", "approve"],
+      "source": "dispatch_plan_approve",
+      "arguments": [
+        {
+          "name": "REF",
+          "binding": "artifact",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["issue", "list"],
+      "source": "dispatch_plans",
+      "arguments": [],
+      "targets": ["--plans"]
+    },
+    {
+      "path": ["priority", "list"],
+      "source": "dispatch_priorities",
+      "arguments": []
+    },
+    {
+      "path": ["project", "create"],
+      "source": "dispatch_project",
+      "arguments": []
+    },
+    {
+      "path": ["project", "list"],
+      "source": "dispatch_projects",
+      "arguments": []
+    },
+    {
+      "path": ["read"],
+      "source": "dispatch_read",
+      "arguments": [
+        {
+          "name": "REF",
+          "binding": "ref",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["comment", "reject"],
+      "source": "dispatch_reject_suggestion",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "comment",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["related"],
+      "source": "dispatch_related",
+      "arguments": []
+    },
+    {
+      "path": ["comment", "reopen"],
+      "source": "dispatch_reopen_comment",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "comment",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["approval-request", "create"],
+      "source": "dispatch_request_approval",
+      "arguments": []
+    },
+    {
+      "path": ["statement", "create"],
+      "source": "dispatch_requirement",
+      "arguments": []
+    },
+    {
+      "path": ["statement", "update"],
+      "source": "dispatch_requirement",
+      "arguments": [
+        {
+          "name": "NODE",
+          "binding": "node",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["statement", "delete"],
+      "source": "dispatch_requirement",
+      "arguments": [
+        {
+          "name": "NODE",
+          "binding": "node",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["ask", "resolve"],
+      "source": "dispatch_resolve_ask",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "ask",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["comment", "resolve"],
+      "source": "dispatch_resolve_comment",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "comment",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["result", "record"],
+      "source": "dispatch_result",
+      "arguments": []
+    },
+    {
+      "path": ["result", "retract"],
+      "source": "dispatch_result",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "retract",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["result", "list"],
+      "source": "dispatch_results",
+      "arguments": []
+    },
+    {
+      "path": ["artifact", "review"],
+      "source": "dispatch_review",
+      "arguments": [
+        {
+          "name": "REF",
+          "binding": "artifact",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["search"],
+      "source": "dispatch_search",
+      "arguments": [
+        {
+          "name": "WORDS",
+          "binding": "query",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": ["comment", "create"],
+      "source": "dispatch_send_to_agent",
+      "arguments": [],
+      "targets": ["--session", "--delivery"]
+    },
+    {
+      "path": ["comment", "reply"],
+      "source": "dispatch_send_to_agent",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "in_reply_to",
+          "required": true
+        }
+      ],
+      "targets": ["--delivery"]
+    },
+    {
+      "path": ["artifact", "check"],
+      "source": "dispatch_spec_form",
+      "arguments": [
+        {
+          "name": "REF",
+          "binding": "ref",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": ["step", "list"],
+      "source": "dispatch_steps",
+      "arguments": []
+    },
+    {
+      "path": ["comment", "suggest"],
+      "source": "dispatch_suggest",
+      "arguments": []
+    },
+    {
+      "path": ["ask", "unfollow"],
+      "source": "dispatch_unfollow",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "ask",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["comment", "unfollow"],
+      "source": "dispatch_unfollow",
+      "arguments": [
+        {
+          "name": "ID",
+          "binding": "comment",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["auth", "view"],
+      "source": "dispatch_whoami",
+      "arguments": []
+    },
+    {
+      "path": ["agent", "view"],
+      "source": "",
+      "arguments": []
+    },
+    {
+      "path": ["auth", "login"],
+      "source": "",
+      "arguments": []
+    },
+    {
+      "path": ["envoy-request", "sign"],
+      "source": "",
+      "arguments": []
+    },
+    {
+      "path": ["help"],
+      "source": "",
+      "arguments": [
+        {
+          "name": "PATH",
+          "binding": "path",
+          "required": false
+        }
+      ]
+    },
+    {
+      "path": ["issue", "close"],
+      "source": "",
+      "arguments": [
+        {
+          "name": "KEY",
+          "binding": "issue",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["plan", "register"],
+      "source": "",
+      "arguments": [
+        {
+          "name": "REF",
+          "binding": "ref",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["project", "update"],
+      "source": "",
+      "arguments": [
+        {
+          "name": "KEY",
+          "binding": "project",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["proxy", "serve"],
+      "source": "",
+      "arguments": []
+    },
+    {
+      "path": ["report"],
+      "source": "",
+      "arguments": []
+    },
+    {
+      "path": ["task", "report"],
+      "source": "",
+      "arguments": []
+    },
+    {
+      "path": ["task", "start"],
+      "source": "",
+      "arguments": []
+    },
+    {
+      "path": ["task", "take"],
+      "source": "",
+      "arguments": [
+        {
+          "name": "TASK",
+          "binding": "task",
+          "required": true
+        }
+      ]
+    },
+    {
+      "path": ["task", "wait"],
+      "source": "",
+      "arguments": []
+    }
+  ],
+  "migration": [
+    {
+      "old": "dispatch issue",
+      "class": "retired",
+      "new": ["dispatch issue create"]
+    },
+    {
+      "old": "dispatch issue-update",
+      "class": "retired",
+      "new": ["dispatch issue update KEY"]
+    },
+    {
+      "old": "dispatch issue blocker add",
+      "class": "retired",
+      "new": ["dispatch issue update KEY --needs KEY2"]
+    },
+    {
+      "old": "dispatch issue blocker remove",
+      "class": "retired",
+      "new": ["dispatch issue update KEY --remove-needs KEY2"]
+    },
+    {
+      "old": "dispatch claim",
+      "class": "split",
+      "new": ["dispatch issue claim KEY", "dispatch issue release KEY"]
+    },
+    {
+      "old": "dispatch ask",
+      "class": "retired",
+      "new": ["dispatch ask create"]
+    },
+    {
+      "old": "dispatch edit-ask",
+      "class": "retired",
+      "new": ["dispatch ask update ID"]
+    },
+    {
+      "old": "dispatch resolve-ask",
+      "class": "retired",
+      "new": ["dispatch ask resolve ID"]
+    },
+    {
+      "old": "dispatch answer",
+      "class": "retired",
+      "new": ["dispatch ask answer ID"]
+    },
+    {
+      "old": "dispatch resolve-comment",
+      "class": "retired",
+      "new": ["dispatch comment resolve ID"]
+    },
+    {
+      "old": "dispatch reopen-comment",
+      "class": "retired",
+      "new": ["dispatch comment reopen ID"]
+    },
+    {
+      "old": "dispatch follow",
+      "class": "split",
+      "new": ["dispatch ask follow ID", "dispatch comment follow ID"]
+    },
+    {
+      "old": "dispatch unfollow",
+      "class": "split",
+      "new": ["dispatch ask unfollow ID", "dispatch comment unfollow ID"]
+    },
+    {
+      "old": "dispatch followers",
+      "class": "retired",
+      "new": ["dispatch follower list --comment ID", "dispatch follower list --issue KEY"]
+    },
+    {
+      "old": "dispatch comment",
+      "class": "split",
+      "new": ["dispatch comment create", "dispatch comment reply ID", "dispatch ask reply ID"]
+    },
+    {
+      "old": "dispatch suggest",
+      "class": "retired",
+      "new": ["dispatch comment suggest"]
+    },
+    {
+      "old": "dispatch accept-suggestion",
+      "class": "retired",
+      "new": ["dispatch comment accept ID"]
+    },
+    {
+      "old": "dispatch reject-suggestion",
+      "class": "retired",
+      "new": ["dispatch comment reject ID"]
+    },
+    {
+      "old": "dispatch edit-comment",
+      "class": "retired",
+      "new": ["dispatch comment update ID"]
+    },
+    {
+      "old": "dispatch delete-comment",
+      "class": "retired",
+      "new": ["dispatch comment delete ID"]
+    },
+    {
+      "old": "dispatch message",
+      "class": "split",
+      "new": ["dispatch comment create", "dispatch comment reply ID"],
+      "note": "Runs as today until INFRA-9373 release 1 serves every production replica."
+    },
+    {
+      "old": "dispatch edit-message",
+      "class": "retired",
+      "new": ["dispatch comment update ID"],
+      "note": "Runs as today until INFRA-9373 release 1 serves every production replica."
+    },
+    {
+      "old": "dispatch delete-message",
+      "class": "retired",
+      "new": ["dispatch comment delete ID"],
+      "note": "Runs as today until INFRA-9373 release 1 serves every production replica."
+    },
+    {
+      "old": "dispatch send-to-agent",
+      "class": "split",
+      "new": [
+        "dispatch comment create --session ID --delivery MODE",
+        "dispatch comment reply ID --delivery MODE"
+      ],
+      "note": "Runs as today until INFRA-9373 release 1 serves every production replica. MODE is btw, aside or steer."
+    },
+    {
+      "old": "dispatch doc-edit",
+      "class": "retired",
+      "new": ["dispatch artifact edit REF"]
+    },
+    {
+      "old": "dispatch doc-read",
+      "class": "retired",
+      "new": ["dispatch read REF", "dispatch read REF@vN"],
+      "note": "With an issue or with no target, the refusal names dispatch read KEY/spec."
+    },
+    {
+      "old": "dispatch doc-read REF",
+      "class": "retired",
+      "new": ["dispatch read REF"],
+      "note": "With an issue key as REF, the refusal names dispatch read KEY/spec."
+    },
+    {
+      "old": "dispatch spec-form",
+      "class": "retired",
+      "new": [
+        "dispatch artifact check REF",
+        "dispatch artifact check REF@vN",
+        "dispatch artifact check KEY"
+      ],
+      "note": "dispatch artifact check KEY checks the spec and the Verification document together."
+    },
+    {
+      "old": "dispatch request-approval",
+      "class": "retired",
+      "new": ["dispatch approval-request create"]
+    },
+    {
+      "old": "dispatch plan-approve",
+      "class": "retired",
+      "new": ["dispatch artifact approve KEY/plan@vN"]
+    },
+    {
+      "old": "dispatch parent-approve",
+      "class": "retired",
+      "new": ["dispatch artifact approve KEY/spec@vN KEY/artifact/verification-md@vN"],
+      "note": "Give --divides and --carries."
+    },
+    {
+      "old": "dispatch review",
+      "class": "retired",
+      "new": ["dispatch artifact review REF@vN"]
+    },
+    {
+      "old": "dispatch result",
+      "class": "split",
+      "new": ["dispatch result record", "dispatch result retract ID"]
+    },
+    {
+      "old": "dispatch deploy",
+      "class": "retired",
+      "new": ["dispatch deploy record"]
+    },
+    {
+      "old": "dispatch deploys",
+      "class": "retired",
+      "new": ["dispatch deploy list"]
+    },
+    {
+      "old": "dispatch merge-bot-shadow",
+      "class": "retired",
+      "new": ["dispatch merge-bot shadow view --repo R --day D"]
+    },
+    {
+      "old": "dispatch merge-bot-staging",
+      "class": "retired",
+      "new": ["dispatch merge-bot staging list --repo R --day D"]
+    },
+    {
+      "old": "dispatch results",
+      "class": "retired",
+      "new": ["dispatch result list"]
+    },
+    {
+      "old": "dispatch artifact",
+      "class": "retired",
+      "new": ["dispatch artifact upload"]
+    },
+    {
+      "old": "dispatch artifact-delete",
+      "class": "retired",
+      "new": ["dispatch artifact delete REF"]
+    },
+    {
+      "old": "dispatch artifact-restore",
+      "class": "retired",
+      "new": ["dispatch artifact restore REF"]
+    },
+    {
+      "old": "dispatch artifact-rename",
+      "class": "retired",
+      "new": ["dispatch artifact update REF --name NAME"]
+    },
+    {
+      "old": "dispatch read --issue KEY",
+      "class": "retired",
+      "new": ["dispatch read KEY"]
+    },
+    {
+      "old": "dispatch read --project KEY",
+      "class": "retired",
+      "new": ["dispatch read KEY"]
+    },
+    {
+      "old": "dispatch read --artifact SLUG",
+      "class": "retired",
+      "new": ["dispatch read KEY/artifact/SLUG"]
+    },
+    {
+      "old": "dispatch read --issue KEY --artifact SLUG",
+      "class": "retired",
+      "new": ["dispatch read KEY/artifact/SLUG"]
+    },
+    {
+      "old": "dispatch read --project KEY --artifact SLUG",
+      "class": "retired",
+      "new": ["dispatch read KEY/artifact/SLUG"]
+    },
+    {
+      "old": "dispatch read --ref REF",
+      "class": "retired",
+      "new": ["dispatch read REF"]
+    },
+    {
+      "old": "dispatch read --message ID",
+      "class": "retired",
+      "new": ["dispatch read ID"]
+    },
+    {
+      "old": "dispatch read --comment ID",
+      "class": "retired",
+      "new": ["dispatch read ID"]
+    },
+    {
+      "old": "dispatch read REF",
+      "class": "unchanged",
+      "new": []
+    },
+    {
+      "old": "dispatch search --query TEXT",
+      "class": "unchanged",
+      "new": []
+    },
+    {
+      "old": "dispatch search WORDS",
+      "class": "unchanged",
+      "new": []
+    },
+    {
+      "old": "dispatch related --project KEY",
+      "class": "unchanged",
+      "new": []
+    },
+    {
+      "old": "dispatch config",
+      "class": "split",
+      "new": [
+        "dispatch setting list",
+        "dispatch setting view SETTING",
+        "dispatch setting set SETTING VALUE",
+        "dispatch setting delete SETTING"
+      ]
+    },
+    {
+      "old": "dispatch next-issue",
+      "class": "retired",
+      "new": ["dispatch issue list --project KEY --ready"]
+    },
+    {
+      "old": "dispatch delivery-rank",
+      "class": "retired",
+      "new": ["dispatch issue list --sort delivery_rank --key KEY"],
+      "note": "Give --key once for each issue key, at most 250 different keys."
+    },
+    {
+      "old": "dispatch delivery-rank --project KEY",
+      "class": "retired",
+      "new": [],
+      "note": "It has no new form: only Legion's daemon asks this, through the route itself."
+    },
+    {
+      "old": "dispatch issues",
+      "class": "retired",
+      "new": ["dispatch issue list"]
+    },
+    {
+      "old": "dispatch project",
+      "class": "retired",
+      "new": ["dispatch project create"]
+    },
+    {
+      "old": "dispatch projects",
+      "class": "retired",
+      "new": ["dispatch project list"]
+    },
+    {
+      "old": "dispatch priorities",
+      "class": "retired",
+      "new": ["dispatch priority list"]
+    },
+    {
+      "old": "dispatch architecture-sync",
+      "class": "retired",
+      "new": ["dispatch architecture sync"]
+    },
+    {
+      "old": "dispatch architecture-source",
+      "class": "retired",
+      "new": ["dispatch architecture source list --project KEY"]
+    },
+    {
+      "old": "dispatch spec-source",
+      "class": "retired",
+      "new": [],
+      "note": "It has no new form: INFRA-10507 deletes it with its table and writes its refusal."
+    },
+    {
+      "old": "dispatch open-asks",
+      "class": "retired",
+      "new": ["dispatch ask list [--project KEY]"]
+    },
+    {
+      "old": "dispatch answers",
+      "class": "retired",
+      "new": ["dispatch answer list"]
+    },
+    {
+      "old": "dispatch whoami",
+      "class": "retired",
+      "new": ["dispatch auth view"]
+    },
+    {
+      "old": "dispatch limits",
+      "class": "retired",
+      "new": ["dispatch limit list"]
+    },
+    {
+      "old": "dispatch api --path PATH",
+      "class": "unchanged",
+      "new": []
+    },
+    {
+      "old": "dispatch handoff-write",
+      "class": "retired",
+      "new": ["dispatch handoff record"]
+    },
+    {
+      "old": "dispatch handoff-read",
+      "class": "retired",
+      "new": ["dispatch read KEY/handoff/PHASE", "dispatch read KEY/handoff/PHASE@vN"]
+    },
+    {
+      "old": "dispatch steps",
+      "class": "retired",
+      "new": ["dispatch step list"]
+    },
+    {
+      "old": "dispatch plans",
+      "class": "retired",
+      "new": ["dispatch issue list --project KEY --status done --plans"]
+    },
+    {
+      "old": "dispatch inbox",
+      "class": "retired",
+      "new": ["dispatch inbox view"]
+    },
+    {
+      "old": "dispatch lens",
+      "class": "retired",
+      "new": ["dispatch api --path /api/v2/issues/KEY/lenses --method POST"]
+    },
+    {
+      "old": "dispatch finding",
+      "class": "retired",
+      "new": ["dispatch api --path /api/v2/issues/KEY/nodes/NODE/findings --method POST"]
+    },
+    {
+      "old": "dispatch risk",
+      "class": "retired",
+      "new": ["dispatch api --path /api/v2/issues/KEY/risks --method POST"]
+    },
+    {
+      "old": "dispatch constraint",
+      "class": "retired",
+      "new": ["dispatch api --path /api/v2/issues/KEY/constraints --method POST"]
+    },
+    {
+      "old": "dispatch constraints",
+      "class": "retired",
+      "new": ["dispatch api --path /api/v2/issues/KEY/constraints"]
+    },
+    {
+      "old": "dispatch pointer",
+      "class": "retired",
+      "new": ["dispatch api --path /api/v2/issues/KEY/nodes/NODE/pointers --method POST"]
+    },
+    {
+      "old": "dispatch requirement",
+      "class": "split",
+      "new": [
+        "dispatch statement create --issue KEY --under REF",
+        "dispatch statement update NODE",
+        "dispatch statement delete NODE"
+      ]
+    },
+    {
+      "old": "dispatch check",
+      "class": "split",
+      "new": [
+        "dispatch check create --issue KEY --serves REF...",
+        "dispatch check update NODE",
+        "dispatch check delete NODE"
+      ]
+    },
+    {
+      "old": "dispatch lenses",
+      "class": "retired",
+      "new": ["dispatch api --path /api/v2/lenses?on=NODE"]
+    },
+    {
+      "old": "dispatch state",
+      "class": "retired",
+      "new": ["dispatch api --path /api/v2/issues/KEY/nodes/NODE/state --method PUT"]
+    },
+    {
+      "old": "dispatch settle",
+      "class": "retired",
+      "new": ["dispatch api --path /api/v2/issues/KEY/nodes/NODE/state --method PUT"],
+      "note": "The body sets the state settled."
+    },
+    {
+      "old": "dispatch proposed",
+      "class": "retired",
+      "new": ["dispatch api --path /api/v2/issues/KEY/nodes?state=proposed"]
+    },
+    {
+      "old": "dispatch premortem-convert",
+      "class": "retired",
+      "new": [
+        "dispatch api --path /api/v1/issues/KEY/artifacts/SLUG/premortem-convert --method POST"
+      ]
+    },
+    {
+      "old": "dispatch proxy",
+      "class": "retired",
+      "new": ["dispatch proxy serve -- COMMAND"]
+    },
+    {
+      "old": "dispatch login",
+      "class": "retired",
+      "new": ["dispatch auth login"]
+    },
+    {
+      "old": "dispatch envoy-credential",
+      "class": "retired",
+      "new": ["dispatch envoy-request sign --method M --url U [--session S]"],
+      "note": "Runs as today until the Bash envoy is gone."
+    },
+    {
+      "old": "dispatch start-state",
+      "class": "retired",
+      "new": [],
+      "note": "It has no new form: dispatch read KEY prints why the issue waits."
+    },
+    {
+      "old": "dispatch result --project KEY",
+      "class": "retired",
+      "new": ["dispatch result record --project KEY"]
+    },
+    {
+      "old": "dispatch",
+      "class": "unchanged",
+      "new": []
+    },
+    {
+      "old": "dispatch --help",
+      "class": "unchanged",
+      "new": []
+    },
+    {
+      "old": "dispatch milestone",
+      "class": "split",
+      "new": [
+        "dispatch milestone list --issue KEY",
+        "dispatch milestone set ID --issue KEY",
+        "dispatch milestone close ID",
+        "dispatch milestone reopen ID",
+        "dispatch milestone update ID --due-date DAY",
+        "dispatch milestone delete ID"
+      ]
+    },
+    {
+      "old": "dispatch milestone list --issue KEY",
+      "class": "unchanged",
+      "new": []
+    },
+    {
+      "old": "dispatch milestone set --id ID",
+      "class": "retired",
+      "new": ["dispatch milestone set ID --issue KEY"]
+    },
+    {
+      "old": "dispatch milestone done --id ID",
+      "class": "retired",
+      "new": ["dispatch milestone close ID"]
+    },
+    {
+      "old": "dispatch milestone reopen --id ID",
+      "class": "retired",
+      "new": ["dispatch milestone reopen ID"]
+    },
+    {
+      "old": "dispatch milestone due --id ID",
+      "class": "retired",
+      "new": ["dispatch milestone update ID --due-date DAY"]
+    },
+    {
+      "old": "dispatch milestone remove --id ID",
+      "class": "retired",
+      "new": ["dispatch milestone delete ID"]
+    },
+    {
+      "old": "dispatch issue --blocked-by KEY2",
+      "class": "retired",
+      "new": ["dispatch issue create --needs KEY2"]
+    },
+    {
+      "old": "dispatch issue --clear-blocked-by",
+      "class": "retired",
+      "new": ["dispatch issue update KEY --remove-needs KEY2"],
+      "note": "Give the flag once for each key: no flag replaces the whole list."
+    },
+    {
+      "old": "dispatch issue-update --blocked-by KEY2",
+      "class": "retired",
+      "new": [
+        "dispatch issue update KEY --needs KEY2",
+        "dispatch issue update KEY --remove-needs KEY2"
+      ],
+      "note": "Give the flag once for each key: no flag replaces the whole list."
+    },
+    {
+      "old": "dispatch issue-update --clear-blocked-by",
+      "class": "retired",
+      "new": ["dispatch issue update KEY --remove-needs KEY2"],
+      "note": "Give the flag once for each key: no flag replaces the whole list."
+    },
+    {
+      "old": "dispatch issue-update --include-parent",
+      "class": "retired",
+      "new": ["dispatch issue update KEY"],
+      "note": "Dispatch ignores include_parent in status-change requests. Reopening an issue moves its closed ancestors in listed projects to in_progress, so send the status change without it."
+    },
+    {
+      "old": "dispatch issue-update --no-include-parent",
+      "class": "retired",
+      "new": ["dispatch issue update KEY"],
+      "note": "Dispatch ignores include_parent in status-change requests. Reopening an issue moves its closed ancestors in listed projects to in_progress, so send the status change without it."
+    },
+    {
+      "old": "dispatch claim --release",
+      "class": "retired",
+      "new": ["dispatch issue release KEY"]
+    },
+    {
+      "old": "dispatch follow --ask ID",
+      "class": "retired",
+      "new": ["dispatch ask follow ID"]
+    },
+    {
+      "old": "dispatch follow --comment ID",
+      "class": "retired",
+      "new": ["dispatch comment follow ID"]
+    },
+    {
+      "old": "dispatch unfollow --ask ID",
+      "class": "retired",
+      "new": ["dispatch ask unfollow ID"]
+    },
+    {
+      "old": "dispatch unfollow --comment ID",
+      "class": "retired",
+      "new": ["dispatch comment unfollow ID"]
+    },
+    {
+      "old": "dispatch followers --comment ID",
+      "class": "retired",
+      "new": ["dispatch follower list --comment ID"]
+    },
+    {
+      "old": "dispatch followers --issue KEY",
+      "class": "retired",
+      "new": ["dispatch follower list --issue KEY"]
+    },
+    {
+      "old": "dispatch comment --reply-to ID",
+      "class": "retired",
+      "new": ["dispatch comment reply ID"]
+    },
+    {
+      "old": "dispatch comment --reply-to-ask ID",
+      "class": "retired",
+      "new": ["dispatch ask reply ID"]
+    },
+    {
+      "old": "dispatch message --in-reply-to ID",
+      "class": "retired",
+      "new": ["dispatch comment reply ID"],
+      "note": "Runs as today until INFRA-9373 release 1 serves every production replica."
+    },
+    {
+      "old": "dispatch send-to-agent --in-reply-to ID",
+      "class": "retired",
+      "new": ["dispatch comment reply ID --delivery MODE"],
+      "note": "Runs as today until INFRA-9373 release 1 serves every production replica. MODE is btw, aside or steer."
+    },
+    {
+      "old": "dispatch plan-approve --artifact SLUG",
+      "class": "retired",
+      "new": ["dispatch artifact approve KEY/artifact/SLUG@vN"]
+    },
+    {
+      "old": "dispatch result --retract ID",
+      "class": "retired",
+      "new": ["dispatch result retract ID"]
+    },
+    {
+      "old": "dispatch results --no-reads",
+      "class": "retired",
+      "new": ["dispatch result list --reads=false"]
+    },
+    {
+      "old": "dispatch issues --updated-since TIME",
+      "class": "retired",
+      "new": ["dispatch issue list --updated-from TIME"]
+    },
+    {
+      "old": "dispatch plans --since TIME",
+      "class": "retired",
+      "new": ["dispatch issue list --project KEY --status done --plans --closed-since TIME"]
+    },
+    {
+      "old": "dispatch plans --until TIME",
+      "class": "retired",
+      "new": ["dispatch issue list --project KEY --status done --plans --closed-until TIME"]
+    },
+    {
+      "old": "dispatch config list",
+      "class": "retired",
+      "new": ["dispatch setting list"]
+    },
+    {
+      "old": "dispatch config get SETTING",
+      "class": "retired",
+      "new": ["dispatch setting view SETTING"]
+    },
+    {
+      "old": "dispatch config set SETTING VALUE",
+      "class": "retired",
+      "new": ["dispatch setting set SETTING VALUE"]
+    },
+    {
+      "old": "dispatch config unset SETTING",
+      "class": "retired",
+      "new": ["dispatch setting delete SETTING"]
+    },
+    {
+      "old": "dispatch config set default-assignee VALUE",
+      "class": "retired",
+      "new": ["dispatch project update KEY --default-assignee VALUE"]
+    },
+    {
+      "old": "dispatch config unset default-assignee",
+      "class": "retired",
+      "new": ["dispatch project update KEY --default-assignee VALUE"]
+    },
+    {
+      "old": "dispatch config set default-repository VALUE",
+      "class": "retired",
+      "new": ["dispatch project update KEY --default-repository VALUE"]
+    },
+    {
+      "old": "dispatch config unset default-repository",
+      "class": "retired",
+      "new": ["dispatch project update KEY --default-repository VALUE"]
+    },
+    {
+      "old": "dispatch config set proven-sessions VALUE",
+      "class": "retired",
+      "new": ["dispatch project update KEY --proven-sessions VALUE"]
+    },
+    {
+      "old": "dispatch config unset proven-sessions",
+      "class": "retired",
+      "new": ["dispatch project update KEY --proven-sessions VALUE"]
+    },
+    {
+      "old": "dispatch requirement --node NODE",
+      "class": "retired",
+      "new": ["dispatch statement update NODE"]
+    },
+    {
+      "old": "dispatch requirement --node NODE --delete",
+      "class": "retired",
+      "new": ["dispatch statement delete NODE"]
+    },
+    {
+      "old": "dispatch check --node NODE",
+      "class": "retired",
+      "new": ["dispatch check update NODE"]
+    },
+    {
+      "old": "dispatch check --node NODE --delete",
+      "class": "retired",
+      "new": ["dispatch check delete NODE"]
+    },
+    {
+      "old": "dispatch start-task",
+      "class": "retired",
+      "new": ["dispatch task start"]
+    },
+    {
+      "old": "dispatch declare-wait",
+      "class": "retired",
+      "new": ["dispatch task wait"]
+    },
+    {
+      "old": "dispatch report",
+      "class": "unchanged",
+      "new": [],
+      "note": "Uses the started task under ENVOY_LAUNCHER_SOCKET."
+    },
+    {
+      "old": "dispatch plan-register",
+      "class": "retired",
+      "new": ["dispatch plan register REF@vN"]
+    },
+    {
+      "old": "dispatch request-close",
+      "class": "retired",
+      "new": ["dispatch issue close KEY --reason TEXT"]
+    },
+    {
+      "old": "dispatch task take --task TASK --issue KEY",
+      "class": "split",
+      "new": ["dispatch task take TASK --issue KEY"]
+    }
+  ]
+}
