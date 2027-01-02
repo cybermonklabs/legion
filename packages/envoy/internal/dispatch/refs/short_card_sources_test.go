@@ -56,9 +56,15 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 	everyOutsider := accessOutsider
 	everyOutsider.Viewer = &model.Viewer{Open: true}
 	const input = `insert into going_request_sources (request_id, kind, item_id) values ($1, $2, $3)`
-	const post = `insert into going_request_posts (request_id, comment_id, message_id)
-		values ($1, case when $2::text = 'comment' then $3::uuid end,
-			case when $2::text = 'message' then $3::uuid end)`
+	const post = `insert into going_request_posts (request_id, comment_id) values ($1, $2::uuid)`
+	record := func(tx pgx.Tx, statement, run, kind, id string) error {
+		args := []any{run, kind, id}
+		if statement == post {
+			args = []any{run, id}
+		}
+		_, err := tx.Exec(ctx, statement, args...)
+		return err
+	}
 	for _, one := range []struct {
 		name, statement, kind, id string
 		insider                   bool
@@ -93,7 +99,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 				returning id::text`).Scan(&run); err != nil {
 				t.Fatalf("record a run: %v", err)
 			}
-			if _, err := tx.Exec(ctx, one.statement, run, one.kind, one.id); err != nil {
+			if err := record(tx, one.statement, run, one.kind, one.id); err != nil {
 				t.Fatalf("record its source: %v", err)
 			}
 			if _, err := tx.Exec(ctx, input, run, "issue", accessIssue); err != nil {
@@ -136,9 +142,9 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			}
 		})
 	}
-	for _, one := range []struct{ kind, table, id string }{
-		{"comment", "comments", accessPublicComment},
-		{"message", "messages", accessPublicMessage},
+	for _, one := range []struct{ kind, id string }{
+		{"comment", accessPublicComment},
+		{"message", accessPublicMessage},
 	} {
 		t.Run("deleted "+one.kind, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
@@ -148,7 +154,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			defer tx.Rollback(ctx)
 			run, _ := seedShortCardReplayRun(t, ctx, tx, accessOutsider)
 			for _, source := range []string{input, post} {
-				if _, err := tx.Exec(ctx, source, run, one.kind, one.id); err != nil {
+				if err := record(tx, source, run, one.kind, one.id); err != nil {
 					t.Fatalf("record the %s as given to the model: %v", one.kind, err)
 				}
 			}
@@ -163,7 +169,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			}
 			requireReadable("before", true)
 			deleted := time.Now()
-			markPrefixPost(t, tx, one.table, one.id, nil, &deleted)
+			markPrefixPost(t, tx, one.id, nil, &deleted)
 			requireReadable("after", false)
 		})
 	}
