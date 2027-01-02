@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -89,7 +90,8 @@ func (w assistantCallers) ask(t *testing.T, kind callerfixture.CapturedCaller, s
 }
 
 // TestEachCallerAsksEndsAndReadsTheAssistantAsAtTheOldAddresses sends one request as each caller to the old address and
-// to its successor. moved holds the answers of the old address that the successor gives in another form.
+// to its successor. moved holds the answers of the old address that the successor gives in another form, to every caller
+// or to the one that it names first.
 func TestEachCallerAsksEndsAndReadsTheAssistantAsAtTheOldAddresses(t *testing.T) {
 	t.Parallel()
 	w := newAssistantCallers(t)
@@ -163,6 +165,7 @@ func TestEachCallerAsksEndsAndReadsTheAssistantAsAtTheOldAddresses(t *testing.T)
 			send:  creates(oldQuestions, "question", map[string]any{"words": "What stands there?", "project": assistantProject}),
 			taken: []string{"cookie"}, refused: []string{"none", "outsider"}},
 		{name: "a run", done: http.StatusCreated, send: creates(oldRuns, "run", question),
+			moved: map[string]string{"shared 403 RUN_NEEDS_PERSON_CREDENTIAL": "403 GOING_ASKER_NAMES_NOBODY"},
 			taken: []string{"personal-person"}, refused: []string{"session-own", "personal-noscope", "session-tied-with-person"}},
 		{name: "the withdrawal of an own question", done: http.StatusOK, send: withdrawal(true),
 			taken: []string{"cookie", "session-own", "personal-noscope"}},
@@ -171,6 +174,7 @@ func TestEachCallerAsksEndsAndReadsTheAssistantAsAtTheOldAddresses(t *testing.T)
 			taken: []string{"cookie"}, refused: []string{"none", "session-own", "personal-person", "outsider"}},
 		{name: "the stop of an own run", done: http.StatusOK, send: stop(true), taken: []string{"personal-person"}},
 		{name: "the stop of a run that a personal token started", done: http.StatusOK, send: stop(false),
+			moved: map[string]string{"service-only " + noScope: "403 SIGN_IN_REQUIRED", "service-only-login " + noScope: "409 LOGIN_CHANGED"},
 			taken: []string{"cookie", "personal-person"}, refused: []string{"none", "personal-noscope", "session-tied-with-person", "outsider"}},
 		{name: "a read of an own run", done: http.StatusOK, send: read(true), taken: []string{"personal-person"}},
 		{name: "a read of a run that a personal token started", done: http.StatusOK, send: read(false), moved: map[string]string{noScope: noRun},
@@ -185,7 +189,10 @@ func TestEachCallerAsksEndsAndReadsTheAssistantAsAtTheOldAddresses(t *testing.T)
 			final, _ := c.send(t, kind, true)
 			was, is := w.ask(t, kind, old), w.ask(t, kind, final)
 			got[kind.Id] = is.short()
-			moved, moves := c.moved[was.short()]
+			moved, moves := c.moved[kind.Id+" "+was.short()]
+			if !moves {
+				moved, moves = c.moved[was.short()]
+			}
 			switch {
 			case moves:
 				if is.short() != moved {
@@ -212,9 +219,12 @@ func TestEachCallerAsksEndsAndReadsTheAssistantAsAtTheOldAddresses(t *testing.T)
 	}
 }
 
+// membersOf leaves out whom a write told, which the answer of a read does not have.
 func membersOf(t *testing.T, what string, response *httptest.ResponseRecorder, status int) map[string]any {
 	t.Helper()
-	return apitest.DecodeBody[map[string]any](t, apitest.WantStatus(t, what, response, status))
+	members := apitest.DecodeBody[map[string]any](t, apitest.WantStatus(t, what, response, status))
+	delete(members, "write_recipients")
+	return members
 }
 
 // asTheOldRun is a run of the final address in the form of the old one.
@@ -271,7 +281,24 @@ func TestAQuestionAtItsOwnAddressHoldsWhatTheOldOneDoes(t *testing.T) {
 			t.Errorf("after frame %q the stream of the question is %q, want that of the old address: %q", after, is, was)
 		}
 	}
-	apitest.RequireStreamWhenNamed(t, handler, at, "alice")
+	var tag string
+	for _, c := range []struct {
+		accept  string
+		streams bool
+	}{{"*/*", false}, {"text/event-stream;q=0", false}, {"application/json, text/event-stream;q=0.5", true}, {"TEXT/Event-Stream; charset=utf-8", true}} {
+		request, form := apitest.Accepting(c.accept, apitest.NewDispatchRequest(t, http.MethodGet, at, nil, "alice")), "application/json"
+		if c.streams {
+			form = apitest.EventStream
+			request.Header.Set("If-None-Match", tag)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		held := response.Header().Get("ETag")
+		if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), form) || (held == "") != c.streams {
+			t.Errorf("a read that accepts %q answers %d %v, want the form %s, and a tag on JSON alone", c.accept, response.Code, response.Header(), form)
+		}
+		tag = cmp.Or(tag, held)
+	}
 
 	withdrawn := membersOf(t, "withdraw the question", apitest.DispatchRequest(t, handler, http.MethodPatch, at, map[string]string{"state": "withdrawn"}, "alice"), http.StatusOK)
 	if part, _ := withdrawn["question"].(map[string]any); part == nil || part["withdrawn_at"] == nil {
@@ -324,7 +351,9 @@ func TestARunAtItsOwnAddressHoldsWhatTheOldOneDoes(t *testing.T) {
 	}
 	undone := membersOf(t, "undo the run under the key of the refused reversal", apitest.KeyedRequest(t, w.Alice, http.MethodPut, at+"/reversal", nil, "", "reversal"), http.StatusOK)
 	apitest.E4IssueTitle(t, w.Alice, issue, "", "Tide table")
-	requireSameMembers(t, "the reversal", undone, membersOf(t, "undo the run at the old address", apitest.DispatchRequest(t, w.Alice, http.MethodPut, path+"/reversal", nil, ""), http.StatusOK))
+	again := httptest.NewRecorder()
+	w.Alice.ServeHTTP(again, httptest.NewRequest(http.MethodPut, path+"/reversal", nil))
+	requireSameMembers(t, "the reversal", undone, membersOf(t, "undo the run at the old address", again, http.StatusOK))
 }
 
 func TestARequestOfTheAssistantThatFitsTheOtherKindIsRefused(t *testing.T) {
@@ -381,8 +410,8 @@ func TestAWriteOfTheAssistantIsMadeOnceUnderItsKey(t *testing.T) {
 		return assistantRuns + "/" + id
 	}
 	question, run := map[string]any{"kind": "question", "words": "Why?"}, map[string]any{"kind": "run", "words": "Look."}
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Log of the dock")
 	review := func(rows bool) (string, any) {
-		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Log of the dock")
 		path, client := w.Propose(t, "Rename the log", apitest.E4Rename(t, issue, "Log of the harbor"))
 		plan := w.ReadPlan(t, path)
 		at := assistantRuns + "/" + plan.Run
@@ -491,7 +520,9 @@ func TestARepeatOfTheAssistantGoesToWhomTheOldAddressGivesIt(t *testing.T) {
 		t.Run(world, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
-			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
+			for _, login := range []string{apitest.BrokerTestPerson, "carol"} {
+				testserver.SeedMember(t, rig.Database, rig.Deps, login, "full", "")
+			}
 			testserver.SeedProject(t, rig, seen, "Seen")
 			testserver.SeedProject(t, rig, lost, "Lost")
 			asker := assistantSession(t, rig, "the session that asked")
@@ -539,7 +570,7 @@ func TestARepeatOfTheAssistantGoesToWhomTheOldAddressGivesIt(t *testing.T) {
 			standing := start(asker, map[string]any{"kind": "question", "words": words, "project": lost})
 			run := start(callers[3], map[string]any{"kind": "run", "words": words, "context": map[string]any{"path": "/", "project": lost}})
 			if world == "a project is private" {
-				testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, lost)
+				testserver.MakeProjectPrivateFor(t, rig.Database, rig.Deps, lost, "carol")
 				for _, first := range []struct {
 					by           assistantSender
 					method, path string
@@ -603,7 +634,7 @@ func TestAReadOfTheAssistantKeepsTheRightToItsKind(t *testing.T) {
 		t.Run(fmt.Sprintf("a project is private=%t", private), func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules}, apitest.ServeDelegationForTest)
-			for _, login := range []string{apitest.BrokerTestPerson, "bob"} {
+			for _, login := range []string{apitest.BrokerTestPerson, "bob", "carol"} {
 				testserver.SeedMember(t, rig.Database, rig.Deps, login, "full", "")
 			}
 			testserver.SeedProject(t, rig, "SHUT", "Shut")
@@ -611,7 +642,7 @@ func TestAReadOfTheAssistantKeepsTheRightToItsKind(t *testing.T) {
 				testserver.MakeProjectPrivateFor(t, rig.Database, rig.Deps, "SHUT", "carol")
 			}
 			bearer := func(scopes ...string) func(*http.Request) *http.Request {
-				token := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson, scopes...)
+				token := apitest.MintPersonalToken(t, rig.Handler, apitest.BrokerTestPerson, strings.Join(scopes, " and "), scopes).Token
 				return func(request *http.Request) *http.Request {
 					request.Header.Set("Authorization", "Bearer "+token)
 					return request
@@ -727,13 +758,11 @@ func TestAReadThatEndsAQuestionStoresItsEnding(t *testing.T) {
 		for _, final := range []bool{false, true} {
 			name := fmt.Sprintf("a question %s, at the final address: %t", ending.name, final)
 			var id string
-			if err := database.Pool.QueryRow(t.Context(), `insert into going_requests (author, project, words, created_at, ends_at)
+			facts.Row(t, database.Pool, &id, `insert into going_requests (author, project, words, created_at, ends_at)
 				select author, project, words, now() - interval '2 minutes', now() + $2::text::interval from going_requests where id = $1::uuid
-				returning id::text`, asked, ending.window).Scan(&id); err != nil {
-				t.Fatalf("store %s: %v", name, err)
-			}
+				returning id::text`, asked, ending.window)
 			if ending.withdrawn {
-				apitest.SeedExec(t, database, "what the answer was made from", `insert into going_request_posts (request_id, comment_id) values ($1::uuid, $2::uuid)`, id, comment.ID)
+				facts.Exec(t, database.Pool, `insert into going_request_posts (request_id, comment_id) values ($1::uuid, $2::uuid)`, id, comment.ID)
 			}
 			target := oldQuestions + "/" + id + "/stream"
 			if final {
