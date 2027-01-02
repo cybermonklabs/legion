@@ -159,16 +159,12 @@ export function judge(side: Side): string[] {
 }
 
 export function verdicts(head: Side, base?: Side): Verdict[] {
-  const kinds = judge(head);
-  if (!base) return kinds.map((kind) => ({ state: "FOUND", kind }));
-  if (kinds.length > 0 && !base.editor) {
-    throw new Error(`the base's editor did not read ${head.id}, and the head has a fault there`);
-  }
-  const before = kinds.length > 0 ? judge(base) : [];
-  const found = kinds.map(
-    (kind): Verdict => ({ state: before.includes(kind) ? "HELD" : "NEW", kind })
-  );
-  if (base.stored && !head.stored) found.push({ state: "NEW", kind: "refused" });
+  const before = base?.editor ? judge(base) : undefined;
+  const found = judge(head).map((kind): Verdict => {
+    if (!before) return { state: "FOUND", kind };
+    return { state: before.includes(kind) ? "HELD" : "NEW", kind };
+  });
+  if (base?.stored && !head.stored) found.push({ state: "NEW", kind: "refused" });
   return found;
 }
 
@@ -196,7 +192,7 @@ export function summarize(
     for (const verdict of verdicts(head, base)) {
       const { state, kind } = verdict;
       options.found?.(verdict, pair);
-      if (state === "NEW" || (state === "FOUND" && options.failOnFound)) failed = true;
+      if (state === "NEW" || (state === "FOUND" && (base || options.failOnFound))) failed = true;
       const name = `${state} ${kind}`;
       const group = groups.get(name);
       if (!group) {
@@ -227,6 +223,11 @@ export function summarize(
   return { lines: report, failed: failed || texts === 0 };
 }
 
+interface Text {
+  id: string;
+  md: string;
+}
+
 interface ServerLine {
   id: string;
   write?: string;
@@ -253,27 +254,22 @@ function following<T extends { id: string }>(path: string): (id: string) => T {
   };
 }
 
-function sideOf(directory: string): (text: { id: string; md: string }) => Side {
-  const editor = following<{ id: string; md: Reading | null }>(join(directory, "editor.jsonl"));
-  const shown = following<{ id: string; md_readonly: Reading | null }>(
-    join(directory, "shown.jsonl")
-  );
+function serverOf(directory: string): (text: Text) => Side {
   const server = following<ServerLine>(join(directory, "server.jsonl"));
-  const back = following<{ id: string; render: Reading | null }>(join(directory, "back.jsonl"));
   return ({ id, md }) => {
     const said = server(id);
     return {
       id,
       md,
-      editor: editor(id).md,
-      shown: shown(id).md_readonly,
+      editor: null,
+      shown: null,
       stored: said.stored ?? null,
       refusal: said.write ?? "",
       refusesOwnText: said.refuses_own_text ?? false,
       editorRefused: said.engine_refused ?? false,
       text: said.render,
       textStored: said.render_stored ?? null,
-      textEditor: back(id).render,
+      textEditor: null,
       display: said.display ?? null,
       version: said.display_version ?? null,
       panics: said.panics ?? [],
@@ -281,10 +277,23 @@ function sideOf(directory: string): (text: { id: string; md: string }) => Side {
   };
 }
 
+function bothOf(directory: string): (text: Text) => Side {
+  const server = serverOf(directory);
+  const editor = following<{ id: string; md: Reading }>(join(directory, "editor.jsonl"));
+  const shown = following<{ id: string; md_readonly: Reading }>(join(directory, "shown.jsonl"));
+  const back = following<{ id: string; render: Reading | null }>(join(directory, "back.jsonl"));
+  return (text) => ({
+    ...server(text),
+    editor: editor(text.id).md,
+    shown: shown(text.id).md_readonly,
+    textEditor: back(text.id).render,
+  });
+}
+
 function* pairsIn(directory: string, withBase: boolean): Generator<Pair> {
-  const head = sideOf(join(directory, "head"));
-  const base = withBase ? sideOf(join(directory, "base")) : undefined;
-  for (const text of records<{ id: string; md: string }>(join(directory, "corpus.jsonl"))) {
+  const head = bothOf(join(directory, "head"));
+  const base = withBase ? serverOf(join(directory, "base")) : undefined;
+  for (const text of records<Text>(join(directory, "corpus.jsonl"))) {
     yield { head: head(text), base: base?.(text) };
   }
 }
@@ -302,7 +311,7 @@ if (import.meta.main) {
   }
   const report = openSync(join(directory, "report.jsonl"), "w");
   const { lines: summary, failed } = summarize(pairsIn(directory, !values["no-base"]), {
-    failOnFound: false,
+    failOnFound: true,
     found: (verdict, pair) => writeSync(report, `${JSON.stringify({ ...verdict, ...pair })}\n`),
   });
   closeSync(report);

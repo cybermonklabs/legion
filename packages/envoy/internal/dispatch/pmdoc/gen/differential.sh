@@ -130,21 +130,15 @@ engineRead() {
 for side in "${sides[@]}"; do mkdir -p "$out/$side"; done
 engineRead "$corpus" "$out/head/editor.jsonl" md
 engineRead "$corpus" "$out/head/shown.jsonl" md --read-only
-if [ "$no_base" = 0 ]; then cp "$out/head/editor.jsonl" "$out/head/shown.jsonl" "$out/base/"; fi
 pids=() logs=()
 for side in "${sides[@]}"; do
-  PMDOC_DIFF_CORPUS=$corpus PMDOC_DIFF_ENGINE=$out/$side/editor.jsonl PMDOC_DIFF_OUT=$out/$side/server.jsonl \
+  PMDOC_DIFF_CORPUS=$corpus PMDOC_DIFF_ENGINE=$out/head/editor.jsonl PMDOC_DIFF_OUT=$out/$side/server.jsonl \
     "$out/$side.test" -test.run '^TestDifferentialDump$' -test.count=1 -test.timeout=0 > "$out/$side/server.log" 2>&1 &
   pids+=($!)
   logs+=("$out/$side/server.log")
 done
 waitAll "${pids[@]}" || { tail -n 20 "${logs[@]}" >&2; exit 1; }
-pids=()
-for side in "${sides[@]}"; do
-  engineRead "$out/$side/server.jsonl" "$out/$side/back.jsonl" render &
-  pids+=($!)
-done
-waitAll "${pids[@]}"
+engineRead "$out/head/server.jsonl" "$out/head/back.jsonl" render
 judge=(bun "$gen/judge.ts")
 if [ "$no_base" = 1 ]; then judge+=(--no-base); fi
 "${judge[@]}" "$out"

@@ -192,7 +192,10 @@ const allowed: { difference: string; of: Side }[] = [
   },
   {
     difference: "the marks of comments, which do not stand in the server's text",
-    of: side(doc(paragraph(text("a", "proofComment"))), { textStored: read, textEditor: { pm: read } }),
+    of: side(doc(paragraph(text("a", "proofComment"))), {
+      textStored: read,
+      textEditor: { pm: read },
+    }),
   },
 ];
 
@@ -286,6 +289,16 @@ describe("a change against its base", () => {
   test("with no base each fault is found, and none is new or held", () => {
     expect(verdicts(side(read, { stored: other }))).toEqual([{ state: "FOUND", kind: "reading" }]);
   });
+
+  test("where the base's own editor did not read the text, no fault is held", () => {
+    const wrong = side(read, { stored: other });
+    expect(verdicts(wrong, { ...wrong, editor: null })).toEqual([
+      { state: "FOUND", kind: "reading" },
+    ]);
+    expect(verdicts(side(read, refused), { ...side(), editor: null })).toEqual([
+      { state: "NEW", kind: "refused" },
+    ]);
+  });
 });
 
 describe("the summary", () => {
@@ -316,6 +329,11 @@ describe("the summary", () => {
     expect(summarize([{ head: short }], { failOnFound: false }).failed).toBe(false);
     expect(summarize([{ head: short }], { failOnFound: true }).failed).toBe(true);
     expect(summarize([{ head: side() }], { failOnFound: true }).failed).toBe(false);
+  });
+
+  test("with a base fails on each fault that is not held", () => {
+    const base = { ...short, editor: null };
+    expect(summarize([{ head: short, base }], { failOnFound: false }).failed).toBe(true);
   });
 
   test("counts changed bytes of texts that were right, and fails on none", () => {
