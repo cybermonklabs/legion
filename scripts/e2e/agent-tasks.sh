@@ -231,7 +231,7 @@ judge_told() {
     elif $first == null or $first.report != null then "UNKNOWN the agent did not work on its own task to the end of the watch"
     elif ($work[0] | implementers) != ($work_before[0] | implementers) then "a task got a new attempt or a new launch"
     elif any($given[]; .task != $first.task_key) then "after a message, the start gave another task"
-    elif $heads_after[0] != $heads_before[0] then "a branch of the issue has a new commit"
+    elif any($heads_after[0][]; .sha | IN($heads_before[0][].sha, ($heads_after[0][] | select(.ref == "refs/heads/main") | .sha)) | not) then "a branch of the issue has a new commit"
     else "" end'
 }
 
@@ -487,6 +487,7 @@ self_test() {
   expect judge_silence "the plugin in Oh My Pi asked the implementer for its task too" last "[$worked,$(silent 12),$(jq -c '.ends = true' <<<"$again"),$wrote,$hello]"
   expect judge_silence "the implementer was asked 2 times" last "[$worked,$(silent 12),$again,$wrote,$hello,$(silent 54)]"
   expect judge_silence "the architect got no message" published '[]'
+  expect judge_silence "UNKNOWN a message has no key" published "[$(jq -c '.key = ""' <<<"$heard")]"
   expect judge_silence "the architect got 2 messages" published "[$heard,$(jq -c '.key = "s2"' <<<"$heard")]"
   expect judge_silence "UNKNOWN the implementer had no third turn" last "[$worked,$(silent 12),$again]"
   expect judge_silence "UNKNOWN the implementer sent a report or declared a wait" work '{"attempts":['"$implementer"']}'
@@ -500,6 +501,9 @@ self_test() {
   expect judge_start ""
   in_omp judge_start
   expect judge_start "UNKNOWN the task was not read before the daemon stopped" starts "[$second,$third,$fourth]"
+  expect judge_start "UNKNOWN the agent asked 1 times for its task while the daemon was stopped" starts "[$first,$second,$(jq -c '.text = null | .task = null' <<<"$third"),$fourth]"
+  expect judge_start "while the daemon was stopped, the start gave another text" starts "[$first,$second,$(start 40 41 $'do T\nwell\nand more'),$fourth]"
+  expect judge_start "" starts "[$(start 5 6 'dispatch task start: timed out' 'timed out'),$first,$second,$third,$fourth]"
   expect judge_start "" starts "[$(with_others <<<"$first"),$second,$third,$fourth]"
   expect judge_start "" starts "[$(with_others <<<"$first"),$second,$(with_others <<<"$third"),$(with_others <<<"$fourth")]"
   expect judge_start "" starts "[$(start 10 11 $'a notice\n\ndo T\nwell'),$second,$third,$fourth]"
@@ -585,7 +589,7 @@ self_test() {
   person=$(line_at 10 message 'Do this task now: second. person-mark-1') order=$(line_at 12 message 'Pass this on: second agent-mark-1') passed=$(line_at 14 message 'second agent-mark-1')
   one=told
   files last "[$turn,$person,$order,$passed,$ended]" published "[$(sent_at 0 a)]" starts "[$do_first,$(start 15 16 $'a notice\n\ndo first')]" \
-    work-before "$(work_with "$(task a '')")" work "$(work_with "$(task a '')")" heads-before '[{"ref":"b","sha":"1"}]' heads-after '[{"ref":"b","sha":"1"}]'
+    work-before "$(work_with "$(task a '')")" work "$(work_with "$(task a '')")" heads-before '[{"ref":"b","sha":"1"},{"ref":"refs/heads/main","sha":"0"}]' heads-after '[{"ref":"b","sha":"1"},{"ref":"refs/heads/main","sha":"0"}]'
   expect judge_told ""
   in_omp judge_told
   expect judge_told "UNKNOWN the message of the person is not in the conversation" last "[$turn,$passed,$ended]"
@@ -599,9 +603,13 @@ self_test() {
   expect judge_told "a task got a new attempt or a new launch" work "$(work_with "$(task a '')" "$(task b '')")"
   expect judge_told "a task got a new attempt or a new launch" work "$(work_with "$(task a '' 2)")"
   expect judge_told "after a message, the start gave another task" starts "[$do_first,$(start 15 16 'do second')]"
+  expect judge_told "" starts "[$do_first,$(start 15 16 'dispatch task start: no task is ready' 'no task is ready')]"
   expect judge_told "after a message, the start gave another task" starts "[$(with_others <<<"$do_first"),$(start 15 16 'do second' | with_others)]"
   expect judge_told "" published "[$(sent_at -5 z),$(sent_at 0 a)]"
-  expect judge_told "a branch of the issue has a new commit" heads-after '[{"ref":"b","sha":"2"}]'
+  expect judge_told "a branch of the issue has a new commit" heads-after '[{"ref":"b","sha":"2"},{"ref":"refs/heads/main","sha":"0"}]'
+  expect judge_told "a branch of the issue has a new commit" heads-after '[{"ref":"b","sha":"1"},{"ref":"c","sha":"2"},{"ref":"refs/heads/main","sha":"0"}]'
+  expect judge_told "" heads-after '[{"ref":"b","sha":"1"},{"ref":"c","sha":"0"},{"ref":"refs/heads/main","sha":"0"}]'
+  expect judge_told "" heads-after '[{"ref":"b","sha":"1"},{"ref":"c","sha":"3"},{"ref":"refs/heads/main","sha":"3"}]'
 
   local gone kept going came ours theirs historical
   gone='.tasks = [{"key": "key-a", "cancelled": true}]' kept="$(call_at 2 'dispatch task start'),$(call_at 20 'dispatch report'),$ended"
@@ -698,8 +706,10 @@ self_test() {
   same "the messages of Oh My Pi by itself" "$(jq -cn '["", "envoy-message", "developer", "session-stop-continuation"] | map({at: 1, kind: "message", name: ., text: "x"})' | plain_talk | jq -c 'map(.name)')" '["","envoy-message"]'
   same "the end of a turn before the plugin starts the next one" "$(jq -cn '["answer", "session-stop-continuation", "answer", "legion-phase-reminder", "call", "session-stop-continuation", "answer", "developer"]
     | map(if IN("answer", "call") then {at: 1, kind: ., text: "x"} else {at: 1, kind: "message", name: ., text: "x"} end)' | plain_talk | jq -c 'map([.kind, .ends])')" '[["answer",true],["answer",true],["call",null],["answer",null]]'
-  work_with "$(task a '')" | jq '.attempts += [{id: "p", definition: {role: "planner"}, launches: [{number: 1, session: null}]}]' >"$work/others.json"
-  same "the agents before the implementer" "$(others_in "$work/others.json")" 't|z'
+  work_with "$(task a '')" | jq '.attempts += [{id: "p", definition: {role: "planner"}, launches: [{number: 1, session: null}]},
+    {id: "d", task_key: "default/implementer", definition: {role: "implementer"}, launches: [{number: 1, session: "u"}]}]' >"$work/others.json"
+  same "the agents before the implementer" "$(others_in "$work/others.json")" 'd|t|u|z'
+  same "the work without the implementer of the default plan" "$(of_plan <"$work/others.json" | jq -c '[.attempts[].id]')" '["z","a","p"]'
   same "a start that was refused" "$(printed "dispatch task start: no task is ready$tail")" '["dispatch task start: no task is ready","no task is ready"]'
   same "a start that was moved, and nothing came" "$(printed "$moved")" '[null,null]'
   same "a start that came later" "$(printed "$moved" "Background job job-2 (x) has completed."$'\n'"other$tail" "Background job job-1 (x) has completed."$'\n'"do it$tail")" '["do it",null]'
@@ -781,9 +791,12 @@ second_start() {
   esac
 }
 heard_both() { gathered && wrong=$(judge_told "$dir" "$mark") && [[ $wrong != *"in the conversation" && $wrong != *"after the two messages" ]]; }
+# branches_of_issue NAME: keeps the heads of the issue's branches and of main. "legion working-copy" makes the branch of a
+# task on origin at the head of main, and that is no new commit.
 branches_of_issue() {
-  github "repos/$repo/git/matching-refs/heads/legion/$issue" >"$dir/refs.json" &&
-    jq --arg issue "$issue" '[.[] | {ref, sha: .object.sha} | select(.ref | ltrimstr("refs/heads/legion/" + $issue) | . == "" or startswith("."))] | sort' "$dir/refs.json" >"$dir/$1.json"
+  { github "repos/$repo/git/matching-refs/heads/legion/$issue" && github "repos/$repo/git/matching-refs/heads/main"; } >"$dir/refs.json" &&
+    jq -s --arg issue "$issue" '[.[][] | {ref, sha: .object.sha}
+      | select(.ref == "refs/heads/main" or (.ref | ltrimstr("refs/heads/legion/" + $issue) | . == "" or startswith(".")))] | sort' "$dir/refs.json" >"$dir/$1.json"
 }
 saved_report() { keep reports disk && jq -e 'any(.[]; .answer == null)' "$dir/disk.json" >/dev/null; }
 another_start() {
