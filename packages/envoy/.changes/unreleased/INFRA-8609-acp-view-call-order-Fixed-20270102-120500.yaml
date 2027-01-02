@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  On the page of an agent that the launcher runs, a tool call from before the agent's program started again stands before a message that came while it ran, as it did when it happened. Codex sends a call of its saved conversation again at the place where the call ended, so the page showed the call behind that message when Codex had thought in between.
+time: 2027-01-02T12:05:00Z
+custom:
+  Issue: INFRA-8609
