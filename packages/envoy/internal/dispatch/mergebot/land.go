@@ -67,9 +67,13 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 
 func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest) (func(context.Context) error, error) {
 	repo := l.s.Repo
-	numbers := make([]int, len(rest))
+	watched := slices.DeleteFunc(slices.Clone(rest), func(m Member) bool {
+		pr := prs[m.Number]
+		return pr.Number == 0 || pr.Draft
+	})
+	numbers := make([]int, len(watched))
 	var issues, heads []string
-	for i, member := range rest {
+	for i, member := range watched {
 		numbers[i] = member.Number
 		rank := prs[member.Number].Rank
 		if !rank.HasIssue {
@@ -96,7 +100,7 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 		if err != nil {
 			return err
 		}
-		for _, member := range rest {
+		for _, member := range watched {
 			pr := prs[member.Number]
 			facts, found := current[member.Number]
 			if !found || facts.GitHub == nil || !pr.Rank.Known || pr.ClaimIssueMissing || facts.IssueKey != landingIssueKey(pr.Rank) ||

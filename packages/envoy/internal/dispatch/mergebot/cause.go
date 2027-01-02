@@ -221,11 +221,16 @@ type CauseTarget struct {
 // Cause is why a run failed. UnknownNamesOnlyMembers is whether Unknown is the bot's own words,
 // which name no pull request but members of the run. It is false where Unknown copies the name of
 // a job, the label of a target or the text of a file, since these can name any pull request.
+// UnknownJobsOnly is whether each unknown part of the run is a failed job that shows no member as
+// the only possible cause of a failure: a job with no file it can read, a job past its execution
+// time limit, or a fault in a file whose failed targets name no member alone. A failed target of
+// another job that names one member alone still makes that member leave.
 // NoResult names the failed jobs whose Bazel ended for a fault of the build service, where no
 // member's change can have caused that end: they gave no result, so the run goes again.
 type Cause struct {
 	Unknown                 string
 	UnknownNamesOnlyMembers bool
+	UnknownJobsOnly         bool
 	NoResult                []string
 	Complete                bool
 	Targets                 []CauseTarget
@@ -236,14 +241,22 @@ type Cause struct {
 }
 
 func FindCause(jobs []FailedJob, members []MemberChange) Cause {
-	return findCause(jobs, members, false, nil)
+	return findCause(jobs, members, false, nil, "")
 }
 
 func FindStagingCause(jobs []FailedJob, members []MemberChange, base []BaseFile) Cause {
-	return findCause(jobs, members, true, validBaseFiles(base))
+	return findCause(jobs, members, true, validBaseFiles(base), "")
 }
 
-func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []BaseFile) Cause {
+func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []BaseFile, timedOut string) Cause {
+	c := causeOfFiles(jobs, members, staging, base)
+	if timedOut != "" {
+		c.Unknown, c.UnknownNamesOnlyMembers, c.UnknownJobsOnly = fmt.Sprintf("job %q exceeded its execution time limit", timedOut), false, c.Unknown == "" || c.UnknownJobsOnly
+	}
+	return c
+}
+
+func causeOfFiles(jobs []FailedJob, members []MemberChange, staging bool, base []BaseFile) Cause {
 	c := Cause{Complete: true}
 	for _, member := range members {
 		if member.Truncated {
@@ -254,29 +267,35 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 	if len(jobs) == 0 {
 		return Cause{Unknown: "the run has no failed-target file, so no build graph names the inputs of its failed targets", UnknownNamesOnlyMembers: true}
 	}
+	var gap string
+	gapNamesOnlyMembers := false
 	for i, job := range jobs {
 		if err := job.Evidence.DecodeError; err != nil {
-			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d: %v", i+1, err), false
+			gap, gapNamesOnlyMembers = fmt.Sprintf("failed-target file %d: %v", i+1, err), false
 			continue
 		}
 		f := job.Evidence.File
 		if f == nil {
-			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed job %d of the run wrote no failed-target file", i+1), true
+			gap, gapNamesOnlyMembers = fmt.Sprintf("failed job %d of the run wrote no failed-target file", i+1), true
 			continue
 		}
 		if !f.supportedVersion() {
-			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads versions %d and %d", i+1, f.Version, FailedTargetsVersionOne, FailedTargetsVersion), true
+			gap, gapNamesOnlyMembers = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads versions %d and %d", i+1, f.Version, FailedTargetsVersionOne, FailedTargetsVersion), true
 			continue
 		}
 		noResult := f.noResult(members, staging)
 		marked := f.Infrastructure != "" && !noResult && !f.BuildServiceMark()
+		var fault string
 		if marked {
-			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d: %s, so it names no member", i+1, f.Infrastructure), false
+			fault = fmt.Sprintf("failed-target file %d: %s, so it names no member", i+1, f.Infrastructure)
 		}
 		if f.TargetsOnly {
 			c.Complete = false
+			if fault != "" {
+				gap, gapNamesOnlyMembers = fault, false
+			}
 			if why := f.OOMKills.unknownCause(); why != "" && f.Infrastructure == "" {
-				c.Unknown, c.UnknownNamesOnlyMembers = why, true
+				gap, gapNamesOnlyMembers = why, true
 			}
 			before := len(c.Targets)
 			for _, target := range f.Targets {
@@ -286,13 +305,13 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 						ct.Unknown = signalFailure(target.Exit)
 					}
 					if ct.Unknown != "" && f.Infrastructure == "" {
-						c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed target %s of file %d failed %s, so it names no member", target.Label, i+1, ct.Unknown), false
+						gap, gapNamesOnlyMembers = fmt.Sprintf("failed target %s of file %d failed %s, so it names no member", target.Label, i+1, ct.Unknown), false
 					}
 					c.Targets = append(c.Targets, ct)
 				}
 			}
 			if len(c.Targets) == before && f.Infrastructure == "" {
-				c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d names no failed target for its failed job", i+1), true
+				gap, gapNamesOnlyMembers = fmt.Sprintf("failed-target file %d names no failed target for its failed job", i+1), true
 			}
 			continue
 		}
@@ -306,21 +325,23 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			continue
 		}
 		if !f.HasGraph() {
+			gap, gapNamesOnlyMembers = fault, false
 			if !marked {
-				c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d names no packages or global files, so a removed or global file could reach a target unseen", i+1), true
+				gap, gapNamesOnlyMembers = fmt.Sprintf("failed-target file %d names no packages or global files, so a removed or global file could reach a target unseen", i+1), true
 			}
 			continue
 		}
 		if len(f.Targets) == 0 {
+			gap, gapNamesOnlyMembers = fault, false
 			if !marked {
-				c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d names no failed target for its failed job", i+1), true
+				gap, gapNamesOnlyMembers = fmt.Sprintf("failed-target file %d names no failed target for its failed job", i+1), true
 			}
 			continue
 		}
 		// Version 1 did not check whether tests could reach shared state outside the sandbox.
 		fileComplete := f.Complete && f.Version == FailedTargetsVersion
 		remainingComplete := f.LegDefects != nil && len(*f.LegDefects) == 0
-		omitted, service := false, false
+		omitted, proves, service := false, false, false
 		var comparison map[string][]baseFailure
 		if f.Version == FailedTargetsVersion && (f.Infrastructure == "" || f.BuildServiceMark()) && len(base) > 0 {
 			comparison = baseFailuresOf(job.Name, f.BazelOptions, base)
@@ -362,14 +383,20 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 				fileComplete, remainingComplete = false, false
 			}
 			if ct.Unknown != "" {
-				c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed target %s of file %d failed to build %s, so it names no member", t.Label, i+1, ct.Unknown), false
+				fault = fmt.Sprintf("failed target %s of file %d failed to build %s, so it names no member", t.Label, i+1, ct.Unknown)
 				c.Targets = append(c.Targets, ct)
 				continue
 			}
 			if len(members) != 0 {
 				ct.Members = rule.causers(members, t, f.byNamedPaths(t, staging))
 			}
+			proves = proves || len(ct.Members) == 1
 			c.Targets = append(c.Targets, ct)
+		}
+		if fault != "" && proves {
+			c.Unknown, c.UnknownNamesOnlyMembers = fault, false
+		} else if fault != "" {
+			gap, gapNamesOnlyMembers = fault, false
 		}
 		if omitted {
 			fileComplete = remainingComplete
@@ -377,6 +404,9 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			fileComplete = true
 		}
 		c.Complete = c.Complete && fileComplete
+	}
+	if c.Unknown == "" && gap != "" {
+		c.Unknown, c.UnknownNamesOnlyMembers, c.UnknownJobsOnly = gap, gapNamesOnlyMembers, true
 	}
 	if len(c.Targets) == 0 && len(c.Omitted) == 0 && c.Unknown == "" && len(c.NoResult) == 0 {
 		return Cause{Unknown: "the failed-target files name no failed target, so the run failed outside them", UnknownNamesOnlyMembers: true}
@@ -457,9 +487,6 @@ func signalFailure(exit int32) string {
 }
 
 func (c Cause) Verdict() (CauseVerdict, []int) {
-	if c.Unknown != "" {
-		return CauseSplits, nil
-	}
 	var leave []int
 	several := false
 	for _, t := range c.Targets {
@@ -471,11 +498,11 @@ func (c Cause) Verdict() (CauseVerdict, []int) {
 			several = true
 		}
 	}
-	if len(leave) > 0 {
+	if len(leave) > 0 && (c.Unknown == "" || c.UnknownJobsOnly) {
 		slices.Sort(leave)
 		return CauseLeaves, slices.Compact(leave)
 	}
-	if several || !c.Complete {
+	if c.Unknown != "" || several || !c.Complete {
 		return CauseSplits, nil
 	}
 	if c.Cancelled || len(c.NoResult) > 0 {

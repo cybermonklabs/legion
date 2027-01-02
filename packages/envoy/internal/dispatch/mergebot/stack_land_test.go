@@ -259,28 +259,6 @@ func TestMergeBotStackLandsAfterASuccessOnEveryLayer(t *testing.T) {
 	}
 }
 
-func TestMergeBotStackLandsOnlyWhereTheLastMergeLeftMain(t *testing.T) {
-	r, g, h := newStackLandRig(t)
-	first := true
-	g.onMerge = func() {
-		if first {
-			first = false
-			g.commitN++
-			sha := fmt.Sprintf("outside-%d", g.commitN)
-			g.commits[sha] = mergebot.Commit{Tree: "outside", Parents: []string{g.main}}
-			g.main = sha
-		}
-	}
-	r.step(t)
-	writes, _, _ := h.record()
-	if len(writes) != 0 || !slices.Equal(g.merges(), []string{"merge #1 head-1"}) || g.check("head-2") == "success" || g.check("head-3") == "success" {
-		t.Fatalf("with main moved: stack writes=%v merges=%v head-2 %q head-3 %q", writes, g.merges(), g.check("head-2"), g.check("head-3"))
-	}
-	if landed(t, r) || !strings.Contains(landingFailure(t, r), "main") {
-		t.Fatalf("the group did not stop: staging=%+v failure=%q", r.first(t), landingFailure(t, r))
-	}
-}
-
 func TestMergeBotStackLandsAsOneJournalEntry(t *testing.T) {
 	r, g, _ := newStackLandRig(t)
 	landStack(t, r, g)

@@ -87,7 +87,7 @@ func writerIntervalCases() []writerIntervalCase {
 		{"found-done-other-parent", func(r *writerRecord) {
 			insertBelow(r, sha("c104"), sha("c1b1"), "2026-12-22T02:30:00Z", "2026-12-22T02:30:00Z", "pr_merge")
 			r.Merges[sha("c1b1")] = []writerPull{mergedPull(110, sha("a110"), sha("c1b1"), "2026-12-22T02:30:00Z", acmeAdmin)}
-		}, 1, "found done: #104's squash commit " + sha("c104") + " is on " + sha("c1b1") + ", not on " + sha("c103") + ", the commit its row read"},
+		}, 1, "the row of #104 read main at " + sha("c103") + ", which main no longer held: " + sha("c1b1") + " replaced it at 2026-12-22T02:30:00Z, before the row's write at 2026-12-22T03:00:00.4Z"},
 		{"journaled-merge-by-admin-passes", func(r *writerRecord) { r.Merges[sha("c102")][0].MergedBy = acmeAdmin }, 0,
 			"bot merge: #102 at " + sha("a102") + " onto " + sha("0a0a") + ", merged 2026-12-22T02:00:05Z, 4s after its merge-bot success (check run 9102), layer 1 of 2 of #102+#103"},
 		{"other-app-merge-outside-known-limit", otherAppMerge, 1, otherAppMergeFault},
@@ -332,7 +332,7 @@ func TestWriterCutoverDayFromFile(t *testing.T) {
 		{"known-limit-merge-as-merge-commit", func(r *writerRecord) { commitOf(r, sha("c107")).Parents = []string{sha("d0d1"), sha("d0d0")} }, 1,
 			"commit " + sha("c107") + " on main (#107, merged by legion-implementer[bot] at 2026-12-22T23:05:00Z) has no journal row and 2 parents: from the cutover's write a merge within the known limit is one squash commit with one parent"},
 		{"stack-layers-out-of-stack-order", func(r *writerRecord) { slices.Reverse(r.Journal[0].Layers) }, 1,
-			"#103's squash commit " + sha("c103") + " is on " + sha("c102") + ", not on " + sha("0a0a") + ", the commit its row read"},
+			"#103's squash commit " + sha("c103") + " is on " + sha("c102") + ", which holds the bot's merge of #102 (" + sha("c102") + ") above " + sha("0a0a") + ", the commit its row read"},
 		{"success-stands-at-day-end-on-unmerged-head", func(r *writerRecord) {
 			r.Checks[sha("a106")] = append(r.Checks[sha("a106")], botRun(9108, "success", "2026-12-22T05:00:00Z"))
 		}, 1, "a merge-bot success from App 5341240 (check run 9108, posted 2026-12-22T05:00:00Z) stands at the day's end on #106's head " + sha("a106") + ", which the bot is not merging"},

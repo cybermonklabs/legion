@@ -1,7 +1,6 @@
 package mergebot
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,7 +19,7 @@ import (
 type settlement struct {
 	waiting bool
 	doubt   bool
-	failed  string
+	refused []MergeAction
 	merged  map[string]bool
 }
 
@@ -45,8 +44,8 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 	var trailerErr error
 	for _, a := range merges {
 		if a.settled() {
-			if a.Action == MergeFailurePosted {
-				found.failed = cmp.Or(found.failed, a.landingStop())
+			if a.Action == MergeFailurePosted && a.leavesAtOnce() {
+				found.refused = append(found.refused, a)
 			}
 			continue
 		}
@@ -59,7 +58,9 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				found.waiting = true
 				continue
 			}
-			found.failed = cmp.Or(found.failed, a.landingStop())
+			if a.leavesAtOnce() {
+				found.refused = append(found.refused, a)
+			}
 			continue
 		}
 		failed := ""
@@ -107,7 +108,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			if judge {
 				continue
 			}
-			if a.RefusedKind == RefusedMergedOutside {
+			if a.mergedOutside() {
 				for i := range layers {
 					commit, err := reads.Commit(ctx, repo, layers[i].Commit)
 					if err != nil {
@@ -120,10 +121,11 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				}
 				continue
 			}
-			commits, reason, err := readChain(ctx, reads, repo, a.Main, layers)
+			commits, reason, err := readChain(ctx, reads, repo, layers)
 			if err != nil {
 				return settlement{}, err
 			}
+			kind := RefusedMergedOutside
 			if reason == "" {
 				staging, ok, err := b.Stagings.Staging(ctx, repo, a.Staging)
 				if err != nil {
@@ -141,10 +143,17 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 						}
 						directTrailers = a.requiresDirectTrailers(history)
 					}
-					reason, err = recoveredLandTrailers(ctx, staging, a, layers, commits, directTrailers)
-					if err != nil {
+					var unread trailersUnread
+					kind, reason, err = foreignMerge(ctx, staging, a, layers, commits, directTrailers, b.defaultBranchBase(reads, repo, layers[0].Number))
+					switch {
+					case errors.Is(err, errBranchUnread):
+						found.waiting = true
+						continue
+					case errors.As(err, &unread):
 						trailerErr = errors.Join(trailerErr, err)
 						continue
+					case err != nil:
+						return settlement{}, err
 					}
 				}
 			}
@@ -155,7 +164,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				continue
 			}
 			if a.Refused == "" {
-				if err := store.RefuseMerge(ctx, a.ID, RefusedMergedOutside, "unconfirmed merge: "+reason); err != nil {
+				if err := store.RefuseMerge(ctx, a.ID, kind, "unconfirmed merge: "+reason); err != nil {
 					return settlement{}, err
 				}
 			}
@@ -165,15 +174,20 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			continue
 		}
 		reason := "the merge bot stopped before the merge"
-		if failed == "" {
-			failed = a.landingStop()
-		} else if err := store.RefuseMerge(ctx, a.ID, RefusedStackMergeFailed, failed); err != nil {
-			return settlement{}, err
-		}
 		if failed != "" {
-			found.failed, reason = failed, failed
+			if err := store.RefuseMerge(ctx, a.ID, RefusedStackMergeFailed, failed); err != nil {
+				return settlement{}, err
+			}
+			a.RefusedKind, a.Refused = RefusedStackMergeFailed, failed
 		}
-		done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, sentEarlier)
+		if stop := a.landingStop(); stop != "" {
+			reason = stop
+			if a.leavesAtOnce() {
+				a.Layers = layers
+				found.refused = append(found.refused, a)
+			}
+		}
+		done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, "", sentEarlier)
 		if err != nil {
 			return settlement{}, err
 		}
@@ -278,8 +292,8 @@ const (
 	sentEarlier
 )
 
-func (b *Bot) failUnmerged(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, id int64, layers []MergeLayer, reason string, success successSent) (bool, error) {
-	saved, err := store.PlanFailure(ctx, id, layers, reason)
+func (b *Bot) failUnmerged(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, id int64, layers []MergeLayer, reason, call string, success successSent) (bool, error) {
+	saved, err := store.PlanFailure(ctx, id, layers, reason, call)
 	if err != nil {
 		return false, err
 	}
@@ -350,7 +364,30 @@ func (b *Bot) postPlannedFailure(ctx context.Context, store LandStore, reads Lan
 			return false, err
 		}
 	}
+	if err := readMergedPart(ctx, reads, repo, a); err != nil {
+		return false, err
+	}
 	return true, store.PostedFailure(ctx, a.ID, a.Layers)
+}
+
+// readMergedPart binds the squash parent and tree of the layers that merged before the failure, so a
+// stack that merged in part owes the main run at its last merge once the landing ends (spec R6).
+func readMergedPart(ctx context.Context, reads LandReads, repo string, a MergeAction) error {
+	merged := 0
+	for merged < len(a.Layers) && a.Layers[merged].Commit != "" {
+		merged++
+	}
+	if merged == 0 {
+		return nil
+	}
+	commits, reason, err := readChain(ctx, reads, repo, a.Layers[:merged])
+	if err != nil {
+		return fmt.Errorf("read the merge of #%d: %w", a.Layers[merged-1].Number, err)
+	}
+	if reason == "" {
+		bindLayerCommits(a.Layers, commits)
+	}
+	return nil
 }
 
 func refreshPlannedHead(ctx context.Context, store LandStore, reads LandReads, repo string, a MergeAction, head string) (bool, error) {

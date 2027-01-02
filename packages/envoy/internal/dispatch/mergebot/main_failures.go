@@ -13,18 +13,23 @@ import (
 )
 
 // A failed staging verdict has no group failure obligation. Its actual main build is separate.
+// A GitHub staging's batch names its run (GitHubRun) and the failed tests that no member can have
+// caused (Tests), since its cause is recorded with the run and not in the build journal.
 type MainFailureBatch struct {
-	ID     int64
-	Group  uuid.UUID
-	Run    BuildRunRef
-	Commit string
-	Tree   string
-	Main   bool
+	ID        int64
+	Group     uuid.UUID
+	Run       BuildRunRef
+	Commit    string
+	Tree      string
+	Main      bool
+	GitHubRun int64
+	Tests     []string
 }
 
 type mainFailureRecords interface {
 	BuildEvents(context.Context, string, uuid.UUID, int) ([]BuildEvent, error)
 	PendingMainFailureRecords(context.Context, string, int64, int) ([]MainFailureBatch, error)
+	PendingGitHubMainFailureRecords(context.Context, string, int) ([]MainFailureBatch, error)
 	RecordMainFailures(context.Context, Staging, int, string, map[string]string) error
 	AcknowledgeMainFailureRecord(context.Context, string, BuildRunRef) error
 }
@@ -131,14 +136,14 @@ func (b *Bot) recordMainFailurePage(ctx context.Context, repo string, after int6
 	if !ok {
 		return after, errors.New("the merge bot has no landing store for main failures")
 	}
+	pending := b.recordGitHubMainFailures(ctx, store, repo)
 	owed, err := store.PendingMainFailureRecords(ctx, repo, after, 100)
 	if err != nil {
-		return after, err
+		return after, errors.Join(pending, err)
 	}
 	if len(owed) == 0 {
-		return 0, nil
+		return 0, pending
 	}
-	var pending error
 	for _, batch := range owed {
 		if err := b.writeMainFailureBatch(ctx, store, repo, batch); err != nil {
 			pending = errors.Join(pending, fmt.Errorf("write main failures from staging %s push %d: %w", batch.Run.Staging, batch.Run.Push, err))
@@ -151,14 +156,41 @@ func (b *Bot) recordMainFailurePage(ctx context.Context, repo string, after int6
 	return after, pending
 }
 
-func (b *Bot) writeMainFailureBatch(ctx context.Context, store mainFailureRecords, repo string, batch MainFailureBatch) error {
-	events, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.Run.Push)
+// recordGitHubMainFailures writes to main's record the failed tests of each GitHub staging whose
+// group merged in land mode though its run failed, since no member can have caused them (spec R5).
+func (b *Bot) recordGitHubMainFailures(ctx context.Context, store mainFailureRecords, repo string) error {
+	owed, err := store.PendingGitHubMainFailureRecords(ctx, repo, 100)
 	if err != nil {
 		return err
 	}
-	failures, err := mainFailureEvidence(events, batch.Main)
-	if err != nil {
-		return err
+	var pending error
+	for _, batch := range owed {
+		if err := b.writeMainFailureBatch(ctx, store, repo, batch); err != nil {
+			pending = errors.Join(pending, fmt.Errorf("write main failures from GitHub staging %s push %d: %w", batch.Run.Staging, batch.Run.Push, err))
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return pending
+}
+
+func (b *Bot) writeMainFailureBatch(ctx context.Context, store mainFailureRecords, repo string, batch MainFailureBatch) error {
+	var failures map[string]string
+	if batch.GitHubRun != 0 {
+		run := fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, batch.GitHubRun)
+		failures = make(map[string]string, len(batch.Tests))
+		for _, test := range batch.Tests {
+			failures[test] = run
+		}
+	} else {
+		events, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.Run.Push)
+		if err != nil {
+			return err
+		}
+		if failures, err = mainFailureEvidence(events, batch.Main); err != nil {
+			return err
+		}
 	}
 	staging := Staging{Repo: repo, ID: batch.Run.Staging, Group: batch.Group}
 	if len(failures) != 0 {

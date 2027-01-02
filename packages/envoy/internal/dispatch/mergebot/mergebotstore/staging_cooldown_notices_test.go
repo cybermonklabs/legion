@@ -53,7 +53,7 @@ func TestEachMembersCooldownCountsItsOwnEndingsInAnyGroup(t *testing.T) {
 		insertEnding(t, p, "acme/widgets", `[{"number":1,"head":"one"}]`, "cancelled_three_times", 2, 31*time.Minute)
 		members := []mergebot.Member{{Number: 1, Head: "one"}}
 		holds, err := mergebot.ReadStagingHolds(t.Context(), s, "acme/widgets", members)
-		if eligible := mergebot.EligibleAfterStagingHolds(members, "base", holds); err != nil || len(eligible) != 1 {
+		if starts := mergebot.StartsAfterStagingHolds(members, holds); err != nil || !starts {
 			t.Fatalf("#1 is held 31 minutes after its first such ending since a pass: holds %+v, %v", holds, err)
 		}
 	})

@@ -45,11 +45,14 @@ func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID,
 	return s.intendMerge(ctx, repo, staging, unit, main, "", "")
 }
 
-func (s *Store) IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main, reason string) error {
+func (s *Store) IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main, kind, reason string) error {
+	if !slices.Contains(mergebot.RefusalKinds, kind) {
+		return fmt.Errorf("a merge refusal of kind %q is none of %v", kind, mergebot.RefusalKinds)
+	}
 	if reason == "" {
 		return errors.New("a merge refusal needs a reason")
 	}
-	_, err := s.intendMerge(ctx, repo, staging, unit, main, mergebot.RefusedMergedOutside, reason)
+	_, err := s.intendMerge(ctx, repo, staging, unit, main, kind, reason)
 	return err
 }
 
@@ -142,20 +145,12 @@ func (s *Store) RecordDirectMerge(ctx context.Context, id int64, commit string) 
 	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this direct reply", id))
 }
 
-// MarkStackCall marks merge id as a stack's merge-async call, right before the bot sends it, or,
-// with call false, as a call that never reached GitHub. A marked row with no recorded request is a
-// call that GitHub may have taken. Only the pass that made the call knows that it was never sent,
-// so clearing the mark takes no fence.
-func (s *Store) MarkStackCall(ctx context.Context, id int64, call bool) error {
-	const mark = `update merge_bot_merges set stack_call=$2
-		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`
-	var tag pgconn.CommandTag
-	var err error
-	if call {
-		tag, err = duty.ExecFenced(ctx, s.pool, mark, id, call)
-	} else {
-		tag, err = s.pool.Exec(ctx, mark, id, call)
-	}
+// MarkStackCall marks merge id as a stack's merge-async call, right before the bot sends it. A
+// marked row with no recorded request is a call that GitHub may have taken; RecordMergeCallEnd
+// clears the mark.
+func (s *Store) MarkStackCall(ctx context.Context, id int64) error {
+	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_merges set stack_call=true
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id)
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }
 
@@ -168,20 +163,42 @@ func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) 
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or in another stack merge", id))
 }
 
-func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, found bool) error {
-	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error { return confirmMergeTx(ctx, tx, id, layers, found) })
+// RecordMergeCallEnd stamps clock_timestamp() as the end of merge id's failed merge call
+// (MergeFailurePlan.CallEndedAt) and clears its stack call mark in the same write, after a call
+// whose outcome the bot did not know until it read the unit: it then sets merge-bot back to
+// failure on each head that did not merge, so the row is no longer a call GitHub may have taken
+// unknown to the bot. Only the pass that made the call knows when it returned, so the stamp takes
+// no fence. The clearing does: a pass that lost its lease stamps the end alone and leaves the
+// mark, so the lease's holder reads what GitHub did with the call. The fenced write that finds the
+// lease moved ends ctx (duty.BeginFenced), so the stamp alone runs on a context that the end does
+// not cancel, bounded by callEndBound.
+func (s *Store) RecordMergeCallEnd(ctx context.Context, id int64) error {
+	tag, err := duty.ExecFenced(ctx, s.pool, callEndStamp+`, stack_call=false`+callEndWhere, id)
+	if errors.Is(err, duty.ErrFenced) {
+		unfenced, cancel := context.WithTimeout(context.WithoutCancel(ctx), callEndBound)
+		defer cancel()
+		tag, err = s.pool.Exec(unfenced, callEndStamp+callEndWhere, id)
+	}
+	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }
 
-// ConfirmMergeAndStop records that merge id landed as no staging tested it, and stops its landing in
-// the same transaction, so no pass reads the merge as landed without the stop. It takes no fence:
-// the pass that made the call may be the only one that knows. A landing that ended keeps its end.
-func (s *Store) ConfirmMergeAndStop(ctx context.Context, repo string, staging uuid.UUID, id int64, layers []mergebot.MergeLayer, reason string) error {
-	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
-		if _, err := stopLandingTx(ctx, tx, repo, staging, reason); err != nil {
-			return err
-		}
-		return confirmMergeTx(ctx, tx, id, layers, false)
-	})
+// RecordMergeCallNotTaken stamps the end of merge id's failed merge call and clears its stack call
+// mark in one write with no fence, for a call that GitHub cannot run later: GitHub refused it or
+// answered without acting on it, or the grants proxy did not forward it. Such a row is no call
+// GitHub may have taken, whichever process holds the lease.
+func (s *Store) RecordMergeCallNotTaken(ctx context.Context, id int64) error {
+	tag, err := s.pool.Exec(ctx, callEndStamp+`, stack_call=false`+callEndWhere, id)
+	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
+}
+
+const (
+	callEndStamp = `update merge_bot_merges set failure_plan=failure_plan||jsonb_build_object('call_ended_at',clock_timestamp())`
+	callEndWhere = ` where id=$1 and action in ('merge','success_posted') and confirmed_at is null`
+	callEndBound = 10 * time.Second
+)
+
+func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, found bool) error {
+	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error { return confirmMergeTx(ctx, tx, id, layers, found) })
 }
 
 func confirmMergeTx(ctx context.Context, tx pgx.Tx, id int64, layers []mergebot.MergeLayer, found bool) error {
@@ -211,7 +228,10 @@ func confirmMergeTx(ctx context.Context, tx pgx.Tx, id int64, layers []mergebot.
 			where id=$1 returning confirmed_at`, id, action, written).Scan(&at); err != nil {
 			return err
 		}
-		return appendConfirmedMainIntent(ctx, tx, id, at)
+		if err := appendConfirmedMainIntent(ctx, tx, id, at); err != nil {
+			return err
+		}
+		return appendDiscardedMainIntent(ctx, tx, settledMergeStaging, `settled.id=$1`, id)
 	})
 }
 
@@ -238,7 +258,7 @@ func (s *Store) RecordLayerMerges(ctx context.Context, id int64, layers []mergeb
 	})
 }
 
-func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason string) (mergebot.MergeAction, error) {
+func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason, call string) (mergebot.MergeAction, error) {
 	if reason == "" {
 		return mergebot.MergeAction{}, errors.New("a merge failure plan needs its reason")
 	}
@@ -252,7 +272,7 @@ func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.Mer
 			if !a.ConfirmedAt.IsZero() || a.Action == mergebot.MergeFailurePosted {
 				return fmt.Errorf("merge %d is already settled", id)
 			}
-			plan := mergebot.MergeFailurePlan{Reason: reason}
+			plan := mergebot.MergeFailurePlan{Reason: reason, CallEndedAt: a.FailurePlan.CallEndedAt, CallKind: call}
 			for _, layer := range written {
 				if !layer.ObservedMerged && layer.Commit == "" {
 					plan.Heads = append(plan.Heads, layer.Head)
@@ -312,8 +332,10 @@ func (s *Store) PostedFailure(ctx context.Context, id int64, layers []mergebot.M
 			if plan := a.FailurePlan; plan.Reason != "" && plan.Posted != len(plan.Heads) {
 				return fmt.Errorf("merge %d has %d failure posts still unacknowledged", id, len(plan.Heads)-plan.Posted)
 			}
-			_, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',failure_posted_at=coalesce(failure_posted_at,clock_timestamp()),layers=$2::jsonb where id=$1`, id, written)
-			return err
+			if _, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',failure_posted_at=coalesce(failure_posted_at,clock_timestamp()),layers=$2::jsonb where id=$1`, id, written); err != nil {
+				return err
+			}
+			return appendDiscardedMainIntent(ctx, tx, settledMergeStaging, `settled.id=$1`, id)
 		})
 	})
 }
@@ -519,7 +541,9 @@ func (s *Store) LandingFailure(ctx context.Context, repo string, staging uuid.UU
 
 // FailLanding stops the landing of staging for reason and records lefts, the departures that end
 // it, in the same transaction: a stop before the commit leaves neither, so the next pass reads the
-// members again and lands the group where each is ready.
+// members again and lands the group where each is ready. Where each member merged or left, and one
+// left, it also writes the main build intent of the last merge, as FinishLanding does: the full
+// run on main tests the merges that a landing which failed after them leaves on main.
 func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string, lefts ...mergebot.StagingLeft) error {
 	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
 		stopped, err := stopLandingTx(ctx, tx, repo, staging, reason)
@@ -529,7 +553,10 @@ func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID,
 		if err != nil {
 			return err
 		}
-		return insertLandingDeparturesTx(ctx, tx, lefts)
+		if err := insertLandingDeparturesTx(ctx, tx, lefts); err != nil {
+			return err
+		}
+		return appendFailedMainIntent(ctx, tx, repo, staging)
 	})
 }
 
@@ -554,9 +581,18 @@ func stopLandingTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUI
 	return true, revokeStagingTx(ctx, tx, repo, staging, reason)
 }
 
-// RecordLandingDeparture records each departure from the landing of a staging that has not ended,
-// in one transaction: a member and the stack layers above it leave together or not at all.
+// RecordLandingDeparture records, in one transaction, that members left their landing: a member and
+// the stack layers above it leave together or not at all. Every entry names the same landing;
+// departures of two landings are refused whole.
 func (s *Store) RecordLandingDeparture(ctx context.Context, lefts ...mergebot.StagingLeft) error {
+	if len(lefts) == 0 {
+		return nil
+	}
+	for _, l := range lefts[1:] {
+		if l.Repo != lefts[0].Repo || l.Staging != lefts[0].Staging {
+			return fmt.Errorf("departures of %s staging %s and %s staging %s are of two landings", lefts[0].Repo, lefts[0].Staging, l.Repo, l.Staging)
+		}
+	}
 	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
 		return insertLandingDeparturesTx(ctx, tx, lefts)
 	})
@@ -573,57 +609,60 @@ func insertLandingDeparturesTx(ctx context.Context, tx pgx.Tx, lefts []mergebot.
 	return nil
 }
 
-// landingDeparted holds where member m of staging s left its landing alone, at the head that s
-// holds: the merge bot's proof of the issue checks before the first merge found a check the run
-// did not prove, or a stack layer below it left, and the others merge from the same staging commit
-// with no new test. No other write gives a landing those reasons: a member that was not ready ends
-// the landing (failFor), so it counts. A departure stands after the landing fails, as the members
-// that merged stand on main.
-const landingDeparted = `exists (select 1 from merge_bot_staging_left d
-	where (d.repo,d.staging,d.number)=(s.repo,s.id,(m->>'number')::integer) and d.head=m->>'head'
-		and d.reason in ('` + mergebot.LeftCheckNotProven + `','` + mergebot.LeftLayerBelow + `'))`
-
-// anyLandingDeparted holds where a member left the landing of staging s (landingDeparted), so the
-// landed tree may differ from the tested tree.
-const anyLandingDeparted = `exists (select 1 from jsonb_array_elements(s.members) m where ` + landingDeparted + `)`
-
-// allStagingMembersConfirmed holds where each member of staging s that did not leave its landing
-// (landingDeparted) has a confirmed merge at its tested head.
-const allStagingMembersConfirmed = `not exists (select 1 from jsonb_array_elements(s.members) m
-	where not (` + landingDeparted + `) and not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
-		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null and l->>'commit'<>''
-		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`
-
-const openSuccessfulLanding = `s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
-	and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed
-
-// LandingDepartures answers, by number, the head of each member of staging that left its landing
-// alone (landingDeparted).
+// LandingDepartures answers, by number, the head of each member of staging that left it, at its
+// staging's end or from its landing. A departure stands after the landing fails, as the members that
+// merged stand on main.
 func (s *Store) LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error) {
-	rows, err := s.pool.Query(ctx, `select (m->>'number')::integer, m->>'head' from merge_bot_stagings s
-		cross join lateral jsonb_array_elements(s.members) m
-		where s.repo=$1 and s.id=$2 and `+landingDeparted, repo, staging)
+	rows, err := s.pool.Query(ctx, `select number,head from merge_bot_staging_left where repo=$1 and staging=$2`, repo, staging)
 	if err != nil {
 		return nil, err
 	}
-	left := map[int]string{}
-	var number int
-	var head string
-	_, err = pgx.ForEachRow(rows, []any{&number, &head}, func() error {
-		left[number] = head
-		return nil
-	})
-	return left, err
+	defer rows.Close()
+	out := map[int]string{}
+	for rows.Next() {
+		var number int
+		var head string
+		if err := rows.Scan(&number, &head); err != nil {
+			return nil, err
+		}
+		out[number] = head
+	}
+	return out, rows.Err()
 }
 
-// FinishLanding ends staging's landing once each member that did not leave it has merged. A build
-// staging of land mode ends only with the full run on main recorded for its last squash, whose tree
-// is the tested tree unless a member left the landing (anyLandingDeparted).
+const everyStagingMemberMerged = `not exists (select 1 from jsonb_array_elements(s.members) m
+	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null and l->>'commit'<>''
+		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`
+
+const stagingMemberLeft = `exists (select 1 from merge_bot_staging_left d
+		where (d.repo,d.staging)=(s.repo,s.id) and d.number=(m->>'number')::integer and d.head=m->>'head')`
+
+const everyStagingMemberSettled = `not exists (select 1 from jsonb_array_elements(s.members) m
+	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null and l->>'commit'<>''
+		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head')
+	and not ` + stagingMemberLeft + `)`
+
+const openSuccessfulLanding = `s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
+	and s.verdict in ('passed','lands') and ` + everyStagingMemberSettled
+
+// FinishLanding ends the staging in flight as landed, once each of its members merged or left. Where a
+// member left, it also writes the main build intent of the last merge: a build that reads no
+// departure still merges the member that left, and its own confirmation then writes that intent.
 func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
-	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_stagings s set ended_at=clock_timestamp() where `+openSuccessfulLanding+`
-		and (not (`+landBuildStaging+`) or exists (
-			select 1 from merge_bot_build_journal i cross join `+confirmedLastLayer+`
-			where (i.repo,i.staging)=(s.repo,s.id) and `+boundMainBuildIntent+` and (landed.tree=s.tree or `+anyLandingDeparted+`)
-		))`, repo, staging)
-	return tag.RowsAffected() == 1, err
+	finished := false
+	err := inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		if err := appendFinishedMainIntent(ctx, tx, repo, staging); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp() where `+openSuccessfulLanding+`
+			and (not (`+landBuildStaging+`) or not exists (`+confirmedLandingMerge+`) or exists (
+				select 1 from merge_bot_build_journal i cross join `+confirmedLastLayer+`
+				where (i.repo,i.staging)=(s.repo,s.id) and `+boundMainBuildIntent+`
+			))`, repo, staging)
+		finished = tag.RowsAffected() == 1
+		return err
+	})
+	return finished && err == nil, err
 }

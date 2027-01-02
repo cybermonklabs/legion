@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/merge-bot/target-reports` reads the caller's projects after it reads the batches.
+  When a project turns private during the read, a caller who lost access to it no longer sees the tests of a batch stored meanwhile.
+time: 2027-01-01T23:46:39Z
+custom:
+  Issue: INFRA-7964

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -82,6 +83,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		coreReset:      time.Now().Add(time.Hour).Unix(),
 		coreResetReady: make(chan struct{}),
 	}
+	tell := newTellGitHub()
 	var answered, requests, checkRunListings, workflowReads atomic.Int64
 	var repair ciRepairCensus
 	var pathsMu sync.Mutex
@@ -91,7 +93,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		defer pathsMu.Unlock()
 		return paths[path]
 	}
-	server := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve, Record: func(r *http.Request) {
+	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if !tell.serve(w, r) {
+			fake.serve(w, r)
+		}
+	}, Record: func(r *http.Request) {
 		requests.Add(1)
 		if r.URL.Path != "/rate_limit" {
 			answered.Add(1)
@@ -294,6 +300,25 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, []string{"acme/window"}, nil).
 		WithHeads(attributor, broker)
 	bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil, mergeBotWriter{grants: censusGrants{}, gitHub: appCtx.GitHub()}, nil)
+	seedTell := func(t *testing.T, repo string, number int) mergebot.StagingLeft {
+		t.Helper()
+		var now time.Time
+		if err := database.Pool.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		head := fmt.Sprintf("%040d", number)
+		group := mergebot.Group{Repo: repo, ID: uuid.Must(uuid.NewV7()), BaseSHA: strings.Repeat("c", 40), Mode: mergebot.ModeLand, Size: 4, PassAt: now,
+			Judgement: storetest.Judgement(t, database.Pool, now), Members: []mergebot.Member{{Number: number, Head: head}}}
+		records := mergebotstore.New(database.Pool)
+		if ok, err := records.RecordGroup(t.Context(), group); err != nil || !ok {
+			t.Fatalf("record the group of %s#%d: %t, %v", repo, number, ok, err)
+		}
+		staging := mergebot.Staging{Repo: repo, ID: uuid.Must(uuid.NewV7()), Group: group.ID, BaseSHA: group.BaseSHA, Members: group.Members}
+		if ok, err := records.StartStaging(t.Context(), staging, nil); err != nil || !ok {
+			t.Fatalf("start the staging of %s#%d: %t, %v", repo, number, ok, err)
+		}
+		return mergebot.StagingLeft{Repo: repo, Staging: staging.ID, Number: number, Head: head, Reason: mergebot.LeftConflict, Test: "pkg/x.go"}
+	}
 	refusingWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "the census rig serves no conflict worker", http.StatusServiceUnavailable)
 	}))
@@ -641,6 +666,30 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_stack_merge", "the landing's read of a stack merge request (Bot.Writes.StackMerge)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.StackMerge(t.Context(), "acme/bot-stack-merge", 39, "0b3d5f7e-0000-4000-8000-000000000039")
 		}},
+		{"merge_bot_tell_read_comments", "the departure tell's read of a pull request's comments, for a member with no issue (Bot.Teller.Tell)", mergebot.GitHubCaller, func(t *testing.T) {
+			left := seedTell(t, tellReadRepo, 41)
+			path := "/repos/" + tellReadRepo + "/issues/41/comments"
+			read := sentTo(path)
+			if told, err := bot.Teller.Tell(t.Context(), left); told || err != nil {
+				t.Fatalf("the tell over a list of comments GitHub answered 404 = %t, %v; want that refusal recorded, with no comment and no error", told, err)
+			}
+			var refused int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_tells where repo=$1 and number=41 and comment_id is null and told_at is not null`, tellReadRepo).Scan(&refused); err != nil || refused != 1 {
+				t.Fatalf("merge_bot_tells holds %d rows of %s#41 with no comment (%v); want the refused departure recorded as told", refused, tellReadRepo, err)
+			}
+			if sentTo(path) == read {
+				t.Fatalf("the tell sent GitHub no read of %s#41's comments", tellReadRepo)
+			}
+		}},
+		{"merge_bot_tell_post_comment", "the departure tell's write of its comment on a pull request with no issue (Bot.Teller.Tell)", mergebot.GitHubCaller, func(t *testing.T) {
+			left := seedTell(t, tellPostRepo, 42)
+			if told, err := bot.Teller.Tell(t.Context(), left); !told || err != nil {
+				t.Fatalf("the tell of %s#42 = %t, %v; want its comment written", tellPostRepo, told, err)
+			}
+			if posts := tell.posted(); posts != 1 {
+				t.Fatalf("the tell wrote %d comments on %s#42; want one", posts, tellPostRepo)
+			}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			settle(t)
@@ -779,3 +828,78 @@ const (
 	stagingSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	stagingRun  = 99
 )
+
+const (
+	tellReadRepo     = "acme/bot-tell-read"
+	tellPostRepo     = "acme/bot-tell-post"
+	tellInstallation = 7
+)
+
+type tellGitHub struct {
+	mux   *http.ServeMux
+	mu    sync.Mutex
+	posts int
+}
+
+func newTellGitHub() *tellGitHub {
+	g := &tellGitHub{mux: http.NewServeMux()}
+	encode := func(w http.ResponseWriter, status int, value any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(value)
+	}
+	installation := map[string]any{"id": tellInstallation, "app_slug": "example-app", "account": map[string]any{"login": "acme"},
+		"permissions": map[string]string{"metadata": "read", "pull_requests": "write"}}
+	installationPath := "/app/installations/" + strconv.Itoa(tellInstallation)
+	g.mux.HandleFunc("GET /repos/"+tellPostRepo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
+		encode(w, http.StatusOK, installation)
+	})
+	g.mux.HandleFunc("GET "+installationPath, func(w http.ResponseWriter, _ *http.Request) {
+		encode(w, http.StatusOK, installation)
+	})
+	g.mux.HandleFunc("POST "+installationPath+"/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		var asked struct {
+			RepositoryIDs []int64 `json:"repository_ids"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&asked)
+		expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+		if len(asked.RepositoryIDs) == 0 {
+			encode(w, http.StatusCreated, map[string]any{"token": "ghs_tell_reader", "expires_at": expires})
+			return
+		}
+		encode(w, http.StatusCreated, map[string]any{"token": "ghs_tell_writer", "expires_at": expires, "repository_selection": "selected",
+			"permissions":  map[string]string{"pull_requests": "write", "metadata": "read"},
+			"repositories": []any{map[string]any{"id": 4242, "full_name": tellPostRepo}}})
+	})
+	g.mux.HandleFunc("GET /repos/"+tellPostRepo, func(w http.ResponseWriter, _ *http.Request) {
+		encode(w, http.StatusOK, map[string]any{"id": 4242, "full_name": tellPostRepo})
+	})
+	g.mux.HandleFunc("GET /repos/"+tellPostRepo+"/issues/{number}/comments", func(w http.ResponseWriter, _ *http.Request) {
+		encode(w, http.StatusOK, []any{})
+	})
+	g.mux.HandleFunc("POST /repos/"+tellPostRepo+"/issues/{number}/comments", func(w http.ResponseWriter, r *http.Request) {
+		var comment struct {
+			Body string `json:"body"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&comment)
+		g.mu.Lock()
+		g.posts++
+		g.mu.Unlock()
+		encode(w, http.StatusCreated, map[string]any{"id": 9042, "body": comment.Body, "created_at": time.Now().UTC().Format(time.RFC3339),
+			"user": map[string]any{"login": "example-app[bot]"}, "performed_via_github_app": map[string]any{"id": 4242}})
+	})
+	return g
+}
+
+func (g *tellGitHub) serve(w http.ResponseWriter, r *http.Request) bool {
+	if _, pattern := g.mux.Handler(r); pattern == "" {
+		return false
+	}
+	g.mux.ServeHTTP(w, r)
+	return true
+}
+
+func (g *tellGitHub) posted() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.posts
+}

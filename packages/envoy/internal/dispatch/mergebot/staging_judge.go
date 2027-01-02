@@ -103,7 +103,7 @@ type causeCache struct {
 	pushRuns *stagingPushListing
 }
 
-func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
+func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, timedOut string, cache *causeCache) (Cause, error) {
 	failures, err := readRunFailures(ctx, reads, repo, run, cache)
 	if err != nil {
 		return Cause{}, err
@@ -115,10 +115,14 @@ func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run Grou
 			return Cause{}, err
 		}
 	}
-	return failures.StagingCause(changes, nil), nil
+	return failures.stagingCause(changes, nil, timedOut), nil
 }
 
 func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause {
+	return f.stagingCause(changes, base, "")
+}
+
+func (f RunFailures) stagingCause(changes []MemberChange, base []BaseFile, timedOut string) Cause {
 	if slices.ContainsFunc(f.Jobs, func(job FailedJob) bool { return job.SetupOnly }) {
 		// The cached listing stays whole: drop setup-only jobs from a copy.
 		f.Jobs = slices.DeleteFunc(slices.Clone(f.Jobs), func(job FailedJob) bool { return job.SetupOnly && !job.Evidence.Present() })
@@ -126,7 +130,7 @@ func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause
 		// but cannot erase a test target's independently known attribution.
 		f.Cancelled = true
 	}
-	cause := FindStagingCause(f.Jobs, changes, base)
+	cause := findCause(f.Jobs, changes, true, validBaseFiles(base), timedOut)
 	cause.Cancelled = f.Cancelled
 	return cause
 }

@@ -787,14 +787,12 @@ func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 	t.Parallel()
 	s, _, g := stagingFixture(t)
 	const line = "pkg/x.go:3:2: undefined: y"
-	for _, l := range []mergebot.StagingLeft{
+	if err := s.RecordLandingDeparture(t.Context(), []mergebot.StagingLeft{
 		{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:x_test", Log: line},
 		{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftConflict, Test: "pkg/y.go"},
 		{Repo: g.Repo, Staging: g.ID, Number: 3, Head: "head-3", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:z_test", Log: "FAIL\x00 here"},
-	} {
-		if err := s.RecordLandingDeparture(t.Context(), l); err != nil {
-			t.Fatalf("record #%d's departure, with log line %q: %v", l.Number, l.Log, err)
-		}
+	}...); err != nil {
+		t.Fatalf("record the departures, #3's with a NUL in its log line: %v", err)
 	}
 	untold, err := s.UntoldLeft(t.Context(), g.Repo, 10)
 	if err != nil || len(untold) != 3 {

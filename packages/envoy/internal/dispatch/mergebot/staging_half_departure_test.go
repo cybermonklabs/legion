@@ -25,7 +25,7 @@ func readHalfDeparture(t *testing.T, r *stagingRig, split uuid.UUID, number int)
 	t.Helper()
 	var d halfDeparture
 	var count int
-	if err := r.p.QueryRow(t.Context(), `select count(*),coalesce(max(l.reason),''),coalesce(max(l.head),''),coalesce(max(l.test),''),coalesce(bool_or(t.repo is not null),false)
+	if err := r.p.QueryRow(t.Context(), `select count(*),coalesce(max(l.reason),''),coalesce(max(l.head),''),coalesce(max(l.test),''),coalesce(bool_or(t.told_at is not null),false)
 		from merge_bot_staging_left l left join merge_bot_tells t on t.repo=l.repo and t.staging=l.staging and t.number=l.number and t.head=l.head
 		where l.repo=$1 and l.staging=$2 and l.number=$3`, stagingRepo, split, number).Scan(&count, &d.reason, &d.head, &d.test, &d.told); err != nil {
 		t.Fatal(err)
@@ -205,7 +205,7 @@ func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {
 	r.group.Members = []mergebot.Member{{Number: 2, Head: "head-2"}, {Number: 4, Head: "head-4"}}
 	r.group.LeftOut = []mergebot.LeftOut{{Number: 3, Head: "head-3", Reason: mergebot.LeftOutCheckNotPassed, Check: "Compatibility with PR #42"}}
 	r.recordGroup(t)
-	seedSelectionEnding(t, r, []mergebot.Member{{Number: 2, Head: "head-2"}}, r.group.BaseSHA, mergebot.StagingUnknown, nil)
+	seedFailedAlone(t, r, mergebot.Member{Number: 2, Head: "head-2"}, r.group.BaseSHA)
 	r.step(t)
 	if got := consumedHalves(t, r, split.ID); !slices.Equal(got, []int{1, 2}) {
 		t.Fatalf("split %s consumed halves %v, want [1 2]; %s", split.ID, got, r.logs.String())
@@ -216,7 +216,7 @@ func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {
 	}
 	r.step(t)
 	requireHalfDeparture(t, r, split.ID, 1, "head-1", fmt.Sprintf("the merge window's read behind group %s did not include #1", r.group.ID))
-	requireHalfDeparture(t, r, split.ID, 2, "head-2", "held: 1 unknown result(s) of these exact heads, the last on base base")
+	requireHalfDeparture(t, r, split.ID, 2, "head-2", string(mergebot.LeftOutLeftStaging))
 	requireHalfDeparture(t, r, split.ID, 3, "head-3", "check_not_passed: Compatibility with PR #42")
 	requireDeparturesName(t, r, map[int][]int{1: {}, 2: {}, 3: nil})
 }

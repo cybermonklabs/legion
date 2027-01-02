@@ -146,12 +146,10 @@ func TestMergeBotReadyRequiresAnOpenPublishedGateAtTheStagingsEnd(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			r := gatedLandingRig(t, tc.gateCase, 1)
 			r.step(t)
-			want := mergebot.StagingNotReady
-			if tc.ready {
-				want = mergebot.StagingPassed
-			}
-			if got := r.first(t).Verdict; got != want {
-				t.Fatalf("staging verdict = %s, want %s", got, want)
+			st := r.first(t)
+			left := departures(t, r, st.ID)
+			if st.Verdict != mergebot.StagingPassed || tc.ready != (len(left) == 0) || !tc.ready && (len(left) != 1 || left[1].reason != mergebot.LeftNotReady) {
+				t.Fatalf("staging verdict = %s, departures %+v; want a pass with #1 gone not_ready unless its gate is open", st.Verdict, left)
 			}
 		})
 	}
@@ -299,17 +297,23 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 	}
 }
 
+// A member that is not ready at the run's end leaves, and the others take the pass (#17621); the
+// window's next group leaves the member out while its design gate is closed, so the bot does not
+// stage it again. The run is in stage mode, where a pass ends at once and the members are staged
+// again: in land mode a GitHub-tested pass now stays in flight to land (#15158), and this rig has
+// no writer to land it.
 func TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
 	r := gatedLandingRig(t, gateCase{"closed", true, true, new(false)}, 2)
+	r.b.Modes[stagingRepo] = mergebot.ModeStage
 	r.step(t)
-	if got := r.first(t); got.Verdict != mergebot.StagingNotReady || len(got.Members) != 4 {
-		t.Fatalf("first staging = %+v, want the recorded four-member group ended not_ready", got)
+	if got := r.first(t); got.Verdict != mergebot.StagingPassed || got.EndedAt.IsZero() || len(got.Members) != 4 || len(departures(t, r, got.ID)) != 1 || departures(t, r, got.ID)[2].reason != mergebot.LeftNotReady {
+		t.Fatalf("first staging = %+v, want the recorded four-member group passed and ended with #2 alone gone not_ready; logs %s", got, r.logs.String())
 	}
 	recheckGroup(t, r)
 	r.step(t)
 	all := r.all(t)
 	if len(all) != 2 || slices.ContainsFunc(all[1].Members, func(m mergebot.Member) bool { return m.Number == 2 }) || all[1].Verdict != mergebot.StagingPassed {
-		t.Fatalf("stagings = %+v, want a second staging without #2 that passed", all)
+		t.Fatalf("stagings = %+v, want a second staging without #2 that passed; logs %s", all, r.logs.String())
 	}
 }
 
@@ -339,8 +343,9 @@ func TestMergeBotReadyStillReadsTheDesignGateWhenTheRulesetRequiresTheDispatchCh
 					requireDesignGateCheck(r, check)
 				}
 				r.step(t)
-				if got, want := r.first(t).Verdict, mergebot.StagingNotReady; got != want {
-					t.Fatalf("staging verdict = %s, want %s", got, want)
+				st := r.first(t)
+				if left := departures(t, r, st.ID); st.Verdict != mergebot.StagingPassed || len(left) != 1 || left[1].reason != mergebot.LeftNotReady {
+					t.Fatalf("staging verdict = %s, departures %+v; want a pass with #1 alone gone not_ready", st.Verdict, left)
 				}
 			})
 		}
@@ -367,17 +372,16 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 			if row.check != "" {
 				requireDesignGateCheck(r, row.check)
 			}
-			r.step(t)
-			if row.merged && len(g.merges()) == 1 {
-				r.readiness.Snapshot.BaseSHA = g.main
-				for i := range r.readiness.Snapshot.PullRequests {
-					r.readiness.Snapshot.PullRequests[i].GitHubReadiness.Base = g.main
-				}
-				r.step(t)
+			r.landSteps(t, g, 2)
+			want := []string{"merge #1 head-1", "merge #2 head-2"}
+			if !row.merged {
+				want = want[:1]
 			}
-			merged := len(g.merges()) == len(r.group.Members)
-			if merged != row.merged || !row.merged && (g.check("head-2") == "success" || r.first(t).Verdict != mergebot.StagingNotReady) {
-				t.Fatalf("merges=%v staging=%+v; want the group merged %t", g.merges(), r.first(t), row.merged)
+			d := departures(t, r, r.first(t).ID)[2]
+			if !slices.Equal(g.merges(), want) || !landed(t, r) ||
+				!row.merged && (g.check("head-2") == "success" || d.reason != mergebot.LeftNotReady) {
+				t.Fatalf("merges=%v #2 departure=%+v head-2 %q staging=%+v; want merges %v and #2 gone unless its gate is open",
+					g.merges(), d, g.check("head-2"), r.first(t), want)
 			}
 		})
 	}
@@ -610,9 +614,10 @@ func testMergeBotLandingCIRead(t *testing.T, eventCI, fail bool) {
 	if merges := landing.merges(); len(merges) != 0 || landing.check(ciGateHead) == "success" {
 		t.Fatalf("the bot authorized a merge after the CI read became unavailable at %s: merges=%v check=%q", ciGateHead, merges, landing.check(ciGateHead))
 	}
-	if evidence.failures.Load() == 0 || !strings.Contains(landingFailure(t, r), mergebot.LeftOutFactIssueResults) {
-		t.Fatalf("the final gate did not block on the failed CI read: failed reads=%d landing failure=%q logs=%s",
-			evidence.failures.Load(), landingFailure(t, r), r.logs.String())
+	if d := departures(t, r, r.first(t).ID)[1]; evidence.failures.Load() == 0 || d.reason != mergebot.LeftNotReady ||
+		!strings.Contains(d.test, mergebot.LeftOutFactIssueResults) {
+		t.Fatalf("the final gate did not take #1 out on the failed CI read: failed reads=%d departure=%+v landing failure=%q logs=%s",
+			evidence.failures.Load(), d, landingFailure(t, r), r.logs.String())
 	}
 }
 

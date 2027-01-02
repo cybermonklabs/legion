@@ -29,9 +29,11 @@ func (g notSentWithCause) MergeStack(_ context.Context, _ string, top int, head,
 func TestALandingFailurePostsTheFactAndLogsItsCause(t *testing.T) {
 	for _, row := range []struct {
 		name, fact string
+		leaves     int
+		fails      bool
 		start      func(t *testing.T) (*stagingRig, *landingGitHub)
 	}{
-		{"a member's issue facts are unreadable", "member #2 issue facts are unreadable", func(t *testing.T) (*stagingRig, *landingGitHub) {
+		{"a member's issue facts are unreadable", "member #2 issue facts are unreadable", 2, false, func(t *testing.T) (*stagingRig, *landingGitHub) {
 			r, g, _ := newIssueLandingRig(t, 3)
 			var firstMerged atomic.Bool
 			r.b.Results = func(_ context.Context, _, _, _, _ string, number int) (mergebot.IssueResults, error) {
@@ -43,14 +45,20 @@ func TestALandingFailurePostsTheFactAndLogsItsCause(t *testing.T) {
 			g.onMerge = func() { firstMerged.Store(true) }
 			return r, g
 		}},
-		{"a stack merge call did not reach GitHub", "the merge call of #3 did not reach GitHub", func(t *testing.T) (*stagingRig, *landingGitHub) {
+		{"a stack merge call did not reach GitHub", "the merge call did not reach GitHub", 0, false, func(t *testing.T) (*stagingRig, *landingGitHub) {
 			r, g := newLandingRig(t, 2, 3)
 			r.b.Writes = notSentWithCause{g}
 			return r, g
 		}},
-		{"a stack merge has no recorded request", "the stack merge of #3 has no recorded request", func(t *testing.T) (*stagingRig, *landingGitHub) {
+		{"a stack merge's outcome is unknown", "the merge's outcome is unknown, and it did not merge", 0, false, func(t *testing.T) (*stagingRig, *landingGitHub) {
 			r, g := newLandingRig(t, 2, 3)
 			r.b.Writes = stackOutcomeUnknown{g}
+			holdNewStagings(r)
+			return r, g
+		}},
+		{"a stack merge has no recorded request", "the stack merge of #3 has no recorded request", 0, true, func(t *testing.T) (*stagingRig, *landingGitHub) {
+			r, g := newLandingRig(t, 2, 3)
+			r.b.Stagings = stackRequestUnrecorded{landingStore: r.s}
 			holdNewStagings(r)
 			return r, g
 		}},
@@ -70,8 +78,25 @@ func TestALandingFailurePostsTheFactAndLogsItsCause(t *testing.T) {
 				}
 				named = named || post.Conclusion == "failure" && strings.Contains(post.Title, row.fact)
 			}
-			if !named || landed(t, r) || landingFailure(t, r) == "" {
-				t.Fatalf("no merge-bot failure names %q: posts=%+v staging=%+v calls=%v", row.fact, posts, r.first(t), g.calls)
+			left := departures(t, r, r.first(t).ID)
+			for number, d := range left {
+				if strings.Contains(d.test, causeMarker) {
+					t.Fatalf("the departure of #%d shows the cause: %+v", number, d)
+				}
+			}
+			switch d, ok := left[row.leaves]; {
+			case row.leaves != 0:
+				if !ok || d.reason != mergebot.LeftNotReady || d.test != row.fact {
+					t.Fatalf("#%d's departure = %+v (%t); want not_ready naming %q; posts=%+v staging=%+v calls=%v", row.leaves, d, ok, row.fact, posts, r.first(t), g.calls)
+				}
+			case row.fails:
+				if failure := landingFailure(t, r); failure != row.fact || landed(t, r) {
+					t.Fatalf("the landing failure = %q; want %q; posts=%+v staging=%+v calls=%v", failure, row.fact, posts, r.first(t), g.calls)
+				}
+			default:
+				if !named || landed(t, r) || landingFailure(t, r) != "" {
+					t.Fatalf("no merge-bot failure names %q while the landing waits: posts=%+v staging=%+v calls=%v", row.fact, posts, r.first(t), g.calls)
+				}
 			}
 			if !strings.Contains(r.logs.String(), causeMarker) {
 				t.Fatalf("the server log lacks the cause of %q; logs=%s", row.fact, r.logs.String())
@@ -87,4 +112,10 @@ func (g stackOutcomeUnknown) MergeStack(_ context.Context, _ string, top int, he
 	defer g.mu.Unlock()
 	g.record("merge-async #%d %s", top, head)
 	return "", errors.New(causeMarker)
+}
+
+type stackRequestUnrecorded struct{ landingStore }
+
+func (stackRequestUnrecorded) RecordStackMerge(context.Context, int64, string) error {
+	return errors.New(causeMarker)
 }

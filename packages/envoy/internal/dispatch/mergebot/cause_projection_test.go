@@ -259,7 +259,7 @@ func TestBazelBuildFailureRunCauseMatchesStaging(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			staged, err := stagingCauseOf(t.Context(), reads, "acme/widgets", run, members, &causeCache{})
+			staged, err := stagingCauseOf(t.Context(), reads, "acme/widgets", run, members, "", &causeCache{})
 			if err != nil {
 				t.Fatal(err)
 			}

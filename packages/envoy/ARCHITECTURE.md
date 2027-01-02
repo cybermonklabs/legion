@@ -4743,7 +4743,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So the landing checks its fence right before each `merge-bot` success it posts and each failure a sweep posts, and a later landing takes back a success that a former holder still delivers within two minutes of its intent.
   The sweep at the next start of a process takes back one that comes later.
   What GitHub did with a merge is recorded without a fence, since the former holder that made the call may be the only process that knows it.
-  A merge on another commit than the one the bot read is recorded in one transaction with the stop of its landing, so no holder reads the merge without the stop.
+  A merge on another commit than the one the bot read is the bot's merge when it carries the tested head, so it is recorded as any other merge and the landing goes on; no stop is recorded with it.
   The keyword fill checks its hold's row in the transaction of each batch, and the outbox in the statement that records a publish.
   Other leased writes can run without such a check.
   Write there only what does no harm when it lands late: a claim, a compare-and-set, or a value that the next pass reads again.

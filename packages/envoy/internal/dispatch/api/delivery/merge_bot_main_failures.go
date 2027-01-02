@@ -57,8 +57,8 @@ func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string,
 	group := staging.Group.String()
 	packageOwners := map[string]string{}
 	var rows []mainFailureRow
-	for _, target := range slices.Sorted(maps.Keys(failures)) {
-		row := mainFailureRow{target: failureMarkdownCell(target), evidence: failures[target]}
+	for _, Target := range slices.Sorted(maps.Keys(failures)) {
+		row := mainFailureRow{Target: failureMarkdownCell(Target), evidence: failures[Target]}
 		link, err := url.Parse(row.evidence)
 		if err != nil || link.Scheme != "https" || link.Host == "" || link.User != nil || strings.ContainsAny(row.evidence, "<>\r\n") {
 			return errors.New("a main failure has no accepted HTTPS build-object link")
@@ -67,7 +67,7 @@ func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string,
 			continue
 		}
 		row.owner = fallback
-		if pkg, _, ok := strings.Cut(strings.TrimPrefix(target, "//"), ":"); ok && strings.HasPrefix(target, "//") {
+		if pkg, _, ok := strings.Cut(strings.TrimPrefix(Target, "//"), ":"); ok && strings.HasPrefix(Target, "//") {
 			person, seen := packageOwners[pkg]
 			if !seen {
 				changed, err := lastPackageCommit(ctx, staging.Repo, commit, pkg)
@@ -126,12 +126,12 @@ func (s *Server) mainFailurePackageOwner(ctx context.Context, repo, commit strin
 }
 
 type mainFailureRow struct {
-	target, evidence, owner string
+	Target, evidence, owner string
 }
 
 func (r mainFailureRow) present(markdown, run, commit string) bool {
 	for line := range strings.Lines(markdown) {
-		if strings.HasPrefix(line, "|") && strings.Contains(line, "`"+r.target+"`") &&
+		if strings.HasPrefix(line, "|") && strings.Contains(line, "`"+r.Target+"`") &&
 			strings.Contains(line, "`"+run+"`") && strings.Contains(line, "`"+commit+"`") &&
 			(strings.Contains(line, "("+r.evidence+")") || strings.Contains(line, "(<"+r.evidence+">)")) {
 			return true
@@ -153,7 +153,7 @@ func (s *Server) appendMainFailureRows(ctx context.Context, artifact model.Artif
 	for _, row := range rows {
 		if !row.present(text, run, commit) {
 			fmt.Fprintf(&entries, "| `%s` | `%s` | `%s` | `%s` | [Build evidence](<%s>) | %s |\n",
-				row.target, run, group, commit, row.evidence, failureMarkdownCell(row.owner))
+				row.Target, run, group, commit, row.evidence, failureMarkdownCell(row.owner))
 		}
 	}
 	if entries.Len() == 0 {

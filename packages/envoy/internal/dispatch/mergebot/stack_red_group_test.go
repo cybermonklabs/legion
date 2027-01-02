@@ -76,11 +76,29 @@ func requireLeft(t *testing.T, r *stagingRig, verdict mergebot.StagingVerdict, r
 	requireDepartures(t, r, verdict, want...)
 }
 
+func requireLeftAfterRunAlone(t *testing.T, r *stagingRig, test string, numbers ...int) {
+	t.Helper()
+	r.step(t)
+	requireUnknownStaging(t, r, 1)
+	r.g.jobs[200], r.g.failures[200] = r.g.jobs[100], r.g.failures[100]
+	r.step(t)
+	requireFailedAloneStaging(t, r, 2)
+	var got []int
+	for _, l := range recoveryLeft(t, r) {
+		if l.Reason != mergebot.LeftFailedAlone || l.Test != test || l.Named != nil {
+			t.Fatalf("departure %+v; want failed_alone for %s with names not known", l, test)
+		}
+		got = append(got, l.Number)
+	}
+	if !slices.Equal(got, numbers) {
+		t.Fatalf("departures %v; want %v after the run alone on main failed", got, numbers)
+	}
+}
+
 func TestMergeBotRedGroupASingleMemberOnIncompleteEvidenceLeaves(t *testing.T) {
 	t.Parallel()
 	r := redGroupRig(t, []mergebot.Member{{Number: 1, Head: "head-1"}}, false, zTest)
-	r.step(t)
-	requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftFailedAlone, "//z:z_test", 1)
+	requireLeftAfterRunAlone(t, r, "//z:z_test", 1)
 }
 
 func TestMergeBotRedGroupAOneUnitGroupOnIncompleteEvidenceLeavesWhole(t *testing.T) {
@@ -88,16 +106,45 @@ func TestMergeBotRedGroupAOneUnitGroupOnIncompleteEvidenceLeavesWhole(t *testing
 	t.Run("no layer reaches the failed test", func(t *testing.T) {
 		t.Parallel()
 		r := redGroupRig(t, stack(1, 3, 4), false, zTest)
-		r.step(t)
-		requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftFailedAlone, "//z:z_test", 1, 3, 4)
+		requireLeftAfterRunAlone(t, r, "//z:z_test", 1, 3, 4)
 	})
 	t.Run("several layers reach the failed test", func(t *testing.T) {
 		t.Parallel()
 		r := redGroupRig(t, stack(1, 3, 4), false, xTest)
 		r.b.StagingGitHub = allReachedStagingChanges{r.g}
-		r.step(t)
-		requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftFailedAlone, "//pkg:x_test", 1, 3, 4)
+		requireLeftAfterRunAlone(t, r, "//pkg:x_test", 1, 3, 4)
 	})
+}
+
+// A stack whose lower layers ended with no known cause runs alone on main with the layer that
+// became ready above them since, and leaves when that run fails too. A bot that matches only the
+// exact unit that ended runs the grown stack beside another member, and splits again.
+func TestMergeBotStackAnUnknownCauseHoldsTheStackWithANewLayerAboveIt(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.group.Members = stack(1, 2)
+	r.recordGroup(t)
+	r.g.jobs[100] = redStagingJobs()
+	r.step(t)
+	requireUnknownStaging(t, r, 1)
+	r.group.Members = append(stack(1, 2, 3), mergebot.Member{Number: 4, Head: "head-4"})
+	r.recordGroup(t)
+	r.g.jobs[200] = redStagingJobs()
+	r.step(t)
+	if all := r.all(t); len(all) != 2 || !slices.Equal(stagedNumbers(all[1]), []int{1, 2, 3}) {
+		t.Fatalf("the stagings are %+v; want the stack with its new layer to run alone; %s", all, r.logs.String())
+	}
+	requireFailedAloneStaging(t, r, 2)
+	var got []int
+	for _, l := range recoveryLeft(t, r) {
+		if l.Reason != mergebot.LeftFailedAlone {
+			t.Fatalf("departure %+v; want failed_alone", l)
+		}
+		got = append(got, l.Number)
+	}
+	if !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("departures %v; want the whole stack to leave after its run alone failed", got)
+	}
 }
 
 func TestMergeBotStackANamedMiddleLayerOfOneUnitLeavesWithTheLayersAboveIt(t *testing.T) {

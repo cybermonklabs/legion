@@ -12,14 +12,14 @@ func TestStagingQueueMovementPreservesStageVerdictsOnly(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, mode, movement string
-		want                 mergebot.StagingVerdict
+		gone                 bool
 	}{
-		{"stage_control", mergebot.ModeStage, "none", mergebot.StagingPassed},
-		{"stage_queued", mergebot.ModeStage, "queued", mergebot.StagingPassed},
-		{"stage_merged", mergebot.ModeStage, "merged", mergebot.StagingPassed},
-		{"land_queued", mergebot.ModeLand, "queued", mergebot.StagingNotReady},
-		{"land_missing", mergebot.ModeLand, "merged", mergebot.StagingNotReady},
-		{"stage_stale_queue_head", mergebot.ModeStage, "stale_queue", mergebot.StagingNotReady},
+		{"stage_control", mergebot.ModeStage, "none", false},
+		{"stage_queued", mergebot.ModeStage, "queued", false},
+		{"stage_merged", mergebot.ModeStage, "merged", false},
+		{"land_queued", mergebot.ModeLand, "queued", true},
+		{"land_missing", mergebot.ModeLand, "merged", true},
+		{"stage_stale_queue_head", mergebot.ModeStage, "stale_queue", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStagingRig(t)
@@ -40,8 +40,9 @@ func TestStagingQueueMovementPreservesStageVerdictsOnly(t *testing.T) {
 			}
 			r.g.jobs[100] = greenStagingJobs()
 			r.step(t)
-			if st := r.first(t); st.Verdict != tc.want || len(st.Pushes) != 1 {
-				t.Fatalf("queue movement %s in %s gave %+v, want %s", tc.movement, tc.mode, st, tc.want)
+			st := r.first(t)
+			if left := departures(t, r, st.ID); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 || tc.gone != (len(left) == 1 && left[1].reason == mergebot.LeftNotReady) || len(left) > 1 {
+				t.Fatalf("queue movement %s in %s gave %+v, departures %+v; want a pass, with #1 gone not_ready %t", tc.movement, tc.mode, st, left, tc.gone)
 			}
 		})
 	}

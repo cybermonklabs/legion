@@ -61,39 +61,54 @@ func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []
 // request is open, so the digest takes repo and every repository delivery.CIRecordRepo names for
 // a stored pull request head at it: for each, each such pull request's row and state, the
 // version of the repository's CI checks map, and what the check selection reads of the record
-// (cievents.SelectionRevision, the facts cievents.SelectionInput reads).
+// (cievents.SelectionRevision, the facts cievents.SelectionInput reads). It reads every head in the
+// same statements, however many heads it is asked for.
 func (s *Store) CIRecordRevisions(ctx context.Context, repo string, heads []string) (map[string]string, error) {
 	type repositoryRecord struct {
 		Repo, Heads, Map, Selection string
 	}
+	type headRecord struct {
+		head string
+		repositoryRecord
+	}
 	revisions := make(map[string]string, len(heads))
-	for _, head := range heads {
-		rows, err := s.pool.Query(ctx, `select r.repo,
-			coalesce((select string_agg(h.repo || ' ' || h.number || ' ' || h.state, ';' order by h.repo, h.number) from pull_request_heads h
-				where lower(`+delivery.CIRecordRepo+`)=r.repo and h.head_sha=$2),''),
-			coalesce((select coalesce(m.map_id::text,'retired') from ci_check_map_heads m where m.repo=r.repo),'')
-			from (select lower($1) as repo union select lower(`+delivery.CIRecordRepo+`) from pull_request_heads h where h.head_sha=$2) r
-			order by r.repo`, repo, head)
-		if err != nil {
+	if len(heads) == 0 {
+		return revisions, nil
+	}
+	rows, err := s.pool.Query(ctx, `select r.head, r.repo,
+		coalesce((select string_agg(h.repo || ' ' || h.number || ' ' || h.state, ';' order by h.repo, h.number) from pull_request_heads h
+			where lower(`+delivery.CIRecordRepo+`)=r.repo and h.head_sha=r.head),''),
+		coalesce((select coalesce(m.map_id::text,'retired') from ci_check_map_heads m where m.repo=r.repo),'')
+		from (select lower($1) as repo, wanted.head from unnest($2::text[]) as wanted(head)
+			union select lower(`+delivery.CIRecordRepo+`), h.head_sha from pull_request_heads h where h.head_sha=any($2::text[])) r
+		order by r.head, r.repo`, repo, heads)
+	if err != nil {
+		return nil, err
+	}
+	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (headRecord, error) {
+		var r headRecord
+		err := row.Scan(&r.head, &r.Repo, &r.Heads, &r.Map)
+		return r, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]cievents.HeadRef, len(records))
+	for i, r := range records {
+		refs[i] = cievents.HeadRef{Repo: r.Repo, SHA: r.head}
+	}
+	read, err := cievents.ReadHeads(ctx, s.pool, refs)
+	if err != nil {
+		return nil, err
+	}
+	byHead := make(map[string][]repositoryRecord, len(heads))
+	for i := range records {
+		if records[i].Selection, err = cievents.SelectionRevision(read[i]); err != nil {
 			return nil, err
 		}
-		records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (repositoryRecord, error) {
-			var r repositoryRecord
-			err := row.Scan(&r.Repo, &r.Heads, &r.Map)
-			return r, err
-		})
-		if err != nil {
-			return nil, err
-		}
-		for i := range records {
-			record, err := cievents.Read(ctx, s.pool, records[i].Repo, head)
-			if err != nil {
-				return nil, err
-			}
-			if records[i].Selection, err = cievents.SelectionRevision(record); err != nil {
-				return nil, err
-			}
-		}
+		byHead[records[i].head] = append(byHead[records[i].head], records[i].repositoryRecord)
+	}
+	for head, records := range byHead {
 		encoded, err := json.Marshal(records)
 		if err != nil {
 			return nil, err

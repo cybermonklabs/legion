@@ -8,10 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// A group of one member, #1 at head-1, fails alone at the group's base: #1 departs as failed_alone.
-// The next group pass at the same base, with #1 still at head-1, leaves #1 out as left_staging,
-// and the staging commit the bot then pushes holds #2 to #4 and not #1: no later staging commit
-// holds #1 at head-1. The control moves #1's head: the next pass takes #1 again at its new head.
+// A group of one member, #1 at head-1, fails with an unknown cause, runs once alone on main (spec:
+// a group of one unit with an unknown cause), and fails again: #1 departs as failed_alone. The
+// next group pass at the same base, with #1 still at head-1, leaves #1 out as left_staging, and the
+// staging commit the bot then pushes holds #2 to #4 and not #1: no later staging commit holds #1
+// at head-1. The control moves #1's head: the next pass takes #1 again at its new head.
 //
 // Fails where the bot loses the exclusion of a failed_alone head (the failed_alone arm of
 // mergebotstore's excludedHeadsQuery), so it tests #1 at head-1 again after its own failure.
@@ -20,23 +21,28 @@ func TestMergeBotAMemberThatLeftAloneDoesNotRetestThatStagingCommit(t *testing.T
 	r := redGroupRig(t, []mergebot.Member{{Number: 1, Head: "head-1"}}, false, zTest)
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 4}
 	r.step(t)
+	requireUnknownStaging(t, r, 1)
+	r.g.jobs[200], r.g.failures[200] = r.g.jobs[100], r.g.failures[100]
+	r.step(t)
+	requireFailedAloneStaging(t, r, 2)
 	left := recoveryLeft(t, r)
-	if s := r.first(t); s.Verdict != mergebot.StagingLeaves || len(left) != 1 || left[0].Number != 1 || left[0].Head != "head-1" ||
-		left[0].Reason != mergebot.LeftFailedAlone || left[0].Test != "//z:z_test" {
-		t.Fatalf("the staging ended %q with departures %+v; want #1 to leave at head-1 as failed alone on //z:z_test; logs=%s", s.Verdict, left, r.logs.String())
+	if len(left) != 1 || left[0].Number != 1 || left[0].Head != "head-1" || left[0].Reason != mergebot.LeftFailedAlone || left[0].Test != "//z:z_test" {
+		t.Fatalf("departures %+v; want #1 to leave at head-1 as failed alone on //z:z_test; logs=%s", left, r.logs.String())
 	}
 	pushes := sentStagingPushes(r)
-	if len(pushes) != 1 || !slices.Equal(pushes[0].Members, []conflicts.StageMember{{Number: 1, Head: "head-1"}}) {
-		t.Fatalf("the staging commits pushed are %+v; want one of #1 alone at head-1", pushes)
+	if len(pushes) == 0 || slices.ContainsFunc(pushes, func(p conflicts.StageRequest) bool {
+		return !slices.Equal(p.Members, []conflicts.StageMember{{Number: 1, Head: "head-1"}})
+	}) {
+		t.Fatalf("the staging commits pushed are %+v; want each of #1 alone at head-1", pushes)
 	}
-	base := pushes[0].Base
+	n, base := len(pushes), pushes[len(pushes)-1].Base
 
 	next := recordBotGroup(t, r, mergebot.ModeStage)
 	stagingStep(t, r)
 	pushes = sentStagingPushes(r)
-	if len(pushes) != 2 || pushes[1].Base != base ||
-		!slices.Equal(pushes[1].Members, []conflicts.StageMember{{Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}) {
-		t.Fatalf("after #1 failed alone at %s the staging commits pushed are %+v; want a second one at %s of #2 to #4, without #1 at head-1; logs=%s",
+	if len(pushes) != n+1 || pushes[n].Base != base ||
+		!slices.Equal(pushes[n].Members, []conflicts.StageMember{{Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}) {
+		t.Fatalf("after #1 failed alone at %s the staging commits pushed are %+v; want one more at %s of #2 to #4, without #1 at head-1; logs=%s",
 			base, pushes, base, r.logs.String())
 	}
 	if !slices.Equal(botMembers(next), []int{2, 3, 4}) || !slices.ContainsFunc(next.LeftOut, func(l mergebot.LeftOut) bool {
@@ -50,8 +56,8 @@ func TestMergeBotAMemberThatLeftAloneDoesNotRetestThatStagingCommit(t *testing.T
 	again := recordBotGroup(t, r, mergebot.ModeStage)
 	stagingStep(t, r)
 	pushes = sentStagingPushes(r)
-	if len(pushes) != 3 || pushes[2].Base != base || !slices.Contains(pushes[2].Members, conflicts.StageMember{Number: 1, Head: "head-1-new"}) {
-		t.Fatalf("control: after #1's head moved the staging commits pushed are %+v and the group holds %+v; want a third one at %s that holds #1 at head-1-new; logs=%s",
+	if len(pushes) != n+2 || pushes[n+1].Base != base || !slices.Contains(pushes[n+1].Members, conflicts.StageMember{Number: 1, Head: "head-1-new"}) {
+		t.Fatalf("control: after #1's head moved the staging commits pushed are %+v and the group holds %+v; want one more at %s that holds #1 at head-1-new; logs=%s",
 			pushes, again.Members, base, r.logs.String())
 	}
 }

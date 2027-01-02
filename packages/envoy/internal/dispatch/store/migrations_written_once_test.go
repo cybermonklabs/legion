@@ -237,6 +237,7 @@ var writesOverOlderForms = []string{
 	"20261231191500_check_states_owed_ci.up.sql",
 	"20261231202300_graph_edges_block_membership.up.sql",
 	"20270101010000_pull_request_heads_owe_no_read.up.sql",
+	"20270101021704_merge_bot_tells_tries.up.sql",
 	"20270101053000_meaning_vectors_item_vector.up.sql",
 	"20270101054037_user_threads_record_no_part.up.sql",
 	"20270101070000_ci_repair_looks.up.sql",

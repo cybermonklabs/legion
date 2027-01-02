@@ -13,13 +13,16 @@ type stagingQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-const stagingHoldMatch = `select base_sha from merge_bot_stagings
- where repo=$1 and verdict='unknown'
- and jsonb_path_query_array(members,'$[*].number')=to_jsonb($2::int[])
- and jsonb_path_query_array(members,'$[*].head')=to_jsonb($3::text[])`
-const stagingHoldOrder = ` order by ended_at desc,id desc limit 3`
+const stagingHoldMatch = `select 1 from merge_bot_stagings u
+ where u.repo=$1 and u.verdict='unknown'
+ and jsonb_path_query_array(u.members,'$[*].number')=to_jsonb($2::int[])
+ and jsonb_path_query_array(u.members,'$[*].head')=to_jsonb($3::text[])
+ and not exists (select 1 from merge_bot_stagings s
+  where s.repo=u.repo and s.verdict in ('passed','lands') and s.discarded_at is null and s.ended_at>=u.ended_at
+  and s.members@>(select jsonb_agg(jsonb_build_object('number',n,'head',h)) from unnest($2::int[],$3::text[]) as k(n,h)))`
+const stagingHoldOrder = ` order by u.ended_at desc,u.id desc limit 3`
 const stagingHoldQuery = stagingHoldMatch + stagingHoldOrder
-const stagingUnitHoldQuery = stagingHoldMatch + ` and unit_count=1` + stagingHoldOrder
+const stagingUnitHoldQuery = stagingHoldMatch + ` and u.unit_count=1` + stagingHoldOrder
 
 func readStagingHold(ctx context.Context, q stagingQuerier, repo string, numbers []int, heads []string, unitOnly bool) (mergebot.StagingHold, error) {
 	query := stagingHoldQuery
@@ -30,15 +33,11 @@ func readStagingHold(ctx context.Context, q stagingQuerier, repo string, numbers
 	if err != nil {
 		return mergebot.StagingHold{}, err
 	}
-	bases, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	found, err := pgx.CollectRows(rows, pgx.RowTo[int])
 	if err != nil {
 		return mergebot.StagingHold{}, err
 	}
-	h := mergebot.StagingHold{Count: len(bases)}
-	if len(bases) > 0 {
-		h.BaseSHA = bases[0]
-	}
-	return h, nil
+	return mergebot.StagingHold{Count: len(found)}, nil
 }
 func stagingHeadKeys(members []mergebot.Member) ([]int, []string) {
 	numbers := make([]int, len(members))

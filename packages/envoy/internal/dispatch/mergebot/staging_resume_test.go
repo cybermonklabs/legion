@@ -149,7 +149,7 @@ func stagingResumeRun(t *testing.T, boundary string) stagingResumeSnapshot {
 	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left`).Scan(&out.Left); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells`).Scan(&out.Comments); err != nil {
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells where told_at is not null`).Scan(&out.Comments); err != nil {
 		t.Fatal(err)
 	}
 	if out.SHA != "sha" || out.Verdict != mergebot.StagingCancelledThrice || out.Left != 4 || out.Comments != 4 || !out.RefsDeleted || out.Cancels["start"] != 3 {
@@ -329,7 +329,7 @@ func TestMergeBotStagingTwoOverlappingPodsEndOnce(t *testing.T) {
 	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left`).Scan(&left); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells`).Scan(&tells); err != nil {
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells where told_at is not null`).Scan(&tells); err != nil {
 		t.Fatal(err)
 	}
 	if left != 1 || tells != 1 {

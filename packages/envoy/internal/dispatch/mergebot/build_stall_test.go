@@ -90,7 +90,9 @@ func (r *buildRig) sentStall() *stallStore {
 }
 
 func (r *buildRig) replica(store *stallStore, tester *BuildTester) *Bot {
-	return &Bot{Modes: Modes{r.s.Repo: ModeStage}, Store: stallGroups{}, Stagings: store, BuildTester: tester, NewStagingTester: TesterBuild}
+	b := &Bot{Modes: Modes{r.s.Repo: ModeStage}, Store: stallGroups{}, Stagings: store, BuildTester: tester, NewStagingTester: TesterBuild}
+	r.judgedWindow(b)
+	return b
 }
 
 func (r *buildRig) otherProcess(edit func(*BuildTester)) *BuildTester {

@@ -547,12 +547,14 @@ func TestStagingGroupsStopGrowingWhenEveryPullRequestWaits(t *testing.T) {
 	}
 }
 
-// Rules 6 and 7, case 8 of the review of d132bf00: #1 to #4 split into #1, #2 and #3, #4, and both
-// halves end unknown. The split is then no result for its members, so the group is staged again at
-// its base, and every run fails with no failed-test file, so it splits again. Each half of that
-// split is held at the base, so the second split is the latest result and the group is refused:
-// it is staged two times and then no more. The control moves the base, and the group is staged
-// there.
+// Rules 6 and 7, case 8 of the review of d132bf00, under #17621's rule for a unit with an unknown
+// cause (finding 14), which replaces the hold after unknown results: #1 to #4 split into #1, #2 and
+// #3, #4, and both halves end unknown. The split is then no result for its members, so the group
+// is staged again at its base, and every run fails with no failed-test file, so it splits again
+// and each half splits into its units. Each unit ends unknown, runs once more alone on main, and
+// leaves failed alone when that run fails too. So the group is staged two times and each unit two
+// times alone, and then no more: a unit that failed alone keeps that head out of later stagings at
+// any base (TestFailedAloneExcludesTheUnitUntilALayerChanges).
 func TestStagingHalvesThatEndUnknownDoNotStageTheGroupForEver(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -567,31 +569,22 @@ func TestStagingHalvesThatEndUnknownDoNotStageTheGroupForEver(t *testing.T) {
 			t.Fatalf("control: the half %v did not end unknown: %t %v", stagedNumbers(s), ok, err)
 		}
 	}
-	whole := func(base string) int {
-		var n int
-		for _, s := range r.all(t) {
-			if s.BaseSHA == base && slices.Equal(stagedNumbers(s), []int{1, 2, 3, 4}) {
-				n++
-			}
-		}
-		return n
-	}
 	settled := 0
-	for step := 1; step <= 20; step++ {
+	for step := 1; step <= 30; step++ {
 		r.step(t)
-		if step == 10 {
+		if step == 20 {
 			settled = stagingCount(t, r)
 		}
 	}
-	if got, n := stagingCount(t, r), whole("base"); got != settled || n != 2 {
-		t.Fatalf("after 20 steps %d stagings, %d after 10, and the whole group is staged %d times at its base; want the count to stop growing with the group staged two times; the stagings are %v", got, settled, n, stagedSets(t, r))
+	want := [][]int{{1, 2, 3, 4}, {1, 2}, {3, 4}, {1, 2, 3, 4}, {1, 2}, {3, 4}, {1}, {2}, {3}, {4}, {1}, {2}, {3}, {4}}
+	all := r.all(t)
+	if got := stagedSets(t, r); len(all) != settled || !slices.EqualFunc(got, want, slices.Equal[[]int]) {
+		t.Fatalf("after 30 steps the stagings are %v, %d after 20; want the count to stop growing at %v", got, settled, want)
 	}
-	r.group.BaseSHA = "moved"
-	r.recordGroup(t)
-	for range 4 {
-		r.step(t)
-	}
-	if whole("moved") != 1 {
-		t.Fatalf("control: after the base moved the stagings are %v; want #1 to #4 staged at the new base", stagedSets(t, r))
+	for _, s := range all[len(all)-4:] {
+		number := s.Members[0].Number
+		if left := departures(t, r, s.ID); s.EndedAt.IsZero() || len(left) != 1 || left[number].reason != mergebot.LeftFailedAlone {
+			t.Fatalf("the second run alone of #%d = %+v, departures %+v; want it ended with #%d gone failed alone", number, s, left, number)
+		}
 	}
 }

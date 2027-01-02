@@ -49,8 +49,14 @@ func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, r
 	if err := revokeStagingTx(ctx, tx, repo, id, reason); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, `update merge_bot_stagings set ended_at=coalesce(ended_at,clock_timestamp()),
-		verdict=case when ended_at is null and unknown_reason<>'' then 'stalled' else 'not_ready' end where repo=$1 and id=$2`, repo, id); err != nil {
+	if _, err := tx.Exec(ctx, `update merge_bot_stagings s set ended_at=coalesce(ended_at,clock_timestamp()),
+		verdict=case when ended_at is null and unknown_reason<>'' then 'stalled' else 'not_ready' end,
+		told_members=case when ended_at is null and unknown_reason<>'' then array(
+			select l.number from merge_bot_staging_left l where l.repo=s.repo and l.staging=s.id order by l.number) else told_members end
+		where repo=$1 and id=$2`, repo, id); err != nil {
+		return false, err
+	}
+	if err := appendDiscardedMainIntent(ctx, tx, `from merge_bot_stagings s`, `s.repo=$1 and s.id=$2`, repo, id); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {

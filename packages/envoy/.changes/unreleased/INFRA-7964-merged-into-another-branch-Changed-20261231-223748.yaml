@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The merge journal records a pull request that merged into another branch than the landing's, or into one the bot could not read, with the refusal kind `merged_into_another_branch` (`refused_kind` in `GET /api/v2/merge-bot/journal`), not `merged_outside_landing`, so no main failure record uses its squash. Rows an earlier release refused keep their kind. The bot logs a merge call that GitHub did not act on (401, 403 or 429) at WARN, and still calls again after its wait. The journal stores whether a merge call was not sent or not acted on as `call_kind` in the row's failure plan, and the retry wait reads it; a row an earlier release wrote is read by its reason, as before.
+time: 2026-12-31T22:37:48Z
+custom:
+  Issue: INFRA-7964

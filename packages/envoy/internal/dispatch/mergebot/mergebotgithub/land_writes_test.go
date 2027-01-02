@@ -243,7 +243,8 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 // wrote itself (Cipher-Proxy-Forwarded false or unknown) is never GitHub's refusal, at any status.
 // With false the call never left the proxy, so it was not sent; with unknown it may have reached
 // GitHub, so its outcome is unknown. Either way the proxy's words are in no refusal. Control: a 405
-// and a 403 that GitHub gave (no header, or true) are refusals that hold GitHub's message.
+// that GitHub gave (no header) is a refusal that holds GitHub's message, and its 403 (true) is a
+// call GitHub did not act on.
 func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 	const proxyWords = "airlock: the broker released no value for PROBE_NAME (answer 1)"
 	status := http.StatusProxyAuthRequired
@@ -268,6 +269,7 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 		refused = "a refusal"
 		unsent  = "a request never sent"
 		unknown = "an unknown outcome"
+		unacted = "a call GitHub did not act on"
 	)
 	rows := []struct {
 		status          int
@@ -281,7 +283,7 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 		{http.StatusProxyAuthRequired, "true", unknown},
 		{http.StatusProxyAuthRequired, "", unknown},
 		{http.StatusMethodNotAllowed, "", refused},
-		{http.StatusForbidden, "true", refused},
+		{http.StatusForbidden, "true", unacted},
 	}
 	for name, merge := range merges {
 		for _, row := range rows {
@@ -289,6 +291,7 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 			err := merge()
 			var refusal *mergebot.MergeRefusal
 			var notSent *mergebot.MergeNotSent
+			var notApplied *mergebot.MergeNotApplied
 			got := unknown
 			switch {
 			case err == nil:
@@ -297,6 +300,8 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 				got = refused
 			case errors.As(err, &notSent):
 				got = unsent
+			case errors.As(err, &notApplied):
+				got = unacted
 			}
 			if got != row.want {
 				t.Errorf("%s answered %d with Cipher-Proxy-Forwarded %q = %v (%s); want %s", name, row.status, row.forwarded, err, got, row.want)
@@ -305,6 +310,61 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 				t.Errorf("%s answered %d with Cipher-Proxy-Forwarded %q: the refusal %q holds the proxy's words", name, row.status, row.forwarded, refusal.Reason)
 			}
 		}
+	}
+}
+
+func TestLandWritesTakeBadCredentialsAsAFaultNotARefusal(t *testing.T) {
+	status, message := http.StatusUnauthorized, "Bad credentials"
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = fmt.Fprintf(w, `{"message":%q}`, message)
+	})
+	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+	for name, merge := range map[string]func() error{
+		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); return err },
+		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); return err },
+	} {
+		for _, answer := range []struct {
+			status  int
+			message string
+		}{
+			{http.StatusUnauthorized, "Bad credentials"},
+			{http.StatusTooManyRequests, "Too many requests"},
+			{http.StatusForbidden, "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."},
+			{http.StatusForbidden, "Resource not accessible by integration"},
+		} {
+			var refusal *mergebot.MergeRefusal
+			var notSent *mergebot.MergeNotSent
+			var notApplied *mergebot.MergeNotApplied
+			status, message = answer.status, answer.message
+			if err := merge(); !errors.As(err, &notApplied) || errors.As(err, &refusal) || errors.As(err, &notSent) {
+				t.Fatalf("%s answered %d %q = %v; want a call GitHub did not act on, which the bot calls again after its wait", name, status, message, err)
+			}
+		}
+	}
+}
+
+// GitHub answers a stack call 409 while another asynchronous merge request of that pull request is
+// pending, so the call is not acted on and is made again after the wait. A squash's 409 stays a
+// refusal: GitHub answers it when the head moved.
+func TestLandWritesTakeAStackCallsConflictAsNotActedOn(t *testing.T) {
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		if strings.HasSuffix(r.URL.Path, "/merge-async") {
+			_, _ = fmt.Fprint(w, `{"uuid":"request-1","merge_method":"squash"}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"message":"Head branch was modified. Review and try the merge again."}`)
+	})
+	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+	var refusal *mergebot.MergeRefusal
+	var notSent *mergebot.MergeNotSent
+	var notApplied *mergebot.MergeNotApplied
+	if _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); !errors.As(err, &notApplied) || errors.As(err, &refusal) || errors.As(err, &notSent) {
+		t.Fatalf("a stack call answered 409 = %v; want a call GitHub did not act on, which the bot calls again after its wait", err)
+	}
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); !errors.As(err, &refusal) || errors.As(err, &notApplied) {
+		t.Fatalf("a squash answered 409 = %v; want a refusal", err)
 	}
 }
 

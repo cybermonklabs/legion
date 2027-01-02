@@ -3,7 +3,6 @@ package mergebotstore_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -61,7 +60,7 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 			return s.PostedSuccess(ctx, id)
 		}},
 		{write: "MarkStackCall", call: func(ctx context.Context, s *mergebotstore.Store, _ mergebot.Staging, id int64, _ []mergebot.MergeLayer) error {
-			return s.MarkStackCall(ctx, id, true)
+			return s.MarkStackCall(ctx, id)
 		}},
 		{write: "SetDirectMergePending", posted: true, call: func(ctx context.Context, s *mergebotstore.Store, _ mergebot.Staging, id int64, _ []mergebot.MergeLayer) error {
 			return s.SetDirectMergePending(ctx, id, true)
@@ -74,7 +73,7 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 			return err
 		}},
 		{write: "PlanFailure", call: func(ctx context.Context, s *mergebotstore.Store, _ mergebot.Staging, id int64, layers []mergebot.MergeLayer) error {
-			_, err := s.PlanFailure(ctx, id, layers, "stopped")
+			_, err := s.PlanFailure(ctx, id, layers, "stopped", "")
 			return err
 		}},
 		{write: "SetFailurePostAttempt", planned: true, call: func(ctx context.Context, s *mergebotstore.Store, _ mergebot.Staging, id int64, _ []mergebot.MergeLayer) error {
@@ -104,7 +103,7 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 			return s.FailLanding(ctx, g.Repo, g.ID, "main moved")
 		}},
 		{write: "RecordLandingDeparture", call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging, _ int64, _ []mergebot.MergeLayer) error {
-			return s.RecordLandingDeparture(ctx, mergebot.StagingLeft{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady})
+			return s.RecordLandingDeparture(ctx, []mergebot.StagingLeft{{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady}}...)
 		}},
 		{write: "JournalDrained", call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging, _ int64, _ []mergebot.MergeLayer) error {
 			return s.JournalDrained(ctx, g.Repo, "drain-1")
@@ -119,7 +118,7 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 			}
 			layers := []mergebot.MergeLayer{{Number: 1, Head: "head-1"}}
 			if tc.planned {
-				if _, err := s.PlanFailure(t.Context(), id, layers, "stopped"); err != nil {
+				if _, err := s.PlanFailure(t.Context(), id, layers, "stopped", ""); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -176,7 +175,9 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 }
 
 // Only the pass that called GitHub has GitHub's answer, so its record of that answer stands after
-// the lease moved: without it the row would stay in doubt, or lose the merge it names.
+// the lease moved: without it the row would stay in doubt, or lose the merge it names. The end of
+// a failed call is such a record, but its stack mark stays: the lease's holder reads what GitHub
+// did with the call.
 func TestAFormerLeaseHolderStillRecordsGitHubsAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -184,10 +185,14 @@ func TestAFormerLeaseHolderStillRecordsGitHubsAnswer(t *testing.T) {
 		record func(context.Context, *mergebotstore.Store, int64) error
 		holds  func(mergebot.MergeAction) bool
 	}{
-		{"the call was never sent", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
-			return s.MarkStackCall(ctx, id, false)
+		{"the call's end", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
+			return s.RecordMergeCallEnd(ctx, id)
 		},
-			func(a mergebot.MergeAction) bool { return !a.StackCall }},
+			func(a mergebot.MergeAction) bool { return a.StackCall && a.FailurePlan.CallEndedAt != nil }},
+		{"a call GitHub did not take", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
+			return s.RecordMergeCallNotTaken(ctx, id)
+		},
+			func(a mergebot.MergeAction) bool { return !a.StackCall && a.FailurePlan.CallEndedAt != nil }},
 		{"the stack merge's request", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
 			return s.RecordStackMerge(ctx, id, "request-1")
 		},
@@ -211,7 +216,7 @@ func TestAFormerLeaseHolderStillRecordsGitHubsAnswer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.MarkStackCall(t.Context(), id, true); err != nil {
+			if err := s.MarkStackCall(t.Context(), id); err != nil {
 				t.Fatal(err)
 			}
 			former := leaseHolder(t, p)
@@ -224,6 +229,28 @@ func TestAFormerLeaseHolderStillRecordsGitHubsAnswer(t *testing.T) {
 				t.Fatalf("the journal holds %+v, %v; want the former holder's record in it", rows, err)
 			}
 		})
+	}
+}
+
+// The end of a failed call and the end of its stack mark are one write of the lease's holder, so no
+// failure between two writes can leave a row whose call ended still marked as a call GitHub may
+// have taken.
+func TestRecordMergeCallEndClearsTheStackCall(t *testing.T) {
+	t.Parallel()
+	s, p, g := passedStaging(t)
+	id, err := s.IntendMerge(t.Context(), g.Repo, g.ID, g.Members, "main-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkStackCall(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordMergeCallEnd(leaseHolder(t, p), id); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Merges(t.Context(), g.Repo, g.ID)
+	if err != nil || len(rows) != 1 || rows[0].StackCall || rows[0].FailurePlan.CallEndedAt == nil {
+		t.Fatalf("the journal holds %+v, %v; want the call's end recorded and its stack mark cleared", rows, err)
 	}
 }
 
@@ -262,41 +289,6 @@ func TestAFormerLeaseHolderStillRecordsItsDirectSquash(t *testing.T) {
 			rows, err := s.Merges(t.Context(), g.Repo, g.ID)
 			if err != nil || len(rows) != 1 || !tc.holds(rows[0].Layers[0]) {
 				t.Fatalf("the journal holds %+v, %v; want the former holder's record in it", rows, err)
-			}
-		})
-	}
-}
-
-func TestAMergeOnAnotherCommitIsRecordedWithTheStopOfItsLanding(t *testing.T) {
-	t.Parallel()
-	for _, ended := range []bool{false, true} {
-		t.Run(fmt.Sprintf("the landing has ended %t", ended), func(t *testing.T) {
-			t.Parallel()
-			s, p, g := passedStaging(t)
-			id, err := s.IntendMerge(t.Context(), g.Repo, g.ID, g.Members[:1], "main-1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := "main moved"
-			if ended {
-				want = ""
-				if ok, err := s.DiscardStaging(t.Context(), g.Repo, g.ID, "stopped"); !ok || err != nil {
-					t.Fatalf("DiscardStaging = %v, %v", ok, err)
-				}
-			}
-			former, holder := leaseHolder(t, p), leaseHolder(t, p)
-			if err := s.ConfirmMergeAndStop(former, g.Repo, g.ID, id, []mergebot.MergeLayer{{Number: 1, Head: "head-1", Commit: "squash-1"}}, "main moved"); err != nil {
-				t.Fatalf("the former holder's record: %v", err)
-			}
-			rows, err := s.Merges(t.Context(), g.Repo, g.ID)
-			if err != nil || len(rows) != 1 || rows[0].ConfirmedAt.IsZero() || rows[0].Layers[0].Commit != "squash-1" {
-				t.Fatalf("the journal holds %+v, %v; want the merge confirmed", rows, err)
-			}
-			if failure, err := s.LandingFailure(t.Context(), g.Repo, g.ID); err != nil || failure != want {
-				t.Errorf("landing failure = %q, %v, want %q", failure, err, want)
-			}
-			if _, err := s.IntendMerge(holder, g.Repo, g.ID, g.Members[1:], "squash-1"); err == nil {
-				t.Error("the lease's holder can still merge the landing's next unit")
 			}
 		})
 	}

@@ -69,7 +69,7 @@ func (row writerJournalRow) unsettled() bool {
 }
 
 func (row writerJournalRow) mergedOutside() bool {
-	return row.ConfirmedAt == nil && row.RefusedKind == mergebot.RefusedMergedOutside
+	return row.ConfirmedAt == nil && (row.RefusedKind == mergebot.RefusedMergedOutside || row.RefusedKind == mergebot.RefusedAnotherBranch)
 }
 
 func (row writerJournalRow) gaveUp() *time.Time {
@@ -498,7 +498,10 @@ type writerDay struct {
 	commits           [][]string
 	phases            []phaseChange
 	phasesRead        bool
+	squashes          map[string][]squashRef
 }
+
+type squashRef struct{ row, layer int }
 
 func checkWriter(r *writerRecord, _ options) result {
 	var out result
@@ -624,22 +627,19 @@ func (d *writerDay) readHistory(out *result) bool {
 		return false
 	}
 	d.commits = make([][]string, len(d.rows))
+	d.squashes = map[string][]squashRef{}
 	for k, row := range d.rows {
 		d.commits[k] = layerCommits(row, d.ix.byHead)
+		for j, commit := range d.commits[k] {
+			if commit != "" {
+				d.squashes[commit] = append(d.squashes[commit], squashRef{k, j})
+			}
+		}
 	}
 	return true
 }
 
 func (d *writerDay) checkCommits(out *result) {
-	type ref struct{ row, layer int }
-	of := map[string][]ref{}
-	for k, commits := range d.commits {
-		for j, commit := range commits {
-			if commit != "" {
-				of[commit] = append(of[commit], ref{k, j})
-			}
-		}
-	}
 	merged := 0
 	for i := len(d.walk) - 2; i >= 0; i-- {
 		commit := d.walk[i]
@@ -652,7 +652,7 @@ func (d *writerDay) checkCommits(out *result) {
 			out.unread("GitHub names %d merged pull requests for commit %s on %s", len(pulls), commit.SHA, d.target.Branch)
 			continue
 		}
-		refs := of[commit.SHA]
+		refs := d.squashes[commit.SHA]
 		phase, known := d.phaseAt(out, commit.SHA, landed)
 		switch {
 		case len(refs) > 1:
@@ -731,7 +731,7 @@ func (d *writerDay) checkRows(out *result) {
 			last = ""
 			continue
 		}
-		if last != "" && row.MainBefore != last {
+		if last != "" && !d.atOrAbove(row.MainBefore, last) {
 			out.fail("the row of %s read main at %s, but the bot's merge before it made %s and the journal holds no stop between them", label, row.MainBefore, last)
 		}
 		last = ""
@@ -817,7 +817,13 @@ func (d *writerDay) checkLayer(out *result, row writerJournalRow, prefix string,
 		out.unread("%s holds %s only to %s: fetch it past #%d's merge %s", d.r.MainRef, d.target.Branch, d.walk[0].SHA, layer.Number, commit)
 		return false
 	}
-	parent, parentOK := checkParent(out, prefix, layer.Number, d.walk[at], below, belowLabel(row, i))
+	var parent string
+	var parentOK bool
+	if i == 0 {
+		parent, parentOK = d.checkFirstParent(out, row, prefix, layer.Number, at)
+	} else {
+		parent, parentOK = checkParent(out, prefix, layer.Number, d.walk[at], below, belowLabel(row, i))
+	}
 	pulls := mergesAs(d.r.Merges, commit)
 	k := slices.IndexFunc(pulls, func(p writerPull) bool { return p.Number == layer.Number })
 	if k < 0 {
@@ -849,6 +855,34 @@ func belowLabel(row writerJournalRow, i int) string {
 		return "the commit its row read"
 	}
 	return fmt.Sprintf("#%d's squash commit, the layer below", row.Layers[i-1].Number)
+}
+
+func (d *writerDay) checkFirstParent(out *result, row writerJournalRow, prefix string, number, at int) (string, bool) {
+	commit := d.walk[at]
+	read, found := d.at[row.MainBefore]
+	if !found || read <= at || len(commit.Parents) != 1 {
+		return checkParent(out, prefix, number, commit, row.MainBefore, belowLabel(row, 0))
+	}
+	for j := at + 1; j < read; j++ {
+		for _, ref := range d.squashes[d.walk[j].SHA] {
+			if d.rows[ref.row].mergedOutside() {
+				continue
+			}
+			out.fail("%s#%d's squash commit %s is on %s, which holds the bot's merge of #%d (%s) above %s, %s",
+				prefix, number, commit.SHA, commit.Parents[0], d.rows[ref.row].Layers[ref.layer].Number, d.walk[j].SHA, row.MainBefore, belowLabel(row, 0))
+			return commit.Parents[0], false
+		}
+	}
+	return commit.Parents[0], true
+}
+
+func (d *writerDay) atOrAbove(sha, below string) bool {
+	if sha == below {
+		return true
+	}
+	i, found := d.at[sha]
+	j, belowFound := d.at[below]
+	return found && belowFound && i <= j
 }
 
 func checkParent(out *result, prefix string, number int, commit mainCommit, below, what string) (string, bool) {

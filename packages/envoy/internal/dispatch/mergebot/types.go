@@ -247,9 +247,10 @@ type Outcome struct {
 
 // RunCause records one failed merge-group run attempt, even when no member's head ended.
 // At is when the run ended. Verdict is lands, leaves, splits, runs_again or unknown.
-// Unexplained failed jobs or unread member changes make it unknown. Named holds members
-// only for leaves or splits; Tests holds the failed targets, and Cancelled marks a
-// cancelled sibling job.
+// Unexplained failed jobs or unread member changes make it unknown, except that a failed target
+// naming one member alone makes it leaves where the only unexplained jobs wrote no failed-target
+// file. Named holds members only for leaves or splits; Tests holds the failed targets, and
+// Cancelled marks a cancelled sibling job.
 type RunCause struct {
 	Repo      string
 	Run       int64
@@ -330,8 +331,8 @@ const (
 	// The departure's Test names the fact that held it. It holds no head out of a later group.
 	LeftNotReady = "not_ready"
 	// LeftFailedAlone is a member of a group of one member, or a layer of a group of one stack's
-	// unit, whose run failed on readable evidence that is not complete and names no member alone:
-	// such a group cannot split, so the failure is its own. The departure's Test names the failed
+	// unit, whose run once more alone on main failed after a run that named no member alone: such
+	// a group cannot split, so the failure is its own. The departure's Test names the failed
 	// tests, and later groups leave the unit out while each of its layers keeps its departed head.
 	LeftFailedAlone = "failed_alone"
 	// LeftLayerBelow is a layer of a stack whose layer below left its staging, for any reason: a
@@ -343,6 +344,12 @@ const (
 	// check ID. The member leaves the landing alone while the others merge from the same staging
 	// commit, and later groups leave its head out until the head changes.
 	LeftCheckNotProven = "check_not_proven"
+	// LeftRefused is a member of a landing whose stack merge GitHub refused or failed. It leaves
+	// with the layers above it, and the others land: the top layer where no layer merged, else the
+	// first layer that did not merge. A pull request whose direct merge GitHub refuses twice leaves
+	// as LeftNotReady instead. The departure's Test holds GitHub's reason. It holds no head out of
+	// a later group.
+	LeftRefused = "refused"
 	// LeftFromFork is a pull request from a fork that a stage- or land-mode group left out
 	// (LeftOutFromFork). No staging held it, so its departure names the group that left it out in
 	// StagingLeft.Staging, and it is recorded once for each head.
@@ -401,14 +408,10 @@ type Staging struct {
 	HeldRulesRef, HeldRulesVersion string `json:"-"`
 }
 
-// StagingHold is the bounded history of unknown results for one unit's exact heads.
+// StagingHold is the bounded history of unknown results for one unit's exact heads since a run
+// that held all those heads last passed.
 type StagingHold struct {
-	BaseSHA string
-	Count   int
-}
-
-func (h StagingHold) Holds(base string) bool {
-	return h.Count >= 3 || (h.Count > 0 && h.BaseSHA == base)
+	Count int
 }
 
 // StagingCooldown is a retry deadline and its database-time eligibility result.
@@ -467,20 +470,19 @@ type RetryPair struct {
 // Named is each other pull request that Test, Log and Detail may name: nil where that is not
 // known, and empty where they name none.
 type StagingLeft struct {
-	Repo         string
-	Staging      uuid.UUID
-	Number       int
-	Head         string
-	IssueKey     string
-	Reason       string
-	Run          int64
-	BuildPush    int
-	Test         string
-	Log          string
-	Detail       string
-	UnknownCount int
-	RetryAfter   time.Time
-	Named        []int
+	Repo       string
+	Staging    uuid.UUID
+	Number     int
+	Head       string
+	IssueKey   string
+	Reason     string
+	Run        int64
+	BuildPush  int
+	Test       string
+	Log        string
+	Detail     string
+	RetryAfter time.Time
+	Named      []int
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have

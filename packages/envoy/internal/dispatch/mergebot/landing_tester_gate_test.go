@@ -1,6 +1,8 @@
 package mergebot_test
 
 import (
+	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -95,5 +97,138 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 				t.Fatalf("landing failure = %q; want it to name the required check %s and the staging commit", failure, row.failed)
 			}
 		})
+	}
+}
+
+// A group whose GitHub run failed only for a test that no member can have caused merges in land
+// mode (spec R5): the CI gate checks at the staging commit carry that failure, so they need only
+// have ended there, and every other required check still passes as spec R21 asks. A staging
+// commit where another required check failed, or where a gate check still runs or is absent,
+// merges nothing.
+func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
+	requireDatabaseInCI(t)
+	for _, row := range []struct {
+		name   string
+		plant  func(runs []mergewindow.CheckRun)
+		failed string
+	}{
+		{name: "only_the_gate_check_failed"},
+		{name: "another_required_check_failed", failed: "pr-title", plant: func(runs []mergewindow.CheckRun) {
+			runs[1].Conclusion, runs[1].Failed = "failure", true
+		}},
+		{name: "the_gate_check_still_running", failed: mergebot.CIOKCheck, plant: func(runs []mergewindow.CheckRun) {
+			runs[0].Conclusion, runs[0].Failed, runs[0].Running = "", false, true
+		}},
+		{name: "the_gate_check_absent", failed: mergebot.CIOKCheck, plant: func(runs []mergewindow.CheckRun) {
+			runs[0].Name = "ci-ok-of-another-workflow"
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, g := testerGitHubStaging(t, "failure")
+			records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
+			r.b.Stagings = records
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			file := testerBuildFailure(testerUnrelatedTarget, "z/z.go")
+			file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
+			r.g.failures[100] = wholeTreeFailures(mergebot.CICheck, file)
+			runs, statuses := passedStagingCommit()
+			runs[0].Conclusion, runs[0].Failed = "failure", true
+			if row.plant != nil {
+				row.plant(runs)
+			}
+			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
+			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
+			r.landSteps(t, g, 6)
+			// The run's verdict lets the group merge; a landing that fails at the staging commit's
+			// checks ends the staging stalled.
+			verdict := mergebot.StagingLands
+			if row.failed != "" {
+				verdict = mergebot.StagingStalled
+			}
+			requireDepartures(t, r, verdict)
+			s := r.first(t)
+			if s.Tester != mergebot.TesterGitHub || s.StartedMode != mergebot.ModeLand || s.EndedMode != mergebot.ModeLand {
+				t.Fatalf("staging = %+v; want a GitHub staging that started and ended in land mode", s)
+			}
+			for range 2 {
+				if err := finishFailureRecords(t, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.failed == "" {
+				want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+				if got := g.merges(); !slices.Equal(got, want) || landingFailure(t, r) != "" || g.commits[g.main].Tree != s.Tree {
+					t.Fatalf("merges = %v, want %v on the tested tree; staging=%+v failure=%q logs=%s", got, want, s, landingFailure(t, r), r.logs.String())
+				}
+				for _, head := range []string{"head-1", "head-2", "head-3", "head-4"} {
+					if got := g.check(head); got != "success" {
+						t.Fatalf("merge-bot check on %s = %q; want success", head, got)
+					}
+				}
+				// Main's record holds the failure that no member caused, with the run as its evidence,
+				// once: the second pass finds it written.
+				failures := map[string]string{testerUnrelatedTarget: "https://github.com/" + stagingRepo + "/actions/runs/100"}
+				if len(records.writes) != 1 || records.writes[0].staging != s.ID || records.writes[0].push != 1 ||
+					records.writes[0].commit != g.main || !maps.Equal(records.writes[0].failures, failures) {
+					t.Fatalf("main failure writes = %+v; want one for staging %s push 1 at merged commit %s with %v", records.writes, s.ID, g.main, failures)
+				}
+				return
+			}
+			if merges := g.merges(); len(merges) != 0 || g.main != "base" {
+				t.Fatalf("merges = %v, main = %s; want no merge", merges, g.main)
+			}
+			if failure := landingFailure(t, r); !strings.Contains(failure, row.failed) || !strings.Contains(failure, "staging commit sha") {
+				t.Fatalf("landing failure = %q; want it to name the required check %s and the staging commit", failure, row.failed)
+			}
+			if len(records.writes) != 0 {
+				t.Fatalf("main failure writes = %+v; want none for a group that merged nothing", records.writes)
+			}
+		})
+	}
+}
+
+// A GitHub group whose run failed only for a test that no member can have caused, and whose one
+// member GitHub auto-merged outside the landing at the tested tree, still puts that failure on
+// main's record (spec R5), with the run as its evidence, at the commit of the auto-merge. The
+// landing fails, as the merge carries another run's trailer, and the staging is discarded.
+func TestMergeBotRecordsAGitHubRunsFailureWhenItsGroupMergedOutsideTheLanding(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, g := testerGitHubStaging(t, "failure")
+	records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
+	r.b.Stagings = records
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.group.Members = r.group.Members[:1]
+	g.members = 1
+	r.recordGroup(t)
+	file := testerBuildFailure(testerUnrelatedTarget, "z/z.go")
+	file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
+	r.g.failures[100] = wholeTreeFailures(mergebot.CICheck, file)
+	runs, statuses := passedStagingCommit()
+	runs[0].Conclusion, runs[0].Failed = "failure", true
+	g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
+	g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
+	g.autoMerge[1] = true
+	g.onMerge = func() {
+		commit := g.commits[g.main]
+		commit.Message += "\n\nTrain-Run: wrong-run"
+		g.commits[g.main] = commit
+	}
+	r.landSteps(t, g, 6)
+	commit := g.pulls[1].mergeCommit
+	s := r.first(t)
+	if !slices.Contains(g.calls, "auto-merge #1") || commit == "" || g.main != commit || g.commits[commit].Tree != s.Tree ||
+		landed(t, r) || !strings.Contains(landingFailure(t, r), noTrailers) {
+		t.Fatalf("fixture did not reach an unconfirmed auto-merge at the tested tree: commit=%q main=%q failure=%q calls=%v logs=%s",
+			commit, g.main, landingFailure(t, r), g.calls, r.logs.String())
+	}
+	for range 2 {
+		if err := finishFailureRecords(t, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failures := map[string]string{testerUnrelatedTarget: "https://github.com/" + stagingRepo + "/actions/runs/100"}
+	if len(records.writes) != 1 || records.writes[0].staging != s.ID || records.writes[0].push != 1 ||
+		records.writes[0].commit != commit || !maps.Equal(records.writes[0].failures, failures) {
+		t.Fatalf("main failure writes = %+v; want one for staging %s push 1 at the auto-merge %s with %v", records.writes, s.ID, commit, failures)
 	}
 }

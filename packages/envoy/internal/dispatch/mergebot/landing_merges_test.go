@@ -62,7 +62,7 @@ func TestMergeBotCountsAnAutoMergeAfterADefiniteDirectRefusal(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.b.Writes = directRefusalWrites{g, mergebotgithub.NewLandWrites(client, r.p, stackGrants{})}
-			r.landSteps(t, g, 2)
+			r.step(t)
 			if got := directCalls.Load(); got != 1 || !slices.Contains(g.calls, "auto-merge #2") {
 				t.Fatalf("fixture made %d direct requests or missed the auto-merge: calls=%v", got, g.calls)
 			}
@@ -247,6 +247,7 @@ func TestMergeBotKeepsUnresolvedDirectAttemptAcrossJournalRows(t *testing.T) {
 	}
 	later := time.Now().Add(time.Minute)
 	r.b.Now = func() time.Time { return later }
+	moveMergeCallsBack(t, r, 16)
 	r.step(t)
 	rows, err = r.s.Merges(t.Context(), stagingRepo, id)
 	if err != nil || len(rows) != 2 || !rows[1].ConfirmedAt.IsZero() || rows[1].RefusedKind != mergebot.RefusedMergedOutside ||
@@ -270,6 +271,7 @@ func TestMergeBotSendsNoSecondMergeCallWhileTheFirstMayStillLand(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].PostedAt.IsZero() || !rows[0].Layers[0].DirectPending {
 			t.Fatalf("setup: the journal does not hold one unanswered direct call: rows=%+v err=%v", rows, err)
 		}
+		moveMergeCallsBack(t, r, 16)
 		return r, g, rows[0], rows[0].PostedAt.Add(30*time.Second + 10*time.Second + mergewindow.GitHubClockSkew)
 	}
 	t.Run("the first call lands late", func(t *testing.T) {
@@ -370,6 +372,8 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 						g.posts(), strings.Join(journal(t, r), "\n"))
 				}
 				now = now.Add(mergewindow.CheckCreateSettledAfter)
+			} else {
+				moveMergeCallsBack(t, r, 16)
 			}
 			r.landSteps(t, g, 3)
 			if !landed(t, r) {
@@ -393,7 +397,7 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 	}
 }
 
-func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testing.T) {
+func TestMergeBotLandsDirectCountingItsOwnMergeOnAnotherCommit(t *testing.T) {
 	r, g := newLandingRig(t)
 	moved := false
 	g.onPost = func(post githubapp.CheckRunPost) {
@@ -406,14 +410,11 @@ func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testi
 		}
 	}
 	r.step(t)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
-		t.Fatalf("after its merge of #1 landed on a commit it did not read, the bot merged %v", got)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) || landingFailure(t, r) != "" {
+		t.Fatalf("after its merge of #1 landed on a commit it did not read, the bot merged %v; staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
 	}
-	if failure := landingFailure(t, r); !strings.Contains(failure, "#1") {
-		t.Fatalf("the landing's failure = %q, want one naming #1's merge", failure)
-	}
-	if got, want := journal(t, r), []string{"success_posted confirmed=true #1@head-1=squash-2-of-1"}; !slices.Equal(got, want) {
-		t.Fatalf("journal =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	if got := journal(t, r); len(got) != 4 || got[0] != "success_posted confirmed=true #1@head-1=squash-2-of-1" {
+		t.Fatalf("journal =\n%s\nwant #1's merge on the moved main confirmed first", strings.Join(got, "\n"))
 	}
 }
 
@@ -421,11 +422,13 @@ func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Stacks = nil
 	r.landSteps(t, g, 2)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || slices.Contains(g.posts(), "post #2 head-2 success") {
-		t.Fatalf("in a repository whose stack route is not proven the bot merged %v and posted %v", got, g.posts())
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #4 head-4"}) || slices.Contains(g.posts(), "post #2 head-2 success") ||
+		slices.Contains(g.posts(), "post #3 head-3 success") || !landed(t, r) {
+		t.Fatalf("in a repository whose stack route is not proven the bot merged %v and posted %v; staging=%+v", got, g.posts(), r.first(t))
 	}
-	if failure := landingFailure(t, r); !strings.Contains(failure, string(mergebot.LeftOutStackNotProven)) {
-		t.Fatalf("the landing's failure = %q, want one naming %s", failure, mergebot.LeftOutStackNotProven)
+	left := departures(t, r, r.first(t).ID)
+	if left[2].reason != mergebot.LeftNotReady || !strings.Contains(left[2].test, string(mergebot.LeftOutStackNotProven)) || left[3].reason != mergebot.LeftLayerBelow {
+		t.Fatalf("departures = %+v; want the stack's lowest layer gone naming %s, and the layer above it with it", left, mergebot.LeftOutStackNotProven)
 	}
 }
 

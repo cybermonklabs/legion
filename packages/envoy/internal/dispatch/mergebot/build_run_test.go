@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 // buildStagings is the bot's store in the build rig. Like the store's in-flight read, which gives
@@ -48,6 +51,10 @@ func (s *buildStagings) EndStaging(_ context.Context, _ string, _ uuid.UUID, _ i
 	return true, nil
 }
 
+func (s *buildStagings) StagingUnitHold(context.Context, string, []Member) (StagingHold, error) {
+	return StagingHold{}, nil
+}
+
 func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason string, _ bool, _ string, _ map[int]string) (bool, error) {
 	s.unknown = append(s.unknown, reason)
 	return true, nil
@@ -72,6 +79,12 @@ func (s *buildStagings) IntendPush(_ context.Context, repo string, staging uuid.
 	return true, nil
 }
 
+const buildRigWindowInput = "build-rig-window-input"
+
+func (s *buildStagings) StagingWindowInput(context.Context, string) (string, error) {
+	return buildRigWindowInput, nil
+}
+
 // RecordBuildRead keeps no stamp: the build rig's bot steps its tester directly, with no stall.
 func (s *buildStagings) RecordBuildRead(context.Context, string, uuid.UUID, int) error {
 	return nil
@@ -79,7 +92,65 @@ func (s *buildStagings) RecordBuildRead(context.Context, string, uuid.UUID, int)
 
 func (r *buildRig) bot() (*Bot, *buildStagings) {
 	stagings := &buildStagings{staging: &r.s}
-	return &Bot{Modes: Modes{r.s.Repo: ModeStage}, Stagings: stagings, BuildTester: r.tester, NewStagingTester: TesterBuild}, stagings
+	b := &Bot{Modes: Modes{r.s.Repo: ModeStage}, Stagings: stagings, BuildTester: r.tester, NewStagingTester: TesterBuild}
+	r.judgedWindow(b)
+	return b, stagings
+}
+
+func (r *buildRig) judgedWindow(b *Bot) {
+	at := r.now
+	snapshot := mergewindow.Snapshot{Repo: r.s.Repo, DefaultBranch: "main", BaseSHA: r.s.BaseSHA, GitHubReadinessCompleteAt: &at}
+	evaluation := mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: buildRigWindowInput}
+	for _, m := range r.s.Members {
+		pr := mergewindow.PullRequest{Number: m.Number, Head: m.Head, BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: true}}
+		mergewindowtest.SetGitHubInputs(&pr, r.s.BaseSHA)
+		snapshot.PullRequests = append(snapshot.PullRequests, pr)
+		evaluation.Admissions = append(evaluation.Admissions, mergewindow.Admission{Number: m.Number, Head: m.Head, Kind: mergewindow.Free})
+	}
+	StagingEvaluationForTest(b, r.s.Repo, snapshot, evaluation)
+}
+
+func (r *buildRig) draftInWindow(b *Bot, number int) {
+	r.t.Helper()
+	seen := b.latest[r.s.Repo]
+	prs := slices.Clone(seen.snapshot.PullRequests)
+	i := slices.IndexFunc(prs, func(pr mergewindow.PullRequest) bool { return pr.Number == number })
+	if i < 0 {
+		r.t.Fatalf("the window does not read #%d", number)
+	}
+	prs[i].Draft = true
+	seen.snapshot.PullRequests = prs
+	b.latest[r.s.Repo] = seen
+}
+
+func TestMergeBotBuildServiceReadsReadinessAtTheRunsEnd(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		end  func(r *buildRig)
+		want StagingVerdict
+	}{
+		{"passed", func(r *buildRig) { r.partsRun(nil) }, StagingPassed},
+		{"failed", func(r *buildRig) {
+			r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})}})
+		}, StagingNotReady},
+		{"no_result", func(r *buildRig) { r.lostRun(jobRun{end: "failed:DeadlineExceeded"}) }, StagingNotReady},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			tc.end(r)
+			b, stagings := r.bot()
+			r.draftInWindow(b, 1)
+			r.stepBot(b)
+			if !slices.Equal(stagings.ended, []StagingVerdict{tc.want}) || len(stagings.unknown) != 0 || len(stagings.pushes) != 0 || len(stagings.cancels) != 0 {
+				t.Fatalf("ends %v %v, pushes %v, cancels %v; want the staging to end %s with no new push", stagings.ended, stagings.unknown, stagings.pushes, stagings.cancels, tc.want)
+			}
+			if left := stagings.left[0]; len(left) != 1 || left[0].Number != 1 || left[0].Reason != LeftNotReady || left[0].Test != string(LeftOutDraft) {
+				t.Fatalf("departures %+v; want #1 alone, not ready as a draft at the run's end", left)
+			}
+		})
+	}
 }
 
 func (r *buildRig) stepBot(b *Bot) {
@@ -637,8 +708,8 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		}
 		b, stagings := r.bot()
 		r.stepBot(b)
-		if !slices.Equal(stagings.ended, []StagingVerdict{StagingLeaves}) || len(stagings.left[0]) != 1 || stagings.left[0][0].Reason != LeftFailedAlone {
-			t.Fatalf("ends %v, left %+v, unknown %v: want the member to depart as failed alone", stagings.ended, stagings.left, stagings.unknown)
+		if len(stagings.ended) != 0 || !slices.Equal(stagings.unknown, []string{"the failed targets do not identify a unique responsible member of this unit"}) {
+			t.Fatalf("ends %v, left %+v, unknown %v: want the member to run once more alone on main", stagings.ended, stagings.left, stagings.unknown)
 		}
 	})
 	t.Run("bep_failed_configuration_then_passed_exit3", func(t *testing.T) {
@@ -903,13 +974,14 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 		name, events, finish, writerClass string
 		otherPartFails, attempt           bool
 		verdict                           StagingVerdict
+		leftTest, leftLog                 string
 	}{
-		{name: "compile", events: compile, writerClass: ownBuildFailureClass, verdict: StagingLeaves},
+		{name: "compile", events: compile, writerClass: ownBuildFailureClass, verdict: StagingLeaves, leftTest: target, leftLog: rigCompileLog},
 		{name: "compile_before_eviction", events: compile + eviction, verdict: StagingSplits},
 		{name: "compile_after_eviction", events: eviction + compile, verdict: StagingSplits},
 		{name: "compile_action", events: bepFailedAction(target, "compile", 1, rigCompileDetail) + eviction,
 			writerClass: rigEvictionClass, verdict: StagingSplits},
-		{name: "later_test_failure", events: eviction, writerClass: rigEvictionClass, otherPartFails: true, verdict: StagingSplits},
+		{name: "later_test_failure", events: eviction, writerClass: rigEvictionClass, otherPartFails: true, verdict: StagingLeaves, leftTest: later},
 		{name: "after_test_progress", events: prepare + `{"id":{"testProgress":{"label":"//a:a_test"}},"testProgress":{}}` + "\n",
 			writerClass: rigPrepareClass, verdict: StagingSplits},
 		{name: "after_cached_result", events: prepare + `{"id":{"testResult":{"label":"//a:a_test"}},"testResult":{"cachedLocally":true}}` + "\n",
@@ -1004,8 +1076,8 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 			if tc.verdict == StagingLeaves {
 				left := stagings.left[0]
 				if len(left) != 1 || left[0].Number != 1 || left[0].Head != r.s.Members[0].Head ||
-					left[0].Reason != LeftOwnFailure || left[0].Test != target || left[0].Log != rigCompileLog {
-					t.Fatalf("departures %+v; want #1 at the tested head with its compile error", left)
+					left[0].Reason != LeftOwnFailure || left[0].Test != tc.leftTest || left[0].Log != tc.leftLog {
+					t.Fatalf("departures %+v; want #1 at the tested head leaving for %s with log %q", left, tc.leftTest, tc.leftLog)
 				}
 			}
 			if tc.otherPartFails {

@@ -28,7 +28,7 @@ type mergeBotJournalEntryV2 struct {
 	Action          string                   `json:"action"`
 	MainBefore      string                   `json:"main_before"`
 	Layers          []mergeBotJournalLayerV2 `json:"layers" nullable:"false"`
-	RefusedKind     string                   `json:"refused_kind" enum:",github_refused,stack_merge_failed,merged_outside_landing"`
+	RefusedKind     string                   `json:"refused_kind" enum:",github_refused,stack_merge_failed,merged_outside_landing,merged_into_another_branch"`
 	RefusedReason   string                   `json:"refused_reason"`
 	IntendedAt      time.Time                `json:"intended_at"`
 	PostedAt        *time.Time               `json:"posted_at"`

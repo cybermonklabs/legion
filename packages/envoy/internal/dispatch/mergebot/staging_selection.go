@@ -8,12 +8,15 @@ import (
 
 var ErrStagingHalfSelectionBudget = errors.New("staging half selection reached its per-step limit")
 
+// StagingSelection is the members a staging takes from its candidates. RunsAlone says that the
+// selection shrank to one unit that must run alone on main, leaving out other eligible members.
 type StagingSelection struct {
 	Matched     bool
 	Members     []Member
 	ReadHeads   []int
 	CoolingDown bool
 	Drops       []StagingDrop
+	RunsAlone   bool
 }
 
 // SelectStagingCandidates selects which candidates a staging of group takes. A candidate the group
@@ -57,16 +60,21 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 		}
 		kept = append(kept, m)
 	}
-	eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)
+	eligible, blocked := splitByStagingHolds(kept, holds)
 	for _, m := range kept {
 		if h, held := blocked[m.Number]; held {
-			out.Drops = append(out.Drops, ownDrop(m, holdCause(h, group.BaseSHA)))
+			out.Drops = append(out.Drops, ownDrop(m, holdCause(h)))
 		}
 	}
 	out.Members = eligible
-	if len(out.Members) == 0 && len(kept) > 0 {
-		out.CoolingDown = len(eligibleAfterStagingHolds(kept, group.BaseSHA, holds, false)) > 0
+	for _, unit := range StagingUnits(out.Members) {
+		if runsAlone(unit, holds) {
+			out.RunsAlone = len(unit) < len(out.Members)
+			out.Members = unit
+			break
+		}
 	}
+	out.CoolingDown = len(out.Members) == 0 && len(kept) > 0
 	out.ReadHeads = slices.DeleteFunc(out.ReadHeads, func(number int) bool {
 		return !slices.ContainsFunc(out.Members, func(m Member) bool { return m.Number == number })
 	})

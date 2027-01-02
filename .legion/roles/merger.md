@@ -74,7 +74,7 @@
   If a GitHub request fails, wait as below and retry the read on the next wake.
   Send a missing required review to the reviewer, or to the architect where only a person can give it.
   A staging departure comment starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
-  Follow “Diagnosis” and “Return” for a departure of this head with `Reason: the failed test reads a file that this pull request changes`, a `Reason:` that starts `its staging held only it`, or the line `This unit is held until a new head.`
+  Follow “Diagnosis” and “Return” for a departure of this head with `Reason: the failed test reads a file that this pull request changes`, or a `Reason:` that starts `its staging held only it`.
   Read the staging run named in that comment.
   Leave its jobs as they ran.
   If diagnosis shows that the change did not cause the failure, tell the architect once with the comment, then wait as below.
@@ -82,7 +82,8 @@
   For `Reason: it conflicts with main`, resolve the conflict once `git merge-tree` of the head onto `main`’s tip shows it.
   If it shows none and no staging still holds the pull requests before it, tell the architect once with the comment.
   For `Reason: this stacked pull request does not include its current lower layer`, merge that lower layer as the base.
-  A departure with any other `Reason:` and without the line `This unit is held until a new head.`, such as `the staging work was cancelled 3 times`, needs nothing: the bot tests the same head again.
+  A departure with any other `Reason:`, such as `the staging work was cancelled 3 times`, needs nothing: the bot tests the same head again.
+  A comment that starts `#<number> at <first 12 characters of the head> stays with the merge bot` is no departure and needs nothing: the unit runs once more alone on `main`, and a departure follows if that run fails.
   If the work stays with the merger, wait once on Dispatch’s merge bot and the head, and end the turn.
   On each wake, read the issue comments again while the pull request is open.
 

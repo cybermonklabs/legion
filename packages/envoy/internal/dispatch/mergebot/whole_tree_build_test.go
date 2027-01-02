@@ -191,7 +191,9 @@ func testWholeTreeBuildBase(t *testing.T) {
 			case tc.lands:
 				requireDepartures(t, r, mergebot.StagingLands)
 			case tc.incomplete:
-				requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftFailedAlone, "", 1)
+				if s := r.first(t); s.Verdict != mergebot.StagingUnknown || len(recoveryLeft(t, r)) != 0 {
+					t.Fatalf("the staging ended %q with departures %+v; want it unknown, to run once more alone on main", s.Verdict, recoveryLeft(t, r))
+				}
 			default:
 				requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, group.Targets[0].Label, 1)
 			}

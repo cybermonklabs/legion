@@ -30,6 +30,13 @@ type MergeNotSent struct{ Reason string }
 
 func (e *MergeNotSent) Error() string { return "the merge call did not reach GitHub: " + e.Reason }
 
+// MergeNotApplied means GitHub answered the merge call without acting on it, as for bad
+// credentials, a missing permission, a rate limit, or a stack call while another asynchronous
+// merge request of the pull request is pending.
+type MergeNotApplied struct{ Reason string }
+
+func (e *MergeNotApplied) Error() string { return "GitHub did not act on the merge call: " + e.Reason }
+
 // CheckPostNotSent means the failure occurred before the check-create request reached GitHub.
 type CheckPostNotSent struct{ Cause error }
 
@@ -93,12 +100,14 @@ const (
 	RefusedByGitHub         = "github_refused"
 	RefusedStackMergeFailed = "stack_merge_failed"
 	RefusedMergedOutside    = "merged_outside_landing"
+	RefusedAnotherBranch    = "merged_into_another_branch"
 )
 
 var Refusals = []struct{ Kind, Meaning string }{
 	{RefusedByGitHub, "GitHub refused the bot's merge call"},
 	{RefusedStackMergeFailed, "GitHub failed the merge of the unit's stack"},
 	{RefusedMergedOutside, "every layer merged, but not as the bot's merge lands it, so the merge is none of the bot's"},
+	{RefusedAnotherBranch, "the pull request merged into another branch than the landing's, or into one the bot could not read, so the merge is none of the bot's and lands nothing on the landing's branch"},
 }
 
 var RefusalKinds = func() []string {
@@ -122,12 +131,28 @@ type MergeLayer struct {
 }
 
 // MergeFailurePlan records each planned head and its progress. Posted counts resolved entries, including merged heads with no failure run ID.
+// CallEndedAt is the database time at which the merge call that failed returned. CallKind is the
+// kind of a failed merge call that GitHub cannot run later and that the bot calls again after its
+// wait: not_sent where the call never reached GitHub, not_applied where GitHub answered without
+// acting on it, and empty for any other failure. A plan written before CallKind holds only Reason.
 type MergeFailurePlan struct {
 	Heads       []string      `json:"heads,omitempty"`
 	Reason      string        `json:"reason,omitempty"`
 	Posted      int           `json:"posted,omitempty"`
 	AttemptedAt *time.Time    `json:"attempted_at,omitempty"`
 	RunIDs      map[int]int64 `json:"run_ids,omitempty"`
+	CallEndedAt *time.Time    `json:"call_ended_at,omitempty"`
+	CallKind    string        `json:"call_kind,omitempty"`
+}
+
+func (p MergeFailurePlan) callNotTaken() bool {
+	switch p.CallKind {
+	case callNotSent, callNotApplied:
+		return true
+	case "":
+		return p.Reason == mergeCallNotSent || p.Reason == mergeCallNotApplied
+	}
+	return false
 }
 
 type MergeAction struct {
@@ -164,6 +189,28 @@ func (a MergeAction) landingStop() string {
 	return ""
 }
 
+// leavesAtOnce holds for a stack merge that GitHub refused or failed with a layer unmerged: a layer
+// leaves the landing at once (LeftRefused), with the layers above it. That is the top where no
+// layer merged, else the first layer that did not merge (refusedLayer). A direct merge that GitHub
+// refused is called once more instead (directRefusalLimit).
+func (a MergeAction) leavesAtOnce() bool {
+	return len(a.Layers) > 1 && a.landingStop() != ""
+}
+
+// directRefusal holds for a direct merge call, of one pull request, that GitHub refused. The bot
+// waits, as after a failed call, and calls it once more (directRefusalLimit).
+func (a MergeAction) directRefusal() bool {
+	return len(a.Layers) == 1 && a.RefusedKind == RefusedByGitHub
+}
+
+func (a MergeAction) refusedByGitHub() bool {
+	return a.RefusedKind == RefusedByGitHub || a.RefusedKind == RefusedStackMergeFailed
+}
+
+func (a MergeAction) mergedOutside() bool {
+	return a.RefusedKind == RefusedMergedOutside || a.RefusedKind == RefusedAnotherBranch
+}
+
 func (a MergeAction) of(unit []Member) bool {
 	return slices.EqualFunc(a.Layers, unit, func(l MergeLayer, m Member) bool { return l.Number == m.Number && l.Head == m.Head })
 }
@@ -186,19 +233,20 @@ type LandStore interface {
 	MergedHeads(ctx context.Context, repo string, heads []string) ([]string, error)
 	TopHeadMovedAfter(ctx context.Context, repo string, number int, currentHead string, cutoff time.Time) (bool, error)
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
-	IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main, reason string) error
+	IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main, kind, reason string) error
 	IntentStands(ctx context.Context, id int64) error
 	LeaseStands(ctx context.Context) error
 	PostedSuccess(ctx context.Context, id int64) error
 	SetDirectMergePending(ctx context.Context, id int64, pending bool) error
 	RecordDirectMerge(ctx context.Context, id int64, commit string) error
-	MarkStackCall(ctx context.Context, id int64, call bool) error
+	MarkStackCall(ctx context.Context, id int64) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
+	RecordMergeCallEnd(ctx context.Context, id int64) error
+	RecordMergeCallNotTaken(ctx context.Context, id int64) error
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error
-	ConfirmMergeAndStop(ctx context.Context, repo string, staging uuid.UUID, id int64, layers []MergeLayer, reason string) error
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	RecordLayerMerges(ctx context.Context, id int64, layers []MergeLayer) error
-	PlanFailure(ctx context.Context, id int64, layers []MergeLayer, reason string) (MergeAction, error)
+	PlanFailure(ctx context.Context, id int64, layers []MergeLayer, reason, call string) (MergeAction, error)
 	SetFailurePostAttempt(ctx context.Context, id int64, index int, at *time.Time) error
 	AcknowledgeFailurePost(ctx context.Context, id int64, index int, runID int64) error
 	SkipMergedFailurePost(ctx context.Context, id int64, index int) error
@@ -215,8 +263,8 @@ type LandStore interface {
 	// RecordLandingDeparture records each departure from a landing in one transaction, so a
 	// member and the stack layers above it leave together or not at all.
 	RecordLandingDeparture(context.Context, ...StagingLeft) error
-	// LandingDepartures is, by number, the head of each member that left staging's landing alone
-	// (proveGroupTargets), also after the landing fails.
+	// LandingDepartures is, by number, the head of each member that left staging's landing, also
+	// after the landing fails.
 	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
 }
