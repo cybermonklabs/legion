@@ -658,7 +658,7 @@ func TestTheBridgeLetsGoOfAMessageWhileAnotherOfItsTablesIsHeld(t *testing.T) {
 		holders[index] = holder
 	}
 	migrated := make(chan error, 1)
-	go func() { migrated <- b.database.Migrate(ctx) }()
+	go func() { migrated <- storetest.MigrateThrough(ctx, b.database, 20261230200104) }()
 	storetest.WaitForLockWaiters(t, holders[0], 1)
 	writer := make(chan error, 1)
 	go func() {
@@ -666,8 +666,8 @@ func TestTheBridgeLetsGoOfAMessageWhileAnotherOfItsTablesIsHeld(t *testing.T) {
 		writer <- err
 	}()
 	storetest.ReleaseInTurn(t, holders, store.MovedPostsLockBound*3/4, writer)
-	if err := testwait.Receive(t, "the migrations to end", migrated); err != nil {
-		t.Fatalf("the migrations once every save ended: %v", err)
+	if err := testwait.Receive(t, "the bridge's migration to end", migrated); err != nil {
+		t.Fatalf("the bridge's migration once every save ended: %v", err)
 	}
 	b.exec(`update messages set body = 'Edited again.' where id = $1`, message)
 	b.want("the comment of the message", "Edited again.", commentBody, message)

@@ -139,12 +139,12 @@ func secondSectionText(t *testing.T, q store.Queryer, post string, revision int)
 // If this test fails because it is brittle, delete it.
 func TestTheDrainRecordsTheTextsTheCopyQueued(t *testing.T) { //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 	const body = "# First\n\nThe body at the migration.\n\n# Second\n\nThe second section."
-	database := openMovedPostsBase(t)
+	database, carry := openMovedPosts(t, storetest.BeforeTheBridge)
 	kept, edited, deleted, unmatched, recut := movedID(71), movedID(72), movedID(73), movedID(74), movedID(75)
 	for _, id := range []string{kept, edited, deleted, unmatched, recut} {
 		writeIndexedBaseMessage(t, database, id, body)
 	}
-	migrateMovedPosts(t, database)
+	carry()
 	for _, id := range []string{kept, edited, deleted, unmatched, recut} {
 		if queued, recorded := queuedRevisions(t, database.Pool, id), recordedTexts(t, database.Pool, id, 1); !slices.Equal(queued, []int{1}) || recorded != 0 {
 			t.Fatalf("after the copy %s queues the revisions %v and records %d texts, want revision 1 queued and no text", id, queued, recorded)
@@ -219,7 +219,7 @@ func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 	for _, count := range []int{1, 4} {
 		t.Run(fmt.Sprintf("%d holders", count), func(t *testing.T) {
 			ctx := testwait.Context(t)
-			database := openMovedPostsBase(t)
+			database, carry := openMovedPosts(t, storetest.BeforeTheBridge)
 			var posts []string
 			for index := range count + 1 {
 				issue := fmt.Sprintf("MOVED-%d", index+1)
@@ -236,7 +236,7 @@ func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 					values ($1, $2, '{"kind":"user","id":"alice"}', $3)`, post, issue, twoSections)
 				indexBaseMessage(t, database, post, true)
 			}
-			migrateMovedPosts(t, database)
+			carry()
 			var order []string
 			if err := database.Pool.QueryRow(ctx, `
 				select array_agg(key order by hashtext('issue:' || key)) from issues where project_key = 'MOVED'`).Scan(&order); err != nil {
@@ -293,10 +293,10 @@ func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 // copied post is marked for as long as the release before serves each period first.
 func TestTheMovedPostsTickRunsWhileAnotherBuildServesTheBlockIndexLease(t *testing.T) {
 	t.Parallel()
-	database := openMovedPostsBase(t)
+	database, carry := openMovedPosts(t, storetest.BeforeTheBridge)
 	post := movedID(81)
 	writeIndexedBaseMessage(t, database, post, twoSections)
-	migrateMovedPosts(t, database)
+	carry()
 	embedPendingBatch(t, embedqueue.DevDepsForTest(database))
 	movedExec(t, database.Pool, `
 		insert into duty_passes (lease, boundary, period_ns) values ($1, now() + interval '1 hour', $2)`,

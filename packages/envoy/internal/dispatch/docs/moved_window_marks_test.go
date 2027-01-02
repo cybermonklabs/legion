@@ -174,14 +174,14 @@ func TestNewTextGoesBeforeTheOldPostsWindows(t *testing.T) {
 func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, *store.Store)) {
 	t.Helper()
 	ctx := context.Background()
-	database := openMovedPostsBase(t)
+	database, carry := openMovedPosts(t, storetest.BeforeTheBridge)
 	process := newMovedWindowsProcess(t, database)
 	old := process.embedding.Embedder.Limits().MaxBatchTexts + 8
 	for n := range old {
 		writeBaseMessage(t, database, movedID(n+1), fmt.Sprintf("Old post %d.", n))
 		indexBaseMessage(t, database, movedID(n+1), false)
 	}
-	migrateMovedPosts(t, database)
+	carry()
 	queueCommittedTexts(t, database)
 	reshape(t, database)
 	if owed := reconcileMovedPosts(t, process.service); owed != 0 {
@@ -240,7 +240,7 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 func TestAPostOfNoIssueGetsNoWindow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMovedPostsBase(t)
+	database, carry := openMovedPosts(t, storetest.BeforeTheBridge)
 	posts := map[string]string{}
 	base := func(what string, n int) {
 		t.Helper()
@@ -257,7 +257,7 @@ func TestAPostOfNoIssueGetsNoWindow(t *testing.T) {
 	base("an old", 1)
 	issuePost := movedID(9)
 	writeBaseMessage(t, database, issuePost, "A post of an issue.")
-	migrateMovedPosts(t, database)
+	carry()
 	base("a new", 11)
 	posts["a direct post of this release"] = movedID(21)
 	movedExec(t, database.Pool, `
@@ -313,7 +313,7 @@ func deleteMovedComment(ctx context.Context, tx pgx.Tx, id string) error {
 // windows, or marking a carried index of a deleted post; the moved posts' tick taking a deleted post.
 func TestADeleteOnEitherSideLeavesNoWindowOfThePost(t *testing.T) {
 	t.Parallel()
-	database := openMovedPostsBase(t)
+	database, carry := openMovedPosts(t, storetest.BeforeTheBridge)
 	before, byBase, byThisRelease := movedID(1), movedID(2), movedID(3)
 	for _, id := range []string{before, byBase, byThisRelease} {
 		writeIndexedBaseMessage(t, database, id, "A post.")
@@ -329,7 +329,7 @@ func TestADeleteOnEitherSideLeavesNoWindowOfThePost(t *testing.T) {
 		})
 	}
 	deleteOnTheBase(before)
-	migrateMovedPosts(t, database)
+	carry()
 	process := newMovedWindowsProcess(t, database)
 	process.settle(t)
 	for _, id := range []string{byBase, byThisRelease} {
@@ -375,12 +375,12 @@ func TestADeleteOnEitherSideLeavesNoWindowOfThePost(t *testing.T) {
 func TestTheMarkOfOldPostsWaitsForTheirOwners(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMovedPostsBase(t)
+	database, carry := openMovedPosts(t, storetest.BeforeTheBridge)
 	kept, deleted := movedID(1), movedID(2)
 	for _, id := range []string{kept, deleted} {
 		writeIndexedBaseMessage(t, database, id, "A post.")
 	}
-	migrateMovedPosts(t, database)
+	carry()
 	process := newMovedWindowsProcess(t, database)
 	embedPendingBatch(t, process.embedding)
 
@@ -422,7 +422,7 @@ func TestTheMarkOfOldPostsWaitsForTheirOwners(t *testing.T) {
 func TestTheMovedWindowsTickLetsGoOfAnOwnerWhileAnotherIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openMovedPostsBase(t)
+	database, carry := openMovedPosts(t, storetest.BeforeTheBridge)
 	movedExec(t, database.Pool, `
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('MOVED-2', 'MOVED', 2, 'More moved posts', '{"kind":"user","id":"alice"}', 'U0002')`)
@@ -431,7 +431,7 @@ func TestTheMovedWindowsTickLetsGoOfAnOwnerWhileAnotherIsHeld(t *testing.T) {
 	movedExec(t, database.Pool, `
 		insert into messages (id, issue_key, author, body)
 		values ($1, 'MOVED-2', '{"kind":"user","id":"alice"}', $2)`, posts[1], twoSections)
-	migrateMovedPosts(t, database)
+	carry()
 	process := newMovedWindowsProcess(t, database)
 	embedPendingBatch(t, process.embedding)
 	var order []string

@@ -23,31 +23,32 @@ const movedIssue = "MOVED-1"
 
 const twoSections = "# One\n\nThe first section.\n\n# Two\n\nThe second section."
 
+// openMovedPosts gives t a database of this release that holds an issue, and has t write messages on
+// it as the base did, until t calls the function that before (storetest.BeforeTheBridge or
+// storetest.BeforeTheCopy) answers.
+func openMovedPosts(t *testing.T, before func(testing.TB, *store.Store) func()) (*store.Store, func()) {
+	t.Helper()
+	database := storetest.Open(t)
+	after := before(t, database)
+	writeMovedIssue(t, database)
+	return database, after
+}
+
+// openMovedPostsBase gives t the base's own database, which t then migrates: slow, and for the one
+// test that holds what the migrations leave of a post's windows.
 func openMovedPostsBase(t *testing.T) *store.Store {
 	t.Helper()
-	base := storetest.MovedPostsBaseMigration
-	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (docs' openMovedPostsBase)", base), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		defer database.Pool.Close()
-		return storetest.MigrateThrough(ctx, database, base)
-	})
+	database := storetest.OpenThrough(t, storetest.MovedPostsBaseMigration)
+	writeMovedIssue(t, database)
+	return database
+}
+
+func writeMovedIssue(t *testing.T, database *store.Store) {
+	t.Helper()
 	movedExec(t, database.Pool, `
 		insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('MOVED-1', 'MOVED', 1, 'Moved posts', '{"kind":"user","id":"alice"}', 'U0001')`)
-	return database
-}
-
-func migrateMovedPosts(t *testing.T, database *store.Store) {
-	t.Helper()
-	if err := database.Migrate(context.Background()); err != nil {
-		t.Fatalf("apply this release's migrations over the base's rows: %v", err)
-	}
-	storetest.CopyMovedPosts(t, database)
 }
 
 type movedExecer interface {

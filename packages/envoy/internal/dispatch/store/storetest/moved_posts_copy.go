@@ -58,16 +58,17 @@ var bridgeTriggers = []struct{ table, name string }{
 	{"ask_rewrites", "name_question_comment_of_message"},
 }
 
-// BeforeTheBridge lets t write to database, which has every migration, as the build before release 1
-// wrote before that release's migrations: until carry, the message bridge (20261230200104) writes no
-// comments row for a message. carry puts the bridge back and runs CopyMovedPosts over what t wrote.
+// BeforeTheCopy lets t write to database, which has every migration, as the build before release 1
+// wrote before that release's migrations: until owe, the message bridge (20261230200104) writes no
+// comments row for a message. owe puts the bridge back and leaves the whole copy of the moved posts
+// (CopyMovedPosts) owed, as the migrations leave it on a database that holds messages.
 //
 // No migration after the bridge changes a message that is stored already, so these rows stand as if
 // t had written them on the base and migrated it (OpenThrough, MovedPostsBaseMigration). That way
-// runs each later migration in t and takes longer with every new one. It is for a test of the copy
-// or of the migrations themselves. Only messages and what hangs on them stand so: an ask that t
-// writes gets its node and person rows from today's triggers, and a migrated one lacks them.
-func BeforeTheBridge(t testing.TB, database *store.Store) (carry func()) {
+// runs each later migration in t and takes longer with every new one. It is for a test of the
+// migrations themselves. Only messages and what hangs on them stand so: an ask that t writes gets
+// its node and person rows from today's triggers, and a migrated one lacks them.
+func BeforeTheCopy(t testing.TB, database *store.Store) (owe func()) {
 	t.Helper()
 	bridge := func(state string) {
 		t.Helper()
@@ -80,6 +81,16 @@ func BeforeTheBridge(t testing.TB, database *store.Store) (carry func()) {
 		t.Helper()
 		bridge("enable")
 		changeState(t, database, `update moved_posts_copy set step = '', cursor = null, done = false`)
+	}
+}
+
+// BeforeTheBridge is BeforeTheCopy for a test that reads the comments: carry runs CopyMovedPosts too.
+func BeforeTheBridge(t testing.TB, database *store.Store) (carry func()) {
+	t.Helper()
+	owe := BeforeTheCopy(t, database)
+	return func() {
+		t.Helper()
+		owe()
 		CopyMovedPosts(t, database)
 	}
 }

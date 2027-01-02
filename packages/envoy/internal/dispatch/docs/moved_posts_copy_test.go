@@ -19,7 +19,7 @@ import (
 func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openMovedPostsBase(t)
+	database, owe := openMovedPosts(t, storetest.BeforeTheCopy)
 	storetest.SeedMessageShapes(t, database, storetest.MessageShapesOn{
 		IssueKey: movedIssue,
 		Login:    "alice",
@@ -27,9 +27,7 @@ func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
 		Role:     "moved-role",
 	})
 	movedExec(t, database.Pool, `update search_upkeep_state set marking = true, activated_at = now() where id`)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply this release's migrations: %v", err)
-	}
+	owe()
 	done := func() bool {
 		t.Helper()
 		var recorded bool

@@ -19,8 +19,28 @@ const movedFirstPost = "00000000-0000-0000-0000-000000000001"
 
 func movedPostsBeforeTheCopy(t *testing.T) (*store.Store, storetest.MessageShapes) {
 	t.Helper()
-	ctx := context.Background()
+	database := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	owe := storetest.BeforeTheCopy(t, database)
+	shapes := writeMovedPosts(t, database)
+	owe()
+	return database, shapes
+}
+
+// migratedMovedPosts is movedPostsBeforeTheCopy by way of every migration after the base. It is slow,
+// and one test of every shape takes it.
+func migratedMovedPosts(t *testing.T) (*store.Store, storetest.MessageShapes) {
+	t.Helper()
 	database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+	shapes := writeMovedPosts(t, database)
+	if err := database.Migrate(context.Background()); err != nil {
+		t.Fatalf("apply this release's migrations: %v", err)
+	}
+	return database, shapes
+}
+
+func writeMovedPosts(t *testing.T, database *store.Store) storetest.MessageShapes {
+	t.Helper()
+	ctx := context.Background()
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank)
@@ -41,10 +61,7 @@ func movedPostsBeforeTheCopy(t *testing.T) (*store.Store, storetest.MessageShape
 	if _, err := database.Pool.Exec(ctx, `update search_upkeep_state set marking = true, activated_at = now() where id`); err != nil {
 		t.Fatalf("activate the search upkeep, without which a later migration refuses the texts that wait: %v", err)
 	}
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply this release's migrations: %v", err)
-	}
-	return database, shapes
+	return shapes
 }
 
 func queryOne[T any](t *testing.T, ctx context.Context, database *store.Store, what, sql string, args ...any) T {
@@ -110,7 +127,7 @@ const copiedDifferences = `
 func TestTheCopyMakesTheCommentOfEachShapeOfAMessage(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database, shapes := movedPostsBeforeTheCopy(t)
+	database, shapes := migratedMovedPosts(t)
 	if before := queryOne[int](t, ctx, database, "the comments before the copy", `select count(*) from comments`); before != 0 {
 		t.Fatalf("%d comments stand before the copy, want none", before)
 	}
@@ -500,6 +517,7 @@ func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 		{"a moved post", "A survey", "The slow reading.", "comment 2, message 3", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
 			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
 			exec := func(sql string, args ...any) {
@@ -555,7 +573,8 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 	for _, count := range []int{1, 4} {
 		t.Run(fmt.Sprintf("%d holders", count), func(t *testing.T) {
 			ctx := testwait.Context(t)
-			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+			database := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+			owe := storetest.BeforeTheCopy(t, database)
 			exec := func(sql string, args ...any) {
 				t.Helper()
 				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
@@ -573,9 +592,7 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 				exec(`insert into messages (id, issue_key, author, body)
 					values ($1, $2, '{"kind":"user","id":"alice"}', 'A post.')`, post, issue)
 			}
-			if err := database.Migrate(ctx); err != nil {
-				t.Fatal(err)
-			}
+			owe()
 			holders := make([]pgx.Tx, count)
 			for index := range holders {
 				holder, err := database.Pool.Begin(ctx)

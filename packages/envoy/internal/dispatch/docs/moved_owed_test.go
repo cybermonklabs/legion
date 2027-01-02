@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func auditIndexes(t *testing.T, database *store.Store) {
@@ -52,14 +53,14 @@ func indexesOf(t *testing.T, database *store.Store, post string) (comment, messa
 // or a bridge that owes a comment its index again for the base's index of its message.
 func TestEachMovedPostIsIndexedOnce(t *testing.T) {
 	t.Parallel()
-	database := openMovedPostsBase(t)
+	database, carry := openMovedPosts(t, storetest.BeforeTheBridge)
 	ctx := context.Background()
 	owed, baseIndexed, baseEdited := movedID(81), movedID(82), movedID(83)
 	const body = "# Plan\n\nSee dispatch://MOVED-1/plan and dispatch://MOVED-1/spec#b-a1b2c3d4, said by %s."
 	writeBaseMessage(t, database, owed, fmt.Sprintf(body, "the owed post"))
 	writeBaseMessage(t, database, baseIndexed, fmt.Sprintf(body, "the post the base indexes"))
 	writeIndexedBaseMessage(t, database, baseEdited, twoSections)
-	migrateMovedPosts(t, database)
+	carry()
 	auditIndexes(t, database)
 
 	indexBaseMessage(t, database, baseIndexed, false)
