@@ -1323,7 +1323,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.requests[command.ID] = request{body: body, result: result}
 		m.mu.Unlock()
 		if keeper != nil {
-			keeper.told = func(missed error) { m.conversationMissed(active, missed, time.Now()) }
+			keeper.told = func(missed error) {
+				now := time.Now()
+				m.conversationMissed(active, missed, now, now)
+			}
 		}
 		go keeper.run()
 		go m.wait(active.cmd, active)

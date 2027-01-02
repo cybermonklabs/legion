@@ -509,14 +509,14 @@ const (
 	unsavedErrorRunes = 500
 )
 
-func (m *manager) conversationMissed(active *child, missed error, now time.Time) {
+func (m *manager) conversationMissed(active *child, missed error, since, now time.Time) {
 	m.mu.Lock()
 	told := active.unsaved
 	switch {
 	case missed == nil:
 		active.missedSince, active.unsaved = time.Time{}, nil
 	case active.missedSince.IsZero():
-		active.missedSince = now
+		active.missedSince = since
 	case told == nil && now.Sub(active.missedSince) >= unsavedAfter:
 		active.unsaved = &shimwire.LauncherUnsaved{Since: active.missedSince.UTC(), Error: redact.Runes(missed.Error(), unsavedErrorRunes)}
 	}

@@ -80,7 +80,7 @@ type OhMyPi struct {
 	compacted bool
 	own       *ownEnd // how the turn ended that Oh My Pi started itself, until Ending reads it
 	jobs      []agentrun.Job
-	unsaved   map[string]error // why the store refuses the rows of a conversation, by conversation
+	unsaved   map[string]unsaved // what the store refuses, by conversation
 }
 
 type ownEnd struct {
@@ -104,7 +104,7 @@ func Prepare(settings Settings) (*OhMyPi, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &OhMyPi{settings: settings, agentDir: agentDir, disk: rows.Disk{Sync: rows.Sync}, read: map[string]bool{}, paid: map[string]bool{}, unsaved: map[string]error{}}
+	o := &OhMyPi{settings: settings, agentDir: agentDir, disk: rows.Disk{Sync: rows.Sync}, read: map[string]bool{}, paid: map[string]bool{}, unsaved: map[string]unsaved{}}
 	storage := env[ompsessions.StorageVariable]
 	if storage == ompsessions.FileStorage && settings.SeesFiles {
 		if o.sessionsDir, err = ompdirs.SessionsDir(env, settings.Directory); err != nil {

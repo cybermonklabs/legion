@@ -732,6 +732,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
   Launcher warnings about a worker's overdue call, unsaved conversation or unanswered report wait for the executing team's architect when the team has that role.
 
+- A conversation that Oh My Pi cannot save counts as unsaved from the write that the store refused and not from the report of it (`followSaves` in `internal/launcher/ompsaves.go`).
+  Oh My Pi's database client can try for most of a minute before it gives a write up, so Oh My Pi names the time of the write (`since`).
+  The launcher takes the moment of the report instead where the named time lies before the agent's run or in the future, since a wrong time would tell of a short fault at once, or never.
+
 - The settings list (`PI_CONFIG_FILES`) of a role that the daemon starts on Oh My Pi is never empty, and neither is that of a check that reads the settings of these roles.
   Oh My Pi fills an empty list from an `.env` file, the checkout's among them, so a repository could name settings that count as the operator's.
   A role's list starts with the daemon's own file (`OMPWorkerSettingsYAML` in `internal/runtime/omp_worker_settings.go`), the controller's too, in both runtimes.
