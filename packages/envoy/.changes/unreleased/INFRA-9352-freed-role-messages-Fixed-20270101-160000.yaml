@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A message to a role is no longer lost when the session that holds the role gives it up, loses it
+  at a registration, or goes silent, and then stops cleanly before it read the message. The next
+  session that claims the role gets the message. Where the listener cannot store the record that
+  this needs, the role stays with its holder: `POST /v1/interests/unsubscribe`,
+  `DELETE /v1/interests/{session_id}` and a registration then answer `503` with `Retry-After: 1`,
+  so ask again. The role claim reaper leaves such a claim to its next pass, logs it and counts it
+  in `skipped`. A role that an edge listener frees still gets no such record.
+time: 2027-01-01T16:00:00Z
+custom:
+  Issue: INFRA-9352
