@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/natsconn"
 )
 
 const backlogIDBase = 900_000_000
@@ -156,9 +155,9 @@ func backlogTarget(stackPath, given string) (url, monURL, name string, err error
 }
 
 func publishBacklog(url string, plans []backlogPlan, wait time.Duration) (backlogSummary, error) {
-	nc, err := nats.Connect(url, nats.Name("loadgen-backlog"), nats.MaxReconnects(-1))
+	nc, err := connectNATS(url, nats.Name("loadgen-backlog"), nats.MaxReconnects(-1))
 	if err != nil {
-		return backlogSummary{}, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
+		return backlogSummary{}, err
 	}
 	defer nc.Close()
 	js, err := nc.JetStream(nats.PublishAsyncMaxPending(1024))

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/relaywire"
 )
 
@@ -36,12 +37,27 @@ type natsSessions struct {
 	pulls     *pullSpy
 }
 
+func connectNATS(url string, options ...nats.Option) (*nats.Conn, error) {
+	if seed := os.Getenv(natscred.NkeySeedFileEnvVar); seed != "" {
+		signIn, err := nats.NkeyOptionFromSeed(seed)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", natscred.NkeySeedFileEnvVar, err)
+		}
+		options = append(options, signIn)
+	}
+	nc, err := nats.Connect(url, options...)
+	if err != nil {
+		return nil, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
+	}
+	return nc, nil
+}
+
 func (st *step) subscribeSessions() (*natsSessions, error) {
 	ns := &natsSessions{receipts: newCollector[receipt](1 << 16), envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}}
 	for i := range st.cfg.natsConns {
-		nc, err := nats.Connect(st.cfg.ep.nats, nats.Name(fmt.Sprintf("loadgen-%d", i)), nats.MaxReconnects(-1))
+		nc, err := connectNATS(st.cfg.ep.nats, nats.Name(fmt.Sprintf("loadgen-%d", i)), nats.MaxReconnects(-1))
 		if err != nil {
-			return ns, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
+			return ns, err
 		}
 		ns.conns = append(ns.conns, nc)
 	}

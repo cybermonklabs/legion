@@ -91,11 +91,10 @@
 #                     own issues (summary.json's wrong_pages), which the patch leaves right.
 #   copy              c-continuation-cost on INFRA-7159's copy of production's data, in namespace
 #                     dispatch-scratch of cluster dispatch: stack.sh setup with
-#                     LOADTEST_DISPATCH_COMMIT at the head (the same builds as cost) and start, for
-#                     its listener (its own Postgres stays unused), then envoy-dispatch started on
+#                     LOADTEST_DISPATCH_COMMIT at the head (the same builds as cost; nothing of the
+#                     stack starts), then envoy-dispatch started without NATS on
 #                     CONTINUATION_DATABASE_URL, the copy's database as its postgres user, which the
-#                     copy's instructions name and the manifest takes from the copy's Secret, with
-#                     the stack's listener as its ENVOY_URL, so route_status reads its roster, and
+#                     copy's instructions name and the manifest takes from the copy's Secret, and
 #                     whose boot runs the head's migrations on the copy; no seed. Before that boot or any
 #                     write, in a read-only transaction (copy_preflight), the run refuses a session whose
 #                     role (current_user) is no superuser, by that name alone: the copy's login is its
@@ -1197,7 +1196,7 @@ copy_limited_caller() {
 }
 
 run_copy() {
-  local port listener project before secrets=$work/secrets log=$out/dispatch.log started
+  local port project before secrets=$work/secrets log=$out/dispatch.log started
   local pgfile=$secrets/pg-url tokenfile=$secrets/token limitedfile=$secrets/limited
   [ -n "${CONTINUATION_DATABASE_URL:-}" ] || fail "the Job holds no CONTINUATION_DATABASE_URL: the copy's Secret did not reach it"
   [[ $caller =~ ^[A-Za-z0-9._@+-]+$ ]] || fail "CONTINUATION_COPY_CALLER='$caller' is not the login of the copy's caller"
@@ -1206,21 +1205,17 @@ run_copy() {
   unset CONTINUATION_DATABASE_URL
   copy_preflight "$pgfile"
   setup_stack
-  logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
   mkdir -p -- "$work/dispatch-home"
   head -c 24 /dev/urandom | base64 | tr -d '/+=' >"$secrets/agent-token"
-  jq -er .listener_token "$stack_json" >"$secrets/listener-token" || fail "stack.json records no listener token"
   port=$(jq -er .ports.dispatch "$stack_json") || fail "stack.json records no Dispatch port"
-  listener=$(jq -er .ports.listener "$stack_json") || fail "stack.json records no listener port"
   # shellcheck disable=SC2016 # the inner shell expands them.
   env -i HOME="$work/dispatch-home" TMPDIR="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home" \
     XDG_DATA_HOME="$work/dispatch-home" PATH=/usr/bin:/bin GOMAXPROCS="$cpus" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 \
     DISPATCH_PORT="$port" DISPATCH_WEB_DIST="$work/dispatch-home" DISPATCH_NATS_DISABLED=1 \
-    ENVOY_URL="http://127.0.0.1:$listener" ENVOY_ACCOUNT_TOKEN_FILE="$LOADTEST_ROOT/run/dispatch-listener-token" \
     DISPATCH_SERVER_URL="http://127.0.0.1:$port" \
-    "$BASH" -c 'export DATABASE_URL=$(<"$1") DISPATCH_AGENT_TOKEN=$(<"$2") ENVOY_TOKEN=$(<"$3") && exec "$4"' run_copy \
-    "$pgfile" "$secrets/agent-token" "$secrets/listener-token" "$LOADTEST_ROOT/bin/envoy-dispatch" >"$log" 2>&1 &
+    "$BASH" -c 'export DATABASE_URL=$(<"$1") DISPATCH_AGENT_TOKEN=$(<"$2") && exec "$3"' run_copy \
+    "$pgfile" "$secrets/agent-token" "$LOADTEST_ROOT/bin/envoy-dispatch" >"$log" 2>&1 &
   own_dispatch=$!
   started=$SECONDS
   until curl -sf -o /dev/null "http://127.0.0.1:$port/healthz"; do

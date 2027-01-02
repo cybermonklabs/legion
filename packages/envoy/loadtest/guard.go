@@ -45,6 +45,7 @@ type stackPorts struct {
 	NATS        int `json:"nats"`
 	NATSMonitor int `json:"nats_monitor"`
 	Listener    int `json:"listener"`
+	RoleService int `json:"role_service"`
 	Dispatch    int `json:"dispatch"`
 	Pprof       int `json:"pprof"`
 
@@ -52,18 +53,20 @@ type stackPorts struct {
 }
 
 type stackPIDs struct {
-	Postgres   int `json:"postgres"`
-	Proxy      int `json:"proxy"`
-	NATS       int `json:"nats"`
-	Listener   int `json:"listener"`
-	EnvoyProxy int `json:"envoy_proxy"`
-	Dispatch   int `json:"dispatch"`
+	Postgres    int `json:"postgres"`
+	Proxy       int `json:"proxy"`
+	NATS        int `json:"nats"`
+	Calloutd    int `json:"calloutd"`
+	Listener    int `json:"listener"`
+	RoleService int `json:"role_service"`
+	EnvoyProxy  int `json:"envoy_proxy"`
+	Dispatch    int `json:"dispatch"`
 }
 
 func (p stackPIDs) byName() map[string]int {
 	return map[string]int{
-		"postgres": p.Postgres, "proxy": p.Proxy, "nats": p.NATS,
-		"listener": p.Listener, "envoy_proxy": p.EnvoyProxy, "dispatch": p.Dispatch,
+		"postgres": p.Postgres, "proxy": p.Proxy, "nats": p.NATS, "calloutd": p.Calloutd,
+		"listener": p.Listener, "role_service": p.RoleService, "envoy_proxy": p.EnvoyProxy, "dispatch": p.Dispatch,
 	}
 }
 

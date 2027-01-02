@@ -50,8 +50,9 @@
 #                        (default 0).
 #   --mentions N         the sessions each such comment mentions: 1 to 10, fewer than --sessions
 #                        (default 3).
-#   --envoy-rtt D        Dispatch's ENVOY_URL goes through a latency proxy of that round trip, such as
-#                        200ms, in front of the listener (below); loadgen reaches the listener directly.
+#   --envoy-rtt D        Dispatch reaches NATS, and by it Envoy's listener and role service, through a
+#                        latency proxy of that round trip, such as 200ms (below); loadgen and Envoy's
+#                        own programs reach NATS directly.
 #   --editors N          browser editors on document websockets (default 0); --schedule does not
 #                        scale them.
 #   --editor-rate R      updates per second per editor, more than 0 (default 2).
@@ -111,8 +112,8 @@
 # dispatch_seed, NATS on a fresh store, listener and Dispatch restarted), runs `loadgen run` and
 # renders `loadgen tables` in the step directory, $LOADTEST_ROOT/runs/<name>/ unless --out names
 # another (it must not exist or be empty). Dispatch's log is the step's dispatch.log. --envoy-rtt
-# starts Dispatch with ENVOY_URL through a latency proxy of that round trip in front of the
-# listener (stack.sh LOADTEST_ENVOY_RTT).
+# starts Dispatch with a latency proxy of that round trip between it and NATS (stack.sh
+# LOADTEST_ENVOY_RTT).
 # --preflight runs a Bash command after reset with the step directory appended as an argument, and
 # --before-window an executable script after reset with the step directory as its argument; one
 # that exits non-zero stops Dispatch and refuses the step. --before-generators runs a Bash command
@@ -141,9 +142,9 @@
 # LOADTEST_PG_DIRECT; --gomaxprocs sets LOADTEST_GOMAXPROCS. The reset's replay/last-reset.json is
 # copied into the step directory.
 #
-# Dispatch (and the listener's latency proxy) are stopped when the step ends, pass or fail, so the
-# box is idle between steps; Postgres, the proxy, NATS and the listener keep running (stack.sh stop
-# stops them).
+# Dispatch (and its latency proxy toward NATS) are stopped when the step ends, pass or fail, so the
+# box is idle between steps; Postgres, its proxy, NATS, calloutd, the listener and the role service
+# keep running (stack.sh stop stops them).
 #
 # One run at a time per LOADTEST_ROOT (common.sh): a run-step.sh or run-series.sh on a root that
 # another run holds is refused before it touches the stack. A step in which a stack process exited,

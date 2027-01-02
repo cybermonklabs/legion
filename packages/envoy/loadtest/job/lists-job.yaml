@@ -1,7 +1,7 @@
 # lists-job.yaml: one run of dispatch://INFRA-7293's read limits (c-limits) as a Kubernetes Job:
 # lists-run.sh, fetched from the repository at the harness commit, clones that commit, builds
 # Dispatch and its seed command at the Dispatch commit, seeds the ten-times corpus with the list
-# seed, fronts the listener to 22,890 sessions, runs the INFRA-7293 route mix for a 5-minute warm-up
+# seed, keeps a roster of 22,890 sessions, runs the INFRA-7293 route mix for a 5-minute warm-up
 # and 30 minutes behind the probe, and judges each route from Dispatch's access log
 # (packages/envoy/loadtest/README.md, "Run a step"). It is agent-infra's catalog
 # template build-warm with every EDIT line edited.

@@ -11,7 +11,7 @@ Never point a load-generating command at production or at a pod's live listener:
 
 - One run at a time on a `LOADTEST_ROOT` ([One run at a time](#one-run-at-a-time)).
 
-- The Go toolchain: `stack.sh setup` builds the binaries and `nats-server`, and `loadgen tables` uses `go tool pprof`.
+- The Go toolchain: `stack.sh setup` builds the binaries, and `loadgen tables` uses `go tool pprof`.
 
 - A native PostgreSQL 18 installation with `postgres`, `initdb`, `pg_config`, `psql`, `pg_dump` and `pg_restore` in one bin directory, whose extension directory supplies `vector`, contrib `btree_gin`, and `pg_textsearch` at default version 1.5.1.
   The default is `/usr/lib/postgresql/18/bin`, as in the worker image (`packages/daemon/docker/worker.Dockerfile`).
@@ -45,6 +45,7 @@ Never copy a PostgreSQL 16 data directory, or its seed and replay records, into 
 | `LOADTEST_*_PORT` | Each port, in place of the root's default (below). |
 | `LOADTEST_PROXY_RTT`, `LOADTEST_PG_DIRECT` | The round trip the Postgres latency proxy adds (default `1ms`), and `1` to connect Dispatch to Postgres without it. |
 | `LOADTEST_DISPATCH_ENV` | A file of `NAME=value` lines added to Dispatch's environment, so a key never reaches an argument list; its line wins over the stack's. |
+| `LOADTEST_ENVOY_RTT` | The round trip of a latency proxy between Dispatch and NATS, which `run-step.sh --envoy-rtt` sets; none by default. |
 | `LOADTEST_GOMAXPROCS` | Dispatch's `GOMAXPROCS`. Default: the server list's CPU count, else the machine's; another value beside a server list is refused. |
 | `LOADTEST_SERVER_CPUS`, `LOADTEST_GENERATOR_CPUS` | The CPU lists of the stack and of `loadgen`, as `taskset -c` reads them; the generator's may be `auto`. |
 | `LOADTEST_MAX_BUSY_BEFORE`, `LOADTEST_QUIET_WAIT` | The busiest the machine may be for a step to start (default `0.10`; `1` lets every reading through), and the seconds a step waits for it (default `900`). |
@@ -57,6 +58,8 @@ Never copy a PostgreSQL 16 data directory, or its seed and replay records, into 
 Every process listens on `127.0.0.1`.
 A hash of the root's physical path picks its block of ports below the machine's ephemeral range, so two roots on one machine almost always differ, and no outgoing connection takes a stack port before its process binds it.
 `start` refuses a port another process holds; `setup` records the ports in `$LOADTEST_ROOT/stack.json`, and `stack.sh status` prints them.
+NATS asks each process for a login: `calloutd` admits the services by their token files and `loadgen` signs in with a key, all under `$LOADTEST_ROOT/nats-login`.
+Dispatch reads sessions and sends to them at the listener's endpoints on NATS, and asks the role service who holds a role.
 Every stack process starts under `env -i`, so the caller's `DISPATCH_URL`, `ENVOY_URL`, `AWS_*` and `HOME` never reach it; its `HOME` is `$LOADTEST_ROOT/home`, which keeps Dispatch's signing key across steps.
 
 ## Run a step
@@ -92,6 +95,8 @@ A step of a series skips steps 1 to 3.
 
 Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this checkout and name the other Dispatch in `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT`.
 Each build must serve the `/api/v2` routes that the run sends, since `loadgen` calls an old address only for the issue list's `/api/v1` forms, for the event stream of a build with no `GET /ws/live`, and in `replay-seed`.
+A build that still reads `ENVOY_URL` gets the listener's address and shared token beside its NATS settings, with `DISPATCH_SESSION_DELIVERY=envoy` and `DISPATCH_ROLE_DELIVERY=service`; `setup` records which build that is (`listener_http`).
+One that does not know `DISPATCH_SESSION_DELIVERY` reads its sessions at the listener's HTTP address, but the listener refuses its messages to sessions, so compare its reads alone.
 `stack.sh seed` builds nothing, so `setup` with the seeding checkout comes first.
 
 Dispatch no longer runs ten one-time fills of earlier releases.
@@ -294,18 +299,20 @@ With `-margin` it decides nothing, and exits 5, where the head lies within that 
 - `loadgen accesslog` reports each route against what the generator offered; `-judge` holds each to p95 ≤ 300 ms, p99 ≤ 1,000 ms, one 5xx in 1,000 and 95% of its offer completed, and fails a route that served nothing or refused a request.
   `-v1-forms` judges a mix of `whole` lines rule by rule.
 
-### The probe and the roster front
+### The probe and the roster
 
 `--probe` runs `loadgen probe` on the copy the step will measure: one write of each kind the mix weighs, each of which must commit a marked event, and one read with each identity; a failure refuses the step.
 It needs the `tokens.json` the `--corpus` seeds mint.
 
-`loadgen roster-front` stands between Dispatch and the listener and pads the session list with copies of [testdata/rosterfront/sessions.json](testdata/rosterfront/sessions.json), so the agents lists read a large roster without as many JetStream consumers; Dispatch reaches it through an `ENVOY_URL` line of `LOADTEST_DISPATCH_ENV`.
+`stack.sh loadgen roster -sessions N` keeps N synthetic sessions in the presence bucket, which the agents lists read, so they read a large roster without as many JetStream consumers.
+Each is a copy of a record of [testdata/roster/presence.json](testdata/roster/presence.json) under its own id, and is written again every 90 seconds until the command stops, so every one of them is live.
+It writes on through the reset of a step, which gives NATS a fresh store: the roster is whole again about 90 seconds after NATS is back.
 
 ### Steps in a Kubernetes Job
 
 Runs too large for an issue pod run in a Job on the build cluster, from a pushed commit of the public repository:
 
-- `job/lists-job.yaml` runs `job/lists-run.sh`: the ten-times corpus, the roster front at 22,890 sessions, a probed step of [routes-INFRA-7293.txt](routes-INFRA-7293.txt), and `loadgen accesslog -judge`.
+- `job/lists-job.yaml` runs `job/lists-run.sh`: the ten-times corpus, a roster of 22,890 sessions, a probed step of [routes-INFRA-7293.txt](routes-INFRA-7293.txt), and `loadgen accesslog -judge`.
   It exits 0 when every route meets the limits, 3 when one does not, 4 when the step was set aside or the harness or its log collection failed.
 
 - `job/issue-list-job.yaml` runs `job/issue-list-run.sh` in one mode a run: the issue list's load at the base or the head, its lists at ten times the data, its query plans and its other heavy checks; `job/v2-tenfold-start-state.sh` is a `--before-window` script.

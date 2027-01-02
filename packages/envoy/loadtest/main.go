@@ -29,7 +29,7 @@ func init() {
 		{
 			name:        "proxy",
 			synopsis:    "[flags]",
-			description: "TCP latency proxy (toward Postgres, or toward the listener for --envoy-rtt)",
+			description: "TCP latency proxy (toward Postgres, or toward NATS for --envoy-rtt)",
 			run:         runProxy,
 		},
 		{
@@ -95,12 +95,12 @@ func init() {
 			run: runProbe,
 		},
 		{
-			name:     "roster-front",
+			name:     "roster",
 			synopsis: "[flags]",
-			description: "the front of the stack's listener that pads GET /v1/sessions with synthetic\n" +
-				"sessions up to -pad, each with a heartbeat every 90 s, and passes every other\n" +
-				"request through",
-			run: runRosterFront,
+			description: "synthetic sessions in the stack's presence bucket, which Dispatch's agents lists\n" +
+				"read: it writes the presence of each of -sessions sessions again every 90 s\n" +
+				"until it is stopped",
+			run: runRoster,
 		},
 		{
 			name:     "accesslog",

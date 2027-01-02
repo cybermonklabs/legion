@@ -27,7 +27,6 @@ import (
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func issuesJSON(keys ...string) string {
@@ -362,7 +361,7 @@ func TestTheV1TenfoldMixReadsEachListAsOftenAsItsSizeAsks(t *testing.T) {
 // TestTheV1TenfoldCountsCountWhatTheFormsList runs routes-INFRA-7548-v1-tenfold.counts.sql over
 // Tenth's corpus, its variables as the Job's v1_counts sets them. It answers one row for each form
 // of the mix and no other but its checks, which are 0; and a Dispatch built from this tree, read by
-// the load client as the load reads it, answers each form whole with as many issues. Its listener
+// the load client as the load reads it, answers each form whole with as many issues. Envoy
 // lists one session, which one open issue is routed to. It is none of the corpus's sessions, since a
 // session that acted in the private project is hidden from a person's own token, and it acted in a
 // public project, so each reader of the mix sees it. One project is private, as in Tenfold's seed
@@ -393,14 +392,6 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, "insert into session_projects (session_id, project_key) values ($1, $2)", reached, corpus.LargestProject); err != nil {
 		t.Fatal(err)
 	}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
-		}
-		_ = json.NewEncoder(w).Encode([]listenerwire.SessionInfo{{SessionID: reached, State: listenerwire.SessionLive, LastSeen: time.Now().UnixMilli()}})
-	}))
-	t.Cleanup(listener.Close)
 	mix, err := loadRouteMix(issueListV1TenfoldMixName)
 	if err != nil {
 		t.Fatal(err)
@@ -484,7 +475,7 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 		}
 	}
 
-	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString(), "ENVOY_URL="+listener.URL), issueListAgentToken, 4)
+	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString(), startSessionsOnNATS(t, reached)...), issueListAgentToken, 4)
 	tokens, err := mintTokens(ctx, a)
 	if err != nil {
 		t.Fatal(err)

@@ -526,7 +526,7 @@ end $$
 SQL
   )
   sql "$db" "$legacy_names" >/dev/null
-  stop_one nats
+  stop_nats
   start_nats
   start_listener
   trap 'stop_one dispatch' EXIT
@@ -625,7 +625,7 @@ cmd_reset_replay() {
     '{template: $template, key: $key, seed_dump_sha256: $seed, checksum: $checksum, migration: $migration,
       prepared: $prepared[0], backfill_empty: ($owed == 0), reset_at: $at}' >"$last"
   note "database dispatch from $db: checksum $(jq -c .checksum "$last"), block index owes $owed"
-  stop_one nats
+  stop_nats
   start_nats
   start_listener
   start_dispatch "$log"

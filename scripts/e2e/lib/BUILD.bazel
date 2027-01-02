@@ -904,7 +904,7 @@ filegroup(
 filegroup(
     name = "reads_envoy_loadtest",
     srcs = [
-        "nats-server.sh",
+        "nats-login.sh",
         "proof-wait.sh",
     ],
     visibility = ["//packages/envoy/loadtest:__pkg__"],

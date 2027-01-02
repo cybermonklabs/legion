@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
 # stack.sh: the load test's local stack (README.md): owned native PostgreSQL 18 with vector,
-# btree_gin and pg_textsearch 1.5.1, the 1 ms latency proxy toward it, nats-server with JetStream,
-# the Envoy listener and Dispatch, all state kept under LOADTEST_ROOT.
+# btree_gin and pg_textsearch 1.5.1, the 1 ms latency proxy toward it, NATS with JetStream behind a
+# login (natsd and calloutd), the Envoy listener, the role service and Dispatch, all state kept under
+# LOADTEST_ROOT.
 #
 #   stack.sh -h | --help    print this help; it reads and writes nothing of LOADTEST_ROOT.
-#   stack.sh setup          build envoy-dispatch, envoy-listener, dev-oidc-issuer, fixturebuckets,
-#                           loadgen and dispatch-seed-harness (cmd/dispatch-seed, which seed
-#                           --asks-census runs) into $LOADTEST_ROOT/bin, build nats-server (the version
-#                           packages/envoy/go.mod pins), select an installed PostgreSQL 18, initdb,
+#   stack.sh setup          build envoy-dispatch, envoy-listener, envoy-role-service, calloutd,
+#                           fixturebuckets, loadgen and dispatch-seed-harness (cmd/dispatch-seed,
+#                           which seed --asks-census runs) into $LOADTEST_ROOT/bin, build natsd (the
+#                           nats-server that packages/envoy/go.mod pins, which writes the
+#                           configuration of its own login), select an installed PostgreSQL 18, initdb,
 #                           write stack.json. Idempotent: a rerun rebuilds incrementally.
 #                           Writes bin/envoy-dispatch.json, the build's record (below). envoy-dispatch
 #                           alone comes from LOADTEST_DISPATCH_SRC's checkout, or, with
 #                           LOADTEST_DISPATCH_COMMIT=<rev>, from that commit of LOADTEST_SRC (a rev
 #                           that names no commit is refused before any build; the commit wins over
 #                           the checkout).
-#   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
-#                           kept); refuses a port another process holds, naming it when this PID
-#                           namespace can see it. Postgres starts with pg_textsearch preloaded, its
+#   stack.sh start          start Postgres, the proxy, NATS, calloutd, the listener and the role
+#                           service (one already running is kept); refuses a port another process
+#                           holds, naming it when this PID namespace can see it. Postgres starts with
+#                           pg_textsearch preloaded, its
 #                           segment compression off, max_locks_per_transaction = 64, and
 #                           log_parameter_max_length = 0 in postgresql.conf, so that a logged
 #                           statement carries no parameter values; one already running with another
@@ -88,10 +91,10 @@
 #                           create the pg_stat_statements extension in dispatch, reset its counters,
 #                           or print its dispatch database rows as CSV. Start Postgres with
 #                           LOADTEST_PG_STAT_STATEMENTS=1 before using these commands.
-#   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, issuer, nats, proxy and postgres (or
-#                           the named ones).
-#   stack.sh status         the stack's ports and the stack.json that records them; each process but
-#                           issuer: pid, alive, port.
+#   stack.sh stop [NAME...] stop dispatch, envoy_proxy, role_service, listener, calloutd, nats, proxy
+#                           and postgres (or the named ones).
+#   stack.sh status         the stack's ports and the stack.json that records them; each process: pid,
+#                           alive, port.
 #   stack.sh build-info     print the Dispatch checkout's commit and whether its tree has uncommitted
 #                           changes ("<commit> <true|false>"; run-step.sh records them in meta.json).
 #   stack.sh loadgen ARGS   become $LOADTEST_ROOT/bin/loadgen under the stack's environment, from the
@@ -156,8 +159,9 @@
 # which serves pprof on LOADTEST_DISPATCH_PPROF_PORT. Every
 # Dispatch binary has a <binary>.json beside it: dispatch_commit, dispatch_tree, dispatch_src (the
 # packages/envoy tree it was built from), build_dirty, patch, patch_sha256, dispatch_pprof_overlay,
-# dispatch_binary_sha256, go_version, newest_migration and migrations (every version in that tree,
-# or that a baseline of it covers).
+# dispatch_binary_sha256, go_version, newest_migration, migrations (every version in that tree,
+# or that a baseline of it covers), migrate_step, and listener_http: whether that tree reads
+# ENVOY_URL, so that its Dispatch gets the listener's HTTP address and shared token too.
 # No seed is made or reused while bin/envoy-dispatch.json holds a dispatch_binary_sha256 other than
 # bin/envoy-dispatch's; stack.sh setup writes both again.
 #
@@ -165,11 +169,11 @@
 # checkout holding this script); LOADTEST_DISPATCH_SRC (default LOADTEST_SRC: the checkout
 # envoy-dispatch is built from); the ports, which follow LOADTEST_ROOT (common.sh: the root's block
 # k of the path's sha256 modulo 200 gives postgres B+10k, proxy B+1+10k, nats B+2+10k,
-# nats_monitor B+3+10k, listener B+4+10k, dispatch B+5+10k, pprof B+6+10k (B+7+10k stays unused),
+# nats_monitor B+3+10k, listener B+4+10k, dispatch B+5+10k, pprof B+6+10k, role_service B+7+10k,
 # proxy_stats B+8+10k, envoy_proxy B+9+10k, where B is 10000 unless the ephemeral range,
 # ip_local_port_range, starts below 12000, and then the 2000 ports just below it, so no stack port
 # is inside that range; setup refuses when no 2000 ports fit below it above 1023), so two roots on
-# one machine hold the same 9 ports about 1 pair in 200 and otherwise none, and a collision is
+# one machine hold the same 10 ports about 1 pair in 200 and otherwise none, and a collision is
 # refused by start, not shared; setup moves a port stack.json recorded inside the machine's
 # ephemeral range to the root's default and refuses one a LOADTEST_*_PORT sets inside it
 # (common.sh: check_ephemeral_ports), which an outbound connection would take from the stack, and
@@ -198,8 +202,8 @@
 # /healthz (default 120): a database whose rows were written by SQL rather than by Dispatch holds
 # rows written before this release, which Dispatch's boot states before it listens, so at the
 # continuation cost run's 178,440 issues the boot takes longer than 120 s;
-# LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
-# (envoy_proxy) in front of the listener;
+# LOADTEST_ENVOY_RTT=<duration> starts Dispatch with a latency proxy (envoy_proxy) between it and
+# NATS, so each question to the listener or the role service and each event crosses it;
 # LOADTEST_DISPATCH_COMMIT (setup, above); LOADTEST_GOMAXPROCS, Dispatch's GOMAXPROCS (default: the
 # number of CPUs in LOADTEST_SERVER_CPUS when it is set, else nproc; common.sh gomaxprocs);
 # LOADTEST_REPLAY_ISSUE, the issue the replay's parts are file artifacts of (replay-get, above);
@@ -267,18 +271,18 @@ POSTGRES_BINARY=$(
   readlink -f -- "$bin/postgres" 2>/dev/null || printf '%s/postgres\n' "$bin"
 )
 SEED_META=$ROOT/seed.meta.json
+NATS_SEED=$ROOT/nats-login/static.seed
 STACK_HOME=$ROOT/home
 PPROF_OVERLAY=$here/zz_loadtest_pprof.go.txt
 DISPATCH_BINARIES=("$BIN/envoy-dispatch" "$BIN/dispatch-seed" "$BIN/dispatch-seed-stock")
-PROCESSES=(dispatch envoy_proxy listener issuer nats proxy postgres)
-ISSUER_TOKEN_FILE=$RUN/dispatch-listener-token
-START_ORDER=(postgres proxy nats listener envoy_proxy dispatch)
+PROCESSES=(dispatch envoy_proxy role_service listener calloutd nats proxy postgres)
+START_ORDER=(postgres proxy nats calloutd listener role_service envoy_proxy dispatch)
 
 # shellcheck source=packages/envoy/loadtest/replay.sh
 # shellcheck disable=SC1091
 source "$here/replay.sh"
-# shellcheck source=scripts/e2e/lib/nats-server.sh
-source "$here/../../../scripts/e2e/lib/nats-server.sh"
+# shellcheck source=scripts/e2e/lib/nats-login.sh
+source "$here/../../../scripts/e2e/lib/nats-login.sh"
 
 base_env=(
   "PATH=/usr/local/bin:/usr/bin:/bin"
@@ -334,6 +338,7 @@ loadgen_env() {
   local path="$BIN:/usr/local/bin:/usr/bin:/bin"
   [ -n "$gobin" ] && path="$(dirname -- "$gobin"):$path"
   printf '%s\n' "${base_env[@]:1}" "PATH=$path" "LOADTEST_ROOT=$ROOT" "LOADTEST_STACK_SH=$here/stack.sh"
+  [ ! -s "$NATS_SEED" ] || printf '%s\n' "NATS_NKEY_SEED_FILE=$NATS_SEED"
   [ -z "${LOADTEST_LOCK_TOKEN:-}" ] || printf '%s\n' "LOADTEST_LOCK_TOKEN=$LOADTEST_LOCK_TOKEN"
   [ -z "${LOADTEST_NO_RESUME:-}" ] || printf '%s\n' "LOADTEST_NO_RESUME=$LOADTEST_NO_RESUME"
   [ -z "${LOADTEST_LISTENER_CENSUS:-}" ] || printf '%s\n' "LOADTEST_LISTENER_CENSUS=$LOADTEST_LISTENER_CENSUS"
@@ -413,7 +418,7 @@ write_stack_json() {
       jq -n --arg name "loadtest-$(random_hex 4)" --arg root "$ROOT" \
         --arg dt "$(random_hex 24)" --arg lt "$(random_hex 24)" --argjson ports "$ports" \
         '{name: $name, root: $root, dispatch_token: $dt, listener_token: $lt, ports: $ports,
-          pids: {postgres: 0, proxy: 0, nats: 0, listener: 0, envoy_proxy: 0, dispatch: 0}, pg_direct: false}' >"$STACK"
+          pids: {postgres: 0, proxy: 0, nats: 0, calloutd: 0, listener: 0, role_service: 0, envoy_proxy: 0, dispatch: 0}, pg_direct: false}' >"$STACK"
     )
     note "wrote $STACK (stack $(stack_name), ports $(jq -c .ports "$STACK"))"
     return
@@ -474,9 +479,10 @@ binary_of() {
   case $1 in
     postgres) printf '%s\n' "$POSTGRES_BINARY" ;;
     proxy | envoy_proxy) printf '%s\n' "$BIN/loadgen" ;;
-    nats) printf '%s\n' "$BIN/nats-server" ;;
+    nats) printf '%s\n' "$BIN/natsd" ;;
+    calloutd) printf '%s\n' "$BIN/calloutd" ;;
+    role_service) printf '%s\n' "$BIN/envoy-role-service" ;;
     listener) printf '%s\n' "$BIN/envoy-listener" ;;
-    issuer) printf '%s\n' "$BIN/dev-oidc-issuer" ;;
     dispatch) printf '%s\n' "${DISPATCH_BINARIES[@]}" ;;
   esac
 }
@@ -684,6 +690,7 @@ ports_of() {
     proxy) printf '%s\n' proxy proxy_stats ;;
     nats) printf '%s\n' nats nats_monitor ;;
     dispatch) printf '%s\n' dispatch pprof ;;
+    calloutd) ;;
     *) printf '%s\n' "$1" ;;
   esac
 }
@@ -762,21 +769,46 @@ nats_named() {
   [ "$(curl -fsS --max-time 2 "http://127.0.0.1:$(port nats_monitor)/varz" | jq -r .server_name)" = "$(stack_name)" ]
 }
 
+nats_login() { work=$ROOT nats_login_prepare "$(stack_name)" || die "could not make the sign-ins of the stack's NATS under $ROOT/nats-login"; }
+
+calloutd_ready() { grep -qF 'calloutd: ready' "$LOGS/calloutd.out"; }
+
+start_calloutd() {
+  running calloutd && return 0
+  local log=$LOGS/calloutd.out
+  spawn calloutd "$log" base_env "$BIN/calloutd" -nats "nats://127.0.0.1:$(port nats)" "${nats_login_calloutd_args[@]}"
+  wait_for "calloutd to answer sign-ins" 60 calloutd "$log" calloutd_ready
+  set_pid calloutd "$(pid_of calloutd)"
+  note "calloutd pid $(pid_of calloutd), which answers the sign-ins at NATS"
+}
+
+stop_nats() {
+  stop_one role_service
+  stop_one calloutd
+  stop_one nats
+}
+
 start_nats() {
-  running nats && return 0
+  nats_login
+  if running nats; then
+    start_calloutd
+    return
+  fi
   check_port nats nats
   check_port nats nats_monitor
   [ -x "$BIN/fixturebuckets" ] || die "no fixturebuckets binary at $BIN/fixturebuckets; run stack.sh setup first"
   local store=$ROOT/nats/store log=$LOGS/nats.out
   rm -rf -- "$store"
   mkdir -p -- "$store"
-  spawn nats "$log" base_env "$BIN/nats-server" -js -a 127.0.0.1 -p "$(port nats)" -n "$(stack_name)" \
-    -m "$(port nats_monitor)" -sd "$store"
+  spawn nats "$log" base_env "$BIN/natsd" -js -a 127.0.0.1 -p "$(port nats)" -n "$(stack_name)" \
+    -m "$(port nats_monitor)" -sd "$store" "${nats_login_natsd_args[@]}"
   wait_for "NATS /varz to name the stack" 30 nats "$log" nats_named
   set_pid nats "$(pid_of nats)"
   note "nats pid $(pid_of nats) on 127.0.0.1:$(port nats), monitor $(port nats_monitor), store $store"
-  "$BIN/fixturebuckets" -url "nats://127.0.0.1:$(port nats)" >"$LOGS/fixturebuckets.out" 2>&1 ||
+  FIXTUREBUCKETS_NKEY_SEED_FILE=$NATS_SEED "$BIN/fixturebuckets" -url "nats://127.0.0.1:$(port nats)" \
+    -dispatch-endpoints -role-stores >"$LOGS/fixturebuckets.out" 2>&1 ||
     die "fixturebuckets could not provision NATS on 127.0.0.1:$(port nats); see $LOGS/fixturebuckets.out"
+  start_calloutd
 }
 
 listener_up() {
@@ -784,34 +816,45 @@ listener_up() {
     curl -fsS --max-time 2 -H @- "http://127.0.0.1:$(port listener)/v1/sessions"
 }
 
-ISSUER_AUDIENCE=envoy-listener-loadtest
-ISSUER_PRINCIPAL=system:serviceaccount:loadtest:dispatch
-issuer_url() { grep -o 'issuer listening url=[^ ]*' "$LOGS/issuer.out" | tail -n1 | cut -d= -f2-; }
+listener_takes_roles() {
+  curl -fsS --max-time 2 "http://127.0.0.1:$(port listener)/metrics" | grep -x 'envoy_listener_role_pass_subscribed 1'
+}
+
 start_listener() {
-  running listener && return 0
-  check_port listener listener
+  nats_login
+  if ! running listener; then
+    check_port listener listener
+    local log=$LOGS/listener.out
+    # shellcheck disable=SC2034
+    local listener_env=("${base_env[@]}"
+      "PORT=$(port listener)"
+      "ENVOY_LISTEN_HOST=127.0.0.1"
+      "NATS_URLS=nats://127.0.0.1:$(port nats)"
+      "ENVOY_API_TOKEN=$(jq -r .listener_token "$STACK")"
+      "${nats_login_listener_env[@]}")
+    spawn listener "$log" listener_env "$BIN/envoy-listener"
+    wait_for "the listener's /v1/sessions" 60 listener "$log" listener_up
+    wait_for "the listener to take the role service's messages" 60 listener "$log" listener_takes_roles
+    set_pid listener "$(pid_of listener)"
+    note "listener pid $(pid_of listener) on 127.0.0.1:$(port listener)"
+  fi
+  start_role_service
+}
+
+start_role_service() {
+  running role_service && return 0
+  check_port role_service role_service
+  local log=$LOGS/role-service.out
   # shellcheck disable=SC2034
-  local issuer_env=("${base_env[@]}")
-  stop_one issuer
-  spawn issuer "$LOGS/issuer.out" issuer_env "$BIN/dev-oidc-issuer" \
-    --token "$ISSUER_AUDIENCE=$ISSUER_PRINCIPAL=$ISSUER_TOKEN_FILE"
-  wait_for "dev-oidc-issuer to report its URL" 30 issuer "$LOGS/issuer.out" issuer_url
-  set_pid issuer "$(pid_of issuer)"
-  local log=$LOGS/listener.out
-  # shellcheck disable=SC2034
-  local listener_env=("${base_env[@]}"
-    "PORT=$(port listener)"
-    "ENVOY_LISTEN_HOST=127.0.0.1"
-    "ENVOY_MACHINE_ID=$(stack_name)"
+  local role_service_env=("${base_env[@]}"
     "NATS_URLS=nats://127.0.0.1:$(port nats)"
-    "ENVOY_API_TOKEN=$(jq -r .listener_token "$STACK")"
-    "ENVOY_OIDC_ISSUER=$(issuer_url)"
-    "ENVOY_OIDC_AUDIENCE=$ISSUER_AUDIENCE"
-    "ENVOY_DISPATCH_PRINCIPAL=$ISSUER_PRINCIPAL")
-  spawn listener "$log" listener_env "$BIN/envoy-listener"
-  wait_for "the listener's /v1/sessions" 60 listener "$log" listener_up
-  set_pid listener "$(pid_of listener)"
-  note "listener pid $(pid_of listener) on 127.0.0.1:$(port listener), Dispatch's identity from dev-oidc-issuer pid $(pid_of issuer) at $(issuer_url)"
+    "ENVOY_ROLE_LISTEN_ADDR=127.0.0.1:$(port role_service)"
+    "${nats_login_role_service_env[@]}")
+  spawn role_service "$log" role_service_env "$BIN/envoy-role-service"
+  wait_for "the role service's /readyz" 60 role_service "$log" \
+    curl -fsS --max-time 2 "http://127.0.0.1:$(port role_service)/readyz"
+  set_pid role_service "$(pid_of role_service)"
+  note "role service pid $(pid_of role_service) on 127.0.0.1:$(port role_service)"
 }
 
 dispatch_ready() {
@@ -829,10 +872,10 @@ start_envoy_proxy() {
   check_port envoy_proxy envoy_proxy
   local log=$LOGS/envoy-proxy.out
   spawn envoy_proxy "$log" base_env "$BIN/loadgen" proxy -listen "127.0.0.1:$(port envoy_proxy)" \
-    -target "127.0.0.1:$(port listener)" -rtt "$rtt"
-  wait_for "the listener's latency proxy" 30 envoy_proxy "$log" port_open "$(port envoy_proxy)"
+    -target "127.0.0.1:$(port nats)" -rtt "$rtt"
+  wait_for "the latency proxy toward NATS" 30 envoy_proxy "$log" port_open "$(port envoy_proxy)"
   set_pid envoy_proxy "$(pid_of envoy_proxy)"
-  note "envoy_proxy pid $(pid_of envoy_proxy) on 127.0.0.1:$(port envoy_proxy) toward the listener (rtt $rtt)"
+  note "envoy_proxy pid $(pid_of envoy_proxy) on 127.0.0.1:$(port envoy_proxy) toward NATS (rtt $rtt)"
 }
 
 start_dispatch() {
@@ -855,23 +898,25 @@ launch_dispatch() {
   procs=$(gomaxprocs) || exit 1
   check_port dispatch dispatch
   check_port dispatch pprof
-  local pg_port envoy_port
+  local pg_port nats_port
   pg_port=$(port proxy)
   if [ "$direct" = true ]; then
     pg_port=$(port postgres)
   else
     running proxy || die "the latency proxy is not running; stack.sh start (or LOADTEST_PG_DIRECT=1)"
   fi
-  envoy_port=$(port listener)
+  nats_port=$(port nats)
   if [ -n "$rtt" ]; then
-    running envoy_proxy || die "the listener's latency proxy (envoy_proxy) is not running"
-    envoy_port=$(port envoy_proxy)
+    running envoy_proxy || die "the latency proxy toward NATS (envoy_proxy) is not running"
+    nats_port=$(port envoy_proxy)
   fi
-  local pprof_var=DISPATCH_PPROF_PORT migrate_step=false overlay fields
+  nats_login
+  local pprof_var=DISPATCH_PPROF_PORT migrate_step=false overlay listener_http=false fields
   if [ -f "$binary.json" ]; then
     fields=$(jq -r '[(.dispatch_pprof_overlay | tostring == "true"),
-      (if has("migrate_step") then (.migrate_step == true) else "missing" end)] | @tsv' "$binary.json")
-    IFS=$'\t' read -r overlay migrate_step <<<"$fields"
+      (if has("migrate_step") then (.migrate_step == true) else "missing" end),
+      (.listener_http == true)] | @tsv' "$binary.json")
+    IFS=$'\t' read -r overlay migrate_step listener_http <<<"$fields"
     [ "$overlay" != true ] || pprof_var=LOADTEST_DISPATCH_PPROF_PORT
     if [ "$migrate_step" = missing ]; then
       note "$binary.json has no migrate_step key; using legacy startup. stack.sh setup writes the migrate_step key"
@@ -892,11 +937,13 @@ launch_dispatch() {
     "DISPATCH_WEB_DIST=$webdist"
     "$pprof_var=$(port pprof)"
     "GOMAXPROCS=$procs"
-    "NATS_URLS=nats://127.0.0.1:$(port nats)"
-    "ENVOY_MACHINE_ID=$(stack_name)"
-    "ENVOY_URL=http://127.0.0.1:$envoy_port"
+    "NATS_URLS=nats://127.0.0.1:$nats_port"
+    "${nats_login_dispatch_env[@]}")
+  [ "$listener_http" != true ] || dispatch_env+=(
+    "ENVOY_URL=http://127.0.0.1:$(port listener)"
     "ENVOY_TOKEN=$(jq -r .listener_token "$STACK")"
-    "ENVOY_ACCOUNT_TOKEN_FILE=$ISSUER_TOKEN_FILE")
+    DISPATCH_SESSION_DELIVERY=envoy
+    DISPATCH_ROLE_DELIVERY=service)
   if [ -n "$env_file" ]; then
     [ -r "$env_file" ] || die "LOADTEST_DISPATCH_ENV=$env_file is not readable"
     local line
@@ -938,7 +985,7 @@ launch_dispatch() {
   if [ "$migrate_step" = true ]; then
     note "Dispatch /healthz reported ok and NATS"
   fi
-  note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), postgres via port $pg_port, listener via port $envoy_port; log $log"
+  note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), postgres via port $pg_port, NATS via port $nats_port; log $log"
 }
 
 
@@ -958,7 +1005,8 @@ migration_versions() {
 }
 
 write_build_json() {
-  local binary=$1 dir=$2 migrate_step=false table=$2/cmd/dispatch/subcommands.go
+  local binary=$1 dir=$2 migrate_step=false listener_http=false table=$2/cmd/dispatch/subcommands.go
+  ! grep -rqs --include='*.go' --exclude='*_test.go' '"ENVOY_URL"' "$dir/cmd/dispatch" || listener_http=true
   if [ -f "$table" ] && awk '
     /^var subcommands = / { in_table = 1; next }
     in_table && /^}/ { exit }
@@ -971,12 +1019,12 @@ write_build_json() {
     --argjson overlay "$8" --arg binary_sha "$(sha256_of "$binary")" --arg src "$dir" \
     --arg go "$(go version "$binary" | awk '{ print $NF }')" --argjson migration "$(newest_migration "$dir")" \
     --argjson migrations "$(migration_versions "$dir")" \
-    --argjson migrate_step "$migrate_step" \
+    --argjson migrate_step "$migrate_step" --argjson listener_http "$listener_http" \
     'def orNull: if . == "" then null else . end;
      {dispatch_commit: $commit, dispatch_tree: ($tree | orNull), dispatch_src: $src, build_dirty: $dirty,
       patch: ($patch | orNull), patch_sha256: ($patch_sha | orNull), dispatch_pprof_overlay: $overlay,
       dispatch_binary_sha256: $binary_sha, go_version: $go, newest_migration: $migration,
-      migrations: $migrations, migrate_step: $migrate_step}' >"$binary.json"
+      migrations: $migrations, migrate_step: $migrate_step, listener_http: $listener_http}' >"$binary.json"
 }
 
 build_dispatch_at() {
@@ -1065,10 +1113,11 @@ cmd_setup() {
     note "building envoy-dispatch from $DISPATCH_SRC/packages/envoy into $BIN"
     (cd -- "$DISPATCH_SRC/packages/envoy" && go build -o "$BIN/envoy-dispatch" ./cmd/dispatch)
   fi
-  note "building envoy-listener, dev-oidc-issuer, fixturebuckets, loadgen and dispatch-seed-harness from $ENVOY_SRC into $BIN"
+  note "building envoy-listener, envoy-role-service, calloutd, fixturebuckets, loadgen and dispatch-seed-harness from $ENVOY_SRC into $BIN"
   (cd -- "$ENVOY_SRC" &&
     go build -o "$BIN/envoy-listener" ./cmd/listener &&
-    go build -o "$BIN/dev-oidc-issuer" ./cmd/dev-oidc-issuer &&
+    go build -o "$BIN/envoy-role-service" ./cmd/role-service &&
+    go build -o "$BIN/calloutd" ./internal/testnats/cmd/calloutd &&
     go build $(scripts/nats-server-stamp.sh) -o "$BIN/fixturebuckets" ./internal/testnats/cmd/fixturebuckets &&
     go build -o "$BIN/loadgen" ./loadtest &&
     go build -o "$BIN/dispatch-seed-harness" ./cmd/dispatch-seed)
@@ -1083,9 +1132,10 @@ cmd_setup() {
   nats_version=$(GOWORK=off go -C "$ENVOY_SRC" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
     die "go list could not read the nats-server version the module at $ENVOY_SRC links"
   [ -n "$nats_version" ] || die "the module at $ENVOY_SRC links no pinned github.com/nats-io/nats-server/v2"
-  note "building nats-server $nats_version, the module at $ENVOY_SRC links, into $BIN"
-  build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version, the module at $ENVOY_SRC links, did not build"
-  note "$("$BIN/nats-server" --version)"
+  note "building natsd, nats-server $nats_version of the module at $ENVOY_SRC, into $BIN"
+  (cd -- "$ENVOY_SRC" && GOWORK=off go build $(scripts/nats-server-stamp.sh) -o "$BIN/natsd" ./internal/testnats/cmd/natsd) ||
+    die "natsd, with nats-server $nats_version of the module at $ENVOY_SRC, did not build"
+  note "$("$BIN/natsd" -v)"
 
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
     note "initdb $PGDATA (libc locale $PG_LOCALE)"
@@ -1454,7 +1504,7 @@ cmd_reset() {
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres 'create database dispatch template dispatch_seed' >/dev/null
   install_commit_trigger dispatch
-  stop_one nats
+  stop_nats
   start_nats
   start_listener
   start_dispatch "$log"

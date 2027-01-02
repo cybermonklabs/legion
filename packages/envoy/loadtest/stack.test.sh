@@ -2,7 +2,7 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 
-cases=(migrate-step historical retired-metrics record-without-key no-metadata migrate-fails readyz-timeout record-readers
+cases=(migrate-step listener-http envoy-rtt historical retired-metrics record-without-key no-metadata migrate-fails readyz-timeout record-readers
   replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse
   postgres-locks pg-statements step-name nats-module help)
 case ${1:-} in
@@ -122,8 +122,8 @@ case_migrate_step() (
     'DISPATCH_AGENT_TOKEN="agent-token"' "DISPATCH_WEB_DIST=\"$ROOT/webdist\"" \
     'DISPATCH_IDENTITY="header:X-Dispatch-User"' 'DISPATCH_IDENTITY_HEADER_TRUSTED="1"' \
     'DISPATCH_PORT="10003"' 'DISPATCH_SERVER_URL="http://127.0.0.1:10003"' \
-    'NATS_URLS="nats://127.0.0.1:10006"' 'ENVOY_MACHINE_ID="loadtest-test"' 'ENVOY_URL="http://127.0.0.1:10007"' \
-    'ENVOY_TOKEN="listener-token"' "ENVOY_ACCOUNT_TOKEN_FILE=\"$RUN/dispatch-listener-token\"" \
+    'NATS_URLS="nats://127.0.0.1:10006"' 'ENVOY_MACHINE_ID="loadtest-test"' \
+    "NATS_SERVICE_TOKEN_FILE=\"$ROOT/nats-login/tokens/system:serviceaccount:e2e:dispatch\"" \
     'SET_BY_STACK_TEST="from-file"'; do
     if ! grep -qxF "declare -x $pair" "$ROOT/migrate.env" || ! grep -qxF "declare -x $pair" "$ROOT/launch.env"; then
       fail "migration and server did not receive $pair"
@@ -131,10 +131,36 @@ case_migrate_step() (
   done
   ! grep -q '^declare -x DISPATCH_METRICS_ADDR=' "$ROOT/migrate.env" "$ROOT/launch.env" ||
     fail 'migrate-capable builds received the legacy metrics setting'
+  ! grep -Eq '^declare -x (ENVOY_(URL|TOKEN|ACCOUNT_TOKEN_FILE)|DISPATCH_(SESSION|ROLE)_DELIVERY)=' "$ROOT/migrate.env" "$ROOT/launch.env" ||
+    fail 'a build that asks the listener over NATS alone received a setting of its HTTP'
   [[ $(<"$LOGS/dispatch.log") == $'migration output\nserver output' ]] || fail 'launch did not preserve migration output'
   launch_dispatch "$LOGS/dispatch.log" false '' "$BIN/envoy-dispatch" dispatch 120 --append
   [[ $(<"$LOGS/dispatch.log") == $'migration output\nserver output\nmigration output\nserver output' ]] ||
     fail 'restart did not append both migration and serving output'
+)
+
+case_listener_http() (
+  rig listener-http
+  mkdir -p -- "$ROOT/tree/cmd/dispatch"
+  printf 'package main\n\nconst envoyURL = "ENVOY_URL"\n' >"$ROOT/tree/cmd/dispatch/settings_test.go"
+  write_fixture_record "$BIN/envoy-dispatch" '{"migrate", migrateCommand},'
+  jq -e '.listener_http == false' "$BIN/envoy-dispatch.json" >/dev/null || fail 'the writer took a test file for a read of ENVOY_URL'
+  printf 'package main\n\nconst envoyURL = "ENVOY_URL"\n' >"$ROOT/tree/cmd/dispatch/settings.go"
+  write_fixture_record "$BIN/envoy-dispatch" '{"migrate", migrateCommand},'
+  jq -e '.listener_http == true' "$BIN/envoy-dispatch.json" >/dev/null || fail 'the writer did not record listener_http=true for a build that reads ENVOY_URL'
+  launch
+  for pair in 'ENVOY_URL="http://127.0.0.1:10007"' 'ENVOY_TOKEN="listener-token"' \
+    'DISPATCH_SESSION_DELIVERY="envoy"' 'DISPATCH_ROLE_DELIVERY="service"' 'NATS_URLS="nats://127.0.0.1:10006"'; do
+    grep -qxF "declare -x $pair" "$ROOT/launch.env" || fail "a build that reads ENVOY_URL did not receive $pair"
+  done
+)
+
+case_envoy_rtt() (
+  rig envoy-rtt
+  printf '2\n' >"$ROOT/help-exit"
+  write_fixture_record "$BIN/envoy-dispatch" '{"migrate", migrateCommand},'
+  launch_dispatch "$LOGS/dispatch.log" false 200ms "$BIN/envoy-dispatch" dispatch 120
+  grep -qxF 'declare -x NATS_URLS="nats://127.0.0.1:10008"' "$ROOT/launch.env" || fail 'Dispatch does not reach NATS through the latency proxy'
 )
 
 write_fixture_record() {
@@ -304,7 +330,7 @@ if [ "${1:-}" = --version ]; then echo 'psql (PostgreSQL) 18.6'; else cat "$(dir
 BASH
   chmod +x -- "$PGBIN/psql"
   chmod +x -- "$ROOT/lib/stack.sh" "$PGBIN/postgres" "$PGBIN/pg_dump"
-  cp -p -- "$BIN/envoy-dispatch" "$BIN/nats-server"
+  cp -p -- "$BIN/envoy-dispatch" "$BIN/natsd"
   cp -p -- "$BIN/envoy-dispatch" "$BIN/envoy-listener"
   cp -p -- "$BIN/envoy-dispatch" "$BIN/loadgen"
   build_commit() { echo checkout; }
@@ -389,7 +415,7 @@ case_nats_module() (
   unset LOADTEST_DISPATCH_COMMIT
   unset LOADTEST_DISPATCH_ENV LOADTEST_PG_DIRECT LOADTEST_ENVOY_RTT LOADTEST_SERVER_CPUS LOADTEST_DIE_FILE
   unset LOADTEST_PG_PORT LOADTEST_PROXY_PORT LOADTEST_PROXY_STATS_PORT LOADTEST_NATS_PORT LOADTEST_NATS_MONITOR_PORT
-  unset LOADTEST_LISTENER_PORT LOADTEST_DISPATCH_PORT LOADTEST_PPROF_PORT LOADTEST_METRICS_PORT LOADTEST_ENVOY_PROXY_PORT
+  unset LOADTEST_LISTENER_PORT LOADTEST_ROLE_SERVICE_PORT LOADTEST_DISPATCH_PORT LOADTEST_PPROF_PORT LOADTEST_METRICS_PORT LOADTEST_ENVOY_PROXY_PORT
   export LOADTEST_PORT_RANGE_FILE=$repo/ephemeral-ports
   printf '32768 60999\n' >"$LOADTEST_PORT_RANGE_FILE"
   case $layout in
@@ -420,16 +446,21 @@ EOF
     *) fail "unknown NATS fixture layout: $layout" ;;
   esac
   printf 'module github.com/nats-io/nats-server/v2\n\ngo 1.21\n' >"$repo/natssrc/go.mod"
-  cat >"$repo/natssrc/main.go" <<'EOF'
-package main
-
-func main() { println("fixture nats-server v2.15.4") }
-EOF
+  mkdir -p "$repo/natssrc/server"
+  printf 'package server\n\nconst VERSION = "2.15.4"\n' >"$repo/natssrc/server/const.go"
   local package
-  for package in cmd/dispatch cmd/dispatch-seed cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
+  for package in cmd/dispatch cmd/dispatch-seed cmd/listener cmd/role-service internal/testnats/cmd/calloutd internal/testnats/cmd/fixturebuckets loadtest; do
     mkdir -p "$repo/packages/envoy/$package"
     printf 'package main\n\nfunc main() {}\n' >"$repo/packages/envoy/$package/main.go"
   done
+  mkdir -p "$repo/packages/envoy/internal/testnats/cmd/natsd"
+  cat >"$repo/packages/envoy/internal/testnats/cmd/natsd/main.go" <<'EOF'
+package main
+
+import "github.com/nats-io/nats-server/v2/server"
+
+func main() { println("fixture nats-server v" + server.VERSION) }
+EOF
   printf 'package main\n\nvar subcommands = []string{}\n' >"$repo/packages/envoy/cmd/dispatch/subcommands.go"
   : >"$repo/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
   printf '#!/usr/bin/env bash\nprintf "postgres (PostgreSQL) 18.6\\n"\n' >"$repo/pgbin/postgres"
@@ -444,7 +475,7 @@ EOF
   module_file=$(GOWORK=off "$real_go" -C "$ENVOY_SRC" env GOMOD)
   checksum=$(sha256sum <"$module_file")
   cmd_setup
-  [[ $("$BIN/nats-server" --version 2>&1) == 'fixture nats-server v2.15.4' ]] ||
+  [[ $("$BIN/natsd" -v 2>&1) == 'fixture nats-server v2.15.4' ]] ||
     fail "$layout setup did not build the NATS version its module selects"
   [[ $(sha256sum <"$module_file") == "$checksum" ]] || fail "$layout setup changed module metadata"
 )
@@ -459,7 +490,7 @@ case_replay_reuse() (
   fixture_migration=$(jq -r .newest_migration "$record")
   fixture_ledger=$(jq -c .migrations "$record")
   mkdir -p -- "$dbs" "$REPLAY_DIR"
-  cp -p -- "$BIN/envoy-dispatch" "$BIN/nats-server"
+  cp -p -- "$BIN/envoy-dispatch" "$BIN/natsd"
   cp -p -- "$BIN/envoy-dispatch" "$BIN/envoy-listener"
   printf '{"migration":114,"seed_dump_sha256":"fake-dump","check_passed":true}\n' >"$REPLAY_DIR/seed-restored.json"
   sql() {
@@ -643,7 +674,7 @@ case_seed_reuse() (
   done
   printf '%s\n' "$versions" >"$ROOT/ledger.json"
   cmd_reset
-  expect_trace $'stop dispatch\nstop listener\ndrop database if exists dispatch\ncreate database dispatch template dispatch_seed\ntrigger dispatch\nstop nats\nnats\nlistener\ndispatch'
+  expect_trace $'stop dispatch\nstop listener\ndrop database if exists dispatch\ncreate database dispatch template dispatch_seed\ntrigger dispatch\nstop role_service\nstop calloutd\nstop nats\nnats\nlistener\ndispatch'
   : >"$trace"
   cmd_seed
   expect_trace 'trigger dispatch_seed'

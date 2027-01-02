@@ -49,8 +49,8 @@ lists-job.yaml describes. It takes its settings from the environment and no argu
   lists-run.sh
       Clone the repository at LISTS_HARNESS_COMMIT, with LOADTEST_DISPATCH_COMMIT beside it; run
       stack.sh setup (PostgreSQL 18 from /usr/lib/postgresql/18/bin), start and seed --corpus
-      dispatch-seed; start loadgen roster-front -pad LISTS_PAD on the stack's Postgres port plus
-      2000 and point Dispatch's ENVOY_URL at it; run run-step.sh lists --probe with the
+      dispatch-seed; start loadgen roster, which keeps LISTS_PAD less LISTS_SESSIONS synthetic
+      sessions in the presence bucket beside the step's own; run run-step.sh lists --probe with the
       routes-INFRA-7293.txt mix; check that Dispatch stored a roster of LISTS_PAD sessions
       (public.route_roster) since the window began; and judge the window with loadgen accesslog
       -judge. Then stop the stack and collect its logs.
@@ -66,7 +66,7 @@ It uploads to LISTS_BUCKET/LISTS_RUN/, as each is made:
   pg-log.tgz, stack-logs.tgz      PostgreSQL's log; the stopped stack's logs, that one included
   collection.txt                  the routes' exit status, the stop time, and the digests and
                                   members of the archive
-Its other files (start.log, roster-front.log, report.log and the step's arrivals.json and
+Its other files (start.log, roster.log, report.log and the step's arrivals.json and
 pg-statements.json) go there when the harness fails or the step is set aside: it then stops the stack and uploads
 logs.tgz, with its output, the stack's logs and the step directories, and a finished corpus dump
 that it had not copied.
@@ -86,7 +86,8 @@ The environment:
   LISTS_REPO                the repository it clones (default https://github.com/cybermonklabs/legion.git)
   LISTS_WORK                its scratch directory (default /scratch)
   LISTS_SESSIONS            the step's registered sessions (default 1000)
-  LISTS_PAD                 the sessions the roster front answers (default 22890)
+  LISTS_PAD                 the sessions of the roster, the step's own among them, more than
+                            LISTS_SESSIONS (default 22890)
   LISTS_EVENTS              the step's writes per second (default 20.6)
   LISTS_WARMUP              the step's warm-up (default 5m)
   LISTS_DURATION            the step's window (default 30m)
@@ -175,6 +176,8 @@ pad=${LISTS_PAD:-22890}
 events=${LISTS_EVENTS:-20.6}
 warmup=${LISTS_WARMUP:-5m}
 duration=${LISTS_DURATION:-30m}
+[[ $sessions =~ ^[1-9][0-9]*$ && $pad =~ ^[1-9][0-9]*$ ]] && ((pad > sessions)) ||
+  fail "LISTS_PAD='$pad' must be a whole number above LISTS_SESSIONS='$sessions', the sessions of the step itself"
 
 export HOME=$work/home TMPDIR=$work/tmp GOCACHE=$work/go-build GOMODCACHE=$work/go-mod CLOUDSDK_CONFIG=$work/gcloud
 mkdir -p -- "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" "$CLOUDSDK_CONFIG" "$work/out"
@@ -251,27 +254,18 @@ if [ -n "$dump_out" ]; then
 fi
 [ -z "$owned_dump_in" ] || rm -rf -- "$owned_dump_in"
 
-listener_port=$(jq -er .ports.listener "$LOADTEST_ROOT/stack.json")
 pg_port=$(jq -er .ports.postgres "$LOADTEST_ROOT/stack.json")
-front_port=$((pg_port + 2000))
 
-env -i PATH="$LOADTEST_ROOT/bin:/usr/local/bin:/usr/bin:/bin" HOME="$LOADTEST_ROOT/home" TMPDIR="$LOADTEST_ROOT/tmp" \
-  "$LOADTEST_ROOT/bin/loadgen" roster-front -listen "127.0.0.1:$front_port" -upstream "http://127.0.0.1:$listener_port" -pad "$pad" \
-  >"$out/roster-front.log" 2>&1 &
-front_pid=$!
-background_pids+=("$front_pid")
-for _ in $(seq 1 100); do
-  grep -q 'listening on' "$out/roster-front.log" && break
-  kill -0 "$front_pid" 2>/dev/null || fail "loadgen roster-front exited: $(cat "$out/roster-front.log")"
+"$lt/stack.sh" loadgen roster -sessions "$((pad - sessions))" >"$out/roster.log" 2>&1 &
+roster_pid=$!
+background_pids+=("$roster_pid")
+for _ in $(seq 1 600); do
+  grep -q 'the presence bucket holds' "$out/roster.log" && break
+  kill -0 "$roster_pid" 2>/dev/null || fail "loadgen roster exited: $(cat "$out/roster.log")"
   sleep 0.2
 done
-grep -q 'listening on' "$out/roster-front.log" || fail "loadgen roster-front did not say it listens"
-answered=$(printf 'Authorization: Bearer %s' "$(jq -r .listener_token "$LOADTEST_ROOT/stack.json")" |
-  curl -fsS --max-time 30 -H @- "http://127.0.0.1:$front_port/v1/sessions?include=unresponsive" | jq length) ||
-  fail "the roster front did not answer GET /v1/sessions"
-[ "$answered" = "$pad" ] || fail "the roster front answered $answered sessions, not $pad"
-printf 'ENVOY_URL=http://127.0.0.1:%s\n' "$front_port" >"$work/dispatch.env"
-export LOADTEST_DISPATCH_ENV=$work/dispatch.env
+grep -q "the presence bucket holds $((pad - sessions)) sessions" "$out/roster.log" ||
+  fail "loadgen roster did not say that it wrote its $((pad - sessions)) sessions within two minutes: $(cat "$out/roster.log")"
 
 pgdata=$LOADTEST_ROOT/pg/data
 {
@@ -314,7 +308,7 @@ logged step "$lt/run-step.sh" lists --events "$events" --sessions "$sessions" --
 kill "$notify_sampler" "$wal_sampler" 2>/dev/null || true
 wait "$notify_sampler" 2>/dev/null || true
 wait "$wal_sampler" 2>/dev/null || true
-background_pids=("$front_pid")
+background_pids=("$roster_pid")
 upload "$out/notify-lock.tsv" "$out/wal-io.tsv"
 grep -q '^probe: PASS' "$out/step.log" || fail "the step's probe did not pass (step.log)"
 set_aside=
@@ -332,9 +326,9 @@ step_db=$(jq -r '.dispatch_db // "dispatch"' "$LOADTEST_ROOT/stack.json")
 stored=$("$LOADTEST_PG_BINDIR/psql" -X -At -h 127.0.0.1 -p "$pg_port" -U postgres -d "$step_db" -c \
   "select jsonb_array_length(sessions) || ' ' || sent_at from public.route_roster where answered and sent_at >= '$from'::timestamptz") ||
   fail "the step's stored roster could not be read from database $step_db"
-[ -n "$stored" ] || fail "Dispatch stored no listener answer since the window began: it did not read the front"
-[ "${stored%% *}" = "$pad" ] || fail "the roster Dispatch stored since the window began holds ${stored%% *} sessions, not the front's $pad"
-note "Dispatch stored the front's roster since the window began: $pad sessions, sent at ${stored#* }"
+[ -n "$stored" ] || fail "Dispatch stored no roster since the window began"
+[ "${stored%% *}" = "$pad" ] || fail "the roster Dispatch stored since the window began holds ${stored%% *} sessions, not $pad"
+note "Dispatch stored a roster since the window began: $pad sessions, sent at ${stored#* }"
 agents=$({
   awk '/msg="dispatch: request"/ && / route=\/api\/v2\/agents / && / status=200 / {
     for (i = 1; i <= NF; i++) if ($i ~ /^(bytes|elapsed_ms|db_ms|roster_wait_ms)=/) { split($i, kv, "="); v[kv[1]] = kv[2] }

@@ -31,14 +31,7 @@ root=$LOADTEST_ROOT
 case $1 in
   setup)
     mkdir -p -- "$root/bin" "$root/home" "$root/logs" "$root/pg/log" "$root/runs" "$root/tmp"
-    cat >"$root/bin/loadgen" <<'FRONT'
-#!/usr/bin/env bash
-set -euo pipefail
-printf 'listening on fixture\n'
-exec sleep 600
-FRONT
-    chmod +x -- "$root/bin/loadgen"
-    printf '%s\n' '{"postgres_version":"postgres (PostgreSQL) 18.1","ports":{"listener":19020,"postgres":15432},"listener_token":"synthetic-listener"}' >"$root/stack.json"
+    printf '%s\n' '{"postgres_version":"postgres (PostgreSQL) 18.1","ports":{"postgres":15432}}' >"$root/stack.json"
     printf '%s\n' "${LOADTEST_MAX_BUSY_BEFORE:-0.10}" >"$LISTS_WORK/quiet-gate"
     printf 'PostgreSQL log marker\n' >"$root/pg/log/postgres.log"
     ;;
@@ -87,6 +80,11 @@ FRONT
     ;;
   loadgen)
     case $2 in
+      roster)
+        [ "$3 $4" = '-sessions 21890' ] || exit 2
+        printf 'the presence bucket holds %s sessions\n' "$4"
+        exec sleep 600
+        ;;
       accesslog)
         if [ "${TEST_INNER_VERDICT:-0}" = 4 ]; then
           printf 'malformed access-log input\n'
@@ -156,18 +154,9 @@ gcloud() {
   fi
   cp -R -- "${sources[@]}" "$destination"
 }
-curl() { cat >/dev/null; printf '[]\n'; }
 tar() {
   [ "${TEST_COLLECTION_FAILURE:-}" != archive ] || [[ $* != *stack-logs.tgz* ]] || return 9
   command tar "$@"
-}
-jq() {
-  if [[ $* == length ]]; then
-    cat >/dev/null
-    printf '22890\n'
-  else
-    command jq "$@"
-  fi
 }
 function /usr/lib/postgresql/18/bin/psql {
   case ${*: -1} in
@@ -176,7 +165,7 @@ function /usr/lib/postgresql/18/bin/psql {
 }
 function /usr/lib/postgresql/18/bin/pg_test_fsync { printf 'fdatasync 1\n'; }
 export TEST_TOOL_FUNCTIONS=$work/tools.sh TEST_RUNNER=${TEST_RUNNER:-$here/lists-run.sh} TEST_FIXTURE=$work/fixture
-declare -f git gcloud curl jq tar /usr/lib/postgresql/18/bin/psql /usr/lib/postgresql/18/bin/pg_test_fsync >"$TEST_TOOL_FUNCTIONS"
+declare -f git gcloud tar /usr/lib/postgresql/18/bin/psql /usr/lib/postgresql/18/bin/pg_test_fsync >"$TEST_TOOL_FUNCTIONS"
 
 case_run() (
   local name=$1 verdict=$2 failure=$3 gate=$4 want=$5 corpus=${6:-} command_failure=${7:-} status=0

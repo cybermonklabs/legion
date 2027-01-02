@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/relaywire"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -243,9 +242,9 @@ type pullSpy struct {
 const pullRequestPrefix = "$JS.API.CONSUMER.MSG.NEXT." + testnatsstream.NotificationsStream + "."
 
 func startPullSpy(url string) (*pullSpy, error) {
-	nc, err := nats.Connect(url, nats.Name("loadgen-pull-spy"), nats.MaxReconnects(-1))
+	nc, err := connectNATS(url, nats.Name("loadgen-pull-spy"), nats.MaxReconnects(-1))
 	if err != nil {
-		return nil, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
+		return nil, err
 	}
 	p := &pullSpy{nc: nc}
 	if _, err := nc.Subscribe(pullRequestPrefix+">", func(m *nats.Msg) { p.count(m.Subject) }); err != nil {
@@ -287,9 +286,9 @@ func (st *step) readStreamConsumers(when string) (*int, string) {
 }
 
 func streamConsumerCount(url string) (int, error) {
-	nc, err := nats.Connect(url, nats.Name("loadgen-stream-info"), nats.Timeout(5*time.Second))
+	nc, err := connectNATS(url, nats.Name("loadgen-stream-info"), nats.Timeout(5*time.Second))
 	if err != nil {
-		return 0, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
+		return 0, err
 	}
 	defer nc.Close()
 	js, err := nc.JetStream()

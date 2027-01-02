@@ -3,14 +3,46 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"testing"
-	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 )
+
+func startSessionsOnNATS(t *testing.T, sessions ...string) (dispatchEnv []string) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: native.PresenceBucket})
+	for _, id := range sessions {
+		record := native.Presence{SessionID: id, InstanceMissing: true, MachineID: "loadtest", Host: "loadtest", Dir: "/work/" + id, Title: id, Capabilities: []string{}}
+		if _, err := presence.Write(testwait.Context(t), conn, id, record); err != nil {
+			t.Fatalf("write the presence of %s: %v", id, err)
+		}
+	}
+	noHolder := envoytest.New(t).RoleRequests(nil)
+	if _, err := conn.Subscribe(native.RoleServicePrefix+native.RoleHoldersVerb+".>", func(request *nats.Msg) {
+		answer, err := noHolder.Holders(testwait.Context(t), "", request.Data)
+		if err == nil {
+			err = request.RespondMsg(&nats.Msg{Data: answer.Body, Header: answer.Headers})
+		}
+		if err != nil {
+			t.Errorf("answer who holds the roles: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"DISPATCH_NATS_DISABLED=", "NATS_URLS=" + url, "ENVOY_MACHINE_ID=loadtest"}
+}
 
 // TestNoSessionsFirstWriteMovesTheCountOfRoutesWithNoHolder holds the seed's routes to one count of
 // route_status=no_holder before and after the sessions of a step first write. While a project is
@@ -22,20 +54,12 @@ func TestNoSessionsFirstWriteMovesTheCountOfRoutesWithNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const seeded = 3
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
-		}
-		var live []listenerwire.SessionInfo
-		for i := range seeded + 1 {
-			live = append(live, listenerwire.SessionInfo{SessionID: sessionID(i), State: listenerwire.SessionLive, LastSeen: time.Now().UnixMilli()})
-		}
-		_ = json.NewEncoder(w).Encode(live)
-	}))
-	t.Cleanup(listener.Close)
+	live := make([]string, seeded+1)
+	for i := range live {
+		live[i] = sessionID(i)
+	}
 	db := storetest.Open(t)
-	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString(), "ENVOY_URL="+listener.URL), issueListAgentToken, 4)
+	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString(), startSessionsOnNATS(t, live...)...), issueListAgentToken, 4)
 	must := func(what string, res callResult) callResult {
 		t.Helper()
 		if !res.ok() {
