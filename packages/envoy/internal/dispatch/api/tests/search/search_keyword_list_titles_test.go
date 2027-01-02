@@ -5,7 +5,9 @@ package search_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -14,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const titlesListed = 300
@@ -180,4 +184,47 @@ func TestATitleOfTheHundredthScoreStandsByItsAge(t *testing.T) {
 	seed("HOME", "beryl", 5)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	compare("with titles in the memory of the index")
+}
+
+// TestTheSettingsOfTheKeywordListReachWhatASearchSends asks servers with each of the two settings for
+// the same words: each setting changes the statements that it names, and the server without them sends
+// neither. All of them answer with the same items.
+func TestTheSettingsOfTheKeywordListReachWhatASearchSends(t *testing.T) {
+	t.Parallel()
+	var first []string
+	for at, settings := range []struct{ batch, titles bool }{{}, {batch: true}, {titles: true}, {batch: true, titles: true}} {
+		recorder := &storetest.StatementRecorder{}
+		options := serverOnLists(oneList)
+		options.Tracer, options.SearchCountedBatch, options.SearchListedTitles = recorder, settings.batch, settings.titles
+		handler, database, _ := testserver.NewTestServer(t, options)
+		for n := range 4 {
+			apitest.CreateInteractionIssue(t, handler, "HOME", fmt.Sprintf("Garnet opal number %d", n), "")
+		}
+		apitest.DrainSearchItems(t, t.Context(), database)
+		mark := len(recorder.Statements())
+		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=garnet+opal&keywords_only=true&project=HOME", "alice", ""))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%+v: the search answered %d: %s", settings, response.Code, response.Body.String())
+		}
+		batches, listed := 0, false
+		for _, statement := range recorder.Statements()[mark:] {
+			if firstLookOfAScan.MatchString(statement) {
+				batches++
+			}
+			listed = listed || readsKeywordList(statement) && strings.Contains(statement, "title_names as materialized")
+		}
+		if batches > 0 != settings.batch || listed != settings.titles {
+			t.Errorf("%+v: the search set %d first batches and listed titles: %t", settings, batches, listed)
+		}
+		found := resultNames(apitest.DecodeBody[displaymodel.SearchResponse](t, response))
+		for n, name := range found {
+			found[n], _, _ = strings.Cut(name, " ")
+		}
+		if at == 0 {
+			first = found
+		}
+		if len(found) != 4 || !slices.Equal(found, first) {
+			t.Errorf("%+v: the search found %v, want 4 issues, as without a setting: %v", settings, found, first)
+		}
+	}
 }
