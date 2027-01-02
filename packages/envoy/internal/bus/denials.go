@@ -1282,9 +1282,6 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 	beforeDefiniteInboxReadForTest(msg.Subject, sub)
 	for {
 		changed := refusals.changes()
-		if denial := refusals.confirmed(subject); denial != nil {
-			return nil, denial
-		}
 		if replyRefused == nil {
 			replyRefused = refusals.replyRefusal(reply)
 		}
