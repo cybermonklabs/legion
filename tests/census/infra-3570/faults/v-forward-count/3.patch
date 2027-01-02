@@ -1,5 +1,5 @@
 Fault: Return an empty issue listing for the unreadable project BLIND.
-Expect: unread project reported as empty
+Expect: expect\(received\)\.toContain\(expected\)\n\nExpected to contain: "unknown: BLIND 2026-11-20"\nReceived: \[\n(?:.*\n)*?.*"unknown: none"
 diff --git a/packages/pi-legion/scripts/forward-count/forward-count.test.ts b/packages/pi-legion/scripts/forward-count/forward-count.test.ts
 --- a/packages/pi-legion/scripts/forward-count/forward-count.test.ts
 +++ b/packages/pi-legion/scripts/forward-count/forward-count.test.ts
