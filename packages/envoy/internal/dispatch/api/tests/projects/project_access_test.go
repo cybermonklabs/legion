@@ -13,7 +13,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -358,10 +357,14 @@ func TestTheSwitchToPrivateWaitsForTheSessionDatabaseBesideEnvoy(t *testing.T) {
 	}
 	var listed, held ended
 	var until time.Time
-	var both *sync.WaitGroup
+	meet := make(chan struct{})
 	beside := func(with *ended) (string, error) {
-		both.Done()
-		both.Wait()
+		select {
+		case meet <- struct{}{}:
+		case <-meet:
+		case <-time.After(10 * time.Second):
+			t.Error("one of the two waits ran 10 s without the other")
+		}
 		return with.visibility, with.err
 	}
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
@@ -385,8 +388,6 @@ func TestTheSwitchToPrivateWaitsForTheSessionDatabaseBesideEnvoy(t *testing.T) {
 		{"that both have confirmed", ended{private, nil}, ended{private, nil}, apicode.Code{}, private, false},
 		{"that the second wait finds public", ended{private, behind}, ended{public, nil}, apicode.Code{}, public, false},
 	} {
-		both = new(sync.WaitGroup)
-		both.Add(2)
 		listed, held = test.listed, test.held
 		before := time.Now()
 		answer := f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access", map[string]any{"visibility": private}, apitest.AccessOwner)
