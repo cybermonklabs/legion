@@ -124,18 +124,7 @@ var decisionEntriesOnSpec = `
 ) + `) links where links.asserted
 	)`
 
-func decisionEntriesSQL(scope string, made bool) string {
-	madeColumns, madeJoin := "", ""
-	askColumns := []askrows.Column{
-		askrows.ID, askrows.Question, askrows.Options, askrows.Urgency, askrows.Multiple, askrows.CreatedAt, askrows.BlockID, askrows.BlockArtifactID,
-	}
-	if made {
-		askColumns = append(askColumns, askrows.Author, askrows.Anchor, askrows.ArtifactID)
-		madeColumns = `,
-		       m.visibility, q.author, coalesce(` + store.CastableUUID(`q.anchor->>'artifact_id'`) + `, q.block_artifact_id, q.artifact_id)::text,
-		       coalesce(doc.name, ''), ` + refs.BlockFirstColumns("first")
-		madeJoin = refs.BlockFirstVersion("first", `case when m.kind = '`+refs.BlockNodeKind+`' then doc.id end`, `substr(m.id, length(doc.ref_key) + 2)`)
-	}
+func decisionMembersSQL(made bool) string {
 	member := func(alias string) string {
 		columns := alias + ".kind, " + alias + ".id, " + alias + ".state"
 		if made {
@@ -143,8 +132,7 @@ func decisionEntriesSQL(scope string, made bool) string {
 		}
 		return columns
 	}
-	return `
-		with documents as (
+	return `documents as (
 			select a.id, a.ref_key,
 			       not exists (select 1 from document_block_versions v where v.artifact_id = a.id and v.version is not null) as owed
 			from artifacts a where a.issue_key = $1 and a.kind = 'doc'
@@ -182,7 +170,50 @@ func decisionEntriesSQL(scope string, made bool) string {
 				  and g.state <> '` + graphstore.StateGone + `' and ` + refs.VisibleRow("g", "$2") + `
 				offset 0
 			) node
-		)
+		)`
+}
+
+var chosenMembersSQL = `members as (
+			select g.kind, g.id, g.state, g.visibility from unnest($1::text[], $5::text[]) chosen (kind, id)
+			join graph_nodes g on g.kind = chosen.kind and g.id = chosen.id
+		)`
+
+var decisionHolderJoin = `
+		left join lateral (
+			select a.* from artifacts a
+			where m.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
+			union all
+			select a.* from artifacts a
+			where m.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(m.id, '#', 1)
+		) doc on true`
+
+var decisionFirstJoin = refs.BlockFirstVersion("first", `case when m.kind = '`+refs.BlockNodeKind+`' then doc.id end`, `substr(m.id, length(doc.ref_key) + 2)`)
+
+func decisionAskJoin(columns ...askrows.Column) string {
+	return `left join ` + askrows.Judged(columns...) + ` q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end`
+}
+
+var decisionPlacesSQL = `
+		with ` + decisionMembersSQL(false) + `
+		select m.kind, m.id, q.created_at, ` + refs.BlockFirstColumns("first") + `
+		from members m
+		` + decisionAskJoin(askrows.ID, askrows.CreatedAt, askrows.BlockArtifactID) + decisionHolderJoin + `
+		` + decisionFirstJoin
+
+func decisionEntriesSQL(members, scope string, made bool) string {
+	madeColumns, madeJoin := "", ""
+	askColumns := []askrows.Column{
+		askrows.ID, askrows.Question, askrows.Options, askrows.Urgency, askrows.Multiple, askrows.CreatedAt, askrows.BlockID, askrows.BlockArtifactID,
+	}
+	if made {
+		askColumns = append(askColumns, askrows.Author, askrows.Anchor, askrows.ArtifactID)
+		madeColumns = `,
+		       m.visibility, q.author, coalesce(` + store.CastableUUID(`q.anchor->>'artifact_id'`) + `, q.block_artifact_id, q.artifact_id)::text,
+		       coalesce(doc.name, ''), ` + refs.BlockFirstColumns("first")
+		madeJoin = decisionFirstJoin
+	}
+	return `
+		with ` + members + `
 		select m.kind, m.id, m.state, q.question, q.options, q.urgency, q.multiple, q.created_at, coalesce(q.block_id, ''),
 		       doc.id is not null, coalesce(doc.id::text, ''), coalesce(doc.ref_key, ''), coalesce(doc.slug, ''),
 		       coalesce(doc.kind, ''), doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, coalesce(doc.is_primary, false),
@@ -227,14 +258,7 @@ func decisionEntriesSQL(scope string, made bool) string {
 		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null)),
 		       ` + refs.ScopeColumn("ask", "q.id", "$2") + madeColumns + `
 		from members m
-		left join ` + askrows.Judged(askColumns...) + ` q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
-		left join lateral (
-			select a.* from artifacts a
-			where m.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
-			union all
-			select a.* from artifacts a
-			where m.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(m.id, '#', 1)
-		) doc on true
+		` + decisionAskJoin(askColumns...) + decisionHolderJoin + `
 		` + madeJoin + `
 		` + scope + `
 		order by m.kind, m.id`
@@ -245,8 +269,12 @@ func (s *Server) DecisionEntries(ctx context.Context, who model.Actor, key strin
 }
 
 func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader, specRefKey string) ([]decisionEntry, []displaymodel.Decision, error) {
-	entries, byNode, err := s.readDecisionEntries(ctx, who, key, specRefKey, nil)
-	if err != nil {
+	var entries []decisionEntry
+	var byNode map[decisionEntryNode]displaymodel.Decision
+	if err := s.inDecisionsSnapshot(ctx, key, func(tx pgx.Tx) (err error) {
+		entries, byNode, err = s.readDecisionEntries(ctx, tx, who, entriesRead{issue: key, specRefKey: specRefKey})
+		return err
+	}); err != nil {
 		return nil, nil, err
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
@@ -272,18 +300,45 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	return entries, decisions, nil
 }
 
-func (s *Server) readDecisionEntries(ctx context.Context, who model.Actor, key, specRefKey string, chosen func([]decisionEntry) []decisionEntry) ([]decisionEntry, map[decisionEntryNode]displaymodel.Decision, error) {
+type entriesRead struct {
+	issue, specRefKey string
+	made              bool
+	chosen            []decisionEntryNode
+}
+
+func (read entriesRead) query(ctx context.Context, tx pgx.Tx, who model.Actor) (pgx.Rows, error) {
+	if read.chosen != nil {
+		kinds, ids := make([]string, len(read.chosen)), make([]string, len(read.chosen))
+		for index, node := range read.chosen {
+			kinds[index], ids[index] = node.Kind, node.ID
+		}
+		return tx.Query(ctx, decisionEntriesSQL(chosenMembersSQL, "", read.made), kinds, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes(), ids)
+	}
+	scope, args := "", []any{read.issue, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes()}
+	if read.specRefKey != "" {
+		scope, args = decisionEntriesOnSpec, append(args, read.specRefKey)
+	}
+	return tx.Query(ctx, decisionEntriesSQL(decisionMembersSQL(read.made), scope, read.made), args...)
+}
+
+func (s *Server) inDecisionsSnapshot(ctx context.Context, key string, read func(pgx.Tx) error) error {
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
+		return fmt.Errorf("open the read of the decisions of %s: %w", key, err)
 	}
 	defer tx.Rollback(ctx)
-	scoped, made := "", chosen != nil
-	args := []any{key, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes()}
-	if specRefKey != "" {
-		scoped, args = decisionEntriesOnSpec, append(args, specRefKey)
+	if err := read(tx); err != nil {
+		return err
 	}
-	rows, err := tx.Query(ctx, decisionEntriesSQL(scoped, made), args...)
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("close the read of the decisions of %s: %w", key, err)
+	}
+	return nil
+}
+
+func (s *Server) readDecisionEntries(ctx context.Context, tx pgx.Tx, who model.Actor, read entriesRead) ([]decisionEntry, map[decisionEntryNode]displaymodel.Decision, error) {
+	key, made := read.issue, read.made
+	rows, err := read.query(ctx, tx, who)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the decisions of %s: %w", key, err)
 	}
@@ -375,9 +430,6 @@ func (s *Server) readDecisionEntries(ctx context.Context, who model.Actor, key, 
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("read the decisions of %s: %w", key, err)
 	}
-	if made {
-		entries = chosen(entries)
-	}
 	nodes := make([]decisionread.Node, len(entries))
 	for index, entry := range entries {
 		nodes[index] = decisionread.Node{Kind: entry.Node.Kind, ID: entry.Node.ID}
@@ -389,14 +441,11 @@ func (s *Server) readDecisionEntries(ctx context.Context, who model.Actor, key, 
 	if err := s.decisionDeciderTitles(ctx, tx, entries); err != nil {
 		return nil, nil, fmt.Errorf("name the deciders of the decisions of %s: %w", key, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, nil, fmt.Errorf("close the read of the decisions of %s: %w", key, err)
-	}
 	byNode := make(map[decisionEntryNode]displaymodel.Decision, len(decided))
 	for _, decision := range decided {
 		byNode[decisionEntryNode{Kind: decision.NodeKind, ID: decision.NodeID}] = decision
 	}
-	read := entries[:0]
+	stated := entries[:0]
 	for _, entry := range entries {
 		decision, found := byNode[entry.Node]
 		if !found {
@@ -413,11 +462,11 @@ func (s *Server) readDecisionEntries(ctx context.Context, who model.Actor, key, 
 		if entry.Node.Kind != graphstore.KindAsk {
 			entry.FromAsk = append(entry.FromAsk, decision.Asks...)
 		}
-		read = append(read, entry)
+		stated = append(stated, entry)
 	}
-	entries = read
-	if specRefKey != "" {
-		entries = slices.DeleteFunc(entries, func(entry decisionEntry) bool { return !entry.shapedSpec(specRefKey) })
+	entries = stated
+	if read.specRefKey != "" {
+		entries = slices.DeleteFunc(entries, func(entry decisionEntry) bool { return !entry.shapedSpec(read.specRefKey) })
 	}
 	return entries, byNode, nil
 }

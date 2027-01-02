@@ -18,7 +18,9 @@ var ClosureBoundHitForTest = closureBoundHit
 
 type ConstraintReadForTest = constraintRead
 
-func DecisionEntriesReadForTest() string { return decisionEntriesSQL("", false) }
+func DecisionEntriesReadForTest() string {
+	return decisionEntriesSQL(decisionMembersSQL(false), "", false)
+}
 
 type DecisionEntryForTest = decisionEntry
 

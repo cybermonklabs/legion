@@ -2,7 +2,11 @@ package issues
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	ops "github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -44,21 +48,32 @@ func (s *Server) ReadIssueDecisions(ctx context.Context, who model.Actor, key st
 		}
 	}
 	decisions := IssueDecisions{key: key, byTarget: map[refs.Target]decisionEntry{}}
-	cut := func(entries []decisionEntry) []decisionEntry {
-		decisions.Total = len(entries)
-		entries, decisions.Next = keyset.Sort(page, entries, decisionEntry.place)
-		return entries
-	}
-	chosen := cut
-	if specMarks {
-		chosen = func(entries []decisionEntry) []decisionEntry { return entries }
-	}
-	entries, _, err := s.readDecisionEntries(ctx, who, key, spec, chosen)
-	if err != nil {
+	var entries []decisionEntry
+	if err := s.inDecisionsSnapshot(ctx, key, func(tx pgx.Tx) error {
+		read := entriesRead{issue: key, specRefKey: spec, made: true}
+		if !specMarks {
+			places, err := readDecisionPlaces(ctx, tx, who, key)
+			if err != nil {
+				return err
+			}
+			decisions.Total = len(places)
+			places, decisions.Next = keyset.Sort(page, places, decisionPlace.place)
+			read.chosen = make([]decisionEntryNode, len(places))
+			for index, place := range places {
+				read.chosen[index] = place.node
+			}
+		}
+		held, _, err := s.readDecisionEntries(ctx, tx, who, read)
+		if err != nil {
+			return err
+		}
+		sorted, next := keyset.Sort(page, held, decisionEntry.place)
+		if entries = sorted; specMarks {
+			decisions.Total, decisions.Next = len(held), next
+		}
+		return nil
+	}); err != nil {
 		return IssueDecisions{}, err
-	}
-	if specMarks {
-		entries = cut(entries)
 	}
 	project, _, _ := strings.Cut(key, "-")
 	for _, entry := range entries {
@@ -68,8 +83,42 @@ func (s *Server) ReadIssueDecisions(ctx context.Context, who model.Actor, key st
 	return decisions, nil
 }
 
+type decisionPlace struct {
+	node decisionEntryNode
+	at   *time.Time
+}
+
+func (place decisionPlace) place() keyset.Place {
+	return ops.PlaceOf(place.at, place.node.Kind, place.node.ID, 0)
+}
+
+func readDecisionPlaces(ctx context.Context, tx pgx.Tx, who model.Actor, key string) ([]decisionPlace, error) {
+	rows, err := tx.Query(ctx, decisionPlacesSQL, key, refs.VisibilityArg(who))
+	if err != nil {
+		return nil, fmt.Errorf("read the places of the decisions of %s: %w", key, err)
+	}
+	places, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (decisionPlace, error) {
+		var place decisionPlace
+		var first refs.BlockFirst
+		if err := row.Scan(append([]any{&place.node.Kind, &place.node.ID, &place.at}, first.Targets()...)...); err != nil {
+			return decisionPlace{}, err
+		}
+		if place.node.Kind == refs.BlockNodeKind {
+			var err error
+			if _, place.at, err = first.Maker(); err != nil {
+				return decisionPlace{}, fmt.Errorf("read who made the decision %s: %w", place.node.ID, err)
+			}
+		}
+		return place, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the places of the decisions of %s: %w", key, err)
+	}
+	return places, nil
+}
+
 func (entry decisionEntry) place() keyset.Place {
-	return ops.PlaceOf(entry.made.at, entry.Node.Kind, entry.Node.ID, 0)
+	return decisionPlace{node: entry.Node, at: entry.made.at}.place()
 }
 
 func (entry decisionEntry) graphNode(issue, project string) DecisionNode {
