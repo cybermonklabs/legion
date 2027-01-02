@@ -354,15 +354,7 @@ filegroup(
 
 filegroup(
     name = "reads_ci_selector",
-    srcs = [
-        "//packages/envoy/internal/dispatch/api/apitest:reads_contracts",
-        "//packages/envoy/internal/dispatch/legion:reads_contracts",
-        "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
-        "//packages/envoy/internal/dispatch/rolesend:reads_contracts",
-        "//packages/envoy/internal/dispatch/text:reads_contracts",
-        "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
-        "//packages/envoy/internal/dispatch/webcaps:reads_contracts",
-    ],
+    srcs = _GO_READS,
     visibility = ["//:__pkg__"],
 )
 

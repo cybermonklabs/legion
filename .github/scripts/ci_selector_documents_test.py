@@ -171,12 +171,13 @@ class ApiDocumentTest(RequiredFixture):
 
     def test_the_packages_that_name_the_documents_are_those_of_the_head(self):
         before, after = '//packages/envoy-client:before_test', '//packages/pi-legion:after_test'
+        self.tests.append('//:ci_selector_server_files_test')
         self.write('rules.json', json.dumps({
             label: {'kind': 'sh_test', 'size': 'small', 'data': [self.generated]} for label in (before, after)}))
         self.write('packages/envoy-client/BUILD.bazel')
         self.write('packages/pi-legion/BUILD.bazel', f'sh_test(data = ["{self.documents}", "{self.generated}"])')
         self.assertEqual(sorted(['//:gazelle_test', *self.tests, after, self.biome]),
-                         self.selected(self.route, None, [*self.packages, 'packages/envoy-client']))
+                         self.selected(self.route, None, ['', *self.packages, 'packages/envoy-client']))
 
     def test_a_removed_route_that_no_test_would_notice_fails_selection(self):
         self.write('rules.json', '{}')
@@ -233,7 +234,7 @@ class ApiDocumentTest(RequiredFixture):
         for documents, other, changed in (('b', 'a', {selector['API_DOCUMENT']}), ('a', 'b', set())):
             with self.subTest(documents=documents, other=other), contextlib.chdir(self.root):
                 head = self.change(self.contracts + '/BUILD.bazel', build.format(documents, other))
-                self.assertEqual(changed, inputs(self.base, head)[-3])
+                self.assertEqual(changed, inputs(self.base, head)[-3] & {selector['API_DOCUMENT']})
 
     def test_a_rename_of_a_test_that_the_document_rules_name_is_refused(self):
         for label in (*self.readers, self.checkout):

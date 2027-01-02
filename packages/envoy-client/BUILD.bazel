@@ -78,14 +78,17 @@ filegroup(
     srcs = glob(["test/kind-at-cut/captured/*.json"]),
 )
 
-_TEST_DATA = _SETTINGS + _WORKSPACE_DATA + [
-    "//packages/contracts:reads_envoy_client",
+_SERVER_READS = [
     "//packages/envoy/internal/bus:reads_envoy_client",
     "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/natscred:testdata/refusals.json",
+]
+
+_TEST_DATA = _SETTINGS + _WORKSPACE_DATA + _SERVER_READS + [
+    "//packages/contracts:reads_envoy_client",
     "//scripts/e2e/lib:dispatch-log-line.ts",
 ]
 
@@ -820,14 +823,7 @@ filegroup(
 
 filegroup(
     name = "reads_ci_selector",
-    srcs = [
-        "//packages/envoy/internal/bus:reads_envoy_client",
-        "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
-        "//packages/envoy/internal/dispatch/api:reads_envoy_client",
-        "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
-        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
-        "//packages/envoy/natscred:testdata/refusals.json",
-    ],
+    srcs = _SERVER_READS,
     visibility = ["//:__pkg__"],
 )
 

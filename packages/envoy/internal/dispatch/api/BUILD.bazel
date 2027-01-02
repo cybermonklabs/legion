@@ -152,7 +152,10 @@ filegroup(
 # keep
 filegroup(
     name = "reads_envoy_client",
-    srcs = glob(["testdata/**"]),
+    srcs = glob([
+        "testdata/main-answer-shapes/*.shape.json",
+        "testdata/status-change/*.json",
+    ]),
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 

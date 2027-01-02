@@ -386,10 +386,6 @@ tool_harness_test(
         ".github/scripts/ci-required.py",
         ".github/scripts/ci_selector_dropped_tests_test.py",
         ".github/scripts/ci_selector_guards_test.py",
-        "//packages/contracts:reads_ci_selector",
-        "//packages/envoy-client:reads_ci_selector",
-        "//packages/envoy/internal/dispatch/pmdoc/gen:reads_ci_selector",
-        "//packages/proof-editor:reads_ci_selector",
     ],
     tags = ["block-network"],
     tools = ["git"],
@@ -407,6 +403,26 @@ harness_test(
     data = [
         ".github/scripts/ci-required.py",
         ".github/scripts/ci_selector_names_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "ci_selector_server_files_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_selector_server_files_test",
+    ],
+    data = [
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_selector_server_files_test.py",
+        "//packages/contracts:reads_ci_selector",
+        "//packages/envoy-client:reads_ci_selector",
+        "//packages/envoy/internal/dispatch/pmdoc/gen:reads_ci_selector",
+        "//packages/proof-editor:reads_ci_selector",
     ],
     tags = ["block-network"],
 )
