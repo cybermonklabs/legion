@@ -62,12 +62,9 @@ func fixtureBuilder(t *testing.T, repo string) fakeRunner {
 		if len(args) < 6 {
 			t.Fatalf("go arguments %q", args)
 		}
-		same(t, args[:3], []string{"build", "-trimpath", "-buildvcs=false"})
-		args = args[3:]
-		flags := ""
-		if args[0] == "-ldflags" {
-			flags, args = args[1], args[2:]
-		}
+		same(t, args[:4], []string{"build", "-trimpath", "-buildvcs=false", "-ldflags"})
+		flags := args[4]
+		args = args[5:]
 		if len(args) != 3 || args[0] != "-o" {
 			t.Fatalf("go arguments %q", args)
 		}
@@ -194,7 +191,7 @@ func TestBuildArchivesAndManifests(t *testing.T) {
 		same(t, githubFiles["legion-cli/THIRD_PARTY_NOTICES"].data, notices)
 		for _, program := range []struct{ module, name string }{{"first", "alpha"}, {"second", "beta"}} {
 			bin := "bin/" + program.name
-			want := fmt.Sprintf("0 %s %s ./cmd/%s -X main.version=1.2.3\n", goTarget, program.module, program.name)
+			want := fmt.Sprintf("0 %s %s ./cmd/%s -s -w -X main.version=1.2.3\n", goTarget, program.module, program.name)
 			same(t, get(t, filepath.Join(dir, bin)), want)
 			info, err := os.Stat(filepath.Join(dir, bin))
 			if err != nil {
@@ -232,7 +229,7 @@ func TestBuildUnstampedOptions(t *testing.T) {
 	absent(t, filepath.Join(unpacked, "assets"))
 	dir := filepath.Join(unpacked, "npm/legion-cli-linux-x64")
 	same(t, directoryFiles(t, dir), []string{"LICENSE", "README.md", "THIRD_PARTY_NOTICES", "bin/alpha", "package.json"})
-	same(t, get(t, filepath.Join(dir, "bin/alpha")), "0 linux/amd64 first ./cmd/alpha \n")
+	same(t, get(t, filepath.Join(dir, "bin/alpha")), "0 linux/amd64 first ./cmd/alpha -s -w\n")
 	if !strings.Contains(get(t, filepath.Join(dir, "package.json")), `"version": "0.0.0-dev"`) {
 		t.Fatal("missing development version")
 	}
