@@ -47,11 +47,13 @@ type longFile struct {
 }
 
 // SearchLongFiles finds the files by the text behind their first 64 KiB. A search whose time runs out answers
-// what it had found. The server finds the files as itself, since no request may read the index of their words, and
-// the names and passages that leave it are read as the caller.
+// what it had found. A quoted phrase is looked for in the texts of the files that hold its words, which can be most
+// files, so a search with one has as long as a search of the results. The server finds the files as itself, since no
+// request may read the index of their words, and the names and passages that leave it are read as the caller.
 func (s *Server) SearchLongFiles(ctx context.Context, search SearchParameters) (LongFilesFound, error) {
 	found := LongFilesFound{Items: []displaymodel.SearchResult{}}
-	deadline := time.Now().Add(min(cmp.Or(s.SearchBound, longFilesFindBound), longFilesFindBound))
+	began := time.Now()
+	deadline := began.Add(min(s.StatementBound(), longFilesFindBound))
 	var query longFilesQuery
 	var files []longFile
 	err := readLongFiles(ctx, s.Deps.Store, time.Until(deadline), func(tx pgx.Tx) (err error) {
@@ -69,6 +71,7 @@ func (s *Server) SearchLongFiles(ctx context.Context, search SearchParameters) (
 	}
 	listed := files
 	if query.hasPhrase() {
+		deadline = began.Add(s.StatementBound())
 		listed, found.More, err = s.checkLongFiles(ctx, query, files, search.Offset+search.Limit, deadline)
 		if found, err = found.endedBy(ctx, err); err != nil {
 			return found, err

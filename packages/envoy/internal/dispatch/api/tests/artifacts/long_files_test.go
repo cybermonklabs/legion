@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -342,6 +344,35 @@ func TestALongFilesSearchLooksItsWordsUpInTheIndex(t *testing.T) {
 	}
 	if lookups == 0 {
 		t.Error("the search looked no word up in the index of the words")
+	}
+}
+
+// TestAQuoteHasAsLongAsASearchOfTheResults: the reads that find the files have three seconds, and those that look for a
+// quoted phrase in the files' texts have what is left of the limit of a search of the results.
+func TestAQuoteHasAsLongAsASearchOfTheResults(t *testing.T) {
+	t.Parallel()
+	rig := newLongFilesRig(t)
+	rig.upload(t, "worker.log", longText("", "then the quokka stopped"))
+	recorder := &storetest.StatementRecorder{}
+	rig.handler, _, _, _ = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Files: filestest.NewMemory(), Store: storetest.TracedStore(t, rig.database, recorder),
+	})
+	for q, mostPastThreeSeconds := range map[string]bool{"quokka stopped": false, `"quokka stopped"`: true} {
+		mark := len(recorder.Statements())
+		rig.requireNames(t, q, "", "worker.log")
+		var most time.Duration
+		for _, statement := range recorder.Statements()[mark:] {
+			if limit, rest, _ := strings.Cut(strings.TrimPrefix(statement, "set local statement_timeout = "), ";"); strings.Contains(rest, "enable_seqscan") {
+				milliseconds, err := strconv.Atoi(limit)
+				if err != nil {
+					t.Fatalf("the limit of %q: %v", statement, err)
+				}
+				most = max(most, time.Duration(milliseconds)*time.Millisecond)
+			}
+		}
+		if most == 0 || most > searchkit.SearchStatementBound || (most > 3*time.Second) != mostPastThreeSeconds {
+			t.Errorf("a read of the long files of %s has up to %s, want past 3s: %t, and at most %s", q, most, mostPastThreeSeconds, searchkit.SearchStatementBound)
+		}
 	}
 }
 

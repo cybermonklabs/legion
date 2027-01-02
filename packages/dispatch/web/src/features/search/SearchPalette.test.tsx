@@ -2897,6 +2897,27 @@ test("the long files found come in below the results and what follows them, and 
   }
 });
 
+test("a search that changes or closes ends the read of its long files", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([issueHit("LEGION-3")]));
+  longFiles.mockReturnValue(new Promise(() => {}));
+  const view = renderPaletteHost();
+  const ended = () => longFiles.mock.calls.map(([, , options]) => options?.signal?.aborted);
+
+  try {
+    await searchFor(user, "issue");
+    await waitFor(() => expect(ended()).toEqual([false]));
+    await searchFor(user, "issue two");
+    await waitFor(() => expect(ended()).toEqual([true, false]));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(ended()).toEqual([true, true]));
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 test("long files that answer before the results are drawn with them, and a search whose results fail still draws them", async () => {
   const user = userOnFakeClock();
   const answer = Promise.withResolvers<SearchResultsV2>();

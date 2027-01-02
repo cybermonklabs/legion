@@ -66,7 +66,8 @@ No window of a file is embedded, so a search by meaning finds none, and a search
 ### Further back in long files
 
 `GET /api/v2/long-file-search-results` finds uploaded text files by what stands behind their first 64 KiB, and the page and `dispatch search` show them under the results as "Further back in long files".
-It is a read of its own with its own time limit, so the results never wait for it.
+It is a read of its own with its own time limit, so the results never wait for it: 3 seconds to find the files, and 15 seconds where the query has a quoted phrase, as for the results.
+The page ends the read when its search changes or closes.
 A file is listed when the text behind its first 64 KiB (`filetext.FirstPart`) holds a word of the query that the first 64 KiB lack, or completes a quoted phrase or an `OR`.
 A file can therefore stand in both lists.
 Words, quoted phrases, `OR` and a leading minus hold over the whole stored text, which is the file's first 1 MiB: an excluded word takes the file out wherever it stands.
