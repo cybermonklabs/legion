@@ -99,7 +99,7 @@ async function refusedAlike(
   const named = `${name}: ${argv.join(" ")}`;
   contacts.length = 0;
   const dry = await run([...argv, "--dry-run"], env, stdin);
-  const shown =
+  const shown: { code: number; stdout: string | ByteRefusal; stderr: string } =
     typeof stdout === "string"
       ? dry
       : { ...dry, stdout: byteRefusal(dry.stdout, stdout.field ?? "") };
