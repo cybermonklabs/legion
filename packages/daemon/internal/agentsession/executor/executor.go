@@ -1372,6 +1372,7 @@ func (e *Executor) EndProcesses(ctx context.Context, r command.EndProcesses) ([]
 		return nil, err
 	}
 	defer done()
+	e.retryCloses(ctx, r.Session)
 	status, err := e.pendingStop(ctx, r)
 	if err != nil {
 		return nil, err
