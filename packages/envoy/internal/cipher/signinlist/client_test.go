@@ -148,6 +148,17 @@ func (l *signedList) start(t *testing.T) signinends.Start {
 	return start
 }
 
+// applied is the stored position with the time of the request that confirmed it.
+func (l *signedList) applied(t *testing.T) string {
+	t.Helper()
+	var applied string
+	if err := l.store.Pool.QueryRow(t.Context(), `select concat_ws(' ', history, number, entry, sent_at) from `+l.store.positions()+` where source = $1`, l.store.Source).
+		Scan(&applied); err != nil {
+		t.Fatal(err)
+	}
+	return applied
+}
+
 // requireAlert is for a doubt that stopped the list: the operator is told once, and no session gets in.
 func (l *signedList) requireAlert(t *testing.T, why string) {
 	t.Helper()
@@ -322,6 +333,79 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			l.requireStopLasts(t)
 		})
 	}
+	for name, row := range map[string]struct {
+		replaced int
+		why      string
+	}{"the-lower-one": {9, "entry 9 has another ID than before"}, "the-higher-one": {12, "cannot go on from this position (conflict)"}} {
+		t.Run("another-entry-at-one-of-two-signed-positions-stops-the-list/"+name, func(t *testing.T) {
+			l := signed(t, 2)
+			before := l.applied(t)
+			var saved []signinends.Position
+			for _, to := range []int{9, 12} {
+				l.grow(to)
+				saved = append(saved, l.service.Position())
+				l.service.Forget(int64(to))
+				l.endsAfter = 1
+				l.requireRound(t, errProgramEnds)
+				l.restart(t)
+			}
+			if got := l.start(t); !slices.Equal(got.Seen, saved) || got.Doubted {
+				t.Fatalf("after the restart %v are signed, in doubt: %v, want %v", got.Seen, got.Doubted, saved)
+			}
+			taken := l.service.Rewind(row.replaced - 1)
+			l.grow(row.replaced)
+			l.service.Return(taken[1:])
+			l.grow(13)
+			l.service.Forget(0)
+			l.requireRound(t, signinends.ErrBroken)
+			l.requireAlert(t, row.why)
+			if got := l.applied(t); got != before {
+				t.Errorf("the list is applied up to %q, want %q", got, before)
+			}
+			for _, at := range saved {
+				if !slices.Contains(l.start(t).Seen, at) {
+					t.Errorf("%v is not stored any more", at)
+				}
+			}
+			l.requireStopLasts(t)
+		})
+	}
+	t.Run("another-entry-at-the-applied-number-stops-the-list", func(t *testing.T) {
+		l := signed(t, 1)
+		l.service.Rewind(0)
+		l.grow(1)
+		l.requireRound(t, signinends.ErrBroken)
+		l.requireAlert(t, "entry 1 has another ID than before")
+		l.requireStopLasts(t)
+	})
+	t.Run("a-signed-position-whose-entry-only-has-an-unknown-kind-is-no-doubt", func(t *testing.T) {
+		l := signed(t, 5)
+		before := l.applied(t)
+		l.service.End(signinendstest.UnknownKind, "room-6")
+		want := []signinends.Position{l.service.Position()}
+		for range 2 {
+			if _, err := l.read(t.Context()); !errors.As(err, new(*signinends.UnsupportedKindError)) {
+				t.Fatalf("the read of the list ended with %v, want an unknown kind", err)
+			}
+			l.restart(t)
+			if got := l.start(t); got.Doubted || !slices.Equal(got.Seen, want) || l.applied(t) != before {
+				t.Errorf("the list is at %v, confirmed for %q, want %v signed and %q", got, l.applied(t), want, before)
+			}
+			l.requireOpen(t, false)
+			if len(want) == 1 {
+				l.grow(8)
+				want = append(want, l.service.Position())
+			}
+		}
+		l.requireEnded(t, map[int]bool{7: true, 8: true})
+		l.service.Learn("person")
+		l.requireRound(t, nil)
+		l.requireRound(t, nil)
+		l.requireOpen(t, true)
+		if got := l.start(t); got.Position != l.service.Position() || len(got.Seen) != 0 {
+			t.Errorf("the list is at %v, want %v and nothing signed beyond", got, l.service.Position())
+		}
+	})
 	t.Run("the-position-of-an-unknown-kind-finds-a-database-restored-behind-it", func(t *testing.T) {
 		l := signed(t, 5)
 		l.service.End(signinendstest.UnknownKind, "room-6")
