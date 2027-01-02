@@ -63,7 +63,7 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
-import { keyTokens, useKeymap, useKeymapScope } from "../../hooks/keymap";
+import { keyTokens, useActionKeys, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { copyText } from "../../lib/clipboard";
@@ -163,8 +163,6 @@ import { readLineText, useSpecMarks } from "./spec-marks";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { UnsavedInput } from "./UnsavedInput";
 import { VersionView } from "./VersionView";
-
-const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
 
 export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
 
@@ -584,10 +582,13 @@ export function ProofDocument({
   );
   const definePlace = documentPlace(artifact);
   const definable = definePlace !== undefined;
-  const defineRetryKey =
-    editorAccess(page, isClosed, schemaReadOnly) === "edit"
-      ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ")
-      : "d";
+  const defineInEditorKey = useActionKeys("document.define-selection-in-editor")[0];
+  const defineWordsKey = useActionKeys("document.define-selection")[0];
+  const defineRetryKey = keyTokens(
+    (editorAccess(page, isClosed, schemaReadOnly) === "edit"
+      ? defineInEditorKey
+      : defineWordsKey) ?? ""
+  ).join(" ");
   const { define, definition } = useDocumentDefine(root, definePlace, blockAsks, defineRetryKey);
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
@@ -797,21 +798,14 @@ export function ProofDocument({
     ...(page
       ? [
           {
+            action: "document.comment-on-selection" as const,
             effect: "moves the reader" as const,
-            id: "comment-on-selection",
-            inEditable: true,
-            keys: "$mod+Alt+m",
-            label: "Comment on selection",
             run: () => editorRef.current?.commentOnSelection(),
             when: editingSelection,
           },
           {
+            action: "document.open-link" as const,
             effect: "moves the reader" as const,
-            id: "open-link",
-            inEditable: true,
-            keys: "Alt+Enter",
-            label: "Open the link at the caret",
-            palette: false,
             run: (event: KeyboardEvent) => {
               if (!event.repeat) editorRef.current?.openLinkAtCaret();
             },
@@ -827,11 +821,8 @@ export function ProofDocument({
     ...(page && definable
       ? [
           {
+            action: "document.define-selection-in-editor" as const,
             effect: "moves nothing" as const,
-            id: "define-selection-in-editor",
-            inEditable: true,
-            keys: DEFINE_IN_EDITOR_KEYS,
-            label: "Define the selected words",
             run: () => editorRef.current?.defineSelection(),
             when: editingSelection,
           },

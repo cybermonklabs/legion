@@ -44,10 +44,9 @@ export function ShellSearch({ onClose, open }: { onClose: () => void; open: bool
     open
       ? [
           {
+            action: "global.search",
             effect: "moves the reader",
             id: "search-close",
-            inEditable: true,
-            keys: "$mod+k",
             label: "Close search",
             run: onClose,
           },

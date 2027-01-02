@@ -88,7 +88,6 @@ import { stateForIssue } from "./pins";
 import { useQueriedInView } from "./queried-in-view";
 import { SpecToolbar } from "./SpecToolbar";
 import { useShownOnce } from "./shown-once";
-import { type TabChord, tabBindings } from "./tab-chords";
 import { useBlockLanding } from "./useBlockLanding";
 import { useIssueDetail } from "./useIssueDetail";
 import {
@@ -224,18 +223,18 @@ function queriedLanding(
   return landing?.kind === "redirect" && drawsItsDocument(route, to, issue) ? undefined : to;
 }
 
-const TAB_CHORDS: readonly TabChord[] = [
-  { keys: "t c", label: "Conversation tab", tab: "conversation" },
-  { keys: "t s", label: "Spec tab", tab: "spec" },
-  { keys: "t k", label: "Verification tab", tab: "verification" },
-  { keys: "t d", label: "Decisions tab", tab: "decisions" },
-  { keys: ["t p", "t e"], label: "Plan tab", tab: "plan" },
-  { keys: "t t", label: "Threads tab", tab: "threads" },
-  { keys: "t h", label: "Children tab", tab: "children" },
-  { keys: "t a", label: "Artifacts tab", tab: "artifacts" },
-  { keys: "t v", label: "Activity tab", tab: "activity" },
-  { keys: "t o", label: "Collaborators tab", tab: "collaborators" },
-];
+const tabChords = [
+  "conversation",
+  "spec",
+  "verification",
+  "decisions",
+  "plan",
+  "threads",
+  "children",
+  "artifacts",
+  "activity",
+  "collaborators",
+] as const satisfies readonly IssueTab[];
 
 const PANEL_CONTENT = "issue-panel-content";
 const BELOW_THE_TABS = "pt-2";
@@ -524,7 +523,15 @@ function IssueDetail({
   }, []);
 
   useKeymapScope("issue");
-  useKeymap("issue", tabBindings(TAB_CHORDS));
+  useKeymap(
+    "issue",
+    tabChords.map((tab) => ({
+      action: `issue.tab-${tab}` as const,
+      effect: "moves the reader" as const,
+      run: () => document.getElementById(tabButtonId("issue", tab))?.click(),
+      when: () => document.getElementById(tabButtonId("issue", tab)) !== null,
+    }))
+  );
 
   useLayoutEffect(() => {
     const top = panelScroll.current[activeTab];

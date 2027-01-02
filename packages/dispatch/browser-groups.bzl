@@ -104,7 +104,7 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 39,
         "specs": [
             "e2e/agent-name.e2e.ts",
             "e2e/architecture.e2e.ts",
@@ -349,7 +349,7 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 44,
         "specs": [
             "e2e/ask-concurrent-edit.e2e.ts",
         ],
@@ -566,13 +566,14 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 80,
         "specs": [
             "e2e/inbox-answer-dismisses.e2e.ts",
             "e2e/inbox-thread-pane.e2e.ts",
             "e2e/keyboard-complete.e2e.ts",
             "e2e/keyboard-inbox.e2e.ts",
             "e2e/keyboard-palette.e2e.ts",
+            "e2e/keys-real-pages.e2e.ts",
         ],
     },
     {
@@ -659,8 +660,9 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 72,
         "specs": [
+            "e2e/list-order.e2e.ts",
             "e2e/list-tab.e2e.ts",
             "e2e/reading-documents.e2e.ts",
         ],

@@ -356,9 +356,7 @@ export function MountedLiveViews({
       ? [
           {
             effect: "moves the reader",
-            id: "agent-close-pane",
-            keys: "w",
-            label: "Close active pane",
+            action: "agent-live.agent-close-pane",
             run: () => {
               if (activeSession !== null) close(activeSession);
             },
@@ -366,25 +364,19 @@ export function MountedLiveViews({
           },
           {
             effect: "moves the reader",
-            id: "agent-focus-left",
-            keys: "h",
-            label: `Focus ${PANE_LABELS.left.toLowerCase()}`,
+            action: "agent-live.agent-focus-left",
             run: () => workspace.focusPane("left"),
             when: () => left !== null,
           },
           {
             effect: "moves the reader",
-            id: "agent-focus-right",
-            keys: "l",
-            label: `Focus ${PANE_LABELS.right.toLowerCase()}`,
+            action: "agent-live.agent-focus-right",
             run: () => workspace.focusPane("right"),
             when: () => right !== null,
           },
           {
             effect: "moves the reader",
-            id: "agent-move-left",
-            keys: "Shift+H",
-            label: `Move active agent to the ${PANE_LABELS.left.toLowerCase()}`,
+            action: "agent-live.agent-move-left",
             run: () => {
               if (right !== null) workspace.openAt(right, otherPane("right"), true);
             },
@@ -392,9 +384,7 @@ export function MountedLiveViews({
           },
           {
             effect: "moves the reader",
-            id: "agent-move-right",
-            keys: "Shift+L",
-            label: `Move active agent to the ${PANE_LABELS.right.toLowerCase()}`,
+            action: "agent-live.agent-move-right",
             run: () => {
               if (left !== null) workspace.openAt(left, otherPane("left"), true);
             },
