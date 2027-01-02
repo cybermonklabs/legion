@@ -148,6 +148,7 @@ func TestTheOperationIDIsTodaysRule(t *testing.T) {
 	set := NewSet("scratch", Policy{})
 	both := Declare(set, scratchItem(http.MethodGet, "/scratch/{id}/as-of", Policy{}))
 	onlyV2 := Declare(set, scratchItem(http.MethodPut, "/scratch/{id}", Policy{Versions: OnlyV2}))
+	onlyInternal := Declare(set, scratchItem(http.MethodPut, "/scratch/{id}", Policy{Versions: OnlyInternal}))
 	cases := []struct {
 		name    string
 		facts   OperationFacts
@@ -158,6 +159,7 @@ func TestTheOperationIDIsTodaysRule(t *testing.T) {
 		{"an operation of both versions at /api/v1", both.Facts(), 1, "/api/v1/scratch/{id}/as-of", "getApiV1ScratchByIdAsOf"},
 		{"an operation of both versions at /api/v2", both.Facts(), 2, "/api/v2/scratch/{id}/as-of", "getApiV2ScratchByIdAsOf"},
 		{"an operation of /api/v2 alone", onlyV2.Facts(), 2, "/api/v2/scratch/{id}", "putApiV2ScratchById"},
+		{"an operation under /api/internal", onlyInternal.Facts(), 2, "/api/internal/scratch/{id}", "putApiInternalScratchById"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -169,6 +171,9 @@ func TestTheOperationIDIsTodaysRule(t *testing.T) {
 	}
 	if _, served := onlyV2.Facts().Registration(1); served {
 		t.Error("an operation of /api/v2 alone registers at /api/v1")
+	}
+	if _, served := onlyInternal.Facts().Registration(1); served {
+		t.Error("an operation under /api/internal registers at /api/v1")
 	}
 	first, _ := both.Facts().Registration(1)
 	first.Tags[0] = "written"

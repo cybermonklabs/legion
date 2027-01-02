@@ -78,6 +78,15 @@ func TestARouteStatesItsOperation(t *testing.T) {
 	if route, served := humaserve.RouteAt(declared[struct{}](routing.Policy{Versions: routing.OnlyV2}, http.MethodGet, "/things"), core.ApiV1); served {
 		t.Errorf("an operation of /api/v2 alone has the /api/v1 route %s %s", route.Method, route.Pattern)
 	}
+	internal, _ := humaserve.RouteAt(declared[thingByID](routing.Policy{Versions: routing.OnlyInternal, Programs: []routing.Program{routing.LegionDaemon}}, http.MethodGet, "/things/{id}"), core.ApiV2)
+	if want := (core.RowAddress{Method: http.MethodGet, Pattern: "/things/{id}"}); !internal.AtInternal() || internal.RowAddress() != want || !slices.Equal(internal.Internal.Programs, []core.Program{routing.LegionDaemon}) {
+		t.Errorf("the route of an operation under /api/internal is %s %s of %+v for %q, want it there, of %+v and for the Legion daemon",
+			internal.Method, internal.Pattern, internal.RowAddress(), internal.Internal.Programs, want)
+	}
+	root, _ := humaserve.RouteAt(declared[struct{}](routing.Policy{Versions: routing.OnlyInternal, Programs: []routing.Program{routing.LegionDaemon}}, http.MethodGet, ""), core.ApiV2)
+	if !root.AtInternal() || root.Version != core.ApiV2 {
+		t.Errorf("the route of an operation at the root of /api/internal is %s %s of version %d, want it there and of version 2", root.Method, root.Pattern, root.Version)
+	}
 	computation, _ := humaserve.RouteAt(declared[struct{}](routing.Policy{Kind: routing.KindComputation}, http.MethodPost, "/things/count"), core.ApiV2)
 	write, _ := humaserve.RouteAt(declared[struct{}](routing.Policy{}, http.MethodPost, "/things"), core.ApiV2)
 	if core.ReportsWriteRecipients(computation) || !core.ReportsWriteRecipients(write) {
