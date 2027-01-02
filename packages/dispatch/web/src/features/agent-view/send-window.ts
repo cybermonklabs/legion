@@ -1,5 +1,4 @@
 import { DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
-
 import type { AgentComment } from "../../api/types";
 
 export function acceptWindowEnd(

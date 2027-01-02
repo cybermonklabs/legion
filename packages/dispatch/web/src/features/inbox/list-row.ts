@@ -11,6 +11,7 @@ import type {
 } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
+import { rowLabelsOf } from "../../api/inbox-one-read";
 import { askUrgency } from "../../components/list/urgency-words";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
@@ -107,6 +108,11 @@ export function rowIssueKey(row: InboxListRow): string | undefined {
   if (row.kind === "answered") return row.answered.entries[0].owner.issue?.key;
   const thread = inboxThreadRow(row.thread);
   return thread.kind === "agent" ? undefined : thread.issue?.key;
+}
+
+export function rowLabels(row: InboxListRow): readonly string[] | undefined {
+  if (row.kind === "answered") return undefined;
+  return rowLabelsOf(row.kind === "ask" ? row.ask : row.thread);
 }
 
 export function askProject(ask: InboxRow): string | null {

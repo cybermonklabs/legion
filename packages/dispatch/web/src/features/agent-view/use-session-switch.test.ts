@@ -1,10 +1,14 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import { NO_LIVE_SESSION } from "@legion/contracts";
+import {
+  type Message,
+  type MessageDelivery,
+  type MessageRead,
+  NO_LIVE_SESSION,
+} from "@legion/contracts";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { useMemo } from "react";
 import { agentRow, movedMessage } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import type { Message, MessageDelivery, MessageRead } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import {
   type SessionSwitch,

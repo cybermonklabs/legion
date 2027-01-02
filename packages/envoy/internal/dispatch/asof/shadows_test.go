@@ -1,6 +1,7 @@
 package asof_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -29,11 +30,13 @@ var shadowedTables = []string{
 }
 
 var emptyAtEveryCut = map[string]bool{
-	"graph_tuples": true, "artifact_version_counts": true,
-	"pull_request_heads": true, "merge_window_repositories": true, "workflow_task_slots": true,
+	"artifact_version_counts": true,
+	"pull_request_heads":      true, "merge_window_repositories": true, "workflow_task_slots": true,
 	"workflow_tuples": true, "workflow_nodes": true,
 	"workflow_task_pull_requests": true, "workflow_run_reports": true, "workflow_run_launches": true,
 }
+
+var readAtACut = map[string]string{"graph_tuples": "from_kind = 'priority' or to_kind = 'priority'"}
 
 type column struct{ name, kind, collation string }
 
@@ -69,7 +72,7 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	for _, table := range shadowed {
 		t.Run("rows of "+table+" at a cut of now", func(t *testing.T) {
 			var stored int
-			if err := w.database.Pool.QueryRow(ctx, "select count(*) from "+table).Scan(&stored); err != nil {
+			if err := w.database.Pool.QueryRow(ctx, "select count(*) from "+table+" where "+cmp.Or(readAtACut[table], "true")).Scan(&stored); err != nil {
 				t.Fatalf("count the rows of %s: %v", table, err)
 			}
 			if stored == 0 {
@@ -296,7 +299,9 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.event(issueOwned(key), "ask.opened", ask.Author, model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""), made)
 	w.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, 's-1', $2)`, askID, made)
 	w.exec(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ('ask', $1, 'answer_state', 'value', 'open', $2, $3, 0)`, askID, made, w.encode(ask.Author))
+		values ('ask', $1, 'answer_state', 'value', 'open', $2, $3, 0),
+			('priority', 'asof-priority', 'title', 'value', 'Ship', $2, $3, 0),
+			('issue', 'ASOF-1', 'advances', 'priority', 'asof-priority', $2, $3, 0)`, askID, made, w.encode(ask.Author))
 
 	replyID := "00000000-0000-4000-8000-0000000000c1"
 	turn := "human"
@@ -717,12 +722,14 @@ func TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut(t *testing.T) {
 	if got, want := relations(t, ctx), []string{"polish asserted=true", "ship asserted=false"}; !slices.Equal(got, want) {
 		t.Errorf("the relations now are %v, want %v", got, want)
 	}
-	rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T11:00:00Z"), `
-		select to_id, asserted from priority_tuples where from_kind = $1 and from_id = $2 and kind = $3 order by seq`,
-		prioritystore.KindIssue, "ASOF-1", prioritystore.RelationAdvances)
-	history := scanAll(t, rows, err)
-	if len(history) != 1 || history[0]["to_id"] != "ship" || history[0]["asserted"] != true {
-		t.Errorf("the log at the cut is %+v, want the one tuple asserting ship", history)
+	for _, table := range []string{"priority_tuples", "graph_tuples"} {
+		rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T11:00:00Z"), `
+			select to_id, asserted from `+table+` where from_kind = $1 and from_id = $2 and kind = $3 order by seq`,
+			prioritystore.KindIssue, "ASOF-1", prioritystore.RelationAdvances)
+		history := scanAll(t, rows, err)
+		if len(history) != 1 || history[0]["to_id"] != "ship" || history[0]["asserted"] != true {
+			t.Errorf("the log of %s at the cut is %+v, want the one tuple asserting ship", table, history)
+		}
 	}
 }
 

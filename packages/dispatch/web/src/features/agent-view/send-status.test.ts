@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
+import type { CommentDelivery } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import type { AgentComment, CommentDelivery } from "../../api/types";
+import type { AgentComment } from "../../api/types";
 import { type SendStatusContext, sendStatusMarks, sendStatusTimes } from "./send-status";
 
 const SESSION = "planner-session";
