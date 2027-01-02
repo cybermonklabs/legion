@@ -269,8 +269,9 @@ func (t lazyTableRows) transform(node *ast.Paragraph, rows tableRows, reader gmt
 		starts[index] = lineStart(reader.Source(), lines.At(index).Start)
 	}
 	segments := lines.Sliced(0, lines.Len())
-	if read, ok := node.Attribute(readLinesAttr); ok {
-		segments = read.([]gmtext.Segment)
+	if value, ok := node.Attribute(readLinesAttr); ok {
+		read := value.([]gmtext.Segment)
+		segments = read[len(read)-lines.Len():]
 	}
 	lazy, _ := node.Attribute(lazyLinesAttr)
 	lazyStarts, _ := lazy.([]int)

@@ -46,9 +46,7 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if err != nil {
 		return nil, err
 	}
-	made := budget.elements.made
 	count.weigh(root, source)
-	sent := budget.elements.made
 	if refusal := count.refusal(source, at.line); refusal != nil {
 		return nil, refusal
 	}
@@ -61,9 +59,7 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if *reader.definitions, err = readLinkDefinitions(root, source, pc, budget, at); err != nil || !reader.definitions.found {
 		return root, err
 	}
-	budget.elements.made = made
-	count.weigh(root, source)
-	budget.elements.made = max(budget.elements.made, sent)
+	count.weighAgain(root, source)
 	return root, count.refusal(source, at.line)
 }
 
@@ -380,7 +376,7 @@ func tabExpandedLine(line gmtext.Segment, source []byte) gmtext.Segment {
 	return line
 }
 
-func columnOf(text []byte) int {
+func columnOf[unit byte | uint16](text []unit) int {
 	column := 0
 	for _, char := range text {
 		if char == '\t' {
@@ -390,6 +386,24 @@ func columnOf(text []byte) int {
 		}
 	}
 	return column
+}
+
+type backslashBeforeBreak struct{}
+
+func (backslashBeforeBreak) Trigger() []byte { return []byte{'\\'} }
+
+func (backslashBeforeBreak) Parse(_ ast.Node, block gmtext.Reader, _ parser.Context) ast.Node {
+	line, segment := block.PeekLine()
+	length := 1
+	switch string(line) {
+	case "\\  \n":
+	case `\\\` + "\n":
+		length = 2
+	default:
+		return nil
+	}
+	block.Advance(length)
+	return ast.NewTextSegment(segment.WithStop(segment.Start + length))
 }
 
 type taskList struct{}

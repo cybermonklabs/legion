@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
@@ -44,7 +45,7 @@ func (c *escapeContext) spell(spelling runSpelling, hasLink, bareURL bool) {
 }
 
 func mayNeedEscape(char rune) bool {
-	return char < utf8.RuneSelf && !isASCIIAlphaNumeric(byte(char)) || jsWhitespace(char)
+	return char < utf8.RuneSelf && !isASCIIAlphaNumeric(byte(char))
 }
 
 func needsInlineEscape(value string, offset int, char rune, context escapeContext) bool {
@@ -104,7 +105,7 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	case '.', ')':
 		return orderedListMarkerPunctuation(value, offset, textLineStart) || char == '.' && context.wwwDots && wwwDot(value, offset)
 	default:
-		return jsWhitespace(char) && (offset == 0 && context.opener != 0 || offset+utf8.RuneLen(char) == len(value) && context.closer != 0)
+		return false
 	}
 }
 
@@ -115,9 +116,6 @@ func escaped(char rune) string {
 	case ' ', '\t', '\r':
 		return numericEntity(char)
 	default:
-		if jsWhitespace(char) {
-			return fmt.Sprintf("&#x%X;", char)
-		}
 		return "\\" + string(char)
 	}
 }
@@ -279,7 +277,7 @@ func taskCheckboxText(value string, offset int) bool {
 }
 
 func checkboxTab(before string) bool {
-	return columnOf([]byte(before))%4 == 3
+	return columnOf(utf16.Encode([]rune(before)))%4 == 3
 }
 
 func closesTypedBlock(line, prefix string) bool {

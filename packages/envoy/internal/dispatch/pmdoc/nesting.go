@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
@@ -129,6 +130,9 @@ func (p imageNesting) Parse(parent ast.Node, block gmtext.Reader, pc parser.Cont
 	}
 	delimiters, _ := pc.Get(delimitersKey).(*delimiterList)
 	bottom, open := delimiters.closeLabel()
+	if bracketsNoLabelFollow(block) {
+		pc = undefinedReferences{pc}
+	}
 	node := p.goldmarkLinkParser.Parse(parent, lineSeeker{Reader: block, lines: parent.Lines()}, pc)
 	switch node.(type) {
 	case nil:
@@ -153,6 +157,22 @@ func (p imageNesting) Parse(parent ast.Node, block gmtext.Reader, pc parser.Cont
 	}
 	measured[image] = nesting
 	return node
+}
+
+type undefinedReferences struct{ parser.Context }
+
+func (undefinedReferences) Reference(string) (parser.Reference, bool) { return nil, false }
+
+func bracketsNoLabelFollow(block gmtext.Reader) bool {
+	line, _ := block.PeekLine()
+	if len(line) < 2 || line[1] != '[' || len(line) > 2 && line[2] == ']' {
+		return false
+	}
+	number, position := block.Position()
+	defer block.SetPosition(number, position)
+	block.Advance(2)
+	label, closed := block.FindClosure('[', ']', gmtext.FindClosureOptions{Newline: true})
+	return !closed || strings.Trim(segmentsText(label, block.Source()), " \t\r\n") == ""
 }
 
 func mergeTrailingText(parent ast.Node) {

@@ -44,7 +44,7 @@ func withHTML(node *Node, value string) *Node {
 
 func (r *renderer) paragraph(nodes []*Node, prefix string) {
 	opensLine := r.opensLine()
-	context := inlineContext{startsLine: true, paragraph: true, spaceFirst: opensLine && opensWithHTMLBlock(nodes) && holdsWords(nodes)}
+	context := inlineContext{startsLine: true, paragraph: true, spaceFirst: opensLine && opensWithHTMLBlock(nodes) && holdsTextBesideHTML(nodes)}
 	r.keepingLiterals("paragraph", nodes, prefix, opensLine, func(nodes []*Node) {
 		r.inlineWithEscapes(nodes, prefix, context)
 	})
@@ -65,7 +65,7 @@ func opensWithHTMLBlock(nodes []*Node) bool {
 	return len(nodes) > 0 && nodes[0].Type == "html" && htmlBlockStart(attrsOf[HTMLAttrs](nodes[0].Attrs.Core).Value.Value(), true)
 }
 
-func holdsWords(nodes []*Node) bool {
+func holdsTextBesideHTML(nodes []*Node) bool {
 	for len(nodes) > 0 && nodes[len(nodes)-1].Type == "hardbreak" {
 		nodes = nodes[:len(nodes)-1]
 	}
@@ -173,7 +173,7 @@ func (r *renderer) literalLines(nodes []*Node, prefix string, opensLine bool, ke
 			index = end - 1
 		case node.Type == "html":
 			value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
-			if !strings.Contains(value, "\n") || index == 0 && opensLine && !holdsWords(nodes) {
+			if !strings.Contains(value, "\n") || index == 0 && opensLine && !holdsTextBesideHTML(nodes) {
 				continue
 			}
 			out[index] = withHTML(node, r.htmlLines(value, prefix, r.breakLineHTML[node], keepsLine))

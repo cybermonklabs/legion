@@ -29,23 +29,32 @@ type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
 
 func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {
 	lines := node.Lines()
-	if lines.Len() <= maxReferenceLines {
+	start, end := lines.At(0).Start, lines.Len()
+	if source := reader.Source(); source[start] == '[' {
+		if rows, table, _ := findTableRows(paragraphTableLines(node, source, pc), 1); table {
+			end = rows.header
+		}
+	}
+	if end == 0 {
+		return
+	}
+	long := end > maxReferenceLines
+	end = min(end, maxReferenceLines)
+	if end == lines.Len() {
 		t.transformWhole(node, reader, pc)
 		return
 	}
-	start := lines.At(0).Start
 	parent, previous, next := node.Parent(), node.PreviousSibling(), node.NextSibling()
-	rest := lines.Sliced(maxReferenceLines, lines.Len())
+	rest := lines.Sliced(end, lines.Len())
 	head := gmtext.NewSegments()
-	head.AppendAll(lines.Sliced(0, maxReferenceLines))
+	head.AppendAll(lines.Sliced(0, end))
 	node.SetLines(head)
-	t.ParagraphTransformer.Transform(node, reader, pc)
+	t.transformWhole(node, reader, pc)
 	took := node.Parent() == nil || node.PreviousSibling() != previous
-	if took && pc.Get(longReferenceParagraphKey) == nil {
+	if long && took && pc.Get(longReferenceParagraphKey) == nil {
 		pc.Set(longReferenceParagraphKey, start)
 	}
 	if node.Parent() == nil {
-		node = ast.NewParagraph()
 		node.SetLines(gmtext.NewSegments())
 		if next != nil {
 			parent.InsertBefore(parent, next, node)
@@ -210,18 +219,17 @@ func (u definitionUses) spelledInline() map[*ast.LinkReferenceDefinition]bool {
 	return spelled
 }
 
-func settleDefinitions(definitions []*ast.LinkReferenceDefinition, source []byte, spelled func(*ast.LinkReferenceDefinition) bool) (written []*ast.Paragraph) {
+func settleDefinitions(definitions []*ast.LinkReferenceDefinition, source []byte, spelled func(*ast.LinkReferenceDefinition) bool) {
 	for _, definition := range definitions {
 		if spelled(definition) {
 			definition.Parent().RemoveChild(definition.Parent(), definition)
 		} else {
-			written = append(written, writeAsText(definition, source))
+			writeAsText(definition, source)
 		}
 	}
-	return written
 }
 
-func writeAsText(definition *ast.LinkReferenceDefinition, source []byte) *ast.Paragraph {
+func writeAsText(definition *ast.LinkReferenceDefinition, source []byte) {
 	lines, paragraph := definition.Lines(), ast.NewParagraph()
 	paragraph.SetLines(lines)
 	paragraph.SetBlankPreviousLines(definition.HasBlankPreviousLines())
@@ -234,7 +242,6 @@ func writeAsText(definition *ast.LinkReferenceDefinition, source []byte) *ast.Pa
 	}
 	definition.Parent().ReplaceChild(definition.Parent(), definition, paragraph)
 	linkTextAddresses(paragraph, source)
-	return paragraph
 }
 
 // WithoutLinkDefinitions is markdown without the lines of each link reference definition that a write

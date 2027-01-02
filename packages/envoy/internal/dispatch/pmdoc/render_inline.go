@@ -328,7 +328,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	if context.spaceFirst {
-		r.writeSyntax("&#x20;")
+		r.writeSyntax("&#32;")
 	}
 	segment := 0
 	for index, n := range nodes {
@@ -612,7 +612,11 @@ func opensCodeBlock(value string, nodes []*Node, end int, opensLine bool) bool {
 	if opensLine && !strings.Contains(value[:first], "`") {
 		return true
 	}
-	if indent := value[strings.LastIndexByte(value, '\n')+1:]; len(indent) > 3 || strings.Trim(indent, " ") != "" {
+	indent := value[strings.LastIndexByte(value, '\n')+1:]
+	if inlineCodePadding(value) {
+		indent += " "
+	}
+	if len(indent) > 3 || strings.Trim(indent, " ") != "" {
 		return false
 	}
 	return !backtickFollowsOnLine(nodes, end)
