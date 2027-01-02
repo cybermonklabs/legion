@@ -51,7 +51,7 @@ func withRequestPoolViewer(ctx context.Context, held model.Viewer, heldTo string
 // itself is not read again, and the row policies keep theirs.
 func (s *Server) readCallerAgain(ctx context.Context) (context.Context, model.Viewer, error) {
 	again, viewer, err := SnapshotViewerOf(ctx, s.Database())
-	if heldTo, onRequestPool := ctx.Value(requestPoolKey{}).(string); err == nil && onRequestPool && again != ctx {
+	if heldTo, onRequestPool := ctx.Value(requestPoolKey{}).(string); err == nil && onRequestPool && again == nil {
 		again = withRequestPoolViewer(again, viewer, heldTo)
 	}
 	return again, viewer, err
