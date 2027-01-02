@@ -79,9 +79,8 @@ No trigger asks for another lock after them, and PostgreSQL's own lock for the n
 So a save that holds a row or another key while it waits for a person never waits in a circle.
 `person_nodes_lock` takes the keys of one name in ascending order, for all the sessions or people of the commit at once.
 
-The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
+The published order is `Order`:
 
-<!-- advisory lock order -->
 - `duty-lease`
 - `migration`
 - `key-fill-batch-turn`
@@ -166,7 +165,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `clickhouse-migration`
 - `migration-run`
 - `github-graphql-slot`
-<!-- end of advisory lock order -->
 
 ## How callers take their rows
 

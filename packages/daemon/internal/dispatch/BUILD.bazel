@@ -140,6 +140,7 @@ go_test_part(
         anchored(_API_DOCUMENT),
     ],
     data = [
+        "testdata/call-routes.json",
         "//packages/contracts:api_documents",
         "//packages/daemon:go_files_tree",
         "//packages/envoy/dispatchwire:go_files",
@@ -163,7 +164,7 @@ go_test_part(
 
 # keep
 exports_files(
-    ["api_calls_test.go"],
+    ["testdata/call-routes.json"],
     visibility = ["//packages/envoy/internal/dispatch/api/tests/legion:__pkg__"],
 )
 

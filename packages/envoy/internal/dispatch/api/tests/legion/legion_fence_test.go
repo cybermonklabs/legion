@@ -1443,8 +1443,8 @@ type fenceRouteWrite struct {
 // store, which no row names. The marked status write at /api/v2 also runs under a key, with a fresh
 // write_id and the issue's current sequence. The delivery rank's
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
-// stores nothing, its read-only transaction counted nowhere. Each write that the daemon's
-// documentedCalls lists in place (daemonClientWrites) has a row, and so has each address of a write
+// stores nothing, its read-only transaction counted nowhere. Each write that the daemon's client
+// sends to Dispatch (daemonClientWrites) has a row, and so has each address of a write
 // under /api/internal that is for the daemon, other than the call that raises the fence. The row of a
 // route with a second address is sent there first, where it is refused too and stores nothing
 // (withSecondAddresses). Each other write moves the request

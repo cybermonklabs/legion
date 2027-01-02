@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -50,8 +49,9 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	log := make(chan struct{}, 1)
 	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener, Events: log})
-	timers := clocktest.New(time.Time{})
-	outbox.holdClock, outbox.clock = holdClock, timers
+	timers, gauge := clocktest.New(time.Time{}), clocktest.New(time.Now())
+	outbox.holdClock, outbox.clock, outbox.unsent.clock = holdClock, timers, gauge
+	tick := gauge.Now().Add(oldestUnsentReadEvery)
 	type armedWait struct {
 		wait   time.Duration
 		claims int64
@@ -73,18 +73,29 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	waitFor(t, "the outbox taking the publisher hold", outbox.Publishing)
 	stagePublisherHold(t, database, outbox.instance)
 	atRest("the holder resting after the hold and LISTEN catch-up")
+	gauge.AwaitArmedAt(t, "the gauge's tick after its first read", tick)
 	idleFrom := outbox.claims.Load()
 	before := deliveryWriteRead(t, database)
+	requireNoTimer := func() {
+		t.Helper()
+		if armed := timers.Armed(); len(armed) != 0 {
+			t.Fatalf("the idle outbox armed retry timers for %v, want none", armed)
+		}
+	}
 	trace.during("idle", func() {
-		testwait.Span(t, 12*time.Second, "a periodic claim or write has no later action whose effect proves that it did not run")
+		const idle = 12 * time.Second
+		for end := gauge.Now().Add(idle); !tick.After(end); tick = tick.Add(oldestUnsentReadEvery) {
+			gauge.Set(tick)
+			gauge.AwaitArmedAt(t, "the gauge's tick after its read", tick.Add(oldestUnsentReadEvery))
+		}
+		requireNoTimer()
+		timers.Advance(idle)
 	})
 	after := deliveryWriteRead(t, database)
 	if claims := outbox.claims.Load() - idleFrom; claims != 0 {
 		t.Fatalf("an idle State-only outbox ran %d claim scans in 12 s, want 0", claims)
 	}
-	if armed := timers.Armed(); len(armed) != 0 {
-		t.Fatalf("the idle outbox armed retry timers for %v, want none", armed)
-	}
+	requireNoTimer()
 	if writes := stateOnlyDeliveryChanges(before, after); writes != 0 {
 		t.Fatalf("an idle State-only outbox wrote %d delivery rows in 12 s, want 0", writes)
 	}

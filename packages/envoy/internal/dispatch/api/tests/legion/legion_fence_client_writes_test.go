@@ -3,11 +3,9 @@
 package legion_test
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
+	"encoding/json"
 	"net/http"
-	"strconv"
+	"os"
 	"strings"
 	"testing"
 )
@@ -16,39 +14,25 @@ const daemonDirectReplies = "POST /api/v2/comments/{id}/direct-replies"
 
 func daemonClientWrites(t *testing.T) map[string]bool {
 	t.Helper()
-	const source = "../../../../../../daemon/internal/dispatch/api_calls_test.go"
-	file, err := parser.ParseFile(token.NewFileSet(), source, nil, parser.SkipObjectResolution)
+	const list = "../../../../../../daemon/internal/dispatch/testdata/call-routes.json"
+	raw, err := os.ReadFile(list)
 	if err != nil {
-		t.Fatalf("read the calls of the daemon's client: %v", err)
+		t.Fatalf("read the routes of the daemon's client: %v", err)
+	}
+	var calls map[string][]string
+	if err := json.Unmarshal(raw, &calls); err != nil {
+		t.Fatalf("decode %s: %v", list, err)
 	}
 	writes := map[string]bool{}
-	ast.Inspect(file, func(node ast.Node) bool {
-		field, _ := node.(*ast.KeyValueExpr)
-		if field == nil {
-			return true
-		}
-		name, _ := field.Key.(*ast.Ident)
-		routes, listed := field.Value.(*ast.CompositeLit)
-		if name == nil || name.Name != "routes" || !listed {
-			return true
-		}
-		for _, element := range routes.Elts {
-			literal, plain := element.(*ast.BasicLit)
-			if !plain {
-				t.Fatalf("%s names a route by another expression than a string", source)
-			}
-			route, err := strconv.Unquote(literal.Value)
-			if err != nil {
-				t.Fatalf("read the route %s: %v", literal.Value, err)
-			}
+	for _, routes := range calls {
+		for _, route := range routes {
 			if !strings.HasPrefix(route, http.MethodGet+" ") {
 				writes[route] = true
 			}
 		}
-		return false
-	})
+	}
 	if len(writes) == 0 {
-		t.Fatalf("%s names no route that the daemon's client writes to", source)
+		t.Fatalf("%s names no route that the daemon's client writes to", list)
 	}
 	return writes
 }

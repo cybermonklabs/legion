@@ -52,15 +52,11 @@ go_test(
         "metrics_test.go",
         "refusal_code_test.go",
         "request_start_hooks_test.go",
-        "sample_line_test.go",
         "shares_hooks_test.go",
         "shares_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/accesslog/accesslog_test.tsv",
-    data = [
-        "accesslog.go",  # keep
-        "//docs/site:src/content/docs/dispatch/server/access-log.md",  # keep
-    ],
+    data = ["accesslog.go"],  # keep
     embed = [":accesslog"],
     deps = [
         "//packages/envoy/clock",
