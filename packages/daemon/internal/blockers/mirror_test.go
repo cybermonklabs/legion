@@ -188,6 +188,56 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 	}
 }
 
+func TestOnlyTheTurnsReReadTakesOtherBlockersAtTheSequenceTheCopyHolds(t *testing.T) {
+	pool := migratedPool(t)
+	records := record.NewStore()
+	mirror := NewMirror(records, testProject)
+	const hidden = "OTHER-1"
+	ctx := context.Background()
+	apply := func(tx pgx.Tx, fact intake.Fact) error {
+		_, err := mirror.Apply(ctx, tx, fact)
+		return err
+	}
+	turn := func(tx pgx.Tx, key string, blockedBy ...string) error {
+		return apply(tx, intake.ControllerTick{Observed: []intake.IssueStatus{{Key: key, Project: testProject, Status: "todo", Seq: 4, Blockers: blockedBy}}})
+	}
+	for _, tc := range []struct {
+		name, key string
+		read      func(tx pgx.Tx, key string) error
+		want      []string
+	}{
+		{name: "an issue event", key: "LEGION-920", read: func(tx pgx.Tx, key string) error {
+			return apply(tx, intake.DispatchIssue{Key: key, Seq: 4, Status: "todo", Blockers: []string{hidden}})
+		}},
+		{name: "a listing", key: "LEGION-921", read: func(tx pgx.Tx, key string) error {
+			return Reconcile(ctx, tx, records, testProject, []dispatch.IssueSummary{{Key: key, Status: "todo", LastSeq: 4, BlockedBy: []string{hidden}}})
+		}},
+		{name: "the turn's re-read", key: "LEGION-922", read: func(tx pgx.Tx, key string) error {
+			return turn(tx, key, hidden)
+		}, want: []string{hidden}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := turn(tx, tc.key, hidden); err != nil {
+					t.Fatalf("read %s while Dispatch shows %s: %v", tc.key, hidden, err)
+				}
+				if err := records.ForgetDispatchIssue(ctx, tx, testProject, hidden); err != nil {
+					t.Fatalf("forget %s: %v", hidden, err)
+				}
+				if err := turn(tx, tc.key); err != nil {
+					t.Fatalf("read %s while Dispatch hides %s: %v", tc.key, hidden, err)
+				}
+				if err := tc.read(tx, tc.key); err != nil {
+					t.Fatalf("apply %s that names %s: %v", tc.name, hidden, err)
+				}
+			})
+			if row := copiedRow(t, pool, tc.key); !slices.Equal(row.Blockers, tc.want) || row.BlockersSeq != 4 {
+				t.Fatalf("after %s the copy holds %s waiting on %q at %d, want %q at 4", tc.name, tc.key, row.Blockers, row.BlockersSeq, tc.want)
+			}
+		})
+	}
+}
+
 func TestMirrorWritesEveryRowAControllerTickObserved(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()

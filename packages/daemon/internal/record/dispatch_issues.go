@@ -48,6 +48,7 @@ type DispatchReading struct {
 	ClaimedBy         string
 	ClaimSeq          int64
 	Applied           bool
+	Current           bool
 }
 
 func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error {
@@ -112,7 +113,7 @@ func dispatchIssueArgs(reading DispatchReading) ([]any, error) {
 		blockers, reading.Blockers.Carried,
 		labels, reading.Labels.Carried,
 		rank, reading.Rank.Carried,
-		reading.Applied, reading.ClearBlockers, reading.CancelledCloseSeq}, nil
+		reading.Applied, reading.ClearBlockers, reading.CancelledCloseSeq, reading.Current}, nil
 }
 
 // putDispatchIssueSQL writes the values the reading carries, each only over a value of a lower
@@ -120,6 +121,10 @@ func dispatchIssueArgs(reading DispatchReading) ([]any, error) {
 // back to zero, so that any later reading fills them again, and blockers_cleared_seq keeps the
 // sequence of the clear. Repository recovery compares a staged row against that sequence, so a row
 // staged before the clear no longer reads as newer than it (the migration of the recovery mirror).
+// The blockers of a current reading ($17), which only a controller tick makes, also replace other
+// blockers of the same sequence: a project that turns private or public changes the blockers that
+// Dispatch shows of an issue and raises no sequence of it. An event or a listing can be older than
+// the tick's reading of the same sequence and reach the copy after it, so neither replaces them.
 const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, dispatch_seq,
 			status, status_seq, parent, parent_seq, blockers, blockers_seq, blockers_cleared_seq,
 			labels, labels_seq, rank, rank_seq, applied_seq, cancelled_close_seq)
@@ -138,7 +143,8 @@ const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, 
 			parent = case when $7 and (held.parent_seq = 0 or held.parent_seq < $3) then excluded.parent else held.parent end,
 			parent_seq = case when $7 and (held.parent_seq = 0 or held.parent_seq < $3) then $3 else held.parent_seq end,
 			blockers = case when $15 and held.blockers_seq <= $3 then '{}'
-				when $9 and (held.blockers_seq = 0 or held.blockers_seq < $3) then excluded.blockers else held.blockers end,
+				when $9 and (held.blockers_seq = 0 or held.blockers_seq < $3 or ($17 and held.blockers_seq = $3)) then excluded.blockers
+				else held.blockers end,
 			blockers_seq = case when $15 and held.blockers_seq <= $3 then 0
 				when $9 and (held.blockers_seq = 0 or held.blockers_seq < $3) then $3 else held.blockers_seq end,
 			blockers_cleared_seq = case when $15 and held.blockers_seq <= $3 then greatest(held.blockers_cleared_seq, $3)
@@ -151,6 +157,7 @@ const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, 
 		where ($5 and (held.status_seq = 0 or held.status_seq < $3))
 			or ($7 and (held.parent_seq = 0 or held.parent_seq < $3))
 			or ($9 and (held.blockers_seq = 0 or held.blockers_seq < $3))
+			or ($17 and $9 and held.blockers_seq = $3 and held.blockers <> excluded.blockers)
 			or ($15 and held.blockers_seq <= $3 and (held.blockers_seq > 0 or held.blockers_cleared_seq < $3))
 			or ($11 and (held.labels_seq = 0 or held.labels_seq < $3))
 			or ($13 and (held.rank_seq = 0 or held.rank_seq < $3))
@@ -216,7 +223,8 @@ const HiddenIssueWords = "an issue that Dispatch does not show"
 // It leaves those blockers only where the copy showed it finished, since no reading can show that any more. A wait that so
 // loses its last blocker keeps an empty list, which says that its blockers finished; a wait declared without one has no list.
 // The copy then takes the blockers of such an issue again from a reading at the sequence it holds, since a key that
-// Dispatch shows again raises no sequence of the issue it blocks, and still refuses an older one. Where key's own project
+// Dispatch shows again raises no sequence of the issue it blocks, and still refuses an older one. Once a reading without
+// key is in the copy at that sequence, only a controller tick's reading of that sequence replaces it. Where key's own project
 // keeps records in this database, the row stays, since the daemon of that project reads it, and a parent of key still waits.
 func (s *Postgres) ForgetDispatchIssue(ctx context.Context, tx pgx.Tx, project, key string) error {
 	if err := treelock.ProjectRead(ctx); err != nil {
@@ -246,8 +254,8 @@ func (s *Postgres) ForgetDispatchIssue(ctx context.Context, tx pgx.Tx, project, 
 		return err
 	}
 	if err := write(`update step_starts set declared_wait = jsonb_set(declared_wait, '{waitingOn}',
-			to_jsonb(regexp_replace(declared_wait->>'waitingOn', '\m' || $2::text || '\M', $3::text, 'g')))
-		where declared_wait->>'waitingOn' ~ ('\m' || $2::text || '\M') and not (declared_wait ? 'endedAt')
+			to_jsonb(regexp_replace(declared_wait->>'waitingOn', '(?<![[:alnum:]])' || $2::text || '(?![[:alnum:]])', $3::text, 'g')))
+		where declared_wait->>'waitingOn' ~ ('(?<![[:alnum:]])' || $2::text || '(?![[:alnum:]])') and not (declared_wait ? 'endedAt')
 		and issue in (select key from issues where project = $1)`, HiddenIssueWords); err != nil {
 		return err
 	}

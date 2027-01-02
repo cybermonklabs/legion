@@ -161,13 +161,7 @@ func (w *workflowRuntime) readWaited(ctx context.Context, keys, parents []string
 	summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
 		w.log.Warn("the controller tick's read of the children of the issues whose phases have started failed", "parents", len(parents), "error", err)
-		var own []string
-		for _, key := range keys {
-			if blockers.OwnKey(w.dispatchProject, key) {
-				own = append(own, key)
-			}
-		}
-		return w.readSingly(ctx, observed, append(own, single...))
+		return w.readSingly(ctx, observed, keys)
 	}
 	for _, summary := range summaries {
 		if blockers.Taken(w.dispatchProject, summary, keys, parents) {

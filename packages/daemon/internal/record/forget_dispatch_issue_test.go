@@ -109,18 +109,24 @@ func seedDeclaredWait(t *testing.T, tx pgx.Tx, key, words string, ended bool, bl
 
 func TestForgetDispatchIssueTakesAnIssueOutOfTheWordsOfAStandingWait(t *testing.T) {
 	t.Parallel()
-	const worker, ended, hidden = "LEGION-222", "LEGION-223", "OTHR-5"
+	const worker, ended, underscored, hidden = "LEGION-222", "LEGION-223", "LEGION-225", "OTHR-5"
 	const words = "the merge of OTHR-5, then OTHR-55"
+	const underscoredWords = "_OTHR-5_ and OTHR-5_notes.md, then _OTHR-55_"
 	ctx, st, records := context.Background(), migratedStore(t), NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
 		waits := make(map[string]StepRef)
 		for _, key := range []string{worker, ended} {
 			waits[key] = seedDeclaredWait(t, tx, key, words, key == ended, hidden)
 		}
+		waits[underscored] = seedDeclaredWait(t, tx, underscored, underscoredWords, false, hidden)
 
 		must(t, records.ForgetDispatchIssue(ctx, tx, "LEGION", hidden))
 
-		for key, want := range map[string]string{worker: "the merge of an issue that Dispatch does not show, then OTHR-55", ended: words} {
+		for key, want := range map[string]string{
+			worker:      "the merge of an issue that Dispatch does not show, then OTHR-55",
+			underscored: "_an issue that Dispatch does not show_ and an issue that Dispatch does not show_notes.md, then _OTHR-55_",
+			ended:       words,
+		} {
 			run, found, err := records.Run(ctx, tx, waits[key])
 			must(t, err)
 			if !found || run.Wait == nil || run.Wait.WaitingOn != want || !slices.Equal(run.Wait.Blockers, []string{hidden}) {

@@ -41,7 +41,8 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 		reads.IssueKeys = append(reads.IssueKeys, key)
 	}
 	var named []string
-	for _, waiter := range slices.Sorted(maps.Keys(facts.WaitBlockers)) {
+	waiters := slices.Sorted(maps.Keys(facts.WaitBlockers))
+	for _, waiter := range waiters {
 		if foreign := ForeignKeys(project, facts.WaitBlockers[waiter]); len(foreign) != 0 {
 			add(waiter)
 			named = append(named, foreign...)
@@ -52,13 +53,11 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			add(blocker)
 		}
 	}
-	declared := facts.BlockerWaiters
-	slices.Sort(declared)
-	if rows, err = loadMissing(ctx, tx, store, project, declared, rows); err != nil {
+	if rows, err = loadMissing(ctx, tx, store, project, waiters, rows); err != nil {
 		return WaitReads{}, err
 	}
-	for _, key := range declared {
-		for _, blocker := range Unfinished(rows, key) {
+	for _, waiter := range waiters {
+		for _, blocker := range Unfinished(rows, waiter) {
 			add(blocker)
 		}
 	}

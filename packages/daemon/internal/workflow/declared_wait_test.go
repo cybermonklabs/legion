@@ -411,8 +411,8 @@ func TestAdmissionReadsTheRetroPhaseOnlyWhenTheMergeWaitNoLongerStands(t *testin
 		if got := facts.DeclaredWaits[root.Key].ID; got != record.PlaceMerge {
 			t.Fatalf("standing wait = %q, want the merger's wait", got)
 		}
-		if !slices.Equal(facts.BlockerWaiters, []string{root.Key}) {
-			t.Fatalf("blocker waiters = %v, want %s for the later retro wait", facts.BlockerWaiters, root.Key)
+		if got := facts.WaitBlockers[root.Key]; !slices.Equal(got, []string{firstBlocker}) {
+			t.Fatalf("the waits of %s are on %v, want %s of the later retro wait", root.Key, got, firstBlocker)
 		}
 		return nil
 	})

@@ -67,9 +67,11 @@ func (f *LineFacts) readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Stor
 		issue, ours := byKey[run.Ref.Issue()]
 		return !ours || run.Wait == nil || run.Mark != RunOpen || run.Ref.Generation() != issue.Generation
 	})
-	f.WaitBlockers = make(map[string][]string, len(open))
+	f.WaitBlockers = make(map[string][]string)
 	for _, run := range open {
-		f.WaitBlockers[run.Ref.Issue()] = append(f.WaitBlockers[run.Ref.Issue()], run.Wait.Blockers...)
+		if len(run.Wait.Blockers) > 0 {
+			f.WaitBlockers[run.Ref.Issue()] = append(f.WaitBlockers[run.Ref.Issue()], run.Wait.Blockers...)
+		}
 	}
 	var state waitStateReader = store
 	if len(open) > 1 {
@@ -79,13 +81,11 @@ func (f *LineFacts) readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Stor
 		}
 	}
 	waiting := make(map[string][]Run)
-	blockerWaiters := make(map[string]bool)
 	for _, run := range open {
 		key := run.Ref.Issue()
 		issue := byKey[key]
 		waits := waiting[key]
-		addsBlockerWaiter := len(run.Wait.Blockers) > 0 && !blockerWaiters[key]
-		if len(waits) != 0 && !addsBlockerWaiter && !addsWorkingStepWait(issue, waits, run) {
+		if len(waits) != 0 && !addsWorkingStepWait(issue, waits, run) {
 			continue
 		}
 		cause, err := waitEndCause(ctx, state, tx, issue, run)
@@ -96,10 +96,6 @@ func (f *LineFacts) readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Stor
 			continue
 		}
 		waiting[key] = append(waits, run)
-		if addsBlockerWaiter {
-			blockerWaiters[key] = true
-			f.BlockerWaiters = append(f.BlockerWaiters, key)
-		}
 	}
 	standing := make(map[string]RunWait)
 	for key, runs := range waiting {

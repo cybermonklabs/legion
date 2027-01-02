@@ -360,7 +360,6 @@ type LineFacts struct {
 	DesignGateOff       bool
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
-	BlockerWaiters      []string
 	WaitBlockers        map[string][]string
 	VisibleBlockers     map[string]VisibleBlockers
 	Rule                SlotRule
