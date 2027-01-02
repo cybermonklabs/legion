@@ -18,6 +18,7 @@ go_test(
     srcs = ["program_test.go"],
     deps = [
         ":program",
+        "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "@com_github_stretchr_testify//require",

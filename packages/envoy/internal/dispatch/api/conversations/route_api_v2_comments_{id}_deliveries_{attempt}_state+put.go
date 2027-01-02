@@ -31,17 +31,36 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"expire one minute after the delivery request. Dispatch refuses an older attempt without eligible proof (409 " +
 			"ACCEPT_STALE). An attempt a Stop of the session withdrew that passes every check above is 409 " +
 			"ACCEPT_WITHDRAWN. A session that reports the post as saved says that its conversation already has it: the " +
-			"same checks hold, but no time limit, and first_handling is not read. Answers the attempt with accepted_at and accepted_as and the post's stored body under " +
-			"comment_id, and appends comment.accepted. A repeat of a take under its Idempotency-Key gets the first answer; " +
-			"one under another key answers 409 ACCEPT_ALREADY_ACCEPTED until the plugins read already_accepted. An " +
-			"attempt the post does not have is 404 DELIVERY_NOT_FOUND. A process of a build that has no such route " +
-			"answers it as no route.",
+			"same checks hold, but no time limit, and first_handling is not read, and the take also stores the write " +
+			"receipt written and appends comment.written. Answers the attempt with accepted_at and accepted_as and the " +
+			"post's stored body under comment_id, and appends comment.accepted. write_receipt required on a take " +
+			"(accepted) promises the session's write receipt: the take stores and answers write_receipt pending with " +
+			"write_receipt_at. Any other value is 400 INVALID_INPUT, and null is the member left out. A take without it " +
+			"leaves write_receipt null, which says nothing of whether the session saved the post; a build that predates " +
+			"receipts ignores the member and answers no write_receipt, so a caller counts on a receipt only where the " +
+			"answer says pending. {state: written}, from the session that took the attempt, is its write receipt: the " +
+			"post's row is saved in the session's conversation, never only that its host took it. It stores " +
+			"write_receipt written at write_receipt_at, whether or not the take promised it, appends comment.written, and " +
+			"answers as the take does. {state: not_written}, from that session too, is its word that the post's row is " +
+			"not in its conversation: write_receipt not_written, the same way. A receipt only goes forward: written and " +
+			"not_written replace pending or unconfirmed, nothing replaces either of them, and a receipt that does not " +
+			"move the attempt answers 200 the attempt as stored and writes nothing. Dispatch sets unconfirmed on a " +
+			"promise still pending five minutes after the take once the listener answers that the session is gone or " +
+			"holds no entry of it: the session may have saved the row and ended before its receipt was stored, so " +
+			"unconfirmed never says that the post is not in its conversation. A receipt for an attempt no session took " +
+			"is 409 WRITE_RECEIPT_UNACCEPTED, and one from another session 403 ACCEPT_FORBIDDEN; a build that predates " +
+			"a receipt's state answers it 400 STATE_INVALID. A repeat of a take or a receipt under its Idempotency-Key " +
+			"gets the first answer; a take under another key answers 409 ACCEPT_ALREADY_ACCEPTED until the plugins read " +
+			"already_accepted. An attempt the post does not have is 404 DELIVERY_NOT_FOUND. A process of a build that " +
+			"has no such route answers it as no route.",
 		Handler:     (&Server{Server: s}).takeCommentDelivery,
 		GoingExempt: core.GoingWriteNoToolYet,
 		Resource:    "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
-			"accepted": reflect.TypeFor[AcceptDeliveryStateInput](),
-			"saved":    reflect.TypeFor[AcceptDeliveryStateInput](),
+			"accepted":    reflect.TypeFor[CommentTakeInput](),
+			"saved":       reflect.TypeFor[AcceptDeliveryStateInput](),
+			"written":     reflect.TypeFor[CommentWriteReceiptInput](),
+			"not_written": reflect.TypeFor[CommentWriteReceiptInput](),
 		}},
 		Shape:          core.RouteShape{Status: http.StatusOK, Response: core.AcceptedCommentDelivery{}},
 		Scope:          core.ScopeSessionForAPI,
@@ -49,6 +68,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		SessionOwnsKey: true,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, deliveryMissingRefusal, core.EnvoyUnreachableRefusal,
+			core.ValueInvalidRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},
 			{Condition: apicode.AcceptOfIndirectMessage, Code: apicode.AcceptNotDirect},
 			{Condition: apicode.AcceptOfMessageNoPersonWrote, Code: apicode.AcceptNotWrittenByPerson},
@@ -61,6 +81,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.AcceptOfFailedAttempt, Code: apicode.AcceptFailed},
 			{Condition: apicode.AcceptOfStaleAttempt, Code: apicode.AcceptStale},
 			{Condition: apicode.AcceptOfWithdrawnAttempt, Code: apicode.AcceptWithdrawn},
+			{Condition: apicode.WriteReceiptOfUnacceptedAttempt, Code: apicode.WriteReceiptUnaccepted},
+			{Condition: apicode.WriteReceiptNotTheAccepter, Code: apicode.AcceptForbidden},
 		},
 	}
 })

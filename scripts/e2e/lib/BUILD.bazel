@@ -436,6 +436,20 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_github_standin",
+    size = "small",
+    srcs = ["github-standin.test.ts"],
+    bun_args = [
+        "--timeout=30000",
+        "scripts/e2e/lib/github-standin.test.ts",
+    ],
+    data = ["github-standin.ts"],
+    directory = "",
+    script = None,
+    tools = ["gh"],
+)
+
+bun_test(
     name = "bun_test_leftovers",
     size = "small",
     srcs = ["leftovers.test.ts"],
@@ -1094,4 +1108,9 @@ filegroup(
         "omp-home.sh",
     ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+exports_files(
+    ["dispatch_log_line.py"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
