@@ -211,33 +211,38 @@ func TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim(t *testing.T) {
 	}
 }
 
-// TestRecoverStopsOnlyARunNoAgentTookUp stops, with Continue, a run whose lease ran out more than
-// TakeUpWindow ago, and leaves a run whose lease ran out within it, and a run asked a day ago whose
-// lease is live: a run has no time limit, so its age stops nothing.
-func TestRecoverStopsOnlyARunNoAgentTookUp(t *testing.T) {
+// TestRecoverPutsARunWhoseLeaseRanOutBackInTheQueue puts back in the queue, with one stop counted,
+// a run whose lease ran out an hour ago, and leaves a run asked a day ago whose lease is live: a
+// run has no time limit, so neither its age nor the time its agent was away ends it.
+func TestRecoverPutsARunWhoseLeaseRanOutBackInTheQueue(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	lost, recent, old := createTestRun(t, pool, "alice"), createTestRun(t, pool, "bob"), createTestRun(t, pool, "carol")
+	lost, old := createTestRun(t, pool, "alice"), createTestRun(t, pool, "carol")
 	claimTestRun(t, pool, "first", lost.ID)
-	claimTestRun(t, pool, "second", recent.ID)
 	claimTestRun(t, pool, "third", old.ID)
-	execTest(t, pool, `update going_runs set lease_ends_at = now() - make_interval(secs => $2) - interval '1 second' where id = $1`, lost.ID, TakeUpWindow.Seconds())
-	execTest(t, pool, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, recent.ID)
+	execTest(t, pool, `update going_runs set lease_ends_at = now() - interval '1 hour' where id = $1`, lost.ID)
 	facts.Exec(t, pool, `update going_runs set created_at = created_at - interval '1 day' where id = $1`, old.ID)
 	if err := Recover(t.Context(), pool); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []struct{ id, state, reason string }{
-		{lost.ID, "stopped", "AGENT_LOST: this run's agent stopped holding it, and no agent took it up within 3m0s; Continue starts a follow-up"},
-		{recent.ID, "working", ""},
-		{old.ID, "working", ""},
+	for _, want := range []struct {
+		id, state string
+		kills     int
+		held      bool
+	}{
+		{lost.ID, "queued", 1, false},
+		{old.ID, "working", 0, true},
 	} {
 		var state, reason string
-		if err := pool.QueryRow(t.Context(), `select state, coalesce(stop_reason, '') from going_runs where id = $1`, want.id).Scan(&state, &reason); err != nil {
+		var kills int
+		var held bool
+		if err := pool.QueryRow(t.Context(), `select state, coalesce(stop_reason, ''), kills, lease_token is not null from going_runs where id = $1`,
+			want.id).Scan(&state, &reason, &kills, &held); err != nil {
 			t.Fatal(err)
 		}
-		if state != want.state || reason != want.reason {
-			t.Errorf("after Recover the run is %s, %q; want %s, %q", state, reason, want.state, want.reason)
+		if state != want.state || reason != "" || kills != want.kills || held != want.held {
+			t.Errorf("after Recover the run is %s %q with %d stops, held %t; want %s with no reason, %d stops, held %t",
+				state, reason, kills, held, want.state, want.kills, want.held)
 		}
 	}
 }
@@ -384,7 +389,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	var records bytes.Buffer
 	ctx := WithRecordLogger(t.Context(), slog.New(slog.NewJSONHandler(&records, nil)), "3482759d")
-	for _, finishBy := range []string{"finish", "stop", "recover"} {
+	for _, finishBy := range []string{"finish", "stop", "third stop"} {
 		t.Run(finishBy, func(t *testing.T) {
 			records.Reset()
 			run := createTestRun(t, pool, "alice")
@@ -420,21 +425,16 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 				if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 					t.Fatal(err)
 				}
-			case "recover":
-				execTest(t, pool, `update going_runs set lease_ends_at = now() - interval '6 minutes' where id = $1`, run.ID)
-				if extra, err := Claim(ctx, pool, "another worker", 1); err != nil || extra != nil {
-					t.Fatalf("claim after working budget: %+v, %v", extra, err)
-				}
+			case "third stop":
+				wantOutcome = "failed"
+				execTest(t, pool, `update going_runs set lease_ends_at = now() - interval '6 minutes', kills = 2 where id = $1`, run.ID)
 				if err := Recover(ctx, pool); err != nil {
 					t.Fatal(err)
 				}
-				if err := Recover(ctx, pool); err != nil {
-					t.Fatal(err)
-				}
-				_, frames, _, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
-				var end struct{ Offers []string }
-				if err != nil || len(frames) != 1 || json.Unmarshal(frames[0].Data, &end) != nil || !slices.Equal(end.Offers, []string{"continue"}) {
-					t.Fatalf("recovery did not offer continue: %+v %v", frames, err)
+				for range 2 {
+					if extra, err := Claim(ctx, pool, "another worker", 1); err != nil || extra != nil {
+						t.Fatalf("claim the run at its third stop: %+v, %v; want it ended", extra, err)
+					}
 				}
 			}
 			if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "repeat stop"); err != nil {
@@ -577,15 +577,6 @@ func TestARunThatEndsForItsWorkerNamesTheApprovedChangesItDidNotMake(t *testing.
 				t.Fatal(err)
 			}
 		}, func(reason string) bool { return reason == killedAlone+"; "+unmade }},
-		{"no worker took it up again", "carol", func(t *testing.T, id string) {
-			execTest(t, pool, `update going_runs set state = 'working', lease_owner = 'gone', lease_token = gen_random_uuid(),
-				lease_ends_at = statement_timestamp() - interval '1 hour' where id = $1`, id)
-			if err := Recover(ctx, pool); err != nil {
-				t.Fatal(err)
-			}
-		}, func(reason string) bool {
-			return reason == fmt.Sprintf(agentLostWords, TakeUpWindow)+"; "+unmade+agentLostNext
-		}},
 	} {
 		run := createTestRun(t, pool, tc.login)
 		execTest(t, pool, `insert into going_plans (run_id, plan, state, step, summary, version, proposal) values ($1, 1, 'approved', 1, 's', 'v', '{}')`, run.ID)
@@ -649,10 +640,10 @@ func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) 
 		"CALL_FAILED: " + unmadeChanges(nil), "CALL_FAILED: " + unmadeChanges([]int{0}),
 		"CALL_FAILED: " + unmadeChanges([]int{0, 1}), "CALL_FAILED: " + unmadeChanges([]int{0, 4, 11}),
 		fmt.Sprintf(timeBudgetWords, 90*time.Second, "fast") + timeBudgetNext, fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + timeBudgetNext,
-		fmt.Sprintf(timeBudgetWords, 20*time.Minute, "deep") + timeBudgetNext, fmt.Sprintf(agentLostWords, TakeUpWindow) + agentLostNext,
+		fmt.Sprintf(timeBudgetWords, 20*time.Minute, "deep") + timeBudgetNext, fmt.Sprintf(agentLostWords, 3*time.Minute) + agentLostNext,
 		killedUnended + "; " + unmadeChanges([]int{1}), killedAlone + "; " + unmadeChanges([]int{0, 2}),
 		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + "; " + unmadeChanges([]int{0, 1, 2}) + timeBudgetNext,
-		fmt.Sprintf(agentLostWords, TakeUpWindow) + "; " + unmadeChanges([]int{0, 1}) + agentLostNext,
+		fmt.Sprintf(agentLostWords, 3*time.Minute) + "; " + unmadeChanges([]int{0, 1}) + agentLostNext,
 	} {
 		if !DispatchReason(reason) {
 			t.Errorf("DispatchReason(%q) = false, want true", reason)
@@ -664,7 +655,7 @@ func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) 
 		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "the vault") + timeBudgetNext,
 		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard"),
 		killedUnended + "; " + unmadeChanges(nil), killedAlone + "; approved changes 1 and VAULT-1 were not made",
-		"AGENT_LOST: by VAULT-1", fmt.Sprintf(agentLostWords, TakeUpWindow),
+		"AGENT_LOST: by VAULT-1", fmt.Sprintf(agentLostWords, 3*time.Minute),
 	} {
 		if DispatchReason(reason) {
 			t.Errorf("DispatchReason(%q) = true, want false", reason)

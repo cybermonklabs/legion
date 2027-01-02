@@ -563,7 +563,7 @@ A second Continue of the same run, from any tab, answers the run the first one m
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
 The maintenance sweep removes a conversation seven days after its most recent saved turn: the latest start or end of one of its runs.
-It stops, with Continue, a run whose worker lease ended more than three minutes ago and that no agent took up since.
+It puts back in the queue each run whose worker lease ended, however long ago, and counts that stop of its work.
 The server logs each terminal transition committed by the run store with `aid` set to `bar-run`.
 
 A server in the `api` role takes each queued run.
@@ -591,7 +591,7 @@ When a call has not returned 30 seconds after its deadline, the agent gives up i
 A run that its person stopped, or whose lease was lost, and whose work still goes on 30 seconds later counts as a stuck goroutine too.
 At three stuck goroutines the agent exits, and the server starts it again.
 When the agent exits, a run whose lease is live goes back to the queue with nothing counted against it, so a deploy costs a run none of its tries.
-A run whose lease ended, because it was given up or ran out, waits for the next claim, which counts that stop of its work.
+A run whose lease ended, because it was given up or ran out, goes back to the queue at the next claim or maintenance sweep, however long no agent held it, and that counts one stop of its work.
 At the third stop the run fails with `AGENT_KILLED: the work on this run stopped three times without an end`.
 
 For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System One model, `DISPATCH_DECISION_MODEL_ENDPOINT` to its HTTPS base URL, and `DISPATCH_DECISION_MODEL_TOKEN_FILE` to the file mounted for Dispatch.
