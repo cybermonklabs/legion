@@ -45,7 +45,11 @@ const TREE_POSTS = 80;
 
 async function seedLongTree(): Promise<{ readonly key: string }> {
   await createProject({ key: "STAY", name: "Rows that stay in sight" });
-  const { key } = await createIssue({ project: "STAY", title: "A tree longer than a phone" });
+  const { key } = await createIssue({
+    project: "STAY",
+    spec: "The Spec tab of a tree longer than a phone.",
+    title: "A tree longer than a phone",
+  });
   for (let post = 1; post <= TREE_POSTS; post += 1) {
     await createComment(key, {
       body: `Post ${post} of a tree longer than a phone.`,

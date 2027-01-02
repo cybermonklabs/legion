@@ -1,10 +1,8 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
-import { useDockWidth } from "./dock-width";
+import { DOCK_TOP_PROPERTY } from "./margin-slot";
 
-const DOCK_TOP_PROPERTY = "--issue-dock-top";
-
-export const DOCKED_DRAWER_HEIGHT = `max(0px, calc(100dvh - max(var(--issue-identity-height, 0px), var(${DOCK_TOP_PROPERTY}, 0px))))`;
+export const DETAILS_DOCK_ATTRIBUTE = "data-details-dock";
 
 export function DrawerDock({ onDock }: { onDock: (dock: HTMLElement | null) => void }): ReactNode {
   const box = useRef<HTMLDivElement | null>(null);
@@ -16,15 +14,7 @@ export function DrawerDock({ onDock }: { onDock: (dock: HTMLElement | null) => v
     [onDock]
   );
   useDockTop(box);
-  const style = useDockWidth();
-  return (
-    <div
-      className="hidden shrink-0 self-stretch min-[1280px]:block"
-      data-details-dock=""
-      ref={hold}
-      style={style}
-    />
-  );
+  return <div className="shrink-0 self-stretch" ref={hold} {...{ [DETAILS_DOCK_ATTRIBUTE]: "" }} />;
 }
 
 function useDockTop(box: { readonly current: HTMLElement | null }): void {
