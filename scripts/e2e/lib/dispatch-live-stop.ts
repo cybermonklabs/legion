@@ -2610,19 +2610,19 @@ async function claudeDelayed(proof: Proof): Promise<void> {
       let cleaning = false;
       const requests: BrowserRequest[] = [];
       const callbacks: Promise<void>[] = [];
-      const path = `**/api/v1/agents/${host.id}/interrupts`;
+      const path = `**/api/v2/agents/${host.id}/interrupts`;
       const refuse = (error: unknown): void => {
         if (cleaning) return;
         failure ??= error instanceof Error ? error : new Error(String(error));
         failed.reject(failure);
       };
       const requested = (request: BrowserRequest): void => {
-        if (new URL(request.url()).pathname !== `/api/v1/agents/${host.id}/interrupts`) return;
+        if (new URL(request.url()).pathname !== `/api/v2/agents/${host.id}/interrupts`) return;
         requests.push(request);
         if (requests.length !== 1) refuse(new Error("The delayed browser Stop retried"));
       };
       const requestFailed = (request: BrowserRequest): void => {
-        if (new URL(request.url()).pathname === `/api/v1/agents/${host.id}/interrupts`) {
+        if (new URL(request.url()).pathname === `/api/v2/agents/${host.id}/interrupts`) {
           refuse(new Error("The original browser Stop request failed"));
         }
       };

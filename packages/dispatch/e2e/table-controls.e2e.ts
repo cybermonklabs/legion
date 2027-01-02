@@ -3740,7 +3740,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
   let holding = true;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -4418,7 +4418,7 @@ test("with the agent list refused, the project List's header filters draw each c
   let served = 0;
   let asked = 0;
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       asked += 1;
       if (refusing) {
@@ -4920,7 +4920,7 @@ test("with the agent list refused, the project List's header filters keep each c
   let holding = false;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -5230,7 +5230,7 @@ test("with the agent list refilling from the start, the project List still says 
     status: 503,
   };
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);

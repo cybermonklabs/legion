@@ -111,7 +111,7 @@ async function expectPlannerFacts(page: Page): Promise<void> {
   await expect(footer.getByTestId("agent-footer-dir")).toHaveText("/srv/refill-planner");
 }
 
-const STATES_READ = `/api/v1/agents/states?id=${planner.session_id}&id=${watcher.session_id}`;
+const STATES_READ = `/api/v2/agents/states?id=${planner.session_id}&id=${watcher.session_id}`;
 
 async function agentsAnswer(path = "/api/v1/agents"): Promise<{
   code: unknown;
