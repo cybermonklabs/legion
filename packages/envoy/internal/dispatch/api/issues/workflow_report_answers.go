@@ -119,11 +119,29 @@ func (write *runReportWrite) keepAcceptance(receipt report.Receipt) error {
 	if tag.RowsAffected() != 1 {
 		return core.ErrRequestKeyTakenOver
 	}
-	input := core.V2Body[report.Submission](write.request)
+	afterReceipt, err := reportPredecessor(core.V2Body[report.Submission](write.request))
+	if err != nil {
+		return err
+	}
 	_, err = write.tx.Exec(ctx, `update workflow_run_report_notices set settled_at = $5
 		where issue_key = $1 and run_id = $2::uuid and launch = $3 and after_receipt is not distinct from nullif($4, '')::uuid
-			and pending and settled_at is null`, write.Issue, write.Run, receipt.Launch, input.AfterReceipt, write.at)
+			and pending and settled_at is null`, write.Issue, write.Run, receipt.Launch, afterReceipt, write.at)
 	return err
+}
+
+func (s *Server) keepsRunReportDecision(r *http.Request, owner, key string) (bool, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return false, err
+	}
+	var held bool
+	err = pool.QueryRow(r.Context(), `select
+		exists (select from workflow_run_report_refusals where key_owner = $1 and request_key = $2) or
+		exists (select from workflow_run_report_acceptances where key_owner = $1 and request_key = $2)`, owner, key).Scan(&held)
+	if err != nil {
+		return false, fmt.Errorf("look up a report's original decision: %w", err)
+	}
+	return held, nil
 }
 
 func (s *Server) replayRunReportDecision(w http.ResponseWriter, r *http.Request, owner, key, digest string) bool {
@@ -289,8 +307,8 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, named str
 	if err == nil {
 		if replay {
 			err = checkReportReplayBinding(r, pool, writer, project, receipt)
-		} else if !writer.ProvesProjectDaemon(project) && writer.Caller.ID != receipt.Session {
-			err = core.ErrReportSession
+		} else if !writer.ProvesProjectDaemon(project) {
+			err = authorizeReportReader(ctx, pool, writer, project, receipt)
 		}
 	}
 	if err != nil {
@@ -310,6 +328,20 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, named str
 	documentkit.ShapeHandoffBody(reader, read.Body, &read.FieldTrees)
 	reader.Resolve()
 	routing.WriteJSON(w, http.StatusOK, read)
+}
+
+func authorizeReportReader(ctx context.Context, pool *store.Pool, writer core.IssueWriter, project string, receipt report.Receipt) error {
+	if writer.Caller.ID != receipt.Session {
+		return core.ErrReportSession
+	}
+	launch, err := workflowstore.ReadRunLaunch(ctx, pool, receipt.Issue, receipt.Run, int64(receipt.Launch))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return legionkit.ErrReportMissing
+	}
+	if err != nil {
+		return err
+	}
+	return authorizeBoundWorker(writer, project, launch.WorkerKey)
 }
 
 func checkReportReplayBinding(r *http.Request, pool *store.Pool, writer core.IssueWriter, project string, receipt report.Receipt) error {

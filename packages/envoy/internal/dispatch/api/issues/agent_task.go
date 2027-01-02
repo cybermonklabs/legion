@@ -135,7 +135,7 @@ func readLaunchTask(write *runReportWrite, launch *workflowstore.SessionTaskLaun
 	if err != nil {
 		return nil, err
 	}
-	if err := core.AuthorizeTaskWorkerKey(write.writer, stored.WorkerKey); err != nil {
+	if err := authorizeBoundWorker(write.writer, write.executingProject(), stored.WorkerKey); err != nil {
 		return nil, err
 	}
 	ready, err := authorizeCurrentTaskLaunch(ctx, write.tx, workflow, write.RunReportTarget, launch.Number, attempt.TaskKey, write.writer, http.Header{})

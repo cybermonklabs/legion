@@ -91,7 +91,7 @@ func reportBodyWithoutSavedAt(raw []byte) ([][]byte, error) {
 func (write *runReportWrite) keepReportNotice(claim core.RequestKeyClaim, launch int64, digest []byte, pending bool, code, reason string, due *time.Time) error {
 	input := core.V2Body[report.Submission](write.request)
 	// The digest preserves malformed input for replay. A notice can link only a valid receipt.
-	afterReceipt, _ := core.RunReportUUID("after_receipt", input.AfterReceipt)
+	afterReceipt, _ := reportPredecessor(input)
 	_, err := write.tx.Exec(write.request.Context(), `insert into workflow_run_report_notices
 		(key_owner, request_key, pending, issue_key, recipient_issue_key, run_id, launch, submitter_session, submission_digest, after_receipt, code, reason, due_at)
 		values ($1, $2, $3, $4, $5, $6::uuid, $7, $8, $9, nullif($10, '')::uuid, $11, $12, $13)
@@ -130,7 +130,11 @@ func (s *Server) rememberPendingRunReport(write runReportWrite, refusal *apicode
 		if binding != launch.BindingID || !launch.DurableReports {
 			return nil, core.ErrReportSession
 		}
-		current, err := w.pendingReportLaunchCurrent(launch.Number, input.AfterReceipt)
+		afterReceipt, err := reportPredecessor(input)
+		if err != nil {
+			return nil, err
+		}
+		current, err := w.pendingReportLaunchCurrent(launch.Number, afterReceipt)
 		if err != nil || !current {
 			return nil, err
 		}

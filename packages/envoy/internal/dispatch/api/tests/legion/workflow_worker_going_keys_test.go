@@ -26,6 +26,7 @@ type taskWorkerGoingKeys struct {
 	reads       *apitest.AccessCaseReads
 	worker      testserver.TourCaller
 	replacement testserver.TourCaller
+	elsewhere   testserver.TourCaller
 	attempt     string
 	binding     string
 	team        string
@@ -64,7 +65,9 @@ func newTaskWorkerGoingKeys(t *testing.T) taskWorkerGoingKeys {
 		}
 		return run.ID
 	}
+	elsewhere, _ := otherProjectForTaskWorker(t, rig, worker)
 	return taskWorkerGoingKeys{
+		elsewhere:       elsewhere,
 		TaskWorkflowRig: rig, reads: reads, worker: worker, replacement: laterKeyForTaskConversation(t, rig, worker.Token),
 		task: grant.Task, attempt: grant.Attempt, binding: binding, team: team,
 		liveRun:    record(model.Actor{Kind: "session", ID: worker.Token, Owner: &claims.Person}, "The worker's run."),
@@ -101,10 +104,26 @@ func (rig taskWorkerGoingKeys) expire(t *testing.T) {
 	}
 }
 
+func (rig taskWorkerGoingKeys) submission() report.Submission {
+	return report.Submission{Launch: 1, BindingID: rig.binding, Facts: report.Facts{Summary: "Completed the work", Commit: apitest.TaskWorkflowHead, Body: "{}"}}
+}
+
 func (rig taskWorkerGoingKeys) reportRequest(t *testing.T, caller testserver.TourCaller, key string) *http.Request {
 	t.Helper()
-	input := report.Submission{Launch: 1, BindingID: rig.binding, Facts: report.Facts{Summary: "Completed the work", Commit: apitest.TaskWorkflowHead, Body: "{}"}}
-	return rig.ReportRequest(t, rig.attempt, caller, input, key)
+	return rig.ReportRequest(t, rig.attempt, caller, rig.submission(), key)
+}
+
+func (rig taskWorkerGoingKeys) reportRows(t *testing.T) (rows struct{ reports, refusals, notices, events int64 }) {
+	t.Helper()
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select
+		(select count(*) from workflow_run_reports where issue_key = $1),
+		(select count(*) from workflow_run_report_refusals where issue_key = $1),
+		(select count(*) from workflow_run_report_notices where issue_key = $1),
+		(select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted')`, rig.Issue.Key).
+		Scan(&rows.reports, &rows.refusals, &rows.notices, &rows.events); err != nil {
+		t.Fatalf("count the report's rows: %v", err)
+	}
+	return rows
 }
 
 func (rig taskWorkerGoingKeys) checkRefusals(t *testing.T, kept string, request func(*testing.T, testserver.TourCaller, string) *http.Request) {
@@ -126,13 +145,14 @@ func (rig taskWorkerGoingKeys) checkRefusals(t *testing.T, kept string, request 
 				as     testserver.TourCaller
 				status int
 			}{
-				{"replacement", rig.replacement, http.StatusForbidden}, {"no caller", testserver.TourCaller{}, http.StatusUnauthorized},
+				{"replacement", rig.replacement, http.StatusForbidden}, {"elsewhere", rig.elsewhere, http.StatusForbidden},
+				{"no caller", testserver.TourCaller{}, http.StatusUnauthorized},
 			} {
 				var priorCode string
 				for _, key := range []string{kept, unused} {
 					answer, reads := rig.tracked(t, request(t, caller.as, key), run.header)
 					code, _ := testserver.RefusalOf(t, answer)
-					if answer.Code != caller.status || caller.name == "replacement" && code != "RUN_REPORT_FORBIDDEN" ||
+					if answer.Code != caller.status || caller.status == http.StatusForbidden && code != "RUN_REPORT_FORBIDDEN" ||
 						priorCode != "" && code != priorCode || apitest.Replayed(answer) || answer.Header().Get(contracts.IdempotencyKeyHeader) != "" {
 						t.Errorf("%s using %s got HTTP %d %s with headers %v after %d key statements, want the same fresh %d refusal without a key", caller.name, key, answer.Code, answer.Body, answer.Header(), len(reads), caller.status)
 					}
@@ -173,5 +193,89 @@ func TestReportWorkerKeyIsCheckedBeforeGoingRunKeyLookup(t *testing.T) {
 	answer, queries := rig.tracked(t, rig.reportRequest(t, rig.worker, kept), rig.liveRun)
 	if answer.Code != http.StatusOK || !apitest.Replayed(answer) || !bytes.Equal(answer.Body.Bytes(), first.Body.Bytes()) || len(queries) == 0 {
 		t.Fatalf("the original worker's saved reply after its run expired = %d %s after %d key statements, want exact replay of %s", answer.Code, answer.Body, len(queries), first.Body)
+	}
+}
+
+func TestAReportsOriginalAnswerOutlivesItsGoingRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, predecessor string
+		keyEnded          bool
+		status            int
+	}{
+		{name: "refused", predecessor: "not-a-receipt", status: http.StatusBadRequest},
+		{name: "refused and its key expired", predecessor: "not-a-receipt", keyEnded: true, status: http.StatusBadRequest},
+		{name: "accepted and its key expired", keyEnded: true, status: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkerGoingKeys(t)
+			input, key := rig.submission(), uuid.NewString()
+			input.AfterReceipt = tc.predecessor
+			send := func(caller testserver.TourCaller, input report.Submission) *httptest.ResponseRecorder {
+				t.Helper()
+				answer, _ := rig.tracked(t, rig.ReportRequest(t, rig.attempt, caller, input, key), rig.liveRun)
+				return answer
+			}
+			first := apitest.WantStatus(t, "the report with its live Going run", send(rig.worker, input), tc.status)
+			if tc.status != http.StatusOK {
+				apitest.RequireRefused(t, first, tc.status, "RUN_REPORT_INPUT")
+			}
+			if tc.keyEnded {
+				apitest.SeedExec(t, rig.Database, "end the time of the report's request key",
+					`update request_keys set created_at = now() - interval '25 hours' where idempotency_key = $1`, key)
+			}
+			rig.expire(t)
+			before := rig.reportRows(t)
+			for range 2 {
+				replay := send(rig.worker, input)
+				if replay.Code != first.Code || !apitest.Replayed(replay) || !bytes.Equal(replay.Body.Bytes(), first.Body.Bytes()) ||
+					replay.Header().Get(contracts.IdempotencyKeyHeader) != key || replay.Header().Get("Content-Type") != first.Header().Get("Content-Type") {
+					t.Errorf("the repeat after the run expired = %d %s with headers %v, want the original %d %s", replay.Code, replay.Body, replay.Header(), first.Code, first.Body)
+				}
+			}
+			forwarded := input
+			forwarded.Session = rig.worker.Token
+			for name, answer := range map[string]*httptest.ResponseRecorder{
+				"another key": send(rig.replacement, input), "another project": send(rig.elsewhere, input), "the forwarding daemon": send(rig.Daemon, forwarded),
+			} {
+				if answer.Code != http.StatusForbidden || apitest.Replayed(answer) {
+					t.Errorf("%s was answered %d %s, want a fresh 403", name, answer.Code, answer.Body)
+				}
+			}
+			changed := input
+			changed.Summary = "Completed different work"
+			if answer := send(rig.worker, changed); answer.Code != http.StatusUnprocessableEntity || apitest.Replayed(answer) {
+				t.Errorf("a changed report under the key was answered %d %s, want 422 KEY_REUSED", answer.Code, answer.Body)
+			}
+			if after := rig.reportRows(t); after != before {
+				t.Errorf("the repeats changed the report's rows from %+v to %+v", before, after)
+			}
+		})
+	}
+}
+
+func TestAReportRefusedForItsGoingRunLeavesItsKeyFree(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkerGoingKeys(t)
+	rig.expire(t)
+	key, none := uuid.NewString(), rig.reportRows(t)
+	for range 2 {
+		refused, _ := rig.tracked(t, rig.reportRequest(t, rig.worker, key), rig.liveRun)
+		apitest.RequireRefused(t, refused, http.StatusNotFound, "GOING_REQUEST_NOT_FOUND")
+		if got := refused.Header().Get(contracts.IdempotencyKeyHeader); got != "" {
+			t.Fatalf("the refusal for the expired run names key %q, want none", got)
+		}
+	}
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key); got != 0 || rig.reportRows(t) != none {
+		t.Fatalf("the refused report left %d request keys and rows %+v, want none", got, rig.reportRows(t))
+	}
+	accepted := apitest.WantStatus(t, "the same report without the expired run", rig.Serve(rig.reportRequest(t, rig.worker, key)), http.StatusOK)
+	again := apitest.WantStatus(t, "its repeat", rig.Serve(rig.reportRequest(t, rig.worker, key)), http.StatusOK)
+	if apitest.Replayed(accepted) || !apitest.Replayed(again) || !bytes.Equal(again.Body.Bytes(), accepted.Body.Bytes()) {
+		t.Fatalf("the saved report was answered %s and then %s, want one acceptance and its replay", accepted.Body, again.Body)
+	}
+	if rows := rig.reportRows(t); rows.reports != 1 || rows.events != 1 || rows.refusals != 0 || rows.notices != 0 {
+		t.Fatalf("the saved report left %+v, want one report and one event", rows)
 	}
 }

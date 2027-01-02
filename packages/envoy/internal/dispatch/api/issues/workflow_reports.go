@@ -371,7 +371,7 @@ func reportSubmitter(r *http.Request, writer core.IssueWriter, project string, i
 	if writer.Caller.ID != session {
 		return model.Actor{}, core.ErrReportSession
 	}
-	if err := core.AuthorizeTaskWorkerKey(writer, launch.WorkerKey); err != nil {
+	if err := authorizeBoundWorker(writer, project, launch.WorkerKey); err != nil {
 		return model.Actor{}, err
 	}
 	if decoded, ok := core.DecodedV2(r); ok {
@@ -382,6 +382,13 @@ func reportSubmitter(r *http.Request, writer core.IssueWriter, project string, i
 		}
 	}
 	return writer.Actor, nil
+}
+
+func authorizeBoundWorker(writer core.IssueWriter, project string, key *string) error {
+	if key != nil && !writer.CallerProject.Is(project) {
+		return core.ErrReportSession
+	}
+	return core.AuthorizeTaskWorkerKey(writer, key)
 }
 
 func (s *Server) authorizeRunReportKey(w http.ResponseWriter, r *http.Request) bool {
@@ -440,6 +447,13 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 		}
 	}
 	return nil
+}
+
+func reportPredecessor(input report.Submission) (string, error) {
+	if input.AfterReceipt == "" {
+		return "", nil
+	}
+	return core.RunReportUUID("after_receipt", input.AfterReceipt)
 }
 
 func missingReport(ctx context.Context, writer core.IssueWriter, project string, missing error) error {
@@ -527,15 +541,12 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		return write.keepRefusal(launch.Number, core.ErrReportStale)
 	}
 	write.directTask = launch.Placement != nil && !write.writer.ProvesProjectDaemon(project)
-	afterReceipt := input.AfterReceipt
-	if afterReceipt != "" {
-		afterReceipt, err = core.RunReportUUID("after_receipt", afterReceipt)
-		if err != nil {
-			if write.directTask {
-				return write.keepRefusal(launch.Number, err)
-			}
-			return nil, err
+	afterReceipt, err := reportPredecessor(input)
+	if err != nil {
+		if write.directTask {
+			return write.keepRefusal(launch.Number, err)
 		}
+		return nil, err
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	input.Summary = pmdoc.LineFeeds(input.Summary)

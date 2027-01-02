@@ -84,6 +84,7 @@ type RouteRow struct {
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
 	WithholdsStoredSuccess func(*http.Request, []byte) (bool, error)
+	KeepsDecision          func(r *http.Request, owner, key string) (bool, error)
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool
 	Recovery               RecoveryRoute

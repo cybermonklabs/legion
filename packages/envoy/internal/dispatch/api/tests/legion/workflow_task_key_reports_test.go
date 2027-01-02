@@ -12,10 +12,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func laterKeyForTaskConversation(t *testing.T, rig testserver.TaskWorkflowRig, session string) testserver.TourCaller {
@@ -26,6 +30,19 @@ func laterKeyForTaskConversation(t *testing.T, rig testserver.TaskWorkflowRig, s
 	claims.Session, claims.Projects = session, []string{core.LegionProjectOfForTest(rig.Issue.Key)}
 	rig.BrokerSays(caller.Token, claims)
 	return caller
+}
+
+func otherProjectForTaskWorker(t *testing.T, rig testserver.TaskWorkflowRig, worker testserver.TourCaller) (testserver.TourCaller, string) {
+	t.Helper()
+	claims, found := rig.BrokerAnswer(worker.Token)
+	project := core.LegionProjectOfForTest(rig.RouteTour.Issue(t).Key)
+	if !found || project == core.LegionProjectOfForTest(rig.Issue.Key) {
+		t.Fatalf("the worker's claims were found = %t and the other project is %s, want known claims and a second project", found, project)
+	}
+	caller := testserver.TourCaller{Token: "other-project-" + uuid.NewString(), Broker: worker.Broker}
+	claims.Projects = []string{project}
+	rig.BrokerSays(caller.Token, claims)
+	return caller, project
 }
 
 func confirmTaskKeyReportLaunch(t *testing.T, rig testserver.TaskWorkflowRig, attempt, team, session string, launch int, worker testserver.TourCaller) (string, string) {
@@ -82,10 +99,30 @@ func TestASuccessorKeyCannotCorrectOrReplayAReturnedTaskReport(t *testing.T) {
 	if err != nil || returned.RowsAffected() != 1 {
 		t.Fatalf("prepare A's returned receipt %s: %v (%d rows)", accepted.ID, err, returned.RowsAffected())
 	}
-	read := apitest.WantStatus(t, "B's worker can read A's historical receipt", rig.Call(t, http.MethodGet, "/runs/"+a+"/reports/"+accepted.ID, later, nil), http.StatusOK)
-	if got := apitest.DecodeBody[report.Receipt](t, read); got.ID != accepted.ID || got.Status != report.Returned {
-		t.Fatalf("historical read returned %+v, want returned receipt %s", got, accepted.ID)
-	}
+	t.Run("read", func(t *testing.T) {
+		elsewhere, _ := otherProjectForTaskWorker(t, rig, original)
+		for _, address := range []string{"/reports/" + accepted.ID, "/report"} {
+			for _, reader := range []struct {
+				name string
+				as   testserver.TourCaller
+			}{{"the original worker", original}, {"the executing daemon", rig.Daemon}} {
+				read := apitest.WantStatus(t, reader.name+" reads A's receipt at "+address, rig.Call(t, http.MethodGet, "/runs/"+a+address, reader.as, nil), http.StatusOK)
+				if got := apitest.DecodeBody[report.Receipt](t, read); got.ID != accepted.ID || got.Status != report.Returned {
+					t.Errorf("%s read %+v at %s, want returned receipt %s", reader.name, got, address, accepted.ID)
+				}
+			}
+			for _, reader := range []struct {
+				name string
+				as   testserver.TourCaller
+			}{{"B's key", later}, {"A's key for another project", elsewhere}} {
+				if read := rig.Call(t, http.MethodGet, "/runs/"+a+address, reader.as, nil); read.Code != http.StatusForbidden {
+					t.Errorf("%s read A's receipt at %s: %d %s, want 403", reader.name, address, read.Code, read.Body)
+				} else {
+					apitest.RequireRefused(t, read, http.StatusForbidden, apicode.RunReportForbidden.Name())
+				}
+			}
+		}
+	})
 
 	t.Run("replay", func(t *testing.T) {
 		apitest.RequireRefused(t, submit(later, initial, key), http.StatusForbidden, apicode.RunReportForbidden.Name())
@@ -139,4 +176,74 @@ func TestWrongReportBindingCannotClaimTheWorkersSavedKey(t *testing.T) {
 	}
 	input.BindingID = binding
 	apitest.WantStatus(t, "the original worker writes with its exact binding and the original key", rig.Serve(rig.ReportRequest(t, rig.Attempt, rig.Bound, input, key)), http.StatusOK)
+}
+
+func TestAnUnboundLaunchStillServesItsWorkersLaterKey(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskTextRig(t)
+	binding := rig.Confirm(t, rig.Attempt, rig.Team, rig.Bound)
+	later := laterKeyForTaskConversation(t, rig.TaskWorkflowRig, rig.Bound.Token)
+	accepted := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "the worker of a launch without a key reports", rig.Submit(t, rig.Attempt, binding, later,
+		report.Facts{Summary: "Completed", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK))
+	read := apitest.WantStatus(t, "the worker of a launch without a key reads its receipt",
+		rig.Call(t, http.MethodGet, "/runs/"+rig.Attempt+"/reports/"+accepted.ID, later, nil), http.StatusOK)
+	if got := apitest.DecodeBody[report.Receipt](t, read); got.ID != accepted.ID || got.Status != report.Accepted {
+		t.Fatalf("the read returned %+v, want accepted receipt %s", got, accepted.ID)
+	}
+}
+
+func TestAWorkersCredentialForAnotherProjectIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskTextRig(t)
+	binding, _ := confirmTaskKeyReportLaunch(t, rig.TaskWorkflowRig, rig.Attempt, rig.Team, rig.Bound.Token, 1, rig.Bound)
+	var team string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(task->>'team_issue', '') from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
+		rig.Issue.Key, rig.Attempt).Scan(&team); err != nil || team != "" {
+		t.Fatalf("the native attempt names team issue %q (%v), want none", team, err)
+	}
+	elsewhere, _ := otherProjectForTaskWorker(t, rig.TaskWorkflowRig, rig.Bound)
+	input := report.Submission{Launch: 1, BindingID: binding, Facts: report.Facts{Summary: "Completed", Commit: apitest.TaskWorkflowHead, Body: "{}"}}
+	key := uuid.NewString()
+	refused := rig.Serve(rig.ReportRequest(t, rig.Attempt, elsewhere, input, key))
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key); got != 0 || refused.Header().Get(contracts.IdempotencyKeyHeader) != "" {
+		t.Errorf("the other project's credential claimed %d request keys and was answered key %q, want none", got, refused.Header().Get(contracts.IdempotencyKeyHeader))
+	}
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1`, rig.Issue.Key); got != 0 {
+		t.Errorf("the other project's credential stored %d reports, want none", got)
+	}
+	apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.RunReportForbidden.Name())
+	apitest.RequireRefused(t, rig.AgentTask(t, rig.Bound.Token, elsewhere), http.StatusForbidden, apicode.RunReportForbidden.Name())
+	apitest.WantStatus(t, "the same report under the executing project", rig.Serve(rig.ReportRequest(t, rig.Attempt, rig.Bound, input, key)), http.StatusOK)
+}
+
+func TestAWorkersReportIsHeldToTheExecutingProjectAtItsCommit(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskTextRig(t)
+	binding, _ := confirmTaskKeyReportLaunch(t, rig.TaskWorkflowRig, rig.Attempt, rig.Team, rig.Bound.Token, 1, rig.Bound)
+	_, project := otherProjectForTaskWorker(t, rig.TaskWorkflowRig, rig.Bound)
+	held, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(t.Context())
+	if err := store.LockOwner(t.Context(), held, store.IssueOwner(rig.Issue.Key)); err != nil {
+		t.Fatal(err)
+	}
+	request := rig.ReportRequest(t, rig.Attempt, rig.Bound, report.Submission{Launch: 1, BindingID: binding,
+		Facts: report.Facts{Summary: "Completed", Commit: apitest.TaskWorkflowHead, Body: "{}"}}, uuid.NewString())
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.Serve(request) }()
+	storetest.WaitForLockWaiters(t, held, 1)
+	moved, err := held.Exec(t.Context(), `update workflow_task_attempts set team_project = $3 where issue_key = $1 and id = $2::uuid`, rig.Issue.Key, rig.Attempt, project)
+	if err != nil || moved.RowsAffected() != 1 {
+		t.Fatalf("give the attempt to another project: %v (%d rows)", err, moved.RowsAffected())
+	}
+	if err := held.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	answer := testwait.Receive(t, "the report after the attempt moved", answered)
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1`, rig.Issue.Key); got != 0 {
+		t.Errorf("the worker of the former project stored %d reports, want none", got)
+	}
+	apitest.RequireRefused(t, answer, http.StatusForbidden, apicode.RunReportForbidden.Name())
 }
