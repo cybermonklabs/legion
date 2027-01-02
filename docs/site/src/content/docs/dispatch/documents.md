@@ -430,6 +430,7 @@ Use `dispatch parent-approve` as the parent issue's architect when a child's spe
 You can approve requirements that divide work already approved for the parent.
 You can approve a test plan that keeps every agreed check at least as strong.
 The test plan can add checks or add a missing subject or program mark to an agreed check.
+It can also make an agreed check CI's: give it a `ci_check` and drop its `run`, with its words and negative control unchanged.
 Give the child's issue key and the current version of its spec, its test plan (Verification), or both.
 Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
 

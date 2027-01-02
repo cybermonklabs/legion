@@ -205,10 +205,28 @@ func untypedBlockMarkdown(node *pmdoc.Node) (string, bool) {
 	return markdown, err == nil
 }
 
-// CheckKeepsApprovedAssertion accepts an unchanged check or one that only adds a mark it lacked.
+// CheckKeepsApprovedAssertion accepts an unchanged check, one that only adds a mark it lacked, and
+// one that only becomes CI's: it gains a ci_check it lacked, keeps to the rules of a check proved by
+// CI, and so drops its run, with its words, its negative control and its other attributes unchanged.
 func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
 	shown, _ := withoutNewCheckMarks(proposed, checkMarksOf(approved))
+	shown = withoutGainedCICheck(shown, approved)
 	return approved.Equal(shown)
+}
+
+func withoutGainedCICheck(node, approved *pmdoc.Node) *pmdoc.Node {
+	earlier, now := CheckAttributesOf(approved), CheckAttributesOf(node)
+	if CarriesCICheck(earlier) || !CarriesCICheck(now) || CICheckRule(now) != "" || introducesCIOK(now, "") {
+		return node
+	}
+	shown := *node
+	shown.Attrs.Block = maps.Clone(node.Attrs.Block)
+	view := pmdoc.CheckOf(&shown)
+	view.ClearCICheck()
+	if run, held := pmdoc.CheckOf(approved).Run(); held {
+		view.SetRun(run)
+	}
+	return &shown
 }
 
 func withoutNewCheckMarks(node *pmdoc.Node, earlier checkMarks) (*pmdoc.Node, bool) {
