@@ -1,5 +1,5 @@
 Fault: a probe that cannot reach the stopped task process counts as the end of that process, so lost contact with the launcher right after a stop is recorded as the agent's exit
-Expect: while the launcher link was down again after the stop the agent alive=true, the writer alive=true, .+; want both alive, no reopen and no replacement
+Expect: (while the launcher link was down again after the stop the agent alive=true, the writer alive=true, .+; want both alive, no reopen and no replacement|the daemon started a second run of task \S+ \(\w+ at .+\) while the original agent \(ended .+\) or its writer \(ended .+\) still lived)
 diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
 index bdf104fb852..cecc954655a 100644
 --- a/packages/daemon/internal/supervise/machine.go
