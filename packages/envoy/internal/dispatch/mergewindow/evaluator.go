@@ -951,17 +951,18 @@ func (e *Evaluator) askSequence(repo string, sets []subjectQuestions, known func
 			}
 		}
 	}
+	var freshQuestions []conflicts.Question
 	fresh := func(g subjectQuestions) []conflicts.Question {
 		start := st.offset[g.number] % len(g.questions)
-		var out []conflicts.Question
+		freshQuestions = freshQuestions[:0]
 		for _, part := range [2][]conflicts.Question{g.questions[start:], g.questions[:start]} {
 			for _, q := range part {
 				if !planned[q] && !known(q) {
-					out = append(out, q)
+					freshQuestions = append(freshQuestions, q)
 				}
 			}
 		}
-		return out
+		return freshQuestions
 	}
 	var waited, rest []subjectQuestions
 	for _, g := range sets {

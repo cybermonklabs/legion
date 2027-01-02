@@ -896,9 +896,10 @@ func (w *window) subjectSets() []subjectQuestions {
 	index := w.completionIndex()
 	staged := w.stagedDecisionSubjects()
 	var groups []subjectQuestions
+	seen := map[conflicts.Question]bool{}
 	for _, i := range w.askOrder(staged) {
 		g := subjectQuestions{number: w.prs[i].Number, first: staged[i] || w.readiness[i].Ready && w.botTakes(i)}
-		seen := map[conflicts.Question]bool{}
+		clear(seen)
 		for _, q := range index.questions[i] {
 			if q.noHead {
 				continue

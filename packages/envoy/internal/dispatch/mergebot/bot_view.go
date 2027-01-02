@@ -74,7 +74,7 @@ type takeRead struct {
 // its base head, the repository's required checks and App pins, its default branch and approval
 // check, and the issue revision (BotFacts.Revisions), which moves when the issue results change.
 // ok is false where s carries no bot facts.
-func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (digest [sha256.Size]byte, ok bool) {
+func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) (digest [sha256.Size]byte, ok bool) {
 	if s.Bot == nil {
 		return digest, false
 	}
@@ -88,7 +88,7 @@ func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (di
 		DefaultBranch string
 		ApprovalCheck mergewindow.ApprovalCheck
 		Revision      string
-	}{v.Bot.Modes.Of(s.Repo), s.EventCIEvidence, pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck,
+	}{v.Bot.Modes.Of(s.Repo), s.EventCIEvidence, pr, base, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck,
 		s.Bot.Revisions[pr.Number]})
 	if err != nil {
 		return digest, false
@@ -294,7 +294,11 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		return takeOf(r, pr)
 	}
 	key := takeKey{repo: s.Repo, number: pr.Number}
-	digest, cached := v.takeDigest(s, pr)
+	base := s.BaseSHA
+	if s.DefaultBranch == "" || pr.BaseRef != s.DefaultBranch {
+		base = mergewindow.BaseHeads(s)[pr.BaseRef]
+	}
+	digest, cached := v.takeDigest(s, pr, base)
 	cached = cached && v.Takes != nil
 	records := v.Records
 	if s.EventCIEvidence {
@@ -309,7 +313,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		}
 		settled, ownCI = fence(records), v.Takes.ownCI(key, digest)
 	}
-	results, err := v.Bot.readIssueResults(ctx, s.Repo, s.EventCIEvidence, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef])
+	results, err := v.Bot.readIssueResults(ctx, s.Repo, s.EventCIEvidence, pr, pr.Head, base)
 	if err != nil {
 		v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)

@@ -845,10 +845,20 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 	}
 	x := w.completionIndex()
 	x.questions = slices.Clone(x.questions)
-	for i, qs := range x.questions {
-		x.questions[i] = slices.DeleteFunc(slices.Clone(qs), func(q question) bool {
+	for i, questions := range x.questions {
+		firstClean := slices.IndexFunc(questions, func(q question) bool {
 			return a[q.key].Verdict == conflicts.VerdictClean
 		})
+		if firstClean < 0 {
+			continue
+		}
+		kept := slices.Clone(questions[:firstClean])
+		for _, q := range questions[firstClean+1:] {
+			if a[q.key].Verdict != conflicts.VerdictClean {
+				kept = append(kept, q)
+			}
+		}
+		x.questions[i] = kept
 	}
 	cache := make(map[[maxCompletionFacts]replayKey][]replaySet)
 	byNumber := make(map[int]Admission, len(admissions))
