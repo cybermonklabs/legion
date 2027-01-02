@@ -432,7 +432,7 @@ test("on a phone emptying a search the address brought keeps the search box open
   }
 });
 
-// SLOW(>=2s): two questions and a thread seeded, then one item scrolled and walked by key.
+// SLOW(>=2s): two questions and a thread seeded, then one item scrolled twice and walked by key.
 // If this test fails because it is brittle, delete it.
 test("on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only", async ({
   browser,
@@ -458,6 +458,19 @@ test("on a phone an opened item's strip comes first in the focus order and stays
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     await expect(headMenu(page)).toBeVisible();
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
+
+    await page.keyboard.press("Escape");
+    await expect(headMenu(page)).toBeHidden();
+    await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
+    await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
+    await expect(more, "More keeps the focus while the reader scrolls it away").toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(headMenu(page)).toBeVisible();
+    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+    await expect.poll(async () => (await edges(strip)).top).toBe(0);
+    expect((await edges(more)).top, "More stands under the strip, in sight").toBeGreaterThanOrEqual(
+      (await edges(strip)).bottom
+    );
   } finally {
     await alice.close();
   }

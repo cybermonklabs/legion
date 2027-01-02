@@ -2,12 +2,14 @@ import { Icon, IconButton, PaletteScope, ToolbarButton, ToolbarGlyph } from "@le
 import {
   Fragment,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 
+import { placeInView } from "../features/doc/readers-place";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { type MoreRowProps, PanelAction } from "./BarAction";
 import { CopyNote } from "./CopyNote";
@@ -85,7 +87,8 @@ export function MoreMenu({
     shut();
     trigger.current?.focus();
   };
-  const open = (row: MenuEntry["row"]) => {
+  const open = (row: MenuEntry["row"], byKey: boolean) => {
+    if (byKey && trigger.current !== null) placeInView(trigger.current, { block: "nearest" });
     setEntry({ row });
     setOpen(true);
   };
@@ -145,12 +148,14 @@ export function MoreMenu({
     if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || inputMethodKey(event)) return;
     event.preventDefault();
     armHeldControl(event.currentTarget);
-    open(event.key === "ArrowDown" ? 0 : -1);
+    open(event.key === "ArrowDown" ? 0 : -1, true);
   };
+  const openOnPress = (event: MouseEvent<HTMLButtonElement>) =>
+    heldPress(false, () => open(0, event.detail === 0)).onClick(event);
   const own = {
     "aria-expanded": isOpen,
     "aria-haspopup": "menu" as const,
-    onClick: isOpen ? close : heldPress(false, () => open(0)).onClick,
+    onClick: isOpen ? close : openOnPress,
     onKeyDown: openOnArrow,
     ref: trigger,
   };
