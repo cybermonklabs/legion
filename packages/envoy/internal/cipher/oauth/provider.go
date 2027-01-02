@@ -572,7 +572,7 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 	case errors.Is(ctx.Err(), context.Canceled):
 		answer.FromContext(ctx).NoteCallerEnded()
 	default:
-		slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err), "cause", fmt.Sprint(errors.Unwrap(oauth2.ErrorToRFC6749Error(err))))
 	}
 	if refusal.ErrorField == oauth2.ErrInvalidGrant.ErrorField {
 		noteGrantRefusal(ctx, request, err)
