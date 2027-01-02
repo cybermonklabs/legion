@@ -25,95 +25,6 @@ type mergeBotGroupsV2 struct {
 	Groups []mergeBotGroupV2 `json:"groups" nullable:"false"`
 }
 
-type mergeBotShadowV2 struct {
-	Groups      []mergeBotGroupV2            `json:"groups" nullable:"false"`
-	QueueReads  []mergeBotQueueReadV2        `json:"queue_reads" nullable:"false"`
-	Outcomes    []mergeBotOutcomeV2          `json:"outcomes" nullable:"false"`
-	Runs        []mergeBotShadowRunV2        `json:"runs" nullable:"false"`
-	BotRuns     []mergeBotRunV2              `json:"bot_runs" nullable:"false"`
-	Failures    []mergeBotShadowFailureV2    `json:"failures" nullable:"false"`
-	Diagnostics []mergeBotShadowDiagnosticV2 `json:"diagnostics" nullable:"false"`
-}
-
-type mergeBotGroupV2 struct {
-	ID        string              `json:"id"`
-	PassAt    time.Time           `json:"pass_at"`
-	Judgement int64               `json:"judgement"`
-	BaseSHA   string              `json:"base_sha"`
-	Members   []mergeBotMemberV2  `json:"members" nullable:"false"`
-	Size      int                 `json:"size"`
-	LeftOut   []mergeBotLeftOutV2 `json:"left_out" nullable:"false"`
-	Mode      string              `json:"mode"`
-	Waits     *string             `json:"waits" enum:"ruleset_not_cut_over"`
-}
-
-type mergeBotMemberV2 struct {
-	Number int            `json:"number"`
-	Head   string         `json:"head"`
-	Rank   mergeBotRankV2 `json:"rank"`
-}
-
-type mergeBotRankV2 struct {
-	Known            bool              `json:"known"`
-	Unread           string            `json:"unread"`
-	HasIssue         bool              `json:"has_issue"`
-	IssueKey         string            `json:"issue_key"`
-	Project          string            `json:"project"`
-	ResolvedPriority *int              `json:"resolved_priority"`
-	BoardRank        string            `json:"board_rank"`
-	Ranked           *mergeBotRankedV2 `json:"ranked"`
-}
-
-type mergeBotRankedV2 struct {
-	Own       mergeBotRankBaseV2 `json:"own"`
-	Effective mergeBotRankBaseV2 `json:"effective"`
-}
-
-type mergeBotRankBaseV2 struct {
-	Issue     string    `json:"issue"`
-	Project   string    `json:"project"`
-	Board     string    `json:"board"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-type mergeBotLeftOutV2 struct {
-	Number       int            `json:"number"`
-	Head         string         `json:"head"`
-	Rank         mergeBotRankV2 `json:"rank"`
-	Reason       string         `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,from_fork,dispatch_claim_unknown_issue,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,stack_not_proven,waits_for_cap,not_judged,fact_not_read,left_staging,cooling_down"`
-	Check        string         `json:"check"`
-	Behind       int            `json:"behind"`
-	Fact         string         `json:"fact"`
-	OwnReadiness string         `json:"own_readiness,omitempty"`
-}
-
-type mergeBotQueueReadV2 struct {
-	ReadAt time.Time              `json:"read_at"`
-	Groups []mergeBotQueueGroupV2 `json:"groups" nullable:"false"`
-}
-
-type mergeBotQueueGroupV2 struct {
-	GroupSHA string                 `json:"group_sha"`
-	Entries  []mergeBotQueueEntryV2 `json:"entries" nullable:"false"`
-}
-
-type mergeBotQueueEntryV2 struct {
-	Number   int    `json:"number"`
-	Head     string `json:"head"`
-	Position int    `json:"position"`
-}
-
-type mergeBotOutcomeV2 struct {
-	Number   int       `json:"number"`
-	Head     string    `json:"head"`
-	Kind     string    `json:"kind" enum:"landed,left_own_failure,left_other"`
-	EndedAt  time.Time `json:"ended_at"`
-	GroupSHA *string   `json:"group_sha"`
-	GroupID  *string   `json:"group_id"`
-	Run      *int64    `json:"run"`
-	Test     *string   `json:"test"`
-}
-
 var mergeBotDayRefusals = []apicode.Refusal{
 	core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal,
 	{Condition: apicode.MergeBotDayInvalid, Code: apicode.InvalidQuery},
@@ -137,24 +48,31 @@ func parseReportRepo(w http.ResponseWriter, r *http.Request, raw string) (repo s
 }
 
 func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, ok bool) {
-	repo, ok = parseReportRepo(w, r, query.Repo)
-	if !ok {
-		return "", time.Time{}, false
-	}
-	day, err := time.Parse(time.DateOnly, query.Day)
-	if err != nil {
-		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
+	repo, day, refused := mergeBotDayOf(query.Repo, query.Day)
+	if refused != nil {
+		core.WriteError(w, r, refused.Code, refused.Message)
 		return "", time.Time{}, false
 	}
 	return repo, day, true
 }
 
-func mergeBotKeepsDay(w http.ResponseWriter, r *http.Request, day, now time.Time) bool {
-	if !day.AddDate(0, 0, 1).After(now.UTC().Add(-delivery.MergeBotRecordRetention)) {
-		core.WriteError(w, r, apicode.MergeBotDayNotKept, fmt.Sprintf("merge bot groups for %s are not kept", day.Format(time.DateOnly)))
-		return false
+func mergeBotDayOf(rawRepo, rawDay string) (repo string, day time.Time, refused *apicode.Refused) {
+	owner, name, err := reponame.Key(rawRepo)
+	if err != nil {
+		return "", time.Time{}, apicode.Refuse(apicode.InvalidRepository, "%s", err)
 	}
-	return true
+	day, err = time.Parse(time.DateOnly, rawDay)
+	if err != nil {
+		return "", time.Time{}, apicode.Refuse(apicode.InvalidQuery, "day must be a UTC date, YYYY-MM-DD (got %q)", rawDay)
+	}
+	return owner + "/" + name, day, nil
+}
+
+func mergeBotDayNotKept(day, now time.Time) *apicode.Refused {
+	if day.AddDate(0, 0, 1).After(now.UTC().Add(-delivery.MergeBotRecordRetention)) {
+		return nil
+	}
+	return apicode.Refuse(apicode.MergeBotDayNotKept, "merge bot groups for %s are not kept", day.Format(time.DateOnly))
 }
 
 func mergeBotGroupV2Of(group mergebot.Group, sight mergeBotSight) mergeBotGroupV2 {
