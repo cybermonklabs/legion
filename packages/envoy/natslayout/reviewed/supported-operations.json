@@ -1385,6 +1385,30 @@
   {
     "kind": "dispatch",
     "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-kept-expired",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-kept-expired",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-kept-expired",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-kept-expired.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
     "crosses": true,
     "steps": ["first-hold"]

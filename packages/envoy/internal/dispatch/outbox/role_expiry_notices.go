@@ -180,14 +180,12 @@ func (o *Outbox) takeKeptExpired(ctx context.Context, hold fence) (full, failed 
 		giveBackKeptNotices(taken)
 	}
 	if errors.Is(err, natsgo.ErrNoResponders) {
-		err = deps.KeptLanes.EnsureKeptExpiredDurable(ctx)
-		if err == nil {
-			return false, false
+		// The durable is missing. Whatever stops its create, the pass does not fail on it: the
+		// error is logged on every pass, and the next pass tries the create again.
+		if err := deps.KeptLanes.EnsureKeptExpiredDurable(ctx); err != nil && !lostToContextEnd(ctx, err) {
+			slog.Error("dispatch outbox: Dispatch's durable on the notification stream is missing and its create failed; the next pass tries again, and no expiry notice of the role service's is recorded until it exists",
+				"durable", bus.DispatchKeptExpiredDurable, "error", err)
 		}
-	}
-	if errors.Is(err, bus.ErrKeptExpiredDurableUncreatable) {
-		slog.Error("dispatch outbox: Dispatch's durable on the notification stream is missing and Dispatch cannot create it; the next pass tries again, and no expiry notice of the role service's is recorded until it exists",
-			"durable", bus.DispatchKeptExpiredDurable, "error", err)
 		return false, false
 	}
 	if err != nil {

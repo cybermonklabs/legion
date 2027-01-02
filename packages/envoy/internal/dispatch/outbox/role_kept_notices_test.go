@@ -1151,3 +1151,41 @@ func TestANotificationStreamNoticeWithNoFinalReasonIsAcknowledgedUnrecorded(t *t
 			got, listener, unnoticed.ID, other.Sequence)
 	}
 }
+
+type uncreatableKeptExpired struct {
+	KeptLaneReader
+	ensures *atomic.Int32
+}
+
+func (uncreatableKeptExpired) TakeKeptExpired(context.Context, int) ([]bus.CIMessage, error) {
+	return nil, natsgo.ErrNoResponders
+}
+
+func (u uncreatableKeptExpired) EnsureKeptExpiredDurable(context.Context) error {
+	u.ensures.Add(1)
+	return fmt.Errorf("%w: %w", bus.ErrKeptExpiredDurableUncreatable, natsgo.ErrNoResponders)
+}
+
+// TestAKeptExpiredDurableDispatchCannotCreateFailsNoPassAndIsTriedOnEachOne takes the notification
+// stream's expiry notices three times while Dispatch's durable there is missing and its create
+// fails. No take fails, each one tries the create again, and each one logs the failure. It does not
+// run in parallel, since it reads the process's default logger.
+func TestAKeptExpiredDurableDispatchCannotCreateFailsNoPassAndIsTriedOnEachOne(t *testing.T) {
+	logs := &lockedLog{}
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	rig := newRoleRig(t)
+	deps := rig.deps()
+	var ensures atomic.Int32
+	deps.KeptLanes = uncreatableKeptExpired{KeptLaneReader: rig.client, ensures: &ensures}
+	blind := holding(t, deps)
+	for pass := range 3 {
+		if _, failed := blind.takeKeptExpired(context.Background(), unfenced{}); failed {
+			t.Fatalf("take %d of the notification stream's expiry notices failed while Dispatch's durable there cannot be created, want no failure", pass+1)
+		}
+	}
+	if got, logged := ensures.Load(), strings.Count(logs.String(), "its create failed"); got != 3 || logged != 3 {
+		t.Fatalf("three takes tried the create %d times and logged its failure %d times, want 3 and 3:\n%s", got, logged, logs.String())
+	}
+}
