@@ -949,6 +949,10 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
     body: { code, error },
     status: 400,
   });
+  const problem = (error: string, code = "INVALID_QUERY") => ({
+    body: expect.objectContaining({ code, detail: error, error, status: 400 }),
+    status: 400,
+  });
   const events = "/api/v2/issues/CORE-12/events";
   const messages = "/api/v1/issues/CORE-12/messages";
 
@@ -965,7 +969,7 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
   for (const name of ["after", "before"]) {
     for (const value of ["", " ", "-1", "one", " 1"]) {
       expect(await get(`${events}?${name}=${encodeURIComponent(value)}`)).toEqual(
-        invalid(
+        problem(
           `${name} reads this log's seq, an integer of 0 or more; ${JSON.stringify(value)} is none`,
           "POSITION_INVALID"
         )
@@ -973,23 +977,23 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
     }
   }
   expect(await get(`${events}?before=2147483648`)).toEqual(
-    invalid(
+    problem(
       "before reads this log's seq, an integer from 0 to 2147483647; 2147483648 is none",
       "POSITION_INVALID"
     )
   );
   expect(await get(`${events}?after=1`)).toEqual(
-    invalid(
+    problem(
       "after is 1, above this log's last seq, 0: no seq above it has been written",
       "POSITION_INVALID"
     )
   );
   expect(await get(`${events}?sort=newest`)).toEqual(
-    invalid("sort takes one of seq, each ascending, or descending after a -")
+    problem("sort takes one of seq, each ascending, or descending after a -")
   );
   for (const limit of ["0", "201", "ten", "%EF%BB%BF", "%201", ""]) {
     expect(await get(`${events}?limit=${limit}`)).toEqual(
-      invalid("limit must be one integer from 1 to 200", "INVALID_LIMIT")
+      problem("limit must be one integer from 1 to 200", "INVALID_LIMIT")
     );
   }
   expect(await get(`${messages}?person=in&limit=20&order=activity`)).toEqual({

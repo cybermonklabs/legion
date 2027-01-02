@@ -165,7 +165,9 @@ test("ActivityTab mounts one window of its events, and Load older fetches the pa
     );
     const drawn = within(list).getAllByText("sent a message").length;
     expect(drawn, "the list mounts every event it holds").toBeLessThan(100);
-    expect(calls, "the window read the next page before the reader reached it").toHaveLength(1);
+    expect(calls, "the window read the next page before the reader reached it").toEqual([
+      { limit: 200, sort: "-seq" },
+    ]);
 
     await user.click(await screen.findByRole("button", { name: "Load older" }));
 

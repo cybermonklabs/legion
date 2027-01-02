@@ -22,9 +22,7 @@ export type IssueState = IssueLifecycle & {
 
 export type IssueStateChange = Partial<Pick<IssueState, "status" | "conversationNodes">>;
 
-export type IssueEvent = NonNullable<
-  Result<"/api/v2/issues/{key}/events", "get">["items"]
->[number];
+export type IssueEvent = NonNullable<Result<"/api/v2/issues/{key}/events", "get">["items"]>[number];
 
 type AskResolution = NonNullable<IssueAskRow["resolution"]>;
 

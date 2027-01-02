@@ -602,7 +602,10 @@ function endlessPage(url: URL): Response {
   if (url.pathname.endsWith("/events")) {
     const before = Number(url.searchParams.get("before") ?? 1_001);
     return Response.json({
-      items: Array.from({ length: 200 }, (_, at) => ({ id: before - 1 - at, seq: before - 1 - at })),
+      items: Array.from({ length: 200 }, (_, at) => ({
+        id: before - 1 - at,
+        seq: before - 1 - at,
+      })),
       limit: 200,
       offset: 0,
       total: 1_000,
