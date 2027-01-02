@@ -1,9 +1,9 @@
 package verification
 
 import (
+	"encoding/json"
 	"maps"
-	"regexp"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -165,12 +165,11 @@ func TestAChangeToAnIssueAPlanNamesMarksThePlansIssue(t *testing.T) {
 	}
 }
 
-// TestAChangeToTheOwnerOfAMergeTargetMarksThePullRequestsThatLandedThroughIt: ACME-1's merged pull
-// request #22 landed through #21, which no issue owns, and then through ACME-2's #20 (each merge
-// commit is the next pull request's head, as store.PullRequestMergeTargetJoin follows them). A
-// launch of ACME-2's task run marks ACME-1, whose delivery reads #20 and ACME-2's finalized outcome.
-func TestAChangeToTheOwnerOfAMergeTargetMarksThePullRequestsThatLandedThroughIt(t *testing.T) {
-	r := newWriterRig(t)
+// landThrough writes ACME-1's merged pull request #22, which landed through #21, which no issue
+// owns, and then through ACME-2's #20: each merge commit is the next pull request's head, as
+// store.PullRequestMergeTargetJoin follows them.
+func (r *writerRig) landThrough() {
+	r.t.Helper()
 	const (
 		mergeOf22 = "4444444444444444444444444444444444444444"
 		mergeOf21 = "5555555555555555555555555555555555555555"
@@ -179,6 +178,14 @@ func TestAChangeToTheOwnerOfAMergeTargetMarksThePullRequestsThatLandedThroughIt(
 	r.merged(22, head1, mergeOf22, issue1)
 	r.merged(21, mergeOf22, mergeOf21, "")
 	r.merged(20, mergeOf21, mergeOf20, issue2)
+}
+
+// TestAChangeToTheOwnerOfAMergeTargetMarksThePullRequestsThatLandedThroughIt: ACME-1's merged pull
+// request #22 landed through #21 and then ACME-2's #20 (landThrough). A launch of ACME-2's task run
+// marks ACME-1, whose delivery reads #20 and ACME-2's finalized outcome.
+func TestAChangeToTheOwnerOfAMergeTargetMarksThePullRequestsThatLandedThroughIt(t *testing.T) {
+	r := newWriterRig(t)
+	r.landThrough()
 	r.clearMarks()
 	r.launch(issue2)
 	if n := r.marks(issue1); n != 1 {
@@ -238,35 +245,108 @@ func TestTheFanOutWritesNoSecondLevelOfMarks(t *testing.T) {
 	}
 }
 
-// TestTheDependentsLookupReadsByIndex: with sequential scans priced out, the plan of
-// verification_dependents reads each of its tables by an index: the blocked-by links by
-// issue_links_target, the plans that name an issue by workflow_nodes_plan_dependencies, and the pull
-// requests of an issue and those that merged into them by pull_request_heads_issue_head and
-// pull_request_heads_merged_into. A lookup that scans every plan node or every head row would plan a
-// sequential scan of it here.
+// TestTheDependentsLookupReadsByIndex: beside 400 links, 1000 plans and 1000 merged pull requests
+// that none of its issues reach, verification_dependents answers ACME-2's dependents (ACME-1 by a
+// link and a merge chain, ACME-3 by its plan) and reads at most 50 rows of each table, by its
+// indexes: the links into an issue by issue_links_target, the plans that name it by
+// workflow_nodes_plan_dependencies, its pull requests by pull_request_heads_issue_head, and those
+// that merged into them by pull_request_heads_merged_into. A lookup that reads every plan node,
+// tuple, link or head row reads more.
 func TestTheDependentsLookupReadsByIndex(t *testing.T) {
 	r := newWriterRig(t)
-	var plan []string
+	r.block(issue1, issue2)
+	r.plan("plan-three", issue3, 1, `[{"id": "deliver", "child_issue": "`+issue2+`"}]`)
+	r.landThrough()
+	// Rows none of ACME-2's dependents reach: ACME-101 to ACME-120 each blocked by each of ACME-121
+	// to ACME-140 (400 links), 1000 plans of the first twenty that name the last twenty, and 1000
+	// merged pull requests of the first twenty, merged at commits no pull request has for its head.
+	r.exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
+		select 'ACME-' || g, 'ACME', g, 'bulk', 'todo', '{"kind":"system","id":"test"}', 'ACME-' || g from generate_series(101, 140) g`)
+	r.exec(`insert into issue_links (issue_key, kind, target_key)
+		select 'ACME-' || a, 'blocked_by', 'ACME-' || b from generate_series(101, 120) a, generate_series(121, 140) b`)
+	r.exec(`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		select 'plan', 'bulk-plan-' || g, 'plan', 'public', 'active',
+			jsonb_build_object('issue', 'ACME-' || (101 + g % 20), 'generation', g, 'tasks', jsonb_build_array(
+				jsonb_build_object('id', 'deliver', 'child_issue', 'ACME-' || (121 + g % 20)),
+				jsonb_build_object('id', 'build', 'qualified_needs', jsonb_build_array(jsonb_build_object('issue', 'ACME-' || (121 + (g + 1) % 20)))))),
+			now(), '{"kind":"system","id":"test"}', 0
+		from generate_series(1, 1000) g`)
+	r.exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select 'plan', 'bulk-plan-' || g, 'part_of', 'issue', 'ACME-' || (101 + g % 20), now(), '{"kind":"system","id":"test"}', 0
+		from generate_series(1, 1000) g`)
+	r.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key)
+		select $1, 1000 + g, md5('head' || g) || '00000000', 'feature/bulk', 'main', 'merged', md5('merge' || g) || '00000000',
+			'ACME-' || (101 + g % 20)
+		from generate_series(1, 1000) g`, wRepo)
+	r.exec(`analyze issue_links, workflow_nodes, workflow_tuples, pull_request_heads`)
+
+	rows, err := r.db.Pool.Query(t.Context(), `select * from verification_dependents(array['`+issue2+`']) order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dependents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{issue1, issue3}; !slices.Equal(dependents, want) {
+		t.Fatalf("%s's dependents are %q, want %q", issue2, dependents, want)
+	}
+
+	// Sequential scans are priced out, so a table this small is read by an index wherever the lookup
+	// can use one; where it cannot, it reads the whole table (a scan or a full index read), and the
+	// count of rows read says so.
+	var raw []byte
 	if err := pgx.BeginFunc(t.Context(), r.db.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `set local enable_seqscan = off`); err != nil {
 			return err
 		}
-		rows, err := tx.Query(t.Context(), `explain (costs off) select * from verification_dependents(array['`+issue2+`'])`)
-		if err != nil {
-			return err
-		}
-		plan, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
+		return tx.QueryRow(t.Context(), `explain (analyze, format json) select * from verification_dependents(array['`+issue2+`'])`).Scan(&raw)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	text := strings.Join(plan, "\n")
+	var explained []struct {
+		Plan map[string]any `json:"Plan"`
+	}
+	if err := json.Unmarshal(raw, &explained); err != nil || len(explained) != 1 {
+		t.Fatalf("read the plan %s: %v", raw, err)
+	}
+	read, indexes := map[string]float64{}, map[string]bool{}
+	walkPlan(explained[0].Plan, read, indexes)
 	for _, index := range []string{"issue_links_target", "workflow_nodes_plan_dependencies", "pull_request_heads_issue_head", "pull_request_heads_merged_into"} {
-		if !strings.Contains(text, index) {
-			t.Errorf("the plan reads no index %s:\n%s", index, text)
+		if !indexes[index] {
+			t.Errorf("the lookup reads no index %s; it reads %v:\n%s", index, slices.Sorted(maps.Keys(indexes)), raw)
 		}
 	}
-	if scan := regexp.MustCompile(`Seq Scan on (issue_links|workflow_nodes|workflow_tuples|pull_request_heads)\b.*`).FindString(text); scan != "" {
-		t.Errorf("the plan holds %q:\n%s", scan, text)
+	for _, table := range []string{"issue_links", "workflow_nodes", "workflow_tuples", "pull_request_heads"} {
+		n, ok := read[table]
+		if !ok {
+			t.Errorf("the plan shows no read of %s:\n%s", table, raw)
+		} else if n > 50 {
+			t.Errorf("the lookup reads %.0f rows of %s, want at most 50, beside the rows it cannot reach:\n%s", n, table, raw)
+		}
+	}
+}
+
+// walkPlan adds to read, for each table that node and the nodes under it scan, the rows each scan
+// read over all its loops (those it answered and those its filter or recheck removed), and to
+// indexes each index they read.
+func walkPlan(node map[string]any, read map[string]float64, indexes map[string]bool) {
+	if table, ok := node["Relation Name"].(string); ok {
+		loops, _ := node["Actual Loops"].(float64)
+		var rows float64
+		for _, key := range []string{"Actual Rows", "Rows Removed by Filter", "Rows Removed by Index Recheck"} {
+			n, _ := node[key].(float64)
+			rows += n
+		}
+		read[table] += rows * loops
+	}
+	if index, ok := node["Index Name"].(string); ok {
+		indexes[index] = true
+	}
+	children, _ := node["Plans"].([]any)
+	for _, child := range children {
+		if child, ok := child.(map[string]any); ok {
+			walkPlan(child, read, indexes)
+		}
 	}
 }

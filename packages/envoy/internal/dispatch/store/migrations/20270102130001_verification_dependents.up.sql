@@ -18,31 +18,42 @@
 
 -- verification_issue_dependents answers the issues whose decision reads p_issue directly: those
 -- blocked by it (issue_links, by issue_links_target), those whose newest plan (as
--- workflowstore.NewestPlan picks it) names it in a task's child_issue or qualified_needs (found by
--- containment on the plan nodes' attributes, by workflow_nodes_plan_dependencies), and the owners of
--- the merged pull requests whose merge-target chain, at most 8 steps as the store's joins walk it,
--- reaches a pull request of p_issue (pull_request_heads_issue_head, then
--- pull_request_heads_merged_into). It can answer p_issue itself.
+-- workflowstore.NewestPlan picks it) names it in a task's child_issue or qualified_needs, and the
+-- owners of the merged pull requests whose merge-target chain, at most 8 steps as the store's joins
+-- walk it, reaches a pull request of p_issue. It can answer p_issue itself.
+--
+-- Each arm reads by an index, whatever the table's size. The plan arm finds the issues whose plans
+-- name p_issue by containment on the plan nodes' attributes (workflow_nodes_plan_dependencies), then
+-- reads each one's newest plan alone by its part_of tuples (limit 1). The merge arm starts from
+-- p_issue's pull requests (pull_request_heads_issue_head) and steps back to the ones that merged
+-- into them by pull_request_heads_merged_into, in a lateral read that stays a read of its own
+-- (offset 0), so each step probes the index with its repository and commit.
+--
+-- It casts no value that could fail, since a failure would refuse the input write that marks: a
+-- plan generation that is not a number, which the store never writes, sorts as 0.
 create function verification_issue_dependents(p_issue text) returns setof text language sql stable as $$
   select l.issue_key
   from issue_links l
   where l.target_key = p_issue and l.kind = 'blocked_by'
   union
-  select newest.issue
+  select candidate.issue
   from (
-    select distinct on (t.to_id) t.to_id as issue, n.attributes
+    select distinct membership.to_id as issue
+    from workflow_nodes named
+    join workflow_tuples membership on membership.from_kind = named.kind and membership.from_id = named.id
+    where named.kind = 'plan' and membership.to_kind = 'issue' and membership.kind = 'part_of' and membership.asserted
+      and (named.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', p_issue)))
+        or named.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
+             'qualified_needs', jsonb_build_array(jsonb_build_object('issue', p_issue))))))
+  ) candidate
+  cross join lateral (
+    select n.attributes
     from workflow_tuples t
     join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-    where t.to_kind = 'issue' and t.kind = 'part_of' and t.from_kind = 'plan' and t.asserted
-      and t.to_id in (
-        select membership.to_id
-        from workflow_nodes named
-        join workflow_tuples membership on membership.from_kind = named.kind and membership.from_id = named.id
-        where named.kind = 'plan' and membership.to_kind = 'issue' and membership.kind = 'part_of' and membership.asserted
-          and (named.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', p_issue)))
-            or named.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
-                 'qualified_needs', jsonb_build_array(jsonb_build_object('issue', p_issue)))))))
-    order by t.to_id, coalesce((n.attributes ->> 'generation')::bigint, 0) desc, n.made_at desc, n.id collate "C" desc
+    where t.to_kind = 'issue' and t.to_id = candidate.issue and t.kind = 'part_of' and t.from_kind = 'plan' and t.asserted
+    order by coalesce(case when jsonb_typeof(n.attributes -> 'generation') = 'number' then (n.attributes -> 'generation')::numeric end, 0) desc,
+      n.made_at desc, n.id collate "C" desc
+    limit 1
   ) newest
   where newest.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', p_issue)))
      or newest.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
@@ -55,11 +66,15 @@ create function verification_issue_dependents(p_issue text) returns setof text l
       from pull_request_heads p
       where p.issue_key = p_issue
       union
-      select h.repo, h.number, h.head_sha, h.base_ref, h.issue_key, landing.depth + 1
+      select merged.repo, merged.number, merged.head_sha, merged.base_ref, merged.issue_key, landing.depth + 1
       from landing
-      join pull_request_heads h
-        on lower(h.repo) = lower(landing.repo) and h.merge_commit_sha = landing.head_sha and h.merge_commit_sha <> ''
-       and h.base_ref = landing.base_ref and h.number <> landing.number and h.state = 'merged'
+      cross join lateral (
+        select h.repo, h.number, h.head_sha, h.base_ref, h.issue_key
+        from pull_request_heads h
+        where lower(h.repo) = lower(landing.repo) and h.merge_commit_sha = landing.head_sha and h.merge_commit_sha <> ''
+          and h.base_ref = landing.base_ref and h.number <> landing.number and h.state = 'merged'
+        offset 0
+      ) merged
       where landing.depth < 8
     )
     select landing.issue_key from landing where landing.depth > 0 and landing.issue_key is not null
