@@ -241,6 +241,11 @@ func (s *taskStart) readWorker() {
 		OwnsLaunch:   taskSessionOwnsLaunch(c, launch, s.attempt.TeamRun),
 		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound() && !s.w.taskEnds.waitsForOthers(c.Issue),
 		Generation: c.Generation, KeyRegistered: s.m.TaskWorkerKey(c) != ""}
+	for _, other := range s.w.outbox.supervisor.supervised() {
+		if o := other.View().Claim; o.Issue == c.Issue && o.Token != c.Token && o.State == supervise.StateWorking {
+			f.Worker.State = taskgraph.WorkerInTurn
+		}
+	}
 	f.Launch = taskgraph.StartLaunch{Number: launch.Launch, Outside: isOutsideTaskLaunch(launch), Ended: launch.EndedAt != nil,
 		Session: launch.Session, Generation: launch.ProcessGeneration, Process: launch.ProcessLocator != nil,
 		Prepared:      launch.PreparedPod != nil,
