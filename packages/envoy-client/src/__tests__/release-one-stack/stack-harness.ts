@@ -308,11 +308,7 @@ export function createStackHarness(lane: Lane) {
       lines.push(`requests at the host's secrets broker: ${traded.join(", ")}`);
     return new Error(lines.join("\n"), { cause: error });
   }
-  async function expectTaken(
-    post: string,
-    label: string,
-    attempt = 1
-  ): Promise<void> {
+  async function expectTaken(post: string, label: string, attempt = 1): Promise<void> {
     const [taken] = await database(
       (db) => db<{ acceptances: number; events: number; body: string | null }[]>`
         select

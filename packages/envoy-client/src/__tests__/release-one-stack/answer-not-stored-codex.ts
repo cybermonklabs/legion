@@ -12,47 +12,44 @@ const { TEST_SRCDIR, BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN: CODEX_PLU
 
 export function codexKeepsItsAnswer(post: AnsweredPost, title: string): void {
   const harness = createStackHarness(`answer-not-stored-codex-${post}`);
-  describe.skipIf(!stackEnabled)(
-    "an answer Dispatch did not store, on a local stack",
-    () => {
-      const { row } = harness;
+  describe.skipIf(!stackEnabled)("an answer Dispatch did not store, on a local stack", () => {
+    const { row } = harness;
 
-      beforeAll(() => harness.start());
-      afterAll(() => harness.stop(), 5_000);
+    beforeAll(() => harness.start());
+    afterAll(() => harness.stop(), 5_000);
 
-      row(
-        title,
-        () =>
-          storesWhatWaited(
-            harness,
-            "N3",
-            "/model anthropic/opus",
-            async (stack, cleanup) => {
-              const { sid, prompt } = await startCodexSession(
-                running(LEGION_TEST_CODEX, "LEGION_TEST_CODEX"),
-                path.join(
-                  running(TEST_SRCDIR, "TEST_SRCDIR"),
-                  running(CODEX_PLUGIN, "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN"),
-                  "package"
-                ),
-                "N3",
-                stack,
-                cleanup
-              );
-              return {
-                sid,
-                prompt,
-                dispatch: (args) => ({
-                  type: "tool_use",
-                  name: "mcp__envoy__dispatch",
-                  input: { args },
-                }),
-              };
-            },
-            [post]
-          ),
-        ANSWER_NOT_STORED_ROW_BUDGET_MS
-      );
-    }
-  );
+    row(
+      title,
+      () =>
+        storesWhatWaited(
+          harness,
+          "N3",
+          "/model anthropic/opus",
+          async (stack, cleanup) => {
+            const { sid, prompt } = await startCodexSession(
+              running(LEGION_TEST_CODEX, "LEGION_TEST_CODEX"),
+              path.join(
+                running(TEST_SRCDIR, "TEST_SRCDIR"),
+                running(CODEX_PLUGIN, "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN"),
+                "package"
+              ),
+              "N3",
+              stack,
+              cleanup
+            );
+            return {
+              sid,
+              prompt,
+              dispatch: (args) => ({
+                type: "tool_use",
+                name: "mcp__envoy__dispatch",
+                input: { args },
+              }),
+            };
+          },
+          [post]
+        ),
+      ANSWER_NOT_STORED_ROW_BUDGET_MS
+    );
+  });
 }
