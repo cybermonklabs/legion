@@ -1,0 +1,2 @@
+BUILD_RETIRED 410
+the page retirement refusal of INFRA-9487, new: POST /api/v1/issues/{key}/messages answers it when a page whose dashboard build is retired sends a message that does not carry the issue composer's mark

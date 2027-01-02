@@ -9,6 +9,7 @@ import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/clie
 import type { Definition } from "../../api/types";
 import { WriteBoundError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { replayLedgerIdle } from "../writes/replay-ledger";
 import { plainWrite, Writes, writesOf } from "../writes/write-store";
 import { DEFINE_BOUND_MS, DefineFailedError, runningDefine } from "./define-write";
 
@@ -524,6 +525,7 @@ test("a Define that an older build kept is dropped at a reload, where another ch
   keptByOlderBuild("kept-plain", plainWrite.name);
   const reloaded = new Writes(signedIn());
   reloaded.resume("alice");
+  await replayLedgerIdle();
   await settle();
   expect(send.mock.calls.map(([, bounds]) => bounds?.key)).toEqual(["kept-plain"]);
   expect(sessionStorage.getItem("dispatch.write:kept-define")).toBeNull();

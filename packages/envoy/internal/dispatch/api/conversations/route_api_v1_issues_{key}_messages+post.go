@@ -26,9 +26,10 @@ var RoutePostV1IssuesKeyMessages = core.DeclareRoute(core.RouteDecl{
 	Recovery: func(s *core.Server) core.RecoveryRoute {
 		return core.RecoverableWrite[core.MessageRecovery]{Write: (&Server{Server: s}).createMessage, Replay: (&Server{Server: s}).replayIssueMessage}.On(s)
 	},
-	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/messages"),
-	WriteClass: routing.ScopeProject,
-	Delegation: routing.DelegationIssueMessage,
+	Successor:            core.SuccessorIs(http.MethodPost, "/issues/{key}/messages"),
+	WriteClass:           routing.ScopeProject,
+	Delegation:           routing.DelegationIssueMessage,
+	AllowRetiredComposer: true,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: issueMessageResponse{}, Request: core.CreateMessageInput{}, Advice: displaymodel.WriteAdvice{},
 	},

@@ -38,6 +38,7 @@ import { sendMade } from "../../lib/key-send";
 import { newSendKey } from "../../lib/send-key";
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import {
+  EarlierTryKeptError,
   endedWithoutVerdict,
   refusedByDispatch,
   retriesUnderItsKey,
@@ -117,7 +118,7 @@ export interface HeldRetry {
 export interface KeptRetryHold {
   readonly draw: (subject: string, surface: KeptRetrySurface) => () => void;
   readonly heldOf: (subject: string) => HeldRetry | undefined;
-  readonly retried: (id: number, surface: KeptRetrySurface) => void;
+  readonly retried: (id: number, surface: KeptRetrySurface) => () => void;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
@@ -777,6 +778,7 @@ export function useSubjectWrites<TData>({
   const retriedKeptRef = useRef<number | undefined>(undefined);
   retriedKeptRef.current = retriedKeptId;
   const [answeredKeptId, setAnsweredKeptId] = useState<number | undefined>(undefined);
+  const [keptTry, setKeptTry] = useState<{ readonly id: number; readonly refusal: Error }>();
   const drawnForRef = useRef<string | undefined>(drawnFor);
   drawnForRef.current = drawnFor;
   const onKeptSuccessRef = useRef(onKeptSuccess);
@@ -871,6 +873,8 @@ export function useSubjectWrites<TData>({
     const { about, id, refusal } = keptRow;
     const keptRequest = writes.requestOf(id);
     if (keptRequest === undefined) return undefined;
+    const shownRefusal =
+      keptTry?.id === id && keptTry.refusal === refusal ? new EarlierTryKeptError() : refusal;
     return {
       about,
       alert: id === aloudId,
@@ -882,18 +886,26 @@ export function useSubjectWrites<TData>({
       },
       id,
       method: keptRequest.method,
-      refusal,
+      refusal: shownRefusal,
       repeatActsAgain: keptRequest.repeatActsAgain,
       retry: retryCanHelp(refusal)
         ? () => {
+            const earlier = retriedKeptRef.current;
             retriedKeptRef.current = id;
             setRetriedKeptId(id);
-            retries?.retried(id, surface);
-            writes.retry(id);
+            const unretried = retries?.retried(id, surface);
+            if (writes.retry(id)) {
+              setKeptTry(undefined);
+              return;
+            }
+            unretried?.();
+            retriedKeptRef.current = earlier;
+            setRetriedKeptId(earlier);
+            setKeptTry({ id, refusal });
           }
         : undefined,
     };
-  }, [aloudId, keptRow, retries, surface, writes]);
+  }, [aloudId, keptRow, keptTry, retries, surface, writes]);
 
   useEffect(
     () =>

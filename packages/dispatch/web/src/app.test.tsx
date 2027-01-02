@@ -28,11 +28,15 @@ import {
 } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./lib/app-route-paths";
+import "./features/dashboard/DashboardTab";
 import "./features/document/DocumentPage";
+import "./features/inbox/inbox-surface";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
 import "./features/margin/Margin";
+import "./features/project/IssuesTable";
 import "./features/project/ProjectPage";
+import "./features/push/PushBrowser";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
@@ -40,6 +44,7 @@ import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
 import { SendStoppedError } from "./features/writes/keyed-write";
+import { replayLedgerIdle } from "./features/writes/replay-ledger";
 import { plainWrite, writesOf } from "./features/writes/write-store";
 import { userPreferenceStorageKey } from "./hooks/userPreference";
 import * as browserTimings from "./lib/browser-timings";
@@ -73,6 +78,7 @@ test.each([200, 401])(
       expect(screen.getByRole("link", { name: canonical })).toHaveAttribute("href", canonical);
       expect(screen.queryByRole("link", { name: "Sign in with Google" })).not.toBeInTheDocument();
     } finally {
+      await act(() => replayLedgerIdle());
       view.unmount();
       liveSocketFor(queries).close();
       queries.clear();
