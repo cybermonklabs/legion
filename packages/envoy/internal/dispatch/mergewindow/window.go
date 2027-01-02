@@ -32,8 +32,6 @@ import (
 // is one for the whole read, so a repository with no pull request, or none whose facts were read,
 // carries it too. Bot is the merge bot's facts of a repository whose bot mode is not off
 // (BotView.Facts), nil for any other; the evaluator fills it too.
-// RunningHolderLimit is the repository's running-holder limit (RunningHolderLimits.Apply).
-// A zero limit disables running holders.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
@@ -49,7 +47,6 @@ type Snapshot struct {
 	Queue                        []QueueEntry
 	QueueUnread                  string
 	QueueCap                     int
-	RunningHolderLimit           time.Duration `json:",omitempty"`
 	Unread                       string
 	GiveWay                      bool
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
@@ -104,7 +101,6 @@ type window struct {
 	// staleLandings is each landing the conflict worker could not judge because the layer's own
 	// stack is not up to date (staleAnswers), which a run reads of itself (judgeRun).
 	staleLandings map[landingChange]bool
-	running       []runningHold
 	replayed      int
 	factReads     int
 	// peer is, of each pull request, whether a run may ask about a conflict with it (mayBeAsked),
@@ -119,12 +115,6 @@ type window struct {
 	windowHooks
 }
 
-type runningHold struct {
-	ok     bool
-	checks []RunningCheck
-	ends   time.Time
-}
-
 type rankSources struct {
 	judged, holds []int
 }
@@ -134,7 +124,7 @@ func newWindow(s Snapshot) *window {
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)),
 		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
-		unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs)), running: make([]runningHold, len(prs))}
+		unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
 	w.strictQueueUnread = make([]bool, len(prs))
 	byHeadRef := layersByHeadRef(prs)
 	w.bases = indexedBaseHeads(prs, byHeadRef, s.DefaultBranch, s.BaseSHA)
@@ -153,15 +143,24 @@ func (w *window) readFacts(i int) {
 	s, p := w.s, w.prs[i]
 	base := w.bases[p.BaseRef]
 	layer := WindowReadiness(p, base, s.Producer, s.Admission)
-	w.readiness[i] = layer
-	if s.Admission == RequireHeadCIOK && layer.Fact == UnreadQueue {
-		w.readiness[i] = GitHubAdmission(p, base, s.Producer, s.Admission)
-	}
+	w.readiness[i] = admissionReadiness(s, p, base, layer)
 	layer, unread := w.readLayer(&p, layer)
 	w.unreadLayer[i] = unread
 	w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
 		(s.Admission == RequireHeadCIOK || awaitsAnswer(w.readiness[i]))
-	w.running[i] = runningHoldOf(s, p, base)
+}
+
+// AdmissionReadiness is the readiness by which the window admits pull request p at base in s: an
+// admission of p needs it Ready (appendAdmission), or needs a fact of it unread.
+func AdmissionReadiness(s Snapshot, p PullRequest, base string) Readiness {
+	return admissionReadiness(s, p, base, WindowReadiness(p, base, s.Producer, s.Admission))
+}
+
+func admissionReadiness(s Snapshot, p PullRequest, base string, layer Readiness) Readiness {
+	if s.Admission == RequireHeadCIOK && layer.Fact == UnreadQueue {
+		return GitHubAdmission(p, base, s.Producer, s.Admission)
+	}
+	return layer
 }
 
 func (w *window) readLayer(p *PullRequest, layer Readiness) (Readiness, Readiness) {
@@ -186,7 +185,7 @@ func (w *window) bestAnswersLayer(p PullRequest, layer Readiness) Readiness {
 	}
 	s, base := w.s, w.bases[p.BaseRef]
 	best := p.withBestAnswers(layer)
-	if r := GitHubAdmission(best, base, s.Producer, s.Admission); r.Reason != "" && !runningHoldOf(s, best, base).ok {
+	if r := GitHubAdmission(best, base, s.Producer, s.Admission); r.Reason != "" {
 		layer = r
 		if QueuePlaceUnread(p) {
 			layer = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
@@ -212,17 +211,6 @@ func (p PullRequest) withBestAnswers(unread Readiness) PullRequest {
 	}
 	p.GitHubReadiness = &best
 	return p
-}
-
-func runningHoldOf(s Snapshot, p PullRequest, base string) runningHold {
-	if s.RunningHolderLimit <= 0 || p.RequiredCheckStart.IsZero() || p.RunningHolderEnded {
-		return runningHold{}
-	}
-	checks, ok := RunningHolder(p, base, s.Producer, s.Admission)
-	if !ok {
-		return runningHold{}
-	}
-	return runningHold{ok: true, checks: checks, ends: p.RequiredCheckStart.Add(s.RunningHolderLimit)}
 }
 
 //carry:part stack_ranks.go
@@ -271,8 +259,8 @@ func (w *window) readyOnDefault(i int) bool {
 	return !w.prs[i].Draft && w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
 }
 
-// mayLendRank is whether pull request i's own facts let its rank count: it is ready, only required
-// checks that still run keep it from ready (runningHoldOf), or its readiness waits on a read.
+// mayLendRank is whether pull request i's own facts let its rank count: it is ready, or its
+// readiness waits on a read.
 func (w *window) mayLendRank(i int) bool {
 	return (!w.prs[i].IssueBacklog || w.queued(i)) && w.readinessMayLend(i)
 }
@@ -282,7 +270,7 @@ func (w *window) readinessMayLend(i int) bool {
 	if p := &w.prs[i]; p.Draft && StateUnread(*p) {
 		r = w.unreadLayer[i]
 	}
-	return r.Ready || w.running[i].ok || r.Unread != "" && (!awaitsAnswer(r) || w.unreadLayer[i].Unread != "")
+	return r.Ready || r.Unread != "" && (!awaitsAnswer(r) || w.unreadLayer[i].Unread != "")
 }
 
 func (w *window) rankReady(i int) bool {
@@ -310,23 +298,7 @@ func (w *window) botTakes(i int) bool {
 
 func (w *window) maySetRank(i int) bool {
 	return (w.rankReady(i) || w.readiness[i].Ready && len(w.chain[i]) > 1) &&
-		w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.queued(i) && !w.flying[i] || w.runningCandidate(i)
-}
-
-func (w *window) runningCandidate(i int) bool {
-	return w.running[i].ok && !w.prs[i].IssueBacklog && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch &&
-		!w.stackUnread(i) && !w.queued(i) && !w.flying[i]
-}
-
-func (w *window) runningHolder(i int) bool {
-	if !w.runningCandidate(i) || w.holder(i) {
-		return false
-	}
-	if w.s.Bot == nil {
-		return len(w.running[i].checks) > 0
-	}
-	take, _ := w.botTake(i)
-	return take.Running
+		w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.queued(i) && !w.flying[i]
 }
 
 func (w *window) botUnread(i int) string {
@@ -380,7 +352,7 @@ func (w *window) mayHold(i int) bool {
 	if w.ruledOut(i) {
 		return false
 	}
-	if w.queueUnread(i) || w.inFlight(i) || w.memberDraftUnread(i) || w.runningHolder(i) {
+	if w.queueUnread(i) || w.inFlight(i) || w.memberDraftUnread(i) {
 		return true
 	}
 	return w.subject(i) && (w.readiness[i].Ready || w.readiness[i].Unread != "" || w.botUnread(i) != "")
@@ -411,12 +383,8 @@ func (w *window) mayLand(i int) bool {
 }
 
 // refusedOutsideQueue is whether a refusal no read can clear keeps pull request i out of every
-// landing but the queue's. A required check that still runs is no such refusal: where only checks
-// that run keep i from ready (runningHoldOf), only the merge bot can rule it out.
+// landing but the queue's.
 func (w *window) refusedOutsideQueue(i int) bool {
-	if w.running[i].ok {
-		return w.botLeavesOut(i)
-	}
 	p := outsideQueue(w.prs[i])
 	if r := GitHubAdmission(p, w.bases[p.BaseRef], w.s.Producer, w.s.Admission); !r.Ready && r.Unread == "" {
 		return true
@@ -509,7 +477,7 @@ func (w *window) lowerTake(k int) (string, lowerWait) {
 	switch {
 	case answered && take.Unread != "":
 		return take.Unread, lowerAnswer
-	case answered || w.running[k].ok || layer.Unread == "":
+	case answered || layer.Unread == "":
 		return "", lowerNoWait
 	}
 	return layer.Unread, lowerFacts

@@ -247,6 +247,24 @@ func (w *DriveWorld) SeedReportReads(t *testing.T) {
 	w.reportRead = testserver.SeedStepReportForWorker(t, w.Rig, issue.Key, `{"summary":"The step report belongs to the **machine** login."}`, apitest.DriveSession,
 		testserver.TourCaller{Token: w.Writer, Broker: w.Caller})
 	w.Values["reportIssue"], w.Values["reportRun"], w.Values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
+	w.seedCheckInReportForm(t)
+}
+
+// seedCheckInReportForm turns on a check-in of a new issue, for a session that no other read names.
+func (w *DriveWorld) seedCheckInReportForm(t *testing.T) {
+	t.Helper()
+	issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": apitest.DriveProject, "title": "The drive reads a check-in's report form", "force": true,
+	}, http.StatusCreated))
+	thread := testserver.IdOf(t, "check-in thread", w.As(t, "alice", http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "Report here on what moved."}, http.StatusCreated))
+	if _, err := w.Raw.Pool.Exec(t.Context(), `insert into check_ins
+		(issue_key, thread_id, owner_login, session_id, prompt, interval_hours, state, anchor_at, created_at, updated_at)
+		values ($1, $2, 'alice', 'ses_c4ec1c0a6e01', 'Report here.', 2, 'active', now() - interval '1 day', now(), now())`,
+		issue.Key, thread); err != nil {
+		t.Fatalf("turn on a check-in of %s: %v", issue.Key, err)
+	}
+	w.Values["checkInIssue"] = issue.Key
 }
 
 func taskReportReadRig(t *testing.T, broker *testserver.BrokerTokenRig, issue string) testserver.TaskWorkflowRig {
@@ -373,9 +391,9 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	w.As(t, alice, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{
 		"milestones": map[string]any{testserver.DriveMilestoneID: map[string]any{"name": "Evaluation available"}},
 	}, http.StatusOK)
-	w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
+	w.Values["child"] = apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "A child the drive issue holds", "parent": issue.Key,
-	}, http.StatusCreated)
+	}, http.StatusCreated)).Key
 	finished := apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "Finished work with a plan",
 	}, http.StatusCreated)).Key
@@ -465,9 +483,9 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		}
 	}
 
-	w.As(t, alice, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	w.Values["openAsk"] = testserver.IdOf(t, "open ask", w.As(t, alice, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which way does the drive go?", "options": []map[string]string{{"label": "North"}, {"label": "South"}},
-	}, http.StatusCreated)
+	}, http.StatusCreated))
 	answered := testserver.OpenAskAs(t, w.Rig.Handler, issue.Key, session, "Shall the session go on?")
 	w.Values["followedAsk"] = answered
 	w.As(t, ada, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK)

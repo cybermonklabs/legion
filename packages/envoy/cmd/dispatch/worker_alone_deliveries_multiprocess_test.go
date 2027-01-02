@@ -42,6 +42,11 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+func (r *workerAloneRig) seedItemClaimMarks() {
+	r.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
+		values ('acme/alone', 41, repeat('4', 40), 'open', 'ACME-1', now())`)
+}
+
 func (r *workerAloneRig) serveAccessLosses() map[string]string {
 	r.t.Helper()
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -186,11 +191,15 @@ func (r *workerAloneRig) seedMergeWindowJournal() {
 
 func (r *workerAloneRig) seedResume() {
 	var message string
-	r.scan(`insert into messages (issue_key, author, body, target)
-		values ('ACME-1', `+workerAloneActor+`, 'Owed to a session before the worker starts.', 'session:' || $1)
-		returning id::text`, []any{resumeSession.SessionID}, &message)
-	r.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-		select id, 1, 'steer', $2, 'pending', author from messages where id = $1::uuid`, message, resumeSession.SessionID)
+	r.scan(`with made as (
+		insert into comments (issue_key, author, body, moved)
+		values ('ACME-1', `+workerAloneActor+`, 'Owed to a session before the worker starts.', true)
+		returning id
+	)
+	insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+	select id, 'session:' || $1, 'steer', $1 from made returning comment_id::text`, []any{resumeSession.SessionID}, &message)
+	r.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, queues_unknown_session)
+		select id, 'session:' || $2, 1, 'steer', $2, 'pending', author, true from comments where id = $1::uuid`, message, resumeSession.SessionID)
 	backDatePendingAttempts(r.t, r.db)
 	r.owed = commentDelivery("the worker's owed delivery", message+":steer")
 	r.scan(`with comment as (

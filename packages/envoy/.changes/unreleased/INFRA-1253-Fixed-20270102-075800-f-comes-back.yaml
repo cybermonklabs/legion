@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In the conversation tree, `f` comes back to the first link of a question after a link in one of its
+  options, and the tree's other keys act from that link too. In a question that you can still answer,
+  `f` stayed on the option's link, and `j`, `k` and the other keys did nothing from there.
+time: 2027-01-02T07:58:00Z
+custom:
+    Issue: INFRA-1253

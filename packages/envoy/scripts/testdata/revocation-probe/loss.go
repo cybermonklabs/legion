@@ -142,7 +142,7 @@ func (w *lossWorld) start(ctx context.Context, a, b *broker) error {
 	); err != nil {
 		return err
 	}
-	if err := w.serve(ctx, "dispatch", w.o.dispatchBinary, "/api/v1",
+	if err := w.serve(ctx, "dispatch", w.o.dispatchBinary, "/api/v2",
 		"DATABASE_URL="+w.o.dispatchURL, "DISPATCH_LISTEN_FD=3", "DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_SERVER_URL="+w.origins["dispatch"],
 		"DISPATCH_IDENTITY=cookie", "DISPATCH_AGENT_TOKEN="+randomText(24), "DISPATCH_WEB_DIST="+dashboard,
 		"ENVOY_URL="+w.origins["listener"], "ENVOY_TOKEN="+apiToken, "ENVOY_MACHINE_ID=revocation-dispatch", "NATS_URLS="+natsURL,

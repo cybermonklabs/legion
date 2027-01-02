@@ -89,7 +89,7 @@ func TestTheReaderLogsItsReadsOfEachRecordByAnswer(t *testing.T) {
 		if line := readCountsLine.FindString(r.logs.String()); line != "" {
 			t.Fatalf("the reader logged its read counts before 10 minutes: %s", line)
 		}
-		r.runUntil(11*time.Minute, nil)
+		r.runUntil(UnknownWait+3*time.Minute, nil)
 		line, until, asked, queries := readCounts(t, r)
 		top := readCountsTop.FindStringSubmatch(line)
 		if top == nil {
@@ -111,8 +111,9 @@ func TestTheReaderLogsItsReadsOfEachRecordByAnswer(t *testing.T) {
 		for _, n := range asked {
 			reads += n
 		}
-		if asked[computing] < 10 || asked[unanswered] < 10 {
-			t.Errorf("control: the rig asked for the UNKNOWN record %d times and the unanswered one %d times in 10 minutes, want 10 or more each", asked[computing], asked[unanswered])
+		if asked[computing] != UnknownRereads+1 || asked[unanswered] != FailedMost {
+			t.Errorf("control: the rig asked for the UNKNOWN record %d times and the unanswered one %d times before the count, want %d and %d: each read up to its wait",
+				asked[computing], asked[unanswered], UnknownRereads+1, FailedMost)
 		}
 		if m := readCountsTotal.FindStringSubmatch(line); m == nil || m[1] != strconv.Itoa(queries) || m[2] != strconv.Itoa(reads) {
 			t.Errorf("the read-count line's totals are not the %d queries and %d reads the rig answered in its window: %s", queries, reads, line)

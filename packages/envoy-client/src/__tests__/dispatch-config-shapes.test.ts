@@ -112,8 +112,7 @@ beforeEach(() => {
       if (table === undefined)
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
       if (request.method === "GET") {
-        const rows = Object.entries(table).map(([name, branch]) => ({ repo: name, branch }));
-        return page(rows);
+        return page(Object.entries(table).map(([name, branch]) => ({ repo: name, branch })));
       }
       const name = `${owner}/${repo}`;
       if (request.method === "PUT") {
@@ -232,7 +231,7 @@ describe("config setting shapes through the CLI", () => {
     expect(missingList.stdout).not.toContain("wrong@example.com");
   });
 
-  test("reads every page of the projects and of a project's architecture sources", async () => {
+  test("reads every page of the projects and of a project's sources", async () => {
     otherProjects = 200;
     project.default_repository = "acme/last";
     assignee = "last@example.com";

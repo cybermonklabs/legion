@@ -1254,7 +1254,7 @@ func liveCommitRows() []liveCommitRow {
 			if err != nil {
 				t.Fatalf("read the room: %v", err)
 			}
-			room.service.sweepUnrecordedMarks(room.artifactID, tree)
+			room.service.sweepUnrecordedMarks(room.artifactID, roomGenerationOf(room.service.room(room.artifactID)), tree)
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{blocks: []string{ids[4]}}},

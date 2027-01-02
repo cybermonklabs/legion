@@ -27,7 +27,11 @@ import { hostRecord, sameBinding } from "./records";
 export function identityFromCard(binding: Binding, content: string): HandledIdentity | undefined {
   const card = readInboundCard(content);
   if (card?.id === undefined) return undefined;
-  if (card.dispatch) return { sessionId: binding.sessionId, source: "dispatch", eventId: card.id };
+  if (card.dispatch) {
+    const { id: eventId, postId } = card;
+    const identity = { sessionId: binding.sessionId, source: "dispatch", eventId };
+    return postId === undefined ? identity : { ...identity, postId };
+  }
   if (card.from === undefined) return undefined;
   if (card.sessionId === undefined && card.from !== "agent" && card.from !== "envoy") {
     return { sessionId: binding.sessionId, source: card.from, eventId: card.id };
