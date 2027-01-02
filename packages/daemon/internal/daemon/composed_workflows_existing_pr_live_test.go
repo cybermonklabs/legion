@@ -91,6 +91,7 @@ func composedExistingPullRequest(t *testing.T) {
 	for _, key := range []string{authored.Key, delivered.Key, moved.Key} {
 		f.workerRuntimes[f.home].ScriptPodRepository(f.home.architectToken(key), composedSourceRepo)
 	}
+	f.workerRuntimes[f.home].ScriptPodRepository(f.home.architectToken(fix.Key), existingContributorRepo)
 	f.home.boot()
 	for _, issue := range []scratchIssue{authored, fix, delivered, moved} {
 		f.admitWithApprovedSpec(f.home, issue)
