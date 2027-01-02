@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -40,14 +41,18 @@ function filesNamed(name: string, candidates: readonly string[]): string[] {
   return candidates.filter((file) => file.startsWith(`${name}/`) || pattern.match(file));
 }
 
-function lint(files: readonly string[], options: readonly string[] = []): number {
+function lint(
+  files: readonly string[],
+  list: string = SUPPRESSIONS,
+  options: readonly string[] = []
+): number {
   const { exitCode } = Bun.spawnSync(
     [
       join(ROOT, "packages/dispatch/node_modules/.bin/eslint"),
       "--config",
       "packages/dispatch/eslint.config.js",
       "--suppressions-location",
-      SUPPRESSIONS,
+      list,
       "--max-warnings",
       "0",
       ...options,
@@ -68,27 +73,33 @@ function writeSuppressions(
   path: string,
   eslint: typeof lint
 ): number {
-  const before = readFileSync(path, "utf8");
-  const listed: List = JSON.parse(before);
+  const listed: List = JSON.parse(readFileSync(path, "utf8"));
   const kept = Object.entries(listed).filter(
     ([file]) => all.includes(file) && !files.includes(file)
   );
-  writeFileSync(path, JSON.stringify(Object.fromEntries(kept)));
-  const present = files.filter((file) => all.includes(file));
-  for (const file of files) {
-    if (!present.includes(file))
-      console.log(`${file} does not exist, so the list names it no more`);
+  const folder = mkdtempSync(join(tmpdir(), "eslint-suppressions-"));
+  try {
+    const next = join(folder, "list.json");
+    writeFileSync(next, JSON.stringify(Object.fromEntries(kept)));
+    const present = files.filter((file) => all.includes(file));
+    const status = present.length === 0 ? 0 : eslint(present, next, ["--suppress-all"]);
+    const written: List = JSON.parse(readFileSync(next, "utf8"));
+    const grown = grownRules(listed, written);
+    if (grown.length > 0) {
+      console.error(
+        `${SUPPRESSIONS} only gets shorter, so it stays as it was. Repair what is new:`
+      );
+      for (const rule of grown) console.error(`  ${rule}`);
+    }
+    if (status !== 0 || grown.length > 0) return status || 1;
+    writeFileSync(path, `${JSON.stringify(written, null, 2)}\n`);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
   }
-  const status = present.length === 0 ? 0 : eslint(present, ["--suppress-all"]);
-  const written: List = JSON.parse(readFileSync(path, "utf8"));
-  const grown = grownRules(listed, written);
-  const good = status === 0 && grown.length === 0;
-  writeFileSync(path, good ? `${JSON.stringify(written, null, 2)}\n` : before);
-  if (grown.length > 0) {
-    console.error(`${SUPPRESSIONS} only gets shorter, so it stays as it was. Repair what is new:`);
-    for (const rule of grown) console.error(`  ${rule}`);
+  for (const file of Object.keys(listed)) {
+    if (!all.includes(file)) console.log(`${file} does not exist, so the list names it no more`);
   }
-  return good ? 0 : status || 1;
+  return 0;
 }
 
 export function main(args: readonly string[], root = ROOT, eslint = lint): number {
@@ -113,6 +124,13 @@ export function main(args: readonly string[], root = ROOT, eslint = lint): numbe
     }
     for (const file of found) named.add(file);
   }
+  const gone = Object.keys(listed).filter((path) => !all.includes(path));
+  const unnamed = gone.filter((path) => !named.has(path));
+  if (values.write && positionals.length > 0 && unnamed.length > 0) {
+    for (const path of unnamed) console.error(`${path} is in the list and does not exist.`);
+    console.error("Name it too, with the file it became.");
+    return 1;
+  }
   const [index, total] = values.shard.split("/").map(Number);
   const files = shareOf(positionals.length > 0 ? [...named] : all, index, total);
   if (files.length === 0) {
@@ -123,11 +141,11 @@ export function main(args: readonly string[], root = ROOT, eslint = lint): numbe
   const present = files.filter((file) => all.includes(file));
   const status = present.length === 0 ? 0 : eslint(present);
   console.log(`ESLint read ${present.length} files.`);
-  const gone = Object.keys(listed).filter((path) => index === 0 && !all.includes(path));
-  for (const path of gone) console.error(`${SUPPRESSIONS}: ${path} does not exist`);
-  if (status === 0 && gone.length === 0) return 0;
+  const reported = index === 0 ? gone : [];
+  for (const path of reported) console.error(`${SUPPRESSIONS}: ${path} does not exist`);
+  if (status === 0 && reported.length === 0) return 0;
   console.error(
-    "After a repair, a move or a deletion: bun run lint:eslint --write <file or folder>..."
+    "After a repair, a rename (give both names) or a deletion: bun run lint:eslint --write <file, folder or 'pattern'>..."
   );
   return status || 1;
 }

@@ -42,9 +42,9 @@
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bun web/scripts/contributions/render.ts && bun x --no-install tsgo -b --clean && bun x --no-install tsgo -b",
     "typecheck:declarations": "bun ../contracts/scripts/gen-api.ts && bun run typecheck:declarations:emit",
     "typecheck:declarations:emit": "bun x --no-install tsgo -b --clean web/tsconfig.test.json && bun x --no-install tsgo -b web/tsconfig.test.json --noCheck && find .tsbuild -name '*.tsbuildinfo' -delete",
-    "lint": "bun ../contracts/scripts/gen-api.ts && bun run lint:biome && bun run lint:eslint",
+    "lint": "bun ../contracts/scripts/gen-api.ts && bun run lint:biome && bun web/scripts/lint-eslint.ts",
     "lint:biome": "bunx biome check --skip=plugin --error-on-warnings --diagnostic-level=warn --max-diagnostics=none web/src e2e scripts ../proof-editor",
-    "lint:eslint": "bun web/scripts/lint-eslint.ts"
+    "lint:eslint": "bun ../contracts/scripts/gen-api.ts && bun web/scripts/lint-eslint.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",

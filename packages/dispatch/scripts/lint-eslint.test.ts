@@ -32,7 +32,9 @@ describe("--write", () => {
   const SOURCES = "packages/dispatch/web/src";
   const LIST = "packages/dispatch/eslint-suppressions.json";
   const entry = { refs: { count: 1 } };
-  const listed = { [`${SOURCES}/going/gone.ts`]: entry, [`${SOURCES}/inbox/here.ts`]: entry };
+  const here = { [`${SOURCES}/inbox/here.ts`]: entry };
+  const gone = { [`${SOURCES}/going/gone.ts`]: entry };
+  const listed = { ...gone, ...here };
   let root = "";
 
   beforeEach(() => {
@@ -45,43 +47,71 @@ describe("--write", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  function write(...names: string[]) {
+  const onDisk = () => JSON.parse(readFileSync(join(root, LIST), "utf8"));
+
+  function write(names: string[], breaches: Record<string, number> = {}) {
     const given: string[] = [];
-    const eslint = (files: readonly string[]) => {
+    const eslint = (files: readonly string[], next = "") => {
       given.push(...files.map((file) => relative(SOURCES, file)));
+      expect(onDisk(), "the list while ESLint runs").toEqual(listed);
+      const found = Object.entries(breaches).map(([name, count]) => [
+        `${SOURCES}/${name}`,
+        { refs: { count } },
+      ]);
+      const kept = JSON.parse(readFileSync(next, "utf8"));
+      writeFileSync(next, JSON.stringify({ ...kept, ...Object.fromEntries(found) }));
       return 0;
     };
-    const status = main(
-      ["--write", ...names.map((name) => join(root, SOURCES, name))],
-      root,
-      eslint
-    );
-    return { status, given, list: JSON.parse(readFileSync(join(root, LIST), "utf8")) };
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const args = ["--write", ...names.map((name) => join(root, SOURCES, name))];
+      const status = main(args, root, eslint);
+      const said = [...error.mock.calls, ...log.mock.calls].flat().join("\n");
+      return { status, given, said, list: onDisk() };
+    } finally {
+      error.mockRestore();
+      log.mockRestore();
+    }
   }
 
   test("a folder or a pattern is each file in it", () => {
     for (const named of ["going", "going/**/*.{ts,tsx}"]) {
-      const { status, given } = write(named);
-      expect({ named, status, given }).toEqual({
+      expect({ named, ...write([named]) }).toMatchObject({
         named,
         status: 0,
         given: ["going/a.ts", "going/deep/b.tsx"],
+        list: here,
       });
+      writeFileSync(join(root, LIST), JSON.stringify(listed));
     }
   });
 
   test("a name that is neither on disk nor in the list is refused, and the list stays", () => {
-    const error = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      expect(write("going/a.ts", "inbxo")).toEqual({ status: 1, given: [], list: listed });
-      expect(error.mock.calls.join()).toContain(`${SOURCES}/inbxo`);
-    } finally {
-      error.mockRestore();
-    }
+    const { said, ...result } = write(["going/a.ts", "inbxo"]);
+    expect(result).toEqual({ status: 1, given: [], list: listed });
+    expect(said).toContain(`${SOURCES}/inbxo`);
   });
 
   test("a deleted file loses its entries, and ESLint does not get it", () => {
-    const list = { [`${SOURCES}/inbox/here.ts`]: entry };
-    expect(write("going/gone.ts")).toEqual({ status: 0, given: [], list });
+    const { said, ...result } = write(["going/gone.ts"]);
+    expect(result).toEqual({ status: 0, given: [], list: here });
+    expect(said).toContain("gone.ts does not exist, so the list names it no more");
+  });
+
+  test("a renamed file beside another needs both its names", () => {
+    const { said, ...refused } = write(["inbox/here.ts"]);
+    expect(refused).toEqual({ status: 1, given: [], list: listed });
+    expect(said).toContain("going/gone.ts is in the list and does not exist.");
+    expect(
+      write(["inbox/here.ts", "going/a.ts", "going/gone.ts"], { "going/a.ts": 1 })
+    ).toMatchObject({ status: 0, list: { [`${SOURCES}/going/a.ts`]: entry } });
+  });
+
+  test("a new breach is refused, and the list stays and is not said to change", () => {
+    const { said, ...result } = write(["going"], { "going/a.ts": 2 });
+    expect(result).toEqual({ status: 1, given: ["going/a.ts", "going/deep/b.tsx"], list: listed });
+    expect(said).toContain("refs: 2 -> 3");
+    expect(said).not.toContain("names it no more");
   });
 });
