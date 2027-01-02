@@ -138,9 +138,10 @@ _SESSION_LAUNCH_RETIRE = [
     "TestAnUnstartedLaunchWithASessionIsRetiredInDispatch",
 ]
 
-_RELEASE_RETIRED_LAUNCH = [
-    "TestAProjectReleaseOpensTheTaskOfALaunchItRetiredAndDeletesThePod",
-]
+_RELEASE_RETIRED_LAUNCH = {
+    "daemon_release_retired_launch_test": "TestAProjectReleaseOpensTheTaskOfALaunchItRetiredAndDeletesThePod",
+    "daemon_release_unrecorded_end_test": "TestAProjectReleaseRetiresTheLaunchAnOlderDaemonEndedWithNoObservedTime",
+}
 
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another (the custom
 # roles tests, one such rig for each of at most three cases, side by side), and two together do not fit one
@@ -193,7 +194,7 @@ PART_TESTS = (
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
     + _SESSION_LAUNCH_RETIRE
-    + _RELEASE_RETIRED_LAUNCH
+    + sorted(_RELEASE_RETIRED_LAUNCH.values())
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
@@ -649,22 +650,23 @@ def daemon_test_parts(daemon_test_env):
         tools = ["jj"],
     )
 
-    go_test_part(
-        name = "daemon_release_retired_launch_test",
-        size = "small",
-        timeout = "short",
-        of = "daemon_test",
-        args = [
-            "-test.run",
-            anchored(_RELEASE_RETIRED_LAUNCH),
-        ],
-        deadline = 60,
-        images = [],
-        services = ["postgres_dispatch"],
-        shared = True,
-        tags = ["x86_64"],
-        tools = ["jj"],
-    )
+    for name, test in _RELEASE_RETIRED_LAUNCH.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+            ],
+            deadline = 60,
+            images = [],
+            services = ["postgres_dispatch"],
+            shared = True,
+            tags = ["x86_64"],
+            tools = ["jj"],
+        )
 
     for name, test in _ATTESTATION.items():
         go_test_part(
