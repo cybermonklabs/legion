@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The Inbox conversation of a session that advertises no delivery mode gives the reason once. It
+  gave the reason above the reply box and again below it. Now only the line below the box gives
+  it, the same line as on the Agents page, and "Takes no messages" stays above the box. Where a
+  message box shows that line, its text box names the line as its accessible description.
+time: 2027-01-02T12:12:53Z
+custom:
+    Issue: INFRA-9221

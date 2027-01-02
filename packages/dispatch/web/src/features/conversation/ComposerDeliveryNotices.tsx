@@ -26,6 +26,7 @@ function alternativeDeliveryText(
 export function ComposerDeliveryNotices({
   alternatives,
   deaf,
+  deafId,
   deafOutlineMessage,
   failedTone,
   hasOutlineAnswers,
@@ -39,6 +40,7 @@ export function ComposerDeliveryNotices({
 }: {
   readonly alternatives: readonly AlternativeMode[];
   readonly deaf: boolean;
+  readonly deafId?: string;
   readonly deafOutlineMessage: string | undefined;
   readonly failedTone: string;
   readonly hasOutlineAnswers: boolean;
@@ -62,7 +64,7 @@ export function ComposerDeliveryNotices({
         </p>
       ) : null}
       {deaf ? (
-        <p className={`text-sm ${failedTone}`}>
+        <p className={`text-sm ${failedTone}`} id={deafId}>
           {titlesOf(unsupportedOptions)}
           {hasOutlineAnswers ? (
             deafOutlineMessage
