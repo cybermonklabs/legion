@@ -1,4 +1,5 @@
--- Drops the sections. 20270102040502 refuses while a version is folded, so run its down file first.
+-- Drops the sections. Run the down files of 20270102040503 and 20270102040502 first, in this order. Without the first, a
+-- document that moves fails on a table that is gone, and both refuse while a version is folded.
 set local lock_timeout = '500ms';
 lock table public.artifacts in share row exclusive mode nowait;
 drop table public.artifact_version_folds, public.artifact_version_sections;

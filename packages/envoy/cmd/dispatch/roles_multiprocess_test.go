@@ -718,6 +718,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	env["DISPATCH_MEANING_FILL_DUTY"] = "1"
 	env["DISPATCH_SEARCH_KEYWORD_MEAN"] = "live"
 	env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
+	env["DISPATCH_VERSION_FOLD"] = "on"
 	for _, name := range []string{"DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
 		env[name] = "1"
 	}

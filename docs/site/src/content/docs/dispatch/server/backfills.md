@@ -293,10 +293,10 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 
 ### The version fold
 
-Each process with the `worker` role runs the version fold (`versions.Fold`, the job `version fold`, started by `startVersionFold` in `cmd/dispatch/startup_version_fold.go`), which moves the search words of old versions out of `artifact_versions.search`.
+With `DISPATCH_VERSION_FOLD=on`, each process with the `worker` role runs the version fold (`versions.Fold`, the job `version fold`, started by `startVersionFold` in `cmd/dispatch/startup_version_fold.go`), which moves the search words of old versions out of `artifact_versions.search`.
 It works on documents of a project with at least 100 old versions.
-A document that a session owns is left alone, because each of its versions has the row security keys of its writer's project, and a section has one set of keys.
 There it writes the words of each 20 old versions, 1 to 20, 21 to 40 and so on, into one section (`artifact_version_sections`), which holds each word once.
+A document that a session owns is left alone, because each of its versions has the row security keys of its writer's project, and a section has one set of keys.
 The newest version, a version that waits for its words, a file and a version without words keep what they have.
 A folded version holds a short marker in `search`, and every search finds it as before.
 
@@ -305,29 +305,35 @@ Each section has a transaction of its own, which waits at most 100 ms for a lock
 It gives the section back where another transaction holds the document's room, the document's row, the cursor of the keyword table or a version, and where a version changed since the call read it.
 The fold tries such a section again later.
 Before it commits, it joins each version's words again and compares them with the stored ones.
-A section that fails keeps its versions as they were, and the fold does not try it again.
+A section whose own words are at fault, because they do not come back as they were, keeps its versions as they were, and the fold does not try it again.
+After any other error, a time limit too, the fold leaves the document for 5 minutes and then tries the section again.
 
 Two settings drive it, each read once at boot:
 
-- `DISPATCH_VERSION_FOLD=off` starts no fold, and a process with the `worker` role logs `dispatch: version fold deferred` once; unset or `on` starts it.
-  What is folded stays so and is read as before.
+- `DISPATCH_VERSION_FOLD=on` starts the fold; unset or `off` starts none.
+  After a change back to `off`, what is folded stays so and is read as before, and it can be unfolded.
 
 - `DISPATCH_TEST_VERSION_PASS_INTERVAL`, which only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) takes, replaces its waits together with those of the version pass: 30 seconds before the first call, 2 seconds after a call that folded versions and 30 seconds after any other.
 
-A roll and a rollback need nothing: a build that folds nothing reads folded versions with the function `artifact_version_search`, which the database holds.
+Set `DISPATCH_VERSION_FOLD=on` only once every server process, and the release that a rollback would bring back, holds the migration `20270102040502_version_words_folded`.
+An earlier release finds the same versions, because it reads them with the function `artifact_version_search`, which the database holds.
+But that function joins the whole list of each folded version that a search at a past time looks at, so such a search takes longer there.
 
 To read where it stands:
 
-- The log line `dispatch: version fold` of each call that folded or failed anything: `versions` counts what it folded, `skipped` the documents that it gave back, `failed` those with a section that it could not fold, and `left` the old versions that it still has to look at.
+- The log line `dispatch: version fold` of each call that folded or failed anything: `versions` counts what it folded, `skipped` the documents that it gave back, `failed` those with a section that it could not fold or an error, and `left` the old versions that it still has to look at.
 
-- `dispatch: version fold left a section as it was`, with `artifact`, `section` (its first version) and the error.
+- `dispatch: version fold left a section as it was`, with `artifact`, `section` (its first version) and the error, for a section that the fold does not try again.
+
+- `dispatch: version fold could not fold a document`, with `artifact`, `section` (the one it had reached) and the error, for one that it tries again.
 
 - `select artifact_id, folded_to, failed from artifact_version_folds where failed <> '{}'`: the documents with such sections.
 
 To give the versions of a section their own words back, run `select artifact_version_unfold('<document id>', <first version of the section>)`.
 It deletes the section, and the fold does not write it again.
 Run it also after you replace the text of an old version because nobody may read the old text: its section still holds the old words.
-The down file of the migration `version_words_folded` refuses while a version is folded, and its message gives the statement that unfolds them all.
+The down files of `20270102040503_artifact_version_sections_keys` and `20270102040502_version_words_folded` refuse while a version is folded, and their message gives the statement that unfolds them all.
+To go back past these migrations, run first those two in this order, then the down files of `20270102040501` and `20270102040500`.
 
 ### The search words of document versions
 

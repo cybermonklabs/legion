@@ -13,13 +13,12 @@ import (
 )
 
 const (
-	sectionVersions = 20
-	lastPlace       = 1<<14 - 1
-	placesAimed     = 120
-	placesLeast     = placesAimed / 4
-	placesMost      = placesAimed * 4
-	cutOdds         = placesAimed - placesLeast
-	packedRowBytes  = 1800
+	lastPlace      = 1<<14 - 1
+	placesAimed    = 120
+	placesLeast    = placesAimed / 4
+	placesMost     = placesAimed * 4
+	cutOdds        = placesAimed - placesLeast
+	packedRowBytes = 1800
 )
 
 var errWordWithoutPlace = errors.New("a word of the list has no place, which a section cannot hold")

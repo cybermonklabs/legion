@@ -5,7 +5,10 @@ import (
 	"strings"
 )
 
-const foldedMarker = "folded "
+const (
+	foldedMarker    = "folded "
+	sectionVersions = 20
+)
 
 // IsFolded is whether a version's search words stand in a section (artifact_version_sections) and its own search holds
 // only the marker that says so.

@@ -1,4 +1,5 @@
--- Takes the pieces away. 20270102040502 refuses while a version is folded, so run its down file first.
+-- Takes the pieces away. Run the down files of 20270102040503, 20270102040502 and 20270102040501 first: the first two refuse
+-- while a version is folded.
 do $$
 begin
     lock table public.artifact_version_forms in access exclusive mode nowait;

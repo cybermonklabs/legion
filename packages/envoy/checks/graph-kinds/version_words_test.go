@@ -20,8 +20,6 @@ var readsOfTheWordsColumn = map[string]string{
 	"searchAsOfDocumentsThen in internal/dispatch/api/search/searchkit/search_as_of.go":                "hands the column on to versions.SearchForQuery",
 	"searchAsOfReadableVersionsWithoutWords in internal/dispatch/api/search/searchkit/search_as_of.go": "asks whether a version waits for its words",
 	"ReadRowDrives in internal/dispatch/api/apitest/testserver/read_class_drive.go":                    "names a route, and no column",
-	"RowSecurityClasses in internal/dispatch/store/row_security_classes.go":                            "says what a table holds",
-	"indexExceptions in internal/dispatch/store/storetest/request_indexes.go":                          "says why an index is not used",
 	"WriteDifferingSpecVector in internal/dispatch/textversions/textversionstest/shape.go":             "writes another list into the column",
 	"versionsWithoutWordsQuery in internal/dispatch/store/version_words.go":                            "asks whether a version waits for its words",
 	"oldestVersionsWithoutWordsQuery in internal/dispatch/store/version_words.go":                      "asks whether a version waits for its words",

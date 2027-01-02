@@ -30,7 +30,7 @@ var DefaultFoldLimits = FoldLimits{Documents: 16, Sections: 16, WordBytes: 16 <<
 
 // FoldReport is what one call of Fold did. Skipped counts the documents with a section that the call gave back, because
 // another transaction held one of its rows or the document's room or had changed a version, and Failed those with a section
-// that stays as it was or whose work an error ended. Left counts the versions in sections that the fold still has to look at.
+// whose rows are at fault or whose work another error ended. Left counts the versions in sections that the fold still has to look at.
 type FoldReport struct{ Documents, Sections, Versions, Skipped, Failed, Left int }
 
 // HoldSpecs runs in the transaction that folds these versions of a document, before it writes a row, and the function that
@@ -43,8 +43,10 @@ type HoldSpecs func(ctx context.Context, tx pgx.Tx, artifactID string, numbers [
 // transaction once all its versions have their words, and writes it in a transaction of its own. That takes the document's
 // room lock with tryRoom, then the document's row, then what holdSpecs locks, and only then the versions, as a change of the
 // document's keys does. It waits for none of the first three, and at most 100 ms for a version. There each version's words
-// are joined again and compared with the stored ones. A section that fails stays as it was and is not tried again. An error
-// of the database itself ends the work on the document, whose claim then lapses after claimFor.
+// are joined again and compared with the stored ones. A section whose own rows are at fault, because its words do not come
+// back as they were or cannot be written, stays as it was and is not tried again. Any other error ends the work on the
+// document: where another transaction holds a lock, the next call tries again, and else one after claimFor, when the claim
+// has lapsed.
 func Fold(ctx context.Context, db DB, tryRoom RoomTry, holdSpecs HoldSpecs, limits FoldLimits, logger *slog.Logger) (FoldReport, error) {
 	var report FoldReport
 	claims, err := claimFolds(ctx, db, limits.Documents)
@@ -69,7 +71,7 @@ func Fold(ctx context.Context, db DB, tryRoom RoomTry, holdSpecs HoldSpecs, limi
 		if err == nil || ctx.Err() != nil {
 			done = append(done, artifactID)
 		} else {
-			logger.ErrorContext(ctx, "dispatch: version fold could not fold a document", "artifact", artifactID, "err", err)
+			logger.ErrorContext(ctx, "dispatch: version fold could not fold a document", "artifact", artifactID, "section", outcome.reached, "err", err)
 		}
 		if ctx.Err() == nil && (err != nil || outcome.failed) {
 			report.Failed++
@@ -138,8 +140,8 @@ func releaseFolds(ctx context.Context, db DB, artifactIDs []string) error {
 }
 
 type foldOutcome struct {
-	sections, versions int
-	failed             bool
+	sections, versions, reached int
+	failed                      bool
 }
 
 func foldDocument(ctx context.Context, db DB, tryRoom RoomTry, holdSpecs HoldSpecs, artifactID string, budget *foldBudget, logger *slog.Logger) (foldOutcome, error) {
@@ -150,6 +152,7 @@ func foldDocument(ctx context.Context, db DB, tryRoom RoomTry, holdSpecs HoldSpe
 		return outcome, fmt.Errorf("read how far document %s is folded: %w", artifactID, err)
 	}
 	for first := foldedTo + 1; first < ends && !budget.spent(); first += sectionVersions {
+		outcome.reached = first
 		section, err := readSection(ctx, db, artifactID, first)
 		if err != nil {
 			return outcome, err
@@ -173,7 +176,7 @@ func foldDocument(ctx context.Context, db DB, tryRoom RoomTry, holdSpecs HoldSpe
 				outcome.sections++
 				outcome.versions += len(cut.versions)
 			}
-		case ctx.Err() != nil || !leavesTheSection(err):
+		case ctx.Err() != nil || !rowsAtFault(err):
 			return outcome, fmt.Errorf("fold the versions of document %s from %d: %w", artifactID, first, err)
 		default:
 			logger.ErrorContext(ctx, "dispatch: version fold left a section as it was", "artifact", artifactID, "section", first, "err", err)
@@ -194,13 +197,12 @@ func (e *sectionError) Error() string { return e.reason.Error() }
 
 func (e *sectionError) Unwrap() error { return e.reason }
 
-func leavesTheSection(err error) bool {
+func rowsAtFault(err error) bool {
 	if _, ok := errors.AsType[*sectionError](err); ok {
 		return true
 	}
 	state := sqlstate.Read(err)
-	return state.Is(pgerrcode.QueryCanceled) || state.PgError() != nil && !state.TransactionRollback() && !state.ConnectionException() &&
-		!state.InsufficientResources() && !state.OperatorIntervention() && !state.SystemError()
+	return state.DataException() || state.ProgramLimitExceeded() || state.Is(pgerrcode.SyntaxError, pgerrcode.DataCorrupted)
 }
 
 type execer interface {

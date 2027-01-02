@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1672,7 +1671,9 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore(t *testing.T) 
 	builds.startPrevious(t, withBriefWaits(map[string]string{blockIndexWakeSetting: "1"}))
 	world := writePreviousWorld(t, builds)
 	world.writeLogbook(t, builds)
-	startVersionReadBackUpgrade(t, builds, withBriefWaits(versionPassEvery200ms()))
+	folding := withBriefWaits(versionPassEvery200ms())
+	folding["DISPATCH_VERSION_FOLD"] = "on"
+	startVersionReadBackUpgrade(t, builds, folding)
 	awaitVersionReadBackUpgrade(t, builds, world)
 	testwait.UntilPolling(t, 200*time.Millisecond, "the version fold to fold the 120 old versions of the logbook", func() (int, bool) {
 		folded := foldedVersions(t, builds.database)
@@ -1705,15 +1706,6 @@ func (w *previousWorld) writeLogbook(t *testing.T, builds *twoBuilds) {
 		select $1::uuid, page, replace(case when page <= 60 then $2 else $3 end, 'page 1', 'page ' || page), '[]',
 		       case when page <= 60 then `+opened+` + page * interval '1 second' else now() end
 		  from generate_series(1, 121) page`, id, page(readBackEarlierWord), page(readBackLaterWord))
-}
-
-func foldedVersions(t *testing.T, database *store.Store) int {
-	t.Helper()
-	var folded int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions v where `+dispatchversions.IsFolded("v")).Scan(&folded); err != nil {
-		t.Fatalf("count the folded versions: %v", err)
-	}
-	return folded
 }
 
 func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, world *previousWorld, reads []versionRead, written []headVersion) {

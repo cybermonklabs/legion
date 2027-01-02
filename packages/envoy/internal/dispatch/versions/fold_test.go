@@ -286,6 +286,30 @@ func TestASectionThatCannotFoldStaysAsItWas(t *testing.T) {
 	}
 }
 
+func TestASectionThatRunsIntoATimeLimitIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	id := seedOldVersions(t, db, "slow", 100)
+	before := wordsRead(t, db, id, "v.search")
+	slow := func(ctx context.Context, tx pgx.Tx, _ string, _ []int) (func(context.Context) error, error) {
+		_, err := tx.Exec(ctx, `set local statement_timeout = '10ms'; select pg_sleep(10)`)
+		return nil, err
+	}
+	report, err := versions.Fold(t.Context(), db.Pool, docs.TryLockDocumentRoom, slow, versions.DefaultFoldLimits, passLogger(t))
+	if err != nil || report.Failed != 1 || report.Versions != 0 || report.Left != 100 {
+		t.Errorf("the fold past its time did %+v, %v; want the document counted as failed and its 100 old versions left", report, err)
+	}
+	var failed []int
+	if err := db.Pool.QueryRow(t.Context(), `update artifact_version_folds set claimed_until = null where artifact_id = $1::uuid returning failed`, id).Scan(&failed); err != nil || len(failed) != 0 {
+		t.Errorf("the sections %v are given up, %v; want none", failed, err)
+	}
+	foldToTheEnd(t, db)
+	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, upTo(100)) {
+		t.Errorf("these versions are folded: %v, want 1 to 100", folded)
+	}
+	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
+}
+
 func TestASectionWithAVersionThatWaitsForItsWordsIsFoldedLater(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)

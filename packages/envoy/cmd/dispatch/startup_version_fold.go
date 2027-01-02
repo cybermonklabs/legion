@@ -12,14 +12,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const versionFoldDeferredLine = "dispatch: version fold deferred"
-
 func (startup *startupState) startVersionFold() {
-	if !startup.runner.allows(jobVersionFold) {
-		return
-	}
-	if startup.boot.VersionFoldOff {
-		slog.Info(versionFoldDeferredLine, "setting", "DISPATCH_VERSION_FOLD", "value", "off")
+	if !startup.boot.VersionFold {
 		return
 	}
 	startup.runner.startJob(jobVersionFold, func() {
