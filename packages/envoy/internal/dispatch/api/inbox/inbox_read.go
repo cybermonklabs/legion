@@ -319,7 +319,9 @@ func (s *Server) markInboxReadUnder(
 // (writeMarksIn and lockMarkTargets, mark_writes.go): step 1 exclusively where the request moves a
 // thread's read mark and with the owners of the asks it puts aside as well, since a snooze writes the
 // person's user_threads row of the ask, and step 2 with the projects of the issues and the asks it
-// marks as well. PUT /api/v1/me/agents/{session_id}/state takes steps 0 and 3.
+// marks as well. Such a snooze waits for a busy lock while it holds none of the others
+// (store.WithTurnReleasedAtOnce), so a busy project holds up no comment beside the ask.
+// PUT /api/v1/me/agents/{session_id}/state takes steps 0 and 3.
 //
 // Two presses of this button by one person - two tabs, two devices, a narrowed press against an
 // unfiltered one - take turns at step 0. Two presses of an earlier build take turns at step 2.

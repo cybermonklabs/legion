@@ -402,13 +402,14 @@ func TestAnAskMarkWaitsForItsProjectAndWhatItStandsOnHoldingNoTransactionID(t *t
 					apitest.RequireOnlyEvent(t, fixture.Database, after, "user_state.updated", store.ProjectOwner("LOCK"),
 						map[string]any{"login": "alice", "changed": []string{"snoozed"}})
 				})
+				free := stands
 				write.Owner = store.ProjectOwner("LOCK")
 				if held == "what it stands on" {
-					write.Owner = stands
-					write.Meanwhile = func(t *testing.T, holder pgx.Tx) {
-						if taken, err := store.TryLockOwners(t.Context(), holder, store.ProjectOwner("LOCK")); err != nil || len(taken) != 1 {
-							t.Fatalf("%s waits for %s and holds the lock of its project: took %v, %v", row.name, stands.LockKey(), taken, err)
-						}
+					write.Owner, free = free, write.Owner
+				}
+				write.Meanwhile = func(t *testing.T, holder pgx.Tx) {
+					if taken, err := store.TryLockOwners(t.Context(), holder, free); err != nil || len(taken) != 1 {
+						t.Fatalf("%s waits for %s and holds %s too: took %v, %v", row.name, write.Owner.LockKey(), free.LockKey(), taken, err)
 					}
 				}
 				apitest.HoldWriterBehindOwnerLock(t, row.name, write)

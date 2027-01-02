@@ -154,6 +154,12 @@ func WithTurnClock(ctx context.Context) context.Context {
 	return context.WithValue(ctx, turnClockKey{}, &turnClock{})
 }
 
+// WithTurnReleasedAtOnce is for a write that must hold up no write of something free from the first time that it finds a
+// lock busy, where another one does so after TurnLimits.Release.
+func WithTurnReleasedAtOnce(ctx context.Context) context.Context {
+	return context.WithValue(ctx, turnClockKey{}, &turnClock{waited: 24 * time.Hour})
+}
+
 func turnClockOf(ctx context.Context) *turnClock {
 	if clock, runs := ctx.Value(turnClockKey{}).(*turnClock); runs {
 		return clock

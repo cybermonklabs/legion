@@ -232,8 +232,12 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	if err != nil {
 		return 0, nil, time.Time{}, err
 	}
+	opens := ctx
+	if len(dismissals.asks) > 0 {
+		opens = store.WithTurnReleasedAtOnce(ctx)
+	}
 	var found *markTargets
-	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	tx, err := s.beginMarkInTurn(opens, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
 			return fmt.Errorf("bound the marks' statements: %w", err)
 		}
