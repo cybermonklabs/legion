@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A task subagent of an agent on the new mail path can send a direct message, and a message to it
+  reaches its agent. Before, the listener answered each such send with `403`, and a message to the
+  subagent with `404` or `409`.
+  The listener now goes by the agent, or by the session that has taken over from it. If that session
+  does not run, the sender gets `404` with `no live session`, nothing is stored and nobody is woken.
+  If nobody can say whether it runs, the message is stored, that session is woken, and the answer has
+  the `recipient_state` `unresponsive`.
+  While an agent moves between the two paths, only the subagents that it had registered before can
+  send. For an agent on the old path one thing changes: where the listener cannot read which path
+  serves it, the sender gets `503` and can try again, where it got `403` or `404` before.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-8537-subagent-sends
