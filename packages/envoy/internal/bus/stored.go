@@ -1410,14 +1410,14 @@ func SubscribeReplies(conn *nats.Conn, address string, arrived chan *nats.Msg) (
 	return replies, nil
 }
 
-// NextReply waits for an answer to a subscription that SubscribeReplies made with arrived.
+// NextReply waits for an answer to a subscription that SubscribeReplies made with arrived. It also reads the answer that
+// a drain left unread: nats.go's drain counts no message in a channel that it did not make, and so ends the subscription
+// while the answer waits there.
 func NextReply(ctx context.Context, replies *nats.Subscription, arrived <-chan *nats.Msg) (*nats.Msg, error) {
 	reply, err := replies.NextMsgWithContext(ctx)
 	return orLeftByADrain(reply, err, arrived)
 }
 
-// orLeftByADrain reads the answer that a drain left unread: nats.go's drain counts no message in a channel that it did
-// not make, and so ends the subscription while the answer waits there.
 func orLeftByADrain(reply *nats.Msg, err error, arrived <-chan *nats.Msg) (*nats.Msg, error) {
 	if !errors.Is(err, nats.ErrBadSubscription) {
 		return reply, err

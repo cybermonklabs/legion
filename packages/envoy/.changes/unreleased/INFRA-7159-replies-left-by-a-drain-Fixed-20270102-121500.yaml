@@ -1,8 +1,6 @@
 kind: Fixed
 body: |-
   A call that the listener makes to the role service no longer takes 512 KiB of memory for its one answer.
-  A question over NATS whose connection drains after its answer came now reads that answer. It failed before, as if
-  nobody had answered.
 time: 2027-01-02T12:15:00Z
 custom:
   Issue: INFRA-7159
