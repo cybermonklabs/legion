@@ -155,7 +155,7 @@ The line of a `POST` to a document's `edits` route also has these fields:
   - `unfit_update`: an update that was stored after the edit's load waits for a missing one, or takes the document past the number of items that an edit can hold.
 
 - `edit_loaded_twice`: `true` where the edit loaded its document two times or more under the lock.
-  This happens where a second case or a second install follows the first, and where the history that the edit loads there holds an update that waits for a missing one, or too many items also once its typed text is joined.
+  This happens where a second case or a second install follows the first, and after `replaced_history` or `compacted_history` where the new history itself holds an update that waits for a missing one, or too many items.
 
 - `edit_runs`: how many times the edit ran, where PostgreSQL ended its transaction for another write and the edit ran again.
   `edit_document_bytes`, `edit_again_under_lock` and `edit_loaded_twice` are then those of the last run, and each time is the sum over all runs.
