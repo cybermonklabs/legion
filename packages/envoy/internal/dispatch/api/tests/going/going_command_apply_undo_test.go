@@ -40,7 +40,9 @@ func newHeaderCommandWitness(t *testing.T) testserver.CommandWitness {
 	return testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{})
 }
 
-func TestSignedInCommandApprovalAndUndo(t *testing.T) {
+// The four cases of a signed-in command's approval and undo are top-level tests, each on a
+// witness of its own, so each is timed as a case of its own and none waits for another.
+func TestSignedInCommandApprovalAndUndoPart1(t *testing.T) {
 	t.Parallel()
 	t.Run("ordered_split_with_selective_approval_and_real_reversal", func(t *testing.T) {
 		w := testserver.NewCommandWitness(t)
@@ -148,7 +150,10 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 			t.Fatalf("closing the two created issues must not post: count=%d err=%v", posts, err)
 		}
 	})
+}
 
+func TestSignedInCommandApprovalAndUndoPart2(t *testing.T) {
+	t.Parallel()
 	t.Run("changed_item_requires_a_fresh_review_without_writing", func(t *testing.T) {
 		w := testserver.NewCommandWitness(t)
 		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tide chart")
@@ -188,7 +193,10 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		apitest.ApplyCommandRows(t, client, fresh.Run, []int{0})
 		apitest.E4IssueTitle(t, w.Alice, issue, "", "Published tide chart")
 	})
+}
 
+func TestSignedInCommandApprovalAndUndoPart3(t *testing.T) {
+	t.Parallel()
 	t.Run("failed_create_blocks_a_dependent_move", func(t *testing.T) {
 		w := testserver.NewCommandWitness(t)
 		parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
@@ -280,7 +288,10 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 			t.Fatalf("the person is not told why the rows failed: %s", read.Body)
 		}
 	})
+}
 
+func TestSignedInCommandApprovalAndUndoPart4(t *testing.T) {
+	t.Parallel()
 	t.Run("renamed_canonical_refusal_keeps_its_v2_landing_code", func(t *testing.T) {
 		w := testserver.NewCommandWitness(t)
 		root := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry route ownership")
