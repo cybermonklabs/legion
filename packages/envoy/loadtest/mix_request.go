@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -40,6 +41,7 @@ type mixRequest struct {
 	drawn, label       string
 	find               *mixRequest
 	pages              bool
+	eventPoll          mixEventPoll
 }
 
 // mixAuthor is the session that a broker's token speaks for where its item has an author, and the person that the
@@ -266,6 +268,9 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		}
 		query += modeled
 	}
+	if polls, ok := s.pools.eventPolls[e.Method+" "+e.Route]; ok {
+		req.eventPoll, query = polls.draw(r)
+	}
 	if form := e.drawForm(r, req.browser); form != "" {
 		if query != "" {
 			query += "&"
@@ -444,6 +449,10 @@ func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, cor
 			value = s.itemQuery(r, e)
 		case drawReference:
 			value = s.referenceQuery(r)
+		case drawEventAfter:
+			value = cmp.Or(correlated[string(draw)], "0")
+		case drawEventLimit:
+			value = cmp.Or(correlated[string(draw)], strconv.Itoa(mixEventPageLimit))
 		default:
 			drawn, ok := correlated[string(draw)]
 			if !ok {

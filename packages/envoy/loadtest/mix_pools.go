@@ -64,6 +64,9 @@ type mixPools struct {
 	people        []string
 	itemRows      map[string]map[string]string
 	referenced    map[string][]mixReferencedNode
+	eventPages    map[mixEventWant]mixEventPage
+	eventPolls    map[string]mixEventPolls
+	newestEvent   int64
 	editSizes     map[string]int64
 	answered      map[string]bool
 	dry           bool
@@ -431,6 +434,12 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		return p, fmt.Errorf("mix pools: %w", err)
 	}
 	if err := loadMixReferenced(ctx, conn, &p, s); err != nil {
+		return p, fmt.Errorf("mix pools: %w", err)
+	}
+	if err := loadMixEventPages(ctx, conn, &p, s); err != nil {
+		return p, fmt.Errorf("mix pools: %w", err)
+	}
+	if err := loadMixEventPolls(ctx, conn, &p, s); err != nil {
 		return p, fmt.Errorf("mix pools: %w", err)
 	}
 	return p, nil

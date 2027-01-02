@@ -271,7 +271,7 @@ const (
 )
 
 var mixQueryDraws = []mixQueryDraw{drawQuestion, drawSearch, drawProject, drawKeyRef, drawKey, drawRepo, drawWords,
-	drawHandoffIDs, drawFromVersion, drawToVersion, drawListedSessions, drawSessionChunk, drawItems, drawReference, drawBaseBranch, drawApprovedHead, drawNewHead}
+	drawHandoffIDs, drawFromVersion, drawToVersion, drawListedSessions, drawSessionChunk, drawItems, drawReference, drawBaseBranch, drawApprovedHead, drawNewHead, drawEventAfter, drawEventLimit}
 
 type mixCorrelation int
 
@@ -383,7 +383,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/credential-grants":                                      {Subject: []string{"approver"}, Query: "approver=me"},
 	"GET /api/v1/credential-requests":                                    {Subject: []string{"approver"}, Query: "approver=me"},
 	"GET /api/v1/deploys":                                                {Subject: []string{"repo"}, Query: "repo={repo}"},
-	"GET /api/v1/events/log":                                             {},
+	"GET /api/v1/events/log":                                             {Query: mixEventPollLimit},
 	"GET /api/v1/inbox":                                                  {},
 	"GET /api/v1/issues":                                                 {Query: "project={project}"},
 	"GET /api/v1/issues/resolve":                                         {Subject: []string{"ref"}, Query: "ref={key}"},
@@ -394,7 +394,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/issues/{key}/asks":                                      {Browser: "state=all"},
 	"GET /api/v1/issues/{key}/comments":                                  {Browser: "limit=100&order=activity"},
 	"GET /api/v1/issues/{key}/decisions":                                 {},
-	"GET /api/v1/issues/{key}/events":                                    {Query: "after=0&limit=200"},
+	"GET /api/v1/issues/{key}/events":                                    {Query: mixIssueEventPage},
 	"GET /api/v1/issues/{key}/handoffs/bodies":                           {Subject: []string{"ids"}, Query: "ids={handoff_ids}"},
 	"GET /api/v1/issues/{key}/messages":                                  {},
 	"GET /api/v1/issues/{key}/references":                                {Browser: "counts=only&versions=latest"},
@@ -450,7 +450,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/comments/{id}/corrections":                              {},
 	"GET /api/v2/deploys":                                                {Subject: []string{"repo"}, Query: "repo={repo}"},
 	"GET /api/v2/design-gate-changes":                                    {Subject: []string{"day"}},
-	"GET /api/v2/events":                                                 {},
+	"GET /api/v2/events":                                                 {Query: mixEventPollLimit},
 	"GET /api/v2/events/pages":                                           {Subject: []string{"issue"}, Query: "issue={key}"},
 	"GET /api/v2/issues":                                                 {Query: "project={project}"},
 	"GET /api/v2/issues/{key}":                                           {},

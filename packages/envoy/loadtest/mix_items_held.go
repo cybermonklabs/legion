@@ -303,6 +303,9 @@ func (s *mixSetup) itemHeld(e *mixEntry) func(mixItem) (extra string, held bool)
 			}
 			extra = cmp.Or(found, extra)
 		}
+		if page, ok := s.eventPageOf(e, item); ok {
+			extra = page.extra()
+		}
 		return extra, true
 	}
 }

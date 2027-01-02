@@ -284,6 +284,10 @@ func (d *mixDrawer) correlateItem(r *rand.Rand, e *mixEntry) (vals, srcs map[str
 		vals[hole.name] = value
 	}
 	switch extra := draw.extra[at]; e.correlation {
+	case correlateNone:
+		if after, limit, paged := strings.Cut(extra, mixEventPageApart); paged {
+			vals[string(drawEventAfter)], vals[string(drawEventLimit)] = after, limit
+		}
 	case correlateHandoffs:
 		ids := strings.Split(extra, ",")
 		for i, id := range ids {

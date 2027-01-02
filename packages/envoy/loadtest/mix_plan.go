@@ -317,6 +317,8 @@ func (s *mixSetup) madeUp() []mixPlanMadeUp {
 		}},
 		{"the item the question is about", "the copy's documents, asks, comments and messages", queried(drawQuestion)},
 		{"the comment, ask or issue whose references are read", "the copy's comments, asks and issues, by the requests that show each kind", queried(drawReference)},
+		{"the page of the issue's events", "the copy's events: the page nearest to the item's median answer in size", func(e *mixEntry) bool { return e.items != nil && readsEventPage(e) }},
+		{"the event that a poll asks from", "the newest event that the poll's session has read", mounted(map[string]bool{eventLogMount: true, eventLogV2Mount: true})},
 		{"the words searched for", "the titles of the copy's issues", queried(drawSearch, drawWords)},
 		{"the person or session that calls", "the copy's logins with an inbox, and its sessions that wrote an event in the day before its snapshot", func(e *mixEntry) bool {
 			return slices.ContainsFunc(e.kinds, func(kind string) bool { return kind != mixAnonymousKind })

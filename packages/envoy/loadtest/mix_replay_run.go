@@ -129,12 +129,13 @@ type mixRun struct {
 	search                 *searchLedger
 	failed                 failedRequests
 	addresses              addressLedger
+	events                 *mixEventCursors
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
 	mr := &mixRun{setup: s, tags: newMixTags(), inflightCap: maxRequestsInFlight, counts: map[string]*mixEntryCounts{},
 		writes: newCollector[mixWrite](1 << 14), closes: newCollector[mixCloseSent](1 << 10), numbers: newCollector[effectsNumber](1 << 10), credentials: map[string]*atomic.Int64{},
-		docCouplings: s.docTallies(), lg: lg}
+		docCouplings: s.docTallies(), events: newMixEventCursors(s.pools.newestEvent), lg: lg}
 	mr.sessionTraffic = newSessionTraffic(s)
 	mr.search = newSearchLedger(s.opt.searchProfile)
 	if s.opt.phaseCopies > 0 {
@@ -237,6 +238,9 @@ func (st *step) prepareMix(ctx context.Context) error {
 		len(pools.handoffIssues), handoffsOf)
 	if planned.opt.items != nil {
 		st.lg.Print(planned.itemsLine())
+	}
+	for _, read := range planned.eventReads(st.mix.events) {
+		st.lg.Print(read.line())
 	}
 	planned.topUp = planned.topUpRecord(s.opt.loadSeconds)
 	if planned.topUp != nil {
@@ -455,6 +459,12 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, plain: req.plain, asks: req.asks, credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
 	opts.credential = mr.sessions.credential(req, opts.credential)
 	opts.unread = req.entry.Method == http.MethodGet && req.entry.Family != familySearch && !req.pages
+	var poller string
+	if req.eventPoll != eventPollNone {
+		poller = req.entry.Route + " " + eventPoller(mr.sessions, req, opts.credential)
+		mr.events.ask(&req, poller)
+		opts.unread = req.eventPoll == eventPollBack
+	}
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path, req.browser)
 	}
@@ -498,6 +508,9 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		}
 	} else {
 		res = call(req.body)
+	}
+	if req.eventPoll != eventPollNone {
+		mr.events.answered(req, poller, res, in)
 	}
 	mr.countAddress(req.sentRoute(), address, in, res)
 	if mr.recordSend(req.entry, req.scheduleMinute, in, req.trees, res.wrote, load) {
@@ -608,7 +621,7 @@ const (
 	failedRequestsMostBytes = 32 << 20
 )
 
-var idQueryFields = []string{"after", "approver", "artifacts", "base", "comparisons", "counts", "exclude", "from", "id", "ids", "include", "issue", "keywords_only",
+var idQueryFields = []string{"after", "approver", "artifacts", "base", "before", "comparisons", "counts", "exclude", "from", "id", "ids", "include", "issue", "keywords_only",
 	"kind", "limit", "node_kind", "offset", "order", "phase", "project", "read", "ref", "relation", "repo", "results", "slug", "sort", "source", "state", "surface", "to", "version_from", "version_to", "versions"}
 
 func addressWithoutText(mount, address string) string {
@@ -1211,6 +1224,7 @@ type mixRecord struct {
 	ItemsFile         *mixItemsSource       `json:"items_file,omitempty"`
 	ItemDraws         []routeItemDraw       `json:"item_draws,omitempty"`
 	ItemPolls         *mixItemPolls         `json:"item_polls,omitempty"`
+	EventReads        []mixEventReads       `json:"event_reads,omitempty"`
 	IssueWrites       *mixIssueWrites       `json:"issue_writes,omitempty"`
 
 	WriteKinds  map[string][]mixWriteKind `json:"write_kinds,omitempty"`
@@ -1321,6 +1335,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		LeftOut:     s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
+	out.EventReads = s.eventReads(mr.events)
 	out.ItemPolls, out.IssueWrites = s.itemPolls(mr.ids), mr.issueWrites.record()
 	out.Documents, out.Callers = s.docReports(mr.docCouplings), s.callers
 	out.PersonClaims = s.pools.personClaims

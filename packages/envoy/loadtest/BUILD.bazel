@@ -567,6 +567,9 @@ go_library(
         "mix_draws.go",
         "mix_edit_steps.go",
         "mix_edits.go",
+        "mix_event_pages.go",
+        "mix_event_polls.go",
+        "mix_event_reads.go",
         "mix_fetch.go",
         "mix_hour.go",
         "mix_items.go",
@@ -3574,6 +3577,7 @@ go_test(
 # gazelle:exclude mix_draws_test.go
 # gazelle:exclude mix_edit_steps_test.go
 # gazelle:exclude mix_edits_test.go
+# gazelle:exclude mix_event_reads_test.go
 # gazelle:exclude mix_every_read_test.go
 # gazelle:exclude mix_id_reads_test.go
 # gazelle:exclude mix_items_edits_test.go
@@ -3657,6 +3661,7 @@ go_test(
         "mix_draws_test.go",
         "mix_edit_steps_test.go",
         "mix_edits_test.go",
+        "mix_event_reads_test.go",
         "mix_every_read_test.go",
         "mix_fixture_test.go",
         "mix_id_reads_test.go",
