@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Each subagent of `GET /api/v2/sessions/{id}/activity` carries `active_buckets`, the numbers of
+  the buckets that one of its spans of any kind touches, in order and never null. The issue read
+  counts a subagent active in a bucket by the same rule, so both pages count alike.
+time: 2027-01-02T11:08:48Z
+custom:
+    Issue: INFRA-9398

@@ -1,3 +1,4 @@
+import type { Agent } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -9,9 +10,7 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
 import { userAgentStateQuery } from "../../api/queries";
-import type { Agent } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
 import { controlsLikeRow, focusNoScroll, inSightWhole } from "../../components/focus-place";
@@ -19,6 +18,9 @@ import { KeptSelection } from "../../components/KeptSelection";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PageHeader } from "../../components/PageHeader";
 import { AgentListRefilling } from "../../components/QueryError";
+import { MD_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
+import { placeInView } from "../../lib/readers-place";
+import { closestMatching, focusOnDocument } from "../../lib/roving";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -26,11 +28,8 @@ import {
   linkText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { placeInView } from "../doc/readers-place";
 import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { useAgentRows } from "../refs/agent-registry";
-import { closestMatching, focusOnDocument } from "../shell/roving";
-import { MD_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentRow } from "./AgentRow";
 import { type AgentGroup, groupAgents } from "./agent-groups";

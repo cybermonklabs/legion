@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -118,7 +116,7 @@ func OpenCheckDefects(
 			}
 		}
 	}
-	rows, err := q.Query(ctx, `
+	defects, err := core.CollectDefectsAsOwner(ctx, q, `
 		select result.id::text, result.issue_key
 		from check_results result
 		join events recorded on recorded.issue_key = result.check_issue_key and recorded.seq = result.event_seq
@@ -141,5 +139,5 @@ func OpenCheckDefects(
 	if err != nil {
 		return nil, fmt.Errorf("read the check failures kept as defects of open %s: %w", issue, err)
 	}
-	return pgx.CollectRows(rows, core.ScanDefect)
+	return defects, nil
 }

@@ -20,9 +20,9 @@ type SessionReturn struct {
 
 const stayMetadataKey = "envoy.stay"
 
-// SetReturns gives each session's return. Where a session has one, only a consumer and a note with the number of
-// its stay count: any other is of a time before the other path served the session. returned must answer from
-// memory.
+// SetReturns gives each session's return. Where a session has one, a consumer with a lower number than its stay
+// does not count, nor a note with another: it is of a time before the other path served the session. returned must
+// answer from memory.
 func (s *SessionConsumers) SetReturns(returned func(sessionID string) SessionReturn) {
 	s.returned = returned
 }
@@ -100,7 +100,7 @@ func (s *SessionConsumers) beginStay(sessionID string) SessionReturn {
 
 func (s *SessionConsumers) infoOfStay(ctx context.Context, sessionID, name string, back SessionReturn) (*jetstream.ConsumerInfo, error) {
 	info, err := s.info(ctx, name)
-	if err != nil || back.IsOf(ConsumerStay(info)) {
+	if err != nil || ConsumerStay(info) >= back.Stay {
 		return info, err
 	}
 	if err := s.dropOfAnotherStay(ctx, sessionID); err != nil {

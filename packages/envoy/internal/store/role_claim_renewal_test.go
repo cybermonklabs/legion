@@ -197,7 +197,7 @@ func TestAClaimWhoseRenewalIsOlderThanTheLiveWindowIsFreed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s's claim to release: %v", role, err)
 		}
-		release, err := reg.releaseReadExpiredRoleClaim(context.Background(), role, claim, 0)
+		release, err := reg.releaseReadExpiredRoleClaim(context.Background(), role, claim, 0, nil)
 		if err != nil || release != ExpiredRoleClaimReleased {
 			t.Fatalf("release a claim renewed one live window ago = %v, %v; want it released", release, err)
 		}

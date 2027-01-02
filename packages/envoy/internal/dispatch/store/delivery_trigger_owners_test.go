@@ -44,7 +44,7 @@ func TestAWriteKeepsTheDeliveryStateOfAnEventItsWriterDoesNotSee(t *testing.T) {
 		controlRefused                  bool
 	}{
 		{
-			function: "event_delivery_from_legacy",
+			function: "event_delivery_inserted",
 			seed:     hideDeliveriesOfHiddenEvents,
 			statement: `insert into events (id, issue_key, seq, type, actor, payload, notify)
 				values (103, 'HIDDEN-1', 2, 'issue.updated', '{"kind":"system","id":"test"}', '{}', false)`,

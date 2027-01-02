@@ -214,6 +214,9 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 	if len(due) == 0 {
 		return nil
 	}
+	if left, err := n.leftTree(ctx, token); left || err != nil {
+		return err
+	}
 	var ready []store.SavedTaskLaunch
 	var sendErrors error
 	for _, row := range due {
@@ -258,6 +261,15 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		}
 	}
 	return sendErrors
+}
+
+func (n *taskwayNotices) leftTree(ctx context.Context, token claim.Token) (bool, error) {
+	c, found, err := n.launches.ReadClaim(ctx, token)
+	if err != nil || !found || c.Tree == "" {
+		return false, err
+	}
+	placed, err := n.launches.IssueTree(ctx, c.Issue)
+	return err == nil && placed != c.Tree, err
 }
 
 // dueOf keeps one state for each open launch of the claim, drops what no longer stands open, and
