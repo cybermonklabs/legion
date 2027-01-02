@@ -95,6 +95,7 @@ var lineRows = []lineRow{
 	{"q8", "backlogpaused", "as n8, and the project was paused before the move; it is resumed before the person's todo", ""},
 	{"n10", "parkedicebox", "merged, with an open production check, and the controller moved the issue to icebox, which left it in verifying; later a person moves it to todo", ""},
 	{"n11", "parkedbacklog", "as n10, and the controller moved it to backlog", ""},
+	{"n10r", "releasedicebox", "as n10, and the agents were released before the controller's move", ""},
 	{"n9", "todountaken", "as n8, and a person moved the issue to todo, which the old daemon never read", ""},
 }
 
