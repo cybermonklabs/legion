@@ -10,6 +10,8 @@ wrapper's --tagged filter (wrapper.sh runs only the tests of files with that tag
 its target runs its test with those args. A sharded test counts as one: wrapper.sh does not shard
 when the caller selects tests by name, so any shard of it runs the test. A live test that no
 target of the default configuration runs takes a target scripts/proof-selection.tsv names for it.
+A row with subtests passes when proof-selection.tsv, or case-targets.tsv beside this script (TEST/SUBTEST,
+then a target whose script arguments run that case), names its target for TEST/SUBTEST of each one.
 
 Output: one tab-separated line per row that fails:
     check  test  subtests  target  suggested_target  kind
@@ -20,6 +22,8 @@ not read the targets. --fix writes suggested_target into the target column and c
 else.
 """
 import argparse, ast, collections, hashlib, os, re, shutil, subprocess, sys, tempfile
+
+CASE_TARGETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "case-targets.tsv")
 
 MAP = "tests/census/infra-3570"
 
@@ -211,6 +215,12 @@ def main():
             if len(c) >= 3 and c[1] == "bazel" and c[2].startswith("//"):
                 proof.setdefault(c[0], set()).add(c[2])
                 proof_named[c[0]].add(c[2])
+    case_targets = collections.defaultdict(set)
+    if os.path.exists(CASE_TARGETS):
+        for line in open(CASE_TARGETS):
+            c = line.rstrip("\n").split("\t")
+            if len(c) >= 2 and c[1].startswith("//"):
+                case_targets[c[0]].add(c[1])
     for test, named in proof.items():  # each other target of a named target's script runs the test too
         proof[test] = named | {l for n in named if n in script_of for l in by_script[script_of[n]]}
 
@@ -237,6 +247,10 @@ def main():
             continue
         got = targets_of(test, target[2:].split(":")[0])
         labels = {t["label"] for t in got}
+        subs = [s for s in c[4].split(",") if s and s != "-"]
+        if subs and all(target in set(proof.get(test + "/" + s, ())) | case_targets.get(test + "/" + s, set()) for s in subs):
+            summary["the target runs the test"] += 1
+            continue
         if target in labels or (not got and target in proof.get(test, ())):
             summary["the target runs the test"] += 1
             continue
