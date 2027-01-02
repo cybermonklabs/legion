@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
-import { AFTER_A_KILL_MS, arrives, asks, inTheMailbox, judged, MAIL_MS, type NativeSession, note, storesOf } from "./host-records-native-checks";
+import { AFTER_A_KILL_MS, arrives, asks, inTheMailbox, judged, MAIL_MS, type NativeSession, storesOf } from "./host-records-native-checks";
 import { attemptsOf } from "./host-records-native-moves";
 import { LATE_COPY_MS, marker } from "./host-records-pi-real-native";
 import { Refusal, until } from "./host-records-runtime";
@@ -47,7 +47,7 @@ export async function commandsAroundAClear(session: NativeSession, model: Questi
   await arrives(session, marker("handled-first"));
   const [first, justAfter, inTheNewer] = command.marks;
   const before = await bothRun(session, old, first!, model);
-  note(session, "native-commands-before-the-clear", { before });
+  judged(session, "commands.jsonl", "native-commands-before-the-clear", { before });
   assert.deepEqual([before.command, before.question, before.isAnswered], [1, 1, true], "A command or a side question from Dispatch does not run once");
   await asks(session);
 
