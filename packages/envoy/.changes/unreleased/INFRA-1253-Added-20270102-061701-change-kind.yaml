@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `POST /api/v2/issues/{key}/node-operations` takes `change_kind`, which gives a comment, a
+  question, a requirement or a check of an issue's conversation tree another of those kinds. In
+  one write it makes the new item with the same words at the old item's place, moves the rows
+  under the old item to the new one, takes the old item away as a delete, a retraction or a
+  delete of a comment does, and writes a `moved_to` link from the old item to the new one. Only
+  the author changes the kind of a question or a comment. A question or a comment that has a
+  reply or an answer that every reader sees is refused with `409 NODE_HAS_REPLIES`. The events of
+  the change carry `quiet: true` and wake nobody: no Inbox entry, and no mention is sent again.
+time: 2027-01-02T06:17:01Z
+custom:
+    Issue: INFRA-1253

@@ -516,6 +516,7 @@ export const NodeChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
             .readonly()
         ),
         by_person: z.boolean(),
+        quiet: z.literal(true).optional(),
       })
       .readonly()
 );

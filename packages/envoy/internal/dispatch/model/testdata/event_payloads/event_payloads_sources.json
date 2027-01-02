@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 98,
     "production_recordings": 249,
-    "additional_recordings": 189,
-    "total_recordings": 438
+    "additional_recordings": 191,
+    "total_recordings": 440
   },
   "copied_recordings": [
     {
@@ -2271,6 +2271,20 @@
       "source_commit": "c4bfd9386e6"
     },
     {
+      "file": "comment.created-writer-quiet.json",
+      "event_type": "comment.created",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/tree_posts.go",
+      "source_symbol": "treePosts.Comment",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/model.go",
+          "symbol": "CommentEventPayload"
+        }
+      ],
+      "notes": "comment.created-writer-under.json with quiet, which a change of an item's kind sets on the comment it writes in the item's place (change_kind of POST /api/v2/issues/{key}/node-operations)."
+    },
+    {
       "file": "comment.created-writer.json",
       "event_type": "comment.created",
       "construction": "manually_constructed_from_writer",
@@ -3193,6 +3207,20 @@
       ],
       "notes": "The payload of packages/contracts/fixtures/dispatch-events/node-changed.json, which a model test writes from the Go payload: a proposal with state_before null, an edited check with cut text, fields and serves, an ask a move gave a new place at the top of the tree, and a supersession of an answer a person agreed to, with the field of. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
       "source_commit": "f38974e0a60"
+    },
+    {
+      "file": "node.changed-writer-quiet.json",
+      "event_type": "node.changed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/node_changed.go",
+      "source_symbol": "Server.queueNodeChanged",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/conversation_model.go",
+          "symbol": "NodeChangedEventPayload"
+        }
+      ],
+      "notes": "node.changed-writer.json with quiet, which the writer sets on the node.changed of a write whose ops are all changes of an item's kind."
     },
     {
       "file": "plan.recorded-struct-attempts.json",
@@ -4669,6 +4697,7 @@
         "comment.created-778.json",
         "comment.created-78700.json",
         "comment.created-79508.json",
+        "comment.created-writer-quiet.json",
         "comment.created-writer-under.json",
         "comment.created-writer.json"
       ],
@@ -4696,6 +4725,7 @@
         "mentions",
         "mentions_decide_routes",
         "project_key",
+        "quiet",
         "references_changed",
         "references_changed_truncated",
         "references_changed_truncated_kinds",
@@ -5466,8 +5496,8 @@
     },
     {
       "event_type": "node.changed",
-      "files": ["node.changed-writer.json"],
-      "payload_members": ["by_person", "nodes"]
+      "files": ["node.changed-writer-quiet.json", "node.changed-writer.json"],
+      "payload_members": ["by_person", "nodes", "quiet"]
     },
     {
       "event_type": "plan.recorded",
@@ -5903,7 +5933,7 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 169,
+    "manually_constructed_from_writer": 171,
     "retired_shape": 5,
     "manually_constructed_from_struct": 15
   }

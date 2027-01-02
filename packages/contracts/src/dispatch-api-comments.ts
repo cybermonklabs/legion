@@ -138,6 +138,7 @@ export const commentEventPayloadFields = /* @__PURE__ */ lazySchema(
     ...carriedBodyFields,
     left_out: z.string().optional(),
     under: z.string().optional(),
+    quiet: z.literal(true).optional(),
   })
 );
 

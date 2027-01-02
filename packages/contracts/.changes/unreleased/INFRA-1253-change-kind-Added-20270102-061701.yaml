@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The v2 OpenAPI document lists the `change_kind` op of `POST /api/v2/issues/{key}/node-operations`,
+  its kinds `ask` and `comment`, its members `options`, `multiple`, `urgency` and `asked_of`, and the
+  refusal `409 NODE_HAS_REPLIES`. `WrittenCommentEventPayloadSchema` and
+  `NodeChangedEventPayloadSchema` take `quiet: true`, which marks the events of a change of an item's
+  kind.
+time: 2027-01-02T06:17:01Z
+custom:
+  Issue: INFRA-1253
