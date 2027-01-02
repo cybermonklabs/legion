@@ -1,0 +1,1 @@
+bash /legion/scratch/tmp/impl/part15a/run.sh mutants $1 "steps 1 and 2, the stored faults" --sh 'packages/envoy/scripts/airlock-mutants.sh nats-login-keys-ready-only-with-both nats-login-keys-first-set-signs-everything nats-login-keys-own-try-is-decided nats-session-path-request-without-a-time-as-1970 nats-sets-lost-set-is-not-dialled-again nats-sets-one-level-for-both'

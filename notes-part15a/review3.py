@@ -69,7 +69,7 @@ func (w EnvoyLoginWorkload) Input(setting string) string {
 			if name, address, named := strings.Cut(issuer, "="); named && !strings.Contains(name, ":") {
 				issuer = address
 			}
-			if err := checkLoginIssuer("settings", fmt.Sprintf("%s entry %d", t.named(envoyLoginPodIssuer), i+1), issuer); err != nil {
+			if err := checkLoginIssuer("settings", t.named(envoyLoginPodIssuer)+" entry "+strconv.Itoa(i+1), issuer); err != nil {
 				return err
 			}
 		}
