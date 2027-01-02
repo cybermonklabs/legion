@@ -5,6 +5,7 @@ import { keepTodaysConversation } from "./conversation-option";
 import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { oidcSignIn } from "./harness-signin";
+import { keepTodaysIssuePage } from "./issue-page-option";
 
 export interface VerifiedPerson {
   readonly email: string;
@@ -202,6 +203,7 @@ export async function signInVerified(
   const cookies = await verifiedSignIn(person);
   await context.addCookies(cookies);
   await keepTodaysConversation(context, person.email);
+  await keepTodaysIssuePage(context, person.email);
   if (options.secondOrigin === true) {
     await context.addCookies(cookies.map((cookie) => ({ ...cookie, domain: "localhost" })));
   }

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch shows every signed-in reader the new issue page. A reader who turned the New issue page
+  setting off in Settings keeps today's page, and turning it off there goes back to today's page for
+  that login in that browser. The setting's note now reads "Shows an issue as the new page. Turn it
+  off to go back to the old page."
+time: 2027-01-02T04:31:17Z
+custom:
+  Issue: INFRA-1253

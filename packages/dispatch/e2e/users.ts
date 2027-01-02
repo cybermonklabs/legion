@@ -7,13 +7,17 @@ import {
   rowsConversation,
 } from "./conversation-option";
 import { harnessSignIn } from "./harness-signin";
+import { type IssuePageStart, keepTodaysIssuePage } from "./issue-page-option";
 import { measured } from "./measure";
 import { verifiedPersonOf, verifiedSessionCookies } from "./verified-identity";
 
 export async function signIn(
   context: BrowserContext,
   login: string,
-  { conversation = rowsConversation() }: { conversation?: ConversationChoice } = {}
+  {
+    conversation = rowsConversation(),
+    issuePage = "today",
+  }: { conversation?: ConversationChoice; issuePage?: IssuePageStart } = {}
 ): Promise<void> {
   await measured("sign-in", async () => {
     if (harnessSignIn === "oidc") {
@@ -30,12 +34,9 @@ export async function signIn(
       throw devSignInError(login, response.status(), await response.text());
     }
   });
-  if (conversation === "today") {
-    await keepTodaysConversation(
-      context,
-      harnessSignIn === "oidc" ? verifiedPersonOf(login).email : login
-    );
-  }
+  const storedAs = harnessSignIn === "oidc" ? verifiedPersonOf(login).email : login;
+  if (conversation === "today") await keepTodaysConversation(context, storedAs);
+  if (issuePage === "today") await keepTodaysIssuePage(context, storedAs);
 }
 
 export async function asUser(
@@ -75,6 +76,7 @@ export async function withAlice(
 export async function asPlainHttpUser(browser: Browser, login: string): Promise<BrowserContext> {
   const context = await browser.newContext();
   await keepTodaysConversation(context, login);
+  await keepTodaysIssuePage(context, login);
   const page = await context.newPage();
   const landed = await measured("sign-in", () => page.goto(devSignInPath(login)));
   const signInResponse = (await landed?.request().redirectedFrom()?.response()) ?? landed;

@@ -16,7 +16,7 @@ export function useIssuePageChoice(): [IssuePageChoice, (next: IssuePageChoice) 
   const { pathname, search } = useLocation();
   const [choice, store] = useUserPreference<IssuePageChoice>(
     "issue.page",
-    (stored) => (stored === "outline" ? "outline" : "tabs"),
+    (stored) => (stored === "tabs" ? "tabs" : "outline"),
     writeChoice
   );
   const choose = useCallback(
@@ -28,6 +28,6 @@ export function useIssuePageChoice(): [IssuePageChoice, (next: IssuePageChoice) 
     },
     [login, store]
   );
-  const opened = login !== undefined && newPageIssue(pathname, search) !== undefined;
-  return [opened ? "outline" : choice, choose];
+  if (login === undefined) return ["tabs", choose];
+  return [newPageIssue(pathname, search) === undefined ? choice : "outline", choose];
 }

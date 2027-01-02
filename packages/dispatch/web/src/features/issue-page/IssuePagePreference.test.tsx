@@ -13,20 +13,23 @@ const PREFERENCES: readonly (readonly [
   name: string,
   preference: ReactNode,
   key: string,
-  on: string,
-  off: string,
+  checkedWithNothingStored: boolean,
+  firstPress: string,
+  secondPress: string,
 ])[] = [
   [
     "New issue page",
     <IssuePagePreference key="page" />,
     "dispatch.issue.page:alice",
-    "outline",
+    true,
     "tabs",
+    "outline",
   ],
   [
     "Answer card in the search bar",
     <AnswerCardPreference key="card" />,
     "dispatch.search.answer-card:alice",
+    false,
     "on",
     "off",
   ],
@@ -34,8 +37,9 @@ const PREFERENCES: readonly (readonly [
 
 test.each(PREFERENCES)(
   "the %s checkbox shows the design package's ring with the focus, and Space and a press of its words change what this browser keeps",
-  async (name, preference, key, on, off) => {
+  async (name, preference, key, checkedWithNothingStored, firstPress, secondPress) => {
     const user = userEvent.setup();
+    window.localStorage.removeItem(key);
     const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
       event_head: "0",
       kind: "user",
@@ -47,19 +51,20 @@ test.each(PREFERENCES)(
         expect(view.client.getQueryCache().getAll()[0]?.state.status).toBe("success")
       );
       const checkbox = screen.getByRole("checkbox", { name });
-      expect(checkbox).not.toBeChecked();
+      expect(checkbox).toHaveAttribute("aria-checked", String(checkedWithNothingStored));
       await user.tab();
       expect(checkbox).toHaveFocus();
       expect(checkbox).toHaveAttribute("data-design-focus");
       await user.keyboard(" ");
-      expect(checkbox).toBeChecked();
-      expect(localStorage.getItem(key)).toBe(on);
+      expect(checkbox).toHaveAttribute("aria-checked", String(!checkedWithNothingStored));
+      expect(localStorage.getItem(key)).toBe(firstPress);
       await user.click(screen.getByText(name));
-      expect(checkbox).not.toBeChecked();
-      expect(localStorage.getItem(key)).toBe(off);
+      expect(checkbox).toHaveAttribute("aria-checked", String(checkedWithNothingStored));
+      expect(localStorage.getItem(key)).toBe(secondPress);
     } finally {
       view.unmount();
       whoAmI.mockRestore();
+      window.localStorage.removeItem(key);
     }
   }
 );
@@ -72,7 +77,7 @@ test("the New issue page checkbox is described by the note under it", () => {
     </MemoryRouter>
   );
   expect(screen.getByRole("checkbox", { name: "New issue page" })).toHaveAccessibleDescription(
-    "Shows an issue as the new page, which is not finished. Kept in this browser."
+    "Shows an issue as the new page. Turn it off to go back to the old page."
   );
   view.unmount();
   whoAmI.mockRestore();

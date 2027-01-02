@@ -11,6 +11,19 @@ export async function withIssuePage(context: BrowserContext, login: string): Pro
   );
 }
 
+export type IssuePageStart = "nothing stored" | "today";
+
+export async function keepTodaysIssuePage(context: BrowserContext, login: string): Promise<void> {
+  await context.addInitScript(
+    ({ key }) => {
+      try {
+        if (window.localStorage.getItem(key) === null) window.localStorage.setItem(key, "tabs");
+      } catch {}
+    },
+    { key: `dispatch.issue.page:${login.toLowerCase()}` }
+  );
+}
+
 export async function withDetailsShut(context: BrowserContext, login: string): Promise<void> {
   await context.addInitScript(
     ({ key }) => {

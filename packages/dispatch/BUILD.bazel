@@ -2843,6 +2843,7 @@ e2e_import_closure(
         "e2e/harness-processes.ts",
         "e2e/harness-real-broker.ts",
         "e2e/harness-signin.ts",
+        "e2e/issue-page-option.ts",
         "e2e/one-pixel-png.ts",
         "e2e/package.json",
         "e2e/playwright-argv.ts",

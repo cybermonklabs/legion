@@ -17,7 +17,7 @@ import { keepTodaysConversation } from "./conversation-option";
 import { viewportAt } from "./issue-page";
 import { blockNode } from "./issue-page-g";
 import { primarySpec, rowFacts } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
+import { keepTodaysIssuePage, withIssuePage } from "./issue-page-option";
 import { Supervisor } from "./local-instance-support";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { conversationTurn } from "./reference-surfaces";
@@ -128,6 +128,7 @@ async function bothBundles(
     contexts.push(atMain);
     await atMain.addCookies([await sessionCookie(login)]);
     await keepTodaysConversation(atMain, login);
+    await keepTodaysIssuePage(atMain, login);
     if (newPage) {
       await withIssuePage(head, login);
       await withIssuePage(atMain, login);
