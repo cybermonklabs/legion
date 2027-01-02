@@ -38,53 +38,76 @@ import (
 )
 
 const (
-	earlierDependencyDispatchEnv    = "LEGION_TEST_EARLIER_DEPENDENCY_DISPATCH"
-	earlierDependencyDispatchCommit = "b0cd4c21b5d68e3905fc7c7c0b75d28862ea0e2d"
-	refusedIssueNotificationLine    = "intake: refused an invalid issue notification"
+	releaseOneDispatchEnv        = "LEGION_TEST_RELEASE_ONE_DISPATCH"
+	releaseOneDispatchLabel      = "//packages/envoy/scripts:dispatch_release_one_base_release"
+	unsequencedDispatchEnv       = "LEGION_TEST_EARLIER_DEPENDENCY_DISPATCH"
+	unsequencedDispatchLabel     = "//packages/envoy/scripts:dispatch_dependency_wake_earlier_release"
+	unsequencedDispatchCommit    = "b0cd4c21b5d68e3905fc7c7c0b75d28862ea0e2d"
+	refusedIssueNotificationLine = "intake: refused an invalid issue notification"
 )
 
 type dependencyPublisher struct {
-	name    string
-	binary  string
-	web     string
-	earlier bool
+	name     string
+	binary   string
+	web      string
+	omitsSeq bool
+}
+
+type dependencyPublisherRow struct {
+	name      string
+	publisher func(*testing.T) dependencyPublisher
+}
+
+var earlierDependencyPublishers = []dependencyPublisherRow{
+	{"release-one-base", releaseOneDependencyPublisher},
+	{"pre-v62.8.0-omits-seq", unsequencedDependencyPublisher},
 }
 
 func currentDependencyPublisher() dependencyPublisher {
 	return dependencyPublisher{name: "the current Dispatch publisher"}
 }
 
-func earlierDependencyPublisher(t *testing.T) dependencyPublisher {
+func releaseOneDependencyPublisher(t *testing.T) dependencyPublisher {
 	t.Helper()
-	relative := os.Getenv(earlierDependencyDispatchEnv)
+	commit := readbackPin(t, readbackReleaseOneBase)
+	return builtDependencyPublisher(t, releaseOneDispatchEnv, releaseOneDispatchLabel, commit,
+		"the supported earlier Dispatch publisher, "+readbackReleaseOneBase+" "+commit[:8], false)
+}
+
+func unsequencedDependencyPublisher(t *testing.T) dependencyPublisher {
+	t.Helper()
+	return builtDependencyPublisher(t, unsequencedDispatchEnv, unsequencedDispatchLabel, unsequencedDispatchCommit,
+		"the pre-v62.8.0 Dispatch publisher legion-envoy-v62.6.0 "+unsequencedDispatchCommit[:8]+", whose notice omits the sequence", true)
+}
+
+func builtDependencyPublisher(t *testing.T, variable, label, commit, name string, omitsSeq bool) dependencyPublisher {
+	t.Helper()
+	relative := os.Getenv(variable)
 	if relative == "" {
-		t.Fatalf("%s names no build of the earlier Dispatch publisher, commit %s (release legion-envoy-v62.6.0): the Bazel part "+
-			"holds //packages/envoy/scripts:dispatch_dependency_wake_earlier_release and names its runfiles path there, "+
+		t.Fatalf("%s names no build of %s: the Bazel part holds %s and names its runfiles path there, "+
 			"and outside Bazel it names the directory that packages/envoy/scripts/build-dispatch-build.sh --commit %s wrote",
-			earlierDependencyDispatchEnv, earlierDependencyDispatchCommit, earlierDependencyDispatchCommit)
+			variable, name, label, commit)
 	}
 	dir := relative
 	if !filepath.IsAbs(dir) {
 		root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 		if root == "" {
-			t.Fatalf("%s names %s in the test's runfiles, but neither RUNFILES_DIR nor TEST_SRCDIR is set", earlierDependencyDispatchEnv, relative)
+			t.Fatalf("%s names %s in the test's runfiles, but neither RUNFILES_DIR nor TEST_SRCDIR is set", variable, relative)
 		}
 		dir = filepath.Join(root, filepath.FromSlash(relative))
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
 	if err != nil {
-		t.Fatalf("read the commit of the earlier Dispatch publisher's build %s: %v", dir, err)
+		t.Fatalf("read the commit of the build %s of %s: %v", dir, name, err)
 	}
-	if commit := strings.TrimSpace(string(raw)); commit != earlierDependencyDispatchCommit {
-		t.Fatalf("the earlier Dispatch publisher's build %s is commit %q, want %s, release legion-envoy-v62.6.0, whose dependency notice has no sequence",
-			dir, commit, earlierDependencyDispatchCommit)
+	if built := strings.TrimSpace(string(raw)); built != commit {
+		t.Fatalf("the build %s of %s is commit %q, want %s", dir, name, built, commit)
 	}
 	binary, err := testbuild.Runfile(dir, "envoy-dispatch")
 	if err != nil {
-		t.Fatalf("the earlier Dispatch publisher's build %s has no server: %v", dir, err)
+		t.Fatalf("the build %s of %s has no server: %v", dir, name, err)
 	}
-	return dependencyPublisher{name: "the earlier Dispatch publisher " + earlierDependencyDispatchCommit[:8], binary: binary,
-		web: filepath.Join(dir, "web"), earlier: true}
+	return dependencyPublisher{name: name, binary: binary, web: filepath.Join(dir, "web"), omitsSeq: omitsSeq}
 }
 
 type recordedDispatchRequest struct {
@@ -224,7 +247,7 @@ func newDependencyWakeRig(t *testing.T, publisher dependencyPublisher) *dependen
 	github := blockersGitHubWithDelivery(t, true)
 	r := &dependencyWakeRig{t: t, publisher: publisher, recorder: newDispatchRecorder(t), trace: &intakeTrace{}}
 	options := scratchDispatchOptions{natsURL: natsURL, github: github, env: []string{"DISPATCH_PROOF_ORIGINS=" + r.recorder.url}}
-	if publisher.earlier {
+	if publisher.binary != "" {
 		options.binary = publisher.binary
 		options.env = append(options.env, "DISPATCH_WEB_DIST="+publisher.web)
 	}
@@ -531,10 +554,10 @@ func (r *dependencyWakeRig) releaseTheWaitingTask() acceptedDependencyReload {
 		}
 		seq, carried := notice.payload["seq"]
 		switch {
-		case r.publisher.earlier && carried:
-			t.Fatalf("%s: the dependency notice at stream message %d carries sequence %s; the earlier publisher omits the sequence", r.publisher.name, notice.seq, seq)
-		case !r.publisher.earlier && string(seq) != "1":
-			t.Fatalf("%s: the dependency notice at stream message %d carries sequence %q; the current publisher sets sequence 1", r.publisher.name, notice.seq, seq)
+		case r.publisher.omitsSeq && carried:
+			t.Fatalf("%s: the dependency notice at stream message %d carries sequence %s; this publisher omits the sequence", r.publisher.name, notice.seq, seq)
+		case !r.publisher.omitsSeq && string(seq) != "1":
+			t.Fatalf("%s: the dependency notice at stream message %d carries sequence %q; this publisher sets sequence 1", r.publisher.name, notice.seq, seq)
 		}
 		stored, found, err := r.reader.IssueEvent(t.Context(), r.source, id)
 		if err != nil || !found {
@@ -683,8 +706,13 @@ func (r *dependencyWakeRig) wrongProjectNoticeTakesTheInvalidPath(accepted accep
 
 func TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask(t *testing.T) {
 	t.Parallel()
-	r := newDependencyWakeRig(t, earlierDependencyPublisher(t))
-	r.releaseTheWaitingTask()
+	for _, row := range earlierDependencyPublishers {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newDependencyWakeRig(t, row.publisher(t))
+			r.releaseTheWaitingTask()
+		})
+	}
 }
 
 func TestTheCurrentDispatchsDependencyNoticeStartsTheWaitingTask(t *testing.T) {
@@ -695,13 +723,8 @@ func TestTheCurrentDispatchsDependencyNoticeStartsTheWaitingTask(t *testing.T) {
 
 func TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		publisher func(*testing.T) dependencyPublisher
-	}{
-		{"earlier", earlierDependencyPublisher},
-		{"current", func(*testing.T) dependencyPublisher { return currentDependencyPublisher() }},
-	} {
+	for _, row := range append(slices.Clone(earlierDependencyPublishers),
+		dependencyPublisherRow{"current", func(*testing.T) dependencyPublisher { return currentDependencyPublisher() }}) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newDependencyWakeRig(t, row.publisher(t))

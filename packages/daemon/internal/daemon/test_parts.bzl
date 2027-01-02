@@ -208,7 +208,10 @@ _READBACK_DEPENDENCY_EARLIER = [
     "daemon_readback_dependency_source_test",
 ]
 
-_EARLIER_DEPENDENCY_DISPATCH = "//packages/envoy/scripts:dispatch_dependency_wake_earlier_release"
+_EARLIER_DEPENDENCY_DISPATCH = {
+    "LEGION_TEST_EARLIER_DEPENDENCY_DISPATCH": "//packages/envoy/scripts:dispatch_dependency_wake_earlier_release",
+    "LEGION_TEST_RELEASE_ONE_DISPATCH": "//packages/envoy/scripts:dispatch_release_one_base_release",
+}
 
 _READBACK_ROLE_WAKE = {
     "daemon_readback_role_wake_current_current_live_test": "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageCurrentClientCurrentListener",
@@ -838,10 +841,13 @@ def daemon_test_parts(daemon_test_env):
                 anchored([test]),
                 "-test.v",
             ],
-            data = [_EARLIER_DEPENDENCY_DISPATCH] if name in _READBACK_DEPENDENCY_EARLIER else None,
+            data = _EARLIER_DEPENDENCY_DISPATCH.values() + [
+                "//packages/envoy/scripts:dispatch-build-pins.txt",
+            ] if name in _READBACK_DEPENDENCY_EARLIER else None,
             deadline = 60,
             env = daemon_test_env | {
-                "LEGION_TEST_EARLIER_DEPENDENCY_DISPATCH": "$(rlocationpath %s)" % _EARLIER_DEPENDENCY_DISPATCH,
+                variable: "$(rlocationpath %s)" % build
+                for variable, build in _EARLIER_DEPENDENCY_DISPATCH.items()
             } if name in _READBACK_DEPENDENCY_EARLIER else daemon_test_env,
             images = [],
             services = [
