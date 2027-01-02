@@ -336,7 +336,6 @@ func (w *Writer) repairOne(ctx context.Context, project envoybus.UnexplainedProj
 	var restored access.Restored
 	err := w.DB.InBackground(waiting, store.BackgroundStep{
 		Name: "private-projects", Subject: project.Project, GiveWay: -1, OutsidePlaces: true,
-		Options: pgx.TxOptions{BeginQuery: fmt.Sprintf("begin; set local lock_timeout = %d", (bound - bound/10).Milliseconds())},
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			if wait == 0 {
 				held, err := store.TryLockOwners(ctx, tx, owner)
@@ -356,6 +355,9 @@ func (w *Writer) repairOne(ctx context.Context, project envoybus.UnexplainedProj
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
 			if patience != nil && !patience.Stop() {
 				return errLocked
+			}
+			if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", bound.Milliseconds())); err != nil {
+				return fmt.Errorf("bound the waits for its locks: %w", err)
 			}
 			restored, err = access.RestorePrivate(ctx, tx, w.Events, access.LostPrivacy(project), w.Admins)
 			if err == nil && restored.Did == access.PrivacyRestored {

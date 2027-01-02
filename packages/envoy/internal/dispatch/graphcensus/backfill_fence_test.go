@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -327,6 +328,7 @@ func TestABackfilledBatchWaitsForItsBusyIssueWithNoConnection(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
+			facts.LetRowsDiffer(t, database.Pool)
 			seedPreStoreDocument(t, database, "kept")
 			if _, err := database.Pool.Exec(context.Background(), `
 				insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Written before the store existed.')
