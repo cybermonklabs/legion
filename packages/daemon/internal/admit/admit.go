@@ -2872,7 +2872,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					continue
 				}
 			}
-			if (candidate.Kind != record.LineAnswered || !candidate.Holds) && !a.beginLocalAdmission(ctx) {
+			if false && (candidate.Kind != record.LineAnswered || !candidate.Holds) && !a.beginLocalAdmission(ctx) {
 				moves.pass(candidate, place, record.PassedProviderCapacity)
 				waits.stop(line[at : at+1])
 				continue
