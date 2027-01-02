@@ -89,6 +89,7 @@
 ["TestAPauseLineThatPanicsStillSpendsItsReading"]	300
 ["TestAPlantedPathCannotRedirectCredentials"]	300
 ["TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFiles"]	300
+["TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFilesThroughADescriptor"]	300
 ["TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFilesThroughAnySocket"]	300
 ["TestAProcessHoldsEachRootOnceHoweverManyDescriptorsItHasOnIt"]	300
 ["TestAProcessLivesWhileAnyOfItsThreadsDoes"]	300
@@ -469,6 +470,7 @@
 ["TestTheGuestWatchKeepsANonDumpableAgentsScore"]	300
 ["TestTheHelloNamesTheLaunchersLeakCheckPin"]	300
 ["TestTheKindGuardReadsEveryEntryWithLstat"]	300
+["TestTheLauncherClearsNothingWhileAProcessOfTheLastDockerdHoldsItsLock"]	300
 ["TestTheLauncherEndsADockerdThatNeverAnswersAndStartsAnother"]	300
 ["TestTheLauncherHelloSaysItResumesBySession"]	300
 ["TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp"]	300

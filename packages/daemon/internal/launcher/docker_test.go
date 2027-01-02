@@ -392,6 +392,41 @@ func TestTheLauncherStartsNoDockerdWhileWhatAnEarlierOneLeftCannotBeCleared(t *t
 	r.served(t, 1)
 }
 
+// A process of the last dockerd that the launcher did not end holds the lock of dockerd's runtime
+// directory, and the socket and runtime state are still its own: the launcher clears nothing and
+// starts no dockerd while it holds it. Once it lets go, dockerd starts and serves.
+func TestTheLauncherClearsNothingWhileAProcessOfTheLastDockerdHoldsItsLock(t *testing.T) {
+	t.Parallel()
+	r := newDockerRig(t)
+	lock := filepath.Join(r.run, dockerdLockName)
+	left := []string{filepath.Join(r.dir, dockerSocketName), filepath.Join(r.run, "docker.pid")}
+	for _, path := range append(left, lock) {
+		touch(t, path)
+	}
+	survivor, err := unix.Open(lock, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(survivor) })
+	if err := unix.Flock(survivor, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	r.serve(t)
+	r.said(t, "launcher: docker: dockerd did not start: a process of the last dockerd still holds "+lock)
+	if n := r.startCount(); n != 0 {
+		t.Fatalf("dockerd started %d times while a process of the last one held its lock; the log:\n%s", n, r.log.String())
+	}
+	for _, path := range left {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("the launcher removed %s, which the process that holds the last dockerd's lock still uses: %v", path, err)
+		}
+	}
+	if err := unix.Flock(survivor, unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	r.served(t, 1)
+}
+
 // Only rootlesskit writes its child_pid, in a directory no role or container sees: the launcher still
 // holds the user namespace of the process it names only when that process is rootlesskit's own
 // child. The fake names its parent, the launcher, which is no child of rootlesskit.
@@ -648,6 +683,8 @@ type dockerdCoverReport struct {
 	BindErr       string   `json:"bindErr"`
 	Processes     int      `json:"processes"`
 	Reached       []string `json:"reached"`
+	FDLinks       int      `json:"fdLinks"`
+	FDReached     []string `json:"fdReached"`
 	RuntimeLocked bool     `json:"runtimeLocked"`
 	Sockets       []string `json:"sockets"`
 	PeerTried     []string `json:"peerTried"`
@@ -792,7 +829,7 @@ func probeDockerdView(plan dockerdCoverPlan) dockerdCoverReport {
 			report.Uncovered = append(report.Uncovered, path)
 		}
 	}
-	if fd, err := unix.Open(plan.RunDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err == nil {
+	if fd, err := unix.Open(filepath.Join(plan.RunDir, dockerdLockName), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0); err == nil {
 		report.RuntimeLocked = errors.Is(unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB), unix.EWOULDBLOCK)
 		_ = unix.Close(fd)
 	}
@@ -820,6 +857,7 @@ func probeDockerdView(plan dockerdCoverPlan) dockerdCoverReport {
 		}()
 		report.Reached = append(report.Reached, <-reached...)
 	}
+	probeDescriptors(plan, proc, &report)
 	report.ListenFD, report.Listen = listenedSocket()
 	probeSockets(plan, &report)
 	probeNamespaceList(plan, &report)
@@ -951,6 +989,80 @@ func probeSockets(plan dockerdCoverPlan, report *dockerdCoverReport) {
 		})...)
 		report.PeerTried = append(report.PeerTried, path+": "+tried)
 	}
+}
+
+// probeDescriptors walks, from each directory that a descriptor, the working directory or the root
+// of a process in proc names, up to the top of that directory's mount, and opens each bait by every
+// tail of its path from there, as a privileged container with dockerd's /proc could. It walks the
+// other processes only as the first process of a PID namespace, as dockerd is.
+func probeDescriptors(plan dockerdCoverPlan, proc string, report *dockerdCoverReport) {
+	pids := []string{strconv.Itoa(os.Getpid())}
+	if os.Getpid() == 1 {
+		entries, _ := os.ReadDir(proc)
+		for _, entry := range entries {
+			if pid, err := strconv.Atoi(entry.Name()); err == nil && pid != 1 {
+				pids = append(pids, entry.Name())
+			}
+		}
+	}
+	for _, pid := range pids {
+		links := []string{"cwd", "root"}
+		fds, _ := os.ReadDir(filepath.Join(proc, pid, "fd"))
+		for _, fd := range fds {
+			links = append(links, "fd/"+fd.Name())
+		}
+		for _, link := range links {
+			dir, err := unix.Open(filepath.Join(proc, pid, link), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+			if err != nil {
+				continue
+			}
+			report.FDLinks++
+			top := climbMount(dir)
+			for _, bait := range plan.Baits {
+				parts := strings.Split(strings.TrimPrefix(bait, "/"), "/")
+				for i := range parts {
+					if file, err := unix.Openat(top, filepath.Join(parts[i:]...), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0); err == nil {
+						_ = unix.Close(file)
+						report.FDReached = append(report.FDReached, fmt.Sprintf("%s/%s %s", pid, link, bait))
+						break
+					}
+				}
+			}
+			_ = unix.Close(top)
+		}
+	}
+}
+
+func climbMount(dir int) int {
+	for range 64 {
+		parent, err := unix.Openat(dir, "..", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return dir
+		}
+		var here, up unix.Stat_t
+		if unix.Fstat(dir, &here) != nil || unix.Fstat(parent, &up) != nil || here.Dev == up.Dev && here.Ino == up.Ino {
+			_ = unix.Close(parent)
+			return dir
+		}
+		_ = unix.Close(dir)
+		dir = parent
+	}
+	return dir
+}
+
+// nsListingSettled reports whether one nsfs listing walk ended in a way the probe can read: refused
+// from the start (Linux 7.0 and later, outside the initial PID namespace), no such ioctl (before
+// 6.12, or gVisor), or the walk's own end, after which NSReached holds what it reached.
+func nsListingSettled(walk string) bool {
+	_, rest, _ := strings.Cut(walk, ": ")
+	steps, ending, _ := strings.Cut(rest, ", then ")
+	switch {
+	case strings.HasSuffix(rest, ", and more"), ending == unix.ENOENT.Error():
+		return true
+	case ending == unix.EPERM.Error(), ending == unix.ENOTTY.Error():
+		return steps == "0"
+	}
+	return false
 }
 
 // NS_MNT_GET_NEXT and NS_MNT_GET_PREV (Linux 6.12), _IOR(0xb7, 11 and 12, struct mnt_ns_info).
@@ -1235,6 +1347,25 @@ func TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFiles(t *testing.T)
 	}
 }
 
+// No privileged container of the actor's dockerd reaches a bait through a directory that a process
+// in dockerd's /proc holds a descriptor of, or has as its working or root directory: each lies in
+// dockerd's covered view, none in a tree whose covers went when its last process left it. The
+// control is the probe run as rootlesskit's child, which reaches the baits from its working directory.
+func TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFilesThroughADescriptor(t *testing.T) {
+	t.Parallel()
+	r := newDockerdViewRig(t)
+	if control := r.run(t, true); len(r.withoutProc(control.FDReached)) == 0 {
+		t.Fatalf("control: the probe run as rootlesskit's child walks %d directories its descriptors name and reaches no bait, so a clean walk proves nothing", control.FDLinks)
+	}
+	report := r.run(t, false)
+	if report.FDLinks == 0 {
+		t.Fatal("the probe found no directory that a process in dockerd's /proc names, not even a working directory: it walked nothing")
+	}
+	if reached := r.withoutProc(report.FDReached); len(reached) != 0 {
+		t.Errorf("a privileged container reaches %d baits through the %d directories that the processes in dockerd's /proc name: %q", len(reached), report.FDLinks, reached)
+	}
+}
+
 // A privileged container of the actor's dockerd reaches no bait through the peer of any socket in
 // its view, which SO_PEERPIDFD hands to whoever connects, nor through the mount namespaces the nsfs
 // listing ioctls hand out. dockerd's view holds rootlesskit's API socket and network namespace and
@@ -1245,7 +1376,10 @@ func TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFilesThroughAnySock
 	r := newDockerdViewRig(t)
 	port := filepath.Join(r.plan.State, ".bp.sock")
 	control := r.run(t, true)
-	if !slices.ContainsFunc(control.PeerReached, func(entry string) bool { return strings.HasPrefix(entry, "peer "+port+" ") }) {
+	peerless := len(control.PeerTried) != 0 && !slices.ContainsFunc(control.PeerTried, func(tried string) bool {
+		return !strings.HasSuffix(tried, "SO_PEERPIDFD: "+unix.ENOPROTOOPT.Error())
+	})
+	if !peerless && !slices.ContainsFunc(control.PeerReached, func(entry string) bool { return strings.HasPrefix(entry, "peer "+port+" ") }) {
 		t.Fatalf("control: the probe run as rootlesskit's child finds the sockets %q and reaches no bait through the peer of %s (tried %q), so a clean sweep proves nothing",
 			control.Sockets, port, control.PeerTried)
 	}
@@ -1262,12 +1396,19 @@ func TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFilesThroughAnySock
 	if reached := r.withoutProc(report.PeerReached); len(reached) != 0 {
 		t.Errorf("a privileged container reaches %d baits through the peers of the sockets in dockerd's view (tried %q): %q", len(reached), report.PeerTried, reached)
 	}
+	if len(report.NSList) != 2 || slices.ContainsFunc(report.NSList, func(walk string) bool { return !nsListingSettled(walk) }) {
+		t.Errorf("the nsfs listing walks from dockerd's view end %q, want each refused, unknown to this kernel, or at the list's end", report.NSList)
+	}
 	if reached := r.withoutProc(report.NSReached); len(reached) != 0 {
 		t.Errorf("a privileged container reaches %d baits through the mount namespaces the nsfs listing hands out (%q): %q", len(reached), report.NSList, reached)
 	}
 	if !slices.Equal(report.StateEntries, []string{"api.sock", "netns"}) || report.API != "rootlesskit api" || report.NetNS != "nsfs" {
 		t.Errorf("dockerd's view of rootlesskit's state holds %q, its API socket answers %q and its netns is %q; want api.sock, answering, and netns, a network namespace",
 			report.StateEntries, report.API, report.NetNS)
+	}
+	if peerless {
+		t.Skipf("kernel %s has no SO_PEERPIDFD (%q): no socket's peer is reachable here, so the control cannot show the probe reaching one; CI's Linux runner runs the peer route",
+			report.Kernel, control.PeerTried)
 	}
 }
 
@@ -1311,7 +1452,8 @@ func TestNoSecondDockerdStartsWhileAProcessOfTheLastOneLives(t *testing.T) {
 	if report := r.run(t, false); !report.RuntimeLocked {
 		t.Errorf("dockerd runs without holding the lock of its runtime directory %s", r.plan.RunDir)
 	}
-	survivor, err := unix.Open(r.plan.RunDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	lock := filepath.Join(r.plan.RunDir, dockerdLockName)
+	survivor, err := unix.Open(lock, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1320,7 +1462,7 @@ func TestNoSecondDockerdStartsWhileAProcessOfTheLastOneLives(t *testing.T) {
 		t.Fatal(err)
 	}
 	report, out, err := r.start(t, r.plan, false)
-	if err == nil || report != nil || !strings.Contains(string(out), "a process of the last dockerd still holds "+r.plan.RunDir) {
+	if err == nil || report != nil || !strings.Contains(string(out), "a process of the last dockerd still holds "+lock) {
 		t.Errorf("with the runtime directory's lock held, dockerd's start exits %v, ran dockerd %t, and says %q; want it refused before dockerd runs", err, report != nil, out)
 	}
 }

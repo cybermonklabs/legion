@@ -49,6 +49,8 @@ func containDockerd(RoleCover, string, string) error { return errRoleNamespacesN
 
 func startDockerdInit(string) (int, error) { return 1, errRoleNamespacesNeedLinux }
 
+func dockerRuntimeHeld(string) error { return errRoleNamespacesNeedLinux }
+
 func containWorkspaceRead(RoleCover, string, bool) (string, func(), error) {
 	return "", nil, errRoleNamespacesNeedLinux
 }

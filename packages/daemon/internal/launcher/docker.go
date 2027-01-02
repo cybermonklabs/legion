@@ -63,6 +63,7 @@ const (
 	dockerStateVariable   = "DOCKERD_ROOTLESS_ROOTLESSKIT_STATE_DIR"
 	rootlesskitStateVar   = "ROOTLESSKIT_STATE_DIR"
 	dockerChildPID        = dockerStateDirName + "/child_pid"
+	dockerdLockName       = "dockerd.lock"
 	dockerContextVariable = "DOCKER_CONTEXT"
 	dockerdVariable       = "DOCKERD"
 	dockerChildVariable   = "_DOCKERD_ROOTLESS_CHILD"
@@ -233,6 +234,9 @@ func clearDockerDir(dir string) ([]string, error) {
 
 func runDockerd(ctx context.Context, cfg Config, program, dir string, delay time.Duration, log *roleLog, guard *pidGuard) string {
 	runDir := cfg.dockerRunDir()
+	if err := dockerRuntimeHeld(runDir); err != nil {
+		return fmt.Sprintf("did not start: %v", err)
+	}
 	for _, left := range []string{dir, runDir} {
 		cleared, err := clearDockerDir(left)
 		if err != nil {

@@ -746,6 +746,8 @@ not a role's home, its own `/tmp` or `/var/tmp`, the issue volume's review clone
 Roles and containers see `/var/run/legion/docker` read-only, so none can replace the socket, and no role sees into
 dockerd's runtime directory, `/var/run/legion/dockerd`. A rescue of the issue volume leaves out `/legion/.docker`: it
 does not copy Docker images, volumes or container files.
+The roles of one issue share dockerd, and a role that runs a privileged container sees what every role sends to dockerd.
+A registry login given to dockerd is visible to every role of that issue; give dockerd only logins the whole issue may use.
 `legion.yaml` accepts the image only by digest (`ghcr.io/cybermonklabs/legion-worker@sha256:…`).
 The body of each `legion-v<version>` GitHub release gives the digest of its worker image.
 The run that publishes a test image gives the digest in its summary, and a production run's summary links to the attestation it makes.

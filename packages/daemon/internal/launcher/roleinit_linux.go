@@ -1336,22 +1336,47 @@ func starterLives(fd int) error {
 	}
 }
 
-// lockDockerRuntime takes runDir's lock and leaves its descriptor open across the exec, so that
-// dockerd and every process it starts hold it: the next dockerd starts only once all have ended.
+// lockDockerRuntime takes the lock of runDir's lock file and leaves its descriptor open across the
+// exec, so that dockerd and every process it starts hold it: the next dockerd starts only once all
+// have ended. A directory's descriptor would lead a container that reads dockerd's /proc into the
+// tree this process opened it in, which loses its covers once dockerd's exec leaves it.
 func lockDockerRuntime(runDir string) error {
-	fd, err := unix.Open(runDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	path := filepath.Join(runDir, dockerdLockName)
+	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
 	if err != nil {
-		return fmt.Errorf("lock dockerd's runtime directory %s: %w", runDir, err)
+		return fmt.Errorf("lock dockerd's runtime directory: %w", err)
 	}
 	defer func() { _ = unix.Close(fd) }()
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("lock dockerd's runtime directory: %s is no regular file", path)
+	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			return fmt.Errorf("a process of the last dockerd still holds %s", runDir)
+			return fmt.Errorf("a process of the last dockerd still holds %s", path)
 		}
-		return fmt.Errorf("lock dockerd's runtime directory %s: %w", runDir, err)
+		return fmt.Errorf("lock dockerd's runtime directory %s: %w", path, err)
 	}
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD, dockerdLockFD); err != nil {
-		return fmt.Errorf("lock dockerd's runtime directory %s: %w", runDir, err)
+		return fmt.Errorf("lock dockerd's runtime directory %s: %w", path, err)
+	}
+	return nil
+}
+
+// dockerRuntimeHeld is the launcher's test, before it clears anything, that no process of the last
+// dockerd still holds runDir's lock: its socket and state would be live ones.
+func dockerRuntimeHeld(runDir string) error {
+	path := filepath.Join(runDir, dockerdLockName)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	switch {
+	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ELOOP):
+		return nil
+	case err != nil:
+		return fmt.Errorf("test the lock of dockerd's runtime directory %s: %w", path, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); errors.Is(err, unix.EWOULDBLOCK) {
+		return fmt.Errorf("a process of the last dockerd still holds %s", path)
 	}
 	return nil
 }
