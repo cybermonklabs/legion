@@ -89,9 +89,6 @@ func (s *mergeStateSubscribers) inLog(ctx context.Context, log *store.ListFollow
 	return log.Following(ctx, subjects...)
 }
 
-// mergeStateFollowers joins the two places that say what a session follows: the interest registry, for a
-// session that the listener delivers to, and the lists in the log, for every other one. A session can be in
-// both while it moves.
 type mergeStateFollowers struct {
 	subscribers *mergeStateSubscribers
 	registry    *store.Registry

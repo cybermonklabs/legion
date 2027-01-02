@@ -1003,6 +1003,26 @@ func TestAScanRenewsTheSubscribedBeforeItsWorkOnPushes(t *testing.T) {
 	}
 }
 
+func TestAScanReadsTheFollowersOnceForEveryRepositoryWithANotedPush(t *testing.T) {
+	t.Parallel()
+	bucket := newMemBucket()
+	elsewhere := PullRequest{Owner: "other", Repo: "repo", Number: "9"}
+	subscribers := &countedReads{Followers: staticSubscribers{testPR: {"s1"}, elsewhere: {"s2"}}}
+	listener := listenerOn(bucket, subscribers)
+	for _, p := range []PullRequest{testPR, elsewhere} {
+		seedRecord(t, bucket, Record{PullRequest: p, Base: "main"})
+		answerPushTo(t, listener, p, "main")
+	}
+	before := subscribers.reads
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	requireMarked(t, bucket, map[PullRequest]bool{testPR: true, elsewhere: true})
+	if reads := subscribers.reads - before; reads != 1 {
+		t.Errorf("the scan read the followers %d times, want once for the whole scan", reads)
+	}
+}
+
 func TestAScanCopiesNoConflictThatANotedPushMayHaveCleared(t *testing.T) {
 	t.Parallel()
 	listener, bucket, stream := newTestListener(staticSubscribers{testPR: {"s1", "s2"}})

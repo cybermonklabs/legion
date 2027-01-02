@@ -38,6 +38,8 @@ type Followers interface {
 	Subscriptions() ([]Subscription, error)
 }
 
+type readFollowers func(ctx context.Context, pulls ...PullRequest) (Followers, error)
+
 type Subscription struct {
 	PullRequest
 	Sessions []string
@@ -164,7 +166,7 @@ func (l *Listener) closePushed(ctx context.Context, p PullRequest, base string, 
 	return err
 }
 
-func (l *Listener) basePushed(ctx context.Context, owner, repo string, branches ...string) error {
+func (l *Listener) basePushed(ctx context.Context, read readFollowers, owner, repo string, branches ...string) error {
 	filter := RepositoryKeys(owner, repo)
 	index := l.pushes.Load()
 	var pulls []PullRequest
@@ -190,7 +192,7 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo string, branches 
 	if len(pulls) == 0 {
 		return nil
 	}
-	followers, err := l.Subscribers.Read(ctx, pulls...)
+	followers, err := read(ctx, pulls...)
 	if err != nil {
 		return err
 	}
@@ -292,9 +294,10 @@ func (l *Listener) Scan() error {
 }
 
 func (l *Listener) scanSubscribed(followers Followers, subscriptions []Subscription, recs []Record, notes []pushNote) error {
+	read := func(context.Context, ...PullRequest) (Followers, error) { return followers, nil }
 	recs, err := l.prepareMoves(context.Background(), func() (Followers, error) { return followers, nil }, recs)
 	if err != nil {
-		_, worked := l.workPushes(context.Background(), notes)
+		_, worked := l.workPushes(context.Background(), read, notes)
 		return errors.Join(err, worked)
 	}
 	byTopic := map[string][]PullRequest{}
@@ -315,31 +318,20 @@ func (l *Listener) scanSubscribed(followers Followers, subscriptions []Subscript
 		}
 	}
 	var pulls []PullRequest
-	sessions := map[string][]string{}
-	add := func(p PullRequest, of []string) {
-		pulls = append(pulls, p)
-		sessions[Key(p)] = slices.Concat(sessions[Key(p)], of)
-	}
 	for _, s := range subscriptions {
-		add(s.PullRequest, s.Sessions)
+		pulls = append(pulls, s.PullRequest)
 		if s.TopicOnly {
-			for _, p := range byTopic[strings.ToLower(Topic(s.PullRequest))] {
-				if Topic(p) == Topic(s.PullRequest) {
-					add(p, s.Sessions)
-				} else {
-					add(p, followers.Sessions(p))
-				}
-			}
+			pulls = append(pulls, byTopic[strings.ToLower(Topic(s.PullRequest))]...)
 		}
 	}
 	renewed := onEachKey(pulls, func(p PullRequest) error { return l.scanOne(followers, p) })
 	// A push may have cleared a standing conflict, so its mark comes before the copies.
-	_, worked := l.workPushes(context.Background(), notes)
+	_, worked := l.workPushes(context.Background(), read, notes)
 	copied := onEachKey(pulls, func(p PullRequest) error {
 		if p.TopicOnly {
 			return nil
 		}
-		return l.copyOne(p, sessions[Key(p)])
+		return l.copyOne(p, followers.Sessions(p))
 	})
 	if !followers.Whole() {
 		recs = slices.DeleteFunc(recs, func(r Record) bool { return r.TopicOnly })

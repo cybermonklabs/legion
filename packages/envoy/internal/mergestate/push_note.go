@@ -187,12 +187,12 @@ func (l *Listener) RunPushes(ctx context.Context) {
 // owe a read, and then takes the push out of the notes. It keeps the pushes that it could not finish
 // for its next call.
 func (l *Listener) WorkPushes(ctx context.Context) error {
-	left, err := l.workPushes(ctx, l.noted.take())
+	left, err := l.workPushes(ctx, l.Subscribers.Read, l.noted.take())
 	l.noted.putBack(left)
 	return err
 }
 
-func (l *Listener) workPushes(ctx context.Context, notes []pushNote) (left []pushNote, err error) {
+func (l *Listener) workPushes(ctx context.Context, read readFollowers, notes []pushNote) (left []pushNote, err error) {
 	type repository struct{ owner, repo string }
 	pushed := map[repository][]pushNote{}
 	for _, note := range notes {
@@ -207,7 +207,7 @@ func (l *Listener) workPushes(ctx context.Context, notes []pushNote) (left []pus
 				branches = append(branches, note.Branch)
 			}
 		}
-		err := l.basePushed(ctx, of.owner, of.repo, branches...)
+		err := l.basePushed(ctx, read, of.owner, of.repo, branches...)
 		if err == nil {
 			err = l.endPushes(ctx, notes)
 		}

@@ -36,7 +36,7 @@ func TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession(t *testing.T) 
 				err = listener.headPushed(t.Context(), testPR, "main")
 			case "base":
 				delete(subs, testPR)
-				err = listener.basePushed(context.Background(), testPR.Owner, testPR.Repo, "main")
+				err = listener.basePushed(context.Background(), listener.Subscribers.Read, testPR.Owner, testPR.Repo, "main")
 			case "refresh":
 				listener.Bucket = &retirementRaceBucket{Bucket: bucket, beforeRetire: func() {
 					delete(subs, testPR)
