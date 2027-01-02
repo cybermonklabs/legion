@@ -560,10 +560,6 @@ func pullRequestOf(number string) RowSecurityParent {
 var headPullRequestsOf = secondProjectOf(rowOf("pull_request_heads", `lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
 	or p.number = any(array(select former.number from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.head_sha = t.head_sha)))`))
 
-var treeCheckMembersOf = secondProjectOf(rowOf("pull_request_heads", `lower(p.repo) = lower(t.repo) and p.number = any(array(select
-	case when (member ->> 'number') ~ '^[0-9]{1,18}$' then (member ->> 'number')::bigint end
-	from jsonb_array_elements(case when jsonb_typeof(t.members) = 'array' then t.members else '[]'::jsonb end) member))`))
-
 func secondProjectOf(parent RowSecurityParent) RowSecurityParent {
 	parent.Second = true
 	return parent
@@ -852,7 +848,6 @@ var RowSecurityClasses = RowSecurityList{
 	"doc_ask_block_authors":          {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_checkpoints":                {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"doc_closed_edit_sources":        {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
-	"doc_conditional_edit_queue":     {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_guarded_ranges":             {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_pending_authors":            {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_refused_clients":            {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
@@ -942,7 +937,6 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_bot_pull_request_claims":    {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"merge_bot_staging_left":           {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"merge_bot_tells":                  {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"merge_bot_tree_checks":            {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{headPullRequestsOf, treeCheckMembersOf}, EachTarget: true, Unkeyed: true},
 	"merge_window_events":              {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"merge_window_label_writes":        {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"merge_window_stack_lending":       {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.lower_issue, t.lender_issue)`)}, EachTarget: true, Unkeyed: true},
@@ -1007,7 +1001,6 @@ var RowSecurityClasses = RowSecurityList{
 	"event_recipients_catch_up":            {Class: RowSecurityNone},
 	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. The write adds its own event, and no request reads one", Requests: true},
 	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the kind of its failure", Requests: true},
-	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository"},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person"},
 	"github_repository_generations":        {Class: RowSecurityServer, Holds: "a repository"},
 	"github_repository_visibility":         {Class: RowSecurityServer, Holds: "a repository"},

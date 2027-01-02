@@ -72,7 +72,7 @@ end if;
 `
 
 func contentSQLTables() []string {
-	names := append(slices.Clone(contentRelations), "answer_agreements")
+	names := append(slices.Clone(contentRelations), "answer_agreements", "doc_conditional_edit_queue")
 	for name, table := range droppedTables {
 		if table.Surface == "content" {
 			names = append(names, name)
@@ -340,6 +340,7 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
 var droppedTables = RowSecurityList{
+	"github_read_claims":        {Class: RowSecurityServer, Holds: "a repository", Surface: "content", Activated: true},
 	"project_role_holder_marks": {Class: RowSecurityProject, Placed: projectsOwn, Surface: "content", Activated: true},
 	"search_builtin_ranking":    {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"word_records_cursor":       {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},

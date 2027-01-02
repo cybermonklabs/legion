@@ -192,7 +192,6 @@ const tables = [
   "github_reader_proofs",
   "github_snippet_files",
   "github_snippet_refs",
-  "github_read_claims",
   "pull_request_commit_read_heads",
   "pull_request_link_reads",
   "pull_request_moves_owed",
@@ -294,7 +293,6 @@ const tablesIfPresent = [
   "merge_bot_tells",
   "merge_bot_staging_claims",
   "merge_bot_tree_claims",
-  "merge_bot_tree_checks",
   "merge_bot_stagings",
   "pull_request_commit_read_heads",
 ];

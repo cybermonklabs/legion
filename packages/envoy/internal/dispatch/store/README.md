@@ -405,7 +405,7 @@ So keep the read from the sources for them, with its tests and its time limits.
 A step has begun once its row has a `started_at` that differs from its `done_at`.
 The migration that makes a table can set both to one time, because a new table has no row to fill, and that is no beginning.
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
-The rows of `check_ins`, `embedding_issue_sources`, `project_role_holder_marks` and `search_coverage_issues` have such equal times too: a migration writes the rows of `check_ins` and `project_role_holder_marks`, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
+The rows of `check_ins`, `doc_conditional_edit_queue`, `embedding_issue_sources` and `search_coverage_issues` have such equal times too: a migration writes the rows of `check_ins` and `doc_conditional_edit_queue`, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
 In the first case the migration also ends the table's row there: it sets `started_at` and `done_at` to one time, and inserts the row where there is none.
 A server of the release before still lists the table, and its fill passes over a step at once only where the row has both: with `done_at` alone the first try misses the table, and a server that ends in the pause before the next try leaves the fill stopped.
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.

@@ -114,21 +114,6 @@ func seedModeStagings(t *testing.T, pool *store.Pool) {
 			t.Fatal(err)
 		}
 	}
-	for _, row := range []struct {
-		id, state string
-		check     int64
-	}{
-		{"019404f0-0000-7000-8000-000000000003", "post_intended", 0},
-		{"019404f0-0000-7000-8000-000000000004", "ci_intended", 1},
-	} {
-		_, err := pool.Exec(t.Context(), `insert into merge_bot_tree_checks
-   (repo,id,kind,head_sha,head_ref,base_sha,verdict,state,check_run,conclusion)
-   values ($1,$2::uuid,'merge_group',$2::text,'gh-readonly-queue/main/pr-1-parent',$3,'runs_ci',$4,$5,'success')`,
-			botRepo, row.id, botBaseSHA, row.state, row.check)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 func controlModeRecorder(t *testing.T, g *recordingGitHub) {

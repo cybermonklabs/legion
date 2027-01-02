@@ -25,15 +25,14 @@ func (c endsInTheFillsPause) Sleep(ctx context.Context, d time.Duration) error {
 	return c.Clock.Sleep(ctx, d)
 }
 
-// TestAnEarlierReleasesKeyFillPassesOverTheDroppedMarks runs the step that a release before the drop still has for
-// project_role_holder_marks, in a server that ends in the pause after a try that missed the table. The control is the row
+// TestAnEarlierReleasesKeyFillPassesOverTheDroppedQueue runs the step that a release before the drop still has for
+// doc_conditional_edit_queue, in a server that ends in the pause after a try that missed the table. The control is the row
 // with done_at alone: the first try misses the table, and the fill stays stopped.
-func TestAnEarlierReleasesKeyFillPassesOverTheDroppedMarks(t *testing.T) {
+func TestAnEarlierReleasesKeyFillPassesOverTheDroppedQueue(t *testing.T) {
 	t.Parallel()
-	const table = "project_role_holder_marks"
+	const table = "doc_conditional_edit_queue"
 	database := openTestStore(t)
-	classes := cloneRowSecurityClasses(RowSecurityClasses)
-	classes[table] = droppedTables[table]
+	classes := withEditQueue(RowSecurityClasses)
 	steps := slices.DeleteFunc(classes.keyFills(), func(fill keyFill) bool { return fill.table != table })
 	if len(steps) != 1 {
 		t.Fatalf("the earlier release's fill has %d steps over %s, want 1", len(steps), table)
