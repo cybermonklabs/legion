@@ -52,14 +52,21 @@ test("the owner-authenticated hand-back packet retains the last eligible microse
     const url = new URL(path, "http://fixture.invalid");
     if (cut !== undefined) expect(url.searchParams.get("as_of")).toBe(cut);
     switch (url.pathname) {
-      case `/api/v1/asks/${askId}`:
-        return { ask: row };
-      case `/api/v2/issues/${issue}/events`:
+      case `/api/v2/asks/${askId}`:
+        if (cut !== undefined) expect(cut).toBe(renewed);
+        return row;
+      case "/api/v2/events":
+        expect(url.searchParams.get("issue")).toBe(issue);
+        expect(url.searchParams.get("sort")).toBe("-id");
+        expect(url.searchParams.get("types")).toBe(
+          "ask.opened,ask.handed_back,ask.edited,ask.asked_of"
+        );
+        if (cut !== undefined) expect(cut).toBe(renewed);
         return {
-          total: 2,
+          next: null,
           items: [
-            { type: "ask.handed_back", seq: 42, created_at: renewed, payload: row },
-            { type: "ask.opened", seq: 41, created_at: initial, payload: row },
+            { id: 42, type: "ask.handed_back", seq: 42, created_at: renewed, payload: row },
+            { id: 41, type: "ask.opened", seq: 41, created_at: initial, payload: row },
           ],
         };
       case `/api/v1/issues/${issue}`:

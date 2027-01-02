@@ -171,6 +171,7 @@ test.each([
         issue_key: "PROBE-1",
         created_at: start,
         edited_at: start,
+        last_reply: null,
       };
       let cutFailure: unknown;
       const interrupted = await wake
@@ -186,15 +187,20 @@ test.each([
               fromEvent: async () => null,
               waiting: () =>
                 readDispatchInbox(
-                  async () => {
+                  async (_config, path) => {
+                    expect(path).toBe("/api/v2/asks?state=open&waiting_on=me&limit=200");
                     reads++;
                     clock = received;
                     if (!partial) throw new Error(cause);
-                    return [{ ...row, created_at: null }, row];
+                    return {
+                      items: [{ ...row, created_at: null }, row],
+                      total: 2,
+                      limit: 200,
+                      offset: 0,
+                    };
                   },
                   { config },
-                  "question",
-                  true
+                  "question"
                 ),
             },
           ],
@@ -223,19 +229,22 @@ test.each([
           return undefined;
         });
 
+      const sourceFailure = partial
+        ? cause
+        : `/api/v2/asks?state=open&waiting_on=me&limit=200: ${cause}`;
       const notice = {
         type: "source_unreadable",
         kind: "questions",
         at: received,
-        sourceFailure: cause,
-        message: `The questions waiting_read read failed: ${cause}`,
+        sourceFailure,
+        message: `The questions waiting_read read failed: ${sourceFailure}`,
       };
       const otherLedger = fixture({ ...config, ledger: "dispatch://OTHER" });
       const isolated = await otherLedger.execute(next);
       expect(otherLedger.delivered).toEqual([]);
       expect(isolated.work).toEqual([]);
 
-      const originalKey = `source_unreadable:${at}:${cause}`;
+      const originalKey = `source_unreadable:${at}:${sourceFailure}`;
       let beforeReplay: Array<{ failure?: ProxyFailure }> = [];
       let deliveredBeforeReplay = -1;
       const recovered = await wake.execute(next, {

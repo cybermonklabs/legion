@@ -163,24 +163,24 @@ function projectDocumentFixture({ missingReceipt = false, editDuringRead = false
       if (missingReceipt) return undefined;
     }
     switch (pathname) {
-      case `/api/v1/asks/${ask}`:
+      case `/api/v2/asks/${ask}`:
+        expect(searchParams.get("as_of")).toBe(asOf ?? null);
+        if (asOf !== undefined) expect(asOf).toBe(at);
         return {
-          ask: {
-            id: ask,
-            artifact_id: artifact,
-            issue_key: null,
-            kind: "question",
-            created_at: at,
-            ...(moved && { edited_at: "2026-04-01T01:10:00Z" }),
-            question: "Publish the project notes?\nRecommendation: withhold",
-            options: [
-              {
-                label: asOf === at ? "Publish the dated notes" : "Unrelated current option",
-                description: asOf === at ? "Use the preserved original." : "Current description.",
-              },
-            ],
-            author: { id: "writer" },
-          },
+          id: ask,
+          artifact_id: artifact,
+          issue_key: null,
+          kind: "question",
+          created_at: at,
+          ...(moved && { edited_at: "2026-04-01T01:10:00Z" }),
+          question: "Publish the project notes?\nRecommendation: withhold",
+          options: [
+            {
+              label: asOf === at ? "Publish the dated notes" : "Unrelated current option",
+              description: asOf === at ? "Use the preserved original." : "Current description.",
+            },
+          ],
+          author: { id: "writer" },
         };
       case documentPath:
         return {
@@ -235,7 +235,7 @@ test("prepares a project-document question from the scoped row and its document 
   const facts = await readFile(join(dir, "facts.json"), "utf8");
   const argument = await readFile(join(dir, "argument.json"), "utf8");
   expect(paths).toContain(commentsPath);
-  expect(paths).toContain(`/api/v1/asks/${ask}?as_of=${encodeURIComponent(at)}`);
+  expect(paths).toContain(`/api/v2/asks/${ask}?as_of=${encodeURIComponent(at)}`);
   expect(paths).toContain(`${documentPath}?as_of=${encodeURIComponent(cutoff)}`);
   expect(paths).toContain(`${commentsPath}?as_of=${encodeURIComponent(cutoff)}`);
   expect(verifiedCuts).toEqual([documentPath, `${documentPath}/versions/2`, commentsPath]);
@@ -298,7 +298,7 @@ test("seals an unreadable packet for the queued revision when the closing read s
 test("seals the exact queued approval when its opening read stays unavailable", async () => {
   const id = "843b4aec-2804-42a5-9459-c60603000001";
   const artifact = "843b4aec-2804-42a5-9459-c60603000003";
-  const path = `/api/v1/asks/${id}`;
+  const path = `/api/v2/asks/${id}`;
   const work = {
     kind: "approvals",
     item: `dispatch://OUTAGE-1/ask/${id}`,
@@ -362,7 +362,8 @@ test.each([
   const arrival = "2026-04-01T01:00:00.000002Z";
   const document = { artifact_id: artifact, name: "notes.md", version: 2, requested_version: 2 };
   const approval = kind === "approval";
-  const path = `/api/v1/asks/${id}`;
+  const path = `/api/v2/asks/${id}`;
+  const events = `/api/v2/events?issue=${issue}&sort=-id&types=ask.opened%2Cask.handed_back%2Cask.edited%2Cask.asked_of`;
   const work = {
     kind: approval ? "approvals" : "questions",
     item: `dispatch://${issue}/ask/${id}`,
@@ -381,25 +382,32 @@ test.each([
   const read = async (_config: ProxyConfig, request: string, cut?: string) => {
     reads.push(request);
     const { pathname, searchParams } = new URL(request, "http://fixture");
-    expect(pathname).toBe(path);
     if (cut !== undefined) {
       expect(cut).toBe(arrival);
       expect(searchParams.get("as_of")).toBe(arrival);
     }
-    return {
-      ask: {
-        id,
-        issue_key: issue,
-        kind,
-        state: "open",
-        created_at: opened,
-        edited_at: approval ? null : arrival,
-        question: cut === undefined ? "Unrelated current wording." : wording,
-        options: [{ id: "option", label: "Other text", description: "An unrelated option." }],
-        ...(approval && { approval: { ...document, documents: [document] } }),
-      },
-      ...(approval && { approval_requested_at: arrival, approval_request_seq: 42 }),
+    const row = {
+      id,
+      issue_key: issue,
+      kind,
+      state: "open",
+      created_at: opened,
+      edited_at: approval ? null : arrival,
+      question: cut === undefined ? "Unrelated current wording." : wording,
+      options: [{ id: "option", label: "Other text", description: "An unrelated option." }],
+      ...(approval && { approval: { ...document, documents: [document] } }),
     };
+    if (approval && pathname === "/api/v2/events") {
+      expect(request).toBe(
+        cut === undefined ? events : `${events}&as_of=${encodeURIComponent(cut)}`
+      );
+      return {
+        items: [{ id: 42, type: "ask.handed_back", seq: 42, created_at: arrival, payload: row }],
+        next: null,
+      };
+    }
+    expect(pathname).toBe(path);
+    return row;
   };
   const packet = await prepareDispatchPackets(work, config, read);
   try {
@@ -439,13 +447,20 @@ test.each([
     });
     expect(JSON.stringify(initial) + argument).not.toContain("Unrelated current wording.");
     expect(JSON.stringify(initial) + argument).not.toContain("An unrelated option.");
-    expect(reads).toEqual([path, `${path}?as_of=${encodeURIComponent(arrival)}`]);
+    const datedAsk = `${path}?as_of=${encodeURIComponent(arrival)}`;
+    expect(reads).toEqual(
+      approval
+        ? [path, events, datedAsk, `${events}&as_of=${encodeURIComponent(arrival)}`]
+        : [path, datedAsk]
+    );
   } finally {
     await rm(packet, { recursive: true, force: true });
   }
 });
 
-function renewedApprovalFixture(mode: "stable" | "move" | "dated-old" | "partial" = "stable") {
+function renewedApprovalFixture(
+  mode: "stable" | "move" | "dated-old" | "partial" | "missing-history" = "stable"
+) {
   const issue = "EXAMPLE-12";
   const id = "843b4aec-2804-42a5-9459-c60603000001";
   const artifact = "843b4aec-2804-42a5-9459-c60603000003";
@@ -469,14 +484,33 @@ function renewedApprovalFixture(mode: "stable" | "move" | "dated-old" | "partial
     path: `fixture:${crypto.randomUUID()}`,
     owner: { email: "owner@example.com" },
   } as ProxyConfig;
+  const row = {
+    id,
+    issue_key: issue,
+    kind: "approval",
+    state: "open",
+    created_at: opened,
+    question: "Approve the unchanged notes?",
+    approval: { ...document, documents: [document] },
+  };
+  const eventCuts: (string | undefined)[] = [];
   let liveReads = 0;
   const read = async (_config: ProxyConfig, path: string, cut?: string) => {
     const { pathname, searchParams } = new URL(path, "http://fixture");
     if (cut !== undefined) expect(searchParams.get("as_of")).toBe(cut);
     switch (pathname) {
-      case `/api/v1/asks/${id}`: {
+      case `/api/v2/asks/${id}`:
         if (cut === undefined) liveReads++;
         else expect(cut).toBe(renewed);
+        return row;
+      case "/api/v2/events": {
+        expect(searchParams.get("issue")).toBe(issue);
+        expect(searchParams.get("sort")).toBe("-id");
+        expect(searchParams.get("types")).toBe(
+          "ask.opened,ask.handed_back,ask.edited,ask.asked_of"
+        );
+        eventCuts.push(cut);
+        if (mode === "missing-history") return { items: [], next: null };
         const sequence = cut
           ? mode === "dated-old"
             ? 41
@@ -485,21 +519,18 @@ function renewedApprovalFixture(mode: "stable" | "move" | "dated-old" | "partial
             ? 43
             : 42;
         return {
-          ask: {
-            id,
-            issue_key: issue,
-            kind: "approval",
-            state: "open",
-            created_at: opened,
-            question: "Approve the unchanged notes?",
-            approval: { ...document, documents: [document] },
-          },
-          approval_requested_at: renewed,
-          ...(mode === "partial" ? {} : { approval_request_seq: sequence }),
+          items: [
+            {
+              id: sequence,
+              type: "ask.handed_back",
+              created_at: renewed,
+              payload: row,
+              ...(mode === "partial" ? {} : { seq: sequence }),
+            },
+          ],
+          next: null,
         };
       }
-      case `/api/v2/issues/${issue}/events`:
-        throw new Error("Scoped approval history is unavailable");
       case `/api/v1/issues/${issue}`:
         return { key: issue, title: "The notes" };
       case `/api/v1/issues/${issue}/comments`:
@@ -510,11 +541,11 @@ function renewedApprovalFixture(mode: "stable" | "move" | "dated-old" | "partial
         throw new Error(`Unexpected read ${path}`);
     }
   };
-  return { work, config, read, opened, renewed, readCount: () => liveReads };
+  return { work, config, read, opened, renewed, eventCuts, readCount: () => liveReads };
 }
 
-test("binds a renewed approval to its projected request when scoped event history is missing", async () => {
-  const { work, config, read, opened, renewed, readCount } = renewedApprovalFixture();
+test("binds a renewed approval to the scoped request event for the same document version", async () => {
+  const { work, config, read, opened, renewed, eventCuts, readCount } = renewedApprovalFixture();
   const packet = await prepareDispatchPackets(work, config, read);
   try {
     const facts = JSON.parse(await readFile(join(packet, "facts.json"), "utf8"));
@@ -526,6 +557,7 @@ test("binds a renewed approval to its projected request when scoped event histor
     });
     expect(facts.facts.cannotRead).toBeUndefined();
     expect(readCount()).toBe(2);
+    expect(eventCuts).toEqual([undefined, renewed, undefined]);
   } finally {
     await rm(packet, { recursive: true, force: true });
   }
@@ -534,9 +566,10 @@ test("binds a renewed approval to its projected request when scoped event histor
 test.each([
   ["move", "revision moved"],
   ["dated-old", "does not bind"],
-  ["partial", "invalid approval request binding"],
+  ["partial", "approval request event sequence is unreadable"],
+  ["missing-history", "no approval request event for the named document versions"],
 ] as const)(
-  "seals the queued approval when Dispatch returns an invalid %s projection",
+  "seals the queued approval when its scoped request evidence is %s",
   async (mode, reason) => {
     const { work, config, read, opened } = renewedApprovalFixture(mode);
     await expectUnreadablePacket(prepareDispatchPackets(work, config, read), work, opened, reason);

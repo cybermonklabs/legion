@@ -99,7 +99,7 @@ for (const { kind, renewal, binding, revision } of cases) {
   });
 }
 
-const askPath = "/api/v1/asks/01222222-1111-4222-8333-444444444444";
+const askPath = "/api/v2/asks/01222222-1111-4222-8333-444444444444";
 const issuePath = "/api/v1/issues/LAB-42";
 
 test.each([

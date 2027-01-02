@@ -30,6 +30,7 @@ export interface WakeEntry extends WakeFields {
   arrived?: unknown;
   revision_arrived?: unknown;
   request_seq?: unknown;
+  last_reply_at?: unknown;
   source_observed_at?: unknown;
 }
 

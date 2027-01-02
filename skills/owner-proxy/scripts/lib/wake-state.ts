@@ -1,6 +1,6 @@
 import type { JsonValue, SourceItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
-import { compareDispatchRequests } from "./judge-request.ts";
+import { compareDispatchReplies, compareDispatchRequests, requestMicros } from "./judge-request.ts";
 import { ordered } from "./ledger-order.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 import { sourceReadAlreadyReported } from "./wake-read-observations.ts";
@@ -60,6 +60,8 @@ const ITEM_STATES = new Set([
   "owner_answer",
 ]);
 
+const JUDGE_CONTINUATIONS = new Set(["judging", "verdict_before", "retry", "verdict", "cancelled"]);
+
 export class WakeState {
   readonly records: WakeEntry[];
   readonly latest = new Map<string, WakeEntry>();
@@ -109,7 +111,9 @@ export class WakeState {
         (typeof found.project === "string" &&
           typeof entry.project === "string" &&
           found.project !== entry.project) ||
-        compareDispatchRequests(entry, found) < 0)
+        compareDispatchRequests(entry, found) < 0 ||
+        (JUDGE_CONTINUATIONS.has(entry.type) &&
+          compareDispatchReplies(entry.last_reply_at, found.last_reply_at) < 0))
     )
       return;
     this.latest.set(key, entry);
@@ -153,12 +157,17 @@ export class WakeState {
       item,
       existing?.revision_arrived !== undefined ? existing : (found ?? existing ?? {})
     );
-    if (requestOrder < 0) return;
+    const replyOrder =
+      item.last_reply_at === undefined
+        ? 0
+        : compareDispatchReplies(item.last_reply_at, found?.last_reply_at);
+    if (requestOrder < 0 || replyOrder < 0) return;
     const alreadyFound =
       existing?.revision !== undefined &&
       (!scope.allowsWork || existing.project === item.project) &&
       stableRevision(existing.revision as JsonValue) === stableRevision(item.revision) &&
-      requestOrder === 0;
+      requestOrder === 0 &&
+      replyOrder === 0;
     if (alreadyFound && existing.type !== "found") return;
     const gainedRequestBinding =
       alreadyFound &&
@@ -211,6 +220,7 @@ export class WakeState {
       key,
       stableRevision(item.revision),
       ...(item.revision_arrived ? [item.revision_arrived, item.request_seq] : []),
+      ...(item.last_reply_at == null ? [] : [requestMicros(item.last_reply_at)?.toString()]),
     ]);
     if (
       !alreadyFound &&
@@ -238,6 +248,7 @@ export class WakeState {
       revision_arrived:
         item.revision_arrived ?? (alreadyFound ? existing?.revision_arrived : undefined),
       request_seq: item.request_seq ?? (alreadyFound ? existing?.request_seq : undefined),
+      last_reply_at: item.last_reply_at === undefined ? found?.last_reply_at : item.last_reply_at,
       observed_at,
       ...(sourceObservedAt !== undefined && { source_observed_at: sourceObservedAt }),
       observation_source,

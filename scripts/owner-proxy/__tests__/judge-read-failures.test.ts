@@ -10,7 +10,12 @@ import {
 import { runInPrivateJudgeWorker } from "./fixtures/private-judge-environment.ts";
 
 test("exposes the HTTP status before a required read reaches its retry limit", () => {
-  const path = "/api/v1/asks/fixture";
+  const body = {
+    id: "01222222-1111-4222-8333-444444444440",
+    issue_key: "FIXTURE-1",
+    kind: "question",
+  };
+  const path = `/api/v2/asks/${body.id}`;
   for (const status of [400, 409, 422]) {
     const read = () => requireDispatchReadAnswer(path, { status, body: {} });
     expect(read).toThrow(JudgeReadHttpFailure);
@@ -20,7 +25,7 @@ test("exposes the HTTP status before a required read reaches its retry limit", (
       expect(error).toMatchObject({ status });
     }
   }
-  expect(requireDispatchReadAnswer(path, { status: 200, body: [] })).toEqual([]);
+  expect(requireDispatchReadAnswer(path, { status: 200, body })).toEqual(body);
 });
 
 const modulePath = new URL(
@@ -155,11 +160,11 @@ test("measures persistent failed reads across processes and clears only the answ
       failed,
       { outcome: "persistent", read: facts, first: at(37), last: at(67) },
     ]);
-    const unrelated = "/api/v1/asks/other";
-    const overlapping = "/api/v1/asks/overlap";
-    const unavailable = "/api/v1/asks/gone";
-    const answeredWithoutFact = "/api/v1/asks/no-wording";
-    const denied = "/api/v1/asks/denied";
+    const unrelated = "/api/v2/asks/01222222-1111-4222-8333-444444444441";
+    const overlapping = "/api/v2/asks/01222222-1111-4222-8333-444444444442";
+    const unavailable = "/api/v2/asks/01222222-1111-4222-8333-444444444443";
+    const answeredWithoutFact = "/api/v2/asks/01222222-1111-4222-8333-444444444444";
+    const denied = "/api/v2/asks/01222222-1111-4222-8333-444444444445";
     const deniedStatuses = [400, 401, 403, 408, 409, 422, 429, 502];
     const results = await Promise.allSettled([
       run({ ...attempt(1, unrelated), local: true }, attempt(40, unrelated)),

@@ -21,7 +21,7 @@ import { prepareDispatchPackets } from "../../../../skills/owner-proxy/scripts/l
 
 const askId = "01222222-1111-4222-8333-444444444444";
 const otherAskId = "01222222-1111-4222-8333-999999999999";
-const askPath = `/api/v1/asks/${askId}`;
+const askPath = `/api/v2/asks/${askId}`;
 const issue = "LAB-42";
 const document = {
   artifact_id: "01222222-1111-4222-8333-555555555555",
@@ -113,7 +113,7 @@ export async function runResumeProbe(
       join(workingDirectory, "dispatch"),
       `#!/bin/sh
 [ "$*" = 'api --path ${askPath}' ] || exit 92
-printf '%s\\n' '${JSON.stringify({ ask: { ...row, edited_at: renewed } })}'
+printf '%s\\n' '${JSON.stringify({ ...row, edited_at: renewed })}'
 `,
       { mode: 0o700 }
     );
@@ -123,9 +123,9 @@ printf '%s\\n' '${JSON.stringify({ ask: { ...row, edited_at: renewed } })}'
       const wrongCutoff = packetFault === "missing-cutoff";
       const body = wrongCutoff ? { key: issue, title: "A fact at the wrong time" } : { key: issue };
       output = `printf '%s\\n' '${JSON.stringify(body)}'
-printf '%s\\n' 'Left out at ${wrongCutoff ? created : cutoff}: fixture' >&2`;
+printf '%s\\n' 'Left out at ${wrongCutoff ? created : cutoff}: nothing' >&2`;
     } else if (packetFault === "different-item") {
-      output = `printf '%s\\n' '${JSON.stringify({ ask: { ...row, id: otherAskId } })}'`;
+      output = `printf '%s\\n' '${JSON.stringify({ ...row, id: otherAskId })}'`;
     } else if (packetFault === "missing-grant") {
       output = `printf '%s\\n' 'The fixture read credential has no live grant' >&2
 exit 1`;
@@ -158,7 +158,7 @@ ${output}
       throw new Error(`Request lost its owner or evidence cutoff: ${path}`);
     if (refreshing && packetFault && path === faultPath)
       return readAsDispatchOwner(readConfig, path, cut);
-    const initial = { type: "ask.opened", seq: 41, created_at: created, payload: row };
+    const initial = { id: 41, type: "ask.opened", seq: 41, created_at: created, payload: row };
     switch (url.pathname) {
       case askPath:
         if (readFails) throw new Error("Dispatch answered 503 for the ask");
@@ -166,14 +166,23 @@ ${output}
           if (openedForMissingFact) throw new Error("The closing ask read returned no response");
           openedForMissingFact = true;
         }
-        return { ask: { ...row, asked_of_at: !approval && newRequest ? renewed : null } };
-      case `/api/v1/asks/${otherAskId}`:
-        return { ask: { ...row, id: otherAskId } };
-      case `/api/v2/issues/${issue}/events`:
-        if (url.searchParams.get("sort") !== "-seq") throw new Error("Events must be newest first");
-        return newRequest
-          ? { total: 2, items: [{ ...initial, type: "ask.handed_back", seq: 42 }, initial] }
-          : { total: 1, items: [initial] };
+        return { ...row, asked_of_at: !approval && newRequest ? renewed : null };
+      case `/api/v2/asks/${otherAskId}`:
+        return { ...row, id: otherAskId };
+      case "/api/v2/events":
+        if (
+          !approval ||
+          url.searchParams.get("issue") !== issue ||
+          url.searchParams.get("sort") !== "-id" ||
+          url.searchParams.get("types") !== "ask.opened,ask.handed_back,ask.edited,ask.asked_of"
+        )
+          throw new Error(`Unexpected approval event scope: ${path}`);
+        return {
+          items: newRequest
+            ? [{ ...initial, id: 42, type: "ask.handed_back", seq: 42 }, initial]
+            : [initial],
+          next: null,
+        };
       case `/api/v1/issues/${issue}`:
         return { key: issue, title: "An existing plan", resolved_repo: null };
       case `/api/v1/issues/${issue}/comments`:

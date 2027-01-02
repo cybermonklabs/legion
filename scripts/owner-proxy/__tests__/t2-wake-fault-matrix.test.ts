@@ -22,6 +22,13 @@ const first = "da5d83c6-9b21-4bde-9429-1d4c9310d66a";
 const second = "6fbb626c-76ed-41fb-910f-7f6101deb014";
 const closed = "2eb94cf0-6679-4cae-8a75-d8e9416c1626";
 const artifact = "2fb238d2-41c1-4bdb-ad0c-c44cbc8e1624";
+const approvalDocument = {
+  artifact_id: artifact,
+  name: "spec.md",
+  version: 2,
+  requested_version: 2,
+};
+const inboxPath = "/api/v2/asks?state=open&waiting_on=me&limit=200&project=PROBE";
 const owner = { email: "owner@example.org", github: "owner" };
 const ref = (id: string) => `dispatch://PROBE-1/ask/${id}`;
 const scope: SourceScope = {
@@ -31,7 +38,8 @@ const scope: SourceScope = {
 };
 
 const faultNames = ["503", "malformed", "lost response", "at deadline"] as const;
-type Operation = "waiting" | "full" | "gap" | "event index" | "event detail";
+type InboxOperation = "waiting" | "full" | "gap";
+type Operation = InboxOperation | "event index" | "event detail";
 type WireKind = "approval" | "question";
 const discovery = {
   waiting: "waiting_read",
@@ -41,7 +49,7 @@ const discovery = {
   "event detail": "event",
 } as const;
 
-function inboxKeys(id: string, kind: WireKind) {
+function fullAsk(id: string, kind: WireKind) {
   return {
     id,
     kind,
@@ -51,29 +59,37 @@ function inboxKeys(id: string, kind: WireKind) {
     created_at: at,
     edited_at: at,
     revision: 2,
+    state: "open",
+    waiting_on: "human",
+    question: "Fixture ask",
     ...(kind === "approval" && {
-      approval: {
-        artifact_id: artifact,
-        version: 2,
-        documents: [{ artifact_id: artifact, version: 2 }],
-      },
+      approval: { ...approvalDocument, documents: [approvalDocument] },
     }),
   };
 }
 
-function fullAsk(id: string, kind: WireKind) {
-  return { ...inboxKeys(id, kind), state: "open", waiting_on: "human", question: "Fixture ask" };
+function inboxPage(items: readonly unknown[]) {
+  return { items, total: items.length, limit: 200, offset: 0 };
 }
 
 function eventRow(id: number, kind: WireKind, project = "PROBE") {
-  return { id, kind, project, type: id === 1011 ? "ask.answered" : "ask.opened" };
+  return {
+    id,
+    project,
+    type: id === 1011 ? "ask.answered" : "ask.opened",
+    created_at: at,
+    payload: { kind },
+  };
+}
+
+function eventPage(items: readonly unknown[], next: string | null = null) {
+  return { items, next };
 }
 
 function eventDetail(id: number, kind: WireKind) {
   const item = id === 11 ? first : id === 12 ? second : closed;
   return {
     ...eventRow(id, kind),
-    created_at: at,
     ...(id === 1011 && { actor: { kind: "user", id: owner.email } }),
     payload: {
       ...fullAsk(item, kind),
@@ -101,7 +117,7 @@ function faultResponse(fault: Fault, body: unknown): MatrixResponse | null {
 async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fault) {
   const isEvent = operation === "event index" || operation === "event detail";
   const otherKind = kind === "approval" ? "question" : "approval";
-  const query = {
+  const detailQuery = {
     assignee: "me",
     kind: kind === "approval" ? "approval" : "ask",
     project: "PROBE",
@@ -122,11 +138,12 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
   const unexpected: string[] = [];
   const inFlight = new Set<Promise<unknown>>();
   const faultHits: string[] = [];
-  let traces = { inbox: [] as Operation[], index: [] as number[], detail: [] as number[] };
+  let traces = { inbox: [] as InboxOperation[], index: [] as number[], detail: [] as number[] };
   let elapsed = 0;
   let recovering = false;
   let cutRead: string | undefined;
   let offeredGap = false;
+  let inboxOperation: InboxOperation | undefined;
   const server = await matrixServer((request) => {
     const path = request.url ?? "";
     const url = new URL(path, "http://127.0.0.1");
@@ -141,45 +158,45 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
       return faultResponse(fault, fault === "malformed" ? malformed : body);
     };
     if (request.method !== "GET") return reject();
-    if (url.pathname === "/api/v1/inbox") {
-      const inboxQuery = { ...query, waiting_on: "human", confirm_empty: "true" };
-      let route: Operation;
-      if (hasQuery(url, { ...inboxQuery, view: "keys" })) {
-        route = traces.inbox.includes("waiting") ? "gap" : "waiting";
-        if (
-          route === "gap" &&
-          (operation !== "gap" || !offeredGap || traces.inbox.includes("gap"))
-        ) {
-          return reject();
-        }
-      } else if (hasQuery(url, inboxQuery)) route = "full";
-      else return reject();
+    if (path === inboxPath) {
+      const route = inboxOperation;
+      inboxOperation = undefined;
+      if (
+        !route ||
+        (route === "gap" && (operation !== "gap" || !offeredGap || traces.inbox.includes("gap")))
+      ) {
+        return reject();
+      }
       traces.inbox.push(route);
       if (route !== operation || (recovering && route === "gap" && fault === "at deadline")) {
-        return { body: { status: "none_waiting" } };
+        return { body: inboxPage([]) };
       }
-      const row = route === "full" ? fullAsk : inboxKeys;
-      const rows = [row(first, kind), row(second, kind)];
-      if (recovering && fault === "malformed") return { body: rows.slice(0, 1) };
-      return reply(route, rows, [{ ...rows[0], created_at: null }, rows[1]]);
+      const rows = [first, second].map((id) => ({ ...fullAsk(id, kind), last_reply: null }));
+      if (recovering && fault === "malformed") return { body: inboxPage(rows.slice(0, 1)) };
+      return reply(route, inboxPage(rows), inboxPage([{ ...rows[0], created_at: null }, rows[1]]));
     }
-    if (url.pathname === "/api/v1/events/log") {
+    if (url.pathname === "/api/v2/events") {
       const after = url.searchParams.get("after");
-      if (!after || !hasQuery(url, { view: "ids", after, limit: "1000" })) return reject();
+      if (!after || path !== `/api/v2/events?after=${after}&limit=1000`) return reject();
       const cursor = Number(after);
       traces.index.push(cursor);
       if (operation === "gap") {
         const marker = recovering ? 14 : 12;
         offeredGap = cursor < marker;
-        return { body: offeredGap ? [eventRow(marker, otherKind)] : [] };
+        return { body: eventPage(offeredGap ? [eventRow(marker, otherKind)] : []) };
       }
-      if (!isEvent) return { body: [] };
+      if (!isEvent) return { body: eventPage([]) };
       const rows = index.filter(({ id }) => id > cursor).slice(0, 1000);
-      if (cursor !== 10) return { body: rows };
-      return reply("event index", rows, [{ ...rows[0], type: null }, ...rows.slice(1)]);
+      if (cursor !== 10) return { body: eventPage(rows) };
+      const nextPage = "/api/v2/events?after=1010&limit=1000";
+      return reply(
+        "event index",
+        eventPage(rows, nextPage),
+        eventPage([{ ...rows[0], type: null }, ...rows.slice(1)], nextPage)
+      );
     }
     const event = /^\/api\/v2\/events\/(11|12|1011)$/.exec(url.pathname);
-    if (!isEvent || !event || !hasQuery(url, query)) return reject();
+    if (!isEvent || !event || !hasQuery(url, detailQuery)) return reject();
     const id = Number(event[1]);
     traces.detail.push(id);
     const detail = eventDetail(id, kind);
@@ -202,6 +219,7 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
   const source = createDispatchKindSources(read)[kind === "approval" ? 0 : 1];
   function execute() {
     const now = recovering ? next : at;
+    let waitingReads = 0;
     const runtime: WakeRuntime = {
       monotonicNow: () => elapsed,
       deadlineMs,
@@ -211,8 +229,14 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
         {
           kind: source.kind,
           mode: () => "shadow",
-          waiting: () => source.readWaiting(scope),
-          full: () => source.readFull(scope),
+          waiting: () => {
+            inboxOperation = waitingReads++ === 0 ? "waiting" : "gap";
+            return source.readWaiting(scope);
+          },
+          full: () => {
+            inboxOperation = "full";
+            return source.readFull(scope);
+          },
           fromEvent: (row) => source.fromEvents?.(row, scope) ?? Promise.resolve(null),
         },
       ],
@@ -244,7 +268,7 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
     return runWake(runtime);
   }
 
-  const expectedInbox: Operation[] =
+  const expectedInbox: InboxOperation[] =
     operation === "gap"
       ? ["waiting", "gap"]
       : operation === "full"

@@ -47,6 +47,7 @@ export interface SourceItem {
   arrived: string | null;
   revision_arrived?: string;
   request_seq?: number;
+  last_reply_at?: string | null;
   observed_at?: string;
   source_observed_at?: string;
   observation_source?: string;
@@ -139,6 +140,7 @@ export interface WorkItem {
   arrived: string | null;
   revision_arrived?: string;
   request_seq?: number;
+  last_reply_at?: string | null;
   observed_at?: string;
   source_observed_at?: string;
   observation_source?: string;

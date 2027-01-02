@@ -16,6 +16,7 @@ import {
 import { evidenceList } from "./judge-reader-tools.ts";
 import type { Evidence } from "./judge-stages.ts";
 import type { JudgeWork } from "./judge-work.ts";
+import { timestampMicros } from "./timestamp.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 function readGitMetadata(path: string): string | undefined {
@@ -224,10 +225,23 @@ export function instructionDecisionRead(config: ProxyConfig, work: JudgeWork, as
           const result = await captureCommand(["dispatch", "api", "--path", target], {
             timeoutMs: 30_000,
           });
-          return requireDispatchReadAnswer(
+          const body = requireDispatchReadAnswer(
             path,
             dispatchApiAnswer(result.code, result.stdout, result.stderr)
           );
+          if (cut && path.startsWith("/api/v2/comments/")) {
+            const acknowledgements = [...result.stderr.matchAll(/^Left out at (\S+): /gm)];
+            const requested = timestampMicros(cut);
+            if (
+              acknowledgements.length !== 1 ||
+              requested === undefined ||
+              timestampMicros(acknowledgements[0]?.[1]) !== requested
+            )
+              throw new UnreadableJudgeFact(
+                `Dispatch did not acknowledge the requested cutoff for ${path}`
+              );
+          }
+          return body;
         },
         () => new Date(),
         (error) => !(error instanceof WakeDeadlineExceeded)

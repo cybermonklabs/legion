@@ -37,8 +37,8 @@ func TestInboxFiltersWaitingItems(t *testing.T) {
 		"body": "I am still investigating.", "ask_id": agentTurn, "turn": "agent", "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
 	closed := testserver.OpenAskAs(t, handler, live.Key, asker, "Already answered")
-	apitest.RequireTaken(t, "answer the closed question", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+closed+"/answer",
-		map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, "alice"), http.StatusOK)
+	apitest.RequireTaken(t, "answer the closed question", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+closed+"/state",
+		map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}, "alice"), http.StatusOK)
 
 	read := func(login, query string, wantIDs ...string) []map[string]json.RawMessage {
 		t.Helper()
@@ -79,12 +79,10 @@ func TestInboxFiltersWaitingItems(t *testing.T) {
 	}
 	bobQuery := filter + "&project=LIVE"
 	bobInbox := "/api/v1/inbox" + bobQuery
-	bobDetail := "/api/v1/asks/" + otherPerson
+	bobDetail := "/api/v2/asks/" + otherPerson
 	detail := apitest.DispatchRequest(t, handler, http.MethodGet, bobDetail, nil, "bob")
 	apitest.RequireTaken(t, "read the question handed to Bob", detail, http.StatusOK)
-	bobAsk := apitest.DecodeBody[struct {
-		Ask map[string]json.RawMessage `json:"ask"`
-	}](t, detail).Ask
+	bobAsk := apitest.DecodeBody[map[string]json.RawMessage](t, detail)
 	var handedOn, created time.Time
 	if err := json.Unmarshal(bobAsk["asked_of_at"], &handedOn); err != nil {
 		t.Fatalf("read Bob's hand-on timestamp: %v", err)
@@ -111,8 +109,8 @@ func TestInboxFiltersWaitingItems(t *testing.T) {
 	}
 	read("alice", filter+"&project=OFF", otherProject)
 
-	apitest.RequireTaken(t, "answer the last scoped question", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+question+"/answer",
-		map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, "alice"), http.StatusOK)
+	apitest.RequireTaken(t, "answer the last scoped question", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+question+"/state",
+		map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}, "alice"), http.StatusOK)
 	read("alice", filter+"&project=LIVE")
 	for _, query := range []string{"kind=thread", "waiting_on=unknown"} {
 		apitest.RequireTaken(t, "reject "+query, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox?"+query, nil, "alice"), http.StatusBadRequest)
@@ -170,15 +168,15 @@ func TestScopedEventDetailPreservesAskRouting(t *testing.T) {
 	apitest.RequireTaken(t, "hand the question to the agent", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+live.Key+"/comments", map[string]any{
 		"body": "I am still investigating.", "ask_id": agentTurn, "turn": "agent", "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
-	apitest.RequireTaken(t, "edit the question while it waits on the agent", apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+agentTurn,
+	apitest.RequireTaken(t, "edit the question while it waits on the agent", apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+agentTurn,
 		map[string]any{"question": "Still waiting on the agent", "actor": apitest.SessionActor()}), http.StatusOK)
-	apitest.RequireTaken(t, "answer approval", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+request.ID+"/answer",
-		map[string]any{"selected": []string{"Approve"}, "expected_edited_at": nil}, "alice"), http.StatusOK)
-	apitest.RequireTaken(t, "answer question", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+question+"/answer",
-		map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, "alice"), http.StatusOK)
+	apitest.RequireTaken(t, "answer approval", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+request.ID+"/state",
+		map[string]any{"state": "answered", "selected": []string{"Approve"}, "expected_edited_at": nil}, "alice"), http.StatusOK)
+	apitest.RequireTaken(t, "answer question", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+question+"/state",
+		map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}, "alice"), http.StatusOK)
 	closed := testserver.OpenAskAs(t, handler, live.Key, asker, "Closed by the asker")
-	apitest.RequireTaken(t, "retract open question", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+closed+"/resolve",
-		map[string]any{"kind": "retracted", "reason": "No longer needed", "actor": apitest.SessionActor()}), http.StatusOK)
+	apitest.RequireTaken(t, "retract open question", apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/asks/"+closed+"/state",
+		map[string]any{"state": "retracted", "reason": "No longer needed", "actor": apitest.SessionActor()}), http.StatusOK)
 	apitest.RequireTaken(t, "reassign the issue after all turns", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+live.Key,
 		map[string]any{"assignee": "bob"}, "alice"), http.StatusOK)
 	testserver.SettleServed(t, served)

@@ -156,8 +156,10 @@ async function probe(
       };
     }
     if (route === comments) return { body: receipts };
-    if (route.startsWith("/api/v1/events/log?") || route.startsWith("/api/v1/inbox?"))
-      return { body: [] };
+    if (request.method === "GET" && route === "/api/v2/events?after=0&limit=1000")
+      return { body: { items: [], next: null } };
+    if (request.method === "GET" && route === "/api/v2/asks?state=open&waiting_on=me&limit=200")
+      return { body: { items: [], total: 0, limit: 200, offset: 0 } };
     if (route === `${path}/${slug}` && failReadBack) {
       readBackFailures++;
       return { status: 503, body: "UNAVAILABLE: fixture failed the day receipt read" };

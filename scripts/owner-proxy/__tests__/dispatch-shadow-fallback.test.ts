@@ -224,7 +224,7 @@ test.each(["missing cut", "different ask", "unknown turn"] as const)(
     const fallback = legacy(receipts, `${origin}/dispatch/`);
     const closedAt = "2026-12-29T10:00:01.226276Z";
     const cut = "2026-12-29T10:00:01.226275Z";
-    const proof = `/api/v1/asks/${id}?as_of=2026-12-29T10%3A00%3A01.226275Z`;
+    const proof = `/api/v2/asks/${id}?as_of=2026-12-29T10%3A00%3A01.226275Z`;
     const answer = { at: closedAt, user: email, text: "The second check" };
     const closed = {
       ...opened,
@@ -241,10 +241,10 @@ test.each(["missing cut", "different ask", "unknown turn"] as const)(
       if (route === page) return eventPage([opened, closed, afterClosure]);
       if (route === pageAfterOpening) return eventPage([closed, afterClosure]);
       if (route === proof && asOf === cut) {
-        if (repair) return { ask: liveAsk };
+        if (repair) return liveAsk;
         if (fault === "different ask")
-          return { ask: { ...liveAsk, id: "6b3f61d6-2c84-42be-9ca9-be9c8deda1c5" } };
-        if (fault === "unknown turn") return { ask: { ...liveAsk, waiting_on: null } };
+          return { ...liveAsk, id: "6b3f61d6-2c84-42be-9ca9-be9c8deda1c5" };
+        if (fault === "unknown turn") return { ...liveAsk, waiting_on: null };
         return undefined;
       }
       throw new Error(`Unexpected route ${route}`);

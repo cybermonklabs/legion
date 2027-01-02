@@ -43,6 +43,7 @@ function keyForRevision(entry: WakeEntry): string {
     stableRevision(entry.revision as JsonValue),
     requestMicros(entry.revision_arrived)?.toString(),
     entry.request_seq,
+    ...(entry.last_reply_at == null ? [] : [requestMicros(entry.last_reply_at)?.toString()]),
   ]);
 }
 
@@ -197,6 +198,7 @@ export async function listWork(
       (typeof found.free_at === "string" ? found.free_at : null);
     const revisionArrived = entry.revision_arrived ?? found.revision_arrived;
     const requestSequence = entry.request_seq ?? found.request_seq;
+    const lastReplyAt = found.last_reply_at;
     const item: WorkItem = {
       kind: entry.kind,
       item: entry.item,
@@ -206,6 +208,9 @@ export async function listWork(
       arrived,
       ...(typeof revisionArrived === "string" && { revision_arrived: revisionArrived }),
       ...(typeof requestSequence === "number" && { request_seq: requestSequence }),
+      ...(lastReplyAt === null || typeof lastReplyAt === "string"
+        ? { last_reply_at: lastReplyAt }
+        : {}),
       ...(observedAt && { observed_at: observedAt }),
       ...(typeof found.source_observed_at === "string" && {
         source_observed_at: found.source_observed_at,
@@ -257,6 +262,7 @@ export async function listWork(
       revision: item.revision,
       revision_arrived: item.revision_arrived,
       request_seq: item.request_seq,
+      ...(item.last_reply_at !== undefined && { last_reply_at: item.last_reply_at }),
       mode: item.mode,
       free_at: item.free_at,
       slot,

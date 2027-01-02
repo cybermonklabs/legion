@@ -1,67 +1,49 @@
+import { listWaitingAsks } from "../../lib/dispatch-inbox.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "../../lib/wake-deadline.ts";
 import type { SourceItem, SourceResult, SourceScope } from "../registry.ts";
-import { shadowFilters, waitingOnOwner } from "./shadow-compat.ts";
-import { askItem, inProjectScope, object, scopedAskQuery, text, type WireKind } from "./shape.ts";
+import { askItem, type WireKind } from "./shape.ts";
 import type { DispatchRead } from "./transport.ts";
 
 export async function readDispatchInbox(
-  read: DispatchRead,
+  readOwner: DispatchRead,
   scope: SourceScope,
-  kind: WireKind,
-  keysOnly: boolean
+  kind: WireKind
 ): Promise<SourceResult> {
   if (scope.projects?.length === 0) return { ok: true, count: 0, items: [] };
-  const query = scopedAskQuery(scope, kind, true);
-  if (keysOnly) query.set("view", "keys");
-  query.set("confirm_empty", "true");
+  const errors = new Set<string>();
   try {
-    const fallback = scope.dispatchFallback;
-    const route = `/api/v1/inbox?${query}`;
-    let sourceObservedAt: string | undefined;
-    const readWithTime: DispatchRead = (config, path, cut) =>
-      read(config, path, cut, (at) => {
-        sourceObservedAt = at;
-      });
-    checkWakeDeadline();
-    const rows = fallback
-      ? await fallback.request(
-          readWithTime,
-          scope.config,
-          route,
-          shadowFilters(scope, kind),
-          undefined,
-          scope
-        )
-      : await readWithTime(scope.config, route);
-    checkWakeDeadline();
-    if (object(rows)?.status === "none_waiting")
-      return { ok: true, count: 0, items: [], emptyConfirmed: true };
-    if (!Array.isArray(rows)) throw new Error("Dispatch Inbox did not return a list");
     const claims = kind === "question" ? await scope.claimedGraphAsks?.() : undefined;
-    checkWakeDeadline();
+    const observations = new Map<string, string>();
+    const population = await listWaitingAsks(
+      async (path, asOf) => {
+        const body = await readOwner(scope.config, path, asOf, (at) => observations.set(path, at));
+        return { body, headers: new Headers() };
+      },
+      { waitingOn: "me", project: scope.projects },
+      {
+        decode(row): SourceItem | undefined {
+          if (row.kind !== kind || claims?.has(row.id)) return;
+          const item = askItem(row, kind, true);
+          if (scope.projects && !scope.projects.includes(item.project)) {
+            throw new Error("Dispatch Inbox returned an item outside the requested projects");
+          }
+          if (scope.excludeProjects?.includes(item.project) || scope.mode?.(item.project) === "off")
+            return;
+          return { ...item, last_reply_at: row.last_reply?.created_at ?? null };
+        },
+        onInvalidRow(error) {
+          errors.add(error instanceof Error ? error.message : String(error));
+        },
+      }
+    );
     const items: SourceItem[] = [];
-    const errors = new Set<string>();
-    for (const value of rows) {
-      try {
-        const row = object(value);
-        if (fallback && (row?.kind === "approval" || row?.kind === "question") && row.kind !== kind)
-          continue;
-        const item = askItem(row, kind);
+    for (const page of population.pages) {
+      checkWakeDeadline();
+      const sourceObservedAt = observations.get(page.path);
+      for (const item of page.items) {
+        if (!item) continue;
         if (sourceObservedAt !== undefined) item.source_observed_at = sourceObservedAt;
-        if (!inProjectScope(scope, item.project)) {
-          throw new Error("Dispatch Inbox returned an item outside the project scope");
-        }
-        const projected =
-          keysOnly && Number.isSafeInteger(row?.revision) && !Object.hasOwn(row ?? {}, "state");
-        if (fallback && row && !projected) {
-          const waiting = waitingOnOwner(row, scope.config);
-          if (waiting === null)
-            throw new Error("Dispatch v1 Inbox did not show the ask's owner and turn");
-          if (!waiting || row.state !== "open") continue;
-        }
-        if (!claims?.has(text(row?.id) ?? "")) items.push(item);
-      } catch (error) {
-        errors.add(error instanceof Error ? error.message : String(error));
+        items.push(item);
       }
     }
     if (errors.size > 0) {
@@ -70,9 +52,12 @@ export async function readDispatchInbox(
         ? { ok: false, error: details }
         : { ok: true, count: items.length, items, partialError: details };
     }
-    if (rows.length > 0 && items.length === 0)
-      return { ok: true, count: 0, items, emptyConfirmed: true };
-    return { ok: true, count: items.length, items };
+    return {
+      ok: true,
+      count: items.length,
+      items,
+      ...(items.length === 0 && { emptyConfirmed: true }),
+    };
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) throw error;
     return { ok: false, error: error instanceof Error ? error.message : String(error) };

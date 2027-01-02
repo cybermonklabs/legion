@@ -168,8 +168,16 @@ test("only the exact Markdown round-trip POST runs without a report destination"
 });
 
 test("the final methods classify their exact read-only path and visible issue or ask destination", () => {
-  const post = (path: string) =>
-    ["dispatch", "api", "--method", "POST", "--path", path, "--body-file", "-"];
+  const post = (path: string) => [
+    "dispatch",
+    "api",
+    "--method",
+    "POST",
+    "--path",
+    path,
+    "--body-file",
+    "-",
+  ];
   expect(dispatchVisibleDestination(post("/api/v2/markdown-round-trips"))).toBeUndefined();
   expect(dispatchVisibleDestination(post("/api/v2/markdown-round-trips?write=1"))).toBe(
     "/api/v2/markdown-round-trips"
@@ -186,7 +194,5 @@ test("the final methods classify their exact read-only path and visible issue or
       '{"ask":"843b4aec-2804-42a5-9459-c60603000001"}'
     )
   ).toBe("dispatch://ask/843b4aec-2804-42a5-9459-c60603000001");
-  expect(dispatchVisibleDestination(post("/api/v2/comments"), "invalid")).toBe(
-    "/api/v2/comments"
-  );
+  expect(dispatchVisibleDestination(post("/api/v2/comments"), "invalid")).toBe("/api/v2/comments");
 });

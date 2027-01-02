@@ -80,16 +80,16 @@ function brokerReply(cmd, env) {
       appendFileSync(join(dir, "head-reads"), head + "\\n");
       return [0, JSON.stringify({ kind: "user", login: owner, event_head: head }) + "\\n"];
     }
-    case "/api/v1/events/log?view=ids&after=42&limit=1000":
+    case "/api/v2/events?after=42&limit=1000":
       return fixtureBody(dir, "event-index");
-    case "/api/v1/events/log?view=ids&after=43&limit=1000":
-      return [0, "[]\\n"];
+    case "/api/v2/events?after=43&limit=1000":
+      return [0, '{"items":[],"next":null}\\n'];
     case "/api/v2/events/43?assignee=me&kind=ask&project=EXAMPLE":
       return fixtureBody(dir, "event-detail");
+    case "/api/v2/asks?state=open&waiting_on=me&limit=200&project=EXAMPLE":
+      return [0, '{"items":[],"total":0,"limit":200,"offset":0}\\n'];
     default:
-      return path?.startsWith("/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&project=EXAMPLE&")
-        ? [0, '{"status":"none_waiting"}\\n']
-        : [94, ""];
+      return [94, ""];
   }
 }
 
@@ -210,25 +210,25 @@ function fixture(dir: string, sources: "dispatch" | "github" | "off" = "dispatch
 }
 
 function plantAnswer(dir: string) {
-  const row = { id: 43, project: "EXAMPLE", kind: "question", type: "ask.answered" };
   const at = new Date().toISOString();
-  writeFileSync(join(dir, "event-index"), JSON.stringify([row]));
-  writeFileSync(
-    join(dir, "event-detail"),
-    JSON.stringify({
-      ...row,
+  const row = {
+    id: 43,
+    seq: 1,
+    type: "ask.answered",
+    project: "EXAMPLE",
+    created_at: at,
+    issue_key: "EXAMPLE-1",
+    actor: { kind: "user", id: email },
+    payload: {
+      id: ask,
+      kind: "question",
+      state: "answered",
       created_at: at,
-      issue_key: "EXAMPLE-1",
-      actor: { kind: "user", id: email },
-      payload: {
-        id: ask,
-        kind: "question",
-        state: "answered",
-        created_at: at,
-        answer: { user: email, at, selected: ["Yes"] },
-      },
-    })
-  );
+      answer: { user: email, at, selected: ["Yes"] },
+    },
+  };
+  writeFileSync(join(dir, "event-index"), JSON.stringify({ items: [row], next: null }));
+  writeFileSync(join(dir, "event-detail"), JSON.stringify(row));
 }
 
 test.each(["first start", "replacement start", "durable cursor", "historical start"] as const)(

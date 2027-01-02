@@ -69,11 +69,9 @@ function dispatchReply(cmd, env) {
     pathFlag !== "--path" || !path?.startsWith("/")
   ) return [92, ""];
 
-  const url = new URL(path, "http://127.0.0.1:1");
-  if (url.pathname === "/auth/whoami") return [0, '{"event_head":"42"}'];
-  if (url.pathname === "/api/v1/events/log") return [0, "[]"];
-  if (url.pathname !== "/api/v1/inbox" || url.searchParams.get("kind") !== env.FIXTURE_QUERY_KIND)
-    return [92, ""];
+  if (path === "/auth/whoami") return [0, '{"event_head":"42"}'];
+  if (path === "/api/v2/events?after=42&limit=1000") return [0, '{"items":[],"next":null}'];
+  if (path !== "/api/v2/asks?state=open&waiting_on=me&limit=200") return [92, ""];
 
   if (env.FIXTURE_PHASE === "lost-release" || env.FIXTURE_PHASE === "lost-list") {
     try {
@@ -83,7 +81,7 @@ function dispatchReply(cmd, env) {
       return [93, ""];
     }
   }
-  return [0, env.FIXTURE_ITEM];
+  return [0, env.FIXTURE_INBOX];
 }
 
 function brokerReply(cmd, env) {
@@ -220,19 +218,27 @@ for (const [loss, kind, project] of [
           credentials: { dispatch: { read: "READER", write: "WRITER" } },
         })
       );
-      const item = JSON.stringify([
+      const document = {
+        artifact_id: "example-artifact",
+        name: "example.md",
+        version: 1,
+        requested_version: 1,
+      };
+      const items = [
         {
           id: ask,
           project: "EXAMPLE",
           issue_key: "EXAMPLE-1",
           kind: kind === "approvals" ? "approval" : "question",
           ...(kind === "approvals" && {
-            approval: { documents: [{ artifact_id: "example-artifact", version: 1 }] },
+            approval: { ...document, documents: [document] },
           }),
           created_at: at(-2000),
-          revision: 1,
+          state: "open",
+          waiting_on: "human",
+          last_reply: null,
         },
-      ]);
+      ];
       const env = {
         ...process.env,
         ...bunCacheOff,
@@ -241,9 +247,8 @@ for (const [loss, kind, project] of [
         DISPATCH_URL: "http://127.0.0.1:1",
         FIXTURE_COMMANDS: commands,
         FIXTURE_DIRECTORY: dir,
-        FIXTURE_ITEM: item,
+        FIXTURE_INBOX: JSON.stringify({ items, total: items.length, limit: 200, offset: 0 }),
         FIXTURE_LEDGER: ledgerPath,
-        FIXTURE_QUERY_KIND: kind === "approvals" ? "approval" : "ask",
       };
       const worker = new Worker(bundledWorker, { env, execArgv: [], workerData: { config } });
       let workerExit: Promise<number> | undefined;

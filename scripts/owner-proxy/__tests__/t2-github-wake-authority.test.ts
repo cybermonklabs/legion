@@ -124,11 +124,22 @@ test.each([
     writeFileSync(preload, registration);
     writeFileSync(join(dir, "agent-secrets"), broker, { mode: 0o700 });
     if (differentOrg) {
+      const items = [
+        { key: "LOCAL", default_repository: "example/service" },
+        { key: "REMOTE", default_repository: "other/service" },
+      ].map((item) => ({
+        ...item,
+        name: item.key,
+        open_asks: 0,
+        gated_steps: [],
+        proven_sessions: false,
+        created_at: at(-4000),
+      }));
       writeFileSync(
         join(dir, "dispatch"),
         `#!/bin/sh
-if [ "$*" != 'api --path /api/v1/projects' ]; then exit 92; fi
-printf '%s\\n' '[{"key":"LOCAL","default_repo":"example/service"},{"key":"REMOTE","default_repo":"other/service"}]'
+if [ "$*" != 'api --path /api/v2/projects?limit=200' ]; then exit 92; fi
+printf '%s\\n' '${JSON.stringify({ items, total: 2, next: null })}'
 `,
         { mode: 0o700 }
       );

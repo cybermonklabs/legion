@@ -84,14 +84,22 @@ function dispatchFixture(kind: "questions" | "approvals", repository: string | n
       throw new Error(`No cutoff receipt for ${path}`);
     }
     switch (url.pathname) {
-      case `/api/v1/asks/${askId}`:
-        return { ask: row };
-      case `/api/v2/issues/${issue}/events`:
-        expect(url.searchParams.get("sort")).toBe("-seq");
+      case `/api/v2/asks/${askId}`:
+        if (cut !== undefined) expect(cut).toBe(revisedAt);
+        return row;
+      case "/api/v2/events":
+        expect(approval).toBe(true);
+        expect(url.searchParams.get("issue")).toBe(issue);
+        expect(url.searchParams.get("sort")).toBe("-id");
+        expect(url.searchParams.get("types")).toBe(
+          "ask.opened,ask.handed_back,ask.edited,ask.asked_of"
+        );
+        if (cut !== undefined) expect(cut).toBe(revisedAt);
         return {
-          total: 3,
+          next: null,
           items: [
             {
+              id: 3,
               type: "ask.handed_back",
               seq: 3,
               created_at: "2026-04-01T01:20:00Z",
@@ -101,12 +109,14 @@ function dispatchFixture(kind: "questions" | "approvals", repository: string | n
               },
             },
             {
+              id: 2,
               type: "ask.handed_back",
               seq: 2,
               created_at: revisedAt,
               payload: { ...row, approval: { documents: [{ ...document, requested_version: 2 }] } },
             },
             {
+              id: 1,
               type: "ask.opened",
               seq: 1,
               created_at: createdAt,

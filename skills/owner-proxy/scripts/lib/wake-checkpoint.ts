@@ -1,7 +1,7 @@
 import type { JsonValue, SourceItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
 import { asObject } from "./json.ts";
-import { compareDispatchRequests, requestMicros } from "./judge-request.ts";
+import { compareDispatchReplies, compareDispatchRequests, requestMicros } from "./judge-request.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 import { scopedRead, scopedSourceItems, sourceTime } from "./wake-source-inputs.ts";
 import {
@@ -35,6 +35,7 @@ export function observationKey(kind: string, item: SourceItem): string {
     stableRevision(item.revision),
     requestMicros(item.revision_arrived)?.toString(),
     item.request_seq,
+    ...(item.last_reply_at == null ? [] : [requestMicros(item.last_reply_at)?.toString()]),
   ]);
 }
 
@@ -180,12 +181,15 @@ export class WakeSourceCheckpoints {
       const key = observationKey(scope.kind, item);
       const saved = this.saved.get(key);
       if (saved === true || (saved === false && !item.ownerWait)) return false;
-      const recorded = this.state.latest.get(itemKey(scope.kind, item.item));
+      const itemId = itemKey(scope.kind, item.item);
+      const recorded = this.state.latest.get(itemId);
       if (
         recorded?.project === item.project &&
         recorded.revision !== undefined &&
         stableRevision(recorded.revision as JsonValue) === stableRevision(item.revision) &&
         compareDispatchRequests(item, recorded) <= 0 &&
+        compareDispatchReplies(item.last_reply_at, this.state.found.get(itemId)?.last_reply_at) <=
+          0 &&
         (!item.ownerWait || recorded.owner_wait === true)
       )
         return false;

@@ -213,8 +213,9 @@ async function nativeParts(
   const [, project, issueNumber, artifact, askPath, kind, id] = sourceRef.exec(source) ?? [];
   if (!project || !kind || !id || (!issueNumber && !artifact) || (askPath && kind !== "comment"))
     throw unreadable(source, "unsupported Dispatch reference");
-  const envelope = await read.readDispatch(`/api/v1/${kind}s/${id}`, read.asOf);
-  const row = asObject(field(envelope, kind));
+  const path = kind === "ask" ? `/api/v1/asks/${id}` : `/api/v2/comments/${id}`;
+  const answer = await read.readDispatch(path, read.asOf);
+  const row = asObject(kind === "ask" ? field(answer, "ask") : answer);
   if (row?.id !== id || (askPath && row.ask_id !== askPath.slice("/ask/".length)))
     throw unreadable(source, "the response has a different identity");
   await verifyAnchor(

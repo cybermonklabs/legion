@@ -6,6 +6,13 @@ export function requestMicros(value: unknown): bigint | undefined {
   return typeof value === "string" ? timestampMicros(value) : undefined;
 }
 
+export function compareDispatchReplies(candidate: unknown, previous: unknown): number {
+  const next = requestMicros(candidate);
+  const prior = requestMicros(previous);
+  if (next === prior) return 0;
+  return prior === undefined || (next !== undefined && next > prior) ? 1 : -1;
+}
+
 export interface ApprovalRequestBinding {
   arrived: string;
   request_seq: number;

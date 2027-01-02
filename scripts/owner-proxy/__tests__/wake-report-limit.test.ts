@@ -40,8 +40,8 @@ async function reply([command, ...args], stdin) {
     if (args[0] === "DATADOG_HOST_INTAKE=DD_API_KEY") return [0, ""];
     const path = args.at(-1);
     if (path === "/auth/whoami") return [0, '{"event_head":"0"}'];
-    if (path.startsWith("/api/v1/events/log?")) return [0, "[]"];
-    if (path.startsWith("/api/v1/inbox?")) {
+    if (path === "/api/v2/events?after=0&limit=1000") return [0, '{"items":[],"next":null}'];
+    if (path === "/api/v2/asks?state=open&waiting_on=me&limit=200") {
       return [0, readFileSync(process.env.REPORT_LIMIT_INBOX, "utf8")];
     }
     return [2, ""];
@@ -123,17 +123,16 @@ test("a wake counts historical failures in its final summary and retries only th
   };
   writeFileSync(config, JSON.stringify(settings));
   writeFileSync(postsPath, "");
-  writeFileSync(
-    rowsPath,
-    JSON.stringify(
-      Array.from({ length: 5 }, (_, index) => ({
-        id: `ask-${index}`,
-        kind: "question",
-        issue_key: "FIXTURE-1",
-        created_at: new Date(now).toISOString(),
-      }))
-    )
-  );
+  const items = Array.from({ length: 5 }, (_, index) => ({
+    id: `ask-${index}`,
+    kind: "question",
+    issue_key: "FIXTURE-1",
+    created_at: new Date(now).toISOString(),
+    state: "open",
+    waiting_on: "human",
+    last_reply: null,
+  }));
+  writeFileSync(rowsPath, JSON.stringify({ items, total: items.length, limit: 200, offset: 0 }));
   const ledger = openLedger(ledgerPath);
   const retries = [
     ["session_only", "prior session retry"],

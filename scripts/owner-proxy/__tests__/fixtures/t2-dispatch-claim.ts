@@ -3,7 +3,10 @@ import { existsSync } from "node:fs";
 import { readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { createDispatchKindSources } from "../../../../skills/owner-proxy/scripts/kinds/dispatch/source.ts";
+import {
+  createDispatchKindSources,
+  readDispatchEventIndex,
+} from "../../../../skills/owner-proxy/scripts/kinds/dispatch/source.ts";
 import type { DispatchRead } from "../../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts";
 import type { WorkItem } from "../../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
@@ -85,7 +88,8 @@ const actor = "00000000-0000-0000-0000-000000000001";
 const id = "77792ab5-31e7-4756-b431-083bd4530020";
 const artifact = "843b4aec-2804-42a5-9459-c60603000003";
 const item = "dispatch://EXAMPLE-1/ask/77792ab5-31e7-4756-b431-083bd4530020";
-const askPath = `/api/v1/asks/${id}`;
+const inboxPath = "/api/v2/asks?state=open&waiting_on=me&limit=200";
+const askPath = `/api/v2/asks/${id}`;
 const issuePath = "/api/v1/issues/EXAMPLE-1";
 const artifactPath = `/api/v1/artifacts/${artifact}/versions/6`;
 const commentsPath = `${issuePath}/comments`;
@@ -103,9 +107,6 @@ const expected = {
 const workBinding = { ...expected, arrived, revision_arrived: revisionArrived };
 const packetBinding = { ...expected, arrived: revisionArrived };
 const nativeKind = isApproval ? "approval" : "question";
-const nativeRequest = isApproval
-  ? { approval_requested_at: revisionArrived, approval_request_seq: 42 }
-  : {};
 const ask = {
   id,
   issue_key: "EXAMPLE-1",
@@ -115,6 +116,18 @@ const ask = {
   edited_at: isApproval ? null : revisionArrived,
   ...(isApproval && { approval: { ...document, documents: [document] } }),
 };
+const waitingAsk = { ...ask, state: "open", waiting_on: "human", last_reply: null };
+const handBack = {
+  id: 42,
+  seq: 42,
+  type: "ask.handed_back",
+  project: ask.project,
+  issue_key: ask.issue_key,
+  created_at: revisionArrived,
+  actor: { kind: "session", id: actor },
+  payload: waitingAsk,
+};
+const opened = { ...handBack, id: 41, seq: 41, type: "ask.opened", created_at: arrived };
 const wording = isApproval ? "Approve the unchanged document?" : "What should the edited queue do?";
 const liveWording = "Unrelated live wording.";
 const liveOption = "Unrelated live option.";
@@ -147,6 +160,7 @@ const start = newEntry({
   at: transient ? firstFreeAt : arrived,
   actor,
   session: actor,
+  ...(isApproval && { event_cursor: 41 }),
 });
 const previous = {
   kind,
@@ -175,53 +189,54 @@ const history = [start, previousFound, previousVerdict].reduce(
 );
 await writeFile(ledgerPath, history);
 const readRecords = () => openLedger(ledgerPath).readDays();
-const projections: (string | null)[] = [];
+const inboxReads: string[] = [];
 const askCuts: (string | null)[] = [];
 const failedReads: string[] = [];
 const read: DispatchRead = async (_config, path, cut) => {
   const { pathname, searchParams } = new URL(path, "http://fixture.invalid");
   assert.equal(searchParams.get("as_of"), cut ?? null);
   switch (pathname) {
-    case "/api/v1/inbox": {
-      assert.equal(searchParams.get("assignee"), "me");
-      assert.equal(searchParams.get("kind"), isApproval ? "approval" : "ask");
-      assert.equal(searchParams.get("waiting_on"), "human");
-      const view = searchParams.get("view");
-      projections.push(view);
-      return [
-        {
-          ...ask,
-          ...nativeRequest,
-          ...(view === "keys" ? {} : { state: "open", waiting_on: "human" }),
-        },
-      ];
-    }
+    case "/api/v2/asks":
+      assert.equal(path, inboxPath);
+      inboxReads.push(path);
+      return { items: [waitingAsk], total: 1, limit: 200, offset: 0 };
+    case "/api/v2/events":
+      assert(isApproval);
+      if (searchParams.has("issue")) {
+        assert.equal(searchParams.get("issue"), ask.issue_key);
+        assert.equal(searchParams.get("sort"), "-id");
+        assert.equal(
+          searchParams.get("types"),
+          "ask.opened,ask.handed_back,ask.edited,ask.asked_of"
+        );
+        assert(cut === undefined || cut === revisionArrived);
+        return { items: [handBack, opened], next: null };
+      }
+      assert(
+        path === "/api/v2/events?after=41&limit=1000" ||
+          path === "/api/v2/events?after=42&limit=1000"
+      );
+      return {
+        items: path === "/api/v2/events?after=41&limit=1000" ? [handBack] : [],
+        next: null,
+      };
+    case "/api/v2/events/42":
+      assert(isApproval);
+      assert.equal(path, "/api/v2/events/42?assignee=me&kind=approval");
+      return handBack;
     case askPath: {
       askCuts.push(cut ?? null);
       assert(cut === undefined || cut === revisionArrived);
       return {
-        ask: {
-          ...ask,
-          state: "open",
-          ...(cut === undefined
-            ? { question: liveWording, options: [{ label: liveOption }] }
-            : unreadable
-              ? {}
-              : { question: wording }),
-        },
-        ...nativeRequest,
+        ...ask,
+        state: "open",
+        ...(cut === undefined
+          ? { question: liveWording, options: [{ label: liveOption }] }
+          : unreadable
+            ? {}
+            : { question: wording }),
       };
     }
-    case "/api/v2/issues/EXAMPLE-1/events":
-      assert(isApproval);
-      assert.equal(searchParams.get("sort"), "-seq");
-      return {
-        total: 2,
-        items: [
-          { type: "ask.handed_back", seq: 42, created_at: revisionArrived, payload: ask },
-          { type: "ask.opened", seq: 41, created_at: arrived, payload: ask },
-        ],
-      };
     case issuePath:
       if (transient && cut === arrived) {
         failedReads.push(path);
@@ -258,6 +273,12 @@ async function wake(at: string) {
     now: new Date(at),
     alwaysAsk: [],
     sources: [source],
+    ...(isApproval && {
+      dispatch: {
+        head: async () => 42,
+        events: (cursor: number) => readDispatchEventIndex(config, cursor, read),
+      },
+    }),
     session: actor,
     append: (fields) =>
       coldLedger.append(
@@ -281,7 +302,8 @@ async function wake(at: string) {
 
 async function discover(at: string) {
   const result = await wake(at);
-  assert(projections.includes("keys"));
+  assert.deepEqual(inboxReads, [inboxPath, inboxPath]);
+  assert.equal(result.cursor, isApproval ? 42 : null);
   assert.equal(result.work.length, 1);
   const [work] = result.work;
   const before = await readRecords();

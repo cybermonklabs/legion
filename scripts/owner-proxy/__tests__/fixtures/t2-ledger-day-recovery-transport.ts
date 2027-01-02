@@ -17,8 +17,9 @@ function brokerReply([command, ...args]: string[]) {
   if (command === "DATADOG_HOST_INTAKE=DD_API_KEY") return answer(0);
   const route = args.at(-1);
   if (route === "/auth/whoami") return answer(0, '{"event_head":"0"}\n');
-  if (route?.startsWith("/api/v1/events/log?") || route?.startsWith("/api/v1/inbox?"))
-    return answer(0, "[]\n");
+  if (route === "/api/v2/events?after=0&limit=1000") return answer(0, '{"items":[],"next":null}\n');
+  if (route === "/api/v2/asks?state=open&waiting_on=me&limit=200")
+    return answer(0, '{"items":[],"total":0,"limit":200,"offset":0}\n');
   return answer(2, "", `Unexpected day-recovery broker command: ${JSON.stringify(args)}\n`);
 }
 

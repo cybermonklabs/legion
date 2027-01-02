@@ -24,6 +24,8 @@ import {
 
 const arrived = "2026-12-29T09:00:00Z";
 const sourceTime = "2026-12-29T09:01:02.123456Z";
+const fullSourceTime = "2026-12-29T09:02:59.654321Z";
+const replyTime = "2026-12-29T09:00:30.000042Z";
 const workerStart = "2026-12-29T09:02:00.000Z";
 const workerFinish = "2026-12-29T09:03:00.000Z";
 const whoami = { kind: "user", login: "owner@example.org" };
@@ -39,10 +41,13 @@ const ask = {
   created_at: arrived,
   edited_at: null,
   revision: 1,
+  state: "open",
+  waiting_on: "human",
+  last_reply: { author: { kind: "user", id: whoami.login }, created_at: replyTime },
 };
-const inbox = "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&project=TEST";
-const waiting = `${inbox}&view=keys&confirm_empty=true`;
-const full = `${inbox}&confirm_empty=true`;
+const inbox = "/api/v2/asks?state=open&waiting_on=me&limit=200&project=TEST";
+const inboxPage = { items: [ask], total: 1, limit: 200, offset: 0 };
+const historicalAsk = `/api/v2/asks/${ask.id}?as_of=${encodeURIComponent(sourceTime)}`;
 const empty: SourceResult = { ok: true, count: 0, items: [], emptyConfirmed: true };
 
 const directory = temporaryDirectory("t2-source-observed-at");
@@ -82,22 +87,30 @@ ${command}
   }
 }
 
-async function withDispatchResponse(respond: (path: string) => Response, run: () => Promise<void>) {
+async function withDispatchResponse(
+  respond: (path: string) => Response,
+  run: (requests: readonly string[]) => Promise<void>,
+  identity: Readonly<Record<string, string>> = whoami
+) {
+  const requests: string[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      const path = `${pathname}${search}`;
+      requests.push(`${request.method} ${path}`);
       if (request.headers.get("Authorization") !== `Bearer ${fixtureToken}`)
         return new Response(null, { status: 401 });
-      const { pathname, search } = new URL(request.url);
-      return pathname === "/auth/whoami" ? Response.json(whoami) : respond(`${pathname}${search}`);
+      return path === "/auth/whoami" ? Response.json(identity) : respond(path);
     },
   });
   try {
     await withDispatchBroker(
       server.url.origin,
-      `DISPATCH_TOKEN=${fixtureToken} exec "$FIXTURE_OWNER_READ_BUN" "$FIXTURE_OWNER_READ_CLI" "$@"`,
-      run
+      `[ "$1" = api ] && [ "$2" = --expect-owner ] && [ "$3" = '${whoami.login}' ] || exit 93
+DISPATCH_TOKEN=${fixtureToken} exec "$FIXTURE_OWNER_READ_BUN" "$FIXTURE_OWNER_READ_CLI" "$@"`,
+      () => run(requests)
     );
   } finally {
     await server.stop(true);
@@ -162,16 +175,16 @@ async function wake(options: Pick<WakeRuntime, "sources" | "githubDelivery">) {
 }
 
 test("the scoped Dispatch Inbox read preserves its precise timestamp through the found row and WorkItem", async () => {
+  let responseTime = sourceTime;
+  let fullRead: SourceResult | undefined;
   await withDispatchResponse(
     (path) => {
-      if (path !== waiting && path !== full) throw new Error(`Unexpected Dispatch read ${path}`);
-      return Response.json([ask], {
-        headers: {
-          "Dispatch-As-Of": path === waiting ? sourceTime : "2026-12-29T09:02:59.654321Z",
-        },
+      if (path !== inbox) throw new Error(`Unexpected Dispatch read ${path}`);
+      return Response.json(inboxPage, {
+        headers: { "Dispatch-As-Of": responseTime },
       });
     },
-    async () => {
+    async (requests) => {
       const [, source] = createDispatchKindSources(readAsDispatchOwner);
       const scope = { config, projects: ["TEST"] };
       const { result, records } = await wake({
@@ -180,22 +193,66 @@ test("the scoped Dispatch Inbox read preserves its precise timestamp through the
             kind: source.kind,
             mode: () => "shadow",
             waiting: () => source.readWaiting(scope),
-            full: () => source.readFull(scope),
+            full: async () => {
+              responseTime = fullSourceTime;
+              fullRead = await source.readFull(scope);
+              return fullRead;
+            },
           },
         ],
       });
+      expect(requests).toEqual([
+        "GET /auth/whoami",
+        `GET ${inbox}`,
+        "GET /auth/whoami",
+        `GET ${inbox}`,
+      ]);
       expect(result.sources.questions?.at).toBe(workerFinish);
       expect(result.work).toHaveLength(1);
-      expect(result.work[0]?.source_observed_at).toBe(sourceTime);
+      expect(result.work[0]).toMatchObject({
+        source_observed_at: sourceTime,
+        last_reply_at: replyTime,
+      });
+      expect(fullRead).toMatchObject({
+        ok: true,
+        items: [{ source_observed_at: fullSourceTime, last_reply_at: replyTime }],
+      });
       expect(records.find(({ type }) => type === "found")).toMatchObject({
         at: workerFinish,
         found_at: workerFinish,
         arrived,
         source_observed_at: sourceTime,
+        last_reply_at: replyTime,
       });
     }
   );
 });
+
+test.each([
+  ["a different user", { kind: "user", login: "other@example.org" }, "other@example.org"],
+  ["a session identity", { kind: "session", id: "fixture-session" }, "no person login"],
+] as const)(
+  "the Inbox reader refuses %s before reading the waiting asks",
+  async (_, identity, login) => {
+    await withDispatchResponse(
+      () => Response.json(inboxPage),
+      async (requests) => {
+        const [, source] = createDispatchKindSources(readAsDispatchOwner);
+        const scope = { config, projects: ["TEST"] };
+        const result = await source.readWaiting(scope);
+        const refusal = {
+          ok: false as const,
+          error: expect.stringContaining(
+            `Dispatch owner identity mismatch: expected ${whoami.login}, got ${login}`
+          ),
+        };
+        expect(requests).toEqual(["GET /auth/whoami"]);
+        expect(result).toEqual(refusal);
+      },
+      identity
+    );
+  }
+);
 
 test("scoped Dispatch event detail uses the response time instead of the event time", async () => {
   const route = "/api/v2/events/42?assignee=me&kind=ask&project=TEST";
@@ -208,7 +265,7 @@ test("scoped Dispatch event detail uses the response time instead of the event t
           type: "ask.opened",
           project: "TEST",
           created_at: arrived,
-          payload: { ...ask, state: "open", waiting_on: "human" },
+          payload: ask,
         },
         { headers: { Date: "Tue, 29 Dec 2026 09:01:02 GMT" } }
       );
@@ -228,19 +285,18 @@ test("scoped Dispatch event detail uses the response time instead of the event t
 });
 
 test.each([
-  ["accepts the exact response cut", sourceTime, { ask }, [sourceTime]],
+  ["accepts the exact response cut", sourceTime, ask, [sourceTime]],
   ["refuses a response cut one microsecond away", "2026-12-29T09:01:02.123457Z", undefined, []],
 ] as const)("the scoped Dispatch read %s", async (_, cut, body, timestamps) => {
-  const route = `/api/v1/asks/${ask.id}?as_of=${encodeURIComponent(sourceTime)}`;
   await withDispatchResponse(
     (path) => {
-      if (path !== route) throw new Error(`Unexpected Dispatch read ${path}`);
-      return Response.json({ ask }, { headers: { "Dispatch-As-Of": cut } });
+      if (path !== historicalAsk) throw new Error(`Unexpected Dispatch read ${path}`);
+      return Response.json(ask, { headers: { "Dispatch-As-Of": cut } });
     },
     async () => {
       const observed: string[] = [];
       expect(
-        await readAsDispatchOwner(config, route, sourceTime, (at) => observed.push(at))
+        await readAsDispatchOwner(config, historicalAsk, sourceTime, (at) => observed.push(at))
       ).toEqual(body);
       expect(observed).toEqual([...timestamps]);
     }
@@ -248,33 +304,31 @@ test.each([
 });
 
 test("the scoped Dispatch read uses its confirmed cut when the CLI omits the response time", async () => {
-  const route = `/api/v1/asks/${ask.id}?as_of=${encodeURIComponent(sourceTime)}`;
   await withDispatchBroker(
     "http://127.0.0.1:1",
-    `[ "$#" -eq 5 ] && [ "$1" = api ] && [ "$5" = '${route}' ] || exit 93
+    `[ "$#" -eq 5 ] && [ "$1" = api ] && [ "$5" = '${historicalAsk}' ] || exit 93
 [ "$DISPATCH_API_RESPONSE_TIME" = 1 ] || exit 94
-printf '%s\\n' '{"ask":${JSON.stringify(ask)}}'
+printf '%s\\n' '${JSON.stringify(ask)}'
 printf '%s\\n' 'Left out at ${sourceTime}: nothing' >&2`,
     async () => {
       const observed: string[] = [];
       expect(
-        await readAsDispatchOwner(config, route, sourceTime, (at) => observed.push(at))
-      ).toEqual({ ask });
+        await readAsDispatchOwner(config, historicalAsk, sourceTime, (at) => observed.push(at))
+      ).toEqual(ask);
       expect(observed).toEqual([sourceTime]);
     }
   );
 });
 
 test("the scoped Dispatch read rejects malformed JSON even when there is no confirmed cut", async () => {
-  const route = `/api/v1/asks/${ask.id}?as_of=${encodeURIComponent(sourceTime)}`;
   await withDispatchBroker(
     "http://127.0.0.1:1",
-    `[ "$#" -eq 5 ] && [ "$1" = api ] && [ "$5" = '${route}' ] || exit 93
-printf '%s\\n' '{"ask":'`,
+    `[ "$#" -eq 5 ] && [ "$1" = api ] && [ "$5" = '${historicalAsk}' ] || exit 93
+printf '%s\\n' '{"id":'`,
     async () => {
       const observed: string[] = [];
       await expect(
-        readAsDispatchOwner(config, route, sourceTime, (at) => observed.push(at))
+        readAsDispatchOwner(config, historicalAsk, sourceTime, (at) => observed.push(at))
       ).rejects.toThrow("Dispatch owner read did not return JSON");
       expect(observed).toEqual([]);
     }
@@ -350,7 +404,7 @@ test.each([
   let stderr = "";
   const requested: string[] = [];
   const code = await runDispatchCli(
-    ["api", "--expect-owner", whoami.login, "--path", waiting],
+    ["api", "--expect-owner", whoami.login, "--path", inbox],
     {
       DISPATCH_URL: "https://dispatch.invalid",
       DISPATCH_TOKEN: "fixture-token",
@@ -375,14 +429,14 @@ test.each([
         if (path === "/auth/whoami") {
           return Response.json(whoami, { headers: { Date: "Tue, 29 Dec 2026 09:00:00 GMT" } });
         }
-        if (path === waiting) return Response.json([ask], { headers });
+        if (path === inbox) return Response.json(inboxPage, { headers });
         throw new Error(`Unexpected request ${path}`);
       }) as typeof fetch,
     }
   );
   expect(code, stdout + stderr).toBe(0);
-  expect(requested).toEqual(["/auth/whoami", waiting]);
-  expect(JSON.parse(stdout)).toEqual([ask]);
+  expect(requested).toEqual(["/auth/whoami", inbox]);
+  expect(JSON.parse(stdout)).toEqual(inboxPage);
   expect(stderr.split("\n").filter((line) => line.startsWith("Dispatch response time: "))).toEqual(
     timestamp ? [`Dispatch response time: ${timestamp}`] : []
   );

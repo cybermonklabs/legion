@@ -9,8 +9,9 @@ import {
 
 const at = "2026-12-29T10:00:00.000Z";
 const arrived = "2026-12-29T09:58:00.000Z";
+const questionId = "01222222-1111-4222-8333-444444444444";
 const question = {
-  item: "dispatch://EXAMPLE-1/ask/first",
+  item: `dispatch://EXAMPLE-1/ask/${questionId}`,
   project: "EXAMPLE",
   revision: 1,
   arrived,
@@ -23,9 +24,9 @@ const closed: SourceEvent = {
   state: "closed",
   ownerAnswer: "yes",
   closureRead: {
-    event_url: "https://example/api/v1/events/log?after=11&limit=1000",
+    event_url: "https://example/api/v2/events?after=11&limit=1000",
     event_id: 12,
-    pre_close_url: "https://example/api/v1/asks/first?as_of=2026-12-29T09:57:59Z",
+    pre_close_url: `https://example/api/v2/asks/${questionId}?as_of=2026-12-29T09%3A57%3A59Z`,
   },
 };
 const start = { type: "start", kind: "proxy", id: "start", at };
