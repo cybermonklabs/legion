@@ -7,7 +7,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait";
 import { apiRoutes } from "../shared/routes";
 import { createHandler, routeRunner } from "./http";
-import { type ServiceEntry, start } from "./index";
+import { start } from "./index";
 import { openModel } from "./model";
 import { holdIssueTimelineVisibility } from "./model/issue-timeline";
 import { processRow, processRowWithSetup } from "./process-row";
@@ -48,11 +48,6 @@ const tempRoot = temporaryDirectory("activity-read-pool", {
 const temp = () => mkdtempSync(join(tempRoot, "row-"));
 const entryRoot = temporaryDirectory("activity-read-pool-entry", { root: bunModuleRoot() });
 const entries = () => mkdtempSync(join(entryRoot, "row-"));
-// The service rows that read no Activity surface start their services on the fixture's probe
-// entry: its processes serve only the fixture's surfaces (`/api/eager` and the probe) and load no
-// Activity surface module, which took most of each process's start. Its writer waits until the
-// service goes. The file writes the entry once, in the first row that needs it.
-let probeEntry: Promise<ServiceEntry> | undefined;
 // A service entry whose writer is the service's own, beside read workers of the probe surfaces.
 const ownWriterEntry = `import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
 import { probeSurfaces } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
@@ -283,10 +278,9 @@ processRowWithSetup(
       writer.close();
     }
     // The row reads only main routes and the probe child's answer.
-    probeEntry ??= probeServiceEntry(entries());
     return startService(
       directory,
-      await probeEntry,
+      await probeServiceEntry(entries()),
       { ACTIVITY_DISPATCH_URL: dispatchOrigin },
       async (request) => {
         const query = (await request.formData()).get("query");
@@ -346,26 +340,6 @@ processRowWithSetup(
     }
   },
   (service) => service.stop()
-);
-
-processRow(
-  "a surface that reads its read model while it builds routes leaves the service starting and serving",
-  async () => {
-    probeEntry ??= probeServiceEntry(entries());
-    const service = await startService(temp(), await probeEntry);
-    try {
-      const eager = await service.get("/api/eager");
-      expect(eager.status).toBe(200);
-      expect(await eager.json()).toBe(1);
-      const main = await service.get("/api/probe/main", "project=DEMO");
-      expect(main.status).toBe(200);
-      const body = await main.json();
-      expect(body.hasDispatchOrigin).toBe(true);
-      expect(body.dispatchOrigin).toBeUndefined();
-    } finally {
-      await service.stop();
-    }
-  }
 );
 
 processRow(
@@ -735,10 +709,17 @@ processRow(
   }
 );
 
-processRow("the service process exits on SIGTERM with its writer and read workers", async () => {
+// The surface row and the SIGTERM row, the last two rows, use one service process of
+// `ownWriterEntry`: the first of them to run starts it and the SIGTERM row stops it. The surface
+// row started a service of its own in the test process besides, with three read workers and a
+// writer.
+type OwnWriterService = { service: Bun.Subprocess; ready: Promise<URL>; stop(): Promise<void> };
+let ownWriterService: OwnWriterService | undefined;
+function startOwnWriterService(): OwnWriterService {
   const directory = temp();
   const web = join(directory, "web");
-  await Bun.write(join(web, "index.html"), "<!doctype html>");
+  mkdirSync(web);
+  writeFileSync(join(web, "index.html"), "<!doctype html>");
   // A failing store leaves the writer alive, waiting for its next refresh.
   const store = Bun.serve({
     hostname: "127.0.0.1",
@@ -748,36 +729,81 @@ processRow("the service process exits on SIGTERM with its writer and read worker
   // Its read workers serve the probe surfaces and load no Activity surface module, which took most
   // of each one's start, and it starts the fewest of them; its writer is the service's own.
   const entryPath = join(entries(), "entry.ts");
-  await Bun.write(entryPath, ownWriterEntry);
+  writeFileSync(entryPath, ownWriterEntry);
+  const env = serviceEnvironment({
+    ACTIVITY_WEB_DIST: web,
+    ACTIVITY_DB_PATH: join(directory, "data", "model.sqlite"),
+    ACTIVITY_PORT: "0",
+    ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
+    ACTIVITY_REFRESH_SECONDS: "3600",
+    ACTIVITY_READ_WORKERS: "1",
+  });
+  // The surface row reads that the service has no Dispatch origin.
+  delete env.ACTIVITY_DISPATCH_URL;
   const service = Bun.spawn({
     cmd: [process.execPath, entryPath],
-    env: serviceEnvironment({
-      ACTIVITY_WEB_DIST: web,
-      ACTIVITY_DB_PATH: join(directory, "data", "model.sqlite"),
-      ACTIVITY_PORT: "0",
-      ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
-      ACTIVITY_REFRESH_SECONDS: "3600",
-      ACTIVITY_READ_WORKERS: "1",
-    }),
+    env,
     stdout: "pipe",
     stderr: "ignore",
   });
-  const children = () => childProcesses(service.pid);
-  try {
+  let stopping: Promise<void> | undefined;
+  async function close() {
+    service.kill("SIGKILL");
+    await service.exited;
+    await store.stop(true);
+  }
+  const ready = (async () => {
     const lines = service.stdout.getReader();
+    const decoder = new TextDecoder();
     let printed = "";
-    while (!printed.includes("Activity listening")) {
+    while (!/^Activity ready$/mu.test(printed)) {
       const chunk = await lines.read();
-      if (chunk.done) throw new Error("The service stopped before it listened.");
-      printed += new TextDecoder().decode(chunk.value);
+      if (chunk.done) throw new Error("The service stopped before it was ready.");
+      printed += decoder.decode(chunk.value, { stream: true });
     }
+    const listening = /^Activity listening at (\S+)$/mu.exec(printed)?.[1];
+    if (listening === undefined) throw new Error("The service did not say where it listens.");
+    // Its read workers and writer print to the same pipe: reading it to its end keeps each of them
+    // from waiting on a full pipe.
+    lines.releaseLock();
+    service.stdout.pipeTo(new WritableStream()).catch(() => undefined);
+    return new URL(listening);
+  })();
+  // The rows that wait for the start report its failure; a stop before it is ready ends it.
+  ready.catch(() => undefined);
+  return { service, ready, stop: () => (stopping ??= close()) };
+}
+afterAll(() => ownWriterService?.stop());
+
+processRow(
+  "a surface that reads its read model while it builds routes leaves the service starting and serving",
+  async () => {
+    ownWriterService ??= startOwnWriterService();
+    const url = await settled("the service to start serving", ownWriterService.ready);
+    const eager = await fetch(new URL("/api/eager", url), { headers });
+    expect(eager.status).toBe(200);
+    expect(await eager.json()).toBe(1);
+    const main = await fetch(new URL("/api/probe/main?project=DEMO", url), { headers });
+    expect(main.status).toBe(200);
+    const body = await main.json();
+    expect(body.hasDispatchOrigin).toBe(true);
+    expect(body.dispatchOrigin).toBeUndefined();
+  }
+);
+
+processRow("the service process exits on SIGTERM with its writer and read workers", async () => {
+  // The row stops the service that the surface row read, or starts one when that row did not run.
+  const { service, ready, stop } = ownWriterService ?? startOwnWriterService();
+  ownWriterService = undefined;
+  try {
+    await settled("the service to start serving", ready);
+    const children = () => childProcesses(service.pid);
     await until("the writer to start", () => children().includes("--refresh"));
     expect(children()).toContain("--read");
     service.kill("SIGTERM");
     expect(await settled("the service to exit", service.exited)).toBe(0);
     expect(children()).toBe("");
   } finally {
-    service.kill("SIGKILL");
-    await store.stop(true);
+    await stop();
   }
 });
