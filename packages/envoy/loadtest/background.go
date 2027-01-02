@@ -142,8 +142,8 @@ type backgroundLane struct {
 	why     string
 }
 
-func (def backgroundLoopDef) inactive(serving bool) string {
-	if def.lane == nil || def.lane.serving == serving {
+func (def backgroundLoopDef) inactive(serving, copied bool) string {
+	if def.lane == nil || def.lane.serving == serving || def.lane.serving && copied {
 		return ""
 	}
 	return def.lane.why
@@ -440,6 +440,11 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	if err != nil {
 		return backgroundFile{}, err
 	}
+	copied, err := ciDeliveriesCopied(ctx, js)
+	if err != nil {
+		// The intake is counted then, and its entry says that the NATS gave no read of it.
+		copied = true
+	}
 	file := backgroundFile{Phase: phase, Multiple: multiple, At: now().UTC(), Out: backgroundOutLoops, EmbeddingAtRaise: atRaise}
 	if missing[queue] == "" {
 		var err error
@@ -455,8 +460,8 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		switch {
 		case missing[i] != "":
 			loop.How = missing[i]
-		case def.inactive(serving) != "":
-			loop.Class, loop.Inactive = "", def.inactive(serving)
+		case def.inactive(serving, copied) != "":
+			loop.Class, loop.Inactive = "", def.inactive(serving, copied)
 			loop.How = "inactive: " + loop.Inactive
 		case def.held != nil:
 			intake, err := def.held(ctx, conn, js, cancels)

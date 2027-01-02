@@ -346,16 +346,16 @@ var backgroundLoops = []backgroundLoopDef{
 		name: "CI intake", unit: "messages",
 		consumers: []backgroundConsumer{{cievidence.CopiesStream, bus.DispatchCIDurable}, {cievidence.ReceiptsStream, cievidence.ReceiptsDurable},
 			{bus.Stream, bus.DispatchCINotificationsDurable}},
-		lane: &backgroundLane{serving: true, why: "the CI lane serves no event evidence (ci_lane_serving false), and the copy's listener runs without " +
-			"ENVOY_GITHUB_CI_COPIES, which only the CI lane's step of a run it switches to serving sets (loadtest/cluster/cilane.sh's ci_lane_setup), so no CI " +
-			"copy or receipt reaches the intake's streams, and the repairs it applies read only the gaps in those copies (internal/dispatch/cievents/repair_loss.go's RepairStep.recoverLoss)"},
+		lane: &backgroundLane{serving: true, why: "the CI lane serves no event evidence (ci_lane_serving false), and the copy's NATS holds no stream " +
+			"ENVOY_CI_COPIES, which a run has only where its listener runs with ENVOY_GITHUB_CI_COPIES (up --github-ci-copies on, or the CI lane's step of a run it " +
+			"switches to serving, loadtest/cluster/cilane.sh's ci_lane_setup), so no CI copy or receipt reaches the intake's streams, and the repairs it applies read only the gaps in those copies (internal/dispatch/cievents/repair_loss.go's RepairStep.recoverLoss)"},
 		class: classPhase, why: "step 1 waits for its three consumers to hold no message; step 3's CI deliveries from the webhook sender " +
-			"(loadgen webhooks) reach the listener, which the CI lane's step leaves at ENVOY_GITHUB_CI_COPIES=on, so it publishes each " +
+			"(loadgen webhooks) reach the listener, which runs with ENVOY_GITHUB_CI_COPIES=on, so it publishes each " +
 			"delivery whole on the copies stream and its receipt on the receipts stream at the multiple while the worker is stopped, " +
 			"and a message acknowledged cannot be owed again",
 		drain: &phaseDrain{bound: 5 * time.Minute,
 			how: "the copy, receipt and repair intakes each take each message as it comes, each under a hold of its own " +
-				"(delivery.StartDedicatedCIIntake); while the CI lane serves none, steps 0 and 1 skip this drain"},
+				"(delivery.StartDedicatedCIIntake); on a copy with no stream of CI copies, and no CI lane that serves, steps 0 and 1 skip this drain"},
 	},
 	{
 		name: "CI verify", unit: "requests", keys: &backgroundKeys{bucket: bus.CIStateBucket, filters: []string{"verify.*.*.*.*", "read.*.*.*.*"}},
