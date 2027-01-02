@@ -153,15 +153,25 @@ func (w *window) readFacts(i int) {
 	s, p := w.s, w.prs[i]
 	base := w.bases[p.BaseRef]
 	layer := WindowReadiness(p, base, s.Producer, s.Admission)
-	w.readiness[i] = layer
-	if s.Admission == RequireHeadCIOK && layer.Fact == UnreadQueue {
-		w.readiness[i] = GitHubAdmission(p, base, s.Producer, s.Admission)
-	}
+	w.readiness[i] = admissionReadiness(s, p, base, layer)
 	layer, unread := w.readLayer(&p, layer)
 	w.unreadLayer[i] = unread
 	w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
 		(s.Admission == RequireHeadCIOK || awaitsAnswer(w.readiness[i]))
 	w.running[i] = runningHoldOf(s, p, base)
+}
+
+// AdmissionReadiness is the readiness by which the window admits pull request p at base in s: an
+// admission of p needs it Ready (appendAdmission), or needs a fact of it unread.
+func AdmissionReadiness(s Snapshot, p PullRequest, base string) Readiness {
+	return admissionReadiness(s, p, base, WindowReadiness(p, base, s.Producer, s.Admission))
+}
+
+func admissionReadiness(s Snapshot, p PullRequest, base string, layer Readiness) Readiness {
+	if s.Admission == RequireHeadCIOK && layer.Fact == UnreadQueue {
+		return GitHubAdmission(p, base, s.Producer, s.Admission)
+	}
+	return layer
 }
 
 func (w *window) readLayer(p *PullRequest, layer Readiness) (Readiness, Readiness) {

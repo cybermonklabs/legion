@@ -422,6 +422,11 @@ func commentDeliveriesShadow(cut string) string {
 		case when d.send_ended_at <= ` + cut + ` then d.send_outcome end as send_outcome,
 		case when d.send_ended_at <= ` + cut + ` then d.send_receipt_event_id end as send_receipt_event_id,
 		null::jsonb as send_ended_envelopes,
+		case when d.write_receipt_at <= ` + cut + ` then d.write_receipt
+			when d.write_receipt_promised_at <= ` + cut + ` then 'pending' end as write_receipt,
+		case when d.write_receipt_at <= ` + cut + ` then d.write_receipt_at
+			when d.write_receipt_promised_at <= ` + cut + ` then d.write_receipt_promised_at end as write_receipt_at,
+		case when d.write_receipt_promised_at <= ` + cut + ` then d.write_receipt_promised_at end as write_receipt_promised_at,
 		case when r.id is not null or y.id is not null then d.deferred_by end as deferred_by
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id

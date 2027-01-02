@@ -443,6 +443,10 @@ export const SETTLED_DELIVERY_STATES = [
 
 export type SettledDeliveryState = (typeof SETTLED_DELIVERY_STATES)[number];
 
+export const WRITE_RECEIPTS = ["pending", "unconfirmed", "written", "not_written"] as const;
+
+export type WriteReceipt = (typeof WRITE_RECEIPTS)[number];
+
 export const DEFERRED_BY = ["listener", "role_service"] as const;
 
 export type DeferredBy = (typeof DEFERRED_BY)[number];
