@@ -118,6 +118,25 @@ func TestAChangeToABlockersInputRedecidesTheIssueItBlocks(t *testing.T) {
 	}
 }
 
+// TestAMarkOfAnIssueAlreadyOwedMarksItsDependents: ACME-1 is blocked by ACME-2, and ACME-2 alone is
+// owed. A launch of ACME-2's task run marks it again, which moves its row to the next generation
+// rather than adding one, and marks ACME-1 in the same transaction.
+func TestAMarkOfAnIssueAlreadyOwedMarksItsDependents(t *testing.T) {
+	r := newWriterRig(t)
+	r.block(issue1, issue2)
+	r.owe(issue2)
+	r.exec(`delete from verification_owed where issue_key <> $1`, issue2)
+	const genOf = `select gen::int from verification_owed where issue_key = $1`
+	gen := r.count(genOf, issue2)
+	r.launch(issue2)
+	if got := r.count(genOf, issue2); got != gen+1 {
+		t.Fatalf("a launch of the owed %s left its row at generation %d, want %d", issue2, got, gen+1)
+	}
+	if n := r.marks(issue1); n != 1 {
+		t.Fatalf("a launch of the owed %s left %d marks of %s, want one", issue2, n, issue1)
+	}
+}
+
 // TestAChangeTwoLevelsDownMarksTheIssueAtTheTop: ACME-1 is blocked by ACME-2, which is blocked by
 // ACME-3. A launch of ACME-3's task run marks ACME-2 and ACME-1.
 func TestAChangeTwoLevelsDownMarksTheIssueAtTheTop(t *testing.T) {
