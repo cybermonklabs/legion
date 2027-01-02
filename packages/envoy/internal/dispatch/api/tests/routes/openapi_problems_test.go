@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // Each operation of the /api/v2 document answers each status of 400 or more and its default as
@@ -28,7 +30,7 @@ func TestEachV2OperationOffersItsRefusalsAsProblems(t *testing.T) {
 	t.Parallel()
 	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
 	document, _ := tree.(map[string]any)
-	bound, deleted := holdV2Problems(t, document, api.OpenAPIRoutesForTest(core.ApiV2ForTest))
+	bound, deleted := holdV2Problems(t, document, requestkit.ServedAtForTest(core.ApiV2ForTest, apptest.Table(false)))
 	if bound == 0 || deleted == 0 {
 		t.Fatalf("the document held %d operations and %d that declare ARTIFACT_DELETED, want some of each", bound, deleted)
 	}

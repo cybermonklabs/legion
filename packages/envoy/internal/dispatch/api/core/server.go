@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -92,6 +93,9 @@ type WriteDestinationResolver func(ctx context.Context, envoy func() context.Con
 
 // Deps are the API's application dependencies. A module's new field goes in its part, in
 // deps_<module>.go.
+//
+// JoinOpenAPI is the served /api/v2 document with the modules' operations in it, given the one of
+// the server's own rows; nil serves the rows' alone.
 type Deps struct {
 	ProcessRoles roles.Set
 
@@ -125,7 +129,7 @@ type Deps struct {
 	PushFormerOrigins   []string `json:"-" dispatch:"private"`
 	Routes              []Route
 	Reads               func(name string) routing.Read
-	BoundHandlers       map[HandlerKey]http.HandlerFunc
+	JoinOpenAPI         func(rendered []byte) ([]byte, error)
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -1514,10 +1518,7 @@ func (MaxBytesDiscarder) Write(value []byte) (int, error) { return len(value), n
 
 func (MaxBytesDiscarder) WriteHeader(int) {}
 
-// actorInput is the body of every route whose only input is who acts.
-type ActorInput struct {
-	Actor *model.Actor `json:"actor"`
-}
+type ActorInput = resource.ActorInput
 
 func DecodeJSON(r *http.Request, value any) error {
 	return DecodeJSONWithin(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)

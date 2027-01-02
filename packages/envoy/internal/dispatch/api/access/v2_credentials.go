@@ -342,12 +342,20 @@ func (e *brokerLookupError) Error() string { return e.err.Error() }
 func (e *brokerLookupError) Unwrap() error { return e.err }
 
 func (s *Server) WriteBrokerLookupError(w http.ResponseWriter, r *http.Request, err error) {
-	var call *brokerLookupError
-	if errors.As(err, &call) {
-		s.RelayBrokerRefusalV2(w, r, call.err, BrokerLookupCall)
-		return
+	if !s.AnswersBrokerLookup(w, r, err) {
+		s.WriteHandlerError(w, r, err)
 	}
-	s.WriteHandlerError(w, r, err)
+}
+
+// AnswersBrokerLookup answers err with the broker's refusal and reports true where a machine lookup
+// failed at the broker.
+func (s *Server) AnswersBrokerLookup(w http.ResponseWriter, r *http.Request, err error) bool {
+	call, ok := errors.AsType[*brokerLookupError](err)
+	if !ok {
+		return false
+	}
+	s.RelayBrokerRefusalV2(w, r, call.err, BrokerLookupCall)
+	return true
 }
 
 func lookupMachineRecord(ctx context.Context, client *cipher.Client, code string, browser bool) (cipherwire.RecordResponse, json.RawMessage, error) {
