@@ -16,7 +16,7 @@ type output struct {
 }
 
 func outputs() []output {
-	return []output{{"engine", "engine-protocol.gen.ts", renderEngine}, {"mod", "mod-protocol.gen.ts", renderMod}}
+	return []output{{"engine", "engine-protocol.gen.ts", renderEngine}, {"../../../claude-envoy/hooks", "mod-protocol.gen.ts", renderMod}}
 }
 
 func renderEngine() []byte {
