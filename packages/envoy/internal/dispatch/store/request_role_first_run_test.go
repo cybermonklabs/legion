@@ -68,7 +68,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		t.Helper()
 		admin := adminDatabaseURL(t)
 		template := migratedTemplates.template(t, admin, migrationBefore(t, openRoleMigration))
-		database := storeWithPool(t, copyOfTemplate(t, admin, template), calls.watch)
+		database := storeWithPool(t, isolatedDatabase(t, admin, template), calls.watch)
 		var others []int
 		for _, migration := range shippedMigrations(t) {
 			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.session_addressed_visible(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_search_items(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table ", "public.dispatch_person_words_event_keys(", "public.table_copies"}, func(made string) bool {

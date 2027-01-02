@@ -492,10 +492,20 @@ func (r *outbox) expediteReleaseHeldStarts(ctx context.Context) {
 }
 
 func settleContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx.Err() == nil {
-		return ctx, func() {}
+	settling, cut := context.WithCancel(context.WithoutCancel(ctx))
+	disarm := context.AfterFunc(ctx, func() {
+		bound := time.NewTimer(outboxSettleTimeout)
+		defer bound.Stop()
+		select {
+		case <-settling.Done():
+		case <-bound.C:
+			cut()
+		}
+	})
+	return settling, func() {
+		disarm()
+		cut()
 	}
-	return context.WithTimeout(context.WithoutCancel(ctx), outboxSettleTimeout)
 }
 
 type leaseRenewal struct {

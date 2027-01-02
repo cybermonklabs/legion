@@ -85,6 +85,40 @@ func TestClaudeBridgeHoldsTheModelRouteOfARoleWithAKeyInItsEnvironment(t *testin
 	}
 }
 
+// TestClaudeBridgeSendsTheTagsOfItsIssueOnTheModelKeyRoute runs legion claude-bridge as an actor's
+// start does, with the model key command in a file and the issue in LEGION_ISSUE, and reads the
+// environment that Claude Code starts with: ANTHROPIC_CUSTOM_HEADERS holds one x-litellm-tags line
+// with legion-project and legion-issue of that issue. The bridge of issue A and the bridge of issue
+// B each carry their own issue, so a bridge that drops the route's environment, or one fixed issue,
+// fails.
+func TestClaudeBridgeSendsTheTagsOfItsIssueOnTheModelKeyRoute(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ issue, want string }{
+		{"ABC-12", "x-litellm-tags: legion-project:ABC,legion-issue:ABC-12"},
+		{"INFRA-9380", "x-litellm-tags: legion-project:INFRA,legion-issue:INFRA-9380"},
+	} {
+		t.Run(tc.issue, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			stdout, err := os.Create(filepath.Join(dir, "stdout"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyCommand := filepath.Join(dir, "model-key")
+			if err := os.WriteFile(keyCommand, []byte("printf '%s\\n' synthetic-model-credential\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			seen := filepath.Join(dir, "seen")
+			startClaudeBridge(t, "printf %s \"$ANTHROPIC_CUSTOM_HEADERS\" > \"$SEEN\"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n",
+				stdout, "SEEN="+seen, "LEGION_ISSUE="+tc.issue, modelKeyCommandFileEnv+"="+keyCommand,
+				"ANTHROPIC_API_KEY=", "ANTHROPIC_CUSTOM_HEADERS=")
+			if got, err := os.ReadFile(seen); err != nil || string(got) != tc.want {
+				t.Errorf("the bridge of %s started Claude Code with ANTHROPIC_CUSTOM_HEADERS %q (%v), want %q", tc.issue, got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestClaudeBridgePreservesLongToolDescriptions(t *testing.T) {
 	t.Parallel()
 	claude := nativeClaudeForBridge(t)

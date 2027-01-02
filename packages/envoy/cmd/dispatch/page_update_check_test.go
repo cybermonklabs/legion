@@ -343,7 +343,7 @@ func requireCheckedPageOpenPeer(t *testing.T, page *docstest.Peer, who string) {
 
 func checkedPageAPI(t *testing.T, p *dispatchProcess, id string) (int, string) {
 	t.Helper()
-	answer := p.send(t, http.MethodGet, "/api/v1/artifacts/"+id+"/text", "", asReaderOfAsks(dispatchTestLogin))
+	answer := p.send(t, http.MethodGet, "/api/v2/artifacts/"+id+"?include=text", "", asReaderOfAsks(dispatchTestLogin))
 	if answer.status != http.StatusOK {
 		return answer.status, answer.code()
 	}

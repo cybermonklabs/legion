@@ -48,7 +48,7 @@ func requireBatchLocks(t *testing.T, pool *store.Pool, registry *Registry, msgs 
 	if got := pullRequestsLockedAgainst(t, pool, "for no key update"); len(got) != 0 {
 		t.Errorf("the batch's locks hold off a write that moves no key of the pull requests %v, want none", got)
 	}
-	results, err := ApplyBatch(ctx, tx, registry, raws)
+	results, _, err := ApplyBatch(ctx, pool, tx, registry, raws)
 	if err != nil {
 		t.Fatalf("apply the batch: %v", err)
 	}
