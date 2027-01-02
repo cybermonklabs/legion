@@ -930,6 +930,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		},
 		Calls: ownerCalls(`select * from public.session_title_readable('cat-session')`),
 	},
+	"text_editions_open": {
+		Rows:  []string{`insert into public.table_copy_open (copy, kind, id, why, detail) values ('text_editions', 'comment', '` + catalogueCommentID + `', 'to_build', 'catalogue') on conflict do nothing`},
+		Calls: ownerCalls(`select public.text_editions_open('comment', '` + catalogueCommentID + `')`),
+	},
 }
 
 func lookupOwnerProof(proofs map[string]OwnerFunctionProof, key string) (OwnerFunctionProof, bool) {
