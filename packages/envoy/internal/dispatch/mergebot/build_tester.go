@@ -30,8 +30,8 @@ type BuildTester struct {
 
 	mu      sync.Mutex
 	watched buildWatched
-	// sending holds the count of running part Jobs and the creates that it allows together, so
-	// two runs read at once do not both take the last slot of MaxRunningParts.
+	// sending makes two runs that one process reads at once send their parts one after the other;
+	// the journal's send lease (BuildJournal.TryBuildSend) does so across processes.
 	sending sync.Mutex
 }
 
@@ -219,6 +219,9 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	for _, j := range jobs {
 		if !t.ended(seen, j) {
 			sent, held, err := t.sendHeldParts(ctx, s, push, plan, jobs[1:], seen, now)
+			if errors.Is(err, errBuildSendBusy) {
+				return t.sendBusy(key, moved), nil
+			}
 			if err != nil {
 				return BuildRead{}, err
 			}
@@ -282,6 +285,9 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	if len(parts) == 0 || t.Settings.MaxRunningParts > 0 && len(parts) < len(p.Parts) {
 		sent, held, rejected, err := t.sendParts(ctx, s, push, plan.name, planRead, parts, now)
+		if errors.Is(err, errBuildSendBusy) {
+			return t.sendBusy(key, moved), nil
+		}
 		if err != nil {
 			return BuildRead{}, err
 		}
@@ -402,12 +408,24 @@ func (t *BuildTester) readPlan(s Staging, plan *buildJobState, read func(*buildJ
 	return out, nil
 }
 
+func (t *BuildTester) sendBusy(key string, moved bool) BuildRead {
+	t.readAgain(key)
+	return BuildRead{Moved: moved}
+}
+
+// errBuildSendBusy is a send that found another process sending parts under MaxRunningParts.
+var errBuildSendBusy = errors.New("another process sends part Jobs")
+
 // sendParts creates the Jobs of the plan's parts that the run's journal holds no Job of, in the
 // plan's order. It renders every part it has not sent before it sends any, and a part that cannot
 // be rendered sends nothing and gives the reason the plan is refused. Where MaxRunningParts is set,
 // it sends only while fewer than that many of the tester's part Jobs run on the manager, across
 // every run and staging (BUILD's load cap, INFRA-7964), and held says that parts are left unsent.
-func (t *BuildTester) sendParts(ctx context.Context, s Staging, push StagingPush, planJob string, pr buildPlanRead, parts []*buildJobState, now time.Time) (sent, held bool, rejected string, err error) {
+// It then counts and creates under the journal's send lease, after it reads the run's journal
+// again: a run that has its result or is lost sends nothing, and moved says that the journal moved
+// on, so the run is read again. Where another process holds the lease it sends nothing and gives
+// errBuildSendBusy.
+func (t *BuildTester) sendParts(ctx context.Context, s Staging, push StagingPush, planJob string, pr buildPlanRead, parts []*buildJobState, now time.Time) (moved, held bool, rejected string, err error) {
 	created := make(map[int]bool, len(parts))
 	for _, j := range parts {
 		created[j.part] = true
@@ -428,23 +446,59 @@ func (t *BuildTester) sendParts(ctx context.Context, s Staging, push StagingPush
 		}
 		prepared = append(prepared, job)
 	}
-	if limit := t.Settings.MaxRunningParts; limit > 0 && len(prepared) > 0 {
-		t.sending.Lock()
-		defer t.sending.Unlock()
-		var running int
-		if running, err = t.runningParts(ctx); err != nil {
-			return false, false, "", err
+	if t.Settings.MaxRunningParts == 0 || len(prepared) == 0 {
+		for i := range prepared {
+			if err := t.launch(ctx, s, push.N, &prepared[i], now); err != nil {
+				return false, false, "", err
+			}
 		}
-		free := max(limit-running, 0)
-		held = len(prepared) > free
-		prepared = prepared[:min(len(prepared), free)]
+		return len(prepared) > 0, false, "", nil
 	}
-	for i := range prepared {
-		if err := t.launch(ctx, s, push.N, &prepared[i], now); err != nil {
-			return false, held, "", err
+	t.sending.Lock()
+	defer t.sending.Unlock()
+	took, err := t.Journal.TryBuildSend(ctx, func(ctx context.Context) error {
+		moved, held, err = t.sendWithinCap(ctx, s, push, prepared, now)
+		return err
+	})
+	if err == nil && !took {
+		err = errBuildSendBusy
+	}
+	return moved, held, "", err
+}
+
+// sendWithinCap creates the prepared part Jobs that the run's journal, read again, holds no Job
+// of, while fewer than MaxRunningParts of the tester's part Jobs run. It creates none for a run
+// that has its result or is lost.
+func (t *BuildTester) sendWithinCap(ctx context.Context, s Staging, push StagingPush, prepared []preparedBuildJob, now time.Time) (moved, held bool, err error) {
+	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
+	if err != nil {
+		return false, false, err
+	}
+	run := foldBuildEvents(events)
+	if _, decided := replayResult(events); decided || run.lost != "" {
+		return true, false, nil
+	}
+	created := map[int]bool{}
+	for _, j := range run.parts() {
+		created[j.part] = true
+	}
+	unsent := slices.DeleteFunc(slices.Clone(prepared), func(job preparedBuildJob) bool { return created[job.req.Part] })
+	if len(unsent) < len(prepared) {
+		moved = true
+	}
+	running, err := t.runningParts(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	free := max(t.Settings.MaxRunningParts-running, 0)
+	held = len(unsent) > free
+	unsent = unsent[:min(len(unsent), free)]
+	for i := range unsent {
+		if err := t.launch(ctx, s, push.N, &unsent[i], now); err != nil {
+			return false, held, err
 		}
 	}
-	return len(prepared) > 0, held, "", nil
+	return moved || len(unsent) > 0, held, nil
 }
 
 // runningParts counts the tester's part Jobs that run on the manager, of every run and staging:

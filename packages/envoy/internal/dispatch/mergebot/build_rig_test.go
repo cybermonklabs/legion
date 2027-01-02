@@ -289,10 +289,19 @@ func (b *fakeBucket) Read(_ context.Context, object string, generation, limit in
 
 type memJournal struct {
 	mu           sync.Mutex
+	sendMu       sync.Mutex
 	events       []BuildEvent
 	readFail     bool
 	afterIntents func()
 	refuseAppend func(BuildEvent) error
+}
+
+func (j *memJournal) TryBuildSend(ctx context.Context, send func(context.Context) error) (bool, error) {
+	if !j.sendMu.TryLock() {
+		return false, nil
+	}
+	defer j.sendMu.Unlock()
+	return true, send(ctx)
 }
 
 func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {

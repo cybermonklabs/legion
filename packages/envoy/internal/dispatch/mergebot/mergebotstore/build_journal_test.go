@@ -1,6 +1,7 @@
 package mergebotstore_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -1109,5 +1110,36 @@ func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
 				t.Fatalf("PendingMainFailureRecords = %+v; want one group failure batch at last-landed", batches)
 			}
 		})
+	}
+}
+
+// TestOneStoreAtATimeSendsBuildParts: a send under the lease merge-bot-build-send runs while a
+// second store's try runs nothing and answers false at once. A send that fails gives the lease
+// back, and the next try runs.
+func TestOneStoreAtATimeSendsBuildParts(t *testing.T) {
+	t.Parallel()
+	first, pool := openStore(t)
+	second := mergebotstore.New(pool)
+	ran := 0
+	failed := errors.New("the send failed")
+	took, err := first.TryBuildSend(t.Context(), func(ctx context.Context) error {
+		inner, err := second.TryBuildSend(ctx, func(context.Context) error {
+			ran++
+			return nil
+		})
+		if err != nil || inner {
+			return fmt.Errorf("a second try while the first send runs: took %t, %v; want false", inner, err)
+		}
+		return failed
+	})
+	if !took || !errors.Is(err, failed) || ran != 0 {
+		t.Fatalf("the first send: took %t, %v, %d inner sends ran; want the lease, the send's error and none", took, err, ran)
+	}
+	took, err = second.TryBuildSend(t.Context(), func(context.Context) error {
+		ran++
+		return nil
+	})
+	if !took || err != nil || ran != 1 {
+		t.Fatalf("a try after the first send failed: took %t, %v, %d sends ran; want the lease and one send", took, err, ran)
 	}
 }

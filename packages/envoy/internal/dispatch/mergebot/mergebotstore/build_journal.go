@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
@@ -58,6 +61,35 @@ func (s *Store) UnfinishedBuildIntents(ctx context.Context) ([]mergebot.BuildEve
 		and (exists (select 1 from merge_bot_stagings s where (s.repo,s.id)=(i.repo,i.staging) and s.ended_at is null)
 			or exists (select 1 from merge_bot_build_journal m where (m.repo,m.staging,m.push)=(i.repo,i.staging,i.push) and m.kind='main_intent'))
 		order by i.id`)
+}
+
+// BuildSendLease is the lease that one process at a time holds while it counts the build
+// tester's running part Jobs and creates the parts that MaxRunningParts allows (TryBuildSend).
+const BuildSendLease = "merge-bot-build-send"
+
+// BuildSendLimit bounds one send under BuildSendLease: its reads of the journal and the manager
+// and its creates of part Jobs.
+const BuildSendLimit = 2 * time.Minute
+
+// TryBuildSend runs send while this process holds BuildSendLease for one transaction of the shared
+// pool, within BuildSendLimit, so the processes that share a database send part Jobs one at a
+// time. Where another session holds the lease it runs nothing and answers false at once.
+func (s *Store) TryBuildSend(ctx context.Context, send func(context.Context) error) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if took, err := duty.TryTransactionLease(ctx, tx, BuildSendLease); err != nil || !took {
+		return false, err
+	}
+	if err := store.AllowIdle(ctx, tx, BuildSendLimit); err != nil {
+		return true, err
+	}
+	if err := store.Within(ctx, slog.Default(), BuildSendLimit, "the merge bot's send of build part Jobs", send); err != nil {
+		return true, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 const landBuildStaging = `s.tester='build' and s.started_mode='land' and s.ended_mode='land'`

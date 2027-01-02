@@ -1004,7 +1004,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // (search.RunSearchIndexWriteOut) with the lease search-index-write-out, nor the count of the lengths of the
 // search items, each of which holds search-item-lengths so (CountSearchItemLengths), nor the builders
 // of the search words of document versions (search.RunVersionWords), each of whose transactions holds
-// a lease of one version's own (version-words:<id>) in the same way (FillVersionWords). Nor is the suggestion
+// a lease of one version's own (version-words:<id>) in the same way (FillVersionWords), nor the merge
+// bot's sends of build part Jobs, each of which holds merge-bot-build-send so
+// (mergebotstore.(*Store).TryBuildSend). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/asks/suggestion_outcomes.go).
