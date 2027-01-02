@@ -122,6 +122,7 @@ func newMailHub(t *testing.T, log, mail *hub) *mailHub {
 func (h *mailHub) staysOn(i int) {
 	h.t.Helper()
 	if h.log == h.hub {
+		h.store.AwaitBucket(h.t, native.PresenceBucket)
 		h.hub = hubOf(h.t, h.store, h.members[i])
 		h.log = h.hub
 	} else {
@@ -187,7 +188,7 @@ func (h *mailHub) run(with runsAs) *replica {
 	}
 	c.Advance(with.ahead)
 	h.clocks = append(h.clocks, c)
-	r := &replica{store: h.store, clock: c, list: clocktest.Held(), waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
+	r := &replica{clock: c, list: clocktest.Held(), waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
 	r.waits.limitBy(clock.Real())
 	if with.mayFollow == nil {
 		with.mayFollow = []string{topics.EveryTopic}
