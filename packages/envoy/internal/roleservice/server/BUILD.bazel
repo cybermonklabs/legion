@@ -27,6 +27,8 @@ SHIFT_CASES = [
 
 # keep
 SIDES_CASES = {
+    "server_group_move_killed_test": "TestAMoveIsKilledAtEachStep",
+    "server_group_move_steps_test": "TestAGroupMovesAndComesBack",
     "server_group_moves_test": "TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack",
     "server_group_moves_without_a_listener_test": "TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain",
     "server_listener_signs_in_again_test": "TestASendIsStoredOnceWhenTheListenerSignsInAgain",
