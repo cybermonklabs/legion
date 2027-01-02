@@ -58,3 +58,10 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 - New trial merge: `scratch/INFRA-8524-lanes-on-main-2` at `0a630e71627703a8b9f0679900cfecd06e03557f` = main a81f3478b + #22220 as 490b08152 + PR A, with the same changes as before. Take the settled files from it. The whole suite runs there now: `job-main-suite-2.log`.
 - Settled, 07:50Z: `TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost` is red on `main`, not through PR A. At 490b08152 (main + #22220, without PR A) it failed in 120 of 120 runs. INFRA-9239 saw the same on `main` alone. Open repairs: #22731 and #22864. Nothing to do here.
 - Other open repairs of `main` that can show as red in `job-main-suite-2.log`: #22820 (the outbox's clock), #22920 (a refused close's new request), #22876 (the news tests' words).
+
+## Second suite, 08:25Z
+- At 0a630e716 the daemon's suite passes 164 of 167 (`builds/legion-rt-f8vzw`). Red: `TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost` (also 120 of 120 with PR A, 120 of 120 without), `TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords`, `TestOneOtherWordInTheTreeLeavesAWrittenTextAlone`. All three are `main`'s: repaired by #22731 (08:02Z) and #22876 (07:59Z).
+- Third trial merge: `scratch/INFRA-8524-lanes-on-main-3` at `58a657c7a09b3bfa96fcaa164b651d3db906b2dc` = main 617ea8c8d + #22220 as 49dbaab53 + PR A. Same changes of PR A. Take the settled files from it. The three tests and the two tests of the rights run there: `job-last-red.log`.
+- #22220: approved, green, CLEAN, in no queue. I asked the controller at 08:30Z to have it merged.
+- #22472: approved, `ci` red since 06:33Z at `TestTheLogLacksTheNewestList/the_log_is_lost_twice_within_the_hour` (94 s where 60 s is allowed). Told the controller.
+- Next: give the third trial merge to PR A's reviewer (`01a29eba-3aaf-75d6-88a3-2db9cb261c38`) to read ahead, once those tests are green.
