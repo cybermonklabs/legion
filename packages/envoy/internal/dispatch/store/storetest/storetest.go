@@ -364,7 +364,9 @@ func throughStoreUnder(databaseURL string, locking pgmigrate.Locking, write func
 //
 // A server that fill stops can leave a connection in the making that no caller waits for any more.
 // A pool that closes meanwhile breaks it off, and no hook tells its backend, so the record would
-// miss it. So fillThroughStore closes the store once its pools make no connection.
+// miss it. So fillThroughStore closes the store once its pools make no connection. It counts the
+// connections fill still holds (heldConnections) before it waits for that, since a goroutine of fill
+// can give one back meanwhile, and again after it.
 //
 // Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
 // production configuration and takes no hook, so the store fill is given is a second pool opened
@@ -390,17 +392,17 @@ func throughStoreUnder(databaseURL string, locking pgmigrate.Locking, write func
 // and never released: it stays in the count, which split reads as closed once fill has closed it,
 // and the record takes its backend, since no pool closes it.
 //
-// Where a connection the count holds is still open as fill returns, fillThroughStore does not wait:
-// it answers an error that names key, how many are held and what holds one, joined with fill's own
+// Where a connection is still open at either count, fillThroughStore does not wait for it: it
+// answers an error that names key, how many are held and what holds one, joined with fill's own
 // error where fill had one, and closes the store on a goroutine of its own, which returns once
 // whatever holds those connections releases them, so the leak hangs no test. The record is then
-// still being written, which matters to no one: makeFilled checks no session of a Fill that
-// failed. Where none is, it closes the store and waits for the close through testwait
-// (ReceiveInHelper, whose one bound is the binary's deadline less testwait's margin). The close
-// waits for each connection given back that its pool is still destroying, which ends at once, and
-// for any connection no one gave back that the count does not hold open, such as one that broke
-// under a pgx.Rows fill did not close, which never ends: there the wait gives up and the error
-// names key. Once the close has returned the record is whole.
+// still being written, which matters to no one: makeFilled checks no session of a Fill that failed.
+// Where none is, it closes the store and waits for the close through testwait (ReceiveInHelper,
+// whose one bound is the binary's deadline less testwait's margin). The close waits for each
+// connection given back that its pool is still destroying, which ends at once, and for any
+// connection no one gave back that the count does not hold open, such as one that broke under a
+// pgx.Rows fill did not close, which never ends: there the wait gives up and the error names key.
+// Once the close has returned the record is whole.
 func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, database *store.Store) error) ([]int32, error) {
 	var closed closedConnections
 	var held heldConnections
@@ -435,13 +437,16 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		database.FileSearch = store.FileSearchAll
 		// Deferred, so the store is closed after a fill that ends its test (t.Fatal) too.
 		defer func() {
-			making := fmt.Sprintf("the connections that the pools of Filled %q's store were making as its Fill returned to be made", key)
-			if waited := testwait.InHelper("storetest", making, func() bool {
-				return !slices.ContainsFunc(database.Pool.Stats(), func(pool store.PoolStats) bool { return pool.Stat.ConstructingConns() > 0 })
-			}); waited != nil {
-				err = errors.Join(err, waited)
-			}
 			open, takenOut := held.split()
+			if open == 0 {
+				making := fmt.Sprintf("the connections that the pools of Filled %q's store were making as its Fill returned to be made", key)
+				if waited := testwait.InHelper("storetest", making, func() bool {
+					return !slices.ContainsFunc(database.Pool.Stats(), func(pool store.PoolStats) bool { return pool.Stat.ConstructingConns() > 0 })
+				}); waited != nil {
+					err = errors.Join(err, waited)
+				}
+				open, takenOut = held.split()
+			}
 			if open > 0 {
 				go database.Pool.Close()
 				err = errors.Join(fmt.Errorf("the Fill of Filled %q returned with %d connection(s) of its store still held: a pgx.Rows not closed, a pgxpool.Conn not released, or a connection store.Pool.Listener or Dedicated took out of its pool and the Fill did not close holds one; a Fill gives back or closes each connection it takes before it returns, and the store's pools close once those it holds are given back", key, open), err)
