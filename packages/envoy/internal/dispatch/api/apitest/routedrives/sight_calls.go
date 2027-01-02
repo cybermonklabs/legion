@@ -206,6 +206,8 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	case strings.HasSuffix(pattern, "/block-links"):
 		document := "dispatch://" + of.Key + "/artifact/" + f.Lookup(`select slug from artifacts where id::text = $1`, of.Document)
 		return []string{url.Values{"from": {document}, "to": {"dispatch://" + of.Issue + "/spec"}}.Encode()}
+	case pattern == "/api/v2/handoffs":
+		return []string{"issue=" + of.Issue}
 	case strings.HasSuffix(pattern, "/handoffs/bodies"):
 		handoff := uuid.NewString()
 		if of.Key == apitest.SightHidden {

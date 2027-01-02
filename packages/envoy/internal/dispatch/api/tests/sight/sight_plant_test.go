@@ -338,6 +338,7 @@ func (p sightPlanter) callHandoff(issue, id string) {
 		p.call("GET "+version+"/handoffs/{id}", version+"/handoffs/"+id, nil)
 		p.call("GET "+version+"/issues/{key}/handoffs/bodies", version+"/issues/"+issue+"/handoffs/bodies", url.Values{"ids": {id}})
 	}
+	p.call("GET /api/v2/handoffs", "/api/v2/handoffs", url.Values{"issue": {issue}, "ids": {id}, "include": {"body"}})
 }
 
 func (p sightPlanter) issue(what string, words []string, body map[string]any) sightSeeded {

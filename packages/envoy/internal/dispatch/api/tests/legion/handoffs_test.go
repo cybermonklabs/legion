@@ -399,6 +399,9 @@ func TestPublicIssueHandoffsHideIdentitiesFromAnUnreadableExecutingTeam(t *testi
 			}
 			wantList(t, page.Items)
 		})
+		t.Run("v2-list-by-query", func(t *testing.T) {
+			wantList(t, apitest.DecodeBody[core.PageForTest[model.HandoffSummary]](t, get(t, "/api/v2/handoffs?issue="+issue, http.StatusOK)).Items)
+		})
 		t.Run("v1-latest", func(t *testing.T) {
 			for phase, id := range map[string]string{"implement": implement, "test": test} {
 				row := apitest.DecodeBody[model.Handoff](t, get(t, v1+"/"+phase+"/latest", http.StatusOK))
@@ -586,7 +589,7 @@ func TestAHandoffThatWaitsCarriesItsWaitsOnItsEvent(t *testing.T) {
 		{`{"waits_for":["","2","null","\ud83d\ude00","\ud83d"]}`, []string{"", "2", "null", "\U0001F600", "\uFFFD"}},
 		{`{"waits_for":["VLX-1"],"waits_for":["VLX-2"]}`, []string{"VLX-2"}},
 		{`{"Waits_For":["VLX-3163"]}`, nil},
-		{`{"note":"a\u0000b","waits_for":["VLX-\u00003163"]}`, []string{"VLX-\uFFFD3163"}},
+		{`{"note":"a\^@b","waits_for":["VLX-\^@3163"]}`, []string{"VLX-\uFFFD3163"}},
 		{`{"note":"` + secret + `"}`, nil},
 	}
 	var written []model.HandoffSummary
