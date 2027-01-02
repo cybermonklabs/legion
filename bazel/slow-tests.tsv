@@ -68,11 +68,14 @@
 //packages/envoy/internal/dispatch/api/tests/issuelists:issuelists_test	TestNoListingRequestReadsMoreOnTheGenericPlan	300	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test TestNoListingRequestReadsMoreOnTheGenericPlan
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_18
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/docs:docs_test_shard_55
 //packages/envoy/internal/dispatch/api/tests/issuestate:dispatch_cli_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:dispatch_cli_test
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_5
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	TestAnAgentsReopenOfAClosedChildIsRefused	300	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test TestAnAgentsReopenOfAClosedChildIsRefused
 //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_21
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/docs:docs_test_shard_54
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	-	-	moved from //packages/envoy/internal/dispatch/docs:docs_test_shard_53
 //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3
 //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_5	-	-	moved from //packages/envoy/internal/dispatch/docs:docs_test_shard_61
 //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_6	-	-	moved from //packages/envoy/internal/dispatch/docs:docs_test_shard_60
