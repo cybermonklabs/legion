@@ -424,23 +424,34 @@ func Waiting(credential []byte, project string, of *string, nobody bool) Case {
 		s.resolved = true
 		in := s.arg(project)
 		waiting := `a.open and a.issue_open and (` + in + ` = '' or a.project_key = ` + in + `)`
+		chosen := []string{waiting}
+		if nobody {
+			chosen = append(chosen, `a.person is null`)
+		} else if of != nil {
+			chosen = append(chosen, rows.WaitsOn(s.arg(*of)))
+		}
+		subjects := `select distinct a.issue_key as key
+			from ` + rows.Seen(s.viewer, rows.ID, rows.IssueKey, rows.ProjectKey, rows.Open, rows.IssueOpen) + ` a
+			where a.issue_key is not null and ` + waiting
 		if s.cut != `` {
-			sees += `, ` + asof.OpenThen(s.cut)
-			waiting += ` and a.id = ` + asof.AnyOpenThen
+			sees += `, ` + asof.OpenThen(s.cut) + `,
+		waited as materialized (
+			with ` + asof.ListedThen(s.cut) + `
+			select a.id, a.issue_key as key
+			from ` + rows.Seen(s.viewer, rows.ID, rows.IssueKey, rows.ProjectKey, rows.Open, rows.IssueOpen, rows.AskedOf, rows.Person) + ` a
+			where ` + strings.Join(chosen, ` and `) + `
+		)`
+			subjects = `select distinct key from waited where key is not null`
+			chosen = []string{`a.id = any(array(select id from waited))`}
 		}
 		s.with = `with recursive ` + sees + `,
 		subjects as (
-			select distinct a.issue_key as key
-			from ` + rows.Seen(s.viewer, rows.ID, rows.IssueKey, rows.ProjectKey, rows.Open, rows.IssueOpen) + ` a
-			where a.issue_key is not null and ` + waiting + `
+			` + subjects + `
 		), ` + refs.IssuePriorityTerms + `
 	`
 		s.join(refs.IssuePriorityJoinOn(`a.issue_key`))
-		s.where(waiting)
-		if nobody {
-			s.where(`a.person is null`)
-		} else if of != nil {
-			s.where(rows.WaitsOn(s.arg(*of)))
+		for _, condition := range chosen {
+			s.where(condition)
 		}
 		s.orderBy(refs.IssuePriorityResolved + ` asc nulls last, a.turn desc, ` + active + ` desc, a.id desc`)
 	}}

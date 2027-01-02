@@ -638,6 +638,15 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		results[cmp.Or(scenario.key, name)] = ran{after: map[*store.Store]int64{f.database: after}, asks: asks}
 	}
 
+	t.Run("a list at a past time takes an unchanged ask from its row", func(t *testing.T) {
+		f.changeEachColumnOfTheIssue(t)
+		differ := requireListedAsTheEventsGive(t, f.database)
+		for column, times := range requireListedAsTheEventsGive(t, f.specForm.Database) {
+			differ[column] += times
+		}
+		requireEachColumnDiffered(t, differ)
+	})
+
 	for _, eventType := range slices.Sorted(maps.Keys(askScopeTable)) {
 		cells := askScopeTable[eventType]
 		for index, cell := range cells {

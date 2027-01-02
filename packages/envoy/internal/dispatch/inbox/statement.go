@@ -282,20 +282,20 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 			mine = `
 		  and ` + askrows.WaitsOn(login)
 		}
-		openThen := ``
+		listed := ``
 		if atCut {
 			ctes += `,
 	` + asof.OpenThen(cut.Literal())
-			openThen = `
-		  and a.id = ` + asof.AnyOpenThen
+			listed = `
+		with ` + asof.ListedThen(cut.Literal())
 		}
 		ctes += `,
-	open_asks as materialized (
+	open_asks as materialized (` + listed + `
 		select a.id, a.issue_key, a.artifact_id, a.type, coalesce(a.last_reply_at, a.created_at) as at,
 		       a.person, a.turn, ` + snoozeColumn + ` as snoozed_until
 		from ` + askrows.Seen(viewer, askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Type, askrows.CreatedAt,
 			askrows.LastReplyAt, askrows.AskedOf, askrows.Person, askrows.Turn, askrows.Open, askrows.IssueOpen) + ` a` + snoozeJoin + `
-		where a.open and a.issue_open` + openThen + mine + `
+		where a.open and a.issue_open` + mine + `
 	),
 	waiting_asks as materialized (
 		select o.type from open_asks o

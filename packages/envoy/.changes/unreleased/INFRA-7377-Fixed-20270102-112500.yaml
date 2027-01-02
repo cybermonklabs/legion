@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The Inbox at a past time takes each question that has not changed since from its row, and each
+  such issue. It read the history of every question that may have been open then, and of its issue,
+  before it kept those that wait on the reader.
+time: 2027-01-02T11:25:00Z
+custom:
+  Issue: INFRA-7377

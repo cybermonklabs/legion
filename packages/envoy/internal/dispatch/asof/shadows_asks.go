@@ -50,6 +50,51 @@ func OpenThen(cut string) string {
 
 const AnyOpenThen = `any(array(select id from open_then))`
 
+// ListedThen are the asks of OpenThen and every issue as they stood at the cut, as the WITH list of a select that
+// chooses and orders open asks inside a statement that holds OpenThen. They give the columns such a select reads and no
+// other. An ask whose newest state event is not after the cut gives them from its row, and so does an issue that no write
+// has touched since (IssueUnchangedAfter), so the select reads the payload of an event for the others alone: most open asks
+// have not changed for days. Each write of these columns of an ask's row records an event of it in the same transaction.
+// The newest event is the first that events_ask_state gives, so its read stops there and needs no fence (ownEvents).
+// An ask's wording and its anchor can change with no such event, so they are not here. An issue's closed_at says here only
+// whether it was closed, as IssueRowsAtCut's row does.
+func ListedThen(cut string) string {
+	column := func(row, event string) string {
+		return `case when newest.unchanged then ` + row + ` else ` + event + ` end`
+	}
+	return `asks as not materialized (
+			select a.id, a.issue_key, a.artifact_id, a.author, a.kind, a.created_at, a.turn, a.project_key,
+				null::text as node_kind, null::text as node_address,
+				` + column(`a.state`, `coalesce(earlier.payload->>'state', 'open')`) + ` as state,
+				` + column(`a.approval`, jsonValue(`earlier.payload->'approval'`)) + ` as approval,
+				` + column(`a.asked_of`, `earlier.payload->>'asked_of'`) + ` as asked_of,
+				` + column(`a.block_id`, `earlier.payload->>'block_id'`) + ` as block_id,
+				` + column(`a.block_artifact_id`, `coalesce((earlier.payload->'block_artifact'->>'id')::uuid, a.block_artifact_id)`) + ` as block_artifact_id,
+				` + column(`a.handed_back_reply_id`, handedBackReplyAt(cut)) + ` as handed_back_reply_id
+			from public.asks a
+			cross join lateral (
+				select e.created_at <= ` + cut + ` as unchanged from public.events e
+				where e.payload->>'id' = a.id::text and e.type in ` + askStateList + ` and e.created_at > '-infinity'
+				order by e.id desc limit 1
+			) newest
+			left join lateral (
+				select ev.payload from (` + askEvents("a.id") + `) ev
+				where not newest.unchanged and ev.created_at <= ` + cut + `
+				order by ev.id desc limit 1
+			) earlier on true
+			where a.id = ` + AnyOpenThen + ` and (newest.unchanged or earlier.payload is not null)
+		), issues as not materialized (
+			select r.key, r.project_key, r.title, r.status::text as status, r.assignee, r.priority, r.closed_at
+			from public.issues r
+			where ` + IssueUnchangedAfter("r", cut) + `
+			union all
+			select x.key, x.project_key, x.title, x.status, x.assignee, x.priority, x.closed_at
+			from public.issues r
+			join issues x on x.key = r.key
+			where not ` + IssueUnchangedAfter("r", cut) + `
+		)`
+}
+
 // AskCandidatesSince selects the id of each ask of scope (OpenAskCandidates) whose row is dated from
 // since to an hour after the cut (rowClockMargin), and none where since is null. It is for a read
 // that asks if there is one: the first that existed at the cut answers it, so such a read builds one
@@ -167,20 +212,7 @@ func asksShadow(cut string) string {
 		s.payload->>'block_id' as block_id,
 		coalesce((s.payload->'block_artifact'->>'id')::uuid, a.block_artifact_id) as block_artifact_id,
 		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + answer + `))) as search,
-		case when a.kind = 'approval' then (
-			select (r.payload->>'id')::uuid
-			from (
-				select ev.id from (` + askEvents("a.id") + `) ev
-				where ev.type = 'ask.handed_back' and ev.created_at <= ` + cut + `
-				order by ev.id desc limit 1
-			) h
-			cross join lateral (
-				select ce.payload from public.comments c
-				cross join lateral (` + commentCreatedEvent("c", "") + `) ce
-				where c.ask_id = a.id and ce.id < h.id
-				order by ce.id desc limit 1
-			) r
-		) end as handed_back_reply_id,
+		` + handedBackReplyAt(cut) + ` as handed_back_reply_id,
 		a.written_version as written_version,
 		s.payload->>'asked_of' as asked_of,
 		s.payload->>'asked_of_by' as asked_of_by,
@@ -195,6 +227,23 @@ func asksShadow(cut string) string {
 		where ev.created_at <= ` + cut + `
 		order by ev.id desc limit 1
 	) s`
+}
+
+func handedBackReplyAt(cut string) string {
+	return `case when a.kind = 'approval' then (
+			select (r.payload->>'id')::uuid
+			from (
+				select ev.id from (` + askEvents("a.id") + `) ev
+				where ev.type = 'ask.handed_back' and ev.created_at <= ` + cut + `
+				order by ev.id desc limit 1
+			) h
+			cross join lateral (
+				select ce.payload from public.comments c
+				cross join lateral (` + commentCreatedEvent("c", "") + `) ce
+				where c.ask_id = a.id and ce.id < h.id
+				order by ce.id desc limit 1
+			) r
+		) end`
 }
 
 func askFollowersShadow(cut string) string {

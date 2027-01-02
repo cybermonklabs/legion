@@ -1118,6 +1118,57 @@ func TestTheInboxAtACutBuildsNoAskThatWasClosedThen(t *testing.T) {
 	})
 }
 
+// TestTheInboxAtACutTakesAnUnchangedAskFromItsRow: the Inbox of one person at a cut looks at 250 more asks that wait on
+// another, each reworded twice before the cut, and reads the newest event of each and no other. It tells from that event's
+// time that the ask's row is what it was. A list that builds each ask from its events reads all three.
+func TestTheInboxAtACutTakesAnUnchangedAskFromItsRow(t *testing.T) {
+	t.Parallel()
+	recorder := &testserver.EventReads{}
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASIU", "name": "Asks that did not change"}, "alice")
+	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASIU", "title": "Asks that did not change", "assignee": "alice"}).Key
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	ask := func(count int, of string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), rewordedTwice, issue, count, cut.Time().Add(-3*time.Hour), of); err != nil {
+			t.Fatalf("write %d asks of %s: %v", count, of, err)
+		}
+	}
+	const shown, group = 10, 250
+	ask(shown, "alice")
+	apitest.RequireNoMoreWork(t, []string{"/api/v1/inbox?assignee=me", "/api/v2/me/inbox?waiting_on=me"}, group+group/2, func(target string) apitest.RowsRead {
+		t.Helper()
+		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events")
+		if listed := strings.Count(took.Answer, `"A question?"`); listed != shown {
+			t.Fatalf("GET %s as of the cut lists %d asks, want the %d that waited on the reader", target, listed, shown)
+		}
+		return took
+	}, func() {
+		t.Helper()
+		ask(group, "bob")
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze) asks, events, issues, projects, people`); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+const rewordedTwice = `
+	with ask as (
+		select gen_random_uuid() as id, g, $3::timestamptz + g * interval '1 millisecond' as at, '{"kind":"session","id":"asks-here"}'::jsonb as author
+		from generate_series(1, $2::int) g
+	), opened as (
+		insert into asks (id, issue_key, author, question, created_at, state, asked_of) select id, $1, author, 'A question?', at, 'open', $4 from ask
+	), written as (
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select $1, coalesce((select max(seq) from events where issue_key = $1), 0) + row_number() over (order by g, e.n), e.type, author,
+			jsonb_build_object('id', id, 'issue_key', $1, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at,
+				'state', 'open', 'asked_of', $4::text), false, at
+		from ask cross join (values (1, 'ask.opened'), (2, 'ask.edited'), (3, 'ask.edited')) e(n, type)
+		returning id, created_at
+	)
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
+
 const unaskedOwners = `
 	with written as (
 		insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
