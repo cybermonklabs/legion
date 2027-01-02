@@ -20,6 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+// sameVerification is the SQL condition that the last joined approval of the carried head c proves the
+// checks of the basis in the parameter basis. Where that approval holds the words in the parameter
+// words, its sums of the checks can differ: they change with the spelling of a stored text.
+func sameVerification(basis, words string) string {
+	return `(c.joined_approvals -> -1 -> 'verification_basis') - 'sequence' -
+		        case when c.joined_approvals -> -1 -> 'verification_words' = ` + words + `::jsonb then 'checks' else 'sequence' end
+		      is not distinct from ` + basis + `::jsonb - 'sequence' -
+		        case when c.joined_approvals -> -1 -> 'verification_words' = ` + words + `::jsonb then 'checks' else 'sequence' end`
+}
+
 func recordJoinedApproval(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head string, evidence taskGateResult) error {
 	receipts := slices.Clone(evidence.carried)
 	slices.Sort(receipts)
@@ -33,16 +43,17 @@ func recordJoinedApproval(ctx context.Context, tx pgx.Tx, issue, repo string, nu
 		update workflow_task_carried_heads c
 		set joined_approvals = end_joined_approval(c.joined_approvals, stamp.approved_at) ||
 		    jsonb_build_array(jsonb_build_object('tree', $8::text, 'receipts', $9::text[],
-		      'verification', $10::text[], 'verification_basis', $11::jsonb, 'approved_at', stamp.approved_at))
+		      'verification', $10::text[], 'verification_basis', $11::jsonb, 'verification_words', $12::jsonb,
+		      'approved_at', stamp.approved_at))
 		from stamp
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
 		  and c.base_sha = $5 and c.head_sha = $6 and c.receipt_id = $7::uuid and c.landed_sha is null
 		  and (c.joined_approvals -> -1 ->> 'tree' is distinct from $8
 		       or c.joined_approvals -> -1 -> 'receipts' is distinct from to_jsonb($9::text[])
 		       or c.joined_approvals -> -1 -> 'verification' is distinct from to_jsonb($10::text[])
-		       or (c.joined_approvals -> -1 -> 'verification_basis') - 'sequence' is distinct from $11::jsonb - 'sequence'
+		       or not (`+sameVerification("$11", "$12")+`)
 		       or c.joined_approvals -> -1 ->> 'ended_at' is not null)`,
-		issue, repo, number, baseRef, base, head, evidence.sourceReceipt, evidence.joinedProof.Tree, receipts, verification, basis)
+		issue, repo, number, baseRef, base, head, evidence.sourceReceipt, evidence.joinedProof.Tree, receipts, verification, basis, basis.Words)
 	return err
 }
 
@@ -68,7 +79,7 @@ func (g *GateReader) confirmJoinedApproval(ctx context.Context, issue, repo stri
 			  and c.base_sha = $5 and c.head_sha = $6 and c.receipt_id = $7::uuid
 			  and coalesce(b.default_branch, d.default_branch) = $4 and `+store.RecordedDefaultBranchTipOf("b", "d")+` = $5
 			  and not c.joined_withdrawn and c.joined_approvals -> -1 ->> 'tree' = $8
-			  and (c.joined_approvals -> -1 -> 'verification_basis') - 'sequence' = $9::jsonb - 'sequence'
+			  and (`+sameVerification("$9", "$10")+`)
 			  and h.issue_key = $1 and h.attribution_complete and h.state = 'open' and h.base_ref = $4 and h.head_sha = $6
 			  and not exists (
 				select from jsonb_array_elements_text(c.joined_approvals -> -1 -> 'verification') v(id)
@@ -83,7 +94,8 @@ func (g *GateReader) confirmJoinedApproval(ctx context.Context, issue, repo stri
 			returning c.receipt_id
 		)
 		select exists (select from target), exists (select from confirmed)`,
-		issue, repo, number, baseRef, base, head, evidence.sourceReceipt, evidence.joinedProof.Tree, evidence.verificationBasis).Scan(&active, &confirmed); err != nil {
+		issue, repo, number, baseRef, base, head, evidence.sourceReceipt, evidence.joinedProof.Tree, evidence.verificationBasis,
+		evidence.verificationBasis.Words).Scan(&active, &confirmed); err != nil {
 		return err
 	}
 	if !active {
@@ -145,13 +157,13 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 		return core.ErrReportStale
 	}
 	rows, err := tx.Query(ctx, `
-		select c.base_sha, a.receipts, a.verification_basis, a.verification::text[], h.head_ref, factual.seq,
+		select c.base_sha, a.receipts, a.verification_basis, a.verification_words, a.verification::text[], h.head_ref, factual.seq,
 		       joined_merge_time_upper_bound(h.merged_at), legacy.sequence
 		from workflow_task_carried_heads c
 			join pull_request_heads h on h.repo = $3 and h.number = $4
 			cross join lateral jsonb_to_recordset(c.joined_approvals)
-			  as a(tree text, receipts text[], verification uuid[], verification_basis jsonb, approved_at timestamptz, confirmed_at timestamptz,
-			       ended_at timestamptz, observed_merge text)
+			  as a(tree text, receipts text[], verification uuid[], verification_basis jsonb, verification_words jsonb,
+			       approved_at timestamptz, confirmed_at timestamptz, ended_at timestamptz, observed_merge text)
 			join lateral (
 				select min(seq) as seq from events
 				where issue_key = $1 and type = $8 and lower(payload->>'repository') = lower($3)
@@ -183,6 +195,7 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 		Base       string
 		Receipts   []string
 		Basis      *checkapply.VerificationBasis
+		Words      map[string]string
 		Results    []string
 		Branch     string
 		FinalSeq   int64
@@ -195,6 +208,9 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	}
 	var selected *approval
 	for _, approv := range approvals {
+		if approv.Basis != nil {
+			approv.Basis.Words = approv.Words
+		}
 		holds, err := (&Server{Server: s}).joinedVerificationHolds(ctx, tx, prior.Issue, current.Repository, approv.Branch, approv.Basis,
 			approv.Results, approv.LegacySeq, approv.FinalSeq, approv.MergeUpper, live)
 		if err != nil {

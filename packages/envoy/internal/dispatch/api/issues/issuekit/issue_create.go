@@ -589,7 +589,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		graphkit.Of(s.Server).RecordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}
 	if advice != nil && input.SeededSpec() != "" {
-		advice.DocumentBlocks = documentkit.DocumentBlocksFor(documentReadBack, markdown)
+		advice.DocumentBlocks = documentkit.DocumentBlocksFor(r.Context(), s.Deps.Text, documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
 	// result rides the advice even if the advice read fails. Its time runs from the commit, so the

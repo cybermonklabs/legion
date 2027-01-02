@@ -526,7 +526,7 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 	ctx = store.AsideFromRequest(ctx)
 	reader := checkkit.NewComparisonReader(s.Server, checkkit.NoCommitNamed, true, map[string]core.RepositoryAnswer{issueKey: {Repo: repo, Answered: true}})
 	reader.ShareGitHubFacts(ctx)
-	if err := checkkit.SeedPreparedCheckWords(reader, projection, checks); err != nil {
+	if err := checkkit.SeedPreparedCheckWords(ctx, reader, projection, checks); err != nil {
 		return nil, err
 	}
 	reader.Learn(ctx, checks)

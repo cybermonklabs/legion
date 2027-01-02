@@ -12,12 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -314,37 +314,48 @@ func (r *ciSupersessionReads) load(ctx context.Context, q store.Queryer, codec d
 	if err != nil {
 		return fmt.Errorf("read the CI authority of this read's fallbacks: %w", err)
 	}
-	defer rows.Close()
 	r.marked = make(map[ciSupersessionKey]bool)
-	for rows.Next() {
-		var index, version int
-		var digest string
-		var historical, current fallbackCheckText
-		if err := rows.Scan(&index, &version, &digest, &historical.recorded, &current.recorded,
-			&historical.markdown, &historical.schema, &current.markdown, &current.schema); err != nil {
-			return fmt.Errorf("read the CI authority of this read's fallbacks: %w", err)
+	type markedVersion struct {
+		ask                 ciSupersessionAsk
+		version             int
+		digest              string
+		historical, current fallbackCheckText
+	}
+	marked, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (held markedVersion, err error) {
+		var index int
+		err = row.Scan(&index, &held.version, &held.digest, &held.historical.recorded, &held.current.recorded,
+			&held.historical.markdown, &held.historical.schema, &held.current.markdown, &held.current.schema)
+		if err == nil {
+			held.ask = asks[index-1]
 		}
-		ask := asks[index-1]
-		if version == ask.check.Version || digest == ask.check.SHA256 || slices.ContainsFunc(ask.check.Results, func(result displaymodel.CheckResult) bool {
-			return result.CheckVersion == version && fallbackAt(&result, ask.key.repo, ask.key.sha) && sameFallbackWords(&result)
+		return held, err
+	})
+	if err != nil {
+		return fmt.Errorf("read the CI authority of this read's fallbacks: %w", err)
+	}
+	for _, held := range marked {
+		ask := held.ask
+		if held.version == ask.check.Version || held.digest == ask.check.SHA256 || slices.ContainsFunc(ask.check.Results, func(result displaymodel.CheckResult) bool {
+			return result.CheckVersion == held.version && fallbackAt(&result, ask.key.repo, ask.key.sha) && sameFallbackWords(&result)
 		}) {
 			r.marked[ask.key] = true
 			continue
 		}
-		before, err := historical.block(ctx, codec, ask.key, version, digest)
+		before, err := held.historical.block(ctx, codec, ask.key, held.version, held.digest)
 		if err != nil {
 			return err
 		}
-		after, err := current.block(ctx, codec, ask.key, ask.check.Version, ask.check.SHA256)
+		after, err := held.current.block(ctx, codec, ask.key, ask.check.Version, ask.check.SHA256)
 		if err != nil {
 			return err
 		}
-		if before != "" && after != "" && EqualCheckWords(before, after) {
+		equal, err := EqualCheckWords(ctx, codec, before, after)
+		if err != nil {
+			return docs.NoAnswer(ask.key.artifact, err)
+		}
+		if equal {
 			r.marked[ask.key] = true
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the CI authority of this read's fallbacks: %w", err)
 	}
 	return nil
 }
@@ -361,18 +372,14 @@ func (t fallbackCheckText) block(ctx context.Context, codec doctext.Codec, of ci
 	if t.markdown == nil || version <= 0 {
 		return "", nil
 	}
-	tree, err := docs.ReadStoredVersion(ctx, codec, of.artifact, versions.Stored{Number: version, Text: pmdoc.LineFeeds(*t.markdown), SchemaVersion: t.schema})
+	document, err := documentkit.ReadVersionText(ctx, codec, of.artifact, versions.Stored{Number: version, Text: pmdoc.LineFeeds(*t.markdown), SchemaVersion: t.schema})
 	if failed := doctext.Unanswered(ctx, err); failed != nil {
 		return "", fmt.Errorf("read check %s in version %d of %s: %w", of.block, version, of.artifact, failed)
 	}
 	if err != nil {
 		return "", nil
 	}
-	text := checkTextsOfTree(tree)[of.block]
-	if text != "" && refs.BlockTextSum(text) == digest {
-		return text, nil
-	}
-	return "", nil
+	return spellingOf(spellingsOf(document), of.block, digest), nil
 }
 
 func markCISupersession(ctx context.Context, pool *store.Pool, codec doctext.Codec, check *displaymodel.CheckBlock, repo, sha string, run ciSupersedingRun) error {

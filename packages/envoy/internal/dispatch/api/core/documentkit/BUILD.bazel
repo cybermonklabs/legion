@@ -24,6 +24,7 @@ go_library(
         "document_as_of.go",
         "document_lookup.go",
         "document_names.go",
+        "document_reading.go",
         "document_test_hooks.go",
         "document_text.go",
         "issue_parent.go",

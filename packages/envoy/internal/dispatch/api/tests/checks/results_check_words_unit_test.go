@@ -27,8 +27,8 @@ func TestCheckBlockIgnoresOnlyTheBranchesAttribute(t *testing.T) {
 		{"malformed block", `:::check{#k1 run="env branches='before' go test ./..."` + "\nRun with branches=before.\n:::", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := checkkit.EqualCheckWordsForTest(before, row.after); got != row.equal {
-				t.Errorf("equalCheckWords = %t, want %t", got, row.equal)
+			if got, err := checkkit.EqualCheckWordsForTest(t.Context(), doctext.Go(), before, row.after); err != nil || got != row.equal {
+				t.Errorf("equalCheckWords = %t, error %v; want %t", got, err, row.equal)
 			}
 		})
 	}

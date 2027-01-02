@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -260,7 +261,13 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
 	for index, test := range testserver.RoundTripRefusals(t) {
 		t.Run(test.Name, func(t *testing.T) {
-			stored := sync.OnceValue(func() string { return graphkit.StoredMarkdownForTest(test.Text) })
+			stored := sync.OnceValue(func() string {
+				text, err := graphkit.StoredMarkdownForTest(context.Background(), doctext.Go(), test.Text)
+				if err != nil {
+					t.Errorf("the text that the search for duplicates compares: %v", err)
+				}
+				return text
+			})
 			for _, kind := range test.Sent {
 				t.Run(kind, func(t *testing.T) {
 					roundTrip := apitest.RoundTripOf(t, handler, kind, test.Text, true)

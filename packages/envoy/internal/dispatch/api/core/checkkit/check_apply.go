@@ -10,7 +10,7 @@ func CheckapplyChecks(blocks []displaymodel.CheckBlock) []checkapply.Check {
 	for i, block := range blocks {
 		checks[i] = checkapply.Check{
 			ID: block.BlockID, When: block.When, CIRepo: block.CIRepo, Branches: block.Branches,
-			RequiredWords: block.RequiredWords,
+			RequiredWords: block.RequiredWords, Words: block.Words,
 		}
 	}
 	return checks

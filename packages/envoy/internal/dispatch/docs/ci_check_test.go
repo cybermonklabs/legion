@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -189,6 +192,31 @@ func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T)
 	}
 	if got := liveCIChecks(t, service, checks); !reflect.DeepEqual(got, wantLive) {
 		t.Fatalf("the live document's ci_checks after a second settlement = %v, want %v", got, wantLive)
+	}
+}
+
+func TestTheWordsOfACheckAreKnownInEachSpelling(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.Parse(":::check{#c1}\nThe server answers [x].\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := func(words string) string { return refs.BlockTextSum(":::check{#c1}\n" + words + "\n:::") }
+	goWrites, editorWrites := sum("The server answers [x]."), sum(`The server answers \[x].`)
+	for _, row := range []struct {
+		name  string
+		codec doctext.Codec
+		want  []string
+		fails bool
+	}{
+		{name: "the Go copy", codec: doctext.Go(), want: []string{goWrites}},
+		{name: "another copy", codec: doctexttest.Respelled(), want: []string{goWrites, editorWrites}},
+		{name: "a codec without an answer", codec: doctexttest.Failing(doctext.ErrUnavailable), fails: true},
+	} {
+		words := checkWords{tree: tree, codec: row.codec}
+		if got, err := words.of(t.Context(), "c1")(); !slices.Equal(got, row.want) || (err != nil) != row.fails {
+			t.Errorf("%s: the sums are %v, error %v; want %v", row.name, got, err, row.want)
+		}
 	}
 }
 

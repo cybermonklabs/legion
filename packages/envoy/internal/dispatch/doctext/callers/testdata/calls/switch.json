@@ -1,7 +1,22 @@
 {
+	"internal/dispatch/api/core/checkkit/results_check_words.go": {
+		"checkTextsOfTree": [
+			"pmdoc.RenderWithBlockOffsets"
+		]
+	},
+	"internal/dispatch/checkapply/verification.go": {
+		"RequiredWords": [
+			"pmdoc.Render"
+		]
+	},
 	"internal/dispatch/docs/ask_inline_code.go": {
 		"codeSpansOf": [
 			"pmdoc.CodeSpanPadded"
+		]
+	},
+	"internal/dispatch/docs/ci_check.go": {
+		"checkWords.of": [
+			"pmdoc.RenderWithBlockOffsets"
 		]
 	},
 	"internal/dispatch/docs/edit_table_anchors.go": {

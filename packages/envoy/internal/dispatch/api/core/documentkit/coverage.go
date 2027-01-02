@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -149,87 +149,53 @@ func (s *Server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 }
 
 func (s *Server) TypedBlocksIn(ctx context.Context, artifactID, blockType string, trees bool, visit func(node *pmdoc.Node, id string, tree TypedBlockTree)) error {
-	markdown, texts, err := TypedBlockMarkdown(ctx, s.Deps.Docs, artifactID, blockType, trees)
+	markdown, err := s.Deps.Docs.Text(ctx, artifactID)
 	if err != nil {
 		return err
 	}
-	tree, err := ParseTypedBlocks(artifactID, blockType, markdown)
+	document, err := ReadDocumentText(ctx, s.Deps.Text, artifactID, blockType, markdown)
 	if err != nil {
 		return err
 	}
-	visitTypedBlocks(tree, blockType, texts, trees, visit)
-	return nil
+	return visitTypedBlocks(ctx, s.Deps.Text, artifactID, document.Tree, blockType, document.Texts(blockType), trees, visit)
 }
 
-func ParseTypedBlocks(artifactID, blockType, markdown string) (*pmdoc.Node, error) {
-	tree, err := pmdoc.ParseRendering(markdown)
-	if err != nil {
-		return nil, fmt.Errorf("read the %s blocks of document %s: %w", blockType, artifactID, err)
-	}
-	return tree, nil
-}
-
-func visitTypedBlocks(tree *pmdoc.Node, blockType string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id string, tree TypedBlockTree)) {
+func visitTypedBlocks(ctx context.Context, codec doctext.Codec, artifactID string, tree *pmdoc.Node, blockType string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id string, tree TypedBlockTree)) error {
+	var nodes []*pmdoc.Node
 	seen := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != blockType {
-			return true
-		}
-		id := node.ID()
-		if id == "" {
-			return true
-		}
-		if _, repeated := seen[id]; repeated {
-			return true
-		}
-		seen[id] = struct{}{}
-		var blockTree TypedBlockTree
-		if trees {
-			source := core.BlockTreeSource{Labels: pmdoc.CalledFootnoteLabels(node), Piece: true}
-			var content string
-			if whole, held := texts[id]; held {
-				content = core.BlockTextContent(whole, true, core.FencePrefix(whole))
-			} else {
-				content = blockContent(node)
+		if id := node.ID(); node.Type == blockType && id != "" {
+			if _, repeated := seen[id]; !repeated {
+				seen[id] = struct{}{}
+				nodes = append(nodes, node)
 			}
-			blockTree = TypedBlockTree{markdown: content, source: source}
 		}
-		visit(node, id, blockTree)
 		return true
 	})
+	blockTrees := make([]TypedBlockTree, len(nodes))
+	if trees {
+		blocks := make([]core.BlockText, len(nodes))
+		for index, node := range nodes {
+			whole := texts[node.ID()]
+			blocks[index] = core.BlockText{Text: whole, Document: true, Prefix: core.FencePrefix(whole)}
+		}
+		contents, err := core.BlockTextContents(ctx, codec, blocks)
+		if err != nil {
+			return fmt.Errorf("read the %s blocks of document %s: %w", blockType, artifactID, docs.NoAnswer(artifactID, err))
+		}
+		for index, node := range nodes {
+			blockTrees[index] = TypedBlockTree{markdown: contents[index], source: core.BlockTreeSource{Labels: pmdoc.CalledFootnoteLabels(node), Piece: true}}
+		}
+	}
+	for index, node := range nodes {
+		visit(node, node.ID(), blockTrees[index])
+	}
+	return nil
 }
 
 type TypedBlockTree struct {
 	markdown string
 	source   core.BlockTreeSource
-}
-
-func TypedBlockMarkdown(ctx context.Context, documents docs.API, artifactID, blockType string, trees bool) (string, map[string]string, error) {
-	if trees {
-		markdown, blocks, err := documents.TextWithBlocks(ctx, artifactID)
-		if err == nil {
-			texts := map[string]string{}
-			for _, block := range blocks {
-				if block.Type != blockType {
-					continue
-				}
-				if _, held := texts[block.ID]; !held {
-					texts[block.ID] = sliceMarkdown(markdown, block.From, block.To)
-				}
-			}
-			return markdown, texts, nil
-		}
-		slog.Warn("dispatch: read a document's blocks for its typed blocks' trees", "artifact", artifactID, "type", blockType, "error", docs.LoggedError(err))
-	}
-	markdown, err := documents.Text(ctx, artifactID)
-	return markdown, nil, err
-}
-
-func sliceMarkdown(markdown string, from, to int) string {
-	if from < 0 || to > len(markdown) || from > to {
-		return ""
-	}
-	return markdown[from:to]
 }
 
 type servingCounts struct {

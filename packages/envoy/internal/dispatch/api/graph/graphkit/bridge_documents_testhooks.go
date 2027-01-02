@@ -26,3 +26,5 @@ var NewContainerIndexForTest = newContainerIndex
 const PlacementWorkMaxForTest = PlacementWorkMax
 
 var RangedPrefixForTest = rangedPrefix
+
+var StoredMarkdownForTest = storedMarkdown

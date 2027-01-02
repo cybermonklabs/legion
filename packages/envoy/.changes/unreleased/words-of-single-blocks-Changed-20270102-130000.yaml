@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch compares a check by what it says, not by how its Markdown is spelled.
+  A joined approval and a result of a check hold when another release stores the Verification document in another spelling and nobody changes the check.
+  The words of a question and the quote of a comment or a suggestion now go through the code that `DISPATCH_EDITOR_CODE` selects. With the setting off, Dispatch answers as before.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-8402

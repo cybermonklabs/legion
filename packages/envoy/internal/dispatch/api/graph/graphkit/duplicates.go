@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -223,21 +224,28 @@ held as (
    order by h.updated_at desc`) + `
 `
 
-func storedMarkdown(text string) string {
+func storedMarkdown(ctx context.Context, codec doctext.Codec, text string) (string, error) {
 	if strings.TrimSpace(text) == "" {
-		return ""
+		return "", nil
 	}
-	tree, _, _, err := pmdoc.ParseWritten(text, nil)
+	readings, err := codec.Read(ctx, []doctext.Piece{{Markdown: text, Source: doctext.Sent, Place: doctext.Whole}})
 	if err != nil {
-		return text
+		return "", err
 	}
-	tree = pmdoc.StripAnchorMarks(tree)
+	if readings[0].Refused != nil {
+		return text, nil
+	}
+	tree := pmdoc.StripAnchorMarks(&pmdoc.Node{Type: "doc", Children: readings[0].Blocks})
 	pmdoc.StripServerOwnedAttrs(tree)
-	stored, err := pmdoc.Render(tree)
-	if err != nil {
-		return text
+	pmdoc.EnsureBlockIDs(tree)
+	stored, err := doctext.WriteShown(ctx, codec, doctext.Run{Blocks: tree.Children, Place: doctext.Whole})
+	if failed := doctext.Unanswered(ctx, err); failed != nil {
+		return "", failed
 	}
-	return stored
+	if err != nil {
+		return text, nil
+	}
+	return stored.Markdown, nil
 }
 
 type scoredDuplicate struct {
@@ -396,8 +404,12 @@ func (s *Server) readDuplicateCandidates(
 	seen, sees := refs.VisibilityArg(who), access.VisibilityArgument(viewer)
 	scores := len(lexemes) >= duplicateMinTerms && picked.TextLexemes > duplicateMinTerms
 	if picked.Cut || !scores {
+		stored, err := storedMarkdown(ctx, s.Deps.Text, spec)
+		if err != nil {
+			return nil, err
+		}
 		equal, err := queryDuplicateCandidates(ctx, tx, duplicateEqualLexemesQuery,
-			project, title, storedMarkdown(spec), ancestors, seen, sees)
+			project, title, stored, ancestors, seen, sees)
 		if err != nil || !scores || len(equal) > 0 {
 			return equal, err
 		}

@@ -147,10 +147,10 @@ func ciRepoRule(check CheckAttributes) string {
 }
 
 // CICheckRuleIn is the rule that a check carrying a ci_check breaks, or "": a rule of CICheckRule,
-// or a result recorded by hand against the check's words as they stand, whose text sum words
-// answers. A result recorded against other words, such as the check's words from before its
-// ci_check, is the check's history and breaks no rule.
-func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes, words func() string) (string, error) {
+// or a result recorded by hand against the check's words as they stand. words answers the sum of
+// their text, in each spelling that it can be stored in. A result recorded against other words, such
+// as the check's words from before its ci_check, is the check's history and breaks no rule.
+func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes, words func() ([]string, error)) (string, error) {
 	if rule := CICheckRule(check); rule != "" {
 		return rule, nil
 	}
@@ -161,7 +161,7 @@ func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID str
 	return ciCheckRuleRecorded, nil
 }
 
-func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string, words func() string) (bool, error) {
+func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string, words func() ([]string, error)) (bool, error) {
 	var sums []string
 	if err := q.QueryRow(ctx, `
 		select coalesce(array_agg(distinct check_sha256), '{}') from check_results
@@ -172,28 +172,43 @@ func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID s
 	if len(sums) == 0 {
 		return false, nil
 	}
-	sum := words()
-	return sum != "" && slices.Contains(sums, sum), nil
+	held, err := words()
+	return slices.ContainsFunc(held, func(sum string) bool { return slices.Contains(sums, sum) }), err
 }
 
 type checkWords struct {
-	tree *pmdoc.Node
-	sums map[string]string
+	tree  *pmdoc.Node
+	codec doctext.Codec
+	sums  map[string][]string
 }
 
-func (w *checkWords) of(blockID string) func() string {
-	return func() string {
-		if w.sums == nil {
-			w.sums = map[string]string{}
-			if markdown, offsets, err := pmdoc.RenderWithBlockOffsets(w.tree); err == nil {
-				for _, offset := range offsets {
-					if _, held := w.sums[offset.ID]; offset.Type == "check" && !held {
-						w.sums[offset.ID] = refs.BlockTextSum(markdown[offset.From:offset.To])
-					}
+func (w *checkWords) of(ctx context.Context, blockID string) func() ([]string, error) {
+	return func() ([]string, error) {
+		if w.sums != nil {
+			return w.sums[blockID], nil
+		}
+		sums := map[string][]string{}
+		add := func(markdown string, offsets []pmdoc.BlockOffset) {
+			held := map[string]bool{}
+			for _, offset := range offsets {
+				if offset.Type == "check" && !held[offset.ID] {
+					held[offset.ID] = true
+					sums[offset.ID] = append(sums[offset.ID], refs.BlockTextSum(markdown[offset.From:offset.To]))
 				}
 			}
 		}
-		return w.sums[blockID]
+		if markdown, offsets, err := pmdoc.RenderWithBlockOffsets(w.tree); err == nil {
+			add(markdown, offsets)
+		}
+		if w.codec.Writer() != doctext.Go().Writer() {
+			writing, err := doctext.WriteShown(ctx, w.codec, doctext.Run{Blocks: w.tree.Children, Place: doctext.Whole})
+			if failed := doctext.Unanswered(ctx, err); failed != nil {
+				return nil, failed
+			}
+			add(writing.Markdown, writing.Offsets)
+		}
+		w.sums = sums
+		return sums[blockID], nil
 	}
 }
 
@@ -306,12 +321,12 @@ func refuseCICheckText(introduced []introducedCICheck) error {
 }
 
 func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, introduced []introducedCICheck) error {
-	words := checkWords{tree: tree}
+	words := checkWords{tree: tree, codec: doctext.Go()}
 	for _, block := range introduced {
 		if !CarriesCICheck(block.check) {
 			continue
 		}
-		recorded, err := ciCheckRecorded(ctx, tx, artifactID, block.blockID, words.of(block.blockID))
+		recorded, err := ciCheckRecorded(ctx, tx, artifactID, block.blockID, words.of(ctx, block.blockID))
 		if err != nil {
 			return err
 		}
@@ -333,14 +348,14 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 ) error {
 	var held map[string]CheckAttributes
 	heldRead, heldReadable := false, false
-	words := checkWords{tree: tree}
+	words := checkWords{tree: tree, codec: r.codec}
 	for _, node := range checkBlockNodes(tree) {
 		block := CheckBlockOf(node)
 		check := CheckAttributesOfBlock(block)
 		var rule string
 		if CarriesCICheck(check) {
 			var err error
-			if rule, err = CICheckRuleIn(ctx, tx, artifactID, block.BlockID, check, words.of(block.BlockID)); err != nil {
+			if rule, err = CICheckRuleIn(ctx, tx, artifactID, block.BlockID, check, words.of(ctx, block.BlockID)); err != nil {
 				return err
 			}
 			if rule == "" && contracts.NamesCIOK(check.CICheck) {

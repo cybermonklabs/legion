@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -94,21 +95,27 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 		wantLabels                              []string
 	}{
 		{name: "called", document: block + "\n\n[^a\\]b]: The indexed definition.", markdown: block, blockID: "r", tree: `{"type":"doc","content":[{"type":"requirement","attrs":{"blockId":"r"},"content":[` + footnoted("a]b") + `]}]}`, wantLabels: []string{"a]b"}},
-		{name: "written", document: "Read the note[^aaaaa]." + definitions.String(), markdown: "Read the note[^aaaaa].", blockID: "absent", tree: `{"type":"doc","content":[` + footnoted("aaaaa") + `]}`, wantLabels: labels},
+		{name: "written", document: "Read the note[^aaaaa]." + definitions.String(), markdown: "Read the note[^aaaaa].", blockID: "absent", tree: `{"type":"doc","content":[` + footnoted("aaaaa") + `]}`, wantLabels: []string{"aaaaa"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			parsed, err := graphkit.ReadFootnoteParseForTest(t.Context(), test.document, true, true)
+			parsed, err := graphkit.ReadFootnoteParseForTest(t.Context(), doctext.Go(), test.document, true, true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			sources := graphkit.FootnotesCalledInForTest(parsed, map[int]graphkit.DrawnText{
+			sources, err := graphkit.FootnotesCalledInForTest(t.Context(), doctext.Go(), parsed, map[int]graphkit.DrawnText{
 				0: {Block: refs.DocumentBlock{BlockID: test.blockID}, Text: test.markdown},
 			})
+			if err != nil {
+				t.Fatal(err)
+			}
 			source := sources[0]
 			if !slices.Equal(source.Labels, test.wantLabels) {
 				t.Fatalf("source labels = %q, want %q", source.Labels, test.wantLabels)
 			}
 			source.Piece = true
+			if test.name == "written" {
+				source.Labels = labels
+			}
 			markdown := pmdoc.PieceMarkdown(test.markdown)
 			augmented := pmdoc.WithStandInDefinitions(markdown, source.Labels)
 			want := json.RawMessage(test.tree)
