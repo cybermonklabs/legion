@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -275,6 +277,65 @@ func TestAnEditedDocumentKeepsItsShareOverTheReplicasOfACopy(t *testing.T) {
 	_, d = c.following(t, in, rec, 0, route)
 	if got := drawn(d); got[spec] != 900 {
 		t.Errorf("with one replica's issue closed the edits fell on %v, want the other alone", got)
+	}
+}
+
+func TestTheEditedDocumentsAreThoseOfListsReadOneAfterTheOther(t *testing.T) {
+	t.Parallel()
+	ctx, c, routes := context.Background(), classedCopy(t), classedRoutes()
+	beside := func(route mixRoute) {
+		if !slices.ContainsFunc(routes, func(held mixRoute) bool { return held.Method == route.Method && held.Route == route.Route }) {
+			route.RequestsPerDay = 1
+			routes = append(routes, route)
+		}
+	}
+	for _, mount := range slices.Concat(sortedKeys(mixTargetSpecs), sortedKeys(mixWeighedWrites), []string{mixSpecRoute}) {
+		beside(targetRoute(mount, accesslog.KindSession, landing))
+	}
+	for _, mount := range sortedKeys(mixItemReads) {
+		beside(itemReadRoute(mount, accesslog.KindSession))
+	}
+	beside(readRoute(http.MethodGet, "/api/v1/artifacts/{id}/blocks/{block_id}", 1))
+	s, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7, editDocuments: classedProduction()},
+		mixDocument{Schema: mixSchema, Source: mixSource{From: time.Now().Add(-24 * time.Hour), To: time.Now().Add(24 * time.Hour)}, Routes: routes}, "", classedRecord(1), "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	together, err := loadMixPools(ctx, c.url, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := openMixListSession(ctx, c.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeMixListSession(conn)
+	apart := together
+	apart.edits, apart.targets, apart.weights = nil, maps.Clone(together.targets), &mixWriteWeights{kinds: map[string]mixKindDraw{}}
+	for _, list := range apart.weights.reads(&apart, s) {
+		put, err := list.read(ctx, conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if put != nil {
+			put()
+		}
+	}
+	held, err := loadMixEditCandidates(ctx, conn, &apart, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := loadMixEditPlan(ctx, c.url, &apart, s, held); err != nil {
+		t.Fatal(err)
+	}
+	chosen := func(p mixPools) (out []string) {
+		for _, stand := range p.edits.standIns {
+			out = append(out, fmt.Sprintf("%s %.3f an hour", stand.id, stand.hourly))
+		}
+		return out
+	}
+	if len(together.edits.standIns) == 0 || !reflect.DeepEqual(together.edits.standIns, apart.edits.standIns) {
+		t.Errorf("beside the other lists the edits fall on %v, want those of lists read one after the other: %v", chosen(together), chosen(apart))
 	}
 }
 
