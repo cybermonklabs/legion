@@ -349,7 +349,7 @@ func (t turn) failure(failure error) journal.TurnError {
 	if refused, answered := errors.AsType[*acp.RequestError](failure); answered {
 		data := readData(refused)
 		read.Message = strings.TrimPrefix(refused.Message, internalPrefix)
-		read.Code = cmp.Or(data.Kind, strconv.Itoa(refused.Code))
+		read.Code = cmp.Or(data.Kind, journal.ProtocolCode(refused.Code))
 		read.RetryAt = data.ResetsAt
 		if read.RetryAt.IsZero() && data.Limit.ResetsAt != 0 {
 			read.RetryAt = time.Unix(data.Limit.ResetsAt, 0).UTC()
