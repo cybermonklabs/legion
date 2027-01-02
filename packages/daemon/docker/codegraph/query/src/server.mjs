@@ -70,16 +70,30 @@ function baseOf({ bucket, entry }) {
   };
 }
 
-// What a prefetched base must still match in the index entry at use: every field the download checked.
-function baseKey({ entry }) {
-  return JSON.stringify([
-    entry.generation,
-    entry.database.objectGeneration,
-    entry.database.size,
-    entry.database.sha256,
-    entry.raw?.size,
-    entry.raw?.sha256,
-  ]);
+// The receipt of an index entry, which a prefetched copy keeps in its base.json: the bucket and chain it was read
+// from, and every field of the entry that names what the base is or that the download checked (the repository ID,
+// generation, commit and tree; both objects' names, object generations, sizes and SHA-256; the raw database's size
+// and SHA-256). Its fields are written in one fixed order, so two receipts of the same entry are the same string. A
+// copy is used only while the entry the index holds now has the copy's receipt; any other entry is downloaded and
+// checked in full.
+function receiptOf(chain, { bucket, entry }) {
+  const object = (o) => ({
+    object: o?.object ?? null,
+    objectGeneration: o?.objectGeneration ?? null,
+    size: o?.size ?? null,
+    sha256: o?.sha256 ?? null,
+  });
+  return JSON.stringify({
+    bucket,
+    chain,
+    repositoryId: entry.repositoryId ?? null,
+    generation: entry.generation ?? null,
+    commit: entry.commit ?? null,
+    tree: entry.tree ?? null,
+    manifest: object(entry.manifest),
+    database: object(entry.database),
+    raw: { size: entry.raw?.size ?? null, sha256: entry.raw?.sha256 ?? null },
+  });
 }
 
 export function normalizeRepo(value) {
@@ -295,9 +309,10 @@ export function createService(settings, deps = {}) {
   }
 
   // A base of exactly this commit from the buckets, used only when its object generations, sizes and digests all match
-  // its index entry (a prefetched copy, too, must match the entry the index holds now). Each refusal logs the refused
-  // field's name; the next candidate is tried; with none left the commit is built. A generation that either index
-  // withdraws is never chosen, and a commit that a withdrawn generation named is built by the service itself (c-r20).
+  // its index entry. A prefetched copy is used only when its receipt equals the receipt of the entry the index holds
+  // now; any other entry is downloaded and checked in full. Each refusal logs the refused field's name; the next
+  // candidate is tried; with none left the commit is built. A generation that either index withdraws is never chosen,
+  // and a commit that a withdrawn generation named is built by the service itself (c-r20).
   async function fromBucket(prep) {
     if (!buckets) return false;
     const { info, commit } = prep;
@@ -339,7 +354,7 @@ export function createService(settings, deps = {}) {
         try {
           let database;
           if (
-            cached?.key === baseKey(found) &&
+            cached?.receipt === receiptOf(key, found) &&
             fs.existsSync(path.join(cachedDir, "codegraph.db"))
           ) {
             fs.renameSync(path.join(cachedDir, "codegraph.db"), dbFile);
@@ -497,14 +512,17 @@ export function createService(settings, deps = {}) {
   }
 
   // Every prefetchMs: the newest usable base of each listed repository, database only, into bases/<id>/<commit>/ with
-  // base.json naming the entry it matched (fromBucket uses it only while the index still holds that same entry). A
-  // generation withdrawn by either index, or of a commit the service builds itself, is not fetched.
+  // base.json holding the receipt of the entry it matched (fromBucket uses it only while the index still holds an entry
+  // of that same receipt). A generation withdrawn by either index, or of a commit the service builds itself, is not
+  // fetched; nor is an entry whose commit is no 40-hex commit ID, which could not name a directory of bases/.
   async function prefetch() {
     for (const info of repos.values()) {
       const id = info.repositoryId;
       const key = chainOf(info);
       const skip = (entry) =>
-        marks.isWithdrawn(key, entry.generation) || marks.commits(key).has(entry.commit);
+        !/^[0-9a-f]{40}$/.test(entry.commit ?? "") ||
+        marks.isWithdrawn(key, entry.generation) ||
+        marks.commits(key).has(entry.commit);
       const found = await buckets
         .newestEntry({ repo: info.repo, repositoryId: id, skip })
         .catch(() => null);
@@ -513,7 +531,7 @@ export function createService(settings, deps = {}) {
       const dir = path.join(store.dirs.bases, String(id), commit);
       if (
         store.readReady(id, commit) ||
-        readJson(path.join(dir, "base.json"))?.key === baseKey(found)
+        readJson(path.join(dir, "base.json"))?.receipt === receiptOf(key, found)
       )
         continue;
       const tmp = fs.mkdtempSync(path.join(store.dirs.tmp, "base-"));
@@ -525,7 +543,7 @@ export function createService(settings, deps = {}) {
         }
         fs.writeFileSync(
           path.join(tmp, "base.json"),
-          JSON.stringify({ key: baseKey(found), ...baseOf(found) })
+          JSON.stringify({ receipt: receiptOf(key, found), commit, ...baseOf(found) })
         );
         fs.mkdirSync(path.dirname(dir), { recursive: true });
         fs.rmSync(dir, { recursive: true, force: true });
