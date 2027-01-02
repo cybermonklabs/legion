@@ -38,10 +38,10 @@ func linuxFlushConfig(filters []string) jetstream.ConsumerConfig {
 		FilterSubjects: filters,
 		DeliverPolicy:  jetstream.DeliverNewPolicy,
 		AckPolicy:      jetstream.AckExplicitPolicy,
-		AckWait:        30 * time.Second,
+		AckWait:        240 * time.Second,
 		MaxDeliver:     -1,
 		ReplayPolicy:   jetstream.ReplayInstantPolicy,
-		MaxAckPending:  1000,
+		MaxAckPending:  -1,
 	}
 }
 
@@ -81,10 +81,10 @@ func TestALinuxFlushConsumersServiceMakesItsDurableThroughTheHub(t *testing.T) {
 			require.Equal(t, linuxFlushFilters(), info.Config.FilterSubjects)
 			require.Equal(t, jetstream.DeliverNewPolicy, info.Config.DeliverPolicy)
 			require.Equal(t, jetstream.AckExplicitPolicy, info.Config.AckPolicy)
-			require.Equal(t, 30*time.Second, info.Config.AckWait)
+			require.Equal(t, 240*time.Second, info.Config.AckWait)
 			require.Equal(t, -1, info.Config.MaxDeliver)
 			require.Equal(t, jetstream.ReplayInstantPolicy, info.Config.ReplayPolicy)
-			require.Equal(t, 1000, info.Config.MaxAckPending)
+			require.Equal(t, -1, info.Config.MaxAckPending, "the flush's durable holds no limit of messages pending an acknowledgement")
 			require.Zero(t, info.Config.InactiveThreshold, "the flush pulls every five minutes, so its durable never ends for want of a reader")
 		})
 		t.Run("the update of "+natsgrant.LinuxFlushDurable+" with a changed filter list", func(t *testing.T) {
