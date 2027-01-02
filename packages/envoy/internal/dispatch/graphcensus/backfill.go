@@ -432,6 +432,8 @@ var BackfillIndexes = []string{
 	"events_comment_created_id",
 	"document_blocks_naming_no_node",
 	"block_refs_naming_no_node",
+	"events_message_state",
+	"comments_naming_no_node",
 }
 
 const backfillIndexesNotUsable = `

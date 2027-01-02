@@ -1149,6 +1149,7 @@ bun_build(
     script = "build:web",
     visibility = [
         "//docs/site:__pkg__",
+        "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
@@ -1418,6 +1419,7 @@ filegroup(
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",
     ],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 _BUILT_OPTIONS = [
@@ -2980,6 +2982,14 @@ exports_files(
         "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
+)
+
+exports_files(
+    [
+        "e2e/agents-direct-post.e2e.ts",
+        "e2e/chromium-netlink.c",
+    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 # keep

@@ -46,6 +46,7 @@ _PROGRAMS = [
     "packages/envoy/cmd/architecture-check",
     "packages/envoy/cmd/ci-report",
     "packages/envoy/cmd/dispatch",
+    "packages/envoy/cmd/dispatch-seed",
     "packages/envoy/cmd/event-jobs",
     "packages/envoy/cmd/merge-bot-check",
     "packages/envoy/cmd/merge-groups",

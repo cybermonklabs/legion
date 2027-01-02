@@ -14,16 +14,23 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/httpanswer",
+        "//packages/envoy/internal/dispatch/platform/routing",
     ],
 )
 
 go_test(
     name = "draftstream_test",
-    srcs = ["draftstream_test.go"],
+    srcs = [
+        "draftstream_test.go",
+        "operation_test.go",
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/draftstream/draftstream_test.tsv",
     deps = [
         ":draftstream",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/testwait",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_danielgtaylor_huma_v2//adapters/humago",
     ],
 )

@@ -301,6 +301,13 @@ go_vet(
 
 # keep
 go_vet(
+    name = "go_vet_cipher_no_aws_roles",
+    data = _CIPHER_VET_INPUTS,
+    variants = {"host": ["cipher_no_aws_roles,testhooks"]},
+)
+
+# keep
+go_vet(
     name = "go_vet_darwin",
     tag_set_test_tags = ["cpu:2"],
     tag_sources = _VET_TAG_SOURCES,
@@ -429,6 +436,7 @@ with_tools_test(
 static_binaries(
     name = "dispatch_e2e_binaries",
     binaries = {
+        "//packages/envoy/cmd/cipher-fake": "cipher-fake",
         "//packages/envoy/cmd/cipherd": "broker",
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain": "dispatch",
@@ -562,6 +570,7 @@ go_srcs(
     name = "pi_legion_go_srcs",
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [
+        "//packages/envoy/cmd/cipher-fake",
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
@@ -570,7 +579,6 @@ go_srcs(
     ],
 )
 
-# The imports of the overlaid dispatch-blocks and ask-oracle programs, not the server's main package.
 # keep
 go_srcs(
     name = "pi_legion_parser_go_srcs",
