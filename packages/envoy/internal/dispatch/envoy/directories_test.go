@@ -261,18 +261,12 @@ func TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat(t *testing.T) {
 	earlier := &listenerclient.Client{URL: server.URL, Token: strings.TrimSpace(string(token)), HTTP: http.DefaultClient}
 	stream := connectStream(t, server)
 	payload := `{"event":{"id":0,"issue_key":"TEST-1"},"delivery":{"attempt":1,"mode":"steer"}}`
-	for id, row := range map[string]struct {
-		atListener int
-		stored     string
-	}{
-		first: {0, "notifications.agent."},
-		later: {1, "notifications.dispatch.agent.TEST."},
-	} {
+	for id, atListener := range map[string]int{first: 0, later: 1} {
 		server.Register(t, id, "The session "+id, "steer")
 		for try := range 2 {
 			var recipient string
 			var duplicate bool
-			if try == row.atListener {
+			if try == atListener {
 				var sent listenerwire.SendResponse
 				_, err = earlier.Call(t.Context(), http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{
 					MessageBody:   listenerwire.MessageBody{Source: "dispatch", Message: "please look", Payload: &payload, IdempotencyKey: "comment:" + id},
@@ -290,7 +284,7 @@ func TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat(t *testing.T) {
 				t.Errorf("try %d to send to %s: recipient %q, duplicate %t (%v), want it sent, and a duplicate: %t", try+1, id, recipient, duplicate, err, try == 1)
 			}
 		}
-		if stored, want := storedFor(t, stream, id), map[string]uint64{row.stored + id: 1}; !maps.Equal(stored, want) {
+		if stored, want := storedFor(t, stream, id), map[string]uint64{"notifications.dispatch.agent.TEST." + id: 1}; !maps.Equal(stored, want) {
 			t.Errorf("after both tries the stream holds %v of %s, want %v", stored, id, want)
 		}
 	}

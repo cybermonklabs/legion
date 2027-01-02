@@ -345,8 +345,8 @@ func TestADeliveredRetryFreesTheFormerHoldersCopy(t *testing.T) {
 // 1 is on the edit's event, and a Retry's attempt is on the comment's own. Both events then carry
 // the mention, and their texts differ. The issue's claimant, which does not get the mention, is
 // owed a copy of each, under two keys, whatever the row of attempt 1 says, since a host drops the
-// second copy it reads under one key. Attempt 1 went out to nobody, so the edit's copy goes under its
-// event's own key.
+// second copy it reads under one key. The edit's copy goes under the key of attempt 1 where that one
+// failed, and else under its event's own: an attempt that was never tried leaves no key.
 func TestARetryKeepsTheCopyOfTheEditThatAddedTheMention(t *testing.T) {
 	t.Parallel()
 	const role, claimant, holder, named = "r-added", "s-claimant", "s-holder", "s-named"
@@ -408,8 +408,12 @@ func TestARetryKeepsTheCopyOfTheEditThatAddedTheMention(t *testing.T) {
 			if comments, edits := countOfCopies(lane, envelopeKey(created)), countOfCopies(lane, envelopeKey(*first.EventID)); comments != 1 || edits != 1 {
 				t.Fatalf("the claimant's subject holds %d copies of the comment and %d of its edit, want 1 of each (%+v)", comments, edits, lane)
 			}
-			if key, want := lane[indexOf(lane, envelopeKey(*first.EventID))].key, envelopeKey(*first.EventID); key != want {
-				t.Errorf("the edit's copy goes under %q, want its event's own key %q", key, want)
+			want := envelopeKey(*first.EventID)
+			if row.intent != "" {
+				want = roleMentionKey(first.DedupeID)
+			}
+			if key := lane[indexOf(lane, envelopeKey(*first.EventID))].key; key != want {
+				t.Errorf("the edit's copy goes under %q, want %q", key, want)
 			}
 		})
 	}

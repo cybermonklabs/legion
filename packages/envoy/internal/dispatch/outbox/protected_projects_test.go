@@ -101,7 +101,7 @@ func TestOnlyACopyForOneAgentOrOneRoleNamesTheHiddenProjects(t *testing.T) {
 			publisher := &recordingPublisher{}
 			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
 			if test.small {
-				deps.Publisher = smallCopyPublisher{publisher}
+				deps = withHeldRoles(Deps{Store: database, Publisher: smallCopyPublisher{publisher}})
 			}
 			if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 				t.Fatalf("scan the batch: %v", err)

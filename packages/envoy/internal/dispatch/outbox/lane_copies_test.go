@@ -484,7 +484,7 @@ func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 			scene.routeToReader(t)
 			roster := newRoster()
 			roster.claim(role, laneReader)
-			roster.serve(&scene.outbox.deps, scene.client)
+			roster.serve(&scene.outbox.deps, scene.publisher)
 
 			lane := make([]model.Event, 10)
 			for index := range lane {

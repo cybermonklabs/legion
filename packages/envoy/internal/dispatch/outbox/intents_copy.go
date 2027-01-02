@@ -314,11 +314,11 @@ func (a intentCopyAttempt) kept() bool { return model.DeliveryTaken(a.state) && 
 // mayStillCome is whether the attempt's mention can reach a session after this moment: Envoy keeps it, its try is
 // pending, or the role service handed it to a session that has not answered it. That session may not have read it,
 // and where it then gives the role up, the next holder gets the mention. A copy under its key could reach that
-// session first, whose host would then drop the mention. No send is coming for a pending attempt that reads
-// abandoned, unless a later one that has not delivered stands in its place: where that one fails, this one is
-// sent again.
+// session first, whose host would then drop the mention. No send is coming for a pending attempt whose mention a
+// later one delivered, nor for one that reads abandoned, unless a later one that has not delivered stands in its
+// place: where that one fails, this one is sent again.
 func (a intentCopyAttempt) mayStillCome() bool {
-	isOver := a.abandoned && (a.stands || a.deliveredLater)
+	isOver := a.deliveredLater || a.abandoned && a.stands
 	return a.kept() || a.unanswered || a.state == model.DeliveryStatePending && !isOver
 }
 
