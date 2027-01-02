@@ -169,7 +169,6 @@ func taskWaitStanding(snapshot dispatch.WorkflowSnapshot, team string) (string, 
 	for _, taskWait := range snapshot.TaskWaits() {
 		attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
 		if taskWait.Current && found && team != "" && attempt.TeamRun == team {
-			waiting[taskWait.Attempt] = true
 			reason = taskWait.WaitingOn
 		}
 	}
