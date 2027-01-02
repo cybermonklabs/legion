@@ -2,7 +2,6 @@ package rolemove
 
 import (
 	"context"
-	"slices"
 	"sync"
 	"time"
 
@@ -37,8 +36,9 @@ func (m *Mover) Run(ctx context.Context) (Decision, error) {
 		if d.End != "" {
 			return d, nil
 		}
+		reads := len(d.Actions) == 0
 		wait := time.Until(d.Until)
-		if len(d.Actions) == 0 && idle {
+		if reads && idle {
 			wait = max(wait, pause)
 		}
 		if wait > 0 {
@@ -50,16 +50,18 @@ func (m *Mover) Run(ctx context.Context) (Decision, error) {
 		if err := ctx.Err(); err != nil {
 			return d, err
 		}
-		idle = true
-		if len(d.Actions) > 0 {
+		if !reads {
 			m.Act(ctx)
-			idle = slices.ContainsFunc(m.results, func(r WriteResult) bool { return r.State == WriteUnknown })
 		}
+		idle = reads
 	}
 }
 
-// Decide reads what the last decision asked for, and takes the next one. now is asked once everything is read.
+// Decide reads what the last decision asked for, and takes the next one. now is asked once the records have come, and
+// once everything is read.
 func (m *Mover) Decide(ctx context.Context, now func() time.Time) Decision {
+	ctx, done := m.next.within(ctx)
+	defer done()
 	in := Input{Results: m.results}
 	if m.next.Check {
 		in.Checked = new([]string)
@@ -69,7 +71,7 @@ func (m *Mover) Decide(ctx context.Context, now func() time.Time) Decision {
 	}
 	var reads sync.WaitGroup
 	if m.next.Notes {
-		reads.Go(func() { in.Notes = new(m.Notes.Read(ctx)) })
+		reads.Go(func() { in.Notes, in.NotesAt = new(m.Notes.Read(ctx)), now() })
 	}
 	for i, request := range m.next.Sides {
 		if request != nil {
@@ -85,6 +87,8 @@ func (m *Mover) Decide(ctx context.Context, now func() time.Time) Decision {
 
 // Act carries out the writes of the last decision, and waits for the answers to all of them.
 func (m *Mover) Act(ctx context.Context) {
+	ctx, done := m.next.within(ctx)
+	defer done()
 	m.results = make([]WriteResult, len(m.next.Actions))
 	var writes sync.WaitGroup
 	for i, a := range m.next.Actions {
@@ -92,6 +96,15 @@ func (m *Mover) Act(ctx context.Context) {
 	}
 	writes.Wait()
 	m.next = Decision{State: m.State}
+}
+
+// within is ctx for the calls of d. In a stop they end with it, since each replica of the role service gives it up then.
+// An answer that comes later counts as none, and the next reading of the record says what became of the write.
+func (d Decision) within(ctx context.Context) (context.Context, context.CancelFunc) {
+	if d.StopLeft == 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d.StopLeft)
 }
 
 func (m *Mover) write(ctx context.Context, a Action) WriteResult {

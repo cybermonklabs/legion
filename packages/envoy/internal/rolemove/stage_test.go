@@ -466,6 +466,9 @@ func (s *stage) step(r *runner) bool {
 		}
 	}
 	s.tell("the mover %d: step %d, %s %s %s", r.State.Number, r.State.Step, strings.Join(acts, " and "), r.last.End, r.last.Cause)
+	if r.last.End != "" && !slices.Contains(rolemove.Ends(), r.last.End) {
+		s.fail("the list of all ends lacks %q", r.last.End)
+	}
 	return r.last.End != ""
 }
 

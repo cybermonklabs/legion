@@ -427,7 +427,9 @@ The six share one module, which pins their dependency versions, and one image; t
 
   - `internal/rolemove` holds the steps by which a group of roles moves between a listener and the service.
     One function gets what was read and returns the next writes, or why the move ends, and a loop runs it.
-    It imports no NATS client and reads no clock: it declares an interface for a side and one for the groups' records.
+    The function reads no clock and no store: the package declares an interface for a side and one for the groups' records.
+    After two different records of a group, it names in `State.Disputed` each role that one side had as released while a session held it by its claim on the other side.
+    The list leaves out a role that a listener holds and that the service never had.
     `internal/rolemovetest` holds both as fakes, which also lose, delay or refuse a write, and `modelreplay/rolemove` holds the function to the model `role-move`.
 
   - `internal/roleservice/server` is the program: the endpoints, the two connections to each set of NATS servers, and what it passes on to a listener.

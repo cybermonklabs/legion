@@ -35,17 +35,14 @@ type Side struct {
 }
 
 // stream is a stream of messages. The log is one with a cutoff for each number, and each stream of role mail one with
-// its own.
+// its own. broken has the sequence of each message that no server can read, and says whether anything names its sender.
 type stream struct {
 	last     uint64
 	at       time.Time
 	messages []rolemove.Message
 	cutoffs  map[uint8][]rolemove.CutoffValue
-	broken   map[uint64]broken
+	broken   map[uint64]bool
 }
-
-// broken is a message that no server can read.
-type broken struct{ isNameless, hasEnded bool }
 
 type holders struct {
 	last    uint64
@@ -65,7 +62,7 @@ func newSide(w *World, is rolelease.Side) *Side {
 		streams = int(topology.RoleMailStreams)
 	}
 	for range streams {
-		s.streams = append(s.streams, &stream{cutoffs: map[uint8][]rolemove.CutoffValue{}, broken: map[uint64]broken{}})
+		s.streams = append(s.streams, &stream{cutoffs: map[uint8][]rolemove.CutoffValue{}, broken: map[uint64]bool{}})
 	}
 	return s
 }
@@ -215,7 +212,7 @@ func (s *Side) Break(which func(rolemove.Message) bool, knowsSender bool) {
 	for _, in := range s.streams {
 		for _, e := range in.messages {
 			if which(e) {
-				in.broken[e.Sequence] = broken{isNameless: !knowsSender}
+				in.broken[e.Sequence] = knowsSender
 			}
 		}
 	}
@@ -318,16 +315,16 @@ func (s *Side) Read(_ context.Context, request rolemove.ReadRequest) rolemove.Si
 				continue
 			}
 			position.Listed++
-			b, isBroken := from.broken[e.Sequence]
+			knowsSender, isBroken := from.broken[e.Sequence]
 			switch {
 			case !isBroken:
 				read.Messages = append(read.Messages, e)
 				position.Read++
 			case s.is == rolelease.SideService:
 				u := rolemove.Unreadable{
-					Role: e.Role, StoredID: e.StoredID, Store: e.Store, Sequence: e.Sequence, Subject: e.Subject, Ended: b.hasEnded,
+					Role: e.Role, StoredID: e.StoredID, Store: e.Store, Sequence: 1, Subject: e.Subject, Ended: e.Outcome.EndedIn(e.Mailbox),
 				}
-				if !b.isNameless {
+				if knowsSender {
 					u.ID, u.From = e.ID, e.Record.From.Session
 				}
 				read.Unreadable = append(read.Unreadable, u)
@@ -403,6 +400,8 @@ func (s *Side) WriteCopy(_ context.Context, write rolemove.CopyWrite) rolemove.W
 			return refused("wrong last sequence")
 		case s.Limit > 0 && len(write.Message.Frame) > s.Limit:
 			return refused("message size exceeds maximum allowed")
+		case s.is == rolelease.SideService && slices.ContainsFunc(s.stream(write.Cutoff.Store).messages, func(e rolemove.Message) bool { return e.StoredID == write.Message.StoredID }):
+			return refused("maximum messages per subject exceeded")
 		}
 		return s.put(write.Message)
 	})
@@ -448,7 +447,13 @@ func (s *Side) Delete(_ context.Context, write rolemove.MailDelete) rolemove.Wri
 	}
 	return s.world.write(rolemove.Action{Kind: rolemove.ActionDelete, Side: s.is, Delete: write}, func() rolemove.WriteResult {
 		in := s.stream(write.Store)
-		in.messages = slices.DeleteFunc(in.messages, func(e rolemove.Message) bool { return e.Subject == write.Subject })
+		is := func(e rolemove.Message) bool { return e.Subject == write.Subject }
+		for _, e := range in.messages {
+			if _, isBroken := in.broken[e.Sequence]; isBroken && is(e) {
+				return refused("the leader lists the copy and cannot delete it")
+			}
+		}
+		in.messages = slices.DeleteFunc(in.messages, is)
 		cutoffs := in.cutoffs[write.Store.Number]
 		in.cutoffs[write.Store.Number] = slices.DeleteFunc(slices.Clone(cutoffs), func(v rolemove.CutoffValue) bool { return v.Subject == write.Subject })
 		return done(in.last)
@@ -477,18 +482,23 @@ func (s *Side) EndUnread(_ context.Context, unread rolemove.Unreadable) rolemove
 	}
 	return s.world.write(rolemove.Action{Kind: rolemove.ActionEnd, Side: s.is, End: unread}, func() rolemove.WriteResult {
 		in := s.stream(unread.Store)
-		for _, e := range in.messages {
-			b, isBroken := in.broken[e.Sequence]
-			if !isBroken || e.StoredID != unread.StoredID || b.hasEnded {
+		for i, e := range in.messages {
+			knowsSender, isBroken := in.broken[e.Sequence]
+			if !isBroken || e.StoredID != unread.StoredID {
 				continue
 			}
-			b.hasEnded = true
-			in.broken[e.Sequence] = b
-			if notice, somebody := rolelease.NoticeOf(e.Record, rolelease.EndExpired); somebody && !b.isNameless {
+			if e.Outcome.EndedIn(e.Mailbox) {
+				return done(in.last)
+			}
+			in.messages[i].Outcome = &rolelease.Outcome{
+				Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: e.Mailbox, Ended: rolelease.EndExpired, Sequence: unread.Sequence, EndedAt: s.world.now(),
+			}
+			if notice, somebody := rolelease.NoticeOf(e.Record, rolelease.EndExpired); somebody && knowsSender {
 				s.world.Listener.tell(notice)
 			}
+			return done(in.last)
 		}
-		return done(in.last)
+		return refused("the leader has no such copy any more")
 	})
 }
 

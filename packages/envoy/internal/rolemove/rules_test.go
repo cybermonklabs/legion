@@ -202,6 +202,30 @@ func TestMoreThanFiveHundredVoidCopiesBeginTheMoveAnew(t *testing.T) {
 	}
 }
 
+// TestAThirdStopWhoseRecordCannotBeWrittenSaysSo gives up two stops for their time. The third one ends since no store
+// could hold the record that opens the other side, and a person has to hear that.
+func TestAThirdStopWhoseRecordCannotBeWrittenSaysSo(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideService, 1)
+	r := s.start(rolelease.SideListener)
+	for range 2 {
+		s.stops(r)
+		s.fate(rolemovetest.Lost)
+		s.until(r, record(roles.GroupService))
+		s.w.Fate = nil
+		s.act(r)
+	}
+	s.stops(r)
+	mail := changed(r, rolelease.SideService)
+	for !s.step(r) {
+		mail.change = func(read *rolemove.SideRead) { read.Positions = read.Positions[:3] }
+	}
+	if r.last.End != rolemove.EndBlocked || !strings.Contains(r.last.Cause, "has read 3 stores of messages, not 4") || r.State.Stops != 3 {
+		s.fail("%q after %d stops: %s", r.last.End, r.State.Stops, r.last.Cause)
+	}
+	s.stays(rolelease.SideService)
+}
+
 func TestAStopEndsAfterOneSecondAndTheThirdOneEndsTheMover(t *testing.T) {
 	t.Parallel()
 	for _, from := range sides {
@@ -219,8 +243,8 @@ func TestAStopEndsAfterOneSecondAndTheThirdOneEndsTheMover(t *testing.T) {
 				s.fate(rolemovetest.Lost)
 				s.until(r, record(roles.GroupSide(from)))
 				s.w.Fate = nil
-				if took := s.now.Sub(stopped); took < time.Second || took > 1100*time.Millisecond {
-					s.fail("the stop was given up after %s", took)
+				if took, sent := s.now.Sub(stopped), s.now.Sub(r.State.StopAt); sent < time.Second || took > 1100*time.Millisecond {
+					s.fail("the stop was given up %s after its record stood, and %s after the mover sent it", took, sent)
 				}
 				s.act(r)
 				gaveUp = s.now
@@ -425,6 +449,21 @@ func TestWhatComesAfterTheSwitchIsCopiedWithAnAlarm(t *testing.T) {
 				s.fail("the place %d leaves the late message open", place)
 			}
 		})
+	}
+}
+
+// TestAStopIsGivenUpWithTheRecordThatAReplicaWrites has a mover that gives a stop up later than each replica of the role
+// service may. Both write the same record then, so that the two stores never hold different ones under one number.
+func TestAStopIsGivenUpWithTheRecordThatAReplicaWrites(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 1)
+	s.until(s.start(rolelease.SideService), atStep(rolemove.StepRest))
+	want, _ := rolelease.GiveUpStop(s.group().Note(true), true, time.Hour)
+	s.now = s.now.Add(time.Minute)
+	r := s.start(rolelease.SideService)
+	s.until(r, writes(rolemove.ActionNote))
+	if got := first(r.last).Note.Record; got.Number != want.Number || got.Side != roles.GroupSide(want.Side) || !got.Place.Equal(want.Place) {
+		s.fail("the mover writes %+v, and a replica %+v", got, want)
 	}
 }
 
@@ -869,14 +908,19 @@ func TestAWayBackLeavesACopyThatNobodyCanRead(t *testing.T) {
 		r := s.start(rolelease.SideListener)
 		r.State.Leave = []string{id}
 		s.ends(r, rolemove.EndDone)
-		if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"m2", "m4"}) {
-			s.fail("there wait %v", got)
+		if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"m2", "m4"}) || r.last.Cause != "" {
+			s.fail("there wait %v, and the end says %q", got, r.last.Cause)
 		}
 		if told := s.w.Listener.Told(); len(told) != 1 || told[0].ID != s.mail[2].noticeID {
 			s.fail("the senders heard %+v", told)
 		}
-		if mail := s.w.Service.Mail(); len(mail) > 0 {
-			s.fail("the mailboxes still have %v", mail)
+		if mail := s.w.Service.Mail(); len(mail) != 1 || mail[0].StoredID != id {
+			s.fail("the mailboxes have %v, and no server can delete the copy %s", mail, id)
+		}
+		s.ends(s.start(rolelease.SideService), rolemove.EndDone)
+		s.ends(s.start(rolelease.SideListener), rolemove.EndDone)
+		if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"m2", "m4"}) {
+			s.fail("after a move there and back wait %v", got)
 		}
 	})
 	t.Run("one more in the stop", func(t *testing.T) {
