@@ -1003,6 +1003,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	case routing.SightUntilPrivate, routing.SightOpenOnly:
 		codes = append(codes, apicode.RestrictedMember)
 	}
+	codes = append(codes, usecases.OwnerCodes(p)...)
 	tooLarge := p.BodyLimit.Code
 	if facts.Method != http.MethodGet {
 		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound, apicode.WriteConflict)

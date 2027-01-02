@@ -29,6 +29,7 @@ func NewRequest(server *core.Server, r *http.Request, own ...OwnWriter) *routing
 		DropAnswer: func() { core.DropKeyedAnswer(r.Context()) },
 		LeaveOut:   func(members ...string) { asof.LeaveOut(r.Context(), members...) },
 	}
+	value.Owner = routing.OwnerIn(r.Context())
 	value.Refused = func(refusal *routing.Problem) { note(value.Writer(), r, refusal) }
 	value.Problem = func(ctx context.Context, operation string, err error) *routing.Problem {
 		return writers.problem(value.Writer(), r.WithContext(core.WithErrorSite(ctx, operation)), err)
