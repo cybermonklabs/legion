@@ -44,6 +44,7 @@ go_library(
         "endpoint.go",
         "login.go",
         "metrics.go",
+        "move.go",
         "pass.go",
         "send.go",
         "sender.go",
