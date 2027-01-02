@@ -244,7 +244,7 @@ func capacityCause(refusals []CapacityRefusal, incoming int) []CapacityRefusal {
 				other = end
 			}
 		}
-		if end >= incoming && end-first >= 2 && other >= first {
+		if end >= incoming && end-first >= 1 && other >= first {
 			left, right, distinct = first, end, other
 			if right == len(refusals)-1 {
 				break
