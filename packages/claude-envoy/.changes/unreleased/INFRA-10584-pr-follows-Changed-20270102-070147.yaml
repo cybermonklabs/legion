@@ -5,6 +5,7 @@ body: |-
   with its result, unless the session follows that checks topic. Once the closed card of a pull request is
   shown, the session stops following that pull request, as `envoy_unsubscribe` would, and the card says how
   to follow it again. A Dispatch unsubscribe request can now end pull request topics.
+  Claude Code sessions without host records also carry out Dispatch unsubscribe requests for Dispatch topics.
   A follow of a literal part of a pull request (`….pr.<n>.…`, `….pr_workflow.<n>.…` or `….stream.<n>.…`)
   also follows `….pr.<n>`, and the subscribe answer lists it, so the session learns of the close.
 time: 2027-01-02T07:01:47Z

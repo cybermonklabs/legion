@@ -1,10 +1,10 @@
 import { dlopen, FFIType, toArrayBuffer } from "bun:ffi"
 import { createHash } from "node:crypto"
 import { closeSync, constants as fsConstants, openSync, realpathSync } from "node:fs"
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { createServer as createNetServer, type Server as NetServer } from "node:net"
 import { platform } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { dirname, join } from "node:path"
 import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   normalizeSubscriptionTopic,
@@ -254,44 +254,21 @@ const savedPath =
   sessionHash === undefined
     ? undefined
     : join(sessionStateRoot(process.env), "fallback-follows", `${sessionHash}.json`)
-const legacySuffix =
-  sessionHash === undefined ? undefined : `.envoy-${sessionHash.slice(0, 16)}.json`
-const readSaved = async (file: string | undefined) =>
-  file === undefined
-    ? undefined
-    : await readFile(file, "utf8").then(
-        (data) => SavedFollows.parse(JSON.parse(data)),
-        (error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error
-          return undefined
-        },
-      )
-const readLegacy = async () => {
-  if (legacySuffix === undefined) return undefined
-  const directory = dirname(resolvedSocketPath)
-  const generations = /^g[1-9]\d*$/.test(basename(directory))
-    ? (await readdir(dirname(directory), { withFileTypes: true }))
-        .filter((entry) => entry.isDirectory() && /^g[1-9]\d*$/.test(entry.name))
-        .sort((left, right) => Number(right.name.slice(1)) - Number(left.name.slice(1)))
-        .map(({ name }) => join(dirname(directory), name))
-    : []
-  for (const candidate of new Set([directory, ...generations])) {
-    const files = await readdir(candidate, { withFileTypes: true }).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return []
-        throw error
-      },
-    )
-    for (const file of files) {
-      if (!file.isFile() || !file.name.endsWith(legacySuffix)) continue
-      const journal = await readSaved(join(candidate, file.name))
-      if (journal !== undefined) return journal
-    }
+const readSaved = async () => {
+  if (savedPath === undefined) return undefined
+  const data = await readFile(savedPath, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined
+    throw error
+  })
+  if (data === undefined) return undefined
+  try {
+    return SavedFollows.parse(JSON.parse(data))
+  } catch (error) {
+    warn(`could not read saved follows: ${messageFor(error)}`)
+    return undefined
   }
-  return undefined
 }
-const kept = await readSaved(savedPath)
-const saved = kept ?? (await readLegacy())
+const saved = await readSaved()
 const pending = new Map(saved?.pending.map((removal) => [removal.id, removal]))
 const reopened = new Map(saved?.reopened.map((event) => [event.key, event]))
 const cancelledCloses = new Set(saved?.cancelledCloses)
@@ -303,7 +280,7 @@ const closed = new Map(
 const restoring = new Map(saved?.restoring.map((item) => [item.topic, item]))
 let interestsKnown = false
 const followsReady = Promise.withResolvers<void>()
-const topicTracker = createTopicTracker(() => saveFollows())
+const topicTracker = createTopicTracker(() => saveFollows(), warn)
 const { followed } = topicTracker
 for (const base of saved?.blockedPullRequestBases ?? []) followed.blockedPullRequestBases.add(base)
 const saveFollows = async (): Promise<void> => {
@@ -329,7 +306,6 @@ const saveFollows = async (): Promise<void> => {
     await rm(temporary, { force: true })
   }
 }
-if (saved !== undefined && kept === undefined) await saveFollows()
 
 const dispatchFile = sessionConfigFile("claude", process.env)
 const dispatch = async (): Promise<DispatchClient | undefined> => {
@@ -608,7 +584,7 @@ const restoreFollows = async (): Promise<void> => {
   applyRestored()
   interestsKnown = true
   try {
-    if ((saved !== undefined && kept === undefined) || pending.size > 0) await saveFollows()
+    if (pending.size > 0) await saveFollows()
   } catch (error) {
     interestsKnown = false
     throw error

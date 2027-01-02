@@ -86,8 +86,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
   Each render of an inbound card, on the relay, on the native path and in the fallback server, gets the session's followed topics as `follows`, the set that `envoy_subscribe` saves.
-  After a card whose render has `endsFollows` is shown, the closed card of a pull request, the server ends those follows through the same code as `envoy_unsubscribe` (`later.unfollow` in `startChannelSession`): the saved follows, then the listener or the native list.
-  That end never holds or fails the delivery, and a failure goes to the session's stderr log.
+  After showing a closed card whose render has `endsFollows`, the channel server ends those follows through the same code as `envoy_unsubscribe` (`later.unfollow` in `startChannelSession`).
+  It saves the changed follows before updating the listener or the native list, and logs failures to the session's stderr.
+  The channel server settles the delivery independently of that work.
+  The fallback server saves the pending removal through `rememberRemoval` before acknowledging the closed card as `done`.
+  If the save fails, it replies `nak` so the listener retries the delivery.
+  Once the removal is saved, `drainRemovals` retries it until the listener confirms it.
   Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until a request has carried the message and its row is on disk, a Stop withdraws it, or no one can say whether it showed.
   A repeat of that open frame takes its words from Dispatch's copy of the attempt (`readAttempt` in pi-shared's `src/stop-told.ts`), since Dispatch accepts an attempt once.
   A session without host records keeps them in `turns/<session>.json` (`waiting`) instead.
@@ -574,8 +578,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A topic that the row holds and the session does not have is owed nowhere, since each start and each heartbeat that can read the saved list compares the two and takes it out.
   Only the first start whose saved list has no mark `rowTaken` follows such a topic instead (`packages/envoy-client/ARCHITECTURE.md`).
   Where `envoy-agent` brought the session's messages before this start, the saved list is made new first, from the row and from what the agent asked of that program (`ENVOY_ASKED_FILE`, same document).
-  The fallback server saves nothing: a new process begins with an empty list.
+  The fallback server rebuilds its follows from the listener's row and the ask times, pull request base opt-outs, pending removals and reopen state in `fallback-follows/<sha256(session)>.json` under the session state root.
+  It logs and ignores a malformed file and uses the row.
   It changes that list one tool call at a time (`inOrder` in `src/fallback-server.ts`), since each subscribe sends the whole list and a refused one takes its topics back.
+  Once the listener accepts a follow change from a tool, the fallback server logs any local save failure and reports the change to the agent.
   The session takes over the topics of its registry row before it opens the relay, since its consumer can deliver at once and a post on a topic that the session does not know is answered `done` and never shown.
   It also saves them, since a topic that only the row still named would be gone once the listener drops the row.
   The opening does not wait for that save: until it lands, the next start finds the topic in the row again.

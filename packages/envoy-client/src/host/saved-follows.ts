@@ -345,6 +345,13 @@ const AskedSchema = /* @__PURE__ */ lazySchema("AskedSchema", () =>
     .object({
       topics: z.array(z.string()).optional(),
       leaving: z.array(z.string()).optional(),
+      closing_pulls: z
+        .record(
+          z.string(),
+          z.object({ topics: z.array(z.string()), left: z.boolean().optional() }).passthrough()
+        )
+        .optional(),
+      pr_base_opt_outs: z.array(z.string()).optional(),
       refused: z.unknown().optional(),
       session: z.string().optional(),
       taken_over: z.boolean().optional(),
@@ -383,14 +390,22 @@ export async function takeFollowsOfEnvoyAgent(
   if (file === undefined) return false;
   const read = await readAsked(file);
   if (read === undefined || read.asked?.taken_over) return false;
-  const { topics: named = [], leaving = [], refused: _, ...others } = read.asked ?? {};
+  const {
+    topics: named = [],
+    leaving = [],
+    closing_pulls: closing = {},
+    refused: _,
+    ...others
+  } = read.asked ?? {};
   if (others.session !== undefined && others.session !== session) return false;
   const mark = async (): Promise<void> => {
     if (read.asked === undefined) return;
     const roles = leaving.filter(isRole);
+    const completed = Object.fromEntries(Object.entries(closing).filter(([, close]) => close.left));
     await markTaken(file, read.state, {
       ...others,
       ...(roles.length === 0 ? {} : { leaving: roles }),
+      ...(Object.keys(completed).length === 0 ? {} : { closing_pulls: completed }),
       taken_over: true,
     }).catch((error: unknown) =>
       log("the file of envoy-agent's topics is not marked; the next start tries it again", error)
@@ -413,23 +428,36 @@ export async function takeFollowsOfEnvoyAgent(
       read.error
     );
   }
-  const followed =
+  const { state, position } = savedFollows(view);
+  const blocked = new Set([
+    ...(state?.blockedPullRequestBases ?? []),
+    ...(others.pr_base_opt_outs ?? []).map(normalizeSubscriptionTopic),
+  ]);
+  const mayFollow = (topic: string): boolean => !blocked.has(normalizeSubscriptionTopic(topic));
+  const followed = (
     read.asked === undefined
       ? (registered ?? []).filter(
           (topic) => !isRole(topic) && !topic.startsWith(AGENT_TOPIC_PREFIX)
         )
-      : named.flatMap(withBase);
+      : named.flatMap(withBase)
+  ).filter(mayFollow);
   const isIn = (forms: ReadonlySet<string>, topic: string): boolean =>
     formsOf(topic).some((form) => forms.has(form));
   const again = new Set(followed.flatMap(formsOf));
-  const ending = leaving.flatMap(withBase).filter((topic) => !isIn(again, topic));
+  const pendingCloseTopics = Object.values(closing).flatMap(({ topics, left }) =>
+    left ? [] : topics
+  );
+  const ending = [...leaving, ...pendingCloseTopics]
+    .flatMap(withBase)
+    .filter((topic) => !isIn(again, topic));
   const left = new Set(ending.flatMap(formsOf));
   const inRow = registered && new Set(registered.flatMap(formsOf));
   const isKept = (topic: string): boolean =>
     topic.startsWith(AGENT_TOPIC_PREFIX) || inRow === undefined || isIn(inRow, topic);
-  const { state, position } = savedFollows(view);
   const topics = new Set(
-    [...(state?.topics.filter(isKept) ?? []), ...followed].filter((topic) => !isIn(left, topic))
+    [...(state?.topics.filter(isKept) ?? []), ...followed].filter(
+      (topic) => mayFollow(topic) && !isIn(left, topic)
+    )
   );
   const dropped = new Set(state?.topics.filter((topic) => !topics.has(topic)));
   const keptOf = (times: Readonly<Record<string, number>>) =>
@@ -444,6 +472,7 @@ export async function takeFollowsOfEnvoyAgent(
         (topic) => !isIn(again, topic) && !isRole(topic)
       ),
       unreleasedShortKeys: state?.unreleasedShortKeys,
+      ...(blocked.size === 0 ? {} : { blockedPullRequestBases: [...blocked] }),
       ...(state?.rowTaken ? { rowTaken: true } : {}),
       ...(position === undefined
         ? {}

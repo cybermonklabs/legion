@@ -46,6 +46,13 @@ function scratchDir(): string {
   return mkdtempSync(join(tmpdir(), `${PREFIX}-`))
 }
 
+function writeSavedFollows(dir: string, sessionId: string, saved: string): void {
+  const stateDir = join(dir, "fallback-follows")
+  mkdirSync(stateDir, { recursive: true })
+  const hash = createHash("sha256").update(sessionId).digest("hex")
+  writeFileSync(join(stateDir, `${hash}.json`), saved)
+}
+
 interface LauncherRequest {
   readonly id: string
   readonly v?: number
@@ -1740,8 +1747,7 @@ describe("executeFallbackTool state on failure", () => {
   const [topic, wide] = ["notifications.topic.alpha", "notifications.topic.alpha.>"]
   const roleTopic = "notifications.role.reviewer"
 
-  function fallbackSession() {
-    const tracker = createTopicTracker()
+  function fallbackSession(tracker = createTopicTracker()) {
     const listed = new Set<string>()
     const releases: (readonly string[])[] = []
     const client = {
@@ -1765,6 +1771,34 @@ describe("executeFallbackTool state on failure", () => {
       )
     return { listed, releases, call }
   }
+
+  test.each(["subscribe", "unsubscribe"] as const)(
+    "a successful %s still answers when saving follows fails",
+    async (operation) => {
+      const warnings: string[] = []
+      const tracker = createTopicTracker(
+        async () => {
+          throw new Error("cannot write follows")
+        },
+        (warning) => warnings.push(warning),
+      )
+      const { call, listed } = fallbackSession(tracker)
+      if (operation === "unsubscribe") {
+        tracker.followed.add(topic)
+        listed.add(topic)
+      }
+
+      expect(await call(`envoy_${operation}`, { topics: [topic] })).toEqual(
+        operation === "subscribe"
+          ? { added: [topic], already: [], refused: [], warnings: [] }
+          : { removed: [topic], kept: [] },
+      )
+      const expected = operation === "subscribe" ? [topic] : []
+      expect([...tracker.followed]).toEqual(expected)
+      expect([...listed]).toEqual(expected)
+      expect(warnings).toEqual(["could not save follows: cannot write follows"])
+    },
+  )
 
   test("a subscribe and an unsubscribe that are sent together act one after the other", async () => {
     const { listed, call } = fallbackSession()
@@ -4038,9 +4072,9 @@ describe("binary with Envoy integration", () => {
     const keep = `${base}.>`
     envoy.serviceTopics.add(base)
     envoy.serviceTopics.add(keep)
-    const hash = createHash("sha256").update(sessionId).digest("hex").slice(0, 16)
-    writeFileSync(
-      `${launcher.socketPath}.envoy-${hash}.json`,
+    writeSavedFollows(
+      dir,
+      sessionId,
       JSON.stringify({
         asked: [],
         pending: [{ id: "locally-removed", topics: [base], dispatch: true }],
@@ -4172,15 +4206,14 @@ describe("binary with Envoy integration", () => {
   })
 
   test.each([
-    { reopened: false, legacy: false },
-    { reopened: true, legacy: false },
-    { reopened: false, legacy: true },
-    { reopened: true, legacy: false, removedFirst: true },
-    { reopened: true, legacy: false, removedFirst: true, dispatchAfterClose: "older" },
-    { reopened: true, legacy: false, removedFirst: true, dispatchAfterClose: "newer" },
+    { reopened: false },
+    { reopened: true },
+    { reopened: true, removedFirst: true },
+    { reopened: true, removedFirst: true, dispatchAfterClose: "older" },
+    { reopened: true, removedFirst: true, dispatchAfterClose: "newer" },
   ])(
-    "a saved fallback close survives a new launcher socket unless reopened ($reopened), legacy journal ($legacy), completed unsubscribe ($removedFirst), Dispatch removal ($dispatchAfterClose)",
-    async ({ reopened, legacy, removedFirst = false, dispatchAfterClose = "" }) => {
+    "a saved fallback close survives a new launcher socket unless reopened ($reopened), completed unsubscribe ($removedFirst), Dispatch removal ($dispatchAfterClose)",
+    async ({ reopened, removedFirst = false, dispatchAfterClose = "" }) => {
       const dir = setup()
       const next = join(dir, "g2")
       mkdirSync(next)
@@ -4191,18 +4224,6 @@ describe("binary with Envoy integration", () => {
       const sessionId = "fallback-close-retry"
       const topic = "notifications.github.acme.widgets.pr.77"
       envoy.serviceTopics.add(`${topic}.checks`)
-      if (legacy) {
-        const hash = createHash("sha256").update(sessionId).digest("hex").slice(0, 16)
-        const previous = join(dir, "g1")
-        mkdirSync(previous)
-        writeFileSync(
-          `${join(previous, "previous.sock")}.envoy-${hash}.json`,
-          JSON.stringify({
-            asked: [],
-            pending: [{ id: "old-close", topics: [topic, `${topic}.checks`] }],
-          }),
-        )
-      }
       const open = async (launcher: SyntheticLauncher) => {
         const transport = new StdioClientTransport({
           command: process.execPath,
@@ -4239,8 +4260,6 @@ describe("binary with Envoy integration", () => {
             arguments: { topics: [`${topic}.checks`] },
           })
         }
-        if (legacy)
-          await waitUntil("the prior socket's removal", () => envoy.unsubscribes.length > 0)
         const frame = deliverFrame(sessionId, "closed", "", 1)
         envoy.standIn.deliver(sessionId, {
           ...frame,
@@ -5226,6 +5245,54 @@ describe("built binary with scripted relay", () => {
     proc.kill("SIGTERM")
     await proc.exited
   })
+
+  test.each(["{", '{"pending":[]}'])(
+    "the binary registers the listener's topics despite malformed saved follows %s",
+    async (saved) => {
+      const dir = setup()
+      const launcher = await syntheticLauncher(dir)
+      launchers.push(launcher)
+      const envoy = relayEnvoy()
+      cleanups.push(() => envoy.standIn.stop())
+      const sessionId = "malformed-saved-follows"
+      const topic = "notifications.team.kept"
+      envoy.serviceTopics.add(topic)
+      writeSavedFollows(dir, sessionId, saved)
+
+      const proc = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
+        env: {
+          ...process.env,
+          ...brokerEnv(envoy.standIn, dir),
+          [LAUNCHER_SOCKET_VARIABLE]: launcher.socketPath,
+          [PRIMARY_PLUGIN_VARIABLE]: "",
+          ENVOY_URL: envoy.standIn.url,
+          ENVOY_SESSION_ID: sessionId,
+          DISPATCH_STATE_DIR: dir,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const stderr = new Response(proc.stderr).text()
+      try {
+        const opening = launcher.nextRequest("conversation").then(() => {
+          launcher.sendConversationUpdate({ state: "open", conversation: sessionId, cwd: "/work" })
+        })
+        const registration = await Promise.race([
+          opening.then(() => envoy.nextRegistration()),
+          proc.exited,
+        ])
+        if (typeof registration === "number")
+          throw new Error(
+            `fallback exited with ${registration} before registration\n${await stderr}`,
+          )
+        expect(registration).toMatchObject({ topics: expect.arrayContaining([topic]) })
+      } finally {
+        proc.kill("SIGTERM")
+        await proc.exited
+      }
+      expect(await stderr).toContain("could not read saved follows")
+    },
+  )
 
   test("SIGTERM during registration retry cancels the sleep and exits promptly", async () => {
     const dir = setup()

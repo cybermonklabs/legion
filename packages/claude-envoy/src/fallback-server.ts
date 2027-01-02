@@ -5,6 +5,7 @@ import {
 } from "@legion/contracts"
 import { z } from "zod"
 import { type PullRequestCardHandoff, renderInbound } from "../../envoy-client/src/delivery"
+import { messageFor } from "../../envoy-client/src/errors"
 import {
   followRefusal,
   subscribeAnswer,
@@ -399,16 +400,25 @@ export function mcpResult(value: unknown): {
 export interface TopicTracker {
   readonly epoch: string
   readonly followed: FollowedTopics
-  readonly save?: () => Promise<void>
+  save(): Promise<void>
   inOrder<T>(change: () => Promise<T>): Promise<T>
 }
 
-export function createTopicTracker(save?: () => Promise<void>): TopicTracker {
+export function createTopicTracker(
+  save?: () => Promise<void>,
+  warn: (text: string) => void = console.warn,
+): TopicTracker {
   let changes: Promise<unknown> = Promise.resolve()
   return {
     epoch: crypto.randomUUID(),
     followed: new FollowedTopics(),
-    ...(save === undefined ? {} : { save }),
+    async save() {
+      try {
+        await save?.()
+      } catch (error) {
+        warn(`could not save follows: ${messageFor(error)}`)
+      }
+    },
     inOrder(change) {
       const changed = changes.then(change)
       changes = changed.catch(() => undefined)
@@ -500,7 +510,7 @@ export async function executeFallbackTool(
             throw error
           })
         followed.ask(named, at, at)
-        await topicTracker.save?.()
+        await topicTracker.save()
         const warnings = [...refusals, ...warningsForNamedTopics(answer, named)]
         return subscribeAnswer({ requested, followedBefore, warnings })
       })
@@ -526,7 +536,7 @@ export async function executeFallbackTool(
           await client.unsubscribe({ sessionID: identity.id, topics, exactTopics: true })
         }
         const removed = [...ended].filter((topic) => followed.delete(topic))
-        await topicTracker.save?.()
+        await topicTracker.save()
         return unsubscribeAnswer({ named, removed, inbox, followedForRole })
       })
     }

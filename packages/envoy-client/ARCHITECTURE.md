@@ -585,7 +585,7 @@ Each host supplies the session identity, working directory and shell environment
   Only a follow after such an end moves the time forward: a second process can follow a topic that is still followed, and a message from before its follow must still be shown.
   From then on the time of the ended follow no longer counts, also where a process that has not read of the end saves it once more.
 
-- A follow of a literal topic of one pull request (`…pr.<n>.<rest>` or `…pr_workflow.<n>.<rest>`) also follows `…pr.<n>` (`expandSubscriptionTopics`), so the session hears the `closed` event that ends its follows of that pull request.
+- A follow of a literal topic of one pull request (`…pr.<n>.<rest>`, `…pr_workflow.<n>.<rest>` or `…stream.<n>.<rest>`) also follows `…pr.<n>` (`expandSubscriptionTopics`), so the session hears the `closed` event that ends its follows of that pull request.
   A removal ends that `…pr.<n>` with the last followed topic that adds it, unless the agent asked for it by its own name (`endedTopics`).
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
