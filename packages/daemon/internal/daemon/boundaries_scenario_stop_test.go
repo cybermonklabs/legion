@@ -70,7 +70,7 @@ type boundariesEvidence struct {
 func (s *boundariesRun) parkTheRootUnderAWorkingChild(t *testing.T) {
 	r := s.r
 	architect := s.childArchitectAtWork(t)
-	plan := r.documentOf(s.child, "plan.md", ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the child's change.\n:::\n")
+	plan := r.documentOf(s.child, "tasks.md", ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the child's change.\n:::\n")
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 		GrantID: architect.grant(), Issue: s.child, ArtifactID: plan, Version: 1}, false); status != http.StatusOK {
 		t.Fatalf("the child's architect registers the child's plan = %d %s, want 200", status, body)
