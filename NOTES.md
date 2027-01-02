@@ -84,3 +84,5 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - 05:34Z: first-chain FAILED (57.2 s, alone), as base-chain on main. first-message-scope.sh fails on last-five and base-five.
 - Files in the first change whose proof is open: left_session_claims_live_test.go only. role_holders, return_lifecycle and step_models are in the last change.
 - 05:38Z: base-holders ended: role-holders-real-sessions.sh fails on main 454c76d704 at the same line (1389, task claim on ...-57 not started in 3 min): NOT this change.
+- 05:39Z: last-reader passed at 6f445f7fea (goal-context-reader.sh exit 0), run 20270102T052853Z-6f445f7fea77-89af. goal-check-live.sh --stage-only fails on last-five and base-five.
+- 05:40Z: goal-check-live.sh --stage-only stopped on both commits because LEGION_E2E_GH_HELP_PATH was not set (my setup, not main). last-goalcheck runs it at 6f445f7fea with /usr/local/libexec/gh-real: run 20270102T054003Z-6f445f7fea77-3ac0
