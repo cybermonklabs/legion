@@ -2832,7 +2832,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
   A fact owes one pass however many of these reasons it has.
   The daemon then applies one owed pass as a fact of its own, which writes this line with `fact` `intake.OwedPass` and `owed` true, once the rest since the last pass of any kind ended has passed: twice the summed `duration` of every pass that began since the last rest ran out, owed or not, and never less than two seconds.
   So an issue that a fact made ready is admitted within one rest and one pass of the fact.
-  A fact that keeps its own pass, such as the controller tick, the boot or a rank read, writes the line with its own type (`intake.ControllerTick`, `intake.DaemonBooted`, `intake.RankDecisionRead`) and `owed` false.
+  A fact that keeps its own pass, such as the controller tick or the boot, writes the line with its own type (`intake.ControllerTick`, `intake.DaemonBooted`) and `owed` false.
   Boot listing reconciliation and repository recovery also write the line, with `fact` `admit.Reconcile` or `admit.Recover` and `owed` false.
   Both listing passes contribute their committed duration and end to the timer's rest, just as a fact's pass does.
   `began` is when the pass began, under the fact lock, and `duration` runs from then to its commit (integer nanoseconds in the JSON log).
@@ -3066,8 +3066,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   `applied` or below, and a view below it or with no sequence, would set the issue back to what
   Dispatch said before. So intake gave an event to every handler marked outdated. The copy of
   Dispatch's issues refused the older reading by its own sequence checks. The workflow still took
-  its cue for the steps that wait on the issue. Admission still observed it for the rank (at most
-  one more rank read) and applied the preparation's fresh re-reads of queued roots' chains.
+  its cue for the steps that wait on the issue. Admission still applied the preparation's fresh
+  re-reads of queued roots' chains.
   Neither recorded a child or a root,
   queued a handover or woke anybody. A view reached no handler. The message was acknowledged or,
   on a replay, the give-up closed as applied. A common source is a JetStream redelivery, or the
