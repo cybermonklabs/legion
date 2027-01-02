@@ -25,7 +25,7 @@ func (s *Server) seenKnownSessionsOf(ctx context.Context, w http.ResponseWriter,
 	for index, session := range known {
 		ids[index] = session.SessionID
 	}
-	_, visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
+	_, visibility, err := s.AgentRosterVisibility(ctx, w, ids, false)
 	if err != nil {
 		return nil, err
 	}

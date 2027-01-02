@@ -95,7 +95,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
-	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, nil)
+	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
