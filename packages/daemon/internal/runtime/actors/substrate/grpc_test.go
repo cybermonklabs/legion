@@ -201,7 +201,8 @@ func TestEachCallThroughAtefake(t *testing.T) {
 // Each Client method, and the Workers read of the client that New returns, reaches the server,
 // CreateActor alone with the preview header, and no call of the Client reads an actor: no GetActor
 // and no ListActors reach the server, also not after a refusal (spec-live 216: the owner reads no
-// actor's state). Control: the client of before this change read the actor around each policy
+// actor's state). atefake serves no GetWorker, so the server's interceptor answers it with the
+// worker that it names. Control: the client of before this change read the actor around each policy
 // write and after the NOT_FOUND of the last step.
 func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 	t.Parallel()
@@ -216,6 +217,9 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 		mu.Lock()
 		sent = append(sent, rpc{info.FullMethod, md.Get("ate-preview-allowed")})
 		mu.Unlock()
+		if read, ok := req.(*ateapi.GetWorkerRequest); ok {
+			return &ateapi.Worker{Metadata: &ateapi.ResourceMetadata{Name: read.GetWorker().GetName()}}, nil
+		}
 		return handler(ctx, req)
 	}))
 	// The client interceptor runs on the goroutine that called the Client method, so the outermost
