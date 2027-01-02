@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -92,6 +93,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				}
 			}
 		})
+	},
+	"DISPATCH_TEST_TABLE_COPY_INTERVAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_TABLE_COPY_INTERVAL"
+		production := graphstore.StoreCopyWaits{First: 30 * time.Second, Busy: 2 * time.Second, Failed: time.Minute, Difference: time.Hour, Older: 5 * time.Second}
+		if waits := graphCopyWaitsOf(resolveWith(t, map[string]string{})); waits != production {
+			t.Errorf("%s unset: the copy into the graph waits %+v, want %+v", name, waits, production)
+		}
+		const short = 100 * time.Millisecond
+		if waits := graphCopyWaitsOf(resolveWith(t, map[string]string{name: "100ms"})); waits != (graphstore.StoreCopyWaits{First: short, Busy: short, Failed: short, Difference: short, Older: short}) {
+			t.Errorf("%s=100ms: the copy into the graph waits %+v, want 100ms each time", name, waits)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
 	},
 	"DISPATCH_TEST_VERSION_PASS_INTERVAL": func(t *testing.T) {
 		const name = "DISPATCH_TEST_VERSION_PASS_INTERVAL"
@@ -302,13 +318,23 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		const name = "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL"
 		for raw, want := range map[string]bool{"": false, "on": false, "off": true} {
 			boot := resolveWith(t, map[string]string{name: raw})
-			if boot.RoomOutageRenewalOff != want {
-				t.Errorf("%s=%q: RoomOutageRenewalOff = %t, want %t", name, raw, boot.RoomOutageRenewalOff, want)
+			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.OutageRenewalOff; got != want {
+				t.Errorf("%s=%q: the document service's RoomFaults.OutageRenewalOff = %t, want %t", name, raw, got, want)
 			}
 		}
 		for _, invalid := range []string{"1", "false", "Off"} {
-			refusedWith(t, map[string]string{name: invalid},
-				fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
+		}
+	},
+	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD"
+		for raw, want := range map[string]time.Duration{"": 0, "1s": time.Second} {
+			if got := resolveWith(t, map[string]string{name: raw}).RoomOutageRenewalPeriod; got != want {
+				t.Errorf("%s=%q: RoomOutageRenewalPeriod = %s, want %s", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"0", "-1s", "soon"} {
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
 	},
 	"DISPATCH_TEST_ROOM_DROP_LEGACY": func(t *testing.T) {

@@ -18,14 +18,13 @@ const proofSpendTimeout = 2 * time.Second
 type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
 
 type DPoPProofs struct {
-	pool         *store.Pool
-	spendTimeout time.Duration
-	judgeAt      *time.Time
-	arm          WaitArm
+	pool    *store.Pool
+	judgeAt *time.Time
+	arm     WaitArm
 }
 
 func NewDPoPProofs(pool *store.Pool) *DPoPProofs {
-	return &DPoPProofs{pool: pool, spendTimeout: proofSpendTimeout}
+	return NewArmedDPoPProofs(pool, nil)
 }
 
 // NewArmedDPoPProofs ends each spend at its arm in place of proofSpendTimeout. The arm is for a
@@ -34,7 +33,10 @@ func NewDPoPProofs(pool *store.Pool) *DPoPProofs {
 // slow machine is not answered PROOF_STORE_UNAVAILABLE as a store that does not answer would be. A
 // nil arm keeps the bound, as NewDPoPProofs does.
 func NewArmedDPoPProofs(pool *store.Pool, arm WaitArm) *DPoPProofs {
-	return &DPoPProofs{pool: pool, spendTimeout: proofSpendTimeout, arm: arm}
+	if arm == nil {
+		arm = context.WithTimeout
+	}
+	return &DPoPProofs{pool: pool, arm: arm}
 }
 
 // SpendStatement is the statement each spend runs, as pg_stat_activity shows it, so a test that
@@ -45,12 +47,7 @@ const SpendStatement = `insert into dpop_proofs (jti, htu, expires_at) values ($
 		returning true`
 
 func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, exp time.Time) (bool, error) {
-	var cancel context.CancelFunc
-	if d.arm != nil {
-		ctx, cancel = d.arm(ctx, d.spendTimeout)
-	} else {
-		ctx, cancel = context.WithTimeout(ctx, d.spendTimeout)
-	}
+	ctx, cancel := d.arm(ctx, proofSpendTimeout)
 	defer cancel()
 	var recorded bool
 	err := d.pool.QueryRow(ctx, SpendStatement, jti, htu, exp.Add(jtiRetentionMargin), d.judgeAt).Scan(&recorded)

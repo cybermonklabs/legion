@@ -6,8 +6,10 @@ sidebar:
 ---
 
 Dispatch records how work reaches production: every merge, deploy and failed run, kept from what
-GitHub reports. **Settings → Delivery timeline** names the deploy repository, its
-workflows, its production jobs, and whose merged pull requests count.
+GitHub reports.
+It keeps this record only in a deployment that has stored delivery settings.
+They name the deploy repository, its workflows, its production jobs, and whose merged pull requests count.
+No page and no `dispatch config` setting shows or changes them.
 Dispatch has no page that shows this record. An old `/delivery` address opens the Inbox, and an old
 `/projects/<KEY>/delivery` or `/projects/<KEY>/pipeline` address opens the project's **Issues** tab.
 
@@ -34,16 +36,16 @@ Dispatch does not count a merge delivery superseded by a reopen with a later Git
 
 Dispatch stores the jobs of a deploy run when the run ends, so a deploy shows then and not when its production job finishes.
 
-A deploy run on `main` that concluded with success and holds no job named in **Production jobs**
-never counts as a deploy, and neither does one whose production job lists no step named in
-**Production apply step**. Each reconcile pass logs a warning for such a run of the last 28 days,
+A deploy run on `main` that concluded with success and holds no production job of the settings
+never counts as a deploy, and neither does one whose production job lacks the production apply step
+that the settings name. Each reconcile pass logs a warning for such a run of the last 28 days,
 once for each run and configuration, from five minutes after the run completed. A renamed production
 job shows there first.
 
-A deploy is a run of the deploy workflow on `main` whose production job succeeded: a job named in
-**Production jobs** in **Settings → Delivery timeline** (a renamed job lists its old and new names)
-and, when **Production apply step** names a step, one whose step of that name succeeded too, so a run
-that stood down without applying is no deploy.
+A deploy is a run of the deploy workflow on `main` whose production job succeeded: a job that the
+stored delivery settings name as one (a renamed job has its old and new names there) and, when they
+name a production apply step, one whose step of that name succeeded too, so a run that stood down
+without applying is no deploy.
 
 A pull request is deployed by the first deploy of its repository, recorded and deployed at or after
 the merge, whose commit holds the merge commit. Dispatch asks GitHub once for each pair of a deploy
@@ -68,7 +70,7 @@ Every client message is one JSON object:
 `sub` identifies that subscription in every response. `unsubscribe` with the same `sub` ends it.
 A Legion view is `{"kind":"legion","project":"<KEY>"}`, the project's Legion board, or
 `{"kind":"legion_issue","issue":"<KEY>-<number>"}`, what Dispatch knows of Legion's work on one issue;
-it may resume with `{"seq":"…","revs":{…}}`. An event-feed view is
+it may resume with `{"revs":{…}}`, where Dispatch takes a `seq` and ignores it. An event-feed view is
 `{"kind":"events"}` and resumes with `{"since":"<event id>"}`. An agent view is
 `{"kind":"agent","session_id":"<uuid>"}` and never has a resume. A resume of the wrong shape, or
 a resume that carries a member its view does not take, is an `INVALID_FRAME` error. Any other
@@ -80,10 +82,8 @@ A page of an older build can still ask for `timeline`, `measures` or `pipeline`.
 
 Dispatch answers a Legion view with:
 
-- a `snapshot`: the view's body, the change it reflects (`seq`), when that change was recorded
-  (`changed_at`), and a revision for every field it holds (`revs.fields`). The log of those changes has
-  the ones of every project, so for a reader who does not see each project `seq` is `0` and
-  `changed_at` is null, here and in each `delta`;
+- a `snapshot`: the view's body, and a revision for every field it holds (`revs.fields`). Its `seq`
+  is always `"0"` and its `changed_at` always null, and so are those of each `delta`;
 - then only `delta` frames, with the fields that changed, whole (`set`), and their revisions;
 - `error`, with the code `INVALID_FRAME`, `INVALID_PROJECT`, `PROJECT_NOT_FOUND`, `NOT_FOUND` or
   `LEGION_NOT_CONFIGURED`; and
@@ -118,15 +118,18 @@ While a project is private, and for a limited member at any time, an events view
 reader may not see, in the replay as well. An event needs a reader who sees its project, and also the
 project of the second issue that a child or check-result event names. An event of a conversation with
 an agent needs a reader who may read that agent's conversation. An event that tells what became of a
-delivery to a role (`comment.delivery`, `message.delivery`, `message.accepted`, `message.withdrawn`)
+delivery to a role (`comment.delivery`, `comment.accepted`, `comment.withdrawn`, `message.delivery`,
+`message.accepted`, `message.withdrawn`)
 needs a reader who sees each project that the role's name gives, or the session that the delivery
-reached. A `user_agent_state.updated` needs a
-reader who sees the agent. The person who made the mark also gets it at their own sign-in, and their
-agents get it only as any other reader does. A limited member gets a `user_state.updated` or a
+reached. A `user_agent_state.updated` needs a full member who sees the agent. The person who made the
+mark also gets it at their own sign-in, as a limited member too, and their agents get it only as any
+other reader does. A limited member gets a `user_state.updated` or a
 `user_thread_state.updated` only for their own mark. Every full member gets `priority.updated`, and
 everybody gets `github_repository.invalidated`. Any other event of no project goes only to a full
 member who sees every project, and so do `role.undelivered` and an event of a type for which Dispatch
-has no rule yet. An event that is left out does not make a replay incomplete.
+has no rule yet. An `issue.*` event tells a limited member in `changed` that the issue's priorities
+changed, and names none: its `advances` is empty and its `advances_revision` is 0. An event that is
+left out does not make a replay incomplete.
 
 No events view sends a `controller.feed` event, to any reader, live or in a replay: Dispatch sends
 each one only to the controller role of its project, and the event log (`GET /api/v1/events/log`,
@@ -147,11 +150,9 @@ holds once, at the next `events_start`, unless that start says its replay is com
 refusal is terminal for that view (`OAUTH_SCOPE_REQUIRED`, `SESSION_ID_INPUT`, or
 `STREAM_UNAVAILABLE`).
 
-A client that reconnects subscribes a Legion view again with `"resume": {"seq", "revs"}`, the
-last change it applied and the revisions it holds, and is sent a delta of what changed since. A
-snapshot answers a resume from before the day of changes that Dispatch keeps, so also one from the
-`0` of a reader who does not see every project. The `items`, `maps` and `counts` of a snapshot's
-`revs` and of a delta are always empty.
+A client that reconnects subscribes a Legion view again with `"resume": {"revs"}`, the revisions it
+holds, and is sent a delta of what changed since, or nothing where nothing did. The `items`, `maps`
+and `counts` of a snapshot's `revs` and of a delta are always empty.
 
 Reconnect every subscription when the socket closes. A 4001 `max age` close is routine: Dispatch
 chooses an age in [30, 60) minutes, and the page reconnects at once without refreshing. Dispatch
@@ -217,8 +218,10 @@ and one that is not a number are refused; and the usage error's text after
 
 The merge window posts a `merge-window` check at the head of each open pull request it judges.
 A merge that would add a conflict to a ready pull request of higher delivery rank must wait.
-For priority outside the queue, a pull request must not belong to an issue in Backlog and, where no approval check decides instead, a standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
-See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for approved reviews and queue protection, and [`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK`](/legion/dispatch/reference/configuration/#dispatch_merge_window_approval_check) for trusted approval checks.
+For priority outside the queue, a pull request must not belong to an issue in Backlog.
+The window judges readiness only from GitHub's facts at the current head and base: the review decision, the required checks with the App each must come from, and the conflict result.
+After a push to the default branch the last facts count until a newer read replaces them.
+See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for readiness and queue protection.
 The window reads the same delivery-rank order as `POST /api/v2/delivery-rank` in the [HTTP API reference](/legion/dispatch/reference/api/).
 
 An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation

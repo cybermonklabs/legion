@@ -23,14 +23,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
+const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `', '` +
+	model.CheckInReminded + `', '` + model.MilestoneRecordedEventType + `')`
 
 func workflowRecordVisibilitySQL(parameter string) string {
 	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
 }
 
 var workflowRecordVisibleSQL = `(e.type not in ` + workflowRecordTypesSQL + ` or ` +
-	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, liveEventReaderSQL) + ` and ` + stepWriterVisibleSQL + `)`
+	`(select ` + access.IssueProjectClause(`recorded_on.issue_key`, liveEventReaderSQL) + `
+		from (select coalesce(e.issue_key, e.payload->>'issue') as issue_key offset 0) recorded_on) and ` + stepWriterVisibleSQL + `)`
 
 var stepWriterVisibleSQL = `(e.type <> '` + model.StepRecordedEventType + `' or ` + access.SeesEveryRowClause(liveEventReaderSQL) + `
 	or ` + access.WorkflowWriterClause(`e.actor`, liveEventReaderSQL) + ` and exists (
@@ -114,22 +116,21 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 	return prefix, condition, args, nil
 }
 
-// directConversationEventSQL is true of an event of a direct conversation: a message event
-// (message.created, .answered, .edited, .deleted, .delivery, .accepted, .withdrawn) of no issue, or
-// a comment event of no issue and no document, which a later build that keeps a direct message as a
-// comment writes to the same log. Each names the conversation's session
-// (directConversationSessionSQL); .created, .answered and .edited carry its words (a body, and a
-// reply the first line of what it answers), and the others what became of a message: its deletion,
-// delivery, acceptance or withdrawal.
+// directConversationEventSQL is true of an event of a direct conversation: a comment event
+// (comment.created, .answered, .edited, .deleted, .delivery, .accepted, .withdrawn) of no issue and
+// no document, or a message event of no issue, which the release before this one wrote.
+// Each names the conversation's session (directConversationSessionSQL); .created,
+// .answered and .edited carry its words (a body, and a reply the first line of what it answers),
+// and the others what became of a post: its deletion, delivery, acceptance or withdrawal.
 const directConversationEventSQL = `(e.issue_key is null and (e.type like 'message.%' or e.artifact_id is null and e.type like 'comment.%'))`
 
 // directConversationEventsText is what the event log's routes say of the person rule they hold a
 // reader to (directConversationEventVisibleSQL).
 const directConversationEventsText = "A credential that names a person and lacks the person scope - a personal token " +
 	"without it, or a secrets-broker token that names a person and holds no person scope - reads no event of a " +
-	"direct conversation (a message event on no issue) with a session that now acts for another " +
-	"person, as it may not read the conversation itself (GET /api/v1/messages/{id}), unless its own session took part " +
-	"in it: the conversation is with that session, that session wrote the event, or a delivery of the message reached " +
+	"direct conversation (a comment event on no issue and no document, or a message event on no issue) with a session that now acts for another " +
+	"person, as it may not read the conversation itself (GET /api/v1/comments/{id}), unless its own session took part " +
+	"in it: the conversation is with that session, that session wrote the event, or a delivery of the post reached " +
 	"it. A credential with the person scope, the shared token and a service-account token read every such event."
 
 const controllerFeedEventsText = " The log leaves out every controller.feed event, for every caller: Dispatch sends those only to the controller role of their project."
@@ -167,7 +168,7 @@ func directConversationReader(caller model.Actor) (login, own string, judged boo
 // (directConversationReader) to the person rule: an event of a direct conversation whose session
 // acts for another person (access.SessionOfAnotherPersonSQL) is left out, unless the reader's own
 // session took part in it - the conversation is with that session, the event's writer is that
-// session, or that session took a delivery of the event's message. Every other event, and every
+// session, or that session took a delivery of the event's post. Every other event, and every
 // conversation with a session no broker token proved, is kept. It appends the condition's
 // arguments to arguments and answers false, adding nothing, for a reader the rule does not judge.
 func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (string, bool) {
@@ -185,10 +186,8 @@ func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (st
 		kept += ` or ` + directConversationSessionSQL + ` = ` + session +
 			` or (e.actor->>'kind' = 'session' and e.actor->>'id' = ` + session + `)` +
 			` or (e.actor->'act'->>'session' = ` + session + ` and e.actor->'act'->'session_proven' = 'true'::jsonb)` +
-			` or exists (select 1 from message_deliveries d where d.session_id = ` + session +
-			` and d.message_id::text = coalesce(e.payload->>'message_id', e.payload->>'id'))` +
 			` or exists (select 1 from comment_deliveries d where d.session_id = ` + session +
-			` and d.comment_id::text = coalesce(e.payload->>'comment_id', e.payload->>'id'))`
+			` and d.comment_id::text = coalesce(e.payload->>'comment_id', e.payload->>'message_id', e.payload->>'id'))`
 	}
 	// The case keeps the rule's subqueries off every event but a direct conversation's. An event
 	// whose target names no session (a role's or a broadcast's) names no person's session, so the

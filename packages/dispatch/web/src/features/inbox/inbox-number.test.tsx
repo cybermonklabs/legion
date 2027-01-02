@@ -12,9 +12,9 @@ import { api } from "../../api/client";
 import { AuthGate } from "../../app";
 import "../issue-page/IssuePage";
 import "../margin/Margin";
+import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -83,7 +83,7 @@ function renderShellAt(width: number): void {
   api.listCommentThreads = async () => commentThreadPage([]);
   api.listAgents = async () => [];
   api.listAgentStates = statesOf(() => []);
-  api.getIssueSubscribers = async () => [];
+  api.getIssueSubscribers = async () => ({ rows: [] });
   api.listProjectArchitectureSources = async () => [];
 
   const queryClient = new QueryClient({

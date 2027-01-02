@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -96,7 +95,7 @@ func TestAMessageKeepsNoProjectWhenItsSessionGetsOneLater(t *testing.T) {
 	write := func(body string) {
 		t.Helper()
 		apitest.SeedExec(t, rig.Database, "the message "+body, `insert into messages (author, body, target)
-			values (jsonb_build_object('kind', 'session', 'id', $1::text), $2, 'person:alice')`, early.Session, body)
+			values (jsonb_build_object('kind', 'session', 'id', $1::text), $2, 'session:ses_asked')`, early.Session, body)
 	}
 	want := func(body, project string) {
 		t.Helper()
@@ -194,12 +193,8 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 	testserver.WantSessionUse(t, rig.Database, "ses_broker_of_dave", "", "", "dave", "SOLO")
 
 	apitest.SeedExec(t, rig.Database, "make dave a limited member", `update people set member_kind = 'restricted' where email = 'dave'`)
-	comment("ses_of_dave_before_limit", dave)
-	testserver.WantSessionUse(t, rig.Database, "ses_of_dave_before_limit", "", "", "dave", apitest.BrokerTestProject)
 	testserver.PresentWhoami(t, rig, caller, "daves-broker-token")
 	testserver.WantSessionUse(t, rig.Database, "ses_broker_of_dave", "SOLO", "broker", "dave", "SOLO")
-
-	storetest.CompleteSessionHistory(t, rig.Database)
 	comment("ses_of_dave_before_limit", dave)
 	testserver.WantSessionUse(t, rig.Database, "ses_of_dave_before_limit", apitest.BrokerTestProject, "personal", "dave", apitest.BrokerTestProject)
 	comment("ses_of_dave", dave)

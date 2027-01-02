@@ -3,25 +3,22 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-	"unsafe"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -115,6 +112,11 @@ func publicSnapshot(target string, lastSeen int64) session.KnownSession {
 
 func holdSnapshotProbe(t *testing.T, rig *privateRig) (probing <-chan struct{}, release func()) {
 	t.Helper()
+	return holdSnapshotProbeFor(t, rig, rig.harness.client.RequestCore)
+}
+
+func holdSnapshotProbeFor(t *testing.T, rig *privateRig, probe func(ctx context.Context, subject, reply string, header natsgo.Header) (*natsgo.Msg, error)) (probing <-chan struct{}, release func()) {
+	t.Helper()
 	held, answer := make(chan struct{}), make(chan struct{})
 	probed, release := sync.OnceFunc(func() { close(held) }), sync.OnceFunc(func() { close(answer) })
 	t.Cleanup(release)
@@ -124,14 +126,18 @@ func holdSnapshotProbe(t *testing.T, rig *privateRig) (probing <-chan struct{}, 
 		case <-answer:
 		case <-ctx.Done():
 		}
-		return rig.harness.client.RequestCore(ctx, subject, reply, header)
+		return probe(ctx, subject, reply, header)
 	}
 	return held, release
 }
 
 func stopUnderPRIV(t *testing.T, rig *privateRig, target string) session.SessionEntry {
 	t.Helper()
-	privToken := rig.namedToken(target, "PRIV")
+	return stopUnderPRIVWith(t, rig, rig.namedToken(target, "PRIV"), target)
+}
+
+func stopUnderPRIVWith(t *testing.T, rig *privateRig, privToken, target string) session.SessionEntry {
+	t.Helper()
 	requireStatus(t, rig.subscribe(t, privToken, target), http.StatusOK, "the registration of "+target+" under PRIV")
 	entry, err := rig.deps.sessions.Get(target)
 	if err != nil {
@@ -139,7 +145,7 @@ func stopUnderPRIV(t *testing.T, rig *privateRig, target string) session.Session
 	}
 	requireStatus(t, rig.call(t, http.MethodDelete, privToken, "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
 	testwait.Eventually(t, "the registry to keep the heartbeat of the stopped registration under PRIV", func() bool {
-		return rig.deps.sessions.LastSeen(t.Context(), target) == entry.UpdatedAt
+		return rig.deps.sessions.LastSeenEntry(context.Background(), target).UpdatedAt == entry.UpdatedAt
 	})
 	testwait.Eventually(t, "the known-session copy to hold the scope the clean stop recorded", func() bool {
 		record, found := rig.deps.known.Get(target)
@@ -308,8 +314,11 @@ func TestRecordViewsAnswerTheLastSeenOfTheSnapshotTheyAuthorized(t *testing.T) {
 				default:
 					if view.name == "list" {
 						info, shown := listed(t, got)[target]
-						if !shown {
-							t.Fatalf("GET %s omitted %s, whose public record it authorized and whose plugin answered: %s", view.path, target, got.Body.String())
+						if shown == interleaved {
+							t.Fatalf("GET %s shows %s %t, want %t, where a registration under PRIV that stopped meanwhile hides it: %s", view.path, target, shown, !interleaved, got.Body.String())
+						}
+						if interleaved {
+							return
 						}
 						lastSeen, state = info.LastSeen, string(info.State)
 						break
@@ -323,7 +332,7 @@ func TestRecordViewsAnswerTheLastSeenOfTheSnapshotTheyAuthorized(t *testing.T) {
 				}
 				if state != view.state || lastSeen != public.LastSeen {
 					t.Errorf("%s %s answered state %q, last_seen %d; want state %q and the authorized public record's last_seen %d (private registration's heartbeat: %d): %s",
-						view.method, view.path, state, lastSeen, view.state, public.LastSeen, rig.deps.sessions.LastSeen(t.Context(), target), got.Body.String())
+						view.method, view.path, state, lastSeen, view.state, public.LastSeen, rig.deps.sessions.LastSeenEntry(context.Background(), target).UpdatedAt, got.Body.String())
 				}
 			})
 		}
@@ -631,78 +640,261 @@ func TestAnInterestChangeWritesOntoAKnownRecordOnlyARegistrationItsScopeCovers(t
 	}
 }
 
-func TestRegistryPreservesAProbeLostBeforeItsBound(t *testing.T) {
+//nolint:paralleltest // it changes listenerSendRequestBudget, which every listener in this package shares.
+func TestTheListProbesWithinTheProbesOwnSecondUnderALongerRequestBudget(t *testing.T) {
+	budget := listenerSendRequestBudget
+	t.Cleanup(func() { listenerSendRequestBudget = budget })
+	rig := keyedRig(t)
+	const target = "ses_listed_within_the_probe"
+	rig.register(t, target, deliveryModes(nil))
+	rig.stop(t, target)
+	fake := clocktest.New(time.Now())
+	rig.deps.clock = fake
+	armed := make(chan []time.Time, 1)
+	rig.deps.probeRequest = func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
+		armed <- fake.Armed()
+		return nil, bus.ErrNoReply
+	}
+	listenerSendRequestBudget = 2 * time.Hour
+	if listed := rig.sessionsRoute(t, "?include=unresponsive&ids="+target); len(listed) != 0 {
+		t.Errorf("the list of a session that nobody answers for holds %v, want no row", listed)
+	}
+	timers := testwait.Receive(t, "the list's probe", armed)
+	if within := fake.Now().Add(connectionProbeTimeout); !slices.Contains(timers, within) {
+		t.Errorf("the probe ran under the timers %v, want one at %v", timers, within)
+	}
+	if scaled := fake.Now().Add(sendRequestBound(connectionProbeTimeout)); slices.Contains(timers, scaled) {
+		t.Errorf("the list's window around its probes ends at %v, with the longer request budget, want the probe's own second", scaled)
+	}
+}
+
+type clockThatActsFirst struct {
+	clock.Clock
+	act atomic.Pointer[func()]
+}
+
+func (c *clockThatActsFirst) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if act := c.act.Swap(nil); act != nil {
+		(*act)()
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
+func TestTheListHoldsASessionThatRegistersWhileItIsMade(t *testing.T) {
 	t.Parallel()
-	for _, cut := range []bool{true, false} {
-		name := "connection_lost_before_probe_bound"
-		if !cut {
-			name = "published_unanswered_control"
+	rig := keyedRig(t)
+	clk := &clockThatActsFirst{Clock: heldToTheGiveUp(t)}
+	rig.deps.clock = clk
+	const inTheList, byItsID = "ses_returns_to_the_list", "ses_returns_to_its_id"
+	for sessionID, query := range map[string]string{inTheList: "?include=unresponsive", byItsID: "?include=unresponsive&ids=" + byItsID} {
+		rig.register(t, sessionID, deliveryModes(nil))
+		rig.stop(t, sessionID)
+		startSessionStandIn(t, rig.url, sessionID, answerDone)
+		registers := func() { rig.register(t, sessionID, deliveryModes(nil)) }
+		clk.act.Store(&registers)
+		listed := rig.sessionsRoute(t, query)
+		if clk.act.Load() != nil {
+			t.Fatalf("control: GET /v1/sessions%s set no timer, so %s did not register during it", query, sessionID)
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := keyedRig(t)
-			const target = "ses_registry_probe_facts"
-			rig.register(t, target, deliveryModes(nil))
-			rig.stop(t, target)
-			probeClient := bustest.HeldClient(t, rig.url)
-			receiver := testnats.Connect(t, rig.url)
-			requests := make(chan *natsgo.Msg, 1)
-			if _, err := receiver.ChanSubscribe(bus.DeliverSubject(target), requests); err != nil {
-				t.Fatalf("subscribe the silent probe receiver: %v", err)
-			}
-			if err := receiver.FlushWithContext(testwait.Context(t)); err != nil {
-				t.Fatalf("flush the silent receiver: %v", err)
-			}
-			fake := clocktest.New(time.Now())
-			rig.deps.clock = fake
-			rig.deps.probeRequest = probeClient.RequestCore
-			captured := make(chan context.Context, 1)
-			before := func(ctx context.Context) { captured <- ctx }
-			beforeField := reflect.ValueOf(probeClient).Elem().FieldByName("beforeConfirmedPublish")
-			beforeHook := reflect.NewAt(beforeField.Type(), unsafe.Pointer(beforeField.UnsafeAddr())).Elem().Addr().Interface().(*atomic.Pointer[func(context.Context)])
-			previousBefore := beforeHook.Swap(&before)
-			waiting, goOn := make(chan struct{}), make(chan struct{})
-			release := sync.OnceFunc(func() { close(goOn) })
-			wait := func() {
-				close(waiting)
-				<-goOn
-			}
-			waitField := reflect.ValueOf(probeClient).Elem().FieldByName("replyWaitBegins")
-			waitHook := reflect.NewAt(waitField.Type(), unsafe.Pointer(waitField.UnsafeAddr())).Elem().Addr().Interface().(*atomic.Pointer[func()])
-			previousWait := waitHook.Swap(&wait)
-			requestCtx, cancelRequest := context.WithCancel(testwait.Context(t))
-			request := httptest.NewRequest(http.MethodGet, "/v1/registry/"+target+"?include=unresponsive", nil).WithContext(requestCtx)
-			answers := serveInBackground(rig.mux, request)
-			t.Cleanup(func() {
-				release()
-				cancelRequest()
-				beforeHook.Store(previousBefore)
-				waitHook.Store(previousWait)
+		if _, found := listed[sessionID]; !found {
+			t.Errorf("GET /v1/sessions%s lists %v, want %s, which ran before and after its registration", query, listed, sessionID)
+		}
+	}
+}
+
+func stopUnderPUB(t *testing.T, rig *privateRig, target string) {
+	t.Helper()
+	public := oneRegistrations["PUB"]
+	requireStatus(t, public.register(t, rig, target), http.StatusOK, "the registration of "+target+" under PUB")
+	requireStatus(t, rig.call(t, http.MethodDelete, public.token(rig, target), "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
+	awaitRecordUnder(t, rig, target, "PUB")
+	if entry, err := rig.deps.sessions.Get(target); err == nil {
+		t.Fatalf("the stop left the entry of %s: %+v", target, entry)
+	}
+}
+
+func awaitRecordUnder(t *testing.T, rig *privateRig, target, project string) {
+	t.Helper()
+	testwait.Eventually(t, "the known-session copy to hold "+target+" under "+project, func() bool {
+		record, found := rig.deps.known.Get(target)
+		return found && slices.Equal(record.ScopeProjects(), []string{project})
+	})
+}
+
+func TestTheListJudgesASessionThatRegistersWhileItIsProbedByItsNewProject(t *testing.T) {
+	t.Parallel()
+	for _, order := range []struct {
+		name      string
+		registers func(t *testing.T, rig *privateRig, target, project string)
+	}{
+		{"entry_written_and_record_not_yet", func(t *testing.T, rig *privateRig, target, project string) {
+			t.Helper()
+			now := rig.harness.sessionClock.Now().UnixMilli()
+			putSnapshotEntry(t, rig, target, session.SessionEntry{
+				MachineID: "other-machine", Title: oneRegistrations[project].title, SelfSubscribed: true,
+				Projects: []string{project}, BrokerToken: true, UpdatedAt: now, CredentialAt: now,
 			})
-			watched := testwait.Receive(t, "the probe's connection-bound context", captured)
-			testwait.Receive(t, "the confirmed probe to reach its reply wait", waiting)
-			testwait.Receive(t, "the silent receiver to receive the probe", requests)
-			if cut {
-				if err := probeClient.Connection().ForceReconnect(); err != nil {
-					t.Fatalf("cut the probe's connection: %v", err)
+			awaitRecordUnder(t, rig, target, "PUB")
+		}},
+		{"whole_registration", func(t *testing.T, rig *privateRig, target, project string) {
+			t.Helper()
+			requireStatus(t, oneRegistrations[project].register(t, rig, target), http.StatusOK, "the registration of "+target+" under "+project)
+			awaitRecordUnder(t, rig, target, project)
+		}},
+	} {
+		for _, row := range []struct {
+			name, project string
+			namesPRIV     bool
+			shown         bool
+		}{
+			{"private_project", "PRIV", false, false},
+			{"control_public_project", "PUB", false, true},
+			{"control_token_names_PRIV", "PRIV", true, true},
+		} {
+			t.Run(order.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				rig, token := newSnapshotRig(t, row.namesPRIV)
+				for _, asked := range []struct{ target, query string }{
+					{"ses_moves_in_the_whole_list", "?include=unresponsive"},
+					{"ses_moves_in_a_list_by_id", "?include=unresponsive&ids=ses_moves_in_a_list_by_id"},
+				} {
+					stopUnderPUB(t, rig, asked.target)
+					startSessionStandIn(t, rig.url, asked.target, answerDone)
+					probing, release := holdSnapshotProbe(t, rig)
+					answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, "/v1/sessions"+asked.query, token, ""))
+					testwait.Receive(t, "the list to probe "+asked.target+" once it looked at the public record", probing)
+					order.registers(t, rig, asked.target, row.project)
+					release()
+					answer := testwait.Receive(t, "the list to answer once its probe did", answers)
+					info, shown := listed(t, answer)[asked.target]
+					if shown != row.shown || shown && (info.Title != oneRegistrations["PUB"].title || info.State != session.Unresponsive || !info.FromRecord) {
+						t.Errorf("GET /v1/sessions%s shows %s %t as %+v, want shown %t, from its public record: %s",
+							asked.query, asked.target, shown, info, row.shown, answer.Body.String())
+					}
 				}
-				testwait.Receive(t, "connection loss to cancel the probe", watched.Done())
-				if !errors.Is(context.Cause(watched), bus.ErrRequestLostWithConnection) || requestCtx.Err() != nil {
-					t.Fatalf("before the probe's bound: cause %v, route error %v; want connection loss with the route still open", context.Cause(watched), requestCtx.Err())
-				}
-			}
-			fake.Advance(sendRequestBound(connectionProbeTimeout))
+			})
+		}
+	}
+}
+
+func TestAListThatCannotLookAtARecordAgainShowsNoRowOfIt(t *testing.T) {
+	t.Parallel()
+	const target = "ses_unread_at_the_last_look"
+	for _, row := range []struct {
+		name      string
+		namesPRIV bool
+		status    int
+	}{
+		{"token_without_PRIV", false, http.StatusServiceUnavailable},
+		{"control_token_names_PRIV", true, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, token := newSnapshotRig(t, row.namesPRIV)
+			stopUnderPUB(t, rig, target)
+			startSessionStandIn(t, rig.url, target, answerDone)
+			probing, release := holdSnapshotProbe(t, rig)
+			path := "/v1/sessions?include=unresponsive&ids=" + target
+			answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, path, token, ""))
+			testwait.Receive(t, "the list to probe "+target+" once it looked at the public record", probing)
+			closeRecords(t, rig.deps.known)
 			release()
-			answer := testwait.Receive(t, "the registry route to answer", answers)
-			if requestCtx.Err() != nil {
-				t.Fatalf("the route's own context ended: %v", requestCtx.Err())
+			answer := testwait.Receive(t, "the list to answer once its probe did", answers)
+			requireStatus(t, answer, row.status, "GET "+path)
+			if named := strings.Contains(answer.Body.String(), target); named != row.namesPRIV {
+				t.Errorf("GET %s names %s %t, want %t: %s", path, target, named, row.namesPRIV, answer.Body.String())
 			}
-			if cut {
-				if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
-					t.Fatalf("the registry read after a lost probe answered %d with Retry-After %q, body %s; want retryable 503, not an absent session", answer.Code, answer.Header().Get("Retry-After"), answer.Body.String())
+		})
+	}
+}
+
+func TestAFailedProbeNamesNoSessionThatRegistersUnderAPrivateProjectMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		namesPRIV     bool
+		status        int
+	}{
+		{"private_project", "PRIV", false, http.StatusOK},
+		{"control_public_project", "PUB", false, http.StatusServiceUnavailable},
+		{"control_token_names_PRIV", "PRIV", true, http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, token := newSnapshotRig(t, row.namesPRIV)
+			for _, asked := range []struct{ target, query string }{
+				{"ses_unprobed_in_the_whole_list", "?include=unresponsive"},
+				{"ses_unprobed_in_a_list_by_id", "?include=unresponsive&ids=ses_unprobed_in_a_list_by_id"},
+			} {
+				stopUnderPUB(t, rig, asked.target)
+				probing, release := holdSnapshotProbeFor(t, rig, func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
+					return nil, bus.ErrReconnecting
+				})
+				answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, "/v1/sessions"+asked.query, token, ""))
+				testwait.Receive(t, "the list to probe "+asked.target+" once it looked at the public record", probing)
+				requireStatus(t, oneRegistrations[row.project].register(t, rig, asked.target), http.StatusOK, "the registration of "+asked.target+" under "+row.project)
+				awaitRecordUnder(t, rig, asked.target, row.project)
+				release()
+				answer := testwait.Receive(t, "the list to answer once its probe failed", answers)
+				requireStatus(t, answer, row.status, "GET /v1/sessions"+asked.query)
+				if named, want := strings.Contains(answer.Body.String(), asked.target), row.status != http.StatusOK; named != want {
+					t.Errorf("GET /v1/sessions%s names %s %t, want %t: %s", asked.query, asked.target, named, want, answer.Body.String())
 				}
-			} else {
-				requireStatus(t, answer, http.StatusNotFound, "the registry read after a published unanswered probe")
+			}
+		})
+	}
+}
+
+func TestAListShowsNoTopicAndNoRoleOfAProjectThatTurnsPrivateWhileItProbes(t *testing.T) {
+	t.Parallel()
+	const (
+		target            = "ses_follows_what_turns_private"
+		privTopic         = "notifications.dispatch.issue.PRIV.PRIV-7.comment.created"
+		pubRole, privRole = "legion-pub-pub-7-tester", "legion-priv-priv-7-tester"
+	)
+	pub := oneRegistrations["PUB"]
+	for _, row := range []struct {
+		name                     string
+		namesPRIV, turns, filter bool
+	}{
+		{"turns_private", false, true, true},
+		{"control_stays_public", false, false, false},
+		{"control_token_names_PRIV", true, true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			token := rig.namedToken(privIntruder, "INFRA")
+			if row.namesPRIV {
+				token = rig.personToken(privIntruder, "INFRA", "PRIV")
+			}
+			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the caller's registration")
+			requireStatus(t, pub.register(t, rig, target, pub.topic, privTopic), http.StatusOK, "the registration of "+target+" under PUB")
+			requireStatus(t, rig.call(t, http.MethodDelete, pub.token(rig, target), "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
+			awaitRecordUnder(t, rig, target, "PUB")
+			for _, role := range []string{pubRole, privRole} {
+				if _, _, err := rig.deps.registry.SetRole(target, "test-machine", role, false); err != nil {
+					t.Fatalf("claim %s for %s: %v", role, target, err)
+				}
+			}
+			testwait.Eventually(t, "the role claim copy to name both claims", func() bool {
+				held, err := rig.deps.registry.RolesHeldBy(target)
+				return err == nil && len(held) == 2
+			})
+			startSessionStandIn(t, rig.url, target, answerDone)
+			probing, release := holdSnapshotProbe(t, rig)
+			answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, "/v1/sessions?include=unresponsive", token, ""))
+			testwait.Receive(t, "the list to probe "+target, probing)
+			if row.turns {
+				rig.makePrivate(t, "PRIV")
+			}
+			release()
+			info, shown := listed(t, testwait.Receive(t, "the list to answer once its probe did", answers))[target]
+			if !shown || !slices.Contains(info.Topics, pub.topic) || !slices.Contains(info.Roles, pubRole) {
+				t.Fatalf("the list shows %s %t as %+v, want it with the topic and the role of PUB", target, shown, info)
+			}
+			if topic, role := slices.Contains(info.Topics, privTopic), slices.Contains(info.Roles, privRole); topic == row.filter || role == row.filter {
+				t.Errorf("the list shows the topic of PRIV %t and its role %t, want both %t: %+v", topic, role, !row.filter, info)
 			}
 		})
 	}

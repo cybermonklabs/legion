@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
@@ -40,7 +41,7 @@ const (
 )
 
 type agentRoutesFixture struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	stream  *agentstream.Memory
 	message string
 	files   map[string]string
@@ -79,13 +80,13 @@ func newAgentRoutesFixture(t *testing.T) *agentRoutesFixture {
 			privateAgent: {Pod: "private-pod", Owner: apitest.SightControl}, publicAgent: {Pod: "public-pod"},
 		}},
 	})
-	fixture.SightFixture = testserver.SightFixtureOn(t, rig, func(sight *testserver.SightFixture) { fixture.plant(t, sight) })
+	fixture.SightFixture = routedrives.SightFixtureOn(t, rig, func(sight *routedrives.SightFixture) { fixture.plant(t, sight) })
 	apitest.SeedExec(t, rig.Database, "tie the agents to their people", `insert into session_owners (session_id, login) values ($1, $2), ($3, $4)`,
 		privateAgent, apitest.SightControl, publicAgent, apitest.SightOutsider)
 	return fixture
 }
 
-func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture) {
+func (f *agentRoutesFixture) plant(t *testing.T, sight *routedrives.SightFixture) {
 	t.Helper()
 	rig := sight.Rig
 	apitest.SeedExec(t, rig.Database, "place the agents", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,
@@ -136,21 +137,16 @@ func (f *agentRoutesFixture) replyToBlock(t *testing.T, handler http.Handler, lo
 	}, login, keyFor("block-reply", login))
 }
 
-func (f *agentRoutesFixture) deliver(t *testing.T, sight *testserver.SightFixture, agent, message, reply string) {
+func (f *agentRoutesFixture) deliver(t *testing.T, sight *routedrives.SightFixture, agent, message, reply string) {
 	t.Helper()
 	apitest.SeedExec(t, sight.Rig.Database, "a taken attempt of a message", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'btw', $2, 'sent')`, message, agent)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ($1, 'session:' || $2, 2, 'btw', $2, 'sent')`, message, agent)
 	apitest.SeedExec(t, sight.Rig.Database, "the agent's reply", `
-		with reply as (
-			insert into messages (issue_key, author, body, target, in_reply_to)
-			select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), $3::text, target, id from messages where id = $1 returning *
-		)
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key, parties)
-		select 'message', reply.id::text, 'message', 'project', 'live', reply.created_at, reply.author, 0, asked.project_key, asked.parties
-		from reply join graph_nodes asked on asked.kind = 'message' and asked.id = reply.in_reply_to::text`, message, agent, reply)
+		insert into comments (issue_key, direct_session_id, reply_to, answers, author, body)
+		select issue_key, direct_session_id, id, id, jsonb_build_object('kind', 'session', 'id', $2::text), $3::text from comments where id = $1`, message, agent, reply)
 }
 
-func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *testserver.SightFixture, agent, issue, words string) {
+func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *routedrives.SightFixture, agent, issue, words string) {
 	t.Helper()
 	f.plantPosts(t, sight, agent, &issue, nil, words)
 	message := apitest.CreateIssueMessage(t, sight.Rig.Handler, issue, map[string]any{
@@ -159,7 +155,7 @@ func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *testserver.SightF
 	f.deliver(t, sight, agent, message.ID, words+" reply")
 }
 
-func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *testserver.SightFixture, agent string, issue, artifact *string, words string) {
+func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *routedrives.SightFixture, agent string, issue, artifact *string, words string) {
 	t.Helper()
 	apitest.SeedExec(t, sight.Rig.Database, words+" posts delivered to "+agent, `
 		with answered as (
@@ -173,17 +169,20 @@ func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *testserver.SightFix
 		), said as (
 			insert into comments (issue_key, artifact_id, author, body)
 			values ($1, $2::uuid, '{"kind":"user","id":"alice"}', $4::text || ' comment') returning *
+		), written as (
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify)
+			select $1, $2::uuid, coalesce((select max(seq) from events where issue_key = $1 or artifact_id = $2::uuid), 0) + number, kind,
+				'{"kind":"user","id":"alice"}', payload, true
+			from (
+				select 1000 as number, 'ask.answered' as kind, to_jsonb(answered) as payload from answered
+				union all
+				select 1001, 'ask.resolved', to_jsonb(declined) from declined
+				union all
+				select 1002, 'comment.created', to_jsonb(said) from said
+			) written
+			returning id
 		)
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
-		select $1, $2::uuid, coalesce((select max(seq) from events where issue_key = $1 or artifact_id = $2::uuid), 0) + number, kind,
-			'{"kind":"user","id":"alice"}', payload, true, now(), array[$5::text]
-		from (
-			select 1000 as number, 'ask.answered' as kind, to_jsonb(answered) as payload from answered
-			union all
-			select 1001, 'ask.resolved', to_jsonb(declined) from declined
-			union all
-			select 1002, 'comment.created', to_jsonb(said) from said
-		) written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
+		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$5::text] from written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
 }
 
 func (f *agentRoutesFixture) get(t *testing.T, path, login string) *httptest.ResponseRecorder {
@@ -377,8 +376,10 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 
 	t.Run("a token with the person scope reads the answers while no session's owner can be read", func(t *testing.T) {
 		token := apitest.MintPersonalToken(t, f.Rig.Handler, apitest.SightOutsider, "answers-without-owners", []string{model.ScopePerson}).Token
-		apitest.SeedExec(t, f.Rig.Database, "take the owners' times away", `alter table session_owners rename column first_at to first_at_taken`)
-		defer apitest.SeedExec(t, f.Rig.Database, "give the owners' times back", `alter table session_owners rename column first_at_taken to first_at`)
+		apitest.SeedExec(t, f.Rig.Database, "take the read of the owners away",
+			`alter function public.dispatch_session_of_another(text, text) rename to dispatch_session_of_another_away`)
+		defer apitest.SeedExec(t, f.Rig.Database, "give the read of the owners back",
+			`alter function public.dispatch_session_of_another_away(text, text) rename to dispatch_session_of_another`)
 		for _, path := range []string{"/api/v1/agents/%s/answers", "/api/v1/agents/%s/answers?after=" + f.cursor, "/api/v2/agents/%s/answers"} {
 			get := func(agent string) *httptest.ResponseRecorder {
 				t.Helper()
@@ -449,7 +450,7 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			}
 			testserver.AwaitIntentsSettled(t, f.Rig.Database, toPrivate.ID, toUnknown.ID)
 			var settled string
-			if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select coalesce(error, '') from message_deliveries where message_id = $1 and attempt = 1`, toPrivate.ID).Scan(&settled); err != nil {
+			if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select coalesce(error, '') from comment_deliveries where comment_id = $1 and attempt = 1`, toPrivate.ID).Scan(&settled); err != nil {
 				t.Fatalf("read the settled attempt: %v", err)
 			}
 			if !strings.Contains(settled, attempt) {
@@ -597,8 +598,8 @@ func TestARefusedMentionOfAPrivateProjectsAgentDoesNotTellItsTitle(t *testing.T)
 	} {
 		t.Run(reason.name, func(t *testing.T) {
 			if reason.stored != "" {
-				apitest.SeedExec(t, f.Rig.Database, "store the mention's reason", `update comment_deliveries set error = $2, resolve_error = $2 where comment_id = $1`, comment.ID, reason.stored)
-				apitest.SeedExec(t, f.Rig.Database, "store the message's reason", `update message_deliveries set error = $2 where message_id = $1`, message, reason.stored)
+				apitest.SeedChange(t, f.Rig.Database, "store the mention's reason", `update comment_deliveries set error = $2, resolve_error = $2 where comment_id = $1`, comment.ID, reason.stored)
+				apitest.SeedChange(t, f.Rig.Database, "store the message's reason", `update comment_deliveries set error = $2 where comment_id = $1`, message, reason.stored)
 			}
 			for _, path := range []string{
 				"/api/v1" + on + "/comments", "/api/v2" + on + "/comments", "/api/v2/comments/" + comment.ID,

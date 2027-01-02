@@ -11,7 +11,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { Button } from "@legion/design/ui";
+import { CONTROL_ROW, IconButton } from "@legion/design/ui";
 import {
   type ComponentProps,
   lazy,
@@ -25,14 +25,10 @@ import {
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { refusedFor } from "../../components/held-press";
-import {
-  focusVisibleRing,
-  pressClearanceAcross,
-  workspaceDropTarget,
-} from "../../theme/shell-classes";
+import { useKeymap, useKeymapScope } from "../../hooks/keymap";
+import { focusVisibleRing, workspaceDropTarget } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { type AgentPane, type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useMountedLiveViews } from "./live-views";
@@ -82,33 +78,31 @@ function PaneControls({
   const next = workspace.nextAgent;
   const unavailable = workspace.besideUnavailable(next);
   return (
-    <div className={`ml-auto flex shrink-0 items-center gap-1 ${pressClearanceAcross}`}>
+    <div className={`ml-auto ${CONTROL_ROW} shrink-0`}>
       {workspace.right === null ? (
-        <Button
-          aria-label="Open next agent to the side"
+        <IconButton
           icon="square-plus"
+          label="Open next agent to the side"
           onClick={() => {
             if (next !== undefined) workspace.openAt(next, other);
           }}
+          variant="secondary"
           {...refusedFor(unavailable)}
-          variant="secondary-compact"
         />
       ) : (
-        <Button
-          aria-label={`Move to ${PANE_LABELS[other].toLowerCase()}`}
+        <IconButton
+          icon={other === "right" ? "chevron-right" : "chevron-left"}
+          label={`Move to ${PANE_LABELS[other].toLowerCase()}`}
           onClick={() => workspace.openAt(sessionId, other, true)}
-          variant="secondary-compact"
-        >
-          {other === "right" ? "→" : "←"}
-        </Button>
+          variant="secondary"
+        />
       )}
-      <Button
-        aria-label={`Close ${PANE_LABELS[pane].toLowerCase()}`}
+      <IconButton
+        icon="close"
+        label={`Close ${PANE_LABELS[pane].toLowerCase()}`}
         onClick={() => onClose(sessionId)}
-        variant="secondary-compact"
-      >
-        ×
-      </Button>
+        variant="secondary"
+      />
     </div>
   );
 }

@@ -76,6 +76,7 @@ type comparedHead struct {
 	head        compareHead
 	differences []string
 	running     bool
+	byHand      int
 	unread      error
 }
 
@@ -149,8 +150,12 @@ func (r *ciCompareRun) run(ctx context.Context) int {
 			compared[i] = second[n]
 		}
 	}
-	var equal, running, different, unread int
+	var equal, running, different, unread, byHand int
 	for _, c := range compared {
+		if c.byHand > 0 {
+			byHand += c.byHand
+			fmt.Fprintf(r.out, "ci-backfill: not compared: %s: %d checks of runs started by hand\n", c.head, c.byHand)
+		}
 		switch {
 		case c.unread != nil:
 			unread++
@@ -171,8 +176,8 @@ func (r *ciCompareRun) run(ctx context.Context) int {
 	if err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: read what the receipts say was lost: %v\n", err)
 	}
-	fmt.Fprintf(r.out, "ci-backfill: compared: %d heads read, %d heads equal, %d of them with a suite running now, %d heads different, %d heads GitHub did not answer, %d GitHub calls\n",
-		equal+different, equal, running, different, unread, r.calls())
+	fmt.Fprintf(r.out, "ci-backfill: compared: %d heads read, %d heads equal, %d of them with a suite running now, %d heads different, %d heads GitHub did not answer, %d checks of runs started by hand not compared, %d GitHub calls\n",
+		equal+different, equal, running, different, unread, byHand, r.calls())
 	if different > 0 || unread > 0 || lost || err != nil {
 		return 1
 	}
@@ -219,7 +224,11 @@ func (r *ciCompareRun) compare(ctx context.Context, heads []compareHead) ([]comp
 				if err != nil {
 					return nil, fmt.Errorf("read the record of %s: %w", c.head, err)
 				}
-				c.differences, c.running = compareRecord(answer, record)
+				events, err := record.SuiteEvents(ctx, r.pool)
+				if err != nil {
+					return nil, fmt.Errorf("read the record of %s: %w", c.head, err)
+				}
+				c.differences, c.running, c.byHand = compareRecord(answer, record, events)
 			}
 		}
 	}
@@ -495,7 +504,9 @@ func gapKey(gap cievents.Gap) (resultKey, string) {
 	return resultKey{}, gap.Reason
 }
 
-func compareRecord(answered headResults, record cievents.Head) (differences []string, running bool) {
+const startedByHand = "workflow_dispatch"
+
+func compareRecord(answered headResults, record cievents.Head, events map[int64]string) (differences []string, running bool, byHand int) {
 	github, checks := map[resultKey]string{}, 0
 	for _, suite := range answered.suites {
 		github[resultKey{scope: oneSuite, suite: suite.DatabaseID}] = strings.ToLower(suite.Status)
@@ -516,9 +527,8 @@ func compareRecord(answered headResults, record cievents.Head) (differences []st
 	if len(newest) > 0 {
 		github[resultKey{}] = fmt.Sprintf("%d results", len(newest))
 	}
-	stored := map[resultKey][]string{}
+	stored, runs := map[resultKey][]string{}, map[resultKey]cievidence.CheckRun{}
 	if record.Known {
-		runs := map[resultKey]cievidence.CheckRun{}
 		for _, run := range record.Runs {
 			key := resultKey{scope: oneCheck, suite: run.CheckSuiteID, name: run.Name}
 			if run.ID > runs[key].ID {
@@ -535,6 +545,12 @@ func compareRecord(answered headResults, record cievents.Head) (differences []st
 			differ[key] = !slices.Equal(stored[key], []string{github[key]})
 		}
 		for key, value := range stored {
+			_, listed := newest[key]
+			stuck := runs[key].Status != cievidence.RunCompleted && github[resultKey{scope: oneSuite, suite: key.suite}] == "completed"
+			if events[key.suite] == startedByHand && !listed && !stuck {
+				byHand++
+				continue
+			}
 			differ[key] = !slices.Equal(value, []string{github[key]})
 		}
 	}
@@ -557,7 +573,7 @@ func compareRecord(answered headResults, record cievents.Head) (differences []st
 				cmp.Or(github[key], "nothing"), cmp.Or(strings.Join(stored[key], ", "), "nothing")))
 		}
 	}
-	return differences, running
+	return differences, running, byHand
 }
 
 func runValue(id int64, status, conclusion string) string {
@@ -568,24 +584,8 @@ func runValue(id int64, status, conclusion string) string {
 	return value + "/" + conclusion
 }
 
-const sinceActivation = `coalesce((select max(recorded_at) from ci_lane_controls where op = 'activate'), '-infinity')`
-
-const compareReceiptsQuery = `select r.repo, r.head_sha, r.kind || ' ' || coalesce(nullif(r.context, ''), r.object_id::text), r.delivery_guid, clock_timestamp() - r.received_at
-	from ci_receipt_debts r
-	where r.received_at >= ` + sinceActivation + ` and r.raw_seq > r.answered_through and exists (
-		select 1 from ci_receipt_uncovered u
-		where u.repo = r.repo and u.head_sha = r.head_sha and u.kind = r.kind and u.object_id = r.object_id and u.context = r.context
-			and u.attempt = r.attempt and u.stream_epoch = r.stream_epoch and u.delivery_guid = r.delivery_guid offset 0)
-	order by r.received_at`
-
-const compareGapsQuery = `select stream_epoch, first_seq, last_seq, clock_timestamp() - gap_to from ci_event_gaps
-	where closed_at is null and gap_to >= ` + sinceActivation + ` order by gap_to`
-
-const compareReaderQuery = `select clock_timestamp() - greatest(behind_since, least(last_applied_published_at, oldest_open_published_at))
-	from ci_event_positions where durable = $1 and worker = 0`
-
 func (r *ciCompareRun) writeLosses(ctx context.Context) (bool, error) {
-	rows, err := r.pool.Query(ctx, compareReceiptsQuery)
+	rows, err := r.pool.Query(ctx, cievents.CompareReceiptsQuery)
 	if err != nil {
 		return false, err
 	}
@@ -603,7 +603,7 @@ func (r *ciCompareRun) writeLosses(ctx context.Context) (bool, error) {
 	}); err != nil {
 		return false, err
 	}
-	if rows, err = r.pool.Query(ctx, compareGapsQuery); err != nil {
+	if rows, err = r.pool.Query(ctx, cievents.CompareGapsQuery); err != nil {
 		return false, err
 	}
 	var epoch, first, last int64
@@ -614,7 +614,7 @@ func (r *ciCompareRun) writeLosses(ctx context.Context) (bool, error) {
 	}); err != nil {
 		return false, err
 	}
-	err = r.pool.QueryRow(ctx, compareReaderQuery, cievidence.ReceiptsDurable).Scan(&age)
+	err = r.pool.QueryRow(ctx, cievents.CompareReaderQuery, cievidence.ReceiptsDurable).Scan(&age)
 	late := err != nil || age > compareReceiptDue
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

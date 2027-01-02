@@ -317,41 +317,49 @@ func TestAPersonWhoseAccessChangesDuringASearchGetsTheListsOfOneAccess(t *testin
 }
 
 // TestHiddenRowsAtTheLimitOfTheLookupChangeNoStatementOfASearch searches for a quote. The read looks up
-// the rows of every project that hold its words, and gives that up past a limit. A row that the reader
-// may not read takes the number of those rows from the limit to one more. The search of a restricted
-// member, and of another person beside a private project, sends the same statements before and after it.
-//
-// Control: a reader from whom nothing is hidden gets the total from the read up to the limit, and past
-// it from a count, so the row does cross the limit.
+// the rows that hold it, and past a limit it takes the scans instead. A row that the reader may not read
+// takes the number of those rows from the limit to one more. The search of a restricted member, and of
+// another person beside a private project, sends the same statements and gives the same answer before and
+// after it.
 func TestHiddenRowsAtTheLimitOfTheLookupChangeNoStatementOfASearch(t *testing.T) {
 	t.Parallel()
 	w := newSettingWorld(t)
 	const words, quote = "The aurora stands over the harbour once more.", "q=%22aurora+stands%22&keywords_only=true"
-	cross := func(hidden string, readers map[string]bool) {
+	add := func(project string) (rows int) {
 		t.Helper()
-		var rows int
-		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from search_items where search @@ to_tsquery('english', 'aurora & stands')`).Scan(&rows); err != nil {
+		apitest.SearchComment(t, w.handler, project+"-1", "alice", words)
+		apitest.DrainSearchItems(t, t.Context(), w.database)
+		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from search_items where search @@ phraseto_tsquery('english', 'aurora stands')`).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
-		w.served.KeywordListLookedRows = rows
+		return rows
+	}
+	cross := func(hidden string, readers ...string) {
+		t.Helper()
+		limit := add(hidden)
+		for limit%searchkit.SearchConditionMetShareForTest != 0 {
+			limit = add(hidden)
+		}
+		w.served.KeywordListLookedRows = limit / searchkit.SearchConditionMetShareForTest
 		type search struct{ reader, query string }
 		before := map[search]settingAnswer{}
-		for reader := range readers {
+		for _, reader := range readers {
 			for _, query := range []string{quote, quote + "&project=HOME"} {
 				before[search{reader, query}] = w.search(t, true, true, reader, query)
 			}
 		}
-		apitest.SearchComment(t, w.handler, hidden+"-1", "alice", words)
-		apitest.DrainSearchItems(t, t.Context(), w.database)
+		if rows := add(hidden); rows != limit+1 {
+			t.Fatalf("%d rows hold the quote, want one past the limit of %d", rows, limit)
+		}
 		for of, was := range before {
 			got := w.search(t, true, true, of.reader, of.query)
-			if same := slices.Equal(got.sent, was.sent); same != readers[of.reader] {
-				t.Errorf("%s for %s: with %d rows that hold the words the search sends %d statements, and %d with one more of %s; the same: %t, want %t",
-					of.query, of.reader, rows, len(was.sent), len(got.sent), hidden, same, readers[of.reader])
+			if !slices.Equal(got.sent, was.sent) || got.body != was.body {
+				t.Errorf("%s for %s: one row of %s past the limit of %d changes the search, which sends %d statements and then %d\nit answers %s\nand then   %s",
+					of.query, of.reader, hidden, limit, len(was.sent), len(got.sent), was.body, got.body)
 			}
 		}
 	}
-	cross("OPEN", map[string]bool{settingRestrictedReader: true, settingFullReader: false})
+	cross("OPEN", settingRestrictedReader)
 	w.hide(t, "VAULT")
-	cross("VAULT", map[string]bool{settingRestrictedReader: true, settingFullReader: true})
+	cross("VAULT", settingRestrictedReader, settingFullReader)
 }

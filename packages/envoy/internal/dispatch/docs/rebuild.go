@@ -5,16 +5,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // RebuildFrom is where the text of a rebuilt document came from.
@@ -48,12 +53,16 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if !joined {
 		return RebuildReport{}, VersionResult{}, errUnjoined
 	}
-	claim, cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil })
+	roomOpen := func(room string) bool { return s.srv.GetDoc(room) != nil }
+	claim, cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, roomOpen)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if err := s.refuseLiveRebuild(ctx, tx, artifactID, cause); err != nil {
 		return RebuildReport{}, VersionResult{}, err
+	}
+	if cause = s.closeKeptForRebuild(ctx, tx, artifactID, roomOpen); cause != "" {
+		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, askAfterTwoMinutes)
 	}
 	var judged historyHead
 	err = whileLoading(ctx, func() error {
@@ -77,7 +86,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		judged = historyHead{head: int64(loaded.Version), generation: loaded.Generation}
 	}
 	if validationErr == nil {
-		latest, err := savedVersionNumber(ctx, tx, artifactID)
+		latest, err := versions.NewestNumber(ctx, tx, artifactID)
 		if err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
@@ -123,6 +132,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			made.from = FromSavedVersion
 		}
 		var tree, stored *pmdoc.Node
+		var written renderedTree
 		var err error
 		switch made.from {
 		case FromStoredUpdates:
@@ -145,7 +155,8 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			if latestErr == nil {
 				stored = latestTree
 			}
-			tree, _, _, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
+			written, _, _, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
+			tree = written.tree
 		}
 		if err != nil {
 			return rebuiltDocument{}, err
@@ -175,7 +186,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		case FromSavedVersion:
 			made.rendered.markdown, made.rendered.offsets, err = renderTreeWithOffsets(tree)
 		case FromMarkdown:
-			made.rendered, err = wholeDocumentRendering(tree, working)
+			made.rendered, err = wholeDocumentRendering(written, working)
 		}
 		if err != nil {
 			return rebuiltDocument{}, err
@@ -278,7 +289,7 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 		return roomowner.Claim{}, "", fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
 	}
 	ledgerFrom(ctx).holdRebuild(artifactID)
-	if open(artifactID) {
+	if open(artifactID) && s.refusesRebuild(artifactID) {
 		return roomowner.Claim{}, roomOpenHere, nil
 	}
 	standing, err := roomowner.Read(ctx, tx, artifactID)
@@ -300,6 +311,70 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 		return roomowner.Claim{}, roomOwnerUnanswered, nil
 	}
 	return s.judgeRebuildOwner(querying, tx, artifactID)
+}
+
+func (s *Service) closeKeptForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool) string {
+	own := joinedLiveWrite(ctx, artifactID)
+	if (open(artifactID) || own != nil && !own.cold) && !s.closeForRebuild(ctx, tx, artifactID, own) {
+		return roomOpenHere
+	}
+	return ""
+}
+
+const closeForRebuildWait = 250 * time.Millisecond
+
+func (s *Service) closeForRebuild(ctx context.Context, q store.Queryer, room string, own *liveWrite) bool {
+	ctx, cancel := s.clock.WithTimeout(withRoomClose(ctx), closeForRebuildWait)
+	defer cancel()
+	for wait := time.Duration(0); ; {
+		if !s.roomHeld(room) {
+			return own == nil || own.cold
+		}
+		asked := s.roomIdleClock.Now()
+		if s.refusesRebuild(room) || own == nil && s.personsTextOwed(ctx, q, room, asked) {
+			return false
+		}
+		closed, err := s.retireRoom(ctx, room, func(state *roomState, _ *crdt.Doc) bool {
+			return !state.refusesRebuildLocked() && (own != nil || s.unusedSince(room, asked))
+		}, retireOptions{tryGate: true, leaveRows: true, forRebuild: true, own: own})
+		if closed {
+			return true
+		}
+		if err != nil && ctx.Err() == nil && !errors.Is(err, websocket.ErrRoomNotFound) {
+			s.log().Warn("dispatch: close a document for its rebuild", "room", room, "error", err)
+		}
+		wait = roomInUseBackoff.Next(wait)
+		if clock.Real().Sleep(ctx, wait) != nil {
+			return false
+		}
+	}
+}
+
+func (s *Service) refusesRebuild(room string) bool {
+	if s.srv.GetDoc(room) == nil && s.roomHeld(room) {
+		return true
+	}
+	state := s.lockExistingState(room)
+	if state == nil {
+		return false
+	}
+	defer s.unlockState(room, state)
+	return state.refusesRebuildLocked()
+}
+
+func (state *roomState) refusesRebuildLocked() bool {
+	return !state.everKeptLocked() || len(state.connected) > 0 || state.admitting > 0
+}
+
+func (s *Service) personsTextOwed(ctx context.Context, q store.Queryer, room string, now time.Time) bool {
+	if s.unusedSince(room, now.Add(-s.srv.RoomIdleTimeout)) {
+		return false
+	}
+	owed, err := saveOwesPersonsText(ctx, q, room)
+	if err != nil {
+		s.log().Warn("dispatch: read whether a person's text waits for its save; the document stays open", "room", room, "error", err)
+	}
+	return err != nil || owed
 }
 
 func (s *Service) judgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID string) (roomowner.Claim, string, error) {
@@ -372,7 +447,7 @@ type liveRebuildError struct {
 func (e *liveRebuildError) Unwrap() error { return e.error }
 
 func liveRebuildRefusal(ctx context.Context, tx pgx.Tx, artifactID, cause, next string) error {
-	latest, err := savedVersionNumber(ctx, tx, artifactID)
+	latest, err := versions.NewestNumber(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
@@ -381,16 +456,6 @@ func liveRebuildRefusal(ctx context.Context, tx pgx.Tx, artifactID, cause, next 
 			ErrDocumentLive, artifactID, cause, latest, next),
 		cause: cause,
 	}
-}
-
-func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string) (int, error) {
-	var number int
-	if err := q.QueryRow(ctx, `
-		select coalesce(max(number), 0) from artifact_versions where artifact_id = $1
-	`, artifactID).Scan(&number); err != nil {
-		return 0, fmt.Errorf("read latest document version number: %w", err)
-	}
-	return number, nil
 }
 
 type rebuiltDocument struct {

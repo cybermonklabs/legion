@@ -28,7 +28,7 @@ from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnost
 
 MODES = ("full", "keywords_only")
 ITEM_KINDS = ("issue", "document", "comment", "message", "ask")
-DEGRADED_REASONS = ("embedder_unavailable", "meaning_timeout", "indexes_building", "")
+DEGRADED_REASONS = ("embedder_unavailable", "meaning_timeout", "meaning_partial", "indexes_building", "")
 RERANK_FALLBACKS = ("timed_out", "failed")
 SEARCH_FILTERS = {"project": "project", "author": "author", "since": "from"}
 _UUID = r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
@@ -49,8 +49,8 @@ SEARCH_RECORD_STORE_TIMEOUT_S = 30.0
 MISSING_RECORD = ("an answered search has no search record 30 s after the last search; no file was written: run "
                   "this mode again, and keep the other mode's files while /healthz names the same commit")
 SEARCH_COVERAGE = "/api/v2/search-coverage"
-NOT_EVERY_PROJECT = ("Dispatch answers the search coverage only to a credential that sees every project, and this "
-                     "credential does not: give one that does")
+NOT_EVERY_PROJECT = ("Dispatch answers the search coverage only to a credential that sees every project and is no "
+                     "restricted member's, and this credential is not such a one: give one that is")
 RECORDS_PAGE = 500
 _CLOCK_MARGIN = timedelta(minutes=1)
 
@@ -359,6 +359,18 @@ def _run_input(path, *, half="all", set_issue=REFERENCE_SET_ISSUE):
     return query_set.version, queries
 
 
+def search_parameters(text, filters, mode, limit):
+    """The query of one search: its text, its filters other than a blank project, and its mode."""
+    parameters = {"q": text, "limit": limit}
+    for name, parameter in SEARCH_FILTERS.items():
+        value = filters.get(name)
+        if value is not None and (name != "project" or value.strip()):
+            parameters[parameter] = value
+    if mode == "keywords_only":
+        parameters["keywords_only"] = "true"
+    return parameters
+
+
 def _wall():
     return datetime.now(timezone.utc)
 
@@ -408,7 +420,7 @@ class _SearchDispatch(ReadOnlyDispatch):
             error.close()
             return error.code, b""
 
-    def search(self, parameters, *, result_hook=None, headers=None):
+    def search(self, parameters, *, headers=None):
         path = "/api/v2/search-results?" + urllib.parse.urlencode(parameters)
         at, started = _now(), time.monotonic()
         status, error_name, body = None, None, None
@@ -427,21 +439,22 @@ class _SearchDispatch(ReadOnlyDispatch):
             raise RunRefused("search answered 200 without an object")
         if status == 200 and not isinstance(body.get("items"), list):
             raise RunRefused("search answered 200 without a list of items")
+        if status == 200 and not all(map(_is_result, body["items"])):
+            raise RunRefused("search answered 200 with an item that is no search result")
         body = body or {}
         results = body.get("items", [])
-        candidate_receipt = None
-        if status == 200 and result_hook is not None and not parameters.get("keywords_only") and results:
-            results, candidate_receipt = result_hook(parameters["q"], parameters.get("project"), results)
         receipt = {
             "at": at, "status": status, "took_ms": body.get("took_ms"), "wall_ms": wall_ms,
             "degraded": body.get("degraded"), "rerank_fallback": body.get("rerank_fallback"), "error": error_name,
         }
-        if candidate_receipt is not None:
-            receipt["candidate"] = candidate_receipt
         search_id = body.get("search_id")
         if isinstance(search_id, str) and re.fullmatch(_UUID, search_id):
             receipt["search_id"] = search_id
         return started, receipt, [_result(row, rank) for rank, row in enumerate(results, 1)]
+
+
+def _is_result(row):
+    return isinstance(row, dict) and "id" in row and "kind" in row and isinstance(row.get("owner") or {}, dict)
 
 
 def _result(row, rank):
@@ -605,9 +618,10 @@ class ProductionChecks:
     """The reads around a run with --commit, and the refusals they decide.
 
     Before the first search the run reads the search coverage, which Dispatch answers only to a
-    credential that sees every project, and then /healthz. Once any project is private, Dispatch
-    lists the record of a search that names no project only to such a credential or to the session
-    that made the search, so another credential would be refused only after the last search.
+    credential that sees every project and is no restricted member's, and then /healthz. Once any
+    project is private, Dispatch lists the record of a search that names no project only to such a
+    credential or to the session that made the search, so another credential would be refused only
+    after the last search.
     Directly after the last search the run reads /healthz again. Dispatch stores a search's record
     after its answer, and gives up after SearchRecordStoreTimeout, 30 s, so the run reads the
     records once, SEARCH_RECORD_STORE_TIMEOUT_S after the last search. Then it reads the coverage
@@ -744,16 +758,15 @@ def _saved_label(label, fallback):
 
 
 def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, commit=None, settings=None,
-            limit=50, retry_wait_s=10.0, *, half="all", set_issue=REFERENCE_SET_ISSUE, result_hook=None,
-            checks=None):
+            limit=50, retry_wait_s=10.0, *, half="all", set_issue=REFERENCE_SET_ISSUE, checks=None):
     [run] = _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, None, commit, settings,
-                        limit, retry_wait_s, half=half, set_issue=set_issue, result_hook=result_hook, checks=checks)
+                        limit, retry_wait_s, half=half, set_issue=set_issue, checks=checks)
     return run
 
 
 def run_paired_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, paired, commit=None,
                    settings=None, limit=50, retry_wait_s=10.0, *, half="all", set_issue=REFERENCE_SET_ISSUE,
-                   result_hook=None, checks=None):
+                   checks=None):
     """Answer each query twice in a row, without and with paired's header, and save two runs.
 
     The side asked first alternates from query to query, starting without the header, so that a
@@ -762,12 +775,12 @@ def run_paired_set(set_path, base_url, bearer_file, mode, pace_s, label, out_pat
     """
     without, with_header = _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, paired,
                                        commit, settings, limit, retry_wait_s, half=half, set_issue=set_issue,
-                                       result_hook=result_hook, checks=checks)
+                                       checks=checks)
     return without, with_header
 
 
 def _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, paired, commit, settings, limit,
-                retry_wait_s, *, half, set_issue, result_hook, checks):
+                retry_wait_s, *, half, set_issue, checks):
     if paired is not None:
         paired.check()
         if Path(paired.out_path).resolve() == Path(out_path).resolve():
@@ -816,7 +829,6 @@ def _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, 
     def ask(side, row, qid, parameters):
         nonlocal last_start
         where = f" ({side.label})" if paired is not None else ""
-        options = {"headers": side.headers} if side.headers else {}
         requests, last_end = [], 0.0
         for attempt in range(2):
             ready = last_start + pace_s if last_start is not None else 0.0
@@ -826,7 +838,7 @@ def _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, 
             if remaining > 0:
                 time.sleep(remaining)
             try:
-                last_start, request, results = dispatch.search(parameters, result_hook=result_hook, **options)
+                last_start, request, results = dispatch.search(parameters, headers=side.headers)
             except RunRefused as error:
                 raise with_diagnostics(RunRefused(f"query {qid}{where}: {error}"),
                                        Diagnostic("search", "invalid response", row=row,
@@ -861,13 +873,7 @@ def _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, 
         return {"id": qid, "requests": requests, "results": results}
 
     for row, (qid, text, filters) in enumerate(queries, 1):
-        parameters = {"q": text, "limit": limit}
-        for name, parameter in SEARCH_FILTERS.items():
-            value = filters.get(name)
-            if value is not None and (name != "project" or value.strip()):
-                parameters[parameter] = value
-        if mode == "keywords_only":
-            parameters["keywords_only"] = "true"
+        parameters = search_parameters(text, filters, mode, limit)
         for side in sides if row % 2 else sides[::-1]:
             side.lines.append(ask(side, row, qid, parameters))
         if row % 25 == 0 or row == len(queries):

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -193,6 +195,8 @@ func (l RowSecurityList) stampSessionPlan(name string) ([]stampSessionSource, er
 	return sessions, nil
 }
 
+var markerVariables = map[string]string{NobodyTarget: "marked_nobody", EveryProjectTarget: "marked_every_project"}
+
 type stampFactKind uint8
 
 const (
@@ -290,12 +294,22 @@ func (c *stampSourceCache) home(edge RowSecurityParent, project, owner, parties,
 	return stampFactName(fact, "project"), stampFactName(fact, "owner"), stampFactName(fact, "parties"), rows
 }
 
-func (c *stampSourceCache) rows(edge RowSecurityParent, expression, column, predicate string, kind stampFactKind) string {
+func (c *stampSourceCache) values(edge RowSecurityParent, expression, predicate string, kind stampFactKind) string {
 	fact := c.fact(c.source(edge), stampFact{kind: kind, expression: expression, predicate: predicate})
-	if kind == stampParties {
-		return "select " + stampFactName(fact, "parties") + " as " + column + " where " + stampFactName(fact, "required")
-	}
-	return "select unnest(" + stampFactName(fact, "values") + ") as " + column
+	return "select unnest(" + stampFactName(fact, "values") + ")"
+}
+
+func (c *stampSourceCache) projects(edge RowSecurityParent, project string) string {
+	return c.values(edge, project, "", stampProjects) + " as project"
+}
+
+func (c *stampSourceCache) parties(edge RowSecurityParent, parties, predicate string) string {
+	fact := c.fact(c.source(edge), stampFact{kind: stampParties, expression: parties, predicate: predicate})
+	return "select " + stampFactName(fact, "parties") + " as parties where " + stampFactName(fact, "required")
+}
+
+func (c *stampSourceCache) answeredPeople(answered RowSecurityParent) string {
+	return c.values(answered, "unnest(p.parties)", "p.project_key is null", stampPeople) + " as person"
 }
 
 func (c *stampSourceCache) present(edge RowSecurityParent) string {
@@ -308,6 +322,14 @@ func (c *stampSourceCache) present(edge RowSecurityParent) string {
 func (c *stampSourceCache) exists(edge RowSecurityParent, predicate string) string {
 	fact := c.fact(c.source(edge), stampFact{kind: stampExists, predicate: predicate})
 	return stampFactName(fact, "exists")
+}
+
+func (c *stampSourceCache) ruled(edge RowSecurityParent, predicate string) string {
+	return c.exists(edge, predicate)
+}
+
+func (c *stampSourceCache) unready(edge RowSecurityParent, unfilled string) string {
+	return c.exists(edge, unfilled)
 }
 
 func (c *stampSourceCache) ownerValue(owner string) string {
@@ -323,6 +345,16 @@ func (c *stampSourceCache) ownerValue(owner string) string {
 	variable := fmt.Sprintf("source_scalar_%d", len(c.scalars))
 	c.scalars = append(c.scalars, stampScalar{expression: expression, variable: variable})
 	return variable
+}
+
+func (c *stampSourceCache) condition(sql string) string { return c.ownerValue(sql) + "::boolean" }
+
+func (c *stampSourceCache) marker(_ RowSecurityTable, marker string) string {
+	return markerVariables[marker]
+}
+
+func (c *stampSourceCache) writerKeys(RowSecurityList, string) string {
+	return "(select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin)"
 }
 
 func (c *stampSourceCache) declarations() string {

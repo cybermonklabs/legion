@@ -86,8 +86,8 @@ send_agent() {
   local issue=$1 role=$2 message=$3 session body
   if [ "$role" = architect ]; then session=$(architect_session "$issue"); else session=$(issue_worker_session "$issue" "$role"); fi
   assert_claim_endpoints "$issue" "$role"
-  body=$(jq -cn --arg body "$message" --arg target "session:$session" '{body:$body,target:$target,delivery:"steer"}')
-  dispatch_human POST "issues/$issue/messages" "$body" >/dev/null
+  body=$(jq -cn --arg body "$message" --arg target "session:$session" '{body:$body,mentions:[{target:$target}],delivery:"steer"}')
+  dispatch_human POST "issues/$issue/comments" "$body" >/dev/null
   note "sent $role instruction to session $session"
 }
 architect_is_live() { issue_worker_live "$1" architect; }
@@ -107,7 +107,7 @@ notice_deliveries() {
 notice_delivered() { [ "$(notice_deliveries "$@")" -ge 1 ]; }
 
 
-workflow_lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+case ${BASH_SOURCE[0]} in */*) workflow_lib=${BASH_SOURCE[0]%/*} ;; *) workflow_lib=. ;; esac
 # shellcheck source=lib/github-apps.sh
 . "$workflow_lib/github-apps.sh"
 implement_app_login=

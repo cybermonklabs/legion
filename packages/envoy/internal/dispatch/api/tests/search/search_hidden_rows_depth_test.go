@@ -40,11 +40,11 @@ type depthOfLists struct {
 	past      int
 }
 
-var depthsOfLists = map[searchkit.SearchKeywordListsForTest]depthOfLists{
+var depthsOfLists = map[searchkit.SearchKeywordLists]depthOfLists{
 	kindLists: {crowd: contracts.SearchKindDepth + 1, past: contracts.SearchKindDepth + 10,
 		reachable: map[string]int{hiddenRowsWide: contracts.SearchKindDepth, hiddenRowsNarrow: contracts.SearchKindDepth}},
-	oneList: {crowd: searchkit.SearchKeywordListScanForTest + 1, past: core.SearchKeywordListRows + 1,
-		reachable: map[string]int{hiddenRowsWide: core.SearchKeywordListRows, hiddenRowsNarrow: contracts.SearchKindDepth}},
+	oneList: {crowd: searchkit.SearchKeywordListScanForTest + 1, past: searchkit.SearchKeywordListRows + 1,
+		reachable: map[string]int{hiddenRowsWide: searchkit.SearchKeywordListRows, hiddenRowsNarrow: contracts.SearchKindDepth}},
 }
 
 type depthWorld struct {
@@ -57,7 +57,7 @@ type depthWorld struct {
 	hidden   map[string]bool
 	crowd    map[string][]string
 	paths    map[string]int
-	lists    searchkit.SearchKeywordListsForTest
+	lists    searchkit.SearchKeywordLists
 }
 
 func depthFilled(t *testing.T, key string, extra func(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps)) storetest.Filled {
@@ -81,13 +81,13 @@ func depthFilled(t *testing.T, key string, extra func(t *testing.T, handler http
 	}}
 }
 
-func newDepthWorld(t *testing.T, side string, filled storetest.Filled, lists searchkit.SearchKeywordListsForTest) *depthWorld {
+func newDepthWorld(t *testing.T, side string, filled storetest.Filled, lists searchkit.SearchKeywordLists) *depthWorld {
 	t.Helper()
 	database := storetest.OpenFilled(t, filled)
 	return depthWorldOn(t, side, database, testserver.TestServerOptions{}, lists)
 }
 
-func depthWorldOn(t *testing.T, side string, database *store.Store, options testserver.TestServerOptions, lists searchkit.SearchKeywordListsForTest) *depthWorld {
+func depthWorldOn(t *testing.T, side string, database *store.Store, options testserver.TestServerOptions, lists searchkit.SearchKeywordLists) *depthWorld {
 	t.Helper()
 	options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 	options.Store, options.Embedder, options.SearchItemsWorkerRuns = database, hiddenRowsEmbedder{}, true
@@ -140,7 +140,7 @@ func (w *depthWorld) postCrowd(t *testing.T, project, name string) []string {
 
 func seedDepthCrowd(t *testing.T, database *store.Store, host, name string) []string {
 	t.Helper()
-	withoutListsAndThreads(t, database)
+	disableListAndThreadTriggers(t, database)
 	count := depthsOfLists[oneList].crowd
 	rows, err := database.Pool.Query(t.Context(), `
 		insert into comments (issue_key, author, body)
@@ -252,7 +252,7 @@ type depthStep struct {
 	crowds        []string
 }
 
-func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep, lists searchkit.SearchKeywordListsForTest) {
+func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep, lists searchkit.SearchKeywordLists) {
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
 		fixture := depthWorldOn(t, "fixture", options.Store, options, lists)
 		twinDatabase := storetest.OpenFilled(t, filled)
@@ -377,7 +377,7 @@ func TestHiddenRowsTakeNoPlaceInAKindsKeywordDepthOnTheOneKeywordList(t *testing
 	hiddenRowsTakeNoPlaceInTheKeywordDepth(t, oneList)
 }
 
-func hiddenRowsTakeNoPlaceInTheKeywordDepth(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func hiddenRowsTakeNoPlaceInTheKeywordDepth(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	crowd := depthsOfLists[lists].crowd
 	filled := depthFilled(t, fmt.Sprintf("the depth fixture with REVK's readable crowd of %d (TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth)", crowd),
@@ -426,7 +426,7 @@ func TestACrowdMadeReadableFillsAKindsKeywordDepthOnTheOneKeywordList(t *testing
 	aCrowdMadeReadableFillsTheKeywordDepth(t, oneList)
 }
 
-func aCrowdMadeReadableFillsTheKeywordDepth(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func aCrowdMadeReadableFillsTheKeywordDepth(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	depth := depthsOfLists[lists]
 	w := newDepthWorld(t, "control", depthFilled(t, "the depth fixture (TestACrowdMadeReadableFillsAKindsKeywordDepth)", nil), lists)
@@ -466,7 +466,7 @@ func TestRowsDeletedWhileReadableTakeNoPlaceInAKindsKeywordDepthOnTheOneKeywordL
 	rowsDeletedWhileReadableTakeNoPlace(t, oneList)
 }
 
-func rowsDeletedWhileReadableTakeNoPlace(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func rowsDeletedWhileReadableTakeNoPlace(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	depth := depthsOfLists[lists]
 	options := hiddenRowsServerOptions(t, storetest.Open(t))
@@ -546,7 +546,7 @@ func TestHiddenRowsChangeNoCountPastAKindsKeywordDepthOnTheOneKeywordList(t *tes
 	hiddenRowsChangeNoCountPastTheKeywordDepth(t, oneList)
 }
 
-func hiddenRowsChangeNoCountPastTheKeywordDepth(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func hiddenRowsChangeNoCountPastTheKeywordDepth(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	pastDepthReadable := depthsOfLists[lists].past
 	filled := pastDepthFilled(t, pastDepthReadable)
@@ -601,7 +601,7 @@ func hiddenRowsChangeNoCountPastTheKeywordDepth(t *testing.T, lists searchkit.Se
 const capReadable = decidedSearchCountCap
 
 // TestTheCountCapCountsOnlyRowsItsReaderMayRead holds the capped count to the rows its reader may
-// read: with exactly capReadable messages bob may read that hold the word, beside more than
+// read: with exactly capReadable comments bob may read that hold the word, beside more than
 // capReadable+1 that he may not, in PRIV, every route answers total
 // capReadable and total_capped false, keywords_only and with its meaning arms; with one more
 // readable match it answers total_capped true. A count that read capReadable+1 rows and then
@@ -623,14 +623,14 @@ func TestTheCountCapCountsOnlyRowsItsReaderMayReadOnTheOneKeywordList(t *testing
 	testserver.WithMeaningVectorArms(t, theCountCapCountsOnlyRowsItsReaderMayRead(oneList))
 }
 
-func theCountCapCountsOnlyRowsItsReaderMayRead(lists searchkit.SearchKeywordListsForTest) func(*testing.T, testserver.TestServerOptions) {
+func theCountCapCountsOnlyRowsItsReaderMayRead(lists searchkit.SearchKeywordLists) func(*testing.T, testserver.TestServerOptions) {
 	return func(t *testing.T, options testserver.TestServerOptions) {
 		options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 		requireTheCountCapOfReadableRows(t, options, lists)
 	}
 }
 
-func requireTheCountCapOfReadableRows(t *testing.T, options testserver.TestServerOptions, lists searchkit.SearchKeywordListsForTest) {
+func requireTheCountCapOfReadableRows(t *testing.T, options testserver.TestServerOptions, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	options.Embedder = hiddenRowsEmbedder{}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
@@ -640,8 +640,8 @@ func requireTheCountCapOfReadableRows(t *testing.T, options testserver.TestServe
 	private := apitest.CreateInteractionIssue(t, handler, "PRIV", hiddenRowsPrivateTitle, "").Key
 	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
 	testserver.SeedMember(t, database, deps, hiddenRowsReader, "full", "")
-	seedSextantMessagesBySQL(t, database, host, capReadable)
-	seedSextantMessagesBySQL(t, database, private, capReadable+2)
+	seedSextantCommentsBySQL(t, database, host, capReadable)
+	seedSextantCommentsBySQL(t, database, private, capReadable+2)
 	apitest.DrainThenAnalyze(t, t.Context(), database, "analyze search_items")
 	check := func(state string, capped bool) {
 		t.Helper()
@@ -653,7 +653,7 @@ func requireTheCountCapOfReadableRows(t *testing.T, options testserver.TestServe
 		}
 	}
 	check(fmt.Sprintf("with %d readable matches beside %d bob may not read", capReadable, capReadable+2), false)
-	seedSextantMessagesBySQL(t, database, host, 1)
+	seedSextantCommentsBySQL(t, database, host, 1)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	check(fmt.Sprintf("with %d readable matches", capReadable+1), true)
 	requireBothPathsOf(t, "the cap fixture's searches", w.paths, lists)

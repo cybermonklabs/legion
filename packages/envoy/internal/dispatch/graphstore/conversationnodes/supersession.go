@@ -38,9 +38,9 @@ func (b *batch) supersede(ctx context.Context, op NodeOperation) (nodeKey, error
 		if err := b.refuseNoAnswer(ctx, op.Under, head); err != nil {
 			return key, err
 		}
-		values = append(values, b.tuple(key, graphstore.AttributeOf, graphstore.KindValue, graphstore.OfAnswer, true))
+		values = append(values, b.value(key, graphstore.AttributeOf, graphstore.OfAnswer, true))
 	}
-	if err := b.writeNew(key, head, graphstore.StateProposed, values); err != nil {
+	if err := b.writeNew(graphstore.TypeSupersession, key, head, graphstore.StateProposed, values); err != nil {
 		return key, err
 	}
 	return key, b.refuseSecondSupersession(ctx, key)
@@ -72,7 +72,7 @@ func supersedesAnswerSQL(mark string) string {
 var secondSupersessionSQL = `
 	select other.from_id
 	from graph_tuples held
-	join graph_tuples other on other.to_kind = held.to_kind and other.to_id = held.to_id and other.kind = held.kind
+	join graph_tuples other on other.to_kind = any(` + graphstore.PostKindsSQL(graphstore.PostKindSQL("held.to_kind")) + `) and other.to_id = held.to_id and other.kind = held.kind
 		and other.from_kind = held.from_kind and other.from_id <> held.from_id and other.to_kind <> '` + graphstore.KindValue + `'
 	join graph_nodes n on n.kind = other.from_kind and n.id = other.from_id and n.state <> '` + graphstore.StateGone + `'
 	cross join lateral (select ` + supersedesAnswerSQL("held.from_id") + ` as answer) head

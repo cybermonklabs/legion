@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -64,7 +66,7 @@ func (s *Server) getUserState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 type userIssueStateInput struct {
@@ -113,7 +115,7 @@ func (s *Server) putUserState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, value)
+	routing.WriteJSON(w, http.StatusOK, value)
 }
 
 func lastReadSeqRefusal(seq *int) error {
@@ -130,16 +132,21 @@ type userStateStale struct {
 func (stale *userStateStale) Error() string { return "user state was updated by another write" }
 
 func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, error) {
-	var value model.UserIssueState
-	var event model.Event
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		value, event, err = s.writeUserIssueStateIn(ctx, tx, actor, key, input)
-		return err
+	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		project, err := markedIssueProject(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		return lockInboxProjects(ctx, tx, []string{project})
 	})
 	if err != nil {
 		return model.UserIssueState{}, err
 	}
 	defer tx.Rollback(ctx)
+	value, event, err := s.writeUserIssueStateIn(ctx, tx, actor, key, input)
+	if err != nil {
+		return model.UserIssueState{}, err
+	}
 	if event, err = s.AppendEvent(ctx, tx, event); err != nil {
 		return model.UserIssueState{}, err
 	}
@@ -150,11 +157,20 @@ func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 	return value, nil
 }
 
-func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, model.Event, error) {
+func (s *Server) beginMarkInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	return s.BeginInTurn(store.WithoutTurnRequest(ctx), opening)
+}
+
+func markedIssueProject(ctx context.Context, tx pgx.Tx, key string) (string, error) {
 	project, err := issues.ProjectOf(ctx, tx, key)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !core.ProjectSeen(ctx)(project) {
-		return model.UserIssueState{}, model.Event{}, core.Errorf(apicode.NotFound, "issue %s not found", key)
+		return "", core.Errorf(apicode.NotFound, "issue %s not found", key)
 	}
+	return project, err
+}
+
+func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, model.Event, error) {
+	project, err := markedIssueProject(ctx, tx, key)
 	if err != nil {
 		return model.UserIssueState{}, model.Event{}, err
 	}
@@ -229,21 +245,46 @@ func (s *Server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, states)
+	routing.WriteJSON(w, http.StatusOK, states)
 }
 
-func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Time, error) {
+func checkAgentStateCutoff(now time.Time, name string, value *string) error {
 	if value == nil {
-		return nil, nil
+		return nil
 	}
 	parsed, err := time.Parse(time.RFC3339, *value)
 	if err != nil {
-		return nil, core.Errorf(apicode.InvalidState, "%s must be an RFC3339 timestamp", name)
+		return core.Errorf(apicode.InvalidState, "%s must be an RFC3339 timestamp", name)
 	}
 	if parsed.After(now.Add(agentStateCutoffSkew)) {
-		return nil, core.Errorf(apicode.InvalidState, "%s must not be in the future", name)
+		return core.Errorf(apicode.InvalidState, "%s must not be in the future", name)
 	}
-	return &parsed, nil
+	return nil
+}
+
+func capCutoffs(ctx context.Context, tx pgx.Tx, cutoffs ...*string) error {
+	var given []*string
+	var asked, capped []string
+	for _, cutoff := range cutoffs {
+		if cutoff != nil {
+			given, asked = append(given, cutoff), append(asked, *cutoff)
+		}
+	}
+	if len(given) == 0 {
+		return nil
+	}
+	if err := tx.QueryRow(ctx, `
+		select array(
+			select least(asked.cutoff::timestamptz, now())::text
+			from unnest($1::text[]) with ordinality as asked(cutoff, position) order by asked.position
+		)
+	`, asked).Scan(&capped); err != nil {
+		return fmt.Errorf("read the time that a mark reaches to: %w", err)
+	}
+	for position, cutoff := range given {
+		*cutoff = capped[position]
+	}
+	return nil
 }
 
 type userAgentStateInput struct {
@@ -277,18 +318,20 @@ func (s *Server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (UserAgentState, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := capCutoffs(ctx, tx, write.clearedBefore, write.readThrough); err != nil {
+			return err
+		}
+		return core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksAlone)
+	})
 	if err != nil {
 		return UserAgentState{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksAlone); err != nil {
-		return UserAgentState{}, err
-	}
 	announce, err := s.writeUserAgentStateIn(ctx, tx, actor, sessionID, write)
 	if err != nil {
 		return UserAgentState{}, err
@@ -315,7 +358,7 @@ func (s *Server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 }
 
 type userAgentStateWrite struct {
-	clearedBefore, readThrough *time.Time
+	clearedBefore, readThrough *string
 	readReplies                []string
 	pinned                     *bool
 }
@@ -325,12 +368,10 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 		return userAgentStateWrite{}, core.Errorf(apicode.InvalidState,
 			"cleared_before, read_through, read_replies or pinned is required")
 	}
-	clearedBefore, err := parseAgentStateCutoff(now, "cleared_before", input.ClearedBefore)
-	if err != nil {
+	if err := checkAgentStateCutoff(now, "cleared_before", input.ClearedBefore); err != nil {
 		return userAgentStateWrite{}, err
 	}
-	readThrough, err := parseAgentStateCutoff(now, "read_through", input.ReadThrough)
-	if err != nil {
+	if err := checkAgentStateCutoff(now, "read_through", input.ReadThrough); err != nil {
 		return userAgentStateWrite{}, err
 	}
 	readReplies := make([]string, 0, len(input.ReadReplies))
@@ -347,7 +388,7 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 		return userAgentStateWrite{}, core.Errorf(apicode.InvalidState,
 			"session id %q is not one Dispatch can route", sessionID)
 	}
-	return userAgentStateWrite{clearedBefore: clearedBefore, readThrough: readThrough, readReplies: readReplies, pinned: input.Pinned}, nil
+	return userAgentStateWrite{clearedBefore: input.ClearedBefore, readThrough: input.ReadThrough, readReplies: readReplies, pinned: input.Pinned}, nil
 }
 
 func requireMarkableAgent(ctx context.Context, q core.Queryer, sessionID string, readReplies []string) error {
@@ -362,7 +403,7 @@ func requireMarkableSession(ctx context.Context, q core.Queryer, sessionID strin
 	if !core.ViewerHidesRows(ctx) || core.CallerAtOwnSignIn(ctx) {
 		return nil
 	}
-	_, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathSession, core.StepPath{"session_id": sessionID}, viewer)
+	_, sees, err := core.ReadSightRow(ctx, q, routing.ProjectPathSession, core.StepPath{"session_id": sessionID}, viewer)
 	if err != nil || sees {
 		return err
 	}
@@ -376,7 +417,7 @@ func requireOwnReplies(ctx context.Context, q core.Queryer, sessionID string, re
 	}
 	defer core.AuthTimeOf(ctx).Span()()
 	statement, args := core.HeldStatement(ctx, foreignReplySQL(""),
-		foreignReplySQL(" and "+access.MessageClause("messages", "$3")), replies, sessionID)
+		foreignReplySQL(" and "+access.PostClause("comments", "$3")), replies, sessionID)
 	var foreign string
 	err := q.QueryRow(ctx, statement, args...).Scan(&foreign)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -397,7 +438,7 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if clearedBefore != nil {
 		if _, err := tx.Exec(ctx, `
 			insert into user_agent_state (login, session_id, cleared_before)
-			values ($1, $2, least($3::timestamptz, now()))
+			values ($1, $2, least($3::text::timestamptz, now()))
 			on conflict (login, session_id) do update set cleared_before = excluded.cleared_before
 		`, actor.ID, sessionID, *clearedBefore); err != nil {
 			return false, err
@@ -406,7 +447,7 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if readThrough != nil {
 		if _, err := tx.Exec(ctx, `
 			insert into user_agent_read (login, session_id, read_through)
-			values ($1, $2, least($3::timestamptz, now()))
+			values ($1, $2, least($3::text::timestamptz, now()))
 			on conflict (login, session_id) do update set
 				read_through = greatest(user_agent_read.read_through, excluded.read_through)
 		`, model.CanonicalLogin(actor.ID), sessionID, *readThrough); err != nil {
@@ -432,9 +473,9 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 			select $1, $2, wanted.id
 			from unnest($3::uuid[]) with ordinality as wanted(id, position)
 			where not exists (
-				select 1 from messages
+				select 1 from comments
 				join user_agent_read on user_agent_read.login = $1 and user_agent_read.session_id = $2
-				where messages.id = wanted.id and messages.created_at <= user_agent_read.read_through
+				where comments.id = wanted.id and comments.created_at <= user_agent_read.read_through
 			)
 			order by wanted.position
 			on conflict do nothing
@@ -445,9 +486,7 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		announce = announce || inserted.RowsAffected() > 0
 	}
 	if readThrough != nil {
-		if _, err := tx.Exec(ctx, pruneAgentReplies,
-			model.CanonicalLogin(actor.ID), []string{sessionID},
-		); err != nil {
+		if err := pruneAgentReplies(ctx, tx, model.CanonicalLogin(actor.ID), []string{sessionID}); err != nil {
 			return false, err
 		}
 	}
@@ -458,27 +497,39 @@ func foreignReplySQL(seen string) string {
 	return `
 		select wanted.id::text from unnest($1::uuid[]) as wanted(id)
 		where not exists (
-			select 1 from messages
-			where messages.id = wanted.id
-			  and messages.author->>'kind' = 'session' and messages.author->>'id' = $2` + seen + `
+			select 1 from comments
+			where comments.id = wanted.id
+			  and comments.author->>'kind' = 'session' and comments.author->>'id' = $2` + seen + `
 		)
 		limit 1`
 }
 
-const pruneAgentReplies = `
-	with locked as materialized (
-		select user_agent_reply_read.reply_id
-		from user_agent_reply_read, messages, user_agent_read
-		where user_agent_reply_read.login = $1 and user_agent_reply_read.session_id = any($2::text[])
-		  and user_agent_read.login = $1 and user_agent_read.session_id = user_agent_reply_read.session_id
-		  and messages.id = user_agent_reply_read.reply_id
-		  and messages.created_at <= user_agent_read.read_through
-		order by user_agent_reply_read.reply_id
-		for no key update of user_agent_reply_read
-	)
-	delete from user_agent_reply_read
-	using locked
-	where user_agent_reply_read.login = $1 and user_agent_reply_read.reply_id = locked.reply_id`
+const (
+	agentReplyIsCovered = `user_agent_reply_read.login = $1 and user_agent_reply_read.session_id = any($2::text[])
+		and user_agent_read.login = $1 and user_agent_read.session_id = user_agent_reply_read.session_id
+		and comments.id = user_agent_reply_read.reply_id
+		and comments.created_at <= user_agent_read.read_through`
+
+	lockCoveredAgentReplies = `
+	select 1 from user_agent_reply_read, comments, user_agent_read
+	where ` + agentReplyIsCovered + `
+	order by user_agent_reply_read.reply_id
+	for no key update of user_agent_reply_read`
+
+	deleteCoveredAgentReplies = `
+	delete from user_agent_reply_read using comments, user_agent_read
+	where ` + agentReplyIsCovered
+)
+
+func pruneAgentReplies(ctx context.Context, tx pgx.Tx, login string, sessions []string) error {
+	if _, err := store.LockRows(ctx, tx, lockCoveredAgentReplies, login, sessions); err != nil {
+		return fmt.Errorf("lock the agent replies the read marks cover: %w", err)
+	}
+	if _, err := tx.Exec(ctx, deleteCoveredAgentReplies, login, sessions); err != nil {
+		return fmt.Errorf("prune the agent replies the read marks cover: %w", err)
+	}
+	return nil
+}
 
 type UserAgentState struct {
 	ClearedBefore *string `json:"cleared_before,omitempty"`
@@ -493,7 +544,7 @@ var everyUserAgentStates, seenUserAgentStates = userAgentStatesQuery(""), userAg
 
 func userAgentStatesQuery(viewer string) string {
 	return `
-	with recursive` + core.UnreadDirectRepliesCTE(viewer) + `,
+	with` + core.UnreadDirectRepliesCTE(viewer) + `,
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
 	),

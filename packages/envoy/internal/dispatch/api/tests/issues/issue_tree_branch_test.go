@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
@@ -170,7 +171,7 @@ func TestTreeBranchPage(t *testing.T) {
 
 func TestEveryFormOfTheTreeOfNoIssueAnswersAsAHiddenIssuesDoes(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	before := time.Now().UTC().Format(threadpage.ActivityTime) + "," + uuid.NewString()
 	for _, query := range []url.Values{
@@ -192,7 +193,7 @@ func TestEveryFormOfTheTreeOfNoIssueAnswersAsAHiddenIssuesDoes(t *testing.T) {
 
 func TestTreeProjectionsAccess(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	handler := f.Rig.Handler
 	issuePath := "/api/v2/issues/" + f.Hidden.Issue
 	treePath := issuePath + "/tree"
@@ -397,7 +398,7 @@ func TestTreeEachSourceAnswersItsChildren(t *testing.T) {
 	for _, example := range []struct{ parent, id, kind string }{
 		{ref, ref + "#chosen", "block"},
 		{ask.ID, discussion.ID, "comment"},
-		{post.ID, reply.ID, "message"},
+		{post.ID, reply.ID, "comment"},
 	} {
 		got, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler,
 			"/api/v2/issues/"+issue+"/tree?branch="+url.QueryEscape(example.parent))
@@ -538,7 +539,7 @@ func TestTreeDocumentGrandchildrenResumeThroughTheEmittedCursor(t *testing.T) {
 	issue := apitest.CreateAtCutIssue(t, handler, "TRGC", "Document grandchildren", nil)
 	document := testserver.CreateIssueDocument(t, handler, issue, "notes.md", "The ordinary document.\n")
 	documentRef := apitest.QmArtifactRefKey(t, database, document.ID)
-	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", map[string]any{
 		"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "pre-mortem",
 	}, "alice")
 	apitest.RequireTaken(t, "invoke the ordinary document's lens", invoked, http.StatusCreated)
@@ -658,7 +659,7 @@ func TestTreeLongDocumentCheckpointResumesThroughRoute(t *testing.T) {
 			tailRef := apitest.QmArtifactRefKey(t, database, tail.ID)
 			var wantLenses []string
 			for range 51 {
-				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", map[string]any{
 					"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "trade-off",
 				}, "alice")
 				apitest.RequireTaken(t, "invoke a lens on the supported long document", created, http.StatusCreated)

@@ -34,8 +34,9 @@ import {
   type ReadHold,
 } from "../../api/query-client";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
+import { sendMade } from "../../lib/key-send";
 import { newSendKey } from "../../lib/send-key";
-import { sendMade } from "../shell/typing-hold";
+import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import {
   endedWithoutVerdict,
   refusedByDispatch,
@@ -46,21 +47,14 @@ import {
   type Unseen,
   unseenUnderANewKey,
 } from "./keyed-write";
+import { useCardReadHold } from "./read-hold";
 import { useStableMutationOptions } from "./stable-mutation-options";
+import { useWriteSelection, useWrites } from "./useWrites";
+import { endingLeftOpen } from "./write-entry";
 import type { WritePick } from "./write-groups";
-import {
-  endingLeftOpen,
-  isLive,
-  isRefused,
-  lastMadeOf,
-  plainWrite,
-  type RefusedWrite,
-  useWriteSelection,
-  useWrites,
-  type Write,
-  type WriteKind,
-  type Writes,
-} from "./write-store";
+import { plainWrite, type WriteKind } from "./write-kind";
+import { isLive, isRefused, lastMadeOf, type RefusedWrite, type Write } from "./write-rows";
+import type { Writes } from "./write-store";
 
 export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Omit<
   UseMutationOptions<TData | null, DefaultError, TVariables, TContext>,
@@ -578,6 +572,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   });
   const mutation = useMutation(mutationOptions);
   const { mutate: makePress, mutateAsync: makePressAsync } = mutation;
+  const readHeld = useCardReadHold();
   const noted = useCallback((press: Press<TVariables>): Press<TVariables> => {
     ownKeys.current.add(press.key);
     newestMade.current = press;
@@ -600,17 +595,21 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         UseMutateFunction<TData | null, DefaultError, TVariables, TContext>
       >
     ) => {
+      if (readHeld()) return;
       makePress(newPress(variables as TVariables), pressCallbacks(callbacks));
     },
-    [makePress, newPress]
+    [makePress, newPress, readHeld]
   );
   const mutateAsync = useCallback(
     (
       ...[variables, callbacks]: Parameters<
         UseMutateAsyncFunction<TData | null, DefaultError, TVariables, TContext>
       >
-    ) => makePressAsync(newPress(variables as TVariables), pressCallbacks(callbacks)),
-    [makePressAsync, newPress]
+    ) =>
+      readHeld()
+        ? Promise.reject(new Error(THREAD_UNREAD_REFUSAL))
+        : makePressAsync(newPress(variables as TVariables), pressCallbacks(callbacks)),
+    [makePressAsync, newPress, readHeld]
   );
   const stopped = useCallback(
     (wanted: (variables: TVariables) => boolean) =>
@@ -621,6 +620,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   );
   const pressAgain = useCallback(
     (before: FailedPress<TVariables>, callbacks?: WriteCallbacks<TData, TVariables, TContext>) => {
+      if (readHeld()) return;
       failed.current = failed.current.filter((each) => each !== before);
       const { ending, press } = before;
       setElsewhere((ended) => withoutPress(ended, press));
@@ -637,7 +637,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         pressCallbacks(callbacks)
       );
     },
-    [makePress, noted, writes]
+    [makePress, noted, readHeld, writes]
   );
   const again = useCallback(
     (press: KeyedPress<TVariables>) => {
@@ -655,8 +655,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       variables: TVariables,
       ending: Error | null | undefined,
       callbacks?: WriteCallbacks<TData, TVariables, TContext>
-    ) => makePress(newPress(variables, ending), pressCallbacks(callbacks)),
-    [makePress, newPress]
+    ) => {
+      if (!readHeld()) makePress(newPress(variables, ending), pressCallbacks(callbacks));
+    },
+    [makePress, newPress, readHeld]
   );
   const retryOf = useCallback(
     (

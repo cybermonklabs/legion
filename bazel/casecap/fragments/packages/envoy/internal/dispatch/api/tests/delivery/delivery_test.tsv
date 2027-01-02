@@ -1,7 +1,5 @@
 ["TestABurstCoalescesIntoOneRecompute"]	300
-["TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains"]	300
 ["TestAChangeAfterAReadsPositionRecomputesTheViewAgain"]	300
-["TestAChangeLogResetDuringAReadKeepsTheViewDirty"]	300
 ["TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun"]	300
 ["TestACommentOfAThreadInARetiredDocumentTakesAnEditAndWritesTheDocumentNothing"]	300
 ["TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes"]	300
@@ -19,8 +17,6 @@
 ["TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon"]	300
 ["TestAGenerationBelowTheNewestIsRefused"]	300
 ["TestAGraphCheckReadsTheCurrentDeployAsProductionDoes"]	300
-["TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook"]	300
-["TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock"]	300
 ["TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt"]	300
 ["TestALegionBoardsSnapshotAndDeltasLandOnItsGET"]	300
 ["TestALegionViewNamesItsProjectAndNothingElse"]	300
@@ -46,11 +42,10 @@
 ["TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSettle"]	300
 ["TestARepeatedDeployAsksGitHubNothing"]	300
 ["TestAReplyToAThreadInARetiredDocumentIsTakenAndWritesTheDocumentNothing"]	300
-["TestAResetChangeLogIsCaughtAndEveryViewRecomputed"]	300
 ["TestAResetEventLogIsCaughtAndEveryViewRecomputed"]	300
 ["TestARetiredDocumentsAddressResolvesToItsIssue"]	300
-["TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt"]	300
 ["TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing"]	300
+["TestARetryOfAnUrgentAttemptCarriesNoUrgency"]	300
 ["TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs"]	300
 ["TestARollbackRecordsADistinctDeploy"]	300
 ["TestASessionAcceptsAQueuedAttemptAsItsTurn"]	300
@@ -117,7 +112,6 @@
 ["TestMergeBotRankAnswersTheInputsCompareRankOrdersBy"]	300
 ["TestMergeBotShadowAStageDayIsNoPrintOnlyDay"]	300
 ["TestMergeBotStageAcceptanceRefusalStaysAReadinessReason"]	300
-["TestMergeBotStagingAndTreeChecksRefuseInvalidReads"]	300
 ["TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay"]	300
 ["TestMergeBotStagingRouteAnswersADayWithNoStagingWithAnEmptyList"]	300
 ["TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay"]	300
@@ -132,13 +126,10 @@
 ["TestMergeBotTellerGivesCancellationRetryTimeWithoutAHeadHold"]	300
 ["TestMergeBotTellerQuotesUntrustedEvidence"]	300
 ["TestMergeBotTellerRollsBackAQueuedCommentFailure"]	300
-["TestMergeBotTreeChecksRouteAnswersEachRowOfTheDay"]	300
-["TestMergeBotTreeChecksRouteDoesNotExposeDispatchIntent"]	300
 ["TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst"]	300
 ["TestMergeWindowDecisionsRouteRefusesAsTheMergeBotDayReads"]	300
 ["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]	300
 ["TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson"]	300
-["TestResumeFromBeforeTheKeptDayGetsASnapshot"]	300
 ["TestResumeWithRevsGetsOnlyWhatChanged"]	300
 ["TestRetireDocument"]	300
 ["TestSettlingAnIssuesDocumentsSettlesARetiredOneWithNoErrorAndNoVersion"]	300
@@ -152,7 +143,6 @@
 ["TestTheDeployRoutesRecordAndReadEachProgram"]	300
 ["TestTheForwardMergeReadAnswersFromTheConflictWorker"]	300
 ["TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase"]	300
-["TestTheHubDrainsBeforeItReadsTheLog"]	300
 ["TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
 ["TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMaySee"]	300

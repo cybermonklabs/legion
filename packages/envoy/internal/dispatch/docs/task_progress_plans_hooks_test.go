@@ -68,8 +68,8 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		_, logger := testLogger(slog.LevelInfo)
 		service := New(Deps{
 			Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake,
-			NoCompactionQueue: true,
 		})
+		service.ShutCompactionQueueForTest()
 		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		waits := make(chan loopWait, 64)
 		service.taskProgressTest = &taskProgressTest{bounds: bounds, taskProgressSeams: taskProgressSeams{waiting: recordWaits(service, waits)}}

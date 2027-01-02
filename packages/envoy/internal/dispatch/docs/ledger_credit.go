@@ -25,19 +25,38 @@ func (l *Ledger) queuedOwedRows(rooms []string, lastActor *model.Actor, setLastA
 	}
 }
 
-func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Actor) {
+type queuedAskAuthor struct {
+	actor    model.Actor
+	replaces bool
+}
+
+func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Actor, replaces bool) {
 	if l.askAuthors == nil {
-		l.askAuthors = make(map[string]map[string]model.Actor, 1)
+		l.askAuthors = make(map[string]map[string]queuedAskAuthor, 1)
 	}
 	queued := l.askAuthors[artifactID]
 	if queued == nil {
-		queued = make(map[string]model.Actor, len(authors))
+		queued = make(map[string]queuedAskAuthor, len(authors))
 		l.askAuthors[artifactID] = queued
 	}
 	for block, actor := range authors {
-		if _, recorded := queued[block]; !recorded {
-			queued[block] = actor
+		if _, recorded := queued[block]; replaces || !recorded {
+			queued[block] = queuedAskAuthor{actor: actor, replaces: replaces}
 		}
+	}
+}
+
+func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
+	if l.owedAuthors == nil {
+		l.owedAuthors = make(map[string]map[string]model.Actor, 1)
+	}
+	owed := l.owedAuthors[artifactID]
+	if owed == nil {
+		owed = make(map[string]model.Actor, len(authors))
+		l.owedAuthors[artifactID] = owed
+	}
+	for _, author := range authors {
+		mergeAuthor(owed, author.actor)
 	}
 }
 
@@ -71,7 +90,22 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 		if err := recordLatestEditSource(ctx, l.tx, artifactID, write.actor); err != nil {
 			return err
 		}
-		if err := recordAskAuthors(ctx, l.tx, artifactID, writtenAskAuthors(write)); err != nil {
+		kept := writtenAskAuthors(write)
+		anew := make(map[string]model.Actor, len(write.newAskBlockIDs))
+		for id := range write.newAskBlockIDs {
+			if author, written := kept[id]; written {
+				anew[id] = author
+				delete(kept, id)
+			}
+		}
+		var plan appendPlan
+		if err := queueAskAuthors(ctx, l.tx, &plan, artifactID, kept, false); err != nil {
+			return err
+		}
+		if err := queueAskAuthors(ctx, l.tx, &plan, artifactID, anew, true); err != nil {
+			return err
+		}
+		if err := plan.send(ctx, l.tx); err != nil {
 			return err
 		}
 	}

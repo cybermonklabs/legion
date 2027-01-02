@@ -5,7 +5,6 @@ package api
 import (
 	"context"
 	apicontext "context"
-	"encoding/json"
 	"net/http"
 	apihttp "net/http"
 	"time"
@@ -26,9 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
@@ -55,12 +56,14 @@ func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanou
 
 var OpenAPIDocumentForForTest = openAPIDocumentFor
 
-type RequestPartForTest = core.RequestPart
-
 func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
 
 func RouteLayerWrapForTest(v *routeLayer) func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc {
 	return v.wrap
+}
+
+var ServerAdmitsDirectPostReadForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request) bool {
+	return (&conversations.Server{Server: s.Server}).AdmitsDirectPostRead(arg0, arg1)
 }
 
 var ServerAsOfGateForTest = (*server).asOfGate
@@ -69,9 +72,7 @@ var ServerAskRewriteRefusalForTest = func(s *server, err error) string { return 
 
 var ServerBearerSessionActorForTest = (*server).BearerSessionActor
 
-var ServerCallerPrincipalForTest = func(s *server, arg0 *apihttp.Request) (string, error) {
-	return (&conversations.Server{Server: s.Server}).CallerPrincipal(arg0)
-}
+var ServerCallerPrincipalForTest = (*server).CallerPrincipal
 
 func ServerCallerProjectFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
 	return func(r *http.Request) (string, bool, error) {
@@ -104,6 +105,10 @@ var ServerGateDelegatedWriteForTest = func(s *server, route apicore.ApiRoute, de
 	return usecases.Of(s.Server).GateDelegatedWrite(route, decoder, next)
 }
 
+var ServerGateDeliveryAnswerForTest = func(s *server, arg0 apicore.ApiRoute, arg1 apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return (&conversations.Server{Server: s.Server}).GateDeliveryAnswer(arg0, arg1)
+}
+
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
 
 func ServerGoingRunEventsForTest(v *server) *core.GoingRunEventSignal { return v.GoingRunEvents }
@@ -118,8 +123,16 @@ var ServerIssueEventBasisForTest = func(s *server, arg0 apicontext.Context, arg1
 	return (&apiissues.Server{Server: s.Server}).IssueEventBasis(arg0, arg1, arg2)
 }
 
+var ServerJudgeDeliveryAnswerForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, arg2 apicore.RuleCaller, arg3 *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
+	return (&conversations.Server{Server: s.Server}).JudgeDeliveryAnswer(arg0, arg1, arg2, arg3, arg4)
+}
+
 var ServerJudgeSightForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
 	return usecases.Of(s.Server).JudgeSight(ctx, q, caller, step, arg4)
+}
+
+var ServerJudgeStepTargetsForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
+	return usecases.Of(s.Server).JudgeStepTargets(ctx, q, caller, step, arg4)
 }
 
 var ServerKeptRoleHolderForTest = func(s *server, arg0 apicontext.Context, arg1 string) (conversations.KeptRoleReplier, error) {
@@ -130,16 +143,22 @@ var ServerKeyLeaseForTest = func(s *server) time.Duration { return apirequestkit
 
 var ServerLateBodyAskForTest = func(s *server, r *apihttp.Request) func() error { return apirequestkit.Of(s.Server).LateBodyAsk(r) }
 
-var ServerLookUpRoleHolderReplyForTest = func(s *server, arg0 apicontext.Context, arg1 string, arg2 *string, arg3 model.Actor, arg4 string) (conversations.RoleHolderReply, error) {
-	return (&conversations.Server{Server: s.Server}).LookUpRoleHolderReply(arg0, arg1, arg2, arg3, arg4)
+func ServerListAgentCommentsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return (&conversations.Server{Server: v.Server}).ListAgentComments
 }
+
+func ServerListAgentMessagesFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return (&conversations.Server{Server: v.Server}).ListAgentMessages
+}
+
+var ServerLookUpRoleHolderReplyForTest = (*server).LookUpRoleHolderReply
 
 var ServerModelAidRecordForTest = func(s *server, aid string, run string, started time.Time, calls []reviewer.Call) modelrun.Record {
 	return conversationkit.Of(s.Server).ModelAidRecord(aid, run, started, calls)
 }
 
-var ServerQueueForUnknownSessionForTest = func(s *server, arg0 apicontext.Context, arg1 model.Message, arg2 conversations.PendingMessageDelivery, arg3 string, arg4 contracts.ExpectsReply, arg5 string, arg6 time.Time) (conversations.SendOutcome, error) {
-	return (&conversations.Server{Server: s.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
+var ServerQueueForUnknownSessionForTest = func(s *server, arg0 apicontext.Context, arg1 conversations.QueuedSend, arg2 string, arg3 contracts.ExpectsReply, arg4 string, arg5 time.Time) (conversations.SendOutcome, error) {
+	return (&conversations.Server{Server: s.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4, arg5)
 }
 
 var ServerReadIssuePartsForTest = func(s *server, arg0 apicontext.Context, arg1 model.Actor, arg2 string, arg3 apiissues.IssueReadParts) (apiissues.IssueRead, error) {
@@ -148,9 +167,7 @@ var ServerReadIssuePartsForTest = func(s *server, arg0 apicontext.Context, arg1 
 
 var ServerRefuseKeyedForTest = (*server).RefuseKeyed
 
-var ServerRefuseOwnerlessCommentAfterDecoderForTest = (*server).refuseOwnerlessCommentAfterDecoder
-
-var ServerRefuseStatusChangeKeyForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request, arg2 error, arg3 json.RawMessage) {
+var ServerRefuseStatusChangeKeyForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request, arg2 error, arg3 *apicore.StatusChangeRecovery) {
 	(&apiissues.Server{Server: s.Server}).RefuseStatusChangeKey(arg0, arg1, arg2, arg3)
 }
 
@@ -158,15 +175,15 @@ var ServerRefusesSessionOtherThanProvedForTest = func(s *server, w apihttp.Respo
 	return apirequestkit.Of(s.Server).RefusesSessionOtherThanProved(w, r, method, pattern, addressed)
 }
 
-var ServerRequireCIAbsenceForTest = func(s *server, arg0 apicontext.Context, arg1 apiissues.ResolvedCheck, arg2 checkkit.CheckStateSubject) error {
-	return (&apiissues.Server{Server: s.Server}).RequireCIAbsence(arg0, arg1, arg2)
+var ServerRequireCIAbsenceForTest = func(s *server, arg0 apicontext.Context, arg1 results.ResolvedCheck, arg2 checkkit.CheckStateSubject) error {
+	return results.Of(s.Server).RequireCIAbsence(arg0, arg1, arg2)
 }
 
 var ServerResolveIDPrefixesForTest = func(s *server, route apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
-	return apirequestkit.Of(s.Server).ResolveIDPrefixes(route, handler)
+	return usecases.Of(s.Server).ResolveIDPrefixes(route, handler)
 }
 
-var ServerResolverOfForTest = func(s *server, of apicore.ProjectPathForAPI) (apicore.ProjectResolver, bool) {
+var ServerResolverOfForTest = func(s *server, of routing.ProjectPath) (apicore.ProjectResolver, bool) {
 	return usecases.Of(s.Server).ResolverOf(of)
 }
 
@@ -196,10 +213,6 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 
 var ServerSocketCheckRefusalForTest = func(s *server, arg0 *apihttp.Request, arg1 error) error {
 	return (&apiaccess.Server{Server: s.Server}).SocketCheckRefusal(arg0, arg1)
-}
-
-var ServerStatusChangeKeyedRouteForTest = func(s *server) apicore.KeyedRoute {
-	return (&apiissues.Server{Server: s.Server}).StatusChangeKeyedRoute()
 }
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }

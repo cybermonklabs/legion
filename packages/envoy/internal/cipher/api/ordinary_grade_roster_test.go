@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -105,7 +106,7 @@ func newRosterFixture(t *testing.T, configure func(*OrdinaryGradeSources)) *rost
 		}
 		return signed
 	}
-	transport := ordinaryGradeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		f.mu.Lock()
 		f.calls = append(f.calls, req.URL.RequestURI())
 		f.inFlight++

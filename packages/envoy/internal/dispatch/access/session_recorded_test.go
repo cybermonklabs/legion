@@ -69,7 +69,7 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 	if err := storetest.MigrateThrough(ctx, database, historicalSessionRows); err != nil {
 		t.Fatalf("make the rows of the other listed sessions: %v", err)
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateOlderEvents(ctx, database); err != nil {
 		t.Fatalf("apply the later migrations: %v", err)
 	}
 	exec(`update key_fill_control set paused = false`)
@@ -160,9 +160,87 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 	want("after a use", inside, with(byNobody, byPerson, inPublic, inPrivate, withLostList, byOutsider, byTwo)...)
 
 	outOfSight, err := CopiesOutOfSight(ctx, database.Pool, []SessionCopy{
-		{byOutsider, "PRIV"}, {byOutsider, "PUB"}, {withLostList, "PRIV"}, {byTwo, "PRIV"}, {byPerson, "PRIV"}, {byNobody, "PRIV"},
+		{Session: byOutsider, Project: "PRIV"}, {Session: byOutsider, Project: "PUB"}, {Session: withLostList, Project: "PRIV"},
+		{Session: byTwo, Project: "PRIV"}, {Session: byPerson, Project: "PRIV"}, {Session: byNobody, Project: "PRIV"},
 	})
-	if want := map[SessionCopy]bool{{byOutsider, "PRIV"}: true, {withLostList, "PRIV"}: true}; err != nil || !maps.Equal(outOfSight, want) {
-		t.Errorf("after a use, the copies whose agent's person may not see the project are %v (%v), want %v", outOfSight, err, want)
+	unseen := map[SessionCopy]bool{{Session: byOutsider, Project: "PRIV"}: true, {Session: withLostList, Project: "PRIV"}: true}
+	if err != nil || !maps.Equal(outOfSight, unseen) {
+		t.Errorf("after a use, the copies whose agent's person may not see the project are %v (%v), want %v", outOfSight, err, unseen)
 	}
+}
+
+// TestALimitedMemberReadsWholeOnlyAnAgentThatTheyAloneUsed records who used an agent as the server does. A token that Dispatch
+// made names its agent and ties nobody to it. The function that takes its reader from the transaction gives the same answers.
+func TestALimitedMemberReadsWholeOnlyAnAgentThatTheyAloneUsed(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into session_projects_filled default values;
+		insert into agent_sessions (id, person, seen_before) values ('used before its row', '`+bob+`', true);
+		insert into session_owners (session_id, login) values ('used before its row', '`+bob+`'), ('without a row', '`+bob+`')`); err != nil {
+		t.Fatalf("seed the agents of older releases: %v", err)
+	}
+	viewer, err := Resolve(ctx, database.Pool, cookie(bob))
+	if err != nil || viewer.Open || len(viewer.Sees) == 0 {
+		t.Fatalf("bob resolves as %+v (%v), want a limited member with a project", viewer, err)
+	}
+	seen, unseen := viewer.Sees[0], "PUB"
+	if slices.Contains(viewer.Sees, unseen) {
+		t.Fatalf("bob sees %s, want a project that he does not see", unseen)
+	}
+	by := func(person string, projects ...string) store.SessionUse {
+		return store.SessionUse{Person: person, Projects: projects}
+	}
+	want := map[string]bool{"used before its row": false, "without a row": false}
+	for _, agent := range []struct {
+		name  string
+		uses  []store.SessionUse
+		ties  []string
+		reads bool
+	}{
+		{"with a token that Dispatch made", []store.SessionUse{by(bob, seen)}, nil, false},
+		{"with a token of the sign-in service", []store.SessionUse{by(bob, seen)}, []string{bob}, true},
+		{"used by a colleague too", []store.SessionUse{by(bob, seen), by(alice, seen)}, []string{bob}, false},
+		{"with a token that named another project", []store.SessionUse{by(bob, seen, unseen)}, []string{bob}, false},
+		{"that a colleague used first", []store.SessionUse{by(alice, seen), by(bob, seen)}, []string{bob}, false},
+	} {
+		for _, use := range agent.uses {
+			use.Session = agent.name
+			if _, err := store.RecordSessionUse(ctx, database.Pool, use); err != nil {
+				t.Fatalf("%s: record a use: %v", agent.name, err)
+			}
+		}
+		for _, login := range agent.ties {
+			if _, err := database.Pool.Exec(ctx, `insert into session_owners (session_id, login) values ($1, $2)`, agent.name, login); err != nil {
+				t.Fatalf("%s: tie it to %s: %v", agent.name, login, err)
+			}
+		}
+		want[agent.name] = agent.reads
+	}
+	read := func(what string) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if err := store.SetViewer(ctx, tx, store.Viewer{Person: viewer.Person, Sees: viewer.Sees}); err != nil {
+				return err
+			}
+			for name, reads := range want {
+				var byArgument, byTransaction bool
+				if err := tx.QueryRow(ctx, `select `+SessionContentClause("$2", "$1")+`, public.dispatch_session_content_visible($2)`, viewerArg(t, viewer), name).Scan(&byArgument, &byTransaction); err != nil {
+					return err
+				}
+				if byArgument != reads || byTransaction != reads {
+					t.Errorf("%s: an agent %s: bob reads it whole: %t, and by the transaction's reader %t, want %t", what, name, byArgument, byTransaction, reads)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	read("with PRIV private")
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
+		t.Fatalf("make every project public: %v", err)
+	}
+	read("with every project public")
 }

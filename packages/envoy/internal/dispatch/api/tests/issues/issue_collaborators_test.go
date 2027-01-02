@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +27,7 @@ import (
 )
 
 type collaboratorsAnswer struct {
-	issues.IssueCollaboratorsForTest
+	nodes.IssueCollaboratorsForTest
 }
 
 func (a collaboratorsAnswer) person(t *testing.T, login string) (reasons []string, lastAt *string) {
@@ -81,18 +82,18 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 		IssueKey       string `json:"issue_key"`
 		LegionRegistry string `json:"legion_registry"`
 		Items          []struct {
-			issues.CollaboratorAgent
+			nodes.CollaboratorAgent
 			Login string `json:"login"`
 		} `json:"items"`
 	}](t, response)
 	if read.IssueKey != key {
 		t.Fatalf("collaborators issue_key = %q, want %q", read.IssueKey, key)
 	}
-	answer := collaboratorsAnswer{issues.IssueCollaboratorsForTest{IssueKey: read.IssueKey, LegionRegistry: read.LegionRegistry}}
+	answer := collaboratorsAnswer{nodes.IssueCollaboratorsForTest{IssueKey: read.IssueKey, LegionRegistry: read.LegionRegistry}}
 	for _, row := range read.Items {
 		switch row.Kind {
 		case "user":
-			answer.People = append(answer.People, issues.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
+			answer.People = append(answer.People, nodes.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
 		case "session":
 			answer.Agents = append(answer.Agents, row.CollaboratorAgent)
 		default:
@@ -498,7 +499,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		apitest.InsertEventAt(t, database, key, "issue.role_holders_changed", daemon,
 			model.IssueRoleHoldersChangedEventPayload{Key: key, Holders: []model.IssueRoleHolderRecord{b}, PreviousHolders: []model.IssueRoleHolderRecord{a}}, t2.Add(time.Millisecond))
 		if _, err := database.Pool.Exec(context.Background(), `
-			insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
+			insert into issue_role_session_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 		`, key, b.Role, b.Session, b.RecordedAt); err != nil {
 			t.Fatalf("store %s's implementer ses-b: %v", key, err)
 		}

@@ -12,35 +12,20 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
-var typesReached sync.Map
-
-func typesReachedFrom(body reflect.Type) map[reflect.Type]bool {
-	if known, held := typesReached.Load(body); held {
-		return known.(map[reflect.Type]bool)
-	}
-	reached := map[reflect.Type]bool{}
-	openAPIReach(body, reached, nil)
-	typesReached.Store(body, reached)
-	return reached
-}
-
 func answersAny(route core.ApiRoute, types ...reflect.Type) bool {
 	shape := route.ShapeForAPI()
-	for _, answer := range append([]core.RouteAnswer{{Body: shape.Response}}, shape.Also...) {
+	for _, answer := range append([]routing.StatusBody{{Body: shape.Response}}, shape.Also...) {
 		if answer.Body == nil {
 			continue
 		}
@@ -53,8 +38,8 @@ func answersAny(route core.ApiRoute, types ...reflect.Type) bool {
 }
 
 func answersDeliveries(route core.ApiRoute) bool {
-	return answersAny(route, reflect.TypeFor[model.CommentDelivery](), reflect.TypeFor[model.MessageDelivery](),
-		reflect.TypeFor[conversations.AcceptedDelivery](), reflect.TypeFor[model.Mention]())
+	return answersAny(route, reflect.TypeFor[model.CommentDelivery](), reflect.TypeFor[core.AcceptedCommentDelivery](),
+		reflect.TypeFor[model.MessageDelivery](), reflect.TypeFor[core.AcceptedDelivery](), reflect.TypeFor[model.Mention]())
 }
 
 func (s *server) hidesRows(ctx context.Context) bool {
@@ -204,16 +189,8 @@ func readMessageTargets(ctx context.Context, q core.Queryer, readers []model.Vie
 	if len(messages) == 0 {
 		return nil
 	}
-	rows, err := q.Query(ctx, `select id::text, coalesce(target, '') from messages where id = any($1::text[]::uuid[])`, messages)
+	targets, err := core.MessageMentions(ctx, q, messages)
 	if err != nil {
-		return fmt.Errorf("read the targets of messages: %w", err)
-	}
-	targets := map[string]string{}
-	var message, target string
-	if _, err := pgx.ForEachRow(rows, []any{&message, &target}, func() error {
-		targets[message] = target
-		return nil
-	}); err != nil {
 		return fmt.Errorf("read the targets of messages: %w", err)
 	}
 	for index := range attempts {

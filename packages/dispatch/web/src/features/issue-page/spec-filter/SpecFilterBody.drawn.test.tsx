@@ -1,4 +1,15 @@
 import { beforeAll, expect, type Mock, mock, spyOn, test } from "bun:test";
+import type {
+  Actor,
+  CheckBlock,
+  Decision,
+  DecisionLink,
+  IssueCheckResults,
+  IssueCoverage,
+  IssueDecisions,
+  IssueDetails,
+} from "@legion/contracts";
+import { shortDay } from "@legion/design/forms";
 import { EditorState, EditorView, Schema } from "@legion/proof-editor/testing";
 import {
   onlineManager,
@@ -11,7 +22,6 @@ import { act, type RenderResult, render, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation } from "react-router-dom";
-
 import { codeHighlightsSettled } from "../../../__tests__/code-highlights";
 import { type HeldNotifications, holdNotifications } from "../../../__tests__/commits";
 import { displayTree } from "../../../__tests__/display-trees";
@@ -26,17 +36,9 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
-import type {
-  Actor,
-  CheckBlock,
-  Decision,
-  DecisionLink,
-  IssueCheckResults,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-} from "../../../api/types";
+import { KeymapProvider } from "../../../components/KeymapProvider";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
+import { useKeymapScope } from "../../../hooks/keymap";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -47,8 +49,6 @@ import {
   ReferenceNamesProvider,
   usePublishReferenceNames,
 } from "../../refs/reference-names";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { useKeymapScope } from "../../shell/keymap";
 import { measureNearWords } from "../clamp-fixtures";
 import { artifact, issueTree, node, openAsk, READER } from "../decisions-filter/decisions-fixtures";
 import { conversationPath } from "../decisions-filter/decisions-parts";
@@ -58,7 +58,7 @@ import type { BriefCounts } from "../IssueThreeThings";
 import type { OutlineRequest } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
-import { shortDay } from "../node-time";
+import { NoTooltips } from "../NoTooltips";
 import { TWO_THREADS } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
 import { AUTHOR_TEXT_ATTRIBUTE, KEY_REPORTS } from "../page-structure";
@@ -78,7 +78,7 @@ import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
 import { NO_FAILED_READS } from "../tree-read-state";
-import { issueCommentsQuery, issueMessagesQuery, treeDocumentIds } from "../useIssueTree";
+import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
 import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
@@ -321,7 +321,7 @@ function drawBody(
       </ReferenceNamesProvider>
     </QueryClientProvider>
   );
-  const view = render(page(true));
+  const view = render(page(true), { wrapper: NoTooltips });
   return {
     client,
     read,
@@ -952,7 +952,6 @@ function holdTreeReads(client: QueryClient): void {
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
 }
 
 test("a failed names read says so in its own line, after the view's own, and its Retry asks the names again", async () => {

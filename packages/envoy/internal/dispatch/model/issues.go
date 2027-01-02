@@ -102,7 +102,7 @@ const (
 // read response rather than in it. Every field is null for an issue with no route; RouteHolder
 // names the session when RouteStatus is RouteLive or RouteHolderUnresponsive - the route reaches
 // that session either way - and RouteStatusReason says why only when RouteStatus is RouteUnknown.
-// To a reader who may not see that session, RouteStatus is RouteNoHolder.
+// To a reader who may not see that session or the project of the role, RouteStatus is RouteNoHolder.
 type IssueRouteReach struct {
 	RouteStatus       *string `json:"route_status"`
 	RouteHolder       *string `json:"route_holder"`
@@ -114,10 +114,10 @@ type IssueRouteReach struct {
 // creating transaction, so `issue.created` names the nodes that body cited.
 //
 // issue.created, issue.updated and issue.closed also say what the write changed, read in its own
-// transaction: Changed names each field whose value the write moved, as api's issueChangedFields
+// transaction: Changed names each field whose value the write moved, as api's IssueChangedFields
 // names them (for issue.created every field the new issue holds a value in), Ancestors the
 // issue's parent chain, parent first up to the root ([] for a root), and ThreadLogins, only when
-// the status or the assignee moved, whose Inbox rows the write can move (api/issue_patch.go): for
+// the status or the assignee moved, whose Inbox rows the write can move (issuekit's queueChange): for
 // a close or a reopen every login with a Replies row on one of the issue's open asks, read by the
 // event's own insert, after the ask writes the transaction queued before it
 // (events.IssueLoginsOf), for an assignee move the assignee the issue was taken from and the
@@ -214,7 +214,7 @@ func (p IssueEventPayload) WithRankRevision(revision *int64) any {
 }
 
 // WithOwnerClosedAt is the payload carrying closedAt as the issue's closed_at. A close stamps the
-// row's closed_at again after it read the row back (api/issue_patch.go), so the append of its
+// row's closed_at again after it read the row back (issuekit's queueChange), so the append of its
 // issue.closed takes closed_at from the row, as it takes last_seq (events.Broker.QueueAppend), and
 // the payload records the stamp that the row keeps.
 func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {
@@ -262,8 +262,9 @@ func IsIssueStatus(status string) bool {
 }
 
 // RoleRoutePattern and SessionRoutePattern are the two forms of an issue's delivery route, each
-// with its name or id as the one group: the one text of the rule that ParseRoute compiles and that
-// SQL reads with `substring(route from <pattern>)`.
+// with its name or id as the one group. ParseRoute compiles them, and SQL reads them with
+// `substring(route from <pattern>)`. The database's trigger issues_route_parses holds a copy of both,
+// so a change here needs a migration that changes the trigger too.
 const (
 	RoleRoutePattern    = `^role:([a-z0-9-]+)$`
 	SessionRoutePattern = `^session:([A-Za-z0-9_-]+)$`

@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test";
 
-import type { SearchOwner, SearchResult } from "../../api/types";
+import type { SearchOwner, SearchResult } from "@legion/contracts/dispatch-api-v2";
 import {
   firstHighlightTerm,
   groupResults,
   kindLabel,
   optionId,
   searchResultProse,
-  stepActive,
 } from "./search-model";
 
 type IssueOwner = SearchOwner & { kind: "issue" };
@@ -55,12 +54,6 @@ test("uses the first positive websearch term for document highlighting", () => {
   expect(firstHighlightTerm('"merge queue" -daemon')).toBe("merge");
   expect(firstHighlightTerm("-daemon OR astrolabe")).toBe("astrolabe");
   expect(firstHighlightTerm("-only")).toBeUndefined();
-});
-
-test("wraps active result navigation at either end of the result list", () => {
-  expect(stepActive(0, -1, 3)).toBe(2);
-  expect(stepActive(2, 1, 3)).toBe(0);
-  expect(stepActive(0, 1, 0)).toBe(0);
 });
 
 test("labels result kinds and creates stable option IDs", () => {

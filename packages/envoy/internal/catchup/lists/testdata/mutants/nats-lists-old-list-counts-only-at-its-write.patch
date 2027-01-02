@@ -4,11 +4,11 @@
 # must fail: TestAnOldListThatCouldNotBeRenewedIsCounted/a_log_that_does_not_even_tell_its_state
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -62,7 +62,6 @@
- 	if due || held.Writing != nil {
- 		state, err := k.settle(ctx, session, c)
- 		if err != nil {
--			k.countOld(ctx, c, session, facts, err)
- 			return c.took, err
- 		}
- 		if state.Newest == nil || state.Newest.Kind != "list" {
+@@ -95,7 +95,6 @@
+ 	}
+ 	state, err := k.settle(ctx, session, c)
+ 	if err != nil {
+-		k.countOld(ctx, c, session, due, err)
+ 		return "", err
+ 	}
+ 	switch {

@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -54,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
@@ -91,7 +91,7 @@ func TestResolveBootConfigRunsAllWithNoRolesAndRefusesAnUnknownWord(t *testing.T
 	if unset.Roles != roles.All || !reflect.DeepEqual(unset, all) {
 		t.Errorf("unset roles = %v, explicit all = %v, want identical boot configs with all roles", unset.Roles, all.Roles)
 	}
-	if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms"}); boot.Roles != roles.Of(roles.API, roles.Rooms) {
+	if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms"}); boot.Roles != rolestest.Of(roles.API, roles.Rooms) {
 		t.Errorf("DISPATCH_ROLES=api,rooms: roles = %v", boot.Roles)
 	}
 	refusedWith(t, map[string]string{"DISPATCH_ROLES": "web"}, `DISPATCH_ROLES: unknown role "web"`)
@@ -662,7 +662,7 @@ func TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase(t *testing.T) {
 			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
 				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
 				"DISPATCH_GITHUB_API_BASE": base,
-			}), &out)
+			}), &out, nil)
 			if code != 2 || !strings.HasPrefix(out.String(), "redeliver-webhooks: DISPATCH_GITHUB_API_BASE cannot be read: ") {
 				t.Fatalf("redeliverWebhooks = %d, %q; want 2 and the refusal by DISPATCH_GITHUB_API_BASE", code, out.String())
 			}
@@ -1745,8 +1745,6 @@ const lazyTemplatesEnv = "DISPATCH_TEST_LAZY_TEMPLATES"
 
 var dispatchTestParallelism = 8
 
-var stopFailoverBroker func() error
-
 var twoBuildCLIDir string
 
 const serverTag = "testhooks"
@@ -1784,21 +1782,17 @@ func TestMain(m *testing.M) {
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
-				return testwait.Run(m)
+				templatesFailed := makeReleaseOneTemplates(m)
+				if code := testwait.Run(m); code != 0 || !templatesFailed {
+					return code
+				}
+				return 1
 			}, !lazy, filled...)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "remove the newer build's overlay: %v\n", err)
-				if code == 0 {
-					code = 1
-				}
-			}
-		}
-		if stopFailoverBroker != nil {
-			if err := stopFailoverBroker(); err != nil {
-				fmt.Fprintf(os.Stderr, "stop the failover drill's broker server and remove its directory: %v\n", err)
 				if code == 0 {
 					code = 1
 				}
@@ -1836,29 +1830,6 @@ func dispatchCopyRefusal() error {
 	return nil
 }
 
-func TestWriteBlockIDBackfillReportKeepsDocumentStatus(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		label, detail string
-		report        docs.BlockIDBackfill
-		success       bool
-	}{
-		{"skipped", "service stopping", docs.BlockIDBackfill{ArtifactID: "artifact-1", Skipped: "service stopping"}, true},
-		{"error", "persist update", docs.BlockIDBackfill{ArtifactID: "artifact-2", Err: errors.New("persist update")}, false},
-	} {
-		t.Run(row.label, func(t *testing.T) {
-			var out bytes.Buffer
-			if got := writeBlockIDBackfillReport(&out, row.report); got != row.success {
-				t.Errorf("report success = %t, want %t", got, row.success)
-			}
-			fields := strings.Fields(out.String())
-			if len(fields) < 3 || fields[0] != row.report.ArtifactID || fields[1] != row.label || !strings.Contains(out.String(), row.detail) {
-				t.Errorf("report = %q, want %s marked %s with reason %q", out.String(), row.report.ArtifactID, row.label, row.detail)
-			}
-		})
-	}
-}
-
 func requireReportCounts(t *testing.T, output string, want map[string]int) {
 	t.Helper()
 	got := map[string]int{}
@@ -1879,13 +1850,6 @@ func requireReportCounts(t *testing.T, output string, want map[string]int) {
 	if !maps.Equal(got, want) {
 		t.Errorf("report counts = %v, want %v", got, want)
 	}
-}
-
-func TestWriteAnchorBlockBackfillReport(t *testing.T) {
-	t.Parallel()
-	var output bytes.Buffer
-	writeAnchorBlockBackfillReport(&output, docs.AnchorBlockBackfill{Comments: 3, Skipped: 1})
-	requireReportCounts(t, output.String(), map[string]int{"comments": 3, "skipped": 1})
 }
 
 func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
@@ -1937,21 +1901,21 @@ func TestVersionsSubcommandExitCodes(t *testing.T) {
 	if code := versions(ctx, url, &out, &errOut); code != 0 || !strings.HasSuffix(strings.TrimSpace(out.String()), "versions: ok") {
 		t.Fatalf("control, a migrated database: exit %d, stderr %q, stdout:\n%s", code, errOut.String(), out.String())
 	}
-	if _, err := database.Pool.Exec(ctx, "update schema_migrations set name = '0001_another_branch.up.sql' where version = 1"); err != nil {
-		t.Fatalf("record another file under version 1: %v", err)
+	if _, err := database.Pool.Exec(ctx, "update schema_migrations set name = '20261223213700_another_branch.up.sql' where version = 20261223213700"); err != nil {
+		t.Fatalf("record another file under version 20261223213700: %v", err)
 	}
 	out.Reset()
-	if code := versions(ctx, url, &out, &errOut); code != 1 || !strings.Contains(out.String(), "versions: REFUSED version 1 is recorded as 0001_another_branch.up.sql") {
-		t.Errorf("another file under version 1: exit %d, stdout:\n%s", code, out.String())
+	if code := versions(ctx, url, &out, &errOut); code != 1 || !strings.Contains(out.String(), "versions: REFUSED version 20261223213700 is recorded as 20261223213700_another_branch.up.sql") {
+		t.Errorf("another file under version 20261223213700: exit %d, stdout:\n%s", code, out.String())
 	}
 }
 
 func TestWriteRebuildRefsReport(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	writeRebuildRefsReport(&output, refs.Rebuild{Documents: 4, Asks: 3, Comments: 2, Messages: 1, Orphans: 5, Edges: 9, BlocksOwed: 4, ItemsOwed: 6})
+	writeRebuildRefsReport(&output, refs.Rebuild{Documents: 4, Asks: 3, Comments: 2, Orphans: 5, Edges: 9, BlocksOwed: 4, ItemsOwed: 6})
 	requireReportCounts(t, output.String(), map[string]int{
-		"documents": 4, "asks": 3, "comments": 2, "messages": 1, "orphans": 5, "edges": 9,
+		"documents": 4, "asks": 3, "comments": 2, "orphans": 5, "edges": 9,
 		"blocks_owed": 4, "items_owed": 6,
 	})
 }

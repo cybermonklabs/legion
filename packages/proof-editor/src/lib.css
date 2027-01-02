@@ -339,6 +339,7 @@
   transform: translateX(-50%);
   flex-wrap: wrap;
   justify-content: center;
+  width: max-content;
   max-width: calc(100vw - 24px);
 }
 

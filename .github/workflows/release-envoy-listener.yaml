@@ -11,9 +11,6 @@ on:
       notes:
         required: true
         type: boolean
-    secrets:
-      DEPLOY_KEY:
-        required: true
   workflow_run:
     workflows: [Release Packages]
     types: [completed]
@@ -154,8 +151,8 @@ jobs:
           tag_commit "$IMAGE-intake-receiver" "$INTAKE_DIGEST" "$INTAKE_SIGNED"
           tag_commit "$IMAGE-merge-proofs" "$MERGE_PROOFS_DIGEST" "$MERGE_PROOFS_SIGNED"
 
-  # The version tag, the release, the latest image and the release pin run after the guard in the
-  # Listener's own queue, so a run that a newer release supersedes writes none of them.
+  # The version tag, the release and the latest image run after the guard in the Listener's own
+  # queue, so a run that a newer release supersedes writes none of them.
   publish:
     needs: publish_indexes
     if: >-
@@ -236,7 +233,9 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
-          subject-path: assets/agent-secrets-*.tar.gz
+          subject-path: |
+            assets/agent-secrets-*.tar.gz
+            assets/envoy-follow-*.tar.gz
       - name: Publish the Listener archives and grants
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
@@ -307,11 +306,6 @@ jobs:
           done
           printf '%s holds digest %s after 12 reads; expected %s.\n' "$ref" "$stored" "$DIGEST" >&2
           exit 1
-      - name: Advance the previous-release test pin
-        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
-        env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "legion-envoy-v$VERSION"'
 
   # GitHub loads workflow_run receivers from the default branch.
   publish_test_images:
@@ -330,6 +324,7 @@ jobs:
       packages: write
     outputs:
       commit: ${{ steps.source.outputs.commit }}
+      images: ${{ steps.source.outputs.images }}
       envoy: ${{ steps.publish.outputs.envoy }}
       merge_window: ${{ steps.publish.outputs.merge_window }}
     steps:
@@ -341,15 +336,16 @@ jobs:
           BUILD_TITLE: ${{ github.event.workflow_run.display_title }}
           BUILD_URL: ${{ github.event.workflow_run.html_url }}
         run: |
-          title_pattern='^(Test|Dispatch) images · ([0-9a-f]{40})( · .*)?$'
+          title_pattern='^(Test|Dispatch|Loadtest) images · ([0-9a-f]{40})( · .*)?$'
           if [[ $BUILD_BRANCH != main || ! $BUILD_TITLE =~ $title_pattern ]]; then
             echo "::error::The build run does not identify a test image source selected on main."
             exit 1
           fi
-          images=all
-          if [[ ${BASH_REMATCH[1]} == Dispatch ]]; then
-            images=dispatch
-          fi
+          case "${BASH_REMATCH[1]}" in
+            Dispatch) images=dispatch ;;
+            Loadtest) images=loadtest ;;
+            *) images=all ;;
+          esac
           printf 'commit=%s\nimages=%s\n' "${BASH_REMATCH[2]}" "$images" >> "$GITHUB_OUTPUT"
           printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[2]}" >> "$GITHUB_STEP_SUMMARY"
           target_pattern=' · checked against (legion-v[0-9]+\.[0-9]+\.[0-9]+)$'
@@ -357,7 +353,7 @@ jobs:
             printf "The daemon rollback check ran against \`%s\`, the release that the build's \`rollback_target\` names.\n\n" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Require the build run's daemon rollback check
-        if: steps.source.outputs.images != 'dispatch'
+        if: steps.source.outputs.images != 'dispatch' && steps.source.outputs.images != 'loadtest'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -375,10 +371,16 @@ jobs:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
           IMAGES: ${{ steps.source.outputs.images }}
         run: |
-          if [[ $IMAGES == dispatch ]]; then
-            printf 'postgres=false\nloadtest=false\ndist=false\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          case "$IMAGES" in
+            dispatch)
+              printf 'postgres=false\nloadtest=false\ndist=false\n' >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+            loadtest)
+              printf 'postgres=false\nloadtest=true\ndist=false\n' >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
           # Read only Git object metadata from this public repository, without a token.
           recipe_required() {
             local tree=$RELEASE_SHA component metadata entry kind
@@ -564,6 +566,7 @@ jobs:
               stage_archive "$nats_archive" ./index.json --dest-oci-accept-uncompressed-layers
               ;;
             dispatch) ;;
+            loadtest) native_images=(loadtest) ;;
             *) echo "::error::The set of images was not determined."; exit 1 ;;
           esac
 
@@ -629,6 +632,7 @@ jobs:
     needs: publish_test_images
     if: >-
       always() && !cancelled() && needs.publish_test_images.result == 'success' &&
+      needs.publish_test_images.outputs.images != 'loadtest' &&
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.path == '.github/workflows/release.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&

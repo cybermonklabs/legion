@@ -309,6 +309,12 @@ func (r *podUpdateRig) worker() context.Context {
 
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
+	r.s.reconcilePodUpdates(r.ctx, r.sweptClaims())
+}
+
+// sweptClaims reads the claims a sweep of the rig reconciles.
+func (r *podUpdateRig) sweptClaims() []supervise.Claim {
+	r.t.Helper()
 	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
@@ -316,7 +322,7 @@ func (r *podUpdateRig) tick() {
 	if r.podAwaited {
 		claims = withPodsAwaited(r.t, claims)
 	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+	return claims
 }
 
 func withPodsAwaited(t *testing.T, claims []supervise.Claim) []supervise.Claim {
@@ -367,18 +373,18 @@ func (r *podUpdateRig) awaitInRound(role claim.Role, round string) supervise.Cla
 }
 
 // awaitInRoundOf waits, sweeping, until the claim records the update round. The round asks the
-// claim nothing.
+// claim nothing. It sweeps only when the claim has decided what the sweep before posted: a sweep
+// replaces the pod of an open round that nothing holds, which ends the round.
 func (r *podUpdateRig) awaitInRoundOf(token claim.Token, round string) supervise.Claim {
 	r.t.Helper()
 	recorded := func() bool { return r.machineClaim(token).UpdateRound == round }
-	landing := true
 	testwait.Eventually(r.t, fmt.Sprintf("%s: the update round %s on its claim", token, round), func() bool {
 		if recorded() {
 			return true
 		}
-		if landing {
-			landing = false
-			return false
+		r.awaitPostedOf(token, string(token))
+		if recorded() {
+			return true
 		}
 		r.tick()
 		return recorded()
@@ -605,7 +611,7 @@ func (r *podUpdateRig) architectNotices() []string {
 
 func (r *podUpdateRig) stallNotices() []string {
 	r.t.Helper()
-	r.wantNoControllerNotice("the round past its bound")
+	r.wantNoControllerNotice("the round")
 	return r.architectNotices()
 }
 
@@ -875,9 +881,6 @@ func TestPodUpdateReplacesThePodOnReadyForUpdateAnswersWithOneReplacePod(t *test
 		default:
 			t.Errorf("the runtime was called %s for the round, want only the sweep's reads and one ReplacePod: %v", call.Method, asked)
 		}
-	}
-	if lines := loggedLines(t, rig.logs.String(), podUpdateBoundLine); len(lines) != 0 {
-		t.Errorf("the sweep logged a bounded end %+v for a round its answers ended", lines)
 	}
 	if notices := rig.stallNotices(); len(notices) != 0 {
 		t.Fatalf("the issue's architect was told %+v; a round that finishes by itself needs no one", notices)
@@ -1528,7 +1531,7 @@ func TestPodUpdateRevivesNoSuspendedClaimForTheRound(t *testing.T) {
 	rig.awaitReplacement(1, "once the one running worker let the pod go")
 	for _, at := range clocks() {
 		if !at.Before(podUpdateBound) {
-			t.Fatalf("the replacement was made at %s, want it before the bound %s: the round does not wait for the suspended claim", at, podUpdateBound)
+			t.Fatalf("the replacement was made at %s, want it before %s, one grace period after the round opened: the round does not wait for the suspended claim", at, podUpdateBound)
 		}
 	}
 	for _, ask := range rig.asks() {
@@ -1765,7 +1768,7 @@ func TestPodUpdateDoesNotCutATurnThatStartsWhileTheReplacementWaits(t *testing.T
 
 	rig.awaitReplacement(1, "once the turn that started in the wait ended")
 	if now := rig.clock.Now(); !now.Before(podUpdateBound) {
-		t.Fatalf("the pod was replaced at %s, want it before the bound %s: every answer stood", now, podUpdateBound)
+		t.Fatalf("the pod was replaced at %s, want it before %s, one grace period after the round opened: every answer stood", now, podUpdateBound)
 	}
 }
 
@@ -1857,7 +1860,7 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 	}
 	rig.awaitClaim(claim.RoleImplementer, "its round to end with the replacement by issue",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	wantPodlessEnd(t, rig, false, nil, claim.RoleImplementer)
+	wantPodlessEnd(t, rig)
 
 	for range 2 {
 		rig.clock.advance(podUpdateGrace)
@@ -1871,7 +1874,7 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 		t.Fatalf("the issue was written on %d times: %q", len(messages), messages)
 	}
 	if calls := rig.issueReplacements(); len(calls) != 1 {
-		t.Fatalf("the pod was replaced by issue %d times over the round and two bounds after it, want once", len(calls))
+		t.Fatalf("the pod was replaced by issue %d times over the round and two grace periods after it, want once", len(calls))
 	}
 }
 

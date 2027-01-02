@@ -35,7 +35,7 @@ func copiesPerSubject(t *testing.T, rig *roleRig, session string) map[string]uin
 func recordedOn(t *testing.T, rig *roleRig, event model.Event) []string {
 	t.Helper()
 	var recorded []string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select published_destinations from events where id = $1 and published_at is not null`, event.ID).Scan(&recorded); err != nil {
+	if err := rig.database.Pool.QueryRow(t.Context(), `select published_destinations from event_delivery where id = $1 and published_at is not null`, event.ID).Scan(&recorded); err != nil {
 		t.Fatalf("read what event %d records as reached: %v", event.ID, err)
 	}
 	return recorded
@@ -60,8 +60,8 @@ func TestEachCopyForASessionGoesWhereTheSwitchPlacesIt(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, the form %t, recorded at commit %t", path.name, form, set.recorded), func(t *testing.T) {
 				t.Parallel()
 				rig := newRoomRig(t, path, form)
-				if set.recorded {
-					rig.broker.RecordRecipients()
+				if !set.recorded {
+					rig.broker.LeaveRecipients()
 				}
 				s := rig.owe(t, 1, 100)
 				path.send(t, s)
@@ -116,8 +116,8 @@ func TestACopyStoredBeforeTheSwitchTurnedIsNotStoredAgain(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, the form %t before, recorded at commit %t", path.name, before, set.recorded), func(t *testing.T) {
 				t.Parallel()
 				rig := newRoomRig(t, path, !before)
-				if set.recorded {
-					rig.broker.RecordRecipients()
+				if !set.recorded {
+					rig.broker.LeaveRecipients()
 				}
 				s := rig.owe(t, 1, 100)
 				item, err := envelope(s.event, "", nil)
@@ -276,7 +276,7 @@ func TestASessionsAnswersHoldACopyThatDispatchRecordedOnItsForm(t *testing.T) {
 		{"at the present", t.Context()},
 		{"at a cut", asof.WithCut(t.Context(), asof.CutAt(at))},
 	} {
-		items, err := sessionanswers.List(read.ctx, rig.database.Pool, *model.ServerViewer, "asker", at.Add(-72*time.Hour), false)
+		items, err := sessionanswers.List(read.ctx, rig.database.Pool, *model.ServerViewer, "asker", at.Add(-72*time.Hour), false, false)
 		if err != nil || len(items) != 1 || items[0].ID != replyID {
 			t.Errorf("the asker's answers %s are %+v (%v), want the person's reply %s", read.name, items, err, replyID)
 		}
@@ -306,7 +306,7 @@ func oweReply(t *testing.T, rig *roleRig, asker, route, claimant string) (model.
 
 func answersOf(t *testing.T, rig *roleRig, session string) []string {
 	t.Helper()
-	items, err := sessionanswers.List(t.Context(), rig.database.Pool, *model.ServerViewer, session, databaseNow(t, rig.database).Add(-72*time.Hour), false)
+	items, err := sessionanswers.List(t.Context(), rig.database.Pool, *model.ServerViewer, session, databaseNow(t, rig.database).Add(-72*time.Hour), false, false)
 	if err != nil {
 		t.Fatalf("read the answers of a session of %d bytes: %v", len(session), err)
 	}
@@ -322,7 +322,6 @@ func answersOf(t *testing.T, rig *roleRig, session string) []string {
 func TestEachRecordedRecipientGetsOneCopyOnDispatchsFormAndListsTheItemOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
-	rig.broker.RecordRecipients()
 	event, replyID := oweReply(t, rig, "asker", "router", "claimant")
 	sessions := []string{"router", "claimant", "asker"}
 	addressees := func() []string {
@@ -388,7 +387,6 @@ func TestARecordedSessionThatDispatchsFormCannotName(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newRoleRig(t)
-			rig.broker.RecordRecipients()
 			var logged logtest.Recorder
 			logtest.SetDefault(t, &logged)
 			event, replyID := oweReply(t, rig, tc.asker, "router", "claimant")

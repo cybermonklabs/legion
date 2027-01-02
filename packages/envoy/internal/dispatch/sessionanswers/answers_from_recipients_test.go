@@ -59,7 +59,7 @@ func requireListedItems(t *testing.T, read string, got, want map[answerItem]bool
 
 func listItems(t *testing.T, ctx context.Context, f *answersFixture, session string, since time.Time) map[answerItem]bool {
 	t.Helper()
-	items, err := List(ctx, f.database.Pool, *model.ServerViewer, session, since, false)
+	items, err := List(ctx, f.database.Pool, *model.ServerViewer, session, since, false, false)
 	if err != nil {
 		t.Fatalf("list session %s's answers since %s: %v", session, since, err)
 	}
@@ -94,9 +94,12 @@ func (f *answersFixture) writeEvent(e recipientsEvent) {
 		refused = f.encode(e.refused)
 	}
 	f.exec(`
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at, published_at,
-		                    published_destinations, refused_destinations)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		with written as (
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at, published_destinations, refused_destinations) select id, $9::timestamptz, $10::text[], $11::jsonb from written
 	`, e.owner.issueKey, e.owner.artifactID, seq, e.eventType, f.encode(e.actor), f.encode(e.payload), e.actor.Kind == "user",
 		e.at, e.publishedAt, destinations, refused)
 }
@@ -146,7 +149,9 @@ func (f *answersFixture) mentionedComment(issue, body, target string, at time.Ti
 // among them. A pending command has the outcome not_known, as it has once the session takes it, and
 // a / message that no session runs as a command, a btw one or a reply in a broadcast copy's thread,
 // has none, as an ordinary message has none. So it is in the read, in the read as of a position, in
-// a read at a cut, and in the after read from a cursor that precedes them all.
+// a read at a cut, and in the after read from a cursor that precedes them all. Each message is listed
+// as the comment of its id, and a reader that declares targetedComments gets each item that its own
+// write's delivery lists marked targeted, where any other reader gets no mark before a receipt.
 func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -159,8 +164,9 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 	f.issue("AN-2", 2, "Routed nowhere", nil, nil)
 
 	type expected struct {
-		name    string
-		outcome model.SessionAnswerCommandOutcome
+		name      string
+		outcome   model.SessionAnswerCommandOutcome
+		delivered bool
 	}
 	want := map[answerItem]expected{}
 
@@ -173,20 +179,18 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 	mention := f.mentionedComment("AN-2", "Can you read the plan?", target, at.Add(time.Second), nil)
 	f.commentDelivery(mention, session, "pending", mention.CreatedAt)
 	f.intent("comment", mention.ID, target, session, "mention", "steer", "pending", mention.CreatedAt, nil)
-	want[answerItem{"comment", mention.ID}] = expected{name: "a mention"}
+	want[answerItem{"comment", mention.ID}] = expected{name: "a mention", delivered: true}
 
 	pending := func(name, body, postKind, delivery string, inReplyTo *writtenMessage, outcome model.SessionAnswerCommandOutcome) *writtenMessage {
 		at = at.Add(2 * time.Second)
-		message := f.message(fixtureMessage{author: alice, body: body, target: &target, inReplyTo: inReplyTo, at: at})
+		written := fixtureMessage{author: alice, body: body, target: &target, inReplyTo: inReplyTo, at: at}
+		if postKind == model.IntentPostBroadcast {
+			written.broadcast = f.broadcast(alice, body, delivery)
+		}
+		message := f.message(written)
 		eventType := "message.created"
 		if inReplyTo != nil {
 			eventType = "message.answered"
-		}
-		if postKind == model.IntentPostBroadcast {
-			f.exec(`
-				with sent as (insert into broadcasts (author, body, delivery) values ($1, $2, $3) returning id)
-				update messages set broadcast_id = (select id from sent) where id = $4
-			`, f.encode(alice), body, delivery, message.ID)
 		}
 		f.writeEvent(recipientsEvent{
 			owner: message.owner, eventType: eventType, actor: alice, payload: model.MessageEventPayload{Message: message.Message}, at: at,
@@ -194,7 +198,7 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 		f.mark(eventType, message.ID)
 		f.messageDelivery(message, session, delivery, "pending", at)
 		f.intent(postKind, message.ID, target, session, "direct", delivery, "pending", at, nil)
-		want[answerItem{"message", message.ID}] = expected{name: name, outcome: outcome}
+		want[answerItem{"comment", message.ID}] = expected{name: name, outcome: outcome, delivered: true}
 		return message
 	}
 	direct := pending("an ordinary message", "Are you free?", model.IntentPostMessage, "aside", nil, "")
@@ -209,30 +213,30 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 
 	window := f.now.Add(-Window)
 	week := f.now.Add(-7 * 24 * time.Hour)
-	for _, commandOutcomes := range []bool{false, true} {
+	for _, flags := range readers {
 		for _, read := range []struct {
 			name string
 			list func() ([]model.SessionAnswer, error)
 		}{
 			{"the read", func() ([]model.SessionAnswer, error) {
-				return List(t.Context(), f.database.Pool, *model.ServerViewer, session, window, commandOutcomes)
+				return List(t.Context(), f.database.Pool, *model.ServerViewer, session, window, flags.commandOutcomes, flags.targetedComments)
 			}},
 			{"the read as of a position", func() ([]model.SessionAnswer, error) {
-				_, items, err := ListAsOf(t.Context(), f.database.Pool, *model.ServerViewer, session, f.newest(t), window, week, commandOutcomes)
+				_, items, err := ListAsOf(t.Context(), f.database.Pool, *model.ServerViewer, session, f.newest(t), window, week, flags.commandOutcomes, flags.targetedComments)
 				return items, err
 			}},
 			{"the read at a cut", func() ([]model.SessionAnswer, error) {
-				return List(asof.WithCut(t.Context(), asof.CutAt(f.now)), f.database.Pool, *model.ServerViewer, session, window, commandOutcomes)
+				return List(asof.WithCut(t.Context(), asof.CutAt(f.now)), f.database.Pool, *model.ServerViewer, session, window, flags.commandOutcomes, flags.targetedComments)
 			}},
 			{"the after read", func() ([]model.SessionAnswer, error) {
-				change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, session, false, cursor, f.newest(t), week, commandOutcomes)
+				change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, session, false, cursor, f.newest(t), week, flags.commandOutcomes, flags.targetedComments)
 				if len(change.Removed) != 0 {
-					t.Errorf("the after read with command_outcomes=%t names %v removed, want nothing", commandOutcomes, change.Removed)
+					t.Errorf("the after read with %+v names %v removed, want nothing", flags, change.Removed)
 				}
 				return change.Changed, err
 			}},
 		} {
-			name := fmt.Sprintf("%s with command_outcomes=%t", read.name, commandOutcomes)
+			name := fmt.Sprintf("%s with %+v", read.name, flags)
 			items, err := read.list()
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
@@ -247,6 +251,9 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 					t.Errorf("%s lists %s, which no write addressed to the session", name, key)
 				case item.CommandOutcome != wanted.outcome:
 					t.Errorf("%s lists %s with the outcome %q, want %q", name, wanted.name, item.CommandOutcome, wanted.outcome)
+				case item.Targeted != (flags.targetedComments && wanted.delivered):
+					t.Errorf("%s lists %s marked targeted: %t, want the mark on what its own delivery lists, for a reader of targetedComments alone",
+						name, wanted.name, item.Targeted)
 				}
 			}
 			for key, wanted := range want {
@@ -256,6 +263,66 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 			}
 		}
 	}
+}
+
+// A comment's event is earlier than the comment, since it has the start of their transaction. An
+// answer's event and a message's have the time of their item.
+func TestAnItemIsListedFromItsOwnTime(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	ctx := t.Context()
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "An agent's question", nil, nil)
+	posted := f.now.Add(-2 * time.Hour)
+	asked := func() *fixtureAsk { return f.ask(issueOwner("AN-1"), reader, "Which pool?", posted.Add(-time.Hour)) }
+	open, toReader := asked(), agentTopic(answersReader)
+	var touches []func()
+	want := itemSet()
+	for _, row := range []struct {
+		kind  string
+		write func(at time.Time) string
+	}{
+		{model.SessionAnswerKindComment, func(at time.Time) string {
+			reply := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The large one.", ask: open, at: at})
+			f.event(reply.owner, "comment.created", alice, f.commentPayload(reply), at.Add(-8*time.Millisecond), toReader)
+			touches = append(touches, func() { f.editComment(reply, "The large one, by the window.", f.now) })
+			return reply.ID
+		}},
+		{model.SessionAnswerKindAnswer, func(at time.Time) string {
+			ask := asked()
+			f.answer(ask, alice, "The large one.", at, toReader)
+			touches = append(touches, func() { f.rewordAsk(ask, "Which of the two pools?", f.now) })
+			return ask.ID
+		}},
+		{model.SessionAnswerKindComment, func(at time.Time) string {
+			message := f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Take the large one.", at: at})
+			f.messageCreated(message, toReader)
+			touches = append(touches, func() { f.editMessage(message, "Take the large one, by the window.", f.now) })
+			return message.ID
+		}},
+	} {
+		row.write(posted.Add(-time.Microsecond))
+		want[answerItem{row.kind, row.write(posted)}] = true
+	}
+	f.send()
+
+	requireListedItems(t, "the list at the present", listItems(t, ctx, f, answersReader, posted), want)
+	requireListedItems(t, "the list at a past time", listItems(t, asof.WithCut(ctx, asof.CutAt(posted.Add(time.Hour))), f, answersReader, posted), want)
+	position, items, err := ListAsOf(ctx, f.database.Pool, *model.ServerViewer, answersReader, f.newest(t), posted, posted, false, false)
+	if err != nil {
+		t.Fatalf("list as of the newest event: %v", err)
+	}
+	requireListedItems(t, "the list as of a position", listedItems(items), want)
+
+	for _, touch := range touches {
+		touch()
+	}
+	f.send()
+	change, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, false, position, f.newest(t), posted, false, false)
+	if err != nil {
+		t.Fatalf("read the changes after %+v: %v", position, err)
+	}
+	requireListedItems(t, "the changes after a position", listedItems(change.Changed), want)
 }
 
 // A message stays in the list through a Retry in another mode: its own intent lists it while its
@@ -379,13 +446,60 @@ func TestAMessageStaysListedThroughARetryInAnotherMode(t *testing.T) {
 		for n, want := range states {
 			name := fmt.Sprintf("%s, after %d receipts: ", tc.name, n)
 			cut := asof.CutAt(start.Add(time.Duration(n)*time.Second + time.Second/2))
-			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, *model.ServerViewer, answersReader, window, false)
+			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, *model.ServerViewer, answersReader, window, false, false)
 			require(name+"the read at a cut", tc.id, items, err, want, true)
-			_, items, err = ListAsOf(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, tc.events[n], window, week, false)
+			_, items, err = ListAsOf(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, tc.events[n], window, week, false, false)
 			require(name+"the read as of a position", tc.id, items, err, want, false)
 		}
-		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, window, false)
+		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, window, false, false)
 		require(tc.name+": the read now", tc.id, items, err, states[len(states)-1], true)
+	}
+}
+
+// A comment that mentions two sessions has an attempt at each, and both are its first. A receipt that
+// fails the one decides nothing of the other: the other session's list holds the comment by the
+// write's own intent, in the read, as of a position, at a cut and in the after read from a cursor
+// before the comment, and the failed session's list holds it in none of them.
+func TestOneMentionsFailureLeavesTheOtherMentionUndecided(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	cursor := f.position(t)
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "Routed nowhere", nil, nil)
+	f.event(issueOwner("AN-1"), "issue.created", alice, map[string]any{"title": "Routed nowhere", "status": "backlog"}, f.now.Add(-2*time.Hour))
+	at := f.now.Add(-time.Minute)
+	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Which of you has the pool?", at: at})
+	sessions := []string{answersReader, answersAsker}
+	for _, session := range sessions {
+		comment.Mentions = append(comment.Mentions, model.Mention{Target: "session:" + session, Delivery: "steer"})
+		f.exec(`insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')`, comment.ID, "session:"+session)
+	}
+	f.writeEvent(recipientsEvent{owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: at})
+	f.mark("comment.created", comment.ID)
+	for session, state := range map[string]string{answersReader: model.DeliveryStatePending, answersAsker: model.DeliveryStateFailed} {
+		f.commentDelivery(comment, session, state, at)
+		f.intent(model.IntentPostComment, comment.ID, "session:"+session, session, "mention", "steer", model.IntentPending, at, nil)
+	}
+	f.send()
+
+	window, week := f.now.Add(-Window), f.now.Add(-7*24*time.Hour)
+	for _, session := range sessions {
+		want := itemSet()
+		if session == answersReader {
+			want = itemSet(answerItem{model.SessionAnswerKindComment, comment.ID})
+		}
+		requireListedItems(t, "the read of "+session, listItems(t, t.Context(), f, session, window), want)
+		requireListedItems(t, "the read at a cut of "+session, listItems(t, asof.WithCut(t.Context(), asof.CutAt(f.now)), f, session, window), want)
+		_, asOf, err := ListAsOf(t.Context(), f.database.Pool, *model.ServerViewer, session, f.newest(t), window, week, false, false)
+		if err != nil {
+			t.Fatalf("read %s's list as of the newest event: %v", session, err)
+		}
+		requireListedItems(t, "the read as of a position of "+session, listedItems(asOf), want)
+		change := f.changesSince(t, session, cursor)
+		requireListedItems(t, "the after read of "+session, listedItems(change.Changed), want)
+		if len(change.Removed) != 0 {
+			t.Errorf("the after read of %s names %v removed, want nothing", session, change.Removed)
+		}
 	}
 }
 
@@ -485,12 +599,14 @@ func (f *answersFixture) writeBaseShapes(read time.Time) (reader, other map[answ
 	outside := since.Add(-61 * time.Minute)
 	comment(routedOwner, alice, "Written just before the extra hour.", outside, published(outside), nil, toReader)
 
-	reader = itemSet(answerItem{"comment", routed.ID}, answerItem{"message", message.ID}, answerItem{"answer", answered.ID},
+	reader = itemSet(answerItem{"comment", routed.ID}, answerItem{"comment", message.ID}, answerItem{"answer", answered.ID},
 		answerItem{"declined", declined.ID}, answerItem{"comment", mention.ID})
 	other = itemSet(answerItem{"comment", routed.ID}, answerItem{"answer", answered.ID}, answerItem{"declined", declined.ID})
 	return reader, other
 }
 
+// oracleItems is what the base's read statement lists, with each message as the comment of its id, as
+// the list gives a message that no message frame brought to the session.
 func oracleItems(t *testing.T, ctx context.Context, f *answersFixture, statement string, args ...any) map[answerItem]bool {
 	t.Helper()
 	rows, err := f.database.Pool.Query(ctx, statement, args...)
@@ -508,6 +624,9 @@ func oracleItems(t *testing.T, ctx context.Context, f *answersFixture, statement
 		id, idOK := values[1].(string)
 		if !kindOK || !idOK {
 			t.Fatalf("the base's read answered a row whose kind and id are %v and %v", values[0], values[1])
+		}
+		if kind == model.SessionAnswerKindMessage {
+			kind = model.SessionAnswerKindComment
 		}
 		items[answerItem{kind, id}] = true
 	}

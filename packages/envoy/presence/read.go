@@ -56,7 +56,7 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) (e
 		}
 		for _, subject := range unread {
 			if slices.Contains(subjects, subject) {
-				return entries, last, &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
+				return entries, last, listedUnread(op, subject)
 			}
 		}
 		messages, err := leaderMessages(ctx, legacy, subjects)
@@ -83,6 +83,10 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) (e
 			return entries, last, nil
 		}
 	}
+}
+
+func listedUnread(op, subject string) error {
+	return &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
 }
 
 func entryOf(message *nats.RawStreamMsg) (entry PresenceEntry, ok bool) {
@@ -135,7 +139,10 @@ func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects 
 				message, err := bus.AskLeader(ctx, func(ctx context.Context) (*nats.RawStreamMsg, error) {
 					message, err := legacy.GetLastMsg(presenceStream, subjects[i], nats.Context(ctx))
 					eventline.APIError("leaderMessages", "STREAM.MSG.GET", err)
-					return message, err
+					if err != nil {
+						return nil, err
+					}
+					return message, bus.RefuseOutside(subjects[i], message.Subject)
 				})
 				switch {
 				case errors.Is(err, nats.ErrMsgNotFound):
@@ -175,12 +182,14 @@ func apiPrefix(options jetstream.JetStreamOptions) string {
 }
 
 type streamInfoPage struct {
+	Type   string              `json:"type"`
 	Error  *jetstream.APIError `json:"error"`
 	Total  int                 `json:"total"`
 	Offset int                 `json:"offset"`
 	Limit  int                 `json:"limit"`
 	Config struct {
-		Replicas int `json:"num_replicas"`
+		Name     string `json:"name"`
+		Replicas int    `json:"num_replicas"`
 	} `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	State   struct {
@@ -203,6 +212,9 @@ func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byt
 		var page streamInfoPage
 		if err := json.Unmarshal(reply.Data, &page); err != nil {
 			return streamInfoPage{}, fmt.Errorf("decode a page of the presence stream's info: %w", err)
+		}
+		if err := bus.RefuseOtherStreamInfo(presenceStream, page.Type, page.Config.Name, page.Error != nil); err != nil {
+			return streamInfoPage{}, err
 		}
 		if page.Error != nil {
 			eventline.APIError("leaderPage", "STREAM.INFO", page.Error)
@@ -243,6 +255,9 @@ func processSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 			total, first = page.Total, page.State.streamState
 		}
 		for subject := range page.State.Subjects {
+			if err := bus.RefuseOutside(filter, subject); err != nil {
+				return nil, 0, err
+			}
 			seen[subject] = true
 		}
 		offset += held

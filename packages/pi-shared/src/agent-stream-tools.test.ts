@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { isDeepStrictEqual } from "node:util";
 import type { TranscriptSources } from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
@@ -13,12 +14,16 @@ import {
   fitAgentStreamToolCallView,
   fitAgentStreamToolResultView,
 } from "@legion/contracts/agent-stream-tools";
+import { materializedHistory, older, SESSION } from "../test/history-pages";
 import { AgentStreamPublisher } from "./agent-stream";
 import { agentStreamFrameWithoutTools, historyCursor } from "./agent-stream-history";
 import {
+  type AgentStreamHostJob,
   type AgentStreamToolDescriber,
+  type AgentStreamWorkEnd,
   agentStreamPlanUpdate,
   TOOL_STARTS_KEPT,
+  WAITING_RESULTS_KEPT,
 } from "./agent-stream-tools";
 
 const SUBJECT = "agentstream.s1.frames";
@@ -533,6 +538,479 @@ describe("a call the runtime says has started", () => {
     };
     expect(sent(AGENT_STREAM_LIMITS.historyMessages - 1)).toBe(1);
     expect(sent(AGENT_STREAM_LIMITS.historyMessages)).toBe(0);
+  });
+});
+
+describe("a call whose turn ended with no result", () => {
+  type Step =
+    | { readonly call: readonly string[]; readonly at: number }
+    | { readonly result: string; readonly at: number }
+    | { readonly started: string }
+    | { readonly ended: number | "newest" };
+
+  const called = (at: number, ids: readonly string[]) => ({
+    content: ids.map((id) => ({
+      arguments: { command: "ls" },
+      id,
+      name: "bash",
+      type: "toolCall",
+    })),
+    role: "assistant",
+    timestamp: at,
+  });
+  const statusesOf = (frames: readonly AgentStreamFrame[], id: string) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) =>
+            part.type === "tool-call" && part.toolCallId === id ? [part.status] : []
+          )
+        : []
+    );
+  const run = (steps: readonly Step[], describer: AgentStreamToolDescriber = execute) => {
+    const { fire, published, publisher } = harness(describer);
+    for (const step of steps) {
+      if ("call" in step) publisher.record(SUBJECT, called(step.at, step.call), false);
+      else if ("result" in step) {
+        publisher.record(SUBJECT, result({ timestamp: step.at, toolCallId: step.result }), false);
+      } else if ("started" in step) {
+        publisher.toolStarted(SUBJECT, step.started);
+        fire();
+      } else if (step.ended === "newest") publisher.turnEnded(SUBJECT);
+      else publisher.turnEnded(SUBJECT, step.ended);
+    }
+    return { published, replay: publisher.replay("s1").frames };
+  };
+
+  test.each([
+    [
+      "is sent again once as incomplete when its turn ends, and the replay keeps it incomplete",
+      [{ at: 10, call: ["c1"] }, { started: "c1" }, { ended: "newest" }, { ended: "newest" }],
+      [undefined, "in_progress", "incomplete"],
+      "incomplete",
+    ],
+    [
+      "that never started reads incomplete once the end reaches it",
+      [{ at: 10, call: ["c1"] }, { ended: 10 }],
+      [undefined, "incomplete"],
+      "incomplete",
+    ],
+    [
+      "runs on when the end stands before it, as a call of the turn that runs now",
+      [{ at: 5, call: ["c0"] }, { ended: "newest" }, { at: 20, call: ["c1"] }, { started: "c1" }],
+      [undefined, "in_progress"],
+      "in_progress",
+    ],
+    [
+      "keeps what its result says when the result came before the end",
+      [{ at: 10, call: ["c1"] }, { started: "c1" }, { at: 11, result: "c1" }, { ended: "newest" }],
+      [undefined, "in_progress"],
+      undefined,
+    ],
+    [
+      "is answered by a result that comes after the end",
+      [{ at: 10, call: ["c1"] }, { ended: "newest" }, { at: 30, result: "c1" }],
+      [undefined, "incomplete"],
+      undefined,
+    ],
+    [
+      "is not sent again by an end older than one that already reached it",
+      [{ at: 10, call: ["c1"] }, { ended: 15 }, { ended: 5 }],
+      [undefined, "incomplete"],
+      "incomplete",
+    ],
+    [
+      "read after an end that its place stands before goes out incomplete at once",
+      [{ ended: 10 }, { at: 5, call: ["c1"] }],
+      ["incomplete"],
+      "incomplete",
+    ],
+  ] as const)("%s", (_name, steps, live, replay) => {
+    const sent = run(steps);
+    expect({
+      live: statusesOf(sent.published, "c1"),
+      replay: statusesOf(sent.replay, "c1"),
+    }).toEqual({ live: [...live], replay: [replay] });
+  });
+
+  test("two calls side by side in the turn that runs keep running while an earlier turn's call ends", () => {
+    const sent = run([
+      { at: 5, call: ["c0"] },
+      { ended: "newest" },
+      { at: 20, call: ["c1", "c2"] },
+      { started: "c1" },
+      { started: "c2" },
+      { at: 21, result: "c2" },
+    ]);
+    expect(statusesOf(sent.replay, "c0")).toEqual(["incomplete"]);
+    expect(statusesOf(sent.replay, "c1")).toEqual(["in_progress"]);
+    expect(statusesOf(sent.replay, "c2")).toEqual([undefined]);
+  });
+
+  test("keeps an end the runtime gave the call", () => {
+    const failed = {
+      ...execute,
+      call: () => ({ kind: "execute" as const, status: "failed" as const }),
+    };
+    const sent = run([{ at: 10, call: ["c1"] }, { ended: "newest" }], failed);
+    expect(statusesOf(sent.published, "c1").every((status) => status === "failed")).toBe(true);
+    expect(statusesOf(sent.replay, "c1")).toEqual(["failed"]);
+  });
+
+  test("is not settled by an end from before the conversation was replaced", () => {
+    const { published, publisher } = harness(execute);
+    publisher.record(SUBJECT, called(10, ["c0"]), false);
+    publisher.turnEnded(SUBJECT, 100);
+    publisher.resetConversation();
+    publisher.replaceConversation(SUBJECT);
+    publisher.record(SUBJECT, called(10, ["c1"]), false);
+    expect(statusesOf(published, "c1")).toEqual([undefined]);
+    expect(statusesOf(publisher.replay("s1").frames, "c1")).toEqual([undefined]);
+  });
+
+  test("a page of earlier turns reads each call with no result incomplete, but one whose result stands in another page done", async () => {
+    const filler = (from: number) =>
+      Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 20 }, (_, index) => ({
+        content: [{ text: `row ${from + index}`, type: "text" }],
+        role: "assistant",
+        timestamp: from + index,
+      }));
+    const transcript = [
+      called(1, ["c1"]),
+      called(2, ["c2"]),
+      ...filler(3),
+      result({ timestamp: 1_000, toolCallId: "c2" }),
+      ...filler(1_001),
+      called(2_000, ["c3"]),
+    ];
+    const stream = new AgentStreamPublisher({
+      describeTools: execute,
+      now: () => 5_000,
+      publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
+    });
+    stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
+    stream.restore(transcript);
+    stream.noteViewer();
+    stream.turnEnded(SUBJECT);
+    const replay = stream.replay(SESSION);
+    expect(statusesOf(replay.frames, "c3")).toEqual(["incomplete"]);
+    const frames: AgentStreamFrame[] = [];
+    for (let before = replay.earlier; typeof before === "string"; ) {
+      const page = await older(stream, before);
+      frames.push(...page.frames);
+      before = page.earlier;
+    }
+    expect(statusesOf(frames, "c1")).toEqual(["incomplete"]);
+    expect(statusesOf(frames, "c2")).toEqual([undefined]);
+  });
+});
+
+describe("a call whose work runs on in the background", () => {
+  type Step =
+    | { readonly result: string; readonly at: number; readonly work: readonly string[] }
+    | { readonly ended: AgentStreamWorkEnd }
+    | { readonly listed: readonly AgentStreamHostJob[] }
+    | { readonly settled: readonly AgentStreamHostJob[] };
+
+  const background: AgentStreamToolDescriber = {
+    ...execute,
+    work: ({ details }) => {
+      const work = typeof details === "object" && details !== null && "work" in details;
+      return work && Array.isArray(details.work) ? { work: details.work.map(String) } : {};
+    },
+  };
+  const job = (id: string, startedAt: number, status: AgentStreamHostJob["status"]) => ({
+    id,
+    startedAt,
+    status,
+  });
+  const run = (steps: readonly Step[], starts?: ReadonlyMap<string, number>) => {
+    const { published, publisher } = harness({ ...background, started: (id) => starts?.get(id) });
+    for (const step of steps) {
+      if ("result" in step) {
+        publisher.record(
+          SUBJECT,
+          result({ details: { work: step.work }, timestamp: step.at, toolCallId: step.result }),
+          false
+        );
+      } else if ("ended" in step) publisher.workEnded(SUBJECT, [step.ended]);
+      else if ("listed" in step) publisher.hostJobs(SUBJECT, () => step.listed, true);
+      else publisher.hostJobs(SUBJECT, () => step.settled);
+    }
+    const read = (frames: readonly AgentStreamFrame[]) => {
+      const rows: Record<string, readonly string[]> = {};
+      for (const frame of frames) {
+        if (frame.kind !== "tool-result") continue;
+        const { endedAt, status, toolCallId } = frame.result;
+        rows[toolCallId] = [...(rows[toolCallId] ?? []), `${status}@${endedAt}`];
+      }
+      return rows;
+    };
+    return { live: read(published), replay: read(publisher.replay("s1").frames) };
+  };
+  const started = (id: string, work: readonly string[] = [`job-${id}`]) => ({
+    at: 60,
+    result: id,
+    work,
+  });
+  const end = (
+    id: string,
+    at: number,
+    status: AgentStreamWorkEnd["status"] = "completed",
+    endedAt?: number
+  ) => ({ ended: { at, id, status, ...(endedAt !== undefined && { endedAt }) } });
+
+  test.each([
+    [
+      "reads in progress while its job runs and ends when the job's end is recorded",
+      [started("c1"), end("job-c1", 90)],
+      { c1: ["in_progress@60", "completed@90"] },
+      { c1: ["completed@90"] },
+    ],
+    [
+      "runs on until every job of the call ends, and reads failed when one failed",
+      [started("c1", ["a", "b"]), end("a", 70), end("b", 80, "failed")],
+      { c1: ["in_progress@60", "failed@80"] },
+      { c1: ["failed@80"] },
+    ],
+    [
+      "is not ended by an end recorded before the call, which was another job with its id",
+      [end("job-c1", 40), started("c1")],
+      { c1: ["in_progress@60"] },
+      { c1: ["in_progress@60"] },
+    ],
+    [
+      "is judged by the host's list: running stays running, gone reads incomplete, ended gives its end, at the read when it has no time",
+      [
+        started("c1"),
+        started("c2"),
+        started("c3"),
+        { listed: [job("job-c1", 55, "in_progress"), job("job-c3", 55, "failed")] },
+      ],
+      {
+        c1: ["in_progress@60"],
+        c2: ["in_progress@60", "incomplete@60"],
+        c3: ["in_progress@60", "failed@1000"],
+      },
+      { c1: ["in_progress@60"], c2: ["incomplete@60"], c3: ["failed@1000"] },
+    ],
+    [
+      "reads incomplete when the host runs a later job under its id",
+      [started("c1"), { listed: [job("job-c1", 500, "in_progress")] }],
+      { c1: ["in_progress@60", "incomplete@60"] },
+      { c1: ["incomplete@60"] },
+    ],
+    [
+      "made after the host's list is not judged by it",
+      [{ listed: [] }, { at: 2_000, result: "c1", work: ["job-c1"] }],
+      { c1: ["in_progress@2000"] },
+      { c1: ["in_progress@2000"] },
+    ],
+    [
+      "ends by an end recorded after the list while the host ran its job",
+      [started("c1"), { listed: [job("job-c1", 55, "in_progress")] }, end("job-c1", 1_500)],
+      { c1: ["in_progress@60", "completed@1500"] },
+      { c1: ["completed@1500"] },
+    ],
+    [
+      "stays incomplete when its id ends after a list that no longer held its job",
+      [started("c1"), { listed: [] }, end("job-c1", 1_500)],
+      { c1: ["in_progress@60", "incomplete@60"] },
+      { c1: ["incomplete@60"] },
+    ],
+    [
+      "keeps an end recorded before a list that no longer holds its job",
+      [started("c1"), end("job-c1", 90), { listed: [] }],
+      { c1: ["in_progress@60", "completed@90"] },
+      { c1: ["completed@90"] },
+    ],
+    [
+      "shows the end time the job's record gives, also when a record without one came first",
+      [
+        started("c1"),
+        started("c2"),
+        end("job-c1", 120, "completed", 85),
+        end("job-c2", 90),
+        end("job-c2", 130, "completed", 80),
+      ],
+      {
+        c1: ["in_progress@60", "completed@85"],
+        c2: ["in_progress@60", "completed@90", "completed@80"],
+      },
+      { c1: ["completed@85"], c2: ["completed@80"] },
+    ],
+    [
+      "gives the host's end time to a job its list holds as ended",
+      [started("c1"), { listed: [{ ...job("job-c1", 55, "failed"), endedAt: 75 }] }],
+      { c1: ["in_progress@60", "failed@75"] },
+      { c1: ["failed@75"] },
+    ],
+    [
+      "counts a run length without a recorded end time from the call, never past its record",
+      [
+        started("c1"),
+        started("c2"),
+        { ended: { at: 200, id: "job-c1", status: "completed", took: 50 } },
+        { ended: { at: 200, id: "job-c2", status: "completed", took: 500 } },
+      ],
+      { c1: ["in_progress@60", "completed@110"], c2: ["in_progress@60", "completed@200"] },
+      { c1: ["completed@110"], c2: ["completed@200"] },
+    ],
+    [
+      "keeps each call's end when its job's id runs again, and a late older record changes neither",
+      [
+        started("c1"),
+        end("job-c1", 90),
+        { at: 100, result: "c2", work: ["job-c1"] },
+        end("job-c1", 150),
+        end("job-c1", 95, "failed"),
+      ],
+      { c1: ["in_progress@60", "completed@90"], c2: ["in_progress@100", "completed@150"] },
+      { c1: ["completed@90"], c2: ["completed@150"] },
+    ],
+    [
+      "ends live as in a replay when an earlier end of its job is read after a later one",
+      [started("c1"), end("job-c1", 100), end("job-c1", 80)],
+      { c1: ["in_progress@60", "completed@100", "completed@80"] },
+      { c1: ["completed@80"] },
+    ],
+    [
+      "ends by the host's list a job that settled with no record, at its end time, or at the read when a cancelled job has none yet",
+      [
+        started("c1"),
+        started("c2"),
+        { settled: [{ ...job("job-c1", 55, "completed"), endedAt: 700 }] },
+        { settled: [job("job-c2", 55, "incomplete")] },
+      ],
+      { c1: ["in_progress@60", "completed@700"], c2: ["in_progress@60", "incomplete@1000"] },
+      { c1: ["completed@700"], c2: ["incomplete@1000"] },
+    ],
+    [
+      "is not ended by the host's list while it runs its job or no longer holds it",
+      [started("c1"), { settled: [job("job-c1", 55, "in_progress")] }, { settled: [] }],
+      { c1: ["in_progress@60"] },
+      { c1: ["in_progress@60"] },
+    ],
+    [
+      "is not ended by the host's end of a later job under its id, which ends the later call",
+      [
+        started("c1"),
+        { at: 100, result: "c2", work: ["job-c1"] },
+        { settled: [{ ...job("job-c1", 80, "failed"), endedAt: 900 }] },
+      ],
+      { c1: ["in_progress@60"], c2: ["in_progress@100", "failed@900"] },
+      { c1: ["in_progress@60"], c2: ["failed@900"] },
+    ],
+  ] as const)("%s", (_name, steps, live, replay) => {
+    expect(run(steps)).toEqual({ live, replay });
+  });
+
+  test("each call ends with its own run of a job id that runs several times, whatever reports of the runs come, in any order", () => {
+    let seed = 20_270_102;
+    const below = (limit: number) => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed % limit;
+    };
+    const wrong: unknown[] = [];
+    for (let scene = 0; scene < 2_000; scene += 1) {
+      const known = below(4) > 0;
+      const restarted = below(2) === 0;
+      const starts = new Map<string, number>();
+      const steps: Step[] = [];
+      const jobs: AgentStreamHostJob[] = [];
+      const expected: Record<string, string> = {};
+      const runs = 1 + below(3);
+      let now = 10;
+      for (let index = 0; index < runs; index += 1) {
+        const call = `c${index}`;
+        const asked = now + below(5);
+        const startedAt = asked + below(5);
+        const at = startedAt + 1 + below(20);
+        const endedAt = (known ? startedAt : at) + 1 + below(60);
+        const told = Math.max(at, endedAt) + below(10);
+        const status = (["completed", "failed", "incomplete"] as const)[below(3)] ?? "failed";
+        now = told + 1;
+        if (known) starts.set(call, asked);
+        steps.push({ at, result: call, work: ["job"] });
+        if (index === runs - 1 && below(3) === 0) {
+          if (restarted && below(2) === 0) jobs.push(job("job", startedAt, "in_progress"));
+          const gone = restarted && !jobs.some((listed) => listed.startedAt === startedAt);
+          expected[call] = `${gone ? "incomplete" : "in_progress"}@${at}`;
+          continue;
+        }
+        const took = endedAt - startedAt;
+        const reports: readonly Step[] = [
+          { ended: { at: told, endedAt, id: "job", status } },
+          { ended: { at: told, id: "job", status, took } },
+          { ended: { at: told, id: "job", status } },
+          { ended: { at: endedAt, endedAt, id: "job", status } },
+          { ended: { at: 1_000, endedAt, id: "job", startedAt, status } },
+        ];
+        const first = below(reports.length);
+        const given = reports.filter((_, kind) => kind === first || below(3) === 0);
+        steps.push(...given);
+        if (restarted && below(2) === 0) jobs.push({ ...job("job", startedAt, status), endedAt });
+        const exact =
+          jobs.some((listed) => listed.startedAt === startedAt) ||
+          given.some((step) => "ended" in step && step.ended.endedAt !== undefined);
+        const counted = given.some((step) => "ended" in step && step.ended.took !== undefined);
+        const shown = exact ? endedAt : counted ? Math.min(at + took, told) : told;
+        expected[call] = `${status}@${shown}`;
+      }
+      if (restarted) steps.push({ listed: jobs });
+      for (let left = steps.length - 1; left > 0; left -= 1) {
+        const other = below(left + 1);
+        const [one, two] = [steps[left], steps[other]];
+        if (one !== undefined && two !== undefined) [steps[left], steps[other]] = [two, one];
+      }
+      const { live, replay } = run(steps, starts);
+      const last = (rows: Readonly<Record<string, readonly string[]>>) =>
+        Object.fromEntries(Object.entries(rows).map(([id, states]) => [id, states.at(-1)]));
+      for (const shown of [last(live), last(replay)]) {
+        if (!isDeepStrictEqual(shown, expected)) wrong.push({ expected, shown, steps });
+      }
+    }
+    expect(wrong.slice(0, 2)).toEqual([]);
+  });
+
+  test("while more calls run than the ring holds, the oldest of them still ends live", () => {
+    const steps = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) =>
+      started(`c${index}`)
+    );
+    expect(run([...steps, end("job-c0", 300)]).live.c0).toEqual([
+      "in_progress@60",
+      "completed@300",
+    ]);
+  });
+
+  test("when more calls wait than the publisher keeps, a call that ended leaves them before one that runs, which still ends live", () => {
+    const more = WAITING_RESULTS_KEPT - 1;
+    const steps = [
+      started("c0"),
+      started("c1"),
+      end("job-c1", 70),
+      ...Array.from({ length: more }, (_, index) => started(`c${index + 2}`)),
+      end("job-c0", 300),
+    ];
+    expect(run(steps).live.c0).toEqual(["in_progress@60", "completed@300"]);
+  });
+
+  test("reads the host's list only while a call waits on its work", () => {
+    const { publisher } = harness(background);
+    let reads = 0;
+    const read = () => {
+      reads += 1;
+      return [{ ...job("job-c1", 55, "completed"), endedAt: 700 }];
+    };
+    publisher.hostJobs(SUBJECT, read);
+    publisher.record(
+      SUBJECT,
+      result({ details: { work: ["job-c1"] }, timestamp: 60, toolCallId: "c1" }),
+      false
+    );
+    publisher.hostJobs(SUBJECT, read);
+    publisher.hostJobs(SUBJECT, read);
+    expect(reads).toBe(1);
   });
 });
 

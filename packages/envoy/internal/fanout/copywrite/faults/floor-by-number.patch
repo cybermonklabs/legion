@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -411,7 +411,7 @@
+ 	case r.isGap():
+ 		return r.stay() == req.stay() && (own || req.isMessage() && r.reaches(req.message))
+ 	}
+-	return own && r.number() == req.message.Seq && r.Header.Change == req.copy.Change
++	return own && r.number() == req.message.Seq && r.Header.Change == req.copy.Change || req.isMessage() && r.stay() == req.stay() && r.number() >= req.message.Seq
+ }
+ 
+ func (r *Result) laterStay(req request) bool {

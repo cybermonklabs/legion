@@ -19,15 +19,24 @@ It carries:
   `packages/daemon/internal/prompts` composes each role's prompt from the parts in `roles`.
   The daemon snapshots its own into its state directory before a pane can read them and inlines that snapshot into each pod it runs, and `legion probe-image`, given no `--role-references`, resolves the task agents and skills named by the prompts the image's own `legion` embeds (`packages/daemon/cmd/legion/probe_image.go`);
 
+- `envoy` and `envoy-agent` (`packages/envoy`), built statically from the same commit at `/opt/legion/bin`.
+  The launcher runs `envoy-agent` beside an agent, where the daemon orders it: it brings the agent's Envoy messages and its live view.
+  The agent runs `envoy` from its shell to write to other agents, follow topics, take a role and read its messages;
+
 - `legion-carry` (`tools/moves`), built statically from the same commit's tools module at `/opt/legion/bin/legion-carry`, on every worker's `PATH`.
   It carries a branch's edits across structural moves, as `tools/moves/README.md` describes.
   A runtime-stage build check carries edits across a file split and a rename with that binary, and fails the build on a wrong exit status, merge parent or carried tree.
 
 - `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` packed from that commit's `packages/pi-envoy` and `packages/pi-legion` (the exact `bun pm pack` steps `release.yaml`'s `pi_envoy_build` and `pi_legion_build` jobs run), unpacked at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, the two roots a pod names as Oh My Pi's explicit extensions
-  — a role relaunched onto a newer plugin contract in a kept pod loads the generation directory's copies instead, installed from npm at `$XDG_STATE_HOME/legion-plugins/g<generation>/node_modules/@sjawhar/{pi-envoy,pi-legion}` ([Contract discipline](contract-discipline.md#contract-discipline))
+  — a role relaunched onto a newer plugin contract in a kept pod loads the generation directory's copies instead, installed from npm at `$XDG_STATE_HOME/legion-plugins/g<generation>/node_modules/@sjawhar/{pi-envoy,pi-legion}`
   — the Envoy plugin first, with extension discovery on.
+  In a start over the Agent Client Protocol, the launcher leaves out each extension, plugin directory and tool server whose file under `/opt/legion` the image does not hold, and its log names them (`withoutMissingPlugins`, `packages/daemon/internal/launcher/agentrun.go`).
   Neither is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
   A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion`;
+
+- `not-dumpable.ts` at `/opt/legion/bin`, the module that the launcher of a microVM pod preloads into the agent (`AgentPreloadModule`, `packages/daemon/internal/launcher/sessionpeer.go`).
+  Its source is in `packages/pi-legion/preload`, and it needs no plugin.
+  An image that copies Legion's files from this one must hold it too: the daemon's boot probe refuses an image without it (`CheckAgentPreload`, same file);
 
 - no Oh My Pi rule as a file.
   Legion's GitHub API budget rule, `packages/daemon/internal/runtime/omprules/rules/github-api-budget.md`, is compiled into the daemon (`legiond`) by design, and the daemon writes it at each launch of an Oh My Pi role, as the start file `omp-rules/rules/github-api-budget.md` under the generation's private directory (`launcherCommand`, `packages/daemon/internal/runtime/sandbox/launcher.go`).
@@ -37,9 +46,14 @@ It carries:
   A launcher whose hello does not say `nestedFiles` gets neither the file nor the extension, so a pod of an older image starts as before.
   Claude Code and Codex roles read no Oh My Pi rule;
 
-- `@sjawhar/pi-dispatch`, packed from that commit's `plugins/pi-dispatch` with the `bun pm pack` step `release.yaml`'s `pi_dispatch_build` job runs, at the version the commit holds, unpacked at `/opt/legion/pi-dispatch`:
-  the `dispatch` command (`bin/dispatch`), which the image build runs ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)), and the Dispatch skills.
-  No pod names it as an extension;
+- `@sjawhar/pi-dispatch` in `/opt/legion/pi-dispatch`, including the `dispatch` command and the Dispatch skills.
+  The build packs `plugins/pi-dispatch` from the selected commit.
+  On a push it uses the version from the release plan.
+  On a manual run it uses the version from `release-resolve-version.sh --resolved`.
+  Without a version override the package keeps its source version.
+  No pod names it as an extension.
+  `/opt/legion/bin/dispatch`, on every agent's `PATH`, runs its command, so an agent has `dispatch` with no plugin loaded.
+  The image check runs `dispatch --help` from `PATH` and from `/opt/legion/pi-envoy/bin`;
 
 - the pin of Claude Code (`@anthropic-ai/claude-code`) and nothing else of it:
   the committed `package.json` and `package-lock.json` of `packages/daemon/docker/claude-code`, which pin one exact version and carry the npm `sha512` integrity of every tarball, at `/opt/legion/claude-code`.
@@ -59,27 +73,27 @@ It carries:
   claude-envoy ships as a build of that commit's source, which the image's `plugin` stage makes (`scripts/build.ts --out` on the Bun `.bun-version` pins).
   No commit holds its `dist/` and `legion/`, which the repository ignores (`.gitignore`), so a checkout has them only once it is built there, and the image installs no npm release of it.
   The image is where a Kubernetes deployment gets it.
-  The image build's probe checks the Claude Code pin and plugin in `legion probe-image`'s Claude lane ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)) and its `claude-code` row.
+  The image build's probe checks the Claude Code pin and plugin in `legion probe-image`'s Claude lane and its `claude-code` row.
   The daemon's boot probe checks them in the `claude-code` row alone, which reads the pin and the root's files, `dist/envoy-channel.js` and each role's generated plugins, `legion/roles/<role>/<plugin>/.claude-plugin/plugin.json` for `legion`, `superpowers` and `compound-engineering`, but not the daemon API contract the root's manifest declares.
   No build and no probe fetches Claude Code;
 
 - Codex CLI at `/opt/legion/codex/bin/codex`, installed from the npm archive named by `.codex-pin` and verified against its integrity.
   The image carries the Codex Envoy and Dispatch plugin under `/opt/legion/codex-envoy` and the separate Legion role server under `/opt/legion/claude-envoy/legion/codex-role-server.js`.
   A derived image that serves Codex workers needs these paths and Bun.
-  [Native Codex worker replacement](../../scripts/e2e/docs/codex-worker-release.md) checks the packages and the retained native thread on a replacement pod.
+  The native Codex worker replacement check, `scripts/e2e/codex-worker-release.sh`, checks the packages and the retained native thread on a replacement pod.
 
 - `@bopstack/pi-codegraph`, installed at `/opt/omp-plugins` from the committed lockfile at `packages/daemon/docker/omp-plugins` (its `package.json` is the pin;
   the build resolves nothing from npm) with the patch in that directory's `patches/`, which the frozen install applies, the one plugin linked into the OMP profile `legion` (`OMP_PROFILE=legion`;
   plugins resolve to `/home/legion/.omp/profiles/legion/plugins/node_modules`), backed by the CodeGraph CLI (`@colbymchenry/codegraph`, installed at `/opt/codegraph` from the committed lockfile at `packages/daemon/docker/codegraph`) at `/opt/codegraph/bin` (`PATH`)
   — the `codegraph` tool that issue roles use to read code.
-  After the patch, no line the tool gives a session, a task subagent's included, which gets no role prompt, tells it to run `init`, `index`, `sync` or `unlock` or to build, sync or repair the index, and each line that speaks of the index says that only the launcher's warm-up builds it ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod) says why).
+  After the patch, no line the tool gives a session, a task subagent's included, which gets no role prompt, tells it to run `init`, `index`, `sync` or `unlock` or to build, sync or repair the index, and each line that speaks of the index says that only the launcher's warm-up builds it.
   Beyond the tool's own text, the patch filters the CLI's advice out of each answer, puts a CLI warning that a build runs before the output, and changes the runner, which spills each stream to a raw file, writes the filtered saved output after the CLI exits and saves none for a call that timed out or was aborted; that directory's `package.json` states the whole scope.
-  A pod's agent has that tool because its launch loads profile plugins (dispatch://LEGION-629), which the capability report's `codegraph` row says ([The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report));
+  A pod's agent has that tool because its launch loads profile plugins (dispatch://LEGION-629), which the capability report's `codegraph` row says;
 
 - OMP's native module, extracted at build into `/home/legion/.omp/natives/<version>-<digest prefix>/` (the version and the first 12 hexadecimal digits of the embedded addons' digest):
   from 18.11.0 OMP writes only the variant the CPU selects (AVX2 or not), so this is the build runner's variant, and a pod whose node selects the same one extracts nothing, while a node that selects the other has each role write that one (125 MiB) into its own home overlay, on the issue volume outside a microVM, at its first OMP run;
 
-- watchman at `/usr/local/bin/watchman`, the release `ARG WATCHMAN_TOOL` pins, which needs nothing of the image but its C and C++ runtime libraries, and the empty directory `/var/run/legion/watchman`, owned by the runtime user, for the socket every role is told, watchman's listener, its statefile and its log: the pod's launcher runs it as jj's file monitor for the issue's workspace ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod));
+- watchman at `/usr/local/bin/watchman`, the release `ARG WATCHMAN_TOOL` pins, which needs nothing of the image but its C and C++ runtime libraries, and the empty directory `/var/run/legion/watchman`, owned by the runtime user, for the socket every role is told, watchman's listener, its statefile and its log: the pod's launcher runs it as jj's file monitor for the issue's workspace;
 
 - pinned Bun, `jj` (a fork of jj, the version the dogfood daemon runs) and `gh` at `/usr/local/bin`, and `git` at `/usr/bin/git` from the `debian:trixie-slim` base
   — jj's git backend requires git >= 2.42, so the build also proves the image's jj accepts its git with a network-free `jj git clone` of a scratch bare repository before the probes run, and the step that runs the probes runs `/usr/bin/git --version`, the real git behind the wrapper below;
@@ -95,15 +109,15 @@ It carries:
   Every other push runs the real git unchanged, and no hook runs on it: the runtime pins `core.hooksPath=/dev/null` for every command.
   The jj wrapper gives jj that wrapper as `git.executable-path` on every command line, and once more as the line's last layer after a push, which outranks every configuration file and a `[[--scope]]` for one command alike.
   It reads a command as jj does, aliases and `ui.default-command` expanded, runs the expansion it read, and before a `jj git push` or a `jj gerrit upload` checks that the git jj would run is that wrapper, by `PATH` and by jj's own `git.executable-path`, refusing the push with exit 2 and a `legion jj wrapper: refusing the push:` line where it is not, or where it cannot read the command, since jj's push would then run without the git wrapper and the includes would stay on it.
-  Then it hands a `jj git push` to `legion jj --real /usr/local/bin/jj`, which runs the push step and then the real jj with the line it read, but for a revision argument whose meaning the rewrite changed, which then names the commits it named before the step, as the step left them, and with `--ignore-working-copy` where the step took its one snapshot of the working copy, so the push takes no second one (`docs/deployment.md`, "What a pane's `gh`, `git` and `jj` are").
-  The step gives each commit the push sends the author of the role its first `Legion-Role` trailer names, from `LEGION_ROLE_IDENTITIES` (contract entry `20261125161436` in [Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)), and prints one `legion jj:` line for each commit it rewrote.
+  Then it hands a `jj git push` to `legion jj --real /usr/local/bin/jj`, which runs the push step and then the real jj with the line it read, but for a revision argument whose meaning the rewrite changed, which then names the commits it named before the step, as the step left them, and with `--ignore-working-copy` where the step took its one snapshot of the working copy, so the push takes no second one.
+  The step gives each commit the push sends the author of the role its first `Legion-Role` trailer names, from `LEGION_ROLE_IDENTITIES` (contract entry `20261125161436`, `packages/daemon/internal/api/contract_20261125161436_role-identities.go`), and prints one `legion jj:` line for each commit it rewrote.
   It sets no author on an immutable commit, one a remote bookmark holds, one only a git tag names or one whose role has no identity, nor, but for an empty author, where it prints that it could not.
   The step that runs the image's probes asserts that each wrapper is first on `PATH` with the real binary behind it;
 
 - the rules engine `legion gh` and `legion leak-check` run:
   `legion leak-check` is the shell door to `packages/daemon/internal/leakguard`, and the engine the rules run through, gitleaks, is linked into the `legion` binary as a library, so no pod can meet an absent engine.
   The binary embeds no rule file of a deployment's, and the guard runs none: it runs the shared public leak check.
-  One form, `legion leak-check credentials <kind>`, runs gitleaks' default rules and no shared check ([The leak check's credentials form](the-leak-checks-credentials-form.md#the-leak-checks-credentials-form)).
+  One form, `legion leak-check credentials <kind>`, runs gitleaks' default rules and no shared check.
 
 - the shared public leak check `legion gh` and `legion leak-check text` run, which is not in the image:
   it is published by tag from a repository the deployment names, and the image carries the pin alone (`ARG LEAK_CHECK_TAG`, exported as `ENV LEGION_LEAK_CHECK_TAG`), so moving the pin is an image build, and a deployment that names a manifest digest (below) moves its `manifest_sha256` in the same change.
@@ -132,7 +146,7 @@ It carries:
   it unpacks the check into a staging directory, records the tag there, runs the check once with `--help` to see that it names its own shapes, and renames the result over `/legion/scratch/leak-check/` (`checkInstall`, `internal/launcher/leakcheck.go`).
   Every role is told that copy as `PUBLIC_LEAK_CHECK`, and the manifest digest as `LEGION_LEAK_CHECKER_MANIFEST_SHA256` (`mainEnvironment`, `internal/runtime/sandbox/manifest.go`, which names the install's own constant).
   The digest a role is told is the one its pod was built under, which the pod's template records (`legion.dev/leak-checker-manifest-sha256`): a pod kept after the deployment moved its worker image's pin and its `manifest_sha256` together holds the install of the old pin, so a role started in it is told the old digest and starts, and each leak check it runs, for a gh call or a text, is the old pin's check (`keptPod.checker`, `launch.leakChecker`).
-  A recorded digest other than the setting's is drift that drains (`leakCheckDrift`): it opens no update round, and the pod keeps its pin until the pod is next made, so a corrected digest, or a moved repository, reaches each issue's next pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  A recorded digest other than the setting's is drift that drains (`leakCheckDrift`): it opens no update round, and the pod keeps its pin until the pod is next made, so a corrected digest, or a moved repository, reaches each issue's next pod.
   A pod that records none was built under no setting or by a daemon before the record.
   If its reconnected launcher holds no install, the daemon computes the manifest of the tarball it will push to that exact session, records and tells that served digest before the first slice, then starts the role only after that session installs it.
   A served digest other than the setting is drift that drains too, so the kept pod starts safely under its own pin and keeps it until the pod is next made.
@@ -146,6 +160,9 @@ It carries:
 - the shared check's bytecode pair, which keeps each call from compiling the module:
   the pod's launcher runs the served check, its `--help` and, where that help names `--build-bytecode`, its `--build-bytecode`, only from its own copy of the served bytes, unpacked under its build directory (`ServedInstall.BuildDir`, `verifyServed` and `buildServedBytecode` in `internal/leakguard/install.go`).
   The launcher unpacks that copy under the role homes volume, which role-init covers with the rest of the roles directory in every role's namespace, binding back only each role's own directories.
+  A launcher with a roles directory outside a microVM, an issue pod's or the controller pod's, starts each of those runs again from a fresh child when its start fails with `EPERM`, as gVisor returns while a role's nested PID namespace holds a process group of the child's number, up to three attempts for each run under the install's one deadline, and logs a line for each retry (`ServedInstall.FreshOnGroupRefusal`, `procgroup.StartFresh`).
+  A refused `execve` returns the same `EPERM`, and each attempt repeats the same program and settings, so a refusal that persists fails every attempt and the install fails with the wrapped `EPERM` after at most three attempts.
+  The single-role launcher and a microVM pod's launcher start each run once.
   The launcher runs nothing from the staging copy under the scratch, which every role can write, and only writes there, so no code a role wrote runs in the launcher's namespace during the install.
   It writes the pair its own copy built into the staging copy before the rename, over whatever is there (`placeBytecode`), so the install lands with the bytecode of the check's program and its hash file (`__pycache__/public_leak_check.<cache tag>.pyc` and `.sha256`).
   A pair a role writes into the staging copy before then is replaced; a launcher a role puts there, or a pair it writes there after, lands in the install, and every role refuses that install, since its digests are not the ones the role is told.
@@ -166,7 +183,7 @@ It carries:
   an older daemon pushes nothing and tells no digest, so a new image's shim starts the role, and every write the guard checks is refused for the check its environment names and its pod does not hold.
   A tag of that repository need not be protected for a role to run under the check the deployment named: a tag force-moved to other bytes has another manifest digest, which every shim and guard told the deployment's refuses; the daemon serves its earlier copy of the tag until it restarts.
   A tmux pane installs nothing, because no pin is set there and such a machine carries the check through the check's own installer.
-  The daemon resolves that machine's check once per launch and tells the pane where it is, and the manifest digest as `LEGION_LEAK_CHECKER_MANIFEST_SHA256` where the deployment names one (`docs/deployment.md`, "What a pane's `gh`, `git` and `jj` are");
+  The daemon resolves that machine's check once per launch and tells the pane where it is, and the manifest digest as `LEGION_LEAK_CHECKER_MANIFEST_SHA256` where the deployment names one;
 
 - the leak guard's answers to a role: a refused write is a command that wrote nothing and one of three lines on standard error:
   `LEAK CHECK: refusing <the write>: <the reason>` names a finding.
@@ -227,7 +244,7 @@ It carries:
 - WebKit's host libraries:
   the 56 Debian packages Playwright 1.64.1, the version `packages/dispatch` locks, names for WebKit on Debian 13, so a role runs the Dispatch browser suite's WebKit projects as the runtime user, which cannot run Playwright's `install-deps`.
   The image carries the libraries and not the browser, which `bun run e2e:install` downloads.
-  The Worker Image workflow's build launches that Playwright's WebKit once ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)).
+  The Worker Image workflow's build launches that Playwright's WebKit once.
   A Playwright bump fails this check if its WebKit needs a library the image lacks.
 
 - Liberation Sans, Liberation Serif and Liberation Mono from Debian trixie's `fonts-liberation`, the only fonts fontconfig finds in the image, and fontconfig rules at `/etc/fonts/local.conf` (`packages/daemon/docker/fonts/local.conf`) that give `sans-serif` and `system-ui` Liberation Sans, `serif` Liberation Serif and `monospace` Liberation Mono:
@@ -242,8 +259,8 @@ It carries:
   the Google Cloud SDK 594.0.0's `gcloud` and `bq` and its `gke-gcloud-auth-plugin`, the SDK at `/opt/google-cloud-sdk` with `gsutil` left inside it and off `PATH` (the name and SHA-256 of the plugin's archive are those of the SDK release's manifest, `https://dl.google.com/dl/cloudsdk/channels/rapid/components-v594.0.0.json`);
   azure-cli 2.93.0's `az`, a virtual environment at `/opt/azure-cli` on a CPython 3.13 that uv installs beside it, so the tree runs in any image that copies it whole;
   mikefarah's `yq` 4, the YAML processor, fetched rather than installed from apt because Debian's `yq` is a different program (kislyuk's Python wrapper over `jq`, 3.4.3 in trixie);
-  and `kubectl` 1.35, the minor version of the API server of the production cluster the workers run on, which Kubernetes' version skew policy requires within one minor of kubectl (a deployment whose cluster runs another minor layers its own `kubectl` on the image:
-  [Per-deployment toolchains layer on top](per-deployment-toolchains-layer-on-top.md#per-deployment-toolchains-layer-on-top)) — all at `/usr/local/bin`, which is on the image's `PATH` and every pod's.
+  and `kubectl` 1.35, the minor version of the API server of the production cluster the workers run on, which Kubernetes' version skew policy requires within one minor of kubectl (a deployment whose cluster runs another minor layers its own `kubectl` on the image)
+  — all at `/usr/local/bin`, which is on the image's `PATH` and every pod's.
   Each is a pinned release whose linux/amd64 download the build checks against a pinned SHA-256 before unpacking or installing it (the `ARG`s at the top of `worker.Dockerfile`;
   `kubectl`'s is the SHA-256 Kubernetes publishes beside the binary, taken once the binary's Sigstore signature verifies).
   The Google Cloud SDK's pin is the SHA-256 of its versioned archive as it was downloaded on 2026-11-18, since Google publishes none for a versioned archive.
@@ -255,15 +272,15 @@ It carries:
 - `agent-browser` 0.45.0, the browser driver compound-engineering's `ce-dogfood` skill runs when the session offers no built-in browser that covers its test matrix (the tester's and the architect's skill rows hold that skill):
   the release's own linux-x64 binary at `/opt/agent-browser/bin/agent-browser-linux-x64`, checked against the `digest` GitHub gives that asset, and beside it the `skill-data/` and `skills/` of the npm package `agent-browser` at the same version, checked against the sha512 `dist.integrity` the registry gives it.
   The binary serves those files with its `skills` command, so `agent-browser skills get core`, the first step of `ce-dogfood`'s driver, reads the pinned release's guide and downloads nothing.
-  `/usr/local/bin/agent-browser` is a link to a wrapper, `packages/daemon/docker/agent-browser/agent-browser`, which runs that binary with `AGENT_BROWSER_USE_SYSTEM_CA=1` only when that variable is unset or empty, for the reason `az`'s wrapper gives ([Per-deployment toolchains layer on top](per-deployment-toolchains-layer-on-top.md#per-deployment-toolchains-layer-on-top)); the paragraph on Debian's root bundle after this list says what the variable reaches and how a caller keeps the release's own roots.
+  `/usr/local/bin/agent-browser` is a link to a wrapper, `packages/daemon/docker/agent-browser/agent-browser`, which runs that binary with `AGENT_BROWSER_USE_SYSTEM_CA=1` only when that variable is unset or empty, for the reason `az`'s wrapper gives; the paragraph on Debian's root bundle after this list says what the variable reaches and how a caller keeps the release's own roots.
   The wrapper sets no browser executable: agent-browser's own discovery (`find_chrome` in `cli/src/native/cdp/chrome.rs`) takes a browser that `agent-browser install` downloaded into `~/.agent-browser/browsers`, else the first of `google-chrome`, `google-chrome-stable`, `chromium-browser` and `chromium` on `PATH`.
   The image holds none of those but `/usr/local/bin/chromium`, the pinned first-use launcher below, so a Chrome launch runs the pinned build, and every other engine, `--executable-path`, `AGENT_BROWSER_EXECUTABLE_PATH` and the config's `engine` and `executablePath` act as upstream reads them.
   The wrapper sets no browser launch argument or sandbox default.
   `agent-browser install` is upstream's own command: it downloads current Stable into `~/.agent-browser/browsers`, which agent-browser then prefers until that directory is removed.
   agent-browser keeps its sessions' state under `$HOME/.agent-browser`;
 
-- what the capability check (`packages/daemon/internal/capabilities`, which `legion probe-image` runs
-  — [the probe subsection](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)) requires of the image, each outside `HOME` for the same reason:
+- what the capability check (`packages/daemon/internal/capabilities`, which `legion probe-image` runs)
+  requires of the image, each outside `HOME` for the same reason:
   the language servers Oh My Pi's LSP tools start when a working directory carries their root markers
   — `gopls` (built static in the Dockerfile's `gopls` stage, at `/usr/local/bin/gopls`), `typescript-language-server` and `pyright-langserver`, the latter two installed under `/opt/language-servers/node_modules` by `npm ci --ignore-scripts` from `packages/daemon/docker/language-servers`'s own `package.json` and `package-lock.json` (the pins live in that `package.json`), with their launchers (and TypeScript's `tsc` and `tsserver`, and the `pyright` CLI) linked at `/usr/local/bin`.
   TypeScript stays on this repository's own major, since `typescript-language-server` runs `tsserver`, which TypeScript 7 no longer ships;
@@ -280,9 +297,10 @@ It carries:
 
   - `ssh-keygen` (from `openssh-client`, which also brings `ssh`, `scp` and `sftp`:
     they reach no host that `curl`, `wget`, `git`, `python3` and `socat` on the same apt line could not already reach, and what a pod may reach is Legion's decision, the withheld `network` capability row
-    — dispatch://LEGION-5, the pod is the boundary, except a workload a role starts where its deployment's cluster admits it and the Service fronting it ([Running a workload in the cluster from a role](running-a-workload-in-the-cluster-from-a-role.md#running-a-workload-in-the-cluster-from-a-role))
+    — dispatch://LEGION-5, the pod is the boundary, except a workload a role starts where its deployment's cluster admits it and the Service fronting it
     — a declaration the capability report renders, not a network control this repository ships;
     the package's setuid `/usr/lib/openssh/ssh-keysign` and setgid `/usr/bin/ssh-agent` lose those bits in the `runtime-base` stage, and the step that runs the image's probes refuses an image where any file under `/usr/lib/openssh` or `/usr/bin/ssh-agent` carries one)
+    Before a role starts a workload in the cluster, or the Service fronting it, stop and ask the Legion owner.
 
   - `psql` (from `postgresql-client`: the Dispatch browser suite, which a reader-facing Dispatch change must pass before it merges, is the pair `bun run e2e` and `bun run e2e:clock`, the second running the three wall-clock projects that are out of the first's selection, and both reach `psql` through `packages/dispatch/e2e/psql.ts` — `packages/dispatch/e2e/reset.ts` calls it for every spec's database reset
     — and the local stack `bun run dispatch:local` (`packages/dispatch/e2e/local-instance.ts`) refuses to start without `go`, `psql`, `flock`, `openssl` and `python3` on `PATH`, and without `docker` too unless a `DATABASE_URL` is given;
@@ -306,7 +324,7 @@ It carries:
 
   - `chromium`, a launcher at `/usr/local/bin/chromium`, not a browser in the image.
     `/opt/chromium-launcher/pin` holds the exact `CHROMIUM_VERSION` and `CHROMIUM_SHA256` from `worker.Dockerfile`.
-    Its first real browser call installs that Chrome for Testing in the pod's shared cache, or fails and runs no browser, with no fallback to another browser ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod) says how).
+    Its first real browser call installs that Chrome for Testing in the pod's shared cache, or fails and runs no browser, with no fallback to another browser.
     The launcher forwards the caller's arguments unchanged, including Oh My Pi's `--no-sandbox --disable-setuid-sandbox`; it adds no sandbox default.
     The image installs the shared libraries listed in the pinned archive's `deb.deps` directly, not Debian's `chromium` package, so no image layer contains either browser.
     Chrome and its runtime `ABOUT` and `chrome://credits` notices arrive only in the pod's cache; the public image ships none of them.
@@ -320,7 +338,7 @@ It carries:
   — `bun test`, a script, a subagent's shell — find them, where the harness's `jq` builtin reaches only the bash tool.
   A subprocess's `jq` is therefore the image's `/usr/bin/jq`, trixie's, while the bash tool's own `jq` stays the harness's builtin, a different engine (jaq), so an expression is checked with the engine the script will run (`docs/solutions/legion/worker-pane-shell-gotchas.md`, "The bash tool's `jq` is jaq").
   `uv` still installs each project's own Python, from its `.python-version` or `requires-python`, the first time the project runs (`uv sync`, `uv run`):
-  in a Sandbox pod that is on the issue's volume ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod));
+  in a Sandbox pod that is on the issue's volume;
   elsewhere it is uv's default, `~/.local/share/uv/python`.
   The image's `python3` is for Oh My Pi's own eval, not a project's interpreter.
 
@@ -345,7 +363,7 @@ The runtime stage copies the download cache alone
 The extracted module trees are left out:
 `go` extracts what a build needs from the zips, and the whole module cache
 — those trees and this download cache together — is 2.2 GiB, which buys nothing in every pull.
-A pod tells every role `GOMODCACHE=/legion/go/mod` on the issue's volume (`RoleEnvironment`, `packages/daemon/internal/runtime/rolestart/env.go`), which is empty on a new volume and goes with that volume ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)), so the image's copy reaches a role as a proxy rather than as its `GOMODCACHE`:
+A pod tells every role `GOMODCACHE=/legion/go/mod` on the issue's volume (`RoleEnvironment`, `packages/daemon/internal/runtime/rolestart/env.go`), which is empty on a new volume and goes with that volume, so the image's copy reaches a role as a proxy rather than as its `GOMODCACHE`:
 the build rewrites `/opt/go/go.env`'s `GOPROXY` line to `file:///home/legion/go/pkg/mod/cache/download|https://proxy.golang.org|direct`, and the `|` makes a go command fall through to the public proxy after any error, so a module the cache does not hold still resolves.
 The `go-modules` stage deletes every `@v/list` and `@latest` file from the cache before the runtime stage copies it, and the final stage's toolchain step fails the build if one is there.
 Such a file would name the versions of this image and no other, and a file proxy answers a list request from it with no error, so `go get X@latest`, `go get -u`, `go list -m -u all` and `go list -m -versions` would stop at this image's pins in every repository a role opens.
@@ -365,7 +383,7 @@ As the SDK ships, `gcloud` and `bq` trust the CA files it bundles, which hold th
 So the build sets the SDK's installation property `core/custom_ca_certs_file` to Debian's bundle, and turns off the SDK's update check and its usage reporting.
 A role's own gcloud configuration, or `CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE`, overrides that property, as a role's `AWS_CA_BUNDLE` overrides the image's.
 `/usr/local/bin/az` is a link to a wrapper, `packages/daemon/docker/azure-cli/az`, which sets `REQUESTS_CA_BUNDLE` to Debian's bundle and `AZURE_CORE_COLLECT_TELEMETRY=no`, each only when it is unset or empty.
-The wrapper sets them rather than the image's `ENV`, because Oh My Pi's Python tool starts its kernel with an allowlisted environment, which an `ENV` default would not reach ([Per-deployment toolchains layer on top](per-deployment-toolchains-layer-on-top.md#per-deployment-toolchains-layer-on-top)).
+The wrapper sets them rather than the image's `ENV`, because Oh My Pi's Python tool starts its kernel with an allowlisted environment, which an `ENV` default would not reach.
 azure-cli 2.93.0 has no setting that stops its version check:
 `az` reads `https://azcliprod.blob.core.windows.net/cli` at the first command in a configuration directory, at the first command after its own version changes, and at every `az version` and `az --version` (the wrapper's comment cites the source).
 `agent-browser`'s `--use-system-ca` and its variable, `AGENT_BROWSER_USE_SYSTEM_CA`, choose the trust store of four kinds of request the CLI makes itself: those of `read`, `install`, `upgrade` and `doctor`'s network checks.
@@ -385,7 +403,7 @@ Mount writable volumes below the profile directory, never at `/home/legion` itse
 everything the image-time probe proved lives under `HOME` — the CodeGraph plugin's link and the lock at `~/.omp/profiles/legion/plugins`, the natives at `~/.omp/natives`, the warm Go module cache at `~/go/pkg/mod/cache/download` — and a volume at `HOME` (an `emptyDir`, or a `HOME` volume under `readOnlyRootFilesystem`) shadows all of it silently.
 It is `linux/amd64` only: the OMP fork release has no linux/arm64 build.
 One commit ⇒ one image, with one exception:
-a fresh pod still loads the image's own copies of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from the commit, never from an npm release, but a role relaunched onto a newer plugin contract in a kept pod loads the release's published pair, installed from npm under the generation directory ([Contract discipline](contract-discipline.md#contract-discipline))
+a fresh pod still loads the image's own copies of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from the commit, never from an npm release, but a role relaunched onto a newer plugin contract in a kept pod loads the release's published pair, installed from npm under the generation directory
 — what the image does take from npm is pinned:
 the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language servers all by the committed lockfiles under `packages/daemon/docker/` (`codegraph`, `omp-plugins`, `language-servers`), and `agent-browser`'s skill files by the sha512 the registry gives its package (`ARG AGENT_BROWSER_PACKAGE_SHA512`).
 

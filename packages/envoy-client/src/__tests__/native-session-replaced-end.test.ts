@@ -6,6 +6,7 @@ import { answerTo, idle, known, list, type Rig, STORED } from "../../test/native
 import type { Fault } from "../../test/native/session-mail/types";
 import { openSessionMail } from "../native/mail-open";
 import { heartbeatFence } from "../native/session";
+import { NatsListHeldError } from "../nats-connection";
 
 const ends = (rig: Rig) =>
   rig
@@ -131,5 +132,16 @@ describe("SU18: the connection of a replaced session", () => {
       await bench.run(1_000);
       expect([bench.notices, isOpen()]).toEqual([[...notices], false]);
     }
+  });
+
+  test("it dials again after the end, and a list that holds the sign-in up is told to nobody", async () => {
+    const { bench } = await endedWith([], lost(100));
+    bench.beforeSignIn = async () => {
+      throw new NatsListHeldError("projects");
+    };
+    bench.giveUp();
+    await bench.run(10_000);
+    expect(bench.logs.at(-1)).toContain("another list of projects");
+    expect(bench.notices).toEqual([]);
   });
 });

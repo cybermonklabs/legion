@@ -1,6 +1,7 @@
 package lists
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -164,7 +165,10 @@ func (k *Keeper) backup(ctx context.Context, c *call, r *reading, f *mailrules.R
 	f.BackupReached = duty.first != nil && r.fanout.LogID == r.Log.Name && r.fanout.LogSeq >= *duty.first
 	f.BothStoresChanged = duty.restored
 	if stands(r.CopyAt) {
-		f.BothStoresChanged = r.Copy.LogID != r.Log.Name
+		f.BothStoresChanged = mayHaveLost(r.Log, r.Copy.LogID)
+	}
+	if before := cmp.Or(r.Copy.RecordsID, duty.records); before != "" && before == r.CopyAt.Recovery.Before {
+		f.RecordsLostAt = r.CopyAt.Recovery.At.UnixMilli()
 	}
 	if r.finished != nil {
 		f.LastCount = max(f.LastCount, r.finished.Count)
@@ -274,7 +278,18 @@ func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules
 	list := r.bodies[entry.WriteID]
 	rights := func(record *stores.Session) error {
 		record.ContextID = list.ContextID
-		return nil
+		if entry.Kind == "list" && r.finished != nil && r.finished.Kind == "handover" {
+			record.GivenAgain = nil
+		}
+		if stands(r.RecordAt) {
+			return nil
+		}
+		numbers, err := forms.Numbers(r.Session, *record)
+		if err != nil {
+			return err
+		}
+		numbers.MaybeUpTo = mailrules.MailboxSeq{MailboxID: r.Mailboxes.Name, Seq: r.Mailboxes.Info.State.LastSeq}
+		return forms.PutNumbers(record, numbers)
 	}
 	known := r.finished != nil && r.counts && r.finished.WriteID == entry.WriteID
 	if known {
@@ -302,17 +317,10 @@ func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules
 
 func (k *Keeper) repair(ctx context.Context, c *call, r *reading, d mailrules.ReconcileDecision, answer mailrules.ListBaseDecision) (bool, error) {
 	finished := *r.finished
-	above := func(entry *mailrules.ListEntry) bool {
-		return entry != nil && entry.LogID == r.Log.Name && entry.Number > finished.Number && entry.WriteID != finished.WriteID
+	stood, foreign, err := k.stood(ctx, c, r, *d.Entry)
+	if err != nil {
+		return false, err
 	}
-	foreign := d.Entry.WriteID != finished.WriteID || above(r.newest) || r.atRow != nil && above(r.atRow.Entry)
-	if finished.LogID == r.Log.Name && r.atFinished == nil {
-		var err error
-		if r.atFinished, err = k.readAt(ctx, c, r, finished.Number); err != nil {
-			return false, err
-		}
-	}
-	stood := finished.LogID == r.Log.Name && r.atFinished.Entry != nil && r.atFinished.Entry.WriteID == finished.WriteID
 	switch {
 	case d.Alarm && foreign:
 		k.settings.Found(ListForeign, r.Session)
@@ -331,27 +339,35 @@ func (k *Keeper) repair(ctx context.Context, c *call, r *reading, d mailrules.Re
 			return false, err
 		}
 	}
-	var recovered *mailrules.ListEntry
-	if d.Entry.WriteID != finished.WriteID {
-		recovered = d.Entry
-	}
-	if taken, err := k.rewrite(ctx, c, r, recovered, &d.Above, d.WholeWanted); err != nil || taken {
+	if taken, err := k.rewrite(ctx, c, r, r.recovers(d.Entry), &d.Above, d.WholeWanted); err != nil || taken {
 		return false, err
 	}
 	return false, k.finish(ctx, c, r, false)
 }
 
+func (k *Keeper) stood(ctx context.Context, c *call, r *reading, selected mailrules.ListEntry) (stood, foreign bool, err error) {
+	finished := *r.finished
+	above := func(entry *mailrules.ListEntry) bool {
+		return entry != nil && entry.LogID == r.Log.Name && entry.Number > finished.Number && entry.WriteID != finished.WriteID
+	}
+	foreign = selected.WriteID != finished.WriteID || above(r.newest) || r.atRow != nil && above(r.atRow.Entry)
+	if finished.LogID != r.Log.Name {
+		return false, foreign, nil
+	}
+	if r.atFinished == nil {
+		if r.atFinished, err = k.readAt(ctx, c, r, finished.Number); err != nil {
+			return false, foreign, err
+		}
+	}
+	return r.atFinished.Entry != nil && r.atFinished.Entry.WriteID == finished.WriteID, foreign, nil
+}
+
 func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {
 	w := r.Copy.Writing
 	if w.LogID != r.Log.Name {
-		got, err := c.store.ReadList(ctx, r.Session)
-		if err != nil {
-			return false, k.failed(r.Session, "the last entry was not read", fromLog(err))
-		}
-		if r.landing, err = k.entry(c, r, got); err != nil {
+		if err := k.readsLanding(ctx, c, r); err != nil {
 			return false, err
 		}
-		r.met = true
 		taken, err := k.rewrite(ctx, c, r, nil, nil, r.Mark)
 		if err != nil || taken {
 			return false, err
@@ -362,13 +378,25 @@ func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {
 	if w.TakenUp != nil {
 		since = max(since, *w.TakenUp)
 	}
-	if c.now-since < WriterHas.Milliseconds() {
+	if !c.holds(r) && c.now-since < WriterHas.Milliseconds() {
 		if Why(w.Why) == Renewal && !c.ask.AllSlices {
 			return true, nil
 		}
 		return false, ErrBeingWritten
 	}
 	return false, k.finish(ctx, c, r, true)
+}
+
+func (k *Keeper) readsLanding(ctx context.Context, c *call, r *reading) error {
+	got, err := c.store.ReadList(ctx, r.Session)
+	if err != nil {
+		return k.failed(r.Session, "the last entry was not read", fromLog(err))
+	}
+	if r.landing, err = k.entry(c, r, got); err != nil {
+		return err
+	}
+	r.met = true
+	return nil
 }
 
 func (k *Keeper) askComparison(ctx context.Context, c *call, r *reading, seq uint64) error {

@@ -504,6 +504,41 @@
       "name": "actor_owners",
       "sha256": "2752d5f9e48603a55a08f97ccf7ed74902a7f411066b7f5e1227d66124cac0ce",
       "effect": "adds"
+    },
+    {
+      "name": "outbox_task_check_failure",
+      "sha256": "e8905b552c23ab8df16d91c65cff50ad835de7c84d34238d4b3b3620a67233d8",
+      "effect": "adds"
+    },
+    {
+      "name": "pause_task_starts",
+      "sha256": "02d1dfd1d4b7e755e9b478a1f8f5bfb9aa3f9609bf44a50b44811f7363120105",
+      "effect": "adds"
+    },
+    {
+      "name": "task_return_basis",
+      "sha256": "9410b40cde992d873e01274a6eb1984adb6df77e4d688a9ef9cbce6abf6a4b2f",
+      "effect": "adds"
+    },
+    {
+      "name": "task_launch_prepared_pod",
+      "sha256": "e1f5e60f8e42baf4b85e70d4a85bd82099fddda6f83f356a279f4e280cfa200c",
+      "effect": "adds"
+    },
+    {
+      "name": "step_starts_ended_at",
+      "sha256": "93d5a02c307adc471ab0dac4a3cc401870416dd5fb4712d1b578083b06f971dd",
+      "effect": "adds"
+    },
+    {
+      "name": "resumed_goal_spec",
+      "sha256": "d4cb8b0d110880921c448187bf9ba61fab25dc9912bc83f0d73e6cb5583aae74",
+      "effect": "adds"
+    },
+    {
+      "name": "outbox_first_attempt",
+      "sha256": "4c6f78a51e3acc4fa8ed50160f8fb5d82cb2621442822f44c5553afe1e2e4875",
+      "effect": "adds"
     }
   ],
   "maps": {
@@ -776,6 +811,7 @@
     "close-wait-no-result",
     "close-wait-standing",
     "close-waits",
+    "conversations-unsaved",
     "core-obligation-controller",
     "defect-reported",
     "design-approved",
@@ -791,6 +827,7 @@
     "message-refused",
     "next-change",
     "next-change-workspace",
+    "outstanding_delivery_check_read",
     "owner-step",
     "parked-decision",
     "phase-finished",
@@ -1968,10 +2005,7 @@
       "difference": "deleted",
       "match": {
         "kind": "notice",
-        "notice": [
-          "pr-merged",
-          "checks-red"
-        ]
+        "notice": ["pr-merged", "checks-red"]
       },
       "after": "old#>>'{payload,kind}' = 'pr-merged' or old#>>'{payload,phase}' is distinct from 'accepting'",
       "migration": "boot: SettleRetiredControllerNotice",
@@ -1980,6 +2014,22 @@
       "basis": "source",
       "cites": "packages/daemon/internal/record/outbox_notice_kinds.go, RetiredNoticeOf: the daemon settles both kinds unsent, and still sends a checks-red of an issue in accepting, where the architect waits for the reviewer's approval of the merged head.",
       "evidence": "the reviewer's approval of the merged head, or the architect of the issue told."
+    },
+    {
+      "id": "boot.outbox.architect-own-escalation",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "notice",
+        "notice": "held"
+      },
+      "after": "coalesce(old#>>'{payload,escalation}', '') <> ''",
+      "migration": "boot: SettleRetiredControllerNotice",
+      "reason": "It gives the architect back the words of its own escalation. It asks the architect for nothing, and the new daemon deletes it unsent. The same words go to the controller in a message of its own, which stays.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "packages/daemon/internal/record/outbox_notice_kinds.go, RetiredNoticeOf: the daemon settles an architect's held unsent when it carries an escalation, and still sends one that carries none. packages/daemon/internal/record/outbox_validate.go, validateNoticeEscalation: only an architect's own escalation fills that field.",
+      "evidence": "the hold seen ended, or the controller told of the escalation."
     },
     {
       "id": "boot.outbox.hold-with-no-reason",

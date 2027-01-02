@@ -24,6 +24,7 @@ import (
 type Broker struct {
 	stream    *Stream[model.Event]
 	committed atomic.Pointer[committedCount]
+	delivery  atomic.Pointer[LiveDelivery]
 	// A nil logger means slog.Default at the time of each warning.
 	logger *slog.Logger
 	// recordsRecipients has each append write its event's static recipients and mark.
@@ -32,19 +33,17 @@ type Broker struct {
 
 const brokerBuffer = 64
 
-// NewBroker returns a broker whose appends write no static recipient and no mark, unless
-// RecordRecipients says so: an outbox of a build that does not know the mark can still take the
-// publisher hold during a roll, and would send a marked event by its own lookups. The outbox looks
-// up the recipients of an event with no mark.
+// NewBroker returns a broker whose appends write each event's static recipients and its mark, unless
+// LeaveRecipients says otherwise. The two go together: a row of an event with no mark would list the
+// event for a session that the outbox's lookups may not choose.
 func NewBroker() *Broker {
-	return &Broker{stream: NewStream[model.Event]()}
+	return &Broker{stream: NewStream[model.Event](), recordsRecipients: true}
 }
 
-// RecordRecipients has b's appends write each event's static recipients and its mark, which go
-// together: a row of an event with no mark would list the event for a session that the outbox's
-// lookups may not choose. Call it before b's first append. It returns b.
-func (b *Broker) RecordRecipients() *Broker {
-	b.recordsRecipients = true
+// LeaveRecipients has b's appends write no static recipient and no mark, so that the outbox looks
+// the recipients up when it sends the event. Call it before b's first append. It returns b.
+func (b *Broker) LeaveRecipients() *Broker {
+	b.recordsRecipients = false
 	return b
 }
 
@@ -179,7 +178,7 @@ func moveEventOwner(e model.Event, newest string) string {
 			select issue.key, issue.project_key, greatest(coalesce(
 				(select s.last_event_id from issue_last_event s where s.key = issue.key), ` + issueRowNewestEvent + `), issue.id)
 			from issue
-			` + store.IssueLastEventOnConflict("stored") + `
+			` + store.IssueLastEventOnConflict + `
 		)`
 	case e.ArtifactID != nil:
 		return `, artifact as (
@@ -295,14 +294,15 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			from (select ` + store.IssueUnmetBlockersOf("$1") + ` as unmet offset 0) stood)`
 		storedUnmet = `payload->'unmet_blockers'`
 	}
+	args = append(args, e.Actor.CausedBy)
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, caused_by)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $8::boolean then now() end)
-			returning id, seq, created_at, published_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
+				string_to_array(nullif($`+strconv.Itoa(len(args))+`::text, ''), ','))
+			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
-		)`+b.deliverySQL()+moveEventOwner(e, "appended")+`
+		)`+b.deliverySQL(`$8::boolean`)+moveEventOwner(e, "appended")+`
 		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
@@ -363,10 +363,11 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 }
 
 // deliverySQL is the part of an append's statement that writes, for each row of appended, the event's
-// delivery state and, while the broker records recipients (RecordRecipients), the event's mark.
-func (b *Broker) deliverySQL() string {
+// delivery state and, while the broker records recipients, the event's mark. An event of which the
+// SQL expression reachesNobody holds is stored as published.
+func (b *Broker) deliverySQL(reachesNobody string) string {
 	written := `, delivery as (
-			insert into event_delivery_state (id, published_at) select id, published_at from appended
+			insert into event_delivery_state (id, published_at) select id, case when ` + reachesNobody + ` then now() end from appended
 			on conflict (id) do nothing
 		)`
 	if b.recordsRecipients {
@@ -476,7 +477,7 @@ func (a *OwnerAppender) runOwner(e model.Event) (store.Owner, bool) {
 func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) error {
 	written := slices.Clone(run)
 	types := make([]string, len(run))
-	actors, payloads := make([]string, len(run)), make([]string, len(run))
+	actors, payloads, causedBy := make([]string, len(run)), make([]string, len(run)), make([]string, len(run))
 	notify, reachesNobody := make([]bool, len(run)), make([]bool, len(run))
 	for index := range written {
 		event := &written[index]
@@ -491,7 +492,7 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 			return err
 		}
 		types[index], actors[index], payloads[index], notify[index] = event.Type, string(actor), string(payload), event.Notify
-		reachesNobody[index] = ReachesNobody(*event)
+		reachesNobody[index], causedBy[index] = ReachesNobody(*event), event.Actor.CausedBy
 	}
 	first := written[0]
 	owner, _ := eventOwnerLock(first)
@@ -506,17 +507,18 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 	}
 	a.batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, caused_by)
 			select $1::text, $2::uuid, $3::text, `+nextOwnerSeq+` - 1 + run.ord, run.type, run.actor, run.payload, run.notify,
-				case when run.reaches_nobody then now() end
-			from unnest($4::text[], $5::jsonb[], $6::jsonb[], $7::boolean[], $8::boolean[]) with ordinality as run(type, actor, payload, notify, reaches_nobody, ord)
+				string_to_array(nullif(run.caused_by, ''), ',')
+			from unnest($4::text[], $5::jsonb[], $6::jsonb[], $7::boolean[], $9::text[])
+				with ordinality as run(type, actor, payload, notify, caused_by, ord)
 			order by run.ord
-			returning id, seq, created_at, published_at
+			returning id, seq, created_at
 		), newest as (
 			select id, seq, created_at from appended order by seq desc limit 1
-		)`+a.broker.deliverySQL()+moveEventOwner(first, "newest")+`
+		)`+a.broker.deliverySQL(`($8::boolean[])[row_number() over (order by seq)]`)+moveEventOwner(first, "newest")+`
 		select id, seq, created_at from appended order by seq
-	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody).Query(func(rows pgx.Rows) error {
+	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody, causedBy).Query(func(rows pgx.Rows) error {
 		index := 0
 		for rows.Next() {
 			if index == len(written) {
@@ -582,6 +584,10 @@ func eventOwnerKey(e model.Event) (string, error) {
 			return recordOwnerKey(e.Type, model.StepRecordedEventType, payload.Issue)
 		case model.PlanRecordedEventPayload:
 			return recordOwnerKey(e.Type, model.PlanRecordedEventType, payload.Issue)
+		case model.CheckInRemindedPayload:
+			return recordOwnerKey(e.Type, model.CheckInReminded, payload.Issue)
+		case model.MilestoneRecordedEventPayload:
+			return recordOwnerKey(e.Type, model.MilestoneRecordedEventType, payload.Issue)
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -623,12 +629,27 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = payload.Target
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
+	case model.CommentEventPayload:
+		return directPostSession(payload.DirectSessionID)
+	case model.CommentDeliveryEventPayload:
+		return directPostSession(payload.DirectSessionID)
+	case model.CommentAcceptedEventPayload:
+		return directPostSession(&payload.DirectSessionID)
+	case model.CommentWithdrawnEventPayload:
+		return directPostSession(&payload.DirectSessionID)
 	}
 	route, err := model.ParseRoute(target)
 	if err != nil || route.Kind != "session" {
 		return "", fmt.Errorf("ownerless event requires session target")
 	}
 	return route.ID, nil
+}
+
+func directPostSession(session *string) (string, error) {
+	if session == nil || *session == "" {
+		return "", fmt.Errorf("ownerless comment event requires the session of a direct post")
+	}
+	return *session, nil
 }
 
 func eventOwnerLock(e model.Event) (store.Owner, bool) {
@@ -674,12 +695,13 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
 }
 
 // ReachesNobody reports whether an event is sent to nobody:
-// a withdrawn message, and an agent's report that it ended its own subscription. Such an event is
-// stored as published, so the outbox never takes it up, and the write that made it names no
+// a withdrawn message, an agent's report that it ended its own subscription, and a check-in
+// reminder, whose recorder gives it to the agent and no copy repeats. Such an event
+// is stored as published, so the outbox never takes it up, and the write that made it names no
 // recipient.
 func ReachesNobody(e model.Event) bool {
 	switch e.Type {
-	case "message.withdrawn":
+	case "message.withdrawn", "comment.withdrawn", model.CheckInReminded:
 		return true
 	case "subscription.removed":
 		removal, err := model.SubscriptionRemoved.Payload(e)
@@ -689,11 +711,15 @@ func ReachesNobody(e model.Event) bool {
 }
 
 func Quiet(e model.Event) bool {
-	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
+	switch e.Type {
+	case "message.delivery", "comment.delivery", "message.withdrawn", "comment.withdrawn":
 		return true
-	}
-	if e.Type == "message.created" || e.Type == "message.answered" {
+	case "message.created", "message.answered":
 		if message, decoded := model.DecodedEventPayload(e).(model.MessageEventPayload); decoded && message.Target != nil {
+			return true
+		}
+	case "comment.created", "comment.answered":
+		if comment, decoded := model.DecodedEventPayload(e).(model.CommentEventPayload); decoded && comment.DirectSessionID != nil {
 			return true
 		}
 	}
@@ -708,6 +734,8 @@ func Quiet(e model.Event) bool {
 		return err == nil && len(update.Changed) == 1 && update.Changed[0] == model.ProjectRankOrderField
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
+	case model.CheckInChanged, model.CheckInReminded:
+		return true
 	case "ask.rewriting", "ask.rewrite_failed":
 		return true
 	case "project.created", "settings.repo_project.updated", "settings.architecture_source.updated",
@@ -716,7 +744,7 @@ func Quiet(e model.Event) bool {
 		model.UserThreadStateUpdatedEventType, "decision.kept", model.PriorityUpdatedEventType,
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", model.IssueRoleFailedEventType, "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", wireevents.GitHubRepositoryInvalidatedEvent,
-		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
+		model.StepRecordedEventType, model.PlanRecordedEventType, model.MilestoneRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
 	case "ask.edited":
 		edit, err := model.AskEdited.Payload(e)
@@ -781,9 +809,43 @@ func resolvedPriorityField(field string) bool {
 
 func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subscribe(brokerBuffer) }
 
-// Publish counts a committed event and fans it out to local subscribers.
-// The caller invokes it once after the appending transaction commits.
-func (b *Broker) Publish(e model.Event) {
-	b.Committed(e)
-	b.stream.Publish(e)
+// TimeDeliveries has delivery stamp every event the broker is handed as committed from then on.
+func (b *Broker) TimeDeliveries(delivery *LiveDelivery) { b.delivery.Store(delivery) }
+
+// Delivery is what TimeDeliveries gave the broker, or nil.
+func (b *Broker) Delivery() *LiveDelivery {
+	if b == nil {
+		return nil
+	}
+	return b.delivery.Load()
+}
+
+// CommitReturned reads the time to give PublishAt for a write whose commit was just answered: zero
+// where nothing times deliveries. A writer calls it before any other work that follows the commit.
+func (b *Broker) CommitReturned() time.Time {
+	delivery := b.Delivery()
+	if delivery == nil {
+		return time.Time{}
+	}
+	return delivery.clock.Now()
+}
+
+// Publish stamps and counts the events of one committed write, once for them all, and then fans each
+// out to local subscribers in turn. With no event it does nothing, on a nil broker too.
+// The caller invokes it once, as soon as the appending transaction commits.
+func (b *Broker) Publish(committed ...model.Event) { b.PublishAt(time.Time{}, committed...) }
+
+// PublishAt is Publish for a write whose commit was answered at at (CommitReturned), for a caller that
+// has work to do between the two. A zero at is the time of the call.
+func (b *Broker) PublishAt(at time.Time, committed ...model.Event) {
+	if len(committed) == 0 {
+		return
+	}
+	if at.IsZero() {
+		at = b.CommitReturned()
+	}
+	b.committedAt(at, committed)
+	for _, event := range committed {
+		b.stream.Publish(event)
+	}
 }

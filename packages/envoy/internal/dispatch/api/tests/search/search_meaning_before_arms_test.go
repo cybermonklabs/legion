@@ -114,15 +114,11 @@ func (r beforeArmsRows) write(t *testing.T, database *store.Store) {
 	const word = `case when n % 10 = 0 then 'Meridian' else 'Harbour' end`
 	apitest.SeedExec(t, database, r.project+"'s issues", `
 		insert into issues (key, project_key, number, title, status, created_by, rank, last_seq, created_at, updated_at)
-		select $1 || '-' || n, $1, n, `+word+` || ' ledger ' || n, 'todo', `+author+`, lpad(n::text, 20, '0'), 4, `+at+`, `+at+`
+		select $1 || '-' || n, $1, n, `+word+` || ' ledger ' || n, 'todo', `+author+`, lpad(n::text, 20, '0'), 3, `+at+`, `+at+`
 		  from generate_series($2::int, $3::int) n`, r.project, r.first, r.last, beforeArmsBase)
 	apitest.SeedExec(t, database, r.project+"'s questions", `
 		insert into asks (issue_key, author, question, created_at)
 		select $1 || '-' || n, `+author+`, `+word+` || ' gauge ' || n || '?', `+at+`
-		  from generate_series($2::int, $3::int) n`, r.project, r.first, r.last, beforeArmsBase)
-	apitest.SeedExec(t, database, r.project+"'s messages", `
-		insert into messages (issue_key, author, body, created_at)
-		select $1 || '-' || n, `+author+`, `+word+` || ' note ' || n || '.', `+at+`
 		  from generate_series($2::int, $3::int) n`, r.project, r.first, r.last, beforeArmsBase)
 	similarity := `$5::float8 - $6::float8 * ((i.number - $3) * $4 + w)::float8 / (($7 - $3 + 1) * $4)`
 	vector := apitest.PairVectorSQL("1", r.axis, similarity)
@@ -132,16 +128,14 @@ func (r beforeArmsRows) write(t *testing.T, database *store.Store) {
 		  from issues i cross join (values (1)) as one(w)
 		 where i.project_key = $1 and i.number between $3::int and $7::int and e.kind = 'issue' and e.id = i.key`,
 		r.project, identity, r.first, 1, r.nearest, r.spread, r.last)
-	for _, post := range []struct{ kind, owner, table string }{{"ask_part", "ask", "asks"}, {"message_block", "message", "messages"}} {
-		apitest.SeedExec(t, database, "the "+post.kind+" windows of "+r.project, `
-			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-			select '`+post.kind+`', '`+post.owner+`/' || p.id || '#b' || w, 'a window', md5(p.id::text || w), md5(p.id::text || w), $2,
-			       `+vector+`, now(), array['b' || w]
-			  from `+post.table+` p join issues i on i.key = p.issue_key cross join generate_series(1, $4::int) w
-			 where i.project_key = $1 and i.number between $3::int and $7::int
-			 order by i.number, w`,
-			r.project, identity, r.first, r.windows, r.nearest, r.spread, r.last)
-	}
+	apitest.SeedExec(t, database, "the ask_part windows of "+r.project, `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		select 'ask_part', 'ask/' || k.id || '#b' || w, 'a window', md5(k.id::text || w), md5(k.id::text || w), $2,
+		       `+vector+`, now(), array['b' || w]
+		  from asks k join issues i on i.key = k.issue_key cross join generate_series(1, $4::int) w
+		 where i.project_key = $1 and i.number between $3::int and $7::int
+		 order by i.number, w`,
+		r.project, identity, r.first, r.windows, r.nearest, r.spread, r.last)
 }
 
 func beforeArmsFilled(t *testing.T) storetest.Filled {
@@ -190,8 +184,7 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 				select p.issue_key, p.seq, p.type, p.author, p.payload - 'search', false, p.created_at
 				  from (select key as issue_key, 1 as seq, 'issue.created' as type, created_by as author, to_jsonb(issues) as payload, created_at from issues
 				        union all select issue_key, 2, 'ask.opened', author, to_jsonb(asks), created_at from asks
-				        union all select issue_key, 3, 'message.created', author, to_jsonb(messages), created_at from messages
-				        union all select issue_key, 4, 'comment.created', author, to_jsonb(comments), created_at from comments) p
+				        union all select issue_key, 3, 'comment.created', author, to_jsonb(comments), created_at from comments) p
 				 order by p.seq, p.issue_key`)
 			testserver.MakeProjectPrivate(t, database, deps, beforeArmsHidden)
 			testserver.SeedMember(t, database, deps, walkTwinReader, "full", "")
@@ -459,7 +452,7 @@ func beforeArmsForms() []beforeArmsForm {
 		{"every project at a past time, by one author", v1 + "&author=alice", "past every all whole", searchkit.SearchShapeMeaningAsOfForTest, true, true},
 		{"one project at a past time, by one author", v1 + "&author=alice" + large, "past scoped all whole", searchkit.SearchShapeMeaningAsOfScopedForTest, true, true},
 	}
-	for index, kind := range searchkit.SearchIndexedKindsForTest {
+	for index, kind := range searchkit.SearchIndexedKinds {
 		arm, only := searchkit.SearchMeaningUnindexedKindsForTest&(1<<index) == 0, v1+"&kind="+kind
 		forms = append(forms,
 			beforeArmsForm{"every project, " + kind + " alone", only, "every " + kind, searchkit.SearchShapeMeaningEveryForTest, false, arm},
@@ -481,7 +474,7 @@ func beforeArmsArmRows(t *testing.T, database *store.Store, what, statement stri
 	for _, number := range unread {
 		bound[number-1] = nil
 	}
-	arms := "select * from meaning_issue union all select * from meaning_ask union all select * from meaning_message"
+	arms := "select * from meaning_issue union all select * from meaning_ask"
 	return beforeArmsQuery(t, database, what, head+searchkit.MeaningArmsUnreadSQLForTest(unread)+
 		"select * from ("+arms+") a("+searchkit.MeaningArmColumnNamesForTest+") order by a.kind, a.r desc, a.id", bound, settings,
 		func(rows pgx.Rows) ([]string, error) {
@@ -568,7 +561,7 @@ func TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) 
 
 // TestARelatedCheckBeforeTheVectorArmsRunAnswersMainsRows holds the related-item check and its leg
 // to other projects as TestASearchBeforeTheVectorArmsRunAnswersMainsRows holds a search: the check
-// by its three arms' rows, since its keyword half is this server's own, and the leg by what the
+// by its two arms' rows, since its keyword half is this server's own, and the leg by what the
 // server offers of it.
 func TestARelatedCheckBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	t.Parallel()
@@ -655,8 +648,7 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 		items := map[string][]string{}
 		rows, err := database.Pool.Query(t.Context(), `
 			select 'issue', key from issues where project_key = $1
-			union all select 'ask', k.id::text from asks k join issues i on i.key = k.issue_key where i.project_key = $1
-			union all select 'message', m.id::text from messages m join issues i on i.key = m.issue_key where i.project_key = $1`, project)
+			union all select 'ask', k.id::text from asks k join issues i on i.key = k.issue_key where i.project_key = $1`, project)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -675,7 +667,7 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 			return slices.ContainsFunc(items, func(item string) bool { return slices.Contains(of, item) })
 		}
 		cut := beforeArmsCut(t, database, mode.served)
-		for _, kind := range []string{"issue", "ask", "message"} {
+		for _, kind := range []string{"issue", "ask"} {
 			present := fmt.Sprintf("/api/v1/search/results?q=%s&kind=%s&limit=%d", beforeArmsWord, kind, apisearch.SearchMaxLimitForTest)
 			for _, search := range []struct {
 				name, target string
@@ -721,7 +713,7 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 				}
 				return items
 			}
-			every := slices.Concat(hidden["issue"], hidden["ask"], hidden["message"])
+			every := slices.Concat(hidden["issue"], hidden["ask"])
 			for _, reader := range []string{beforeArmsSmallAlone, walkTwinReader} {
 				if items := offered(reader); among(items, every) {
 					t.Errorf("the check offers %s, who may not read %s, an item of it: %v", reader, beforeArmsHidden, items)
@@ -802,9 +794,7 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			response := get(t, token, path)
 			found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 			api.ServerDetachedForTest(rig.Served).Wait()
-			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape; strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != arms {
-				t.Fatalf("GET %s ran as %q, want the arms over meaning_vectors run: %t", path, shape, arms)
-			}
+			requireVectorArms(t, path, oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape, arms)
 			return response, found
 		}
 		const results = "/api/v1/search/results?q="
@@ -831,7 +821,10 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			requireSnippet("the search by meaning alone", hit.Snippet, string(hit.SnippetTree))
 		}
 
-		response = get(t, token, "/api/v1/projects/"+apitest.BrokerTestProject+"/related?title="+query)
+		request := rig.Caller.Presenting(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/related-searches", token, map[string]any{"title": query})
+		request.Header.Set("Dispatch-Trees", "1")
+		response = rig.Serve(request)
+		apitest.RequireTaken(t, "the related check", response, http.StatusOK)
 		related := apitest.DecodeBody[displaymodel.Suggestions](t, response)
 		at := slices.IndexFunc(related.Related, func(item displaymodel.WriteSuggestion) bool {
 			return item.Kind == "document" && item.ID == plan.ID

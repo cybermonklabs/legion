@@ -298,6 +298,7 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   const warned: string[] = []
   const router = createUserTurnRouter({
     ...NO_TRANSCRIPT,
+    tell: () => undefined,
     dispatch: async () => undefined,
     effortPicked: () => undefined,
     inbox: async () => "taken",
@@ -674,7 +675,6 @@ test.each([
     "<summary>Wrote </summary> in the log.\nDone.</summary>\n",
     "Wrote </summary> in the log.\nDone.",
   ],
-  ["an empty summary", "<task-notification>\n<summary></summary>\n</task-notification>", ""],
 ] as const)(
   "a task notification shows the words of %s",
   (_label, content, summary) => {
@@ -705,6 +705,11 @@ test.each([
     "<task-notification>\n<summary>Still running.\n</task-notification>",
   ],
   ["a summary whose close tag ends no line", "<summary>Done.</summary> and more"],
+  ["an empty summary", "<task-notification>\n<summary></summary>\n</task-notification>"],
+  [
+    "a summary of only spaces",
+    "<task-notification>\n<summary> \t\n  </summary>\n</task-notification>",
+  ],
 ] as const)(
   "a task notification that holds %s shows no words",
   (_label, content) => {
@@ -1724,6 +1729,99 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
     })
   })
 }
+
+test("an engine task notification that Claude Code stores with no origin shows once as one, live and in a replay", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  const live = running(undefined, SESSION, {
+    now: () => 90_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const text = taskNotification("bare")
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    live.mod.push({
+      ...prompt("bare", text),
+      at: 1_001,
+      door: "delivery",
+      origin: { kind: "engine" },
+    })
+    await settle()
+    const line = { message: { content: text, role: "user" }, promptSource: "system", type: "user" }
+    await appendFile(path, journalLine(SESSION, "bare", 1_001, line))
+    await waitFor(async () => placesById(live.frames(SESSION)).has("e:bare"), "the notice's row")
+    const replay = (await replayOf(live, "_INBOX.bare")).frames
+    for (const frames of [live.frames(SESSION), replay]) {
+      const rows = conversation(frames).filter((row) => row.id.endsWith(":bare"))
+      expect(rows.map((row) => row.id)).toEqual(["e:bare"])
+      expect(lastShown(frames, "e:bare")).toEqual([
+        "e:bare",
+        "Claude Code task notification:",
+        "The summary of bare.",
+      ])
+      expect(JSON.stringify(frames)).not.toContain(PRIVATE_WORDS)
+    }
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+const summarised = (words?: string) => (text: string) =>
+  text.replace(/<summary>.*<\/summary>/, words === undefined ? "" : `<summary>${words}</summary>`)
+
+test.each([
+  ["a queued task notification", "a list of blocks", (text: string) => [{ text, type: "text" }]],
+  ["a queued task notification", "no prompt", () => undefined],
+  ["a queued task notification", "an empty prompt", () => ""],
+  ["a queued task notification", "a prompt without its summary", summarised()],
+  ["a queued task notification", "a prompt with an empty summary", summarised("")],
+  ["a queued task notification", "a prompt whose summary is only spaces", summarised(" \t\n  ")],
+  ["an engine task notification with words after it", "no origin and no summary", summarised()],
+  [
+    "an engine task notification with words after it",
+    "no origin and an empty summary",
+    summarised(""),
+  ],
+  [
+    "an engine task notification with words after it",
+    "no origin and a summary of only spaces",
+    summarised(" \t\n  "),
+  ],
+] as const)(
+  "%s that Claude Code stores with %s keeps the summary that its mod reported",
+  async (kind, _stored, stored) => {
+    const configDir = await transcriptState()
+    const path = transcriptPath(configDir, SESSION)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, "")
+    const live = running(undefined, SESSION, {
+      now: () => 90_000,
+      transcript: { configDir, sessionId: SESSION },
+    })
+    const delivery = DELIVERIES[kind]("unread", 1_001)
+    const row = JSON.parse(delivery.line)
+    if (row.type === "attachment") row.attachment.prompt = stored(row.attachment.prompt)
+    else {
+      row.message.content = stored(row.message.content)
+      row.origin = undefined
+    }
+    try {
+      await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+      live.mod.push(delivery.report)
+      await settle()
+      await appendFile(path, `${JSON.stringify(row)}\n`)
+      await appendFile(path, contextLine("after", "unread", 1_002))
+      await waitFor(async () => placesById(live.frames(SESSION)).has("e:after"), "the row after it")
+      expect(lastShown(live.frames(SESSION), "e:unread")).toEqual([...delivery.shown])
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
 
 test("the mod's copy of an engine attachment goes out without its words when no follower reads the transcript", async () => {
   const live = running(undefined, SESSION, { now: () => 1_001 })

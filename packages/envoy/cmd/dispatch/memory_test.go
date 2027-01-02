@@ -111,7 +111,7 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 }
 
 // coldReadShapeName names the admitted shape whose copies fill the cold-read cache in
-// TestColdReadCacheEvictionPlateaus. TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound
+// TestColdReadCacheEvictionPlateaus. TestStoredHeadingsStayWithinTheMemoryBound
 // uploads the same shape and checks the copies against that upload (requireSeededCopyIsTheUpload).
 const coldReadShapeName = "headings"
 
@@ -855,8 +855,8 @@ const (
 	fullMarginImages             fullMarginPart = "images"
 	fullMarginEmptyListItems     fullMarginPart = "empty list items"
 	fullMarginEmptyFootnotes     fullMarginPart = "empty footnote definitions"
-	fullMarginOther              fullMarginPart = "other"
-	fullMarginLast               fullMarginPart = "last"
+	fullMarginListItems          fullMarginPart = "list items"
+	fullMarginEmptyQuotes        fullMarginPart = "empty quotes"
 	fullMarginDelimiters         fullMarginPart = "delimiters"
 	fullMarginFourColumnTable    fullMarginPart = "four-column table"
 	fullMarginAutolinks          fullMarginPart = "autolinks"
@@ -878,7 +878,7 @@ func fullMarginPartOf(name string) fullMarginPart {
 	case "empty footnote definitions":
 		return fullMarginEmptyFootnotes
 	case "list items":
-		return fullMarginOther
+		return fullMarginListItems
 	case "a_b*":
 		return fullMarginDelimiters
 	case "a four-column table":
@@ -888,7 +888,7 @@ func fullMarginPartOf(name string) fullMarginPart {
 	case "hard breaks of a backslash", "footnote references":
 		return fullMarginBreaksAndFootnotes
 	case "empty quotes":
-		return fullMarginLast
+		return fullMarginEmptyQuotes
 	default:
 		return ""
 	}
@@ -924,14 +924,14 @@ func TestEmptyFootnoteDefinitionsWithAFullMarginStayWithinTheMemoryBound(t *test
 	requireFullMarginMemoryBound(t, fullMarginEmptyFootnotes, 1)
 }
 
-func TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+func TestListItemsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginOther, 1)
+	requireFullMarginMemoryBound(t, fullMarginListItems, 1)
 }
 
-func TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+func TestEmptyQuotesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginLast, 1)
+	requireFullMarginMemoryBound(t, fullMarginEmptyQuotes, 1)
 }
 
 func TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
@@ -956,20 +956,7 @@ func TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMem
 
 func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 	t.Helper()
-	builds := heaviestAdmittedBuilds()
-	selected := builds[:0]
-	for _, build := range builds {
-		group := fullMarginPartOf(build.name)
-		if group == "" {
-			t.Fatalf("no full-margin test group for %q", build.name)
-		}
-		if group == part {
-			selected = append(selected, build)
-		}
-	}
-	if len(selected) != want {
-		t.Fatalf("full-margin part %q has %d of %d shapes, want %d", part, len(selected), len(builds), want)
-	}
+	selected := buildsOfPart(t, heaviestAdmittedBuilds(), "full-margin", fullMarginPartOf, part, want)
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
 	for _, build := range selected {
@@ -978,14 +965,7 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 			if part == fullMarginDelimiters {
 				requireLiveUploadSettles(t)
 			}
-			markdown, units, err := heaviestAdmitted(build)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if units != build.units {
-				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
-			}
-			shape := admittedShape{name: build.name, markdown: markdown}
+			shape := requireAdmittedShape(t, build)
 			stored := fullMarginStoredCopy(t, shape)
 			noMarginDB, artifactID := stored.open(t)
 			dispatchSlots.reserve(t, 2)

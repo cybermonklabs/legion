@@ -22,8 +22,6 @@ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oaut
 		return "", "", nil
 	case len(values) != 1 || values[0] != "true":
 		return "", "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
-	case decided.BindingID != "":
-		return "", "it is an actor's token, whose renewal cannot ask for the word", nil
 	case person == "" && keyHolder != "" && !listed:
 		return "", "the name of the session belongs to a machine that no exchange entry lists, so nobody can tell whom it acts for", nil
 	case person == "":
@@ -41,6 +39,9 @@ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oaut
 }
 
 func logNoWord(ctx context.Context, session, reason string) {
+	if reason == "" {
+		return
+	}
 	slog.InfoContext(ctx, "broker: a token request asked for the word member and gets none, so its session counts as limited",
 		"session", session, "reason", reason)
 }

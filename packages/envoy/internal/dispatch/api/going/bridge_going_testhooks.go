@@ -25,8 +25,6 @@ const GoingCallSlotsForTest = goingCallSlots
 
 type GoingCancellationForTest = goingCancellation
 
-type GoingContextInputForTest = goingContextInput
-
 const GoingEventsAfterForTest = goingEventsAfter
 
 var GoingHitOfForTest = goingHitOf
@@ -69,6 +67,8 @@ var AgentListenerPlanChangesForTest = (*AgentListener).planChanges
 func AgentListenerRowTimeForTest(v *AgentListener) *time.Duration { return &v.rowTime }
 
 var AgentListenerWorkChangeForTest = (*AgentListener).workChange
+
+var AgentListenerServeReadForTest = (*AgentListener).serveRead
 
 var ServerSerializeGoingWritesForTest = func(s *core.Server, ctx apicontext.Context, id string) (pgx.Tx, error) {
 	return Of(s).serializeGoingWrites(ctx, id)

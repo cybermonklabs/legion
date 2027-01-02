@@ -7,116 +7,70 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/privatelist"
 	"github.com/sjawhar/envoy/internal/visible"
 )
 
-// PrivateFor is how long one reading of the private projects may count, by each of two clocks: the monotonic one stands
-// still while the machine sleeps, and the wall clock can be set back.
-const PrivateFor = 60 * time.Second
-
-const readFor = 5 * time.Second
-
-// Private holds the last reading of the private projects. It counts only on the connection that made it, the one to the
-// servers of the log. A loss of the other storage connection says nothing about it.
+// Private keeps a list of private projects for each pair of storage connections that it follows. It reads that list on the
+// connection to the log's servers, where it stands, and a loss of the other connection leaves it as it is.
 type Private struct {
-	clock  clock.Clock
 	logger *slog.Logger
 
-	mu   sync.Mutex
-	last *reading
-	said string
+	mu      sync.Mutex
+	readers map[stores.Conns]*privatelist.Reader
+	said    string
 }
 
-type reading struct {
-	conn       *nats.Conn
-	reconnects uint64
-	began      time.Time
-	ended      chan struct{}
-	list       visible.PrivateList
+// NewPrivate follows no connection yet. Where synced or a delete is none that Dispatch writes, as privatelist.ErrProvenance
+// says, logger gets one line, and another only for another fault or after a whole list in between.
+func NewPrivate(logger *slog.Logger) *Private {
+	return &Private{logger: logger, readers: map[stores.Conns]*privatelist.Reader{}}
 }
 
-// NewPrivate holds no reading yet. Where the stored header of synced or of a delete does not show that Dispatch wrote it,
-// logger gets one line, and another only for another fault or after a whole list in between.
-func NewPrivate(c clock.Clock, logger *slog.Logger) *Private {
-	return &Private{clock: c, logger: logger}
+// Follow keeps the list for conns, as privatelist.Reader does by c, until stop is called. No call may go by that list after
+// stop, so stop comes after the last call on conns.
+func (p *Private) Follow(conns stores.Conns, c clock.Clock) (stop func()) {
+	reader := privatelist.New(conns.Log, c, p.ended, nil)
+	p.mu.Lock()
+	p.readers[conns] = reader
+	p.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	running.Go(func() { reader.Run(ctx) })
+	return func() {
+		cancel()
+		running.Wait()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		delete(p.readers, conns)
+	}
 }
 
-// List returns the last reading of the private projects, or a new one if that is older than PrivateFor or of another
-// connection. Calls that come together share one reading, which takes the places of stores.PrivateRead and of no call.
-// It has 5 seconds, so that it outlives one lost answer, which stores waits two seconds for. An unread list has the
-// state visible.ListUnread. One without its key synced has visible.ListPartial, and so has one where the stored header
-// of synced or of a delete does not show that Dispatch wrote it. Neither is held for the next call.
-//
-// List waits for at most half of the time that ctx has left, so that a store that does not answer holds up only the
-// topics that need it, and not the whole call.
-func (p *Private) List(ctx context.Context, conns stores.Conns, store *stores.Store) visible.PrivateList {
-	r := p.reading(ctx, conns.Log, store)
-	select {
-	case <-r.ended:
-		return r.list
-	default:
+// List returns the list of private projects that counts for conns at this moment, so a caller takes it after its last read
+// of what it judges. It waits only while the first reading of a new connection is under way, and for at most half of the
+// time that ctx has left: a store that does not answer holds up only what needs the list, and not the whole call. The list
+// is unread for connections that nobody follows.
+func (p *Private) List(ctx context.Context, conns stores.Conns) visible.PrivateList {
+	p.mu.Lock()
+	reader := p.readers[conns]
+	p.mu.Unlock()
+	if reader == nil {
+		return visible.PrivateList{}
 	}
 	if deadline, limited := ctx.Deadline(); limited {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
 		defer cancel()
 	}
-	select {
-	case <-r.ended:
-		return r.list
-	case <-ctx.Done():
-		return visible.PrivateList{State: visible.ListUnread}
-	}
+	return reader.Await(ctx)
 }
 
-func (p *Private) reading(ctx context.Context, conn *nats.Conn, store *stores.Store) *reading {
-	reconnects, now := conn.Stats().Reconnects, p.clock.Now()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.last == nil || !p.last.counts(conn, reconnects, now) {
-		p.last = &reading{conn: conn, reconnects: reconnects, began: now, ended: make(chan struct{})}
-		go p.read(context.WithoutCancel(ctx), p.last, store.For(stores.PrivateRead))
+func (p *Private) ended(err error) {
+	if err != nil && !errors.Is(err, privatelist.ErrProvenance) {
+		return
 	}
-	return p.last
-}
-
-func (r *reading) counts(conn *nats.Conn, reconnects uint64, now time.Time) bool {
-	if r.conn != conn || r.reconnects != reconnects {
-		return false
-	}
-	if max(now.Sub(r.began), now.Round(0).Sub(r.began.Round(0))) > PrivateFor {
-		return false
-	}
-	select {
-	case <-r.ended:
-		return r.list.State == visible.ListWhole
-	default:
-		return true
-	}
-}
-
-func (p *Private) read(ctx context.Context, r *reading, store *stores.Store) {
-	defer close(r.ended)
-	ctx, cancel := context.WithTimeout(ctx, readFor)
-	defer cancel()
-	got, err := store.ReadPrivateProjects(ctx)
-	switch {
-	case err == nil:
-		r.list = visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}
-		p.unfinished(nil)
-	case errors.Is(err, stores.ErrPrivateProjectsProvenance):
-		r.list.State = visible.ListPartial
-		p.unfinished(err)
-	case errors.Is(err, stores.ErrPrivateProjectsUnsynced):
-		r.list.State = visible.ListPartial
-	}
-}
-
-func (p *Private) unfinished(err error) {
 	why := ""
 	if err != nil {
 		why = err.Error()
@@ -126,6 +80,6 @@ func (p *Private) unfinished(err error) {
 	p.said = why
 	p.mu.Unlock()
 	if !told && err != nil {
-		p.logger.Warn("catch-up takes the list of private projects as unfinished, since Dispatch did not write one of its keys: topics and mail that name a project wait until Dispatch has written the list", "error", err)
+		p.logger.Warn("catch-up takes the list of private projects as unfinished, since one of its keys is not as Dispatch writes it: topics and mail that name a project wait until Dispatch has written the list", "error", err)
 	}
 }

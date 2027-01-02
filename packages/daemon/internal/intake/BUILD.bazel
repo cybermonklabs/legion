@@ -108,6 +108,7 @@ go_test(
         "auth_service_grant_test.go",
         "backlog_test.go",
         "bind_test.go",
+        "claim_failed_time_test.go",
         "commit_id_forms_test.go",
         "commit_outcome_test.go",
         "consumer_lag_held_test.go",
@@ -225,6 +226,7 @@ go_test(
         "postgres",
     ],
     shard_count = 2,  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     deps = [

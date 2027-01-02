@@ -107,6 +107,8 @@ func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *te
 	rig := publicSessionRig(t)
 	type row struct {
 		name, kind string
+		member     string
+		followers  []string
 		hide       func(payload map[string]any)
 		summary    string
 	}
@@ -114,9 +116,9 @@ func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *te
 		return func(payload map[string]any) { payload["ask_sessions"] = append([]any{}, sessions...) }
 	}
 	rows := []row{
-		{"the reader and another", "comment.created", followedBy(payloadSession), "PUB-1 comment created: Readable reply"},
-		{"another alone", "comment.answered", followedBy(), "PUB-1 comment answered: Readable reply"},
-		{"the reader alone", "comment.created", nil, "PUB-1 comment created: Readable reply"},
+		{"the reader and another", "comment.created", "ask_sessions[]", []string{payloadSession, otherFollower}, followedBy(payloadSession), "PUB-1 comment created: Readable reply"},
+		{"another alone", "comment.answered", "ask_sessions[]", []string{otherFollower}, followedBy(), "PUB-1 comment answered: Readable reply"},
+		{"the reader alone", "comment.created", "ask_sessions[]", []string{payloadSession}, nil, "PUB-1 comment created: Readable reply"},
 	}
 	for _, change := range []struct{ kind, summary string }{
 		{"ask.follower_added", "PUB-1 ask follower_added"},
@@ -125,8 +127,8 @@ func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *te
 		{"thread.follower_removed", "PUB-1 thread follower_removed"},
 	} {
 		rows = append(rows,
-			row{"the reader", change.kind, nil, change.summary + ": ses_v"},
-			row{"another", change.kind, func(payload map[string]any) { delete(payload, "session_id") }, change.summary})
+			row{"the reader", change.kind, "session_id", []string{payloadSession}, nil, change.summary + ": ses_v"},
+			row{"another", change.kind, "session_id", []string{otherFollower}, func(payload map[string]any) { delete(payload, "session_id") }, change.summary})
 	}
 	for _, reader := range []struct {
 		name  string
@@ -147,6 +149,16 @@ func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *te
 				} {
 					t.Run(row.kind+"/"+row.name+"/"+route, func(t *testing.T) {
 						data := withTopic(t, dispatchFrame(t, row.kind+" on PUB-1, followed by "+row.name), subject)
+						_, _, stored := readFrame(t, data)
+						for _, follower := range []string{payloadSession, otherFollower} {
+							var want []string
+							if slices.Contains(row.followers, follower) {
+								want = []string{row.member}
+							}
+							if held := membersThatHold(stored, "", follower); !slices.Equal(held, want) {
+								t.Fatalf("the frame's payload names %s in %v, want %v: %s", follower, held, want, data)
+							}
+						}
 						verdict := reader.judge(subject, data)
 						if verdict.action != framePass {
 							t.Fatalf("a readable frame was withheld: %+v", verdict)
@@ -257,7 +269,7 @@ func TestFramesHideEverySessionActorOfAHiddenProject(t *testing.T) {
 		kind, actor string
 		written     []string
 	}{
-		{"comment.created", hiddenWriterJSON, []string{"author.id"}},
+		{"comment.created", hiddenWriterJSON, []string{"author.id", "reply_block.deleted_by.id"}},
 		{"comment.resolved", personJSON, []string{"resolved_by.id"}},
 		{"message.created", hiddenWriterJSON, []string{"author.id", "reply_block.deleted_by.id"}},
 		{"ask.opened", hiddenWriterJSON, []string{"author.id"}},
@@ -322,47 +334,49 @@ func TestADirectMessageHidesItsWriterOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	rig := publicSessionRig(t)
 	own := contracts.LegacyAgentSubject(payloadSession)
-	data := dispatchFrame(t, "a direct message written by a session of PRIV")
-	for _, reader := range []struct {
-		name  string
-		hides bool
-		judge frameJudge
-	}{
-		{"nothing private", false, relayFrames(rig, listedCopy())},
-		{"a private project", true, relayFrames(rig, listedCopy("PRIV"))},
-		{"an edge listener", true, edgeFrames("PUB")},
-		{"an edge listener of both projects", false, edgeFrames("PUB", "PRIV")},
-	} {
-		t.Run(reader.name, func(t *testing.T) {
-			verdict := reader.judge(own, data)
-			if verdict.action != framePass {
-				t.Fatalf("the session's own message was withheld: %+v", verdict)
-			}
-			output := verdict.data(data)
-			if !reader.hides {
-				if !bytes.Equal(output, data) {
-					t.Fatalf("a message whose writer is visible changed: %s", output)
+	for _, sent := range []string{"a direct message written by a session of PRIV", "a direct post written by a session of PRIV"} {
+		data := dispatchFrame(t, sent)
+		for _, reader := range []struct {
+			name  string
+			hides bool
+			judge frameJudge
+		}{
+			{"nothing private", false, relayFrames(rig, listedCopy())},
+			{"a private project", true, relayFrames(rig, listedCopy("PRIV"))},
+			{"an edge listener", true, edgeFrames("PUB")},
+			{"an edge listener of both projects", false, edgeFrames("PUB", "PRIV")},
+		} {
+			t.Run(sent+"/"+reader.name, func(t *testing.T) {
+				verdict := reader.judge(own, data)
+				if verdict.action != framePass {
+					t.Fatalf("the session's own message was withheld: %+v", verdict)
 				}
-				return
-			}
-			var got, want contracts.Envelope
-			if err := json.Unmarshal(output, &got); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(data, &want); err != nil {
-				t.Fatal(err)
-			}
-			if !contracts.DispatchPayloadIsEvent([]byte(got.Payload)) {
-				t.Fatalf("a host no longer reads the message: %s", got.Payload)
-			}
-			shown := strings.ReplaceAll(want.Payload, actorNamed(t, "private-writer of PRIV").written, systemActorJSON)
-			if shown == want.Payload || !reflect.DeepEqual(decodedJSON(t, got.Payload), decodedJSON(t, shown)) {
-				t.Fatalf("got %s, want the message with its writer hidden: %s", got.Payload, shown)
-			}
-			got.Payload, want.Payload = "", ""
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("the message's envelope changed: %+v, want %+v", got, want)
-			}
-		})
+				output := verdict.data(data)
+				if !reader.hides {
+					if !bytes.Equal(output, data) {
+						t.Fatalf("a message whose writer is visible changed: %s", output)
+					}
+					return
+				}
+				var got, want contracts.Envelope
+				if err := json.Unmarshal(output, &got); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(data, &want); err != nil {
+					t.Fatal(err)
+				}
+				if !contracts.DispatchPayloadIsEvent([]byte(got.Payload)) {
+					t.Fatalf("a host no longer reads the message: %s", got.Payload)
+				}
+				shown := strings.ReplaceAll(want.Payload, actorNamed(t, "private-writer of PRIV").written, systemActorJSON)
+				if shown == want.Payload || !reflect.DeepEqual(decodedJSON(t, got.Payload), decodedJSON(t, shown)) {
+					t.Fatalf("got %s, want the message with its writer hidden: %s", got.Payload, shown)
+				}
+				got.Payload, want.Payload = "", ""
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("the message's envelope changed: %+v, want %+v", got, want)
+				}
+			})
+		}
 	}
 }

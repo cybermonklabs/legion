@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
@@ -203,9 +204,7 @@ func TestThreadLogsRefuseAPositionOrAFilterThatTheyCannotRead(t *testing.T) {
 		for _, person := range []string{"", "out", "IN"} {
 			refused("person="+person, "INVALID_QUERY", "person")
 		}
-		if f.name == "comment" {
-			refused("person=none", "INVALID_QUERY", "person")
-		} else {
+		if f.name != "comment" {
 			refused("artifact="+id[1:], "QUERY_KEY_UNKNOWN", "artifact")
 		}
 		refused("order=activity", "QUERY_KEY_UNKNOWN", "order")
@@ -226,7 +225,11 @@ func TestTheThreadLogsOfNoIssueAreNotFoundWhereNoProjectIsPrivate(t *testing.T) 
 
 func TestTheThreadLogsOfAHiddenIssueAnswerAsThoseOfNoIssue(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixture(t)
+	fixture := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true}), func(f *routedrives.SightFixture) {
+		f.Hidden.Message = testserver.SeededID(t, f.Rig, "message", "/api/v1/issues/"+f.Hidden.Issue+"/messages", map[string]any{
+			"body": "A note to HIDDEN's session.", "target": "session:" + apitest.SightHiddenSession, "delivery": "aside",
+		})
+	})
 	for name, held := range map[string]string{"comment": fixture.Hidden.Comment, "message": fixture.Hidden.Message} {
 		t.Run(name, func(t *testing.T) {
 			read := func(issue, login string) *httptest.ResponseRecorder {

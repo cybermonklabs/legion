@@ -14,12 +14,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+type issueCloseQuery struct {
+	Verification string `query:"verification" description:"List outstanding checks for all deliveries (all) or for deliveries tested by the named recorded result (its result ID)."`
+}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/close", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI, Sight: core.SightPathForAPI,
-		Read: core.ReadNoHistoryNoted("The GitHub client may record rate limits. Reading the live Verification document may queue compaction."),
+		Method: http.MethodGet, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, Sight: routing.SightPath,
+		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
+		Read:       core.ReadNoHistoryNoted("The GitHub client may record rate limits. Reading the live Verification document may queue compaction."),
 		Description: "Read what blocks the issue's verified close now (POST /api/v2/issues/{key}/close) and how it closed. " +
 			"The answer is {issue, revision, state, blockers, disposition, close_request_id, request}: revision is the issue's last_seq; state is open " +
 			"or closed; blockers lists, for an open issue, each rule of the verified close that refuses it now, in the route's order, " +
@@ -28,6 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only " +
 			"work. A check blocker lists Verification check block IDs. Its checks list names each outstanding check with its delivered merge and pull request when known. " + closeVerificationDescription +
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
+			"When a delivery is visible, verification lists the selected deliveries and each delivery's outstanding after-merge and default-branch checks. " +
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
 			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one. " +
 			"close_request_id is the request ID that close names: a verified close's or a reasoned cancellation's close request, " +
@@ -35,7 +44,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A fold, a cancelled close whose close_request_id is null, also returns folded_into and reason for a readable receiving issue. " +
 			"Request is the record of the issue's newest close request or null if it has none. A cancelled request records the reason it was sent with. " +
 			"A refusal names the open children, defects and joining pull requests the reader may read, and says without a number that there are others. 404 ISSUE_NOT_FOUND.",
-		Handler: (&Server{Server: s}).readIssueClose, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
+		Handler: (&Server{Server: s}).readIssueClose, Resource: "close", Kind: routing.KindSingleton, Key: "{key}",
+		Query:     issueCloseQuery{},
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
@@ -49,22 +59,22 @@ func (s *Server) readIssueClose(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	answer, err := s.verifiedCloseState(ctx, key)
+	answer, err := s.verifiedCloseState(ctx, key, r.URL.Query().Get("verification"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueCloseState, error) {
+func (s *Server) verifiedCloseState(ctx context.Context, key, verification string) (issueCloseState, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return issueCloseState{}, err
 	}
 	sees := core.CloseSight(ctx)
 	for range issuekit.CloseCheckAttempts {
-		read, err := issuekit.Of(s.Server).ReadVerifiedCloseChecks(ctx, key)
+		read, err := issuekit.Of(s.Server).ReadCloseChecksWithVerification(ctx, key, verification)
 		if err != nil {
 			return issueCloseState{}, err
 		}
@@ -91,9 +101,15 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 				}
 			} else {
 				answer.State = "open"
-				blocks, err := issuekit.Of(s.Server).VerifiedCloseBlockers(ctx, tx, issue, read, sees, nil)
+				if verification != "" {
+					answer.Verification = &issuekit.IssueCloseVerification{Selection: verification}
+				}
+				blocks, err := issuekit.Of(s.Server).VerifiedCloseBlockers(ctx, tx, issue, read, sees, nil, answer.Verification)
 				if err != nil {
 					return err
+				}
+				if answer.Verification != nil && answer.Verification.Deliveries == nil {
+					answer.Verification = nil
 				}
 				for _, block := range blocks {
 					answer.Blockers = append(answer.Blockers, block.Blocker())

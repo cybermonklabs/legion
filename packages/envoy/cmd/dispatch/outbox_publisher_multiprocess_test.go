@@ -4,10 +4,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,45 +26,8 @@ const (
 	outboxDeliveryWithin = 60 * time.Second
 	sceneWritesAtOnce    = 8
 
-	outboxLogPrefix = "dispatch outbox: "
-	tookHold        = "took the publisher hold"
-	releasedHold    = "released the publisher hold"
-	lostHold        = "lost the publisher hold"
-	sentBatch       = "sent batch"
+	sentBatch = "sent batch"
 )
-
-type healthReport struct {
-	NATS            *bool     `json:"nats"`
-	OutboxInbox     *string   `json:"outbox_inbox"`
-	MissingStreams  *[]string `json:"missing_streams"`
-	OutboxPublisher *bool     `json:"outbox_publisher"`
-}
-
-func (r healthReport) publishing() bool { return r.OutboxPublisher != nil && *r.OutboxPublisher }
-
-func (r healthReport) String() string {
-	if r.OutboxPublisher == nil {
-		return "no outbox_publisher field"
-	}
-	return fmt.Sprintf("outbox_publisher %v", *r.OutboxPublisher)
-}
-
-func (p *dispatchProcess) readHealthReport(ctx context.Context) (healthReport, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
-	if err != nil {
-		return healthReport{}, err
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return healthReport{}, err
-	}
-	defer response.Body.Close()
-	var report healthReport
-	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
-		return healthReport{}, fmt.Errorf("decode /healthz (status %d): %w", response.StatusCode, err)
-	}
-	return report, nil
-}
 
 func (p *dispatchProcess) natsReading(ctx context.Context) (string, bool) {
 	report, err := p.readHealthReport(ctx)
@@ -400,7 +362,7 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	project := uniqueProjectKey(t, "KMB")
 	killed.createProject(t, project, "Killed mid-batch "+project)
 	key, _ := killed.createIssueIn(t, project, "Killed mid-batch", "Killed mid-batch.")
-	family := "notifications.dispatch.issue." + key + "."
+	family := contracts.DispatchIssueSubject(project, key, "")
 	watcher := newTestSession(t, rig, "ses_"+strings.ToLower(project)+"_watcher", family+">")
 	waitForEveryEventPublished(t, pair.database)
 
@@ -542,7 +504,7 @@ func eventPublishedAt(ctx context.Context, database *store.Store, eventID string
 	}
 	var published *time.Time
 	if err := database.Pool.QueryRow(ctx,
-		`select published_at from events where id = $1`, row).Scan(&published); err != nil {
+		`select published_at from event_delivery where id = $1`, row).Scan(&published); err != nil {
 		return time.Time{}, false, fmt.Errorf("read event %s's published_at: %w", eventID, err)
 	}
 	if published == nil {

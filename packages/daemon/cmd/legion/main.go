@@ -157,9 +157,13 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 		return 1
 	}
 
+	return printState(c.name(), address, body, asJSON, stdout, stderr)
+}
+
+func printState(name, address string, body []byte, asJSON bool, stdout, stderr io.Writer) int {
 	if asJSON {
 		if _, err := stdout.Write(body); err != nil {
-			fmt.Fprintf(stderr, "legion state: %v\n", err)
+			fmt.Fprintf(stderr, "%s: %v\n", name, err)
 			return 1
 		}
 		return 0
@@ -167,7 +171,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
-		fmt.Fprintf(stderr, "legion state: read the state %s served: %v\n", redact.URL(address), err)
+		fmt.Fprintf(stderr, "%s: read the state %s served: %v\n", name, redact.URL(address), err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "legion %s on %s — schema %d, boot %d started %s (first boot %s)\n",

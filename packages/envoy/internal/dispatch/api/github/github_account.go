@@ -6,10 +6,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var browserPrincipalMissingRefusal = apicode.Refusal{Condition: apicode.BrowserPrincipalMissing, Code: apicode.BrowserSignInRequired}
@@ -61,7 +61,7 @@ func (s *Server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 			}
 			connection, err = s.Deps.GitHubConnections.Unlink(r.Context(), principal, provider)
 		} else {
-			connection, err = s.Deps.GitHubConnections.Account(r.Context(), principal)
+			connection, err = s.Deps.GitHubConnections.AccountOn(r.Context(), s.StoreOf(r.Context()).Pool, principal)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -74,7 +74,7 @@ func (s *Server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 			status.GitHubUserID, status.GitHubLogin = &id, &connection.Login
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, status)
+	routing.WriteJSON(w, http.StatusOK, status)
 }
 
 func (s *Server) BrowserPrincipal(r *http.Request, person string) (principal auth.Principal, verified, served bool, err error) {

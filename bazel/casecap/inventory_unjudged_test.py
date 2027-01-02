@@ -14,8 +14,10 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, main
 
 BAZEL = Path(__file__).resolve().parent.parent
-# The inventory and every module it imports. bazel/go/testhooks_off.py reads the Go test files, and
-# this repository holds none, so an empty stub stands for it.
+# The inventory and every module it imports. This repository holds no Go, and the Go checks hold
+# rules of the real repository's Go tree (a plugin-pack test file, a race target), so they would
+# fail here on every run: bazel/go/testhooks_off.py is an empty stub, and the run of
+# bazel/go/go_name_lists.py reports no problem, while the inventory still imports its helpers.
 FILES = ("test-inventory.sh", "bazel_patterns.py", "ratchet_moves.py", "size_ratchet.py", "slow_tests.py",
          "casecap/bun_timeouts.py", "casecap/graph.py", "casecap/stale.py", "go/go_build_tags.py",
          "go/go_name_lists.py")
@@ -51,6 +53,7 @@ def write_bun_target(root, words):
     Path(root, "rules.jsonl").write_text(json.dumps({"type": "RULE", "rule": {
         "name": "//pkg:t", "ruleClass": "sh_test",
         "attribute": [{"name": key, "stringListValue": values} for key, values in attributes.items()],
+        "ruleInput": attributes["srcs"] + attributes["data"],
     }}) + "\n")
 
 
@@ -59,6 +62,12 @@ def inventory(words):
     with words."""
     with TemporaryDirectory() as root:
         copy_inventory(root)
+        names = Path(root, "bazel/go/go_name_lists.py")
+        run_line = "    emit(problems, main())\n    sys.exit(1 if problems else 0)\n"
+        source = names.read_text()
+        if source.count(run_line) != 1:
+            raise AssertionError("bazel/go/go_name_lists.py no longer ends with the run this test stubs")
+        names.write_text(source.replace(run_line, '    emit([], sys.argv[sys.argv.index("--findings") + 1])\n'))
         write_bun_target(root, words)
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", root]
         subprocess.run([*git, "init", "-q"], check=True)
@@ -73,13 +82,21 @@ def inventory(words):
 
 
 # A stand-in for Bazel: the query of the change base's rule graph (a --batch query) writes its PID and
-# holds, with IGNORE_TERM set deaf to SIGTERM, and with SPAWN_ON_TERM set it starts a new process on
-# SIGTERM and ends. The tree's own query waits until that one runs, then fails, or with HOLD_HEAD set
-# holds too, with HEAD_IGNORE_TERM also set deaf to SIGTERM.
+# holds, with IGNORE_TERM set deaf to SIGTERM, with SPAWN_ON_TERM set it starts a new process on
+# SIGTERM and ends, and with END_AFTER_REMOVAL set it ends on SIGTERM once SLOW_RM has found a
+# worktree, or 2 s after it. The tree's own query waits until that one runs, then fails, or with
+# HOLD_HEAD set holds too, with HEAD_IGNORE_TERM also set deaf to SIGTERM.
 STAND_IN = """#!/usr/bin/env bash
 marks=$STAND_IN_MARKS
 case " $* " in
   *" --batch "*" query "*)
+    if [[ -n ${END_AFTER_REMOVAL:-} ]]; then
+      trap 'for _ in $(seq 20); do [[ -e $marks/removed-a-worktree ]] && break; sleep 0.1; done; exit 143' TERM
+      sleep 60 &
+      echo $! > "$marks/base.pid.partial"; mv "$marks/base.pid.partial" "$marks/base.pid"
+      wait
+      exit 0
+    fi
     if [[ -n ${SPAWN_ON_TERM:-} ]]; then
       trap 'sleep 60 & echo $! > "$marks/late.pid"; exit 0' TERM
       sleep 60 &
@@ -116,6 +133,35 @@ class Library:
 
 load = ctypes.CDLL
 ctypes.CDLL = lambda *args, **kwargs: Library(load(*args, **kwargs))
+"""
+
+
+# An rm that removes a git worktree as slowly as a loaded machine can: of each directory it is given,
+# it takes a worktree's .git file first, marks that it found one, and takes the rest once git has
+# dropped the worktree, or after 6 s.
+SLOW_RM = """#!/usr/bin/env bash
+held=()
+for arg; do
+  for git_file in "$arg"/*/.git "$arg"/*/*/.git; do
+    if [[ -f $git_file ]]; then
+      read -r gitdir < "$git_file"
+      held+=("${gitdir#gitdir: }")
+      REAL_RM -f -- "$git_file"
+    fi
+  done
+done
+if (( ${#held[@]} > 0 )); then
+  : > "$STAND_IN_MARKS/removed-a-worktree"
+  for _ in $(seq 60); do
+    left=
+    for gitdir in "${held[@]}"; do
+      if [[ -e $gitdir ]]; then left=1; fi
+    done
+    [[ -n $left ]] || break
+    sleep 0.1
+  done
+fi
+exec REAL_RM "$@"
 """
 
 
@@ -193,6 +239,14 @@ class EarlyBaseGraphTest(TestCase):
             time.sleep(0.2)
         self.assertEqual([str(path) for path in pid_files if alive(path)], [])
         self.assertEqual(self.worktrees(), [f"worktree {Path(self.root).resolve()}"])
+
+    def slow_removal(self):
+        """The environment in which rm is SLOW_RM and the base graph query ends on SIGTERM once it has
+        found a worktree."""
+        tools = self.enterContext(TemporaryDirectory())
+        Path(tools, "rm").write_text(SLOW_RM.replace("REAL_RM", shutil.which("rm", path=self.env["PATH"])))
+        Path(tools, "rm").chmod(0o755)
+        return {**self.env, "PATH": f"{tools}:{self.env['PATH']}", "END_AFTER_REMOVAL": "1"}
 
     def test_a_failed_query_of_the_tree_ends_the_early_query_and_removes_its_worktree(self):
         # The early query ignores SIGTERM, so only SIGKILL after the grace ends it.
@@ -292,6 +346,47 @@ class EarlyBaseGraphTest(TestCase):
         self.assertIn("PR_SET_PDEATHSIG", stderr)
         self.assert_nothing_left([self.marks / "base.pid"], 10)
 
+    def test_a_signal_removes_the_scratch_only_after_the_early_query_removed_its_worktree(self):
+        inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh", "--rules", "rules.jsonl"], cwd=self.root,
+                                     env=self.slow_removal(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                     text=True, start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not alive(self.marks / "base.pid") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(alive(self.marks / "base.pid"))
+        os.killpg(inventory.pid, signal.SIGTERM)
+        stderr = inventory.communicate(timeout=60)[1]
+        self.assertEqual(inventory.returncode, -signal.SIGTERM, stderr[-2000:])
+        self.assert_nothing_left([self.marks / "base.pid"], 10)
+        self.assertFalse(Path(self.marks, "removed-a-worktree").exists(),
+                         "the inventory's shell removed its scratch while a worktree was in it")
+
+    def test_a_signal_to_the_shell_alone_ends_the_early_query_too(self):
+        inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh", "--rules", "rules.jsonl"], cwd=self.root,
+                                     env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                     start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not alive(self.marks / "base.pid") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(alive(self.marks / "base.pid"))
+        os.kill(inventory.pid, signal.SIGTERM)
+        stderr = inventory.communicate(timeout=30)[1]
+        self.assertEqual(inventory.returncode, -signal.SIGTERM, stderr[-2000:])
+        self.assert_nothing_left([self.marks / "base.pid"], 10)
+
+    def test_a_signal_to_the_shell_alone_ends_the_tree_query_too(self):
+        inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh"], cwd=self.root,
+                                     env={**self.env, "HOLD_HEAD": "1"}, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, text=True, start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not (alive(self.marks / "base.pid") and alive(self.marks / "head.pid")) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(alive(self.marks / "base.pid") and alive(self.marks / "head.pid"))
+        os.kill(inventory.pid, signal.SIGTERM)
+        stderr = inventory.communicate(timeout=30)[1]
+        self.assertEqual(inventory.returncode, -signal.SIGTERM, stderr[-2000:])
+        self.assert_nothing_left([self.marks / "base.pid", self.marks / "head.pid"], 10)
+
 
 class InventoryTest(TestCase):
     def test_the_inventory_names_the_target_of_a_command_it_cannot_judge(self):
@@ -303,11 +398,11 @@ class InventoryTest(TestCase):
         self.assertEqual(len([line for line in errors if line.startswith(named)]), 1, errors)
         self.assertIn("::error file=pkg/test/a.test.ts::pkg/test/a.test.ts is in no Bazel test target: add it to a "
                       "test target, or name it in EXCLUDED of bazel/test-inventory.sh with the reason", errors)
-        # Control: the same target with a command files_run judges holds its file, and no line names it.
+        # Control: the same target with a command files_run judges holds its file, and the repository has
+        # no other fault, so the inventory passes: the failure above is the unjudged command's alone.
         status, last, errors, stderr = inventory(["./test/a.test.ts"])
         self.assertEqual(last, ["test inventory: complete"], stderr[-2000:])
-        self.assertEqual([line for line in errors if "pkg/test/a.test.ts" in line or "//pkg:t: the inventory" in line],
-                         [])
+        self.assertEqual((status, errors), (0, []), stderr[-2000:])
 
 
 if __name__ == "__main__":

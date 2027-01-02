@@ -14,7 +14,7 @@ const (
 	fanoutSource = "dispatch://INFRA-8633/artifact/design-md"
 )
 
-const fanoutMaxBytes = 16_558 << 20
+const fanoutMaxBytes = 16_563 << 20
 
 const fanoutMaxMsgSize = len("NATS/1.0\r\n\r\n") + len("Nats-Expected-Last-Subject-Sequence: \r\n") + 20 +
 	len("Nats-Expected-Last-Subject-Sequence-Subject: \r\n") + native.FanoutOwnerSubjectMaxBytes +
@@ -96,10 +96,6 @@ func FanoutLogReaders() []FixedReader {
 // FanoutLogReaders. Each delivers from the first number, since CONSUMER.RESET takes a number under that
 // deliver policy alone.
 func FanoutReaders() []FixedReader { return append(readersOf(fanoutStores()), FanoutLogReaders()...) }
-
-// FixedReaders is every consumer that provisioning makes: those of Declared's rows and
-// FanoutLogReaders.
-func FixedReaders() []FixedReader { return append(readersOf(Declared()), FanoutLogReaders()...) }
 
 func readersOf(stores []Store) []FixedReader {
 	var readers []FixedReader

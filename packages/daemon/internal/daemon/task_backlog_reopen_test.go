@@ -1,24 +1,38 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type backlogReopenRig struct {
@@ -127,6 +141,518 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 	}
 }
 
+func TestDispatchAgentsResumeTheirOwnWorkAfterThePodHoldIsReleased(t *testing.T) {
+	t.Parallel()
+	r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)},
+		dispatch.WorkflowTask{ID: "cross-check", Role: "tester", Type: "testing", Agent: "other-tester", Needs: []string{}, Merges: new(false)})
+	r.patch(map[string]string{"repo": "acme/widgets"})
+	st, rt := r.w.bootStore, r.rt
+	clock := &heldClock{}
+	rt.Now = clock.Now
+	boot := func() *supervisor {
+		t.Helper()
+		sup := r.w.outbox.supervisor
+		sup.deps.Runtime, sup.deps.Clock = rt, clock
+		sup.deps.TaskClaim, sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+		sup.deps.Store = launchGatedStore{Store: st, release: &projectRelease{}, podTries: r.w.podTriesStopped}
+		sup.deps.CheckProcessStart = r.w.checkProcessStart
+		r.w.limits = supervise.Limits{LaunchFailures: 3}
+		r.w.now = clock.Now
+		return sup
+	}
+	sup := boot()
+	starts := func() int { return len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")) }
+	launch := func(slot dispatch.WorkflowTaskSlot) store.SavedTaskLaunch {
+		t.Helper()
+		l, found, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+		if err != nil || !found || l.ProcessLocator == nil {
+			t.Fatalf("task %s attempt %s has launch %+v, found %t, err %v, want a recorded process", slot.Key, slot.Attempt, l, found, err)
+		}
+		return l
+	}
+	claimRow := func(token claim.Token) supervise.Claim {
+		t.Helper()
+		c, found, err := st.ReadClaim(r.ctx, token)
+		if err != nil || !found {
+			t.Fatalf("read %s: found %t, err %v", token, found, err)
+		}
+		return c
+	}
+	handle := func(m *supervise.Machine, event supervise.Event) {
+		t.Helper()
+		if err := m.Handle(r.ctx, event); err != nil {
+			t.Fatalf("apply %T: %v", event, err)
+		}
+	}
+	register := func(m *supervise.Machine, session string) {
+		t.Helper()
+		c := m.Claim()
+		sup.deps.Conns.(*fake.Conns).Register(c.Token, fake.NewConn())
+		handle(m, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session,
+			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: sup.deps.PluginContract})
+		handle(m, supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: session})
+	}
+	r.reconcile("to take both tasks")
+	r.reconcile("to start both workers")
+	before, _ := r.read()
+	if len(before.Tasks) != 2 || starts() != 2 {
+		t.Fatalf("Dispatch lists %d tasks and the runtime made %d starts, want two of each", len(before.Tasks), starts())
+	}
+	first := map[string]store.SavedTaskLaunch{}
+	machines := map[claim.Token]*supervise.Machine{}
+	for _, slot := range before.Tasks {
+		l := launch(slot)
+		first[slot.Key] = l
+		m, unpin, found, err := sup.MachineOf(r.ctx, l.Claim)
+		if err != nil || !found {
+			t.Fatalf("load worker of %s: found %t, err %v", slot.Key, found, err)
+		}
+		t.Cleanup(unpin)
+		machines[l.Claim] = m
+		register(m, "session-"+slot.ID)
+	}
+	r.reconcile("to give each worker its task")
+	for _, l := range first {
+		machines[l.Claim].Wait()
+		if task := claimRow(l.Claim).Pending; task == nil || task.TaskLaunch == nil || *task.TaskLaunch != l.TaskLaunch {
+			t.Fatalf("worker %s holds task %+v, want its Dispatch launch %+v", l.Claim, task, l.TaskLaunch)
+		}
+	}
+	if _, err := st.OpenTreeLifecycle(r.ctx, r.w.projectID, r.issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	architect := mustClaimToken(t, r.issue, claim.RoleArchitect)
+	m, unpin, _, err := sup.Create(r.ctx, supervise.Claim{
+		Token: architect, Project: r.w.projectID, Tree: r.issue, Issue: r.issue, Role: claim.RoleArchitect, State: supervise.StateQueued,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unpin)
+	spawn := supervise.RequestSpawn{Claim: architect}
+	handle(m, spawn)
+	register(m, "session-architect")
+	const architectTask = "architect-original-task"
+	handle(m, supervise.RequestDeliver{Claim: architect, ID: architectTask, Task: "Review the two checks."})
+	m.Wait()
+	savedArchitect := claimRow(architect)
+	if savedArchitect.Pending == nil || savedArchitect.Pending.ID != architectTask || savedArchitect.Locator == nil || starts() != 3 {
+		t.Fatalf("architect holds %+v after %d starts, want its original task on the third process", savedArchitect, starts())
+	}
+	fail := func(n int) {
+		t.Helper()
+		clock.advance(time.Minute)
+		f := runtime.PodFailure{Issue: r.issue, PodUID: fmt.Sprintf("failed-pod-%d", n), Node: "node-7",
+			At: clock.Now(), Created: clock.Now().Add(-time.Second), Frozen: true, Cause: "launcher readiness probe failed"}
+		pods := &podFailures{}
+		pods.workflow.Store(r.w)
+		if err := pods.failed(r.ctx, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	findHold := func(want bool) {
+		t.Helper()
+		var held bool
+		if err := st.Pool().QueryRow(r.ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
+			record.PodTriesStoppedSource, r.issue).Scan(&held); err != nil || held != want {
+			t.Fatalf("pod hold = %t, err %v, want %t", held, err, want)
+		}
+	}
+	fail(1)
+	fail(2)
+	findHold(false)
+	if got := controllerNoticesOf(t, st.Pool(), r.issue); got != 0 {
+		t.Fatalf("two freezes queued %d controller notices, want none", got)
+	}
+	fail(3)
+	findHold(true)
+	if got := controllerNoticesOf(t, st.Pool(), r.issue); got != 1 {
+		t.Fatalf("three freezes queued %d controller notices, want one", got)
+	}
+	saved := map[claim.Token]supervise.Claim{}
+	for _, l := range first {
+		saved[l.Claim] = claimRow(l.Claim)
+		rt.ScriptProbeOf(l.Claim, fake.ProbeResult{Kind: runtime.Gone})
+		handle(machines[l.Claim], supervise.RuntimeObservation{Observation: runtime.Observation{
+			Locator: *l.ProcessLocator, Kind: runtime.Gone, At: clock.Now(), Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}})
+		if got := claimRow(l.Claim); got.Budgets != saved[l.Claim].Budgets || !got.RunsNothing() {
+			t.Fatalf("after the freeze %s was left in %s with %+v, want no process or budget debit", l.Claim, got.State, got.Budgets)
+		}
+	}
+	rt.ScriptProbeOf(architect, fake.ProbeResult{Kind: runtime.Gone})
+	end := supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *savedArchitect.Locator, Kind: runtime.Gone,
+		At: clock.Now(), Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}}
+	if err := m.Handle(r.ctx, end); err != nil && !errors.Is(err, errPodTriesStopped) {
+		t.Fatalf("observe the architect's frozen pod: %v", err)
+	}
+	if got := claimRow(architect); got.Budgets != savedArchitect.Budgets {
+		t.Fatalf("the frozen pod changed the architect's budget from %+v to %+v", savedArchitect.Budgets, got.Budgets)
+	}
+	r.restart()
+	sup = boot()
+	m, unpin, found, err := sup.MachineOf(r.ctx, architect)
+	if err != nil || !found {
+		t.Fatalf("load the architect after restart: found %t, err %v", found, err)
+	}
+	t.Cleanup(unpin)
+	recoverArchitect := supervise.RecordedDeath{Claim: architect, Generation: m.Claim().Generation}
+	if err := m.Handle(r.ctx, recoverArchitect); err != nil && !errors.Is(err, errPodTriesStopped) && !errors.Is(err, supervise.ErrRetryOwedRelaunch) {
+		t.Fatalf("try the architect while its pod is held: %v", err)
+	}
+	findHold(true)
+	for range 3 {
+		r.reconcile("while pod retries are held across restart")
+	}
+	if got := starts(); got != 3 {
+		t.Fatalf("while held the runtime started %d processes in total, want the original three", got)
+	}
+
+	const operator = "pod-retry-test-operator"
+	var woken []string
+	handler := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: r.w.outbox.supervisor, Pool: st.Pool(), Record: r.w.records,
+		Project: r.w.projectID, DispatchProject: r.w.dispatchProject, OperatorToken: operator, Log: quietLogger(),
+		WakeTaskIssue: func(_ context.Context, issue string) error { woken = append(woken, issue); return nil }}).Handler
+	post := func(route string, body, answer any) {
+		t.Helper()
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequestWithContext(r.ctx, http.MethodPost, route, bytes.NewReader(data))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(dispatch.DaemonContractHeader, strconv.Itoa(api.DaemonAPIVersion()))
+		req.Header.Set("Authorization", "Bearer "+operator)
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), answer) != nil {
+			t.Fatalf("%s returned %d: %s", route, resp.Code, resp.Body)
+		}
+	}
+	var grant api.GrantResponse
+	post("/legion/v1/grants", api.GrantRequest{}, &grant)
+	var retried api.IssueRetryResponse
+	post("/legion/v1/issues/retry", api.IssueRetryRequest{Issue: r.issue, GrantID: grant.GrantID}, &retried)
+	if want := []string{r.issue}; !slices.Equal(retried.Issues, want) || !slices.Equal(woken, want) {
+		t.Fatalf("retry released %v and woke %v, want %v for both", retried.Issues, woken, want)
+	}
+	findHold(false)
+	handle(m, recoverArchitect)
+	for range 3 {
+		r.reconcile("after enabling the issue's pod retries")
+	}
+	after, _ := r.read()
+	resumed := rt.CallsOf("Resume")
+	if len(after.Tasks) != 2 || starts() != 6 || len(resumed) != 3 {
+		t.Fatalf("after retry Dispatch lists %d tasks and the runtime started %d processes with %d resumes, want two worker tasks and three resumes after the original starts",
+			len(after.Tasks), starts(), len(resumed))
+	}
+	if c := claimRow(architect); c.Pending == nil || c.Pending.ID != architectTask ||
+		c.Generation <= savedArchitect.Generation || c.Budgets != savedArchitect.Budgets ||
+		!slices.ContainsFunc(resumed, func(call fake.Call) bool {
+			return call.Spec.Claim == architect && call.Spec.ResumeSessionID == savedArchitect.Session &&
+				call.Spec.ResumeSessionFile == savedArchitect.SessionFile && call.Spec.AgentProgram == ""
+		}) {
+		t.Fatalf("architect recovery left %+v with resumes %+v, want its original task, session, budget, and protocol", c, resumed)
+	}
+	for _, slot := range after.Tasks {
+		old := first[slot.Key]
+		l := launch(slot)
+		s := saved[old.Claim]
+		if old.Attempt == "" || l.Attempt != old.Attempt || l.Claim != old.Claim || l.ProcessGeneration <= old.ProcessGeneration ||
+			l.ProcessLocator.Incarnation == old.ProcessLocator.Incarnation {
+			t.Fatalf("task %s after retry has launch %+v, want a new process for the original task and attempt %+v", slot.Key, l, old)
+		}
+		if !slices.ContainsFunc(resumed, func(call fake.Call) bool {
+			return call.Spec.Claim == l.Claim && call.Spec.ResumeSessionID == s.Session && call.Spec.ResumeSessionFile == s.SessionFile
+		}) || claimRow(l.Claim).Budgets != s.Budgets {
+			t.Fatalf("task %s lost its conversation %s or changed its budget %+v after retry: %+v", slot.Key, s.Session, s.Budgets, resumed)
+		}
+	}
+}
+
+func TestDispatchStopAndCloseClearThePodHoldWithoutStartingWork(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "done"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)})
+			const repo = "acme/widgets"
+			r.patch(map[string]string{"repo": repo})
+			if _, err := r.w.pool.Exec(r.ctx, `update issues set repo = $2, github_repo = $2, default_branch = 'main' where key = $1`, r.issue, repo); err != nil {
+				t.Fatal(err)
+			}
+			wireLifecycle := func() {
+				r.w.engine = workflow.New(r.w.records, workflow.Config{Project: r.w.dispatchProject, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+				r.w.admission = admit.New(r.w.records, r.w.engine, 1, r.w.dispatchProject, quietLogger())
+				r.queue.lifecycleHandlers = admit.Handlers(r.w.records, r.w.dispatchProject, r.w.engine, r.w.admission)
+			}
+			wireLifecycle()
+			if _, err := r.w.bootStore.OpenTreeLifecycle(r.ctx, r.w.projectID, r.issue, treelifecycle.AuthorityWorkflow); err != nil {
+				t.Fatal(err)
+			}
+			r.reconcile("to take the task before the failures")
+			_, original, _ := r.attempts()
+			if original == "" {
+				t.Fatal("Dispatch did not record the original task attempt")
+			}
+			// The release under test is the issue lifecycle change.
+			if err := store.Transact(r.ctx, r.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return record.StopPodTries(ctx, tx, r.issue, time.Now())
+			}); err != nil {
+				t.Fatal(err)
+			}
+			hold := func(want bool) {
+				t.Helper()
+				got, err := store.ReadOnly(r.ctx, r.w.pool, "read the issue's pod hold", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+					return record.PodTriesStopped(ctx, tx, r.issue)
+				})
+				if err != nil || got != want {
+					t.Fatalf("pod hold = %t, err %v, want %t", got, err, want)
+				}
+			}
+			hold(true)
+			r.receive(r.move(status))
+			hold(false)
+			r.restart()
+			wireLifecycle()
+			hold(false)
+			for range 2 {
+				r.reconcile("after the lifecycle change and restart")
+			}
+			if got := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); got != 0 {
+				t.Fatalf("after restarting with Dispatch at %s, started %d processes, want none", status, got)
+			}
+			row, err := r.client.IssueRow(r.ctx, r.issue)
+			if err != nil || row.Status != status {
+				t.Fatalf("issue standing at Dispatch after restart = %s, err %v, want %s", row.Status, err, status)
+			}
+			if status == "backlog" {
+				r.receive(r.move("todo"))
+				hold(false)
+				if by := r.stoppedBy(); by != "" {
+					t.Fatalf("the person's Todo left the issue stopped by %q", by)
+				}
+			}
+		})
+	}
+}
+
+type unavailableStopHistory struct{ *dispatch.HTTPClient }
+
+func (unavailableStopHistory) EventsPage(context.Context, string, int64) (dispatch.EventPage, error) {
+	return dispatch.EventPage{}, errors.New("event pages are unavailable")
+}
+
+func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T) {
+	t.Parallel()
+	r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)})
+	r.w.dispatch = unavailableStopHistory{r.client}
+	r.patch(map[string]string{"repo": "acme/widgets"})
+	st, sup := r.w.bootStore, r.w.outbox.supervisor
+	sup.deps.TaskClaim = st.HasTaskClaim
+	var logs syncBuffer
+	r.w.log = slog.New(slog.NewTextHandler(&logs, nil))
+	r.w.engine = workflow.New(r.w.records, workflow.Config{Project: r.w.dispatchProject, Repositories: testRepositories}, r.w.log, workflowtest.Core)
+	r.w.admission = admit.New(r.w.records, r.w.engine, 1, r.w.dispatchProject, r.w.log)
+	r.w.admission.UseTaskAdmission(r.client.WorkflowSnapshot, r.w.wakeIssueReconcile)
+	r.w.admission.UseTaskWorkReadiness(r.w.taskWorkNeedsSlot)
+	r.w.handlers = admit.Handlers(r.w.records, r.w.dispatchProject, r.w.engine, r.w.admission)
+	r.queue.lifecycleHandlers = r.w.handlers
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	})
+	r.reconcile("to take the original task")
+	r.reconcile("to launch the original worker")
+	before, slot := r.read()
+	old, found, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+	if err != nil || !found || old.ProcessLocator == nil || len(r.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("original launch = %+v, found %t, error %v, starts %d", old, found, err, len(r.rt.CallsOf("Spawn")))
+	}
+	machine, unpin, found, err := sup.MachineOf(r.ctx, old.Claim)
+	if err != nil || !found {
+		t.Fatalf("read the original worker: found %t, error %v", found, err)
+	}
+	defer unpin()
+	conn := fake.NewConn()
+	sup.deps.Conns.(*fake.Conns).Register(old.Claim, conn)
+	process := issueRig{t: t, ctx: r.ctx}
+	process.sayReady(old.Claim, machine)
+	r.reconcile("to deliver the original task to its worker")
+	testwait.Returns(t, "the original worker to receive its task", machine.Wait)
+	oldSession := machine.Claim().Session
+	if allowed, err := r.client.TaskLaunchEligible(r.ctx, old.TaskLaunch, oldSession, old.TaskLaunchProof); err != nil || !allowed {
+		t.Fatalf("Dispatch did not authorize the original launch before the stop: eligible %t, error %v", allowed, err)
+	}
+	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != old.BindingID {
+		t.Fatalf("the original worker received %+v, want its bound delivery %s once", prompts, old.BindingID)
+	}
+	if _, err := st.Pool().Exec(r.ctx, `update issues set last_dispatch_seq = $2, handed_over = true,
+		dispatch_status = 'in_progress', repo = $3, github_repo = $3, default_branch = 'main'
+		where key = $1`, r.issue, before.Revision, "acme/widgets"); err != nil {
+		t.Fatal(err)
+	}
+
+	originalIsStale := func(status string) {
+		t.Helper()
+		if allowed, err := r.client.TaskLaunchEligible(r.ctx, old.TaskLaunch, oldSession, old.TaskLaunchProof); allowed || !dispatch.ReportConflict(err) {
+			t.Fatalf("Dispatch authorizes the original launch at %s: eligible %t, error %v", status, allowed, err)
+		}
+	}
+	stop := r.move("backlog")
+	originalIsStale("backlog")
+	todo := r.move("todo")
+	if _, selected := r.read(); selected.Attempt != old.Attempt {
+		t.Fatalf("the original attempt changed before the roster read: %s, want %s", selected.Attempt, old.Attempt)
+	}
+	originalIsStale("todo")
+	events := []string{intake.DispatchEventID(stop.Event), intake.DispatchEventID(todo.Event)}
+	applied, err := intake.Applied(r.ctx, st.Pool(), "dispatch", events)
+	if err != nil || stop.Revision <= before.Revision || todo.Revision <= stop.Revision ||
+		applied[events[0]] || applied[events[1]] || r.stoppedBy() != "" {
+		t.Fatalf("want the Stop and Todo committed and neither applied locally: before %d, stop %d, todo %d, applied %v, error %v",
+			before.Revision, stop.Revision, todo.Revision, applied, err)
+	}
+	q := r.queue
+	q.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		return r.w.applyTaskSnapshot(ctx, snapshot, r.client, nil)
+	}
+	readRoster := func() {
+		t.Helper()
+		pass := &rosterPass{}
+		q.mu.Lock()
+		q.pass = pass
+		q.mu.Unlock()
+		if err := q.readRoster(r.ctx); err != nil {
+			t.Fatalf("read the roster: %v", err)
+		}
+		testwait.Returns(t, "the roster's issue read to finish", pass.offered.Wait)
+		q.mu.Lock()
+		q.pass = nil
+		q.mu.Unlock()
+	}
+	for range 3 {
+		readRoster()
+	}
+
+	applied, err = intake.Applied(r.ctx, st.Pool(), "dispatch", events)
+	if err != nil || !applied[events[0]] || !applied[events[1]] || r.stoppedBy() != "" {
+		t.Fatalf("the roster applied %v, held by %q, error %v, want both the Stop and Todo applied with no hold left",
+			applied, r.stoppedBy(), err)
+	}
+	readmitted := readIssue(t, r.w.pool, r.issue)
+	if readmitted.Generation != 2 || readmitted.ReadmittedSeq != todo.Revision {
+		t.Fatalf("the roster did not readmit generation 2 on Todo %d: %+v", todo.Revision, readmitted)
+	}
+	ended, err := st.ReadTaskLaunch(r.ctx, old.TaskLaunch, old.TeamRun)
+	if err != nil || ended.EndedAt == nil {
+		t.Fatalf("the roster left the original launch unended: %+v, error %v", ended, err)
+	}
+	var endRow record.OutboxRow
+	if err := st.Pool().QueryRow(r.ctx, `select id, kind, issue, payload from outbox where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'end_session' and payload->>'role' = 'tester'`, r.issue).
+		Scan(&endRow.ID, &endRow.Kind, &endRow.Issue, &endRow.Payload); err != nil {
+		t.Fatalf("read the workflow's end-session outbox row: %v", err)
+	}
+	runner := &outbox{pool: st.Pool(), records: r.w.records, trees: st, supervisor: sup,
+		project: r.w.projectID, dispatchProject: r.w.dispatchProject, now: time.Now, log: r.w.log}
+	if err := runner.runRow(pg.Worker(r.ctx, pg.ClassOutbox), endRow); err != nil {
+		t.Fatalf("run the workflow's end-session outbox row %d: %v", endRow.ID, err)
+	}
+	var endPending bool
+	if err := st.Pool().QueryRow(r.ctx, `select exists (select from outbox where id = $1)`, endRow.ID).Scan(&endPending); err != nil || endPending {
+		t.Fatalf("the workflow's end-session outbox row %d is still pending: %t, error %v", endRow.ID, endPending, err)
+	}
+	starts := func() []fake.Call {
+		return append(r.rt.CallsOf("Spawn"), r.rt.CallsOf("Resume")...)
+	}
+	observed, err := r.rt.Probe(r.ctx, *old.ProcessLocator)
+	if err != nil || observed.Kind != runtime.Gone {
+		t.Fatalf("the original process = %+v, error %v, want it gone", observed, err)
+	}
+	if count := len(starts()); count != 1 {
+		t.Fatalf("the roster started %d workers before the resumed issue became active, want the original start only", count)
+	}
+
+	r.receive(r.move("in_progress"))
+	if err := r.w.readRankOrder(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.w.applyOwedAdmissionPass(r.ctx, "roster-replacement-slot", intake.OwedPass{Since: time.Now()}); err != nil {
+		t.Fatalf("run the readmitted root's admission pass: %v", err)
+	}
+	local, err := r.w.readLocalTaskIssueFacts(r.ctx, r.issue)
+	if err != nil || !local.admitted {
+		t.Fatalf("the readmitted root has no slot after becoming active: %+v, error %v", local, err)
+	}
+	for range 3 {
+		readRoster()
+	}
+	after, next := r.read()
+	if next.Attempt == "" || next.Attempt == old.Attempt || !next.LaunchReady {
+		t.Fatalf("Dispatch at revision %d selected %+v, want a new launch-ready attempt after %s", after.Revision, next, old.Attempt)
+	}
+	replacement, found, err := st.LatestTaskLaunch(r.ctx, r.issue, next.Key, next.Attempt)
+	launched := starts()
+	if err != nil || !found || replacement.BindingID == "" || replacement.BindingID == old.BindingID ||
+		replacement.ProcessGeneration <= old.ProcessGeneration || replacement.ProcessLocator == nil || replacement.EndedAt != nil ||
+		replacement.ProcessLocator.Incarnation == old.ProcessLocator.Incarnation || len(launched) != 2 ||
+		launched[1].Spec.Claim != replacement.Claim || launched[1].Spec.Generation != replacement.ProcessGeneration {
+		t.Fatalf("the roster left Dispatch at revision %d with replacement %+v, found %t, error %v and %d total starts",
+			after.Revision, replacement, found, err, len(launched))
+	}
+	if allowed, err := r.client.TaskLaunchEligible(r.ctx, old.TaskLaunch, oldSession, old.TaskLaunchProof); allowed || !dispatch.ReportConflict(err) {
+		t.Fatalf("Dispatch did not refuse the original launch as stale: eligible %t, error %v", allowed, err)
+	}
+	replacementMachine, unpinReplacement, found, err := sup.MachineOf(r.ctx, replacement.Claim)
+	if err != nil || !found {
+		t.Fatalf("read the replacement worker: found %t, error %v", found, err)
+	}
+	defer unpinReplacement()
+	replacementConn := fake.NewConn()
+	sup.deps.Conns.(*fake.Conns).Register(replacement.Claim, replacementConn)
+	process.sayReady(replacement.Claim, replacementMachine)
+	readRoster()
+	testwait.Returns(t, "the replacement worker to receive its task", replacementMachine.Wait)
+	if prompts := replacementConn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != replacement.BindingID {
+		t.Fatalf("the replacement received %+v, want its new binding %s once", prompts, replacement.BindingID)
+	}
+	if prompts, count := len(conn.Prompts()), len(starts()); prompts != 1 || count != 2 {
+		t.Fatalf("the original connection received %d prompts and the runtime started %d processes, want 1 prompt and 2 starts", prompts, count)
+	}
+	replacementSession := replacementMachine.Claim().Session
+	if allowed, err := r.client.TaskLaunchEligible(r.ctx, replacement.TaskLaunch, replacementSession, replacement.TaskLaunchProof); err != nil || !allowed {
+		t.Fatalf("Dispatch did not authorize the replacement launch: eligible %t, error %v", allowed, err)
+	}
+	endRequests := func() (ids []int64) {
+		t.Helper()
+		if err := st.Pool().QueryRow(r.ctx, `select coalesce(array_agg(id order by id), '{}') from outbox
+			where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session'`, r.issue).Scan(&ids); err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	beforeNotices := endRequests()
+	stops := len(r.rt.CallsOf("Stop"))
+	r.receive(stop)
+	r.receive(todo)
+	if len(starts()) != 2 || len(r.rt.CallsOf("Stop")) != stops || r.stoppedBy() != "" {
+		t.Fatal("the late stop or Todo changed the replacement's state")
+	}
+	observed, err = r.rt.Probe(r.ctx, *replacement.ProcessLocator)
+	if err != nil || observed.Kind == runtime.Gone {
+		t.Fatalf("the replacement process after late notices = %+v, error %v", observed, err)
+	}
+	kept, err := st.ReadTaskLaunch(r.ctx, replacement.TaskLaunch, replacement.TeamRun)
+	if err != nil || kept.EndedAt != nil {
+		t.Fatalf("the replacement launch after late notices = %+v, error %v", kept, err)
+	}
+	if afterNotices := endRequests(); !slices.Equal(beforeNotices, afterNotices) {
+		t.Fatalf("late notices changed the pending end-session requests from %v to %v", beforeNotices, afterNotices)
+	}
+}
+
 func newBacklogReopenRig(t *testing.T) *backlogReopenRig {
 	t.Helper()
 	return newBacklogReopenRigOf(t, false)
@@ -137,7 +663,7 @@ func newBacklogReopenRigOf(t *testing.T, child bool) *backlogReopenRig {
 	return newBacklogReopenRigOn(t, child, scratchDispatchOptions{})
 }
 
-func newBacklogReopenRigOn(t *testing.T, child bool, options scratchDispatchOptions) *backlogReopenRig {
+func newBacklogReopenRigOn(t *testing.T, child bool, options scratchDispatchOptions, additional ...dispatch.WorkflowTask) *backlogReopenRig {
 	t.Helper()
 	const project = "LEGION"
 	ctx := t.Context()
@@ -176,12 +702,13 @@ func newBacklogReopenRigOn(t *testing.T, child bool, options scratchDispatchOpti
 	if _, err := pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, issue.Key); err != nil {
 		t.Fatal(err)
 	}
+	tasks := append([]dispatch.WorkflowTask{
+		{ID: backlogReopenTask, Role: "tester", Type: "testing", Agent: "tester", Needs: []string{}, Merges: new(false)},
+	}, additional...)
 	plan, err := client.PutTaskPlan(ctx, issue.Key, workflow.PlanID(issue.Key, 1), dispatch.TaskPlanWrite{
-		Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{
-			{ID: backlogReopenTask, Role: "tester", Type: "testing", Agent: "tester", Needs: []string{}, Merges: new(false)},
-		},
+		Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
 	})
-	if err != nil || len(plan.Tasks) != 1 {
+	if err != nil || len(plan.Tasks) != len(tasks) {
 		t.Fatalf("select the checking task: %+v, %v", plan, err)
 	}
 	w := &workflowRuntime{pool: pool, bootStore: st, dispatch: client, dispatchProject: project, projectID: "legion",
@@ -293,11 +820,11 @@ func (r *backlogReopenRig) patch(fields map[string]string) intake.IssueHint {
 		if err := json.Unmarshal(raw, &event); err != nil {
 			r.t.Fatal(err)
 		}
-		if event.Type == "issue.updated" {
+		if event.Type == "issue.updated" || event.Type == "issue.closed" {
 			return intake.IssueHint{Issue: r.issue, Event: event.ID, Revision: event.Seq, Kind: event.Type, Lifecycle: true}
 		}
 	}
-	r.t.Fatalf("Dispatch recorded no issue.updated for patch of %s: %v", r.issue, fields)
+	r.t.Fatalf("Dispatch recorded no lifecycle event for patch of %s: %v", r.issue, fields)
 	return intake.IssueHint{}
 }
 

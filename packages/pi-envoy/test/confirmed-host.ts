@@ -314,6 +314,11 @@ export interface RecordedHostOptions {
   ) => Promise<Response | undefined> | undefined;
   readonly mode?: "rpc";
   readonly native?: StandInEnvoy;
+  readonly pendingWork?: () => {
+    readonly turnRunning: boolean;
+    readonly backgroundJobs: number;
+    readonly earliestWakeup: string | null;
+  };
   readonly refusesRegistrations?: () => boolean;
   readonly listener?: FollowListener;
   readonly roleHolder?: string;
@@ -530,6 +535,7 @@ export async function bootRecordedHost(
     },
     ...(options.dropsCardTags !== true && { withdrawsQueuedCards: true as const }),
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
+    ...(options.pendingWork !== undefined && { pendingWork: options.pendingWork }),
   };
   const endRun = (): void => {
     busy = false;
@@ -545,6 +551,11 @@ export async function bootRecordedHost(
   };
   const emit = async (name: string, event: unknown = {}): Promise<void> => {
     await fixture.handlers.get(name)?.(event, context);
+  };
+  const finishSwitch = async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
+    if (journal !== next) moveTo(next);
+    await emit("session_switch", { reason });
+    await settle();
   };
   const takeOrQueue = (input: QueuedInput): Promise<void> => {
     if (!busy) return input.write();
@@ -592,6 +603,7 @@ export async function bootRecordedHost(
   await envoyExtension(
     {
       ...fixture.pi,
+      ...(options.pendingWork !== undefined && { agents: { list: () => [] } }),
       appendEntry: (customType: string, data: unknown) => {
         if (!tellsSaves) journal.refuse({ customType });
         journal.append("custom", { customType, data });
@@ -638,6 +650,11 @@ export async function bootRecordedHost(
       return answer;
     });
 
+  const shown = (text: string) =>
+    fixture.deliveries.filter(
+      ({ content, customType }) => customType === "envoy-message" && content.includes(text)
+    );
+
   return {
     dispatch,
     registrations,
@@ -646,10 +663,9 @@ export async function bootRecordedHost(
     typed,
     aborts: () => aborts,
     journal: () => journal,
-    shown: (text: string) =>
-      fixture.deliveries.filter(
-        ({ content, customType }) => customType === "envoy-message" && content.includes(text)
-      ),
+    shown,
+    shownBesideWakes: () =>
+      shown("").filter(({ content }) => !content.includes("arrived with no turn to read")),
     listed: (topic: string) => listed.get(journal.sessionId)?.has(topic) === true,
     listedTopics: (): readonly string[] => [...(listed.get(journal.sessionId) ?? [])],
     queued: (tag: string) => queued.some((input) => input.tag === tag),
@@ -772,11 +788,10 @@ export async function bootRecordedHost(
       emit("session_before_switch", { reason }),
     takeRole: (role: string) => useTool(fixture, context, "envoy_role_set", { role }),
     moveTo,
+    finishSwitch,
     switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
       if (native !== undefined) await emit("session_before_switch", { reason });
-      moveTo(next);
-      await emit("session_switch", { reason });
-      await settle();
+      await finishSwitch(next, reason);
     },
     beat: async (): Promise<void> => {
       stillOn(ownRow, "ticking the heartbeat");

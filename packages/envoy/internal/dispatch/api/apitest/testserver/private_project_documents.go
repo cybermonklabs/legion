@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 
@@ -77,7 +77,7 @@ func (rig *PrivateDocumentRig) Place(t *testing.T, project string) DocumentPlace
 	issue := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+key, nil, apitest.BrokerTestPerson)
 	apitest.RequireTaken(t, "read "+key, issue, http.StatusOK)
 	spec := apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
-		"/api/v1/artifacts/"+apitest.DecodeBody[struct {
+		"/api/v2/artifacts/"+apitest.DecodeBody[struct {
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}](t, issue).PrimaryArtifactID, nil, apitest.BrokerTestPerson)
 	apitest.RequireTaken(t, "read "+key+"'s spec", spec, http.StatusOK)

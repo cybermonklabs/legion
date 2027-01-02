@@ -350,6 +350,109 @@ describe("a person's message at a Stop on the native path", () => {
   );
 
   test(
+    "one that the run had taken as the session moved to the relay is taken back by a later Stop",
+    inRow(async () => {
+      const { host, envoy, raw } = await queuedInATurn("stop-after-the-move");
+      host.takeIntoRun(RECORDED_MESSAGE);
+      await envoy.moveToRelay();
+      await until(
+        "the registration at the listener",
+        rowProbe(() => host.registrations.length > 0)
+      );
+      const inbox = host.relay(1, raw);
+      await settle();
+      const withdrawn = await host.pressStop();
+      await host.abortTurn();
+      await until(
+        "the Stop's answer",
+        rowProbe(() => host.stopAnswers().length > 0)
+      );
+      await settlement(host, inbox);
+      expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
+      expect(recorded(host.journal())).toBe("withdrawn");
+      expect(host.settled(inbox)).toEqual(["done"]);
+      expect(reached(host)).toBe(0);
+      expect(told(host)).toEqual([]);
+    })
+  );
+
+  test.each(["the relay", "the native path"] as const)(
+    "one whose Retry the agent has had on %s is not named by a Stop, and its person is told",
+    async (path) =>
+      await inRow(async () => {
+        const { host, envoy, raw } = await queuedInATurn(`stop-retry-${path.length}`, {
+          runEphemeralTurn: async () => ({ replyText: "the side answer" }),
+        });
+        const retry = personMail({ attempt: 2, mode: "btw" });
+        host.dispatch.stores(retry);
+        host.takeIntoRun(RECORDED_MESSAGE);
+        if (path === "the relay") {
+          await envoy.moveToRelay();
+          await until(
+            "the registration at the listener",
+            rowProbe(() => host.registrations.length > 0)
+          );
+          host.relay(1, raw);
+          host.relay(2, retry);
+        } else void envoy.library.give("m-2", retry);
+        await until(
+          "the answer to the Retry",
+          rowProbe(() => host.dispatch.replies.length > 0)
+        );
+        const withdrawn = await host.pressStop();
+        await host.abortTurn();
+        await until(
+          "the person to be told",
+          rowProbe(() => host.stopAnswers().length > 0 && host.dispatch.replies.length > 1)
+        );
+        expect(withdrawn()).toEqual([]);
+        expect(recorded(host.journal())).toBe("withdrawn");
+        expect(told(host)).toEqual([
+          [2, undefined],
+          [1, STOP_WITHDREW],
+        ]);
+      })()
+  );
+
+  test(
+    "one that a later Stop takes back too late for its answer has its person told once",
+    inRow(async () => {
+      const { host, envoy, raw } = await queuedInATurn("stop-slow-after-the-move");
+      host.takeIntoRun(RECORDED_MESSAGE);
+      await envoy.moveToRelay();
+      await until(
+        "the registration at the listener",
+        rowProbe(() => host.registrations.length > 0)
+      );
+      const inbox = host.relay(1, raw);
+      await settle();
+      const journal = host.journal();
+      journal.hold((row) => withdrawnIn([row]).length > 0);
+      const withdrawn = await onPassClock(async (clock) => {
+        const named = await host.pressStop();
+        await host.abortTurn();
+        await clock.steppingUntil(
+          "the Stop's answer",
+          () => host.stopAnswers().length > 0,
+          30_000,
+          500
+        );
+        return named;
+      });
+      expect(withdrawn()).toEqual([]);
+      journal.release();
+      await settlement(host, inbox);
+      await until("the person to be told", async () => {
+        await host.beat();
+        return host.dispatch.replies.length > 0;
+      });
+      await host.beat();
+      expect(reached(host)).toBe(0);
+      expect(told(host)).toEqual([[1, STOP_NOT_SAVED]]);
+    })
+  );
+
+  test(
     "one that is taken back while the session moves to the native path stays away, and its person is told once",
     inRow(async () => {
       const envoy = new StandInEnvoy("legacy");
@@ -408,6 +511,30 @@ describe("the life of a session on the native path", () => {
       expect(old?.isClosed).toBe(true);
       expect(old?.hasEnded).toBe(false);
       expect(old?.released).toEqual([]);
+    })
+  );
+
+  test(
+    "a new conversation ends the old session also where a heartbeat came during the switch",
+    inRow(async () => {
+      const { host, envoy } = await start("beat-in-switch");
+      await host.announceSwitch("new");
+      await host.beat();
+      await until(
+        "the session to open its mail again",
+        rowProbe(() => envoy.libraries.length === 2)
+      );
+      await settle();
+      const old = envoy.library;
+      await host.finishSwitch(new ConfirmedJournal([], NEXT_SESSION), "new");
+      await until(
+        "the next session to open its mail",
+        rowProbe(() => envoy.libraries.length === 3)
+      );
+      await settleUntil(() => old.hasEnded);
+      expect(old.hasEnded).toBe(true);
+      expect(envoy.requests.at(-1)?.replaces).toEqual([RECORDED_SESSION]);
+      expect(envoy.library.options.session).toBe(NEXT_SESSION);
     })
   );
 

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -37,7 +38,7 @@ func publicProjectNaming(t *testing.T, rig *testserver.SnippetRig, key, reposito
 func closeSnippetTablesToRequests(t *testing.T, rig *testserver.SnippetRig) {
 	t.Helper()
 	for _, table := range []string{
-		"github_connections", "github_read_claims", "github_reader_proofs", "github_repository_generations",
+		"github_connections", "duty_holds", "github_reader_proofs", "github_repository_generations",
 		"github_repository_visibility", "github_snippet_files", "github_snippet_refs",
 	} {
 		apitest.SeedExec(t, rig.Database, "close "+table+" to requests", `alter table `+table+` enable row level security`)
@@ -160,9 +161,8 @@ func TestAFailedAndAHeldSnippetReadLeaveNoClaimUnderRowSecurity(t *testing.T) {
 	}
 	requireNoClaim := func(when string) {
 		t.Helper()
-		var claims int
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from github_read_claims`).Scan(&claims); err != nil || claims != 0 {
-			t.Errorf("%s %d claims stand, %v, want none", when, claims, err)
+		if claims := githubrows.CountReadClaims(t, rig.Database.Pool); claims != 0 {
+			t.Errorf("%s %d claims stand, want none", when, claims)
 		}
 	}
 	setFailing := func(failing bool) {

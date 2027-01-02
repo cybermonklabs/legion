@@ -14,12 +14,12 @@ import type {
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow } from "@legion/contracts/whole-list";
 
-import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
+import * as scopeChoices from "../web/src/lib/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { pressFaults } from "./design-audits";
 import { type CliRun, runDispatch } from "./dispatch-cli";
-import { dismissBanner, serveNextBuild, updateBanner } from "./foot-floats";
+import { dismissBanner, offerReload, serveNextBuild } from "./foot-floats";
 import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -1723,9 +1723,9 @@ test("a token that another person revoked is one line of a table the column hold
   await section.screenshot({ path: testInfo.outputPath("revoked-by-another-table.png") });
 
   const card = tokenCard(page, NAME_40);
-  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.setViewportSize({ height: 900, width: 1360 });
   await expect(card).toHaveCount(1);
-  for (const width of [1440, 896]) {
+  for (const width of [1360, 896]) {
     if (width === 896) await setSettingsColumn(page, width);
     else await framesPassed(page);
     expect(await drawnLinesOf(card), `the lines of the card at ${width} px`).toBe(3);
@@ -2735,8 +2735,7 @@ test("with New token open, Dismiss on the update notice leaves the dialog open w
 }) => {
   await serveNextBuild(page);
   await page.goto("/settings");
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(updateBanner(page)).toBeVisible();
+  await offerReload(page);
 
   const dialog = await openNewToken(page);
   const label = dialog.getByLabel("Label", { exact: true });

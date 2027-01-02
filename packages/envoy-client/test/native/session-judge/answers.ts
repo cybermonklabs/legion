@@ -9,6 +9,7 @@ import { burstAfterRead, burstAfterTooLarge } from "./list-burst";
 import { namedBy } from "./lists";
 import { leadsElsewhere } from "./mailbox";
 import { NO_REFUSED_READS } from "./nothing";
+import { answeredRow } from "./overtaken";
 import { heardAs, isOfNoUse, lowerPlace } from "./page-place";
 import { lateFacts, pageFacts, wordsOf } from "./pages";
 import { refusedAlone } from "./refusals";
@@ -197,6 +198,7 @@ export function answerFacts(
       const open = seen.host.changes.filter(({ id }) => asked.wishes.has(id));
       return {
         ...next,
+        overtaken: answeredRow(next.overtaken, seen.now),
         burst: burstAfterTooLarge(next.burst, request.request),
         tooLarge: refusedIn(next.tooLarge, request.request, open),
         refusals: topic === undefined ? next.refusals : refusedAlone(next.refusals, topic, open),

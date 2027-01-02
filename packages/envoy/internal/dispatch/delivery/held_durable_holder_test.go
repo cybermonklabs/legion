@@ -334,6 +334,12 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 	if len(revoked) != 1 {
 		t.Fatalf("a revocation is %d envelopes, want 1", len(revoked))
 	}
+	granted := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "installation", Delivery: "late", EventID: "late", TraceID: "late",
+		Body: map[string]any{"action": "created", "installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}},
+			"repositories": []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}}}}, "@legion")
+	if len(granted) != 1 {
+		t.Fatalf("a grant is %d envelopes, want 1", len(granted))
+	}
 	mergedRows := text(`select coalesce(string_agg(number::text, ','), 'none') from delivery_pull_requests`)
 	keptEvents := text(`select coalesce(string_agg(format('%s tried %s times', delivery_guid, attempts), ', '), 'none') from delivery_owed_envelopes`)
 	oweOne := func(t *testing.T, ctx context.Context, pool *store.Pool) {
@@ -354,7 +360,7 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			}
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
-				return UpsertRunJobs(ctx, pool, deliveryRepo, attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1)))
+				return UpsertRunJobs(ctx, pool, deliveryRepo, attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1)))
 			}
 		}, text(`select count(*)::text from delivery_run_jobs`)},
 		{"a merged pull request", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
@@ -383,6 +389,14 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			t.Helper()
 			return githubtest.StoredConnection(t, pool, "https://issuer.example", "octocat")
 		}},
+		{"a grant's claim of its delivery, with its marks of the architecture sources", nil, func(t *testing.T, pool *store.Pool) func(context.Context) error {
+			in := newIntake(tuningFor(t), nil, pool, nil, nil, events.NewBroker(), nil, NewAttributor())
+			in.pushes = &recordingPushes{}
+			return func(ctx context.Context) error {
+				_, failures := in.route(ctx, nil, &granted[0])
+				return joined(failures)
+			}
+		}, text(`select count(*)::text from applied_deliveries where effect = 'github_authority'`)},
 		{"a settlement over an unread one", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			exec(t, ctx, pool, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks, unread)
 				values ('acme/widgets', 7, 'h1', $1, '{build}', true)`, windowOlderBuildsView)

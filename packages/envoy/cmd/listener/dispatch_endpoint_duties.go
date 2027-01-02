@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -47,7 +46,7 @@ func serveDispatchEndpoint(ctx context.Context, d *listenerDeps, logger *logging
 		if err != nil {
 			return call.badRequest(err)
 		}
-		return call.settle(unfollow(ctx, d, request))
+		return call.settle(unfollow(ctx, d, logger, request))
 	case native.DispatchEndpointSendsResolve:
 		form, err := listenerwire.DecodeSendsResolveForm(data)
 		switch {
@@ -99,7 +98,7 @@ func listInterests(ctx context.Context, d *listenerDeps, request listenerwire.In
 	return outcome, listenerwire.InterestsListAnswer{RequestID: request.RequestID, Outcome: outcome, Interests: rows}, err
 }
 
-func unfollow(ctx context.Context, d *listenerDeps, request listenerwire.InterestsUnfollowRequest) (string, any, error) {
+func unfollow(ctx context.Context, d *listenerDeps, logger *logging.Logger, request listenerwire.InterestsUnfollowRequest) (string, any, error) {
 	if asker := request.Asker; asker.Kind == listenerwire.UnfollowAskerSession && asker.SessionID != request.SessionID {
 		return "", nil, errBadEndpointRequest("a session asks for the removal of its own follows alone")
 	}
@@ -112,6 +111,7 @@ func unfollow(ctx context.Context, d *listenerDeps, request listenerwire.Interes
 	case errors.Is(err, bus.ErrRefused):
 		removal, err = store.InterestRemoval{Removed: []string{}}, nil
 	case err != nil || len(removal.Removed) == 0:
+		warnTopicsUnrecorded(logger, request.SessionID, unrecorded)
 	case unrecorded == nil && unopened:
 		err = fmt.Errorf("write the known-session record of session %s: %w", request.SessionID, session.ErrKnownSessionsUnavailable)
 	default:
@@ -170,20 +170,31 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		return unknown()
 	case err != nil && !errors.Is(err, nats.ErrKeyNotFound):
 		return "", nil, err
-	case target.hasEntry && !target.holdsProject(request.Project):
+	case target.namesProjects() && !target.holdsProject(request.Project):
 		return answered(listenerwire.DispatchOutcomeOutsideProjects, listenerwire.SendsResolveAnswer{})
 	}
-	var read legionEntryRead
-	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, read: &read}
-	if request.Project == nil && request.Handoff && !request.ConnectedOnly {
-		duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, &read)
+	target.repeat, err = storedRepeat(ctx, d, logger, request.Envelope, msgID, false)
+	if err == nil {
+		err = answeredByRepeat(ctx, d, request.Envelope, target.repeat)
 	}
-	decision, err := decideSend(ctx, d, &target, duty)
-	if err != nil {
+	var read legionEntryRead
+	var decision sendDecision
+	if err == nil {
+		duty := sendDuty{address: request.SessionID, subject: request.Subject, item: request.Envelope, connectedOnly: request.ConnectedOnly, probe: d.probeOf(request.SessionID)}
+		if request.Project == nil && request.Handoff && !request.ConnectedOnly {
+			duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, msgID, &read)
+		}
+		decision, err = decideSend(ctx, d, &target, duty)
+	}
+	switch {
+	case errors.Is(err, errSendAnswered):
+		return answered(listenerwire.DispatchOutcomeHandedOff, listenerwire.SendsResolveAnswer{})
+	case err != nil:
 		return "", nil, d.refusedSend(err)
 	}
 	if decision.wakeOwed {
-		reportAgentWake(d, logger, request.SessionID, bus.MsgIDKey(request.Envelope), read)
+		woken, agent := target.away.woken(request.SessionID, read)
+		reportAgentWake(d, logger, woken, bus.MsgIDKey(request.Envelope), agent)
 	}
 	switch decision.outcome {
 	case "":
@@ -194,7 +205,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	default:
 		return answered(decision.outcome, listenerwire.SendsResolveAnswer{Error: decision.refusal})
 	}
-	connection := target.connection(ctx, d, logger, request.ConnectedOnly)
+	connection := target.connection(ctx, d, logger, request.ConnectedOnly && target.repeat == nil)
 	var answer listenerwire.SendsResolveAnswer
 	if epoch, streamID := directSendReceiver(ctx, d, logger, target, request.Envelope, request.DirectSend, request.ConnectedOnly, d.clk().Now().Add(directSendProofWriteBudget)); epoch != "" {
 		answer.DirectSend = &listenerwire.DirectSendReceiver{Epoch: epoch, StreamID: streamID}
@@ -234,11 +245,17 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 	case errors.Is(err, bus.ErrRefused):
 	case err != nil && !errors.Is(err, nats.ErrKeyNotFound):
 		return "", nil, err
-	case target.hasEntry && !target.holdsProject(request.Project):
+	case target.namesProjects() && !target.holdsProject(request.Project):
 		answer.Outcome = listenerwire.DispatchOutcomeOutsideProjects
 		return answer.Outcome, answer, nil
 	case target.hasEntry:
 		resolved.State = string(target.state)
+	case target.onNewPath():
+		if resolved.State = sessionStateStopped; target.away.runs {
+			resolved.State = string(target.state)
+		}
+		resolved.Title, resolved.Capabilities = target.known.Title, append([]string{}, target.known.Capabilities...)
+		resolved.LastSeen, resolved.FromRecord = recordedLastSeen(target.entry, target.known), !target.away.runs
 	case target.recorded:
 		heard, probeErr := d.probeOf(request.SessionID)(readCtx)
 		verdict := judgeSession(sessionReading{heard: heard})
@@ -248,6 +265,8 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 		resolved.State = verdict.viewState()
 		resolved.Title, resolved.Capabilities = target.known.Title, append([]string{}, target.known.Capabilities...)
 		resolved.LastSeen, resolved.FromRecord = recordedLastSeen(target.entry, target.known), true
+	case target.away.path == pathNotKnown:
+		return "", nil, target.away.err
 	default:
 		if target.entry.UpdatedAt != 0 {
 			resolved.State = listenerwire.ResolvedGone
@@ -302,11 +321,16 @@ func successorsForDispatch(ctx context.Context, d *listenerDeps, logger *logging
 	return outcome, listenerwire.SessionsSuccessorsAnswer{RequestID: request.RequestID, Outcome: outcome, Successors: &successors}, err
 }
 
-// sessionRoles answers beside the roles each session that runs and has no entry, as the session list does: its
-// presence record is gone, so nothing else tells Dispatch of it.
 func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.SessionsRolesRequest) (string, any, error) {
+	if d.known == nil || d.known.Unreadable() {
+		return "", nil, session.ErrKnownSessionsUnavailable
+	}
+	if d.known.BucketMissing() {
+		return "", nil, fmt.Errorf("%s: %w", bus.KnownSessionBucket, bus.ErrBucketMissing)
+	}
 	query := listenerwire.SessionsQuery{IncludeUnresponsive: true}
-	entries, err := listedSessions(d.registry, d.sessions, d.sessions.List, append(slices.Clip(sessionsListing), session.IncludeUnresponsive())...)
+	var gone []session.ListEntry
+	entries, err := listedSessions(d.registry, d.sessions, d.sessions.List, append(slices.Clip(sessionsListing), session.IncludeUnresponsive(), session.WithGone(&gone))...)
 	if err != nil {
 		return "", nil, err
 	}
@@ -316,21 +340,20 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	}
 	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	running, err := listedWithoutEntry(readCtx, d, nil, held, d.sessions.GoneIDs(), query, entries, nil)
+	running, err := listedWithoutEntry(readCtx, d, d.known.Look(), nil, held, query, gone, nil)
 	if err != nil {
 		return "", nil, err
 	}
 	answer := listenerwire.SessionsRolesAnswer{
 		RequestID: request.RequestID, Outcome: listenerwire.DispatchOutcomeRoles,
-		Sessions: make([]listenerwire.SessionRoles, 0, len(held)), Unregistered: make([]listenerwire.UnregisteredSession, 0, len(running)),
+		Registered: make([]listenerwire.SessionRoles, 0, len(entries)), Unregistered: make([]listenerwire.UnregisteredSession, 0, len(running)),
 	}
-	for sessionID, roles := range held {
-		answer.Sessions = append(answer.Sessions, listenerwire.SessionRoles{SessionID: sessionID, Roles: roles})
+	for _, entry := range entries {
+		answer.Registered = append(answer.Registered, listenerwire.SessionRoles{SessionID: entry.SessionID, Roles: append([]string{}, held[entry.SessionID]...)})
 	}
-	slices.SortFunc(answer.Sessions, func(a, b listenerwire.SessionRoles) int { return strings.Compare(a.SessionID, b.SessionID) })
 	for _, row := range running {
 		answer.Unregistered = append(answer.Unregistered, listenerwire.UnregisteredSession{
-			SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen,
+			SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen, Roles: row.Roles,
 		})
 	}
 	return answer.Outcome, answer, nil

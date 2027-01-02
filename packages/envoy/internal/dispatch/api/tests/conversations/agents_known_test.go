@@ -12,7 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
@@ -65,13 +66,10 @@ func knownSessionsFixture(t *testing.T, database *store.Store) {
 		{"a direct message to a session", `insert into messages (issue_key, author, body, target)
 			values (null, '{"kind":"user","id":"alice"}', 'Are you still there?', 'session:' || $1::text)`,
 			[]any{knownConversation}},
-		{"a delivery of a role's message to a session", `with message as (
-				insert into messages (issue_key, author, body, target)
-				values ('KNOWN-1', '{"kind":"user","id":"alice"}', 'For the planner.', 'role:planner')
-				returning id
-			)
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-			select id, 1, 'aside', $1, 'failed', '{"kind":"user","id":"alice"}' from message`,
+		{"a role's message", `insert into messages (issue_key, author, body, target)
+			values ('KNOWN-1', '{"kind":"user","id":"alice"}', 'For the planner.', 'role:planner')`, nil},
+		{"a delivery of a role's message to a session", `insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+			select id, 1, 'aside', $1, 'failed', '{"kind":"user","id":"alice"}' from messages where body = 'For the planner.'`,
 			[]any{knownDelivery}},
 		{"a mention delivered to a session", `with comment as (
 				insert into comments (issue_key, author, body)
@@ -278,11 +276,11 @@ func TestKnownSessionsLongestIDIsTheLongestAReferenceNames(t *testing.T) {
 	t.Parallel()
 	const server = "https://dispatch.test"
 	longest := strings.Repeat("s", core.KnownSessionIDMaxForTest)
-	got := text.Extract("dispatch://agent/"+longest, text.NewOrigins(server))
+	got := text.Refs(text.ExtractAt("dispatch://agent/"+longest, text.NewOrigins(server)))
 	if len(got) != 1 || got[0].Kind != "session" || got[0].ID != longest {
 		t.Fatalf("the reference to a session id of %d bytes cites %.200v, want that session", len(longest), got)
 	}
-	if got := text.Extract("dispatch://agent/"+longest+"s", text.NewOrigins(server)); len(got) != 0 {
+	if got := text.Refs(text.ExtractAt("dispatch://agent/"+longest+"s", text.NewOrigins(server))); len(got) != 0 {
 		t.Fatalf("the reference to a session id of %d bytes cites %.200v, want nothing", len(longest)+1, got)
 	}
 }
@@ -305,7 +303,7 @@ func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 		return token
 	}
 	personScoped := apitest.LiveNamedToken(caller.Jkt)
-	personScoped.ProjectScope, personScoped.Projects = ciphertoken.ProjectScopePerson, nil
+	personScoped.ProjectScope, personScoped.Projects = cipheroauth.ProjectScopePerson, nil
 	brokerTokens := map[string]string{
 		"a broker token for a person":    broker("person", personScoped),
 		"a broker token for one project": broker("project", apitest.LiveNamedToken(caller.Jkt)),

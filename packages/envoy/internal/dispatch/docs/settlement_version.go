@@ -20,16 +20,16 @@ import (
 
 func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	s, room, state, tx, ledger := st.service, st.room, st.state, st.tx, st.ledger
-	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
+	markdown, offsets, layout, err := st.markdown, st.offsets, st.layout, st.renderErr
 	reused := st.versioned == st.read && !st.reconciliation.changedTree()
 	s.serviceSeams.runBeforeSettleVersionRender(room, st.read, reused)
 	if !reused {
-		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
+		markdown, offsets, layout, err = renderTreeWithLayout(st.versioned)
 	}
 	var staged stagedVersion
 	if err == nil {
 		staged, err = s.stageVersion(ctx, room, renderedTree{
-			tree: st.versioned, markdown: markdown, offsets: offsets, schema: ledger.schemaOf(room),
+			tree: st.versioned, markdown: markdown, offsets: offsets, layout: layout, schema: ledger.schemaOf(room),
 			again: func() (renderedTree, error) { return st.versionAgain(ctx) },
 		}, nil)
 	}
@@ -45,13 +45,16 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 		return st.endOnRefusedUpdate()
 	}
 	state.mu.Lock()
-	if s.stopping.Load() || state.failed != nil || (state.roomGeneration != st.generation && len(st.slots) == 0) {
+	if s.stopping.Load() || state.failed != nil || (st.overtakenLocked() && len(st.slots) == 0) {
 		s.unlockState(room, state)
 		s.discardSuppressedPersistence(room, st.slots...)
 		return settleOutcome{}
 	}
 	s.unlockState(room, state)
 
+	if err := st.limit.writes(); err != nil {
+		return st.abandon(err)
+	}
 	versioning, err := st.queueVersion(ctx)
 	if err != nil {
 		if len(st.slots) == 0 && errors.Is(err, ErrDocNewerContent) && skipUnreadableSettlement(s.logger, room, err) {
@@ -67,28 +70,33 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	if versioning {
 		committed = st.credit.capture
 	}
-	if advanced, err := s.commitSettlement(ctx, tx, ledger, room, committed, func(err error) {
+	advanced, err := s.commitSettlement(ctx, tx, ledger, room, committed, func(err error) {
 		if err != nil {
 			return
 		}
 		st.credit.consumeAskAuthorsLocked(st.reconciliation.indexedAskBlocks)
-		if state.roomGeneration == st.generation {
+		state.settleNext = time.Time{}
+		if !st.overtakenLocked() {
 			state.settleFailures = 0
 		}
-	}); err != nil {
+	})
+	st.noteHold()
+	if err != nil {
 		return st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
 	st.finishSlots()
 	st.letClose()
-	for _, event := range st.published {
-		s.events.Publish(event)
-	}
+	s.events.PublishAt(ledger.committedAt, st.published...)
 	st.reconciliation.logWritten(s, room)
 	for _, copy := range st.reconciliation.owedCopies {
 		s.scheduleSettle(copy)
 	}
 	if !st.issueClosed {
 		s.sweepUnrecordedMarks(room, st.versioned)
+	}
+	if !st.gone && !st.isAwaited() {
+		st.letRebuildClose()
+		st.storeReading()
 	}
 	return settleOutcome{}
 }
@@ -97,8 +105,40 @@ func (st *settlement) versionAgain(ctx context.Context) (renderedTree, error) {
 	if err := st.readVersion(ctx, true); err != nil {
 		return renderedTree{}, err
 	}
-	markdown, offsets, err := renderTreeWithOffsets(st.versioned)
-	return renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, schema: st.ledger.schemaOf(st.room)}, err
+	markdown, offsets, layout, err := renderTreeWithLayout(st.versioned)
+	return renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, layout: layout, schema: st.ledger.schemaOf(st.room)}, err
+}
+
+func (st *settlement) storeReading() {
+	s, rendered := st.service, st.staged.rendered
+	ctx, stop := context.WithCancel(st.parent)
+	defer stop()
+	defer context.AfterFunc(s.serving, stop)()
+	warn := func(message string, err error) {
+		if s.serving.Err() == nil {
+			s.log().Warn(message, "room", st.room, "error", err)
+		}
+	}
+	var stands bool
+	if err := s.store.Pool.QueryRow(ctx, readingStandsStatement, st.room, st.generationRead, st.snapshotCursor).Scan(&stands); err != nil {
+		warn("dispatch: a settlement cannot tell whether the document's reading is stored, so the document's next edit may read the whole text", err)
+		return
+	}
+	if stands || s.serving.Err() != nil {
+		return
+	}
+	reading := pmdoc.ReadWhole(rendered.tree, rendered.markdown)
+	if rendering := s.renderingOf(st.doc); rendering != nil && reading.Known() {
+		rendering.settle(settledReading{seq: st.versionedAt, reading: reading})
+	}
+	record, known := rendered.layout.WithReading(reading).ReadingRecord(rendered.markdown)
+	if !known {
+		return
+	}
+	if _, err := s.store.Pool.Exec(ctx, storeLateReadingStatement, st.room, st.snapshotCursor, record.TextSHA256, record.SchemaDigest,
+		record.RendererVersion, record.Elements, record.Nodes, record.Cells, st.generationRead); err != nil {
+		warn("dispatch: the reading of a settled version is not stored, so the document's next edit reads the whole text", err)
+	}
 }
 
 func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
@@ -129,7 +169,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
 		return false, err
 	}
-	if err := st.reconciliation.nameVersion(ctx, tx, st.owner.lock, settledVersion); err != nil {
+	if err := st.reconciliation.nameVersion(ctx, tx, st.owner.lock, settledVersion, st.credit.settlementActor()); err != nil {
 		return false, err
 	}
 	at := time.Now().UTC()
@@ -160,10 +200,8 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		if writeErr != nil {
 			return false, writeErr
 		}
-		if err := deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture); err != nil {
-			return false, err
-		}
-		if err := s.settleSeams.afterVersionWrite(room); err != nil {
+		err := deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture)
+		if err = s.serviceSeams.runAfterSettleVersionWrite(room, err); err != nil {
 			return false, err
 		}
 		if err := s.settledEditNotice(ctx, tx, room, st.issueClosed, result.version.Number, st.credit.authors, st.credit.capture.latest); err != nil {

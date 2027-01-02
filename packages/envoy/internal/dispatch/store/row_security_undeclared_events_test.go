@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -84,7 +86,7 @@ func TestAnEventWithoutAnOwnerIsReadWithItsItem(t *testing.T) {
 		switch {
 		case strings.HasPrefix(eventType, "message."):
 			about = fmt.Sprintf(`, "message_id": "7a000000-0000-4000-8000-00000000000%d"`, side)
-		case eventType == "step.recorded" || eventType == "plan.recorded":
+		case slices.Contains(recordEventTypes, eventType):
 			about = fmt.Sprintf(`, "issue": "KEYCASE-%d"`, side)
 		case eventType == "references.published":
 			about = fmt.Sprintf(`, "artifact_id": "7b000000-0000-4000-8000-00000000000%d", "version": 1`, side)

@@ -6,7 +6,6 @@ E2E_READS = {
         "//packages/claude-envoy:reads_dispatch",
         "//packages/claude-envoy:reads_dispatch_reasoning_open",
     ],
-    "e2e/ask-header-rows.ts": ["web/src/styles.css"],
     "e2e/broker-approval.e2e.ts": [
         "e2e/broker-signin-client-secret",
         "e2e/run-broker.sh",
@@ -31,11 +30,6 @@ E2E_READS = {
     "e2e/layout-check.ts": ["e2e/fonts/**"],
     "e2e/sender-badge.e2e.ts": ["e2e/fonts/noto-emoji/**"],
     "e2e/served-addresses.e2e.ts": ["e2e/run-signin-issuer.sh"],
-    "e2e/task-drawing/paint-probes.ts": [
-        "web/src/features/refs/MarkdownBody.tsx",
-        "web/src/features/refs/markdown-engine.ts",
-        "web/src/features/refs/paint-inline-markdown.ts",
-    ],
     "e2e/task-drawing/transitions-hiding-off.ts": ["e2e/task-drawing/transitions-hiding-off.json"],
     "e2e/verified-identity.ts": ["e2e/testdata/identity/dev-oidc-id-token.reused-email-new-subject.runtime-verified.json"],
     "e2e/visual.e2e.ts": ["e2e/visual-time.css"],

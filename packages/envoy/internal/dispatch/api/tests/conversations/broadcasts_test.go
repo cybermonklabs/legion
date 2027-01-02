@@ -5,7 +5,6 @@ package conversations_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -24,14 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A broadcast is one message per recipient: each live session that advertises the mode gets a
-// targeted message and a delivery attempt of its own, and a selection that mixes capabilities
-// excludes the sessions that cannot take the mode rather than switching them to another one.
 func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
@@ -58,13 +53,13 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 			t.Fatalf("%s body = %q", recipient.SessionID, recipient.Message.Body)
 		}
 		messageIDs[recipient.Message.ID] = struct{}{}
-		if got := apitest.MessageBlockLayout(t, database, recipient.Message.ID); got != "b1:paragraph:Stand down and report status." {
-			t.Fatalf("%s message blocks = %q", recipient.SessionID, got)
+		if got := apitest.CommentBlockExcerpts(t, database, recipient.Message.ID); got != "b1:paragraph:Stand down and report status." {
+			t.Fatalf("%s copy blocks = %q", recipient.SessionID, got)
 		}
-		if got := apitest.ItemBlockRefs(t, database, "message", recipient.Message.ID); len(got) != 0 {
-			t.Fatalf("%s message block mentions = %v, want none", recipient.SessionID, got)
+		if got := apitest.ItemBlockRefs(t, database, "comment", recipient.Message.ID); len(got) != 0 {
+			t.Fatalf("%s copy block mentions = %v, want none", recipient.SessionID, got)
 		}
-		apitest.RequireThreadLogins(t, database, "message.created", recipient.Message.ID, "alice")
+		apitest.RequireThreadLogins(t, database, "comment.created", recipient.Message.ID, "alice")
 	}
 	delivered := testserver.AwaitBroadcastDeliveries(t, handler, created.ID)
 	for _, recipient := range delivered.Recipients {
@@ -121,7 +116,7 @@ func sendTargets(response apitest.BroadcastResponse) []string {
 	return targets
 }
 
-// LEGION-540. A broadcast's body is the text its author wrote, line breaks and Markdown
+// A broadcast's body is the text its author wrote, line breaks and Markdown
 // included, in the broadcast read, in each recipient's stored message and on the listener's
 // wire: a numbered list that reads as one line on the dashboard is the dashboard's rendering,
 // never a body the server collapsed, and every recipient was sent the list.
@@ -181,11 +176,20 @@ func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T
 		t.Fatalf("recipient reply: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 
+	again := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+apitest.DecodeBody[model.Message](t, reply).ID+"/deliveries",
+		map[string]any{"delivery": "aside"}, "alice")
+	if again.Code != http.StatusCreated {
+		t.Fatalf("send the planner's answer again: status=%d body=%s", again.Code, again.Body.String())
+	}
+
 	stored := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts/"+created.ID, nil, "alice"))
 	answers := map[string]string{}
 	for _, recipient := range stored.Recipients {
 		for _, answer := range recipient.Replies {
 			answers[recipient.SessionID] = answer.Body
+			if len(answer.Deliveries) != 1 || answer.Deliveries[0].Delivery != "aside" {
+				t.Errorf("the answer sent again has the deliveries %+v, want its one Aside", answer.Deliveries)
+			}
 		}
 	}
 	if answers["planner"] != "Green." {
@@ -208,18 +212,18 @@ func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T
 		t.Fatalf("answer the second attempt: status=%d body=%s", second.Code, second.Body.String())
 	}
 
-	summaries := apitest.DecodeBody[[]struct {
+	summaries := apitest.DecodeBody[core.PageForTest[struct {
 		ID         string `json:"id"`
 		Body       string `json:"body"`
 		Delivery   string `json:"delivery"`
 		Recipients int    `json:"recipients"`
 		Replies    int    `json:"replies"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts", nil, "alice"))
-	if len(summaries) != 1 {
+	}]](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts", nil, "alice"))
+	if summaries.Total != 1 || len(summaries.Items) != 1 {
 		t.Fatalf("broadcast list = %#v, want the one send", summaries)
 	}
-	if summaries[0].ID != created.ID || summaries[0].Recipients != 2 || summaries[0].Replies != 1 {
-		t.Fatalf("summary = %#v, want two recipients and one of them answered", summaries[0])
+	if summary := summaries.Items[0]; summary.ID != created.ID || summary.Recipients != 2 || summary.Replies != 1 {
+		t.Fatalf("summary = %#v, want two recipients and one of them answered", summary)
 	}
 }
 
@@ -311,12 +315,12 @@ func TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing(t *testing.T
 	if got := sends.Targets(); len(got) != 0 {
 		t.Fatalf("listener sends = %v, want none", got)
 	}
-	if summaries := apitest.DecodeBody[[]json.RawMessage](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts", nil, "alice")); len(summaries) != 0 {
-		t.Fatalf("broadcast list = %v, want nothing written", summaries)
+	if listed := broadcastCount(t, handler); listed != 0 {
+		t.Fatalf("the broadcast list holds %d broadcasts, want nothing written", listed)
 	}
 }
 
-// INFRA-249. The live list is the listener's in-memory cache of the registry, and a session
+// The live list is the listener's in-memory cache of the registry, and a session
 // working through a cache refill is missing from it. A send asks about each selected session
 // by id instead, so a selection the list has dropped entirely still reaches every session the
 // store holds a record for, with nothing excluded.
@@ -350,7 +354,7 @@ func TestBroadcastReachesSessionsTheLiveListNoLongerHolds(t *testing.T) {
 	}
 }
 
-// INFRA-249. A per-session read the listener did not answer is not an absence: the send is
+// A per-session read the listener did not answer is not an absence: the send is
 // refused and nothing is written, not even the recipients whose reads answered. A broadcast
 // commits under its idempotency key, and a replay of that key is answered "excluded by the
 // original send" for every session the original missed, so a recipient dropped on a transient
@@ -426,50 +430,43 @@ func TestBroadcastLookupRefusalKeepsUpstreamCanaryOutOfTheAnswerAndAPILog(t *tes
 	})
 	logged, logger := apitest.ServerLog()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Logger: logger})
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			before := len(logged.String())
-			path := "/api/" + version + "/broadcasts"
-			response := apitest.KeyedRequest(t, handler, http.MethodPost, path, map[string]any{
-				"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
-			}, "alice", "canary-broadcast-"+version)
-			apiLog := logged.String()[before:]
-			if strings.Contains(response.Body.String(), canary) || strings.Contains(apiLog, canary) {
-				t.Fatal("the broadcast refusal exposed the upstream canary in its answer or the API's own log")
-			}
-			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
-			const message = "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again"
-			wantType := "application/json"
-			if version == "v2" {
-				wantType = "application/problem+json"
-			}
-			if response.Code != http.StatusServiceUnavailable || refusal.Code != "ENVOY_UNAVAILABLE" ||
-				refusal.Error != message || response.Header().Get("Content-Type") != wantType {
-				t.Errorf("broadcast lookup refusal = %d %s %s, want the fixed 503 ENVOY_UNAVAILABLE under %s",
-					response.Code, response.Header().Get("Content-Type"), response.Body.String(), wantType)
-			}
-			var conversions []string
-			for _, line := range strings.Split(apiLog, "\n") {
-				if strings.Contains(line, `msg="dispatch: the Envoy listener did not answer for every session a broadcast names"`) {
-					conversions = append(conversions, line)
-				}
-			}
-			if len(conversions) != 1 {
-				t.Fatalf("the lookup failure wrote %d conversion log lines, want one", len(conversions))
-			}
-			for _, field := range []string{
-				"level=WARN", "code=ENVOY_UNAVAILABLE", `operation="POST ` + path + `"`,
-				"error_types=", "site=", "broadcasts.go:",
-			} {
-				if !strings.Contains(conversions[0], field) {
-					t.Errorf("the API's conversion log lacks %s: %s", field, conversions[0])
-				}
-			}
-		})
+	before := len(logged.String())
+	const path = "/api/v2/broadcasts"
+	response := apitest.KeyedRequest(t, handler, http.MethodPost, path, map[string]any{
+		"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
+	}, "alice", "canary-broadcast")
+	apiLog := logged.String()[before:]
+	if strings.Contains(response.Body.String(), canary) || strings.Contains(apiLog, canary) {
+		t.Fatal("the broadcast refusal exposed the upstream canary in its answer or the API's own log")
+	}
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
+	const message = "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again"
+	const wantType = "application/problem+json"
+	if response.Code != http.StatusServiceUnavailable || refusal.Code != "ENVOY_UNAVAILABLE" ||
+		refusal.Error != message || response.Header().Get("Content-Type") != wantType {
+		t.Errorf("broadcast lookup refusal = %d %s %s, want the fixed 503 ENVOY_UNAVAILABLE under %s",
+			response.Code, response.Header().Get("Content-Type"), response.Body.String(), wantType)
+	}
+	var conversions []string
+	for _, line := range strings.Split(apiLog, "\n") {
+		if strings.Contains(line, `msg="dispatch: the Envoy listener did not answer for every session a broadcast names"`) {
+			conversions = append(conversions, line)
+		}
+	}
+	if len(conversions) != 1 {
+		t.Fatalf("the lookup failure wrote %d conversion log lines, want one", len(conversions))
+	}
+	for _, field := range []string{
+		"level=WARN", "code=ENVOY_UNAVAILABLE", `operation="POST ` + path + `"`,
+		"error_types=", "site=", "broadcasts.go:",
+	} {
+		if !strings.Contains(conversions[0], field) {
+			t.Errorf("the API's conversion log lacks %s: %s", field, conversions[0])
+		}
 	}
 }
 
-// INFRA-249. A send answers only once it has decided every selected session. The resolution's
+// A send answers only once it has decided every selected session. The resolution's
 // budget can end after every read it launched has answered and before it launches the next,
 // and a read that was never made returns no error; taken for an absence, each unread session
 // would be excluded "no live session" and, with one recipient left, committed under the send's
@@ -479,8 +476,9 @@ func TestBroadcastLookupRefusalKeepsUpstreamCanaryOutOfTheAnswerAndAPILog(t *tes
 func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesItsKeyFree(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
-	expired := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: t.Context(), BroadcastResolveBudget: time.Nanosecond})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	expired, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Store: database})
+	*api.ServerBroadcastResolveBudgetForTest(served) = time.Nanosecond
 	send := func(handler http.Handler) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.PostBroadcastKeyed(t, handler, map[string]any{
@@ -488,10 +486,7 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 		}, "alice", "budget-ended-before-every-read")
 	}
 
-	refused := send(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		admitted := testserver.WithAdmittedCaller(t, expired, r)
-		api.ServerCreateBroadcastForTest(expired, w, core.RequestWithViewer(admitted, expired.RequestReader(admitted)))
-	}))
+	refused := send(expired)
 	if refused.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(refused.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a send whose budget ended before every session was read: status=%d body=%s, want 503 ENVOY_UNAVAILABLE",
@@ -550,39 +545,6 @@ func TestABroadcastReadsEverySelectedSessionAtOnce(t *testing.T) {
 	testserver.AwaitBroadcastDeliveries(t, handler, created.ID)
 }
 
-func silentSessions(count int) (ids []string, rows string) {
-	records := make([]string, count)
-	for index := range records {
-		ids = append(ids, fmt.Sprintf("silent-%03d", index))
-		records[index] = fmt.Sprintf(`{"session_id":%q,"title":"Silent %03d","capabilities":["btw","steer"],"state":"stopped","last_seen":100}`, ids[index], index)
-	}
-	return ids, "[" + strings.Join(records, ",") + "]"
-}
-
-func heldUntilEveryReadArrives(t *testing.T, reads int) (hold func(http.ResponseWriter, *http.Request) bool, arrived *atomic.Int32) {
-	t.Helper()
-	giveUp := testwait.Context(t)
-	arrived = &atomic.Int32{}
-	all := make(chan struct{})
-	return func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/v1/registry/") {
-			return false
-		}
-		if arrived.Add(1) == int32(reads) {
-			close(all)
-		}
-		select {
-		case <-all:
-			return false
-		case <-giveUp.Done():
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return true
-		case <-r.Context().Done():
-			return true
-		}
-	}, arrived
-}
-
 // Broadcasting needs the person scope, like the one-session route it is built from, and so does
 // reading one back: the deployment's shared token holds no scope and is turned away from all
 // three rows, and the person's own token reads the list her browser reads.
@@ -601,12 +563,12 @@ func TestBroadcastRoutesRefuseACredentialWithoutThePersonScope(t *testing.T) {
 		path   string
 		body   any
 	}{
-		"create": {http.MethodPost, "/api/v1/broadcasts", map[string]any{
+		"create": {http.MethodPost, "/api/v2/broadcasts", map[string]any{
 			"body": "From a session", "delivery": "btw", "session_ids": []string{"planner"},
 			"actor": map[string]string{"kind": "session", "id": "tester"},
 		}},
-		"list": {http.MethodGet, "/api/v1/broadcasts", nil},
-		"read": {http.MethodGet, "/api/v1/broadcasts/" + created.ID, nil},
+		"list": {http.MethodGet, "/api/v2/broadcasts", nil},
+		"read": {http.MethodGet, "/api/v2/broadcasts/" + created.ID, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			response := apitest.BearerRequest(t, handler, request.method, request.path, request.body)
@@ -615,14 +577,14 @@ func TestBroadcastRoutesRefuseACredentialWithoutThePersonScope(t *testing.T) {
 			}
 		})
 	}
-	own := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/broadcasts", nil,
+	own := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/broadcasts", nil,
 		testserver.PersonalTokenHolding(t, database, model.ScopePerson))
 	if own.Code != http.StatusOK {
 		t.Fatalf("Alice's own token listing her broadcasts: status=%d body=%s", own.Code, own.Body.String())
 	}
-	if listed := apitest.DecodeBody[[]struct {
+	if listed := apitest.DecodeBody[core.PageForTest[struct {
 		ID string `json:"id"`
-	}](t, own); len(listed) != 1 || listed[0].ID != created.ID {
+	}]](t, own); listed.Total != 1 || len(listed.Items) != 1 || listed.Items[0].ID != created.ID {
 		t.Fatalf("Alice's own token listed %#v, want the one send her browser lists", listed)
 	}
 }
@@ -660,16 +622,7 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a body key", func(t *testing.T) {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{
-			"body": "hi", "delivery": "btw", "session_ids": []string{"planner"}, "idempotency_key": "press-1",
-		}, "alice")
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_JSON"`) ||
-			!strings.Contains(response.Body.String(), "idempotency_key") {
-			t.Fatalf("status=%d body=%s, want 400 INVALID_JSON naming idempotency_key", response.Code, response.Body.String())
-		}
-	})
-	keyless := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	keyless := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "hi", "delivery": "btw", "session_ids": []string{"planner"},
 	}, "alice")
 	if keyless.Code != http.StatusCreated {
@@ -677,11 +630,11 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 	}
 	testserver.AwaitBroadcastDeliveries(t, handler, apitest.DecodeBody[apitest.BroadcastResponse](t, keyless).ID)
 
-	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts/5a660655-04ad-4ce0-8a9b-93dd03c412b7", nil, "alice")
+	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts/5a660655-04ad-4ce0-8a9b-93dd03c412b7", nil, "alice")
 	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"BROADCAST_NOT_FOUND"`) {
 		t.Fatalf("unknown broadcast: status=%d body=%s", missing.Code, missing.Body.String())
 	}
-	malformed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts/not-a-uuid", nil, "alice")
+	malformed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts/not-a-uuid", nil, "alice")
 	if malformed.Code != http.StatusNotFound || !strings.Contains(malformed.Body.String(), `"code":"BROADCAST_NOT_FOUND"`) {
 		t.Fatalf("malformed id: status=%d body=%s", malformed.Code, malformed.Body.String())
 	}
@@ -727,7 +680,7 @@ func TestABroadcastToASessionIDOutsideTheSessionGrammarIsRefusedBeforeAnythingIs
 	}
 }
 
-// LEGION-233 review, P1. The send answers as soon as the messages are committed and delivers
+// The send answers as soon as the messages are committed and delivers
 // behind the request, on the server's lifetime rather than the request's: delivering inside the
 // create request would let a request cut off partway - a closed tab, a deploy's shutdown, the
 // load balancer's idle timeout - strand one attempt pending and leave every later recipient with
@@ -794,19 +747,19 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 	}
 	for _, recipient := range delivered.Recipients {
 		if len(recipient.Message.Deliveries) != 1 || recipient.Message.Deliveries[0].Attempt != 1 ||
-			recipient.Message.Deliveries[0].State != "sent" {
-			t.Fatalf("%s attempts = %#v, want the one attempt settled sent",
-				recipient.SessionID, recipient.Message.Deliveries)
+			recipient.Message.Deliveries[0].State != "sent" || recipient.Message.Deliveries[0].SessionID != recipient.SessionID {
+			t.Fatalf("%s attempts = %#v, want the one attempt settled sent to %s",
+				recipient.SessionID, recipient.Message.Deliveries, recipient.SessionID)
 		}
 	}
 }
 
-// LEGION-233 review, second round. A broadcast's worker is queued behind its own attempt, so a
-// human who changes the mode from the agent card in the meantime settles attempt 1 and sends
-// their own frame. The worker is bound to attempt 1, and skips the recipient once that attempt is
-// no longer its to send; a worker that opened an attempt of its own would send a SECOND frame to
-// the same session.
-func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
+// The relay's send of a broadcast copy waits on its reading of the recipient's record, and a person
+// retries the copy from the agent card meanwhile. The outbox runs one intent pass at a time, so the
+// Retry goes out by the relay of another process, which takes the outbox over while the first waits.
+// The first relay reads after its wait whether a later attempt delivered the copy, and sends nothing
+// where one did.
+func TestTheRelaySkipsABroadcastCopyARetryDeliveredMeanwhile(t *testing.T) {
 	t.Parallel()
 	release, releaseRead := apitest.HeldUntilReleased(t)
 	parked := make(chan struct{}, 1)
@@ -846,7 +799,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 		}
 	}))
 	testcleanup.Add(t, listener.Close)
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastTheRun, Clock: clock.Real(), Relay: true,
 	})
 
@@ -866,13 +819,20 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	if change.Code != http.StatusCreated {
 		t.Fatalf("mode change: status=%d body=%s", change.Code, change.Body.String())
 	}
+	later, err := testserver.ReadDeliveryIntents(t.Context(), database.Pool, `post_id = $1 and attempt = 2`, message)
+	if err != nil || len(later) != 1 {
+		t.Fatalf("read the Retry's delivery intent: %d rows, %v", len(later), err)
+	}
+	if outcome, err := api.ServerBackgroundForTest(served).RelayIntent(t.Context(), later[0], nil, model.Fence{}); err != nil || outcome.State != model.IntentSent {
+		t.Fatalf("relay the Retry from another process: %+v, %v, want it sent", outcome, err)
+	}
 	releaseRead()
 
 	testwait.Until(t, "the relay to settle every attempt of the broadcast's copy (those still pending)",
 		func() (int, bool) {
 			var pending int
 			if err := database.Pool.QueryRow(context.Background(),
-				`select count(*) from message_deliveries where message_id = $1 and state = 'pending'`,
+				`select count(*) from comment_deliveries where comment_id = $1 and state = 'pending'`,
 				message).Scan(&pending); err != nil {
 				t.Fatalf("count pending attempts: %v", err)
 			}
@@ -882,21 +842,19 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	listenerState.Lock()
 	sends := append([]string(nil), listenerState.sends...)
 	listenerState.Unlock()
-	if len(sends) != 1 || sends[0] != message+":steer" {
-		t.Fatalf("listener sends = %#v, want only the human's mode change (%s:steer)", sends, message)
+	if want := model.CommentMentionIdempotencyKey(message, "session:planner", "btw", 2); len(sends) != 1 || sends[0] != want {
+		t.Fatalf("listener sends = %#v, want only the person's Retry (%s)", sends, want)
 	}
 	var attempts int
 	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from message_deliveries where message_id = $1`, message).Scan(&attempts); err != nil {
+		`select count(*) from comment_deliveries where comment_id = $1`, message).Scan(&attempts); err != nil {
 		t.Fatalf("count attempts: %v", err)
 	}
 	if attempts != 2 {
-		t.Fatalf("attempts = %d, want the broadcast's and the human's, and none the worker opened", attempts)
+		t.Fatalf("attempts = %d, want the broadcast's and the person's", attempts)
 	}
 }
 
-// TestBroadcastRecipientsReadBackInRequestOrder catches a change that falls back to the random
-// message UUID when every recipient message has the transaction's same created_at timestamp.
 func TestBroadcastRecipientsReadBackInRequestOrder(t *testing.T) {
 	t.Parallel()
 	requested := []string{"zeta", "alpha", "mid", "bravo", "echo", "delta", "hotel", "gamma"}
@@ -919,18 +877,22 @@ func TestBroadcastRecipientsReadBackInRequestOrder(t *testing.T) {
 			}
 			listener, _ := apitest.NewBroadcastListener(t, broadcastSessionsJSON(t, live))
 			handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
-			installReverseBroadcastMessageIDDefault(t, database)
 
 			created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
 				"body": "Keep this recipient order.", "delivery": "btw", "session_ids": requested,
 			}, "alice"))
 			var createdAtCount int
-			if err := database.Pool.QueryRow(context.Background(),
-				`select count(distinct created_at) from messages where broadcast_id = $1`, created.ID).Scan(&createdAtCount); err != nil {
-				t.Fatalf("count broadcast message timestamps: %v", err)
+			var positioned []string
+			if err := database.Pool.QueryRow(context.Background(), `
+				select count(distinct created_at), array_agg(direct_session_id order by broadcast_position)
+				from comments where broadcast_id = $1`, created.ID).Scan(&createdAtCount, &positioned); err != nil {
+				t.Fatalf("read the broadcast's copies: %v", err)
 			}
 			if createdAtCount != 1 {
-				t.Fatalf("broadcast message timestamps = %d, want one transaction timestamp", createdAtCount)
+				t.Fatalf("broadcast copy timestamps = %d, want the broadcast's one", createdAtCount)
+			}
+			if !apitest.EqualStrings(positioned, want) {
+				t.Fatalf("the copies' positions order them %v, want request order %v", positioned, want)
 			}
 
 			stored := testserver.AwaitBroadcastDeliveries(t, handler, created.ID)
@@ -959,31 +921,6 @@ func broadcastSessionsJSON(t *testing.T, sessionIDs []string) string {
 		t.Fatalf("encode broadcast sessions: %v", err)
 	}
 	return string(encoded)
-}
-
-func installReverseBroadcastMessageIDDefault(t *testing.T, database *store.Store) {
-	t.Helper()
-	_, err := database.Pool.Exec(context.Background(), `
-		create sequence broadcast_test_message_ids start with 1;
-		create function broadcast_test_message_id() returns uuid
-		language sql volatile as $$
-			select case nextval('broadcast_test_message_ids')
-				when 1 then '00000000-0000-0000-0000-000000000008'::uuid
-				when 2 then '00000000-0000-0000-0000-000000000007'::uuid
-				when 3 then '00000000-0000-0000-0000-000000000006'::uuid
-				when 4 then '00000000-0000-0000-0000-000000000005'::uuid
-				when 5 then '00000000-0000-0000-0000-000000000004'::uuid
-				when 6 then '00000000-0000-0000-0000-000000000003'::uuid
-				when 7 then '00000000-0000-0000-0000-000000000002'::uuid
-				when 8 then '00000000-0000-0000-0000-000000000001'::uuid
-				else '00000000-0000-0000-0000-000000000009'::uuid
-			end
-		$$;
-		alter table messages alter column id set default broadcast_test_message_id();
-	`)
-	if err != nil {
-		t.Fatalf("install reverse broadcast message id default: %v", err)
-	}
 }
 
 func broadcastRecipientSessionIDs(response apitest.BroadcastResponse) []string {

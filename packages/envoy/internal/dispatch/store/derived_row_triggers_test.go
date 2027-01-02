@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -22,9 +24,9 @@ func TestASessionsReplyEndsADismissalThatItsWriterCannotSee(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			messagesAlone(t, database)
 			seedContentProjects(t, database)
 			beginKeyFills(t, database)
-			contentExec(t, database, `insert into session_history_complete (complete_from) values ('-infinity')`)
 			contentExec(t, database, `insert into agent_sessions (id, person) values ('replier', 'carol')`)
 			contentExec(t, database, `insert into messages (id, target, author, body)
 				values ($1, '{"kind":"session","id":"replier"}', '{"kind":"user","id":"alice"}', 'Which form?')`, question)

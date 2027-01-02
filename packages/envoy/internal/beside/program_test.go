@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,6 +42,7 @@ const (
 	stateVar    = "BESIDE_TEST_STATE"
 	agentVar    = "BESIDE_TEST_AGENT"
 	roleVar     = "BESIDE_TEST_ROLE"
+	viewedVar   = "BESIDE_TEST_VIEWED"
 )
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
@@ -49,6 +51,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(socketVar) != "" {
 		os.Exit(Main(context.Background(), Settings{
 			Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
+			Viewed:  os.Getenv(viewedVar) == "1",
 			Socket:  os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
 			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), AgentSocket: os.Getenv(agentVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test", Role: os.Getenv(roleVar),
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
@@ -71,6 +74,7 @@ type pod struct {
 	server      *listenerservertest.Server
 	listener    string
 	resumed     bool
+	viewed      bool
 	wire        *testnats.Proxy
 	dispatch    *httptest.Server
 	socket      string
@@ -159,6 +163,9 @@ func (p *pod) startProgram(t *testing.T) {
 	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.listener, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state, agentVar+"="+p.agentSocket, roleVar+"="+p.role)
 	if p.resumed {
 		cmd.Env = append(cmd.Env, legionacp.ResumedVariable+"=1")
+	}
+	if p.viewed {
+		cmd.Env = append(cmd.Env, viewedVar+"=1")
 	}
 	p.program = cmdtest.Start(t, "the program", cmd)
 	t.Cleanup(func() {
@@ -251,7 +258,7 @@ func TestEachMessageArrivesOnceWhateverRestarts(t *testing.T) {
 	p := startPod(t, http.NotFoundHandler())
 	info := p.registered(t)
 	require.Equal(t, "INFRA-12 implementer", info.Title)
-	require.Equal(t, []string{"aside", "steer"}, info.Capabilities)
+	require.Equal(t, []string{"steer"}, info.Capabilities)
 	require.Equal(t, listenerwire.SessionState("live"), info.State)
 
 	p.begin()
@@ -616,12 +623,8 @@ func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 	require.Equal(t, "Please start.", p.hub.texts["d1"])
 }
 
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestTheAgentReadsThatAMessageHasMorePicturesThanItSees(t *testing.T) {
-	l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+	l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("\x89PNG\r\n\x1a\nthe rest")), Request: r}, nil
 	})}}
 	one := "![a](dispatch://INFRA-1/artifact/a@v1) "
@@ -635,7 +638,7 @@ func TestTheAgentReadsThatAMessageHasMorePicturesThanItSees(t *testing.T) {
 func TestThePicturesOfOneMessageHaveOneLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const picture = "\x89PNG\r\n\x1a\nthe rest"
-		slow := roundTrip(func(r *http.Request) (*http.Response, error) {
+		slow := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			select {
 			case <-time.After(20 * time.Second):
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(picture)), Request: r}, nil

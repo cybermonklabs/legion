@@ -102,7 +102,6 @@ func stores() []store {
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	bucket(topology.WebhookHandledBucket, StoreAccount, noCalls)
-	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, noCalls)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, noCalls)
@@ -193,7 +192,8 @@ func why(step Step, account string) string {
 	return whys[account]
 }
 
-// Declared is step's declaration with in: StepNone's is the empty layout, whatever in holds. An
+// Declared is step's declaration with in: StepNone's is the empty layout and StepNative's the same one,
+// whatever in holds. An
 // unknown step, an edge machine id whose inbox prefix is no one subject token, a malformed input
 // row and a layout its own check refuses (validate) are refused, naming what is wrong.
 func Declared(step Step, in Inputs) (Layout, error) {
@@ -203,6 +203,8 @@ func Declared(step Step, in Inputs) (Layout, error) {
 	case StepFirstHold, StepContainment:
 	default:
 		return Layout{}, fmt.Errorf("natslayout: %q is no layout step", step)
+	case StepNative:
+		return declareNative()
 	}
 	if err := checkInputs(in); err != nil {
 		return Layout{}, err
@@ -275,9 +277,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 				}
 			}
 		}
-		for _, read := range natsgrant.DispatchControlReads() {
-			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
-		}
 		for _, read := range natsgrant.KVRead(native.PresenceBucket) {
 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
 		}
@@ -305,6 +304,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 		b.service(holder(kvStream+topology.WebhookHandledBucket), ClientsAccount, subject, Response{})
 	}
+	for _, advisory := range natsgrant.WakeReaderAdvisories() {
+		b.stream(holder(bus.Stream), ClientsAccount, advisory)
+	}
 	for _, bucket := range clientsKeyWrites() {
 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
 	}
@@ -326,6 +328,17 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, account := range storeAccounts {
 			b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
 		}
+	}
+	for _, call := range natsgrant.FanoutSignCalls() {
+		crosses := func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, call) }
+		if slices.ContainsFunc(b.at(ClientsAccount).ServiceImports, crosses) {
+			continue
+		}
+		response := Response{}
+		if strings.HasPrefix(call, jsAPI+"STREAM.LEADER.") {
+			response = readResponse
+		}
+		b.service(holder(calledStream(call)), ClientsAccount, call, response)
 	}
 	if step == StepContainment {
 		edgeStreams := []string{bus.Stream}
@@ -374,11 +387,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 
 	for _, call := range natsgrant.SessionMove().Publish {
-		stream, _ := jsNames(call)
-		if keys, ok := strings.CutPrefix(call, kvKeys); ok {
-			stream = kvStream + strings.TrimSuffix(keys, ".>")
+		if stream := calledStream(call); stream != "" {
+			b.service(holder(stream), MoveToolAccount, call, Response{})
 		}
-		b.service(holder(stream), MoveToolAccount, call, Response{})
 	}
 
 	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
@@ -418,13 +429,10 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 
 	if step == StepContainment {
-		stepDowns := slices.DeleteFunc(natsgrant.StepDown().Publish, func(call string) bool {
-			return holder(calledStream(call)) != JetStreamAccount
-		})
 		for _, account := range storeAccounts {
 			reads := natsgrant.JSRead().Publish
 			if account == JetStreamAccount {
-				reads = append(reads, stepDowns...)
+				reads = append(reads, StepDownCalls(b.at(account).JetStream.Streams)...)
 			}
 			for _, read := range reads {
 				b.service(account, ReaderAccount(account), read, readResponse)
@@ -449,6 +457,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		CalloutAccount: ClientsAccount,
 		Accounts:       b.accounts,
 		Placements:     placements(step, storeAccounts),
+		Absent:         []string{KindProgram},
 		Moves:          moves,
 		FanoutReaders:  slices.Clone(in.FanoutReaders),
 	}, nil
@@ -546,7 +555,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
 }
 
 func placements(step Step, storeAccounts []string) []Placement {
@@ -582,13 +591,14 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindAuditDrill, natscred.AuditDrillUser, ClientsAccount),
 		place(natsgrant.KindAuditDrillControl, natscred.AuditDrillControlUser, ClientsAccount),
+		place(natsgrant.KindSessionWatch, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
 	)
 	for _, kind := range []string{
 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
-		natsgrant.KindConsumerDrill,
+		natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories,
 	} {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}
@@ -739,7 +749,8 @@ func validate(l Layout) error {
 		}
 	}
 	declared := func(name string) bool { _, ok := accounts[name]; return ok }
-	if !declared(l.CalloutAccount) {
+	native := func(account string) bool { return l.Step == StepNative && account == GlobalAccount }
+	if !declared(l.CalloutAccount) && !native(l.CalloutAccount) {
 		return fmt.Errorf("natslayout: %s's callout account %q is no account it declares", l.Step, l.CalloutAccount)
 	}
 	placed := map[Occupant]bool{}
@@ -748,7 +759,7 @@ func validate(l Layout) error {
 			return fmt.Errorf("natslayout: %s places %s/%s twice", l.Step, p.Kind, p.User)
 		}
 		placed[p.Occupant] = true
-		if !declared(p.Account) && p.Account != SystemAccount {
+		if !declared(p.Account) && p.Account != SystemAccount && !native(p.Account) {
 			return fmt.Errorf("natslayout: %s places %s/%s in %s, an account it does not declare", l.Step, p.Kind, p.User, p.Account)
 		}
 	}

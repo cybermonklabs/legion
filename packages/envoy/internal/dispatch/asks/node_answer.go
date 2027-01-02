@@ -44,17 +44,34 @@ func readNodeAnswer(encoded []byte) (NodeAnswer, error) {
 }
 
 func ReadAnswer(askID, state string, answer, nodeAnswer []byte) (Ask, error) {
+	ask, node, err := rowAndNode(askID, state, answer, nodeAnswer)
+	node.ApplyTo(&ask)
+	return ask, err
+}
+
+// PersonsOwn says whether the answer that ReadAnswer reads from the same columns is one that its
+// person gave themselves, and not a session or a token for them. An older answer's node holds no act
+// even where an agent gave it, so ReadAnswer takes the act from the row alone. So where the ask has a
+// node, the row has to hold the node's answer: where it does not, ReadAnswer leaves the act out, and
+// an agent's answer would look like the person's own.
+func PersonsOwn(askID, state string, answer, nodeAnswer []byte) (bool, error) {
+	ask, node, err := rowAndNode(askID, state, answer, nodeAnswer)
+	row := ask.Answer
+	node.ApplyTo(&ask)
+	return ask.Answer != nil && ask.Answer.Act == nil && (!node.Named || row != nil && node.Gave(*row)), err
+}
+
+func rowAndNode(askID, state string, answer, nodeAnswer []byte) (Ask, NodeAnswer, error) {
 	ask := Ask{ID: askID, State: state}
 	if len(answer) > 0 {
 		ask.Answer = new(model.AskAnswer)
 		if err := json.Unmarshal(answer, ask.Answer); err != nil {
-			return Ask{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
+			return Ask{}, NodeAnswer{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
 		}
 	}
 	node, err := readNodeAnswer(nodeAnswer)
 	if err != nil {
-		return Ask{}, fmt.Errorf("read ask %s: %w", askID, err)
+		return Ask{}, NodeAnswer{}, fmt.Errorf("read ask %s: %w", askID, err)
 	}
-	node.ApplyTo(&ask)
-	return ask, nil
+	return ask, node, nil
 }

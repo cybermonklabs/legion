@@ -38,7 +38,7 @@ func RequireCreateProject(ctx context.Context, q Queryer, caller IssueWriter, pr
 // AuthorizeStoredIssue holds the replay of a create to the project of the issue it answers, as the
 // create itself is held. The answer is kept under the caller's login, which outlives what its
 // credential reaches.
-func (s *Server) AuthorizeStoredIssue(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+func (s *Server) AuthorizeStoredIssue(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	var issue struct {
 		Project string `json:"project"`
 	}
@@ -52,7 +52,7 @@ func (s *Server) AuthorizeStoredIssue(w http.ResponseWriter, r *http.Request, st
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return nil, false
 	}
-	return true
+	return stored, true
 }

@@ -69,9 +69,11 @@ func TestTornWordsBelongToTheirRowByTheirBlockOrTheirWords(t *testing.T) {
 		{"the other part in another block", "own:[blue]|x:x|z:[sky]", "blue", halves, "own:[blue]|x:x|z:sky", "blue", []string{"sky"}, "own=blue|z=sky"},
 		{"the other part torn again", "own:[red]|x:x|y:[blue]|w:w|z:[ sky]", "red", "own=red|y=blue sky", "own:[red]|x:x|y:blue|w:w|z: sky", "red", []string{"blue", " sky"}, "own=red|y=blue|z=sky"},
 		{"the other part torn again, and a piece of it is the quote", "own:[blue]|x:x|y:[ sky]|w:w|z:[blue]", "blue", "own=blue|y=sky blue", "own:[blue]|x:x|y: sky|w:w|z:blue", "blue", []string{" sky", "blue"}, "own=blue|y=sky|z=blue"},
+		{"the other part torn again, and its last piece is the quote and stands in the other piece too", "own:[a]|x:x|y:[ banan]|w:w|z:[a]", "a", "own=a|y=banana", "own:[a]|x:x|y: banan|w:w|z:a", "a", []string{" banan", "a"}, "own=a|y=banan|z=a"},
+		{"parted, and the id of the other block holds a character that the database stores in no text", "own:[blue]|x:x|y\x00:[ sky]", "blue sky", "", "own:[blue]|x:x|y\x00: sky", "blue", []string{" sky"}, "own=blue|=sky"},
 		{"the other part is edited until it is the quote", "own>a:[pump]|x:x|b:[pump]", "pump", "a=pump|b=pump twice", "own>a:[pump]|x:x|b:pump", "pump", []string{"pump"}, "a=pump|b=pump"},
 		{"a copy of the quote, which the other part holds too", "own>a:[pump]|x:x|b:[pump twice]|z:[pump]", "pump", "a=pump|b=pump twice", "own>a:[pump]|x:x|b:pump twice|z:pump", "pump", []string{"pump twice"}, "a=pump|b=pump twice"},
-		{"the parts change places", "own>b:[pump twice]|x:x|a:[pump]", "pump", "a=pump|b=pump twice", "own>b:[pump twice]|x:x|a:pump", "pump twice", []string{"pump"}, "b=pump twice|a=pump"},
+		{"the parts change places", "own>b:[pump twice]|x:x|a:[pump]", "pump", "a=pump|b=pump twice", "own>b:pump twice|x:x|a:[pump]", "pump", []string{"pump twice"}, "b=pump twice|a=pump"},
 		{"together, and both parts hold the quote", "own>a:[pump]|own>b:[pump twice]", "pump", "a=pump|b=pump twice", "own>a:[pump]|own>b:[pump twice]", "pump pump twice", nil, ""},
 		{"more parts than the record names, apart", "own:[blue]|x:x|y:[blue]", "blue", "=", "own:[blue]|x:x|y:blue", "blue", []string{"blue"}, "="},
 		{"more parts than the record names, together", "own:[blue]|y:[sky]", "blue", "=", "own:[blue]|y:sky", "blue", []string{"sky"}, "="},
@@ -96,33 +98,40 @@ func TestTornWordsBelongToTheirRowByTheirBlockOrTheirWords(t *testing.T) {
 	}
 }
 
-func TestAMarkOnFrontMatterIsAPartWithoutABlock(t *testing.T) {
+func TestAMarkOnFrontMatterIsNoTextOfItsComment(t *testing.T) {
 	t.Parallel()
-	for _, recorded := range []string{"", "own=blue|y=sky", "=sky|own=blue"} {
-		doc := placeLayout("x:x|own:A [blue]")
+	for _, row := range []struct{ layout, quote, recorded, beside, want string }{
+		{"own:[blue]|x:x|y:[sky]", "blue sky", "", "sky", "own=blue|y=sky"},
+		{"own:[blue]|x:x|y:[sky]", "blue", "own=blue|y=sky", "sky", "own=blue|y=sky"},
+		{"x:x|own:A [blue]", "blue sky", "", "", ""},
+		{"x:x|own:A [blue]", "blue", "own=blue|y=sky", "", "own=blue|y=sky"},
+		{"x:x|own:A [blue]", "blue", "=sky|own=blue", "", "own=blue|=sky"},
+	} {
+		doc := placeLayout(row.layout)
 		doc.Children = slices.Insert(doc.Children, 0, &Node{Type: "frontmatter", Children: []*Node{{Type: "text", Text: "sky", Marks: []Mark{placeMark}}}})
-		quote := "blue"
-		if recorded == "" {
-			quote = "blue sky"
-		}
-		find := PlaceRow{Mark: MarkRef{Type: "proofComment", ID: "c1"}, Quote: quote, BlockID: "own", TornParts: tornRecord(t, recorded)}
+		find := PlaceRow{Mark: MarkRef{Type: "proofComment", ID: "c1"}, Quote: row.quote, BlockID: "own", TornParts: tornRecord(t, row.recorded)}
 		place, found, err := NewPlaceFinder(NewQuoteFinder(doc), []PlaceRow{find}).Find(find)
 		if err != nil || !found {
-			t.Fatalf("with the record %q: find the place: %t, %v", recorded, found, err)
+			t.Fatalf("%q with the record %q: find the place: %t, %v", row.layout, row.recorded, found, err)
 		}
-		if beside, want := quotesOf(place.Beside), tornRecord(t, "=sky|own=blue"); place.Quote != "blue" || !slices.Equal(beside, []string{"sky"}) || place.TornParts != want {
-			t.Errorf("with the record %q: the place reads %q with %q beside it and the record %s; want blue, sky and %s", recorded, place.Quote, beside, place.TornParts, want)
+		if beside, want := strings.Join(quotesOf(place.Beside), "|"), tornRecord(t, row.want); place.Quote != "blue" || beside != row.beside || place.TornParts != want {
+			t.Errorf("%q with the record %q: the place reads %q with %q beside it and the record %s; want blue, %q and %s", row.layout, row.recorded, place.Quote, beside, place.TornParts, row.beside, want)
 		}
 	}
 }
 
 func TestAPanicInTheSearchOfAPlaceIsItsError(t *testing.T) {
 	t.Parallel()
-	row := PlaceRow{Mark: MarkRef{Type: "proofComment", ID: "c1"}, Quote: "blue", BlockID: "own", TornParts: tornRecord(t, "own=blue|y=sky")}
-	finder := NewPlaceFinder(NewQuoteFinder(placeLayout("own:[blue]|x:x|y:[sky]")), []PlaceRow{row})
-	finder.textblocks = nil
-	if place, found, err := finder.Find(row); !errors.Is(err, ErrPanic) || found || place.Quote != "" {
-		t.Errorf("a finder that lost its blocks answers the place %q, %t and the error %v, want no place and ErrPanic", place.Quote, found, err)
+	for name, row := range map[string]PlaceRow{
+		"before the place is chosen": {Quote: "blue", TornParts: tornRecord(t, "own=blue|y=sky")},
+		"after the place is chosen":  {Quote: "blue sky"},
+	} {
+		row.Mark, row.BlockID = MarkRef{Type: "proofComment", ID: "c1"}, "own"
+		finder := NewPlaceFinder(NewQuoteFinder(placeLayout("own:[blue]|x:x|y:[sky]")), []PlaceRow{row})
+		finder.textblocks = nil
+		if place, found, err := finder.Find(row); !errors.Is(err, ErrPanic) || found || place.Quote != "" {
+			t.Errorf("%s: a finder that lost its blocks answers the place %q, %t and the error %v, want no place and ErrPanic", name, place.Quote, found, err)
+		}
 	}
 }
 
@@ -159,6 +168,27 @@ func TestTheRecordOfTornWordsNamesEachBlockUpToItsBound(t *testing.T) {
 		}
 		if named := blocks <= MaxTornParts; named && len(record) != blocks || !named && !slices.Equal(record, []TornPart{{}}) {
 			t.Errorf("the record of %d blocks has %d entries, the first %+v", blocks, len(record), record[0])
+		}
+	}
+}
+
+func TestTornWordsTakeNoTextOfAnotherRowOfTheirMark(t *testing.T) {
+	t.Parallel()
+	doc := placeLayout("own:[blue]|other:[sky]|x:x")
+	mark := MarkRef{Type: "proofComment", ID: "c1"}
+	row := PlaceRow{Mark: mark, Quote: "blue", BlockID: "own", TornParts: tornRecord(t, "own=blue|gone=sky")}
+	for _, rows := range [][]PlaceRow{{row}, {row, {Mark: mark, Quote: "sky", BlockID: "other"}}} {
+		want, recorded := "blue sky", ""
+		if len(rows) > 1 {
+			want, recorded = "blue", row.TornParts
+		}
+		place, found, err := NewPlaceFinder(NewQuoteFinder(doc), rows).Find(row)
+		if err != nil || !found {
+			t.Fatalf("find the place among %d rows: %t, %v", len(rows), found, err)
+		}
+		if place.Quote != want || len(place.Beside) > 0 || place.TornParts != recorded {
+			t.Errorf("among %d rows the place reads %q with %q beside it and the record %q, want %q, nothing and %q",
+				len(rows), place.Quote, quotesOf(place.Beside), place.TornParts, want, recorded)
 		}
 	}
 }

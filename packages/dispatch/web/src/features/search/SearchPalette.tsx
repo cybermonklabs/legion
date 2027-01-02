@@ -1,17 +1,30 @@
+import type { Project } from "@legion/contracts";
 import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
+  searchWordsLeftOutNotice,
 } from "@legion/contracts/dispatch-api-constants";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Badge, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
+import {
+  Badge,
+  Field,
+  Input,
+  Kbd,
+  Listbox,
+  ListboxGroup,
+  ListboxRow,
+  useListboxRows,
+} from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
   type KeyboardEvent,
   lazy,
   type ReactNode,
+  type RefObject,
   Suspense,
   useEffect,
   useEffectEvent,
@@ -20,16 +33,18 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
-import type { Project, SearchResult } from "../../api/types";
+import { signedInLogin } from "../../api/query-client";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
+import type { KeymapAction } from "../../hooks/keymap";
+import { useCloseOnNavigation } from "../../hooks/useDialog";
+import { issueStatuses, statusText } from "../../lib/issue-status";
+import { placeInView } from "../../lib/readers-place";
 import {
   searchHitBg,
   searchHitText,
@@ -37,17 +52,14 @@ import {
   textSecondaryOnSurfaceMuted,
 } from "../../theme/classes";
 import {
-  backdrop50,
   borderDefault,
-  card,
+  surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { placeInView } from "../doc/readers-place";
 import { NO_MODEL_WORDS } from "../going/answer-status";
-import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
@@ -56,11 +68,9 @@ import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
+import { AppDialog } from "../shell/AppDialog";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
-import type { KeymapAction } from "../shell/keymap";
-import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
-import { signedInLogin } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
 import { NEW_ISSUE_GROUP_ID, NewIssueSaid, useNewIssueOffer } from "./NewIssueOffer";
@@ -85,7 +95,6 @@ import {
   searchResultProse,
   searchResultTitle,
   snippetCut,
-  stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
 import { useTieredSearch } from "./useTieredSearch";
@@ -419,6 +428,7 @@ export function SearchPalette({
   onClose: () => void;
   openedAt: Opening | undefined;
 }): ReactNode {
+  const inputRef = useRef<HTMLInputElement>(null);
   const pendingAction = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (openedAt !== undefined) {
@@ -433,34 +443,44 @@ export function SearchPalette({
     return null;
   }
   return (
-    <PaletteDialog
-      early={early}
-      onAction={(run) => {
-        pendingAction.current = run;
-      }}
+    <AppDialog
+      backdrop={50}
+      className="flex flex-col [--search-field-height:--spacing(16)] in-data-dialog-foot:scroll-pt-(--search-field-height)"
+      initialFocusRef={inputRef}
+      label="Search"
       onClose={onClose}
-      openedAt={openedAt}
-    />
+      padded={false}
+      placement="under-bar"
+      width="2xl"
+    >
+      <PaletteContents
+        early={early}
+        inputRef={inputRef}
+        onAction={(run) => {
+          pendingAction.current = run;
+        }}
+        onClose={onClose}
+        openedAt={openedAt}
+      />
+    </AppDialog>
   );
 }
 
-function PaletteDialog({
+function PaletteContents({
   early,
+  inputRef,
   onAction,
   onClose,
   openedAt,
 }: {
   early: EarlyWords;
+  inputRef: RefObject<HTMLInputElement | null>;
   onAction: (run: () => void) => void;
   onClose: () => void;
   openedAt: Opening;
 }): ReactNode {
   const [query, setQuery] = useState(early.text);
-  const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
-    hits: "",
-    id: null,
-  });
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [markedIn, setMarkedIn] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -469,8 +489,7 @@ function PaletteDialog({
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
   const { actions } = openedAt;
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
-  useTakeCaret(early, inputRef);
+  const takeCaret = useTakeCaret(early, inputRef);
   const searchText = query.trim();
   const needle = searchText.toLowerCase();
   const tooShort = searchText.length < 2;
@@ -489,6 +508,7 @@ function PaletteDialog({
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
   const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
+  const wordsLeftOut = search.data?.query?.words_left_out ?? 0;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
@@ -612,15 +632,19 @@ function PaletteDialog({
     ...footSections.flatMap((section) => section.options.map((option) => option.row)),
   ];
   const listedQuery = showHits ? asked : "";
-  const chosen = rows.findIndex((row) => row.id === active.id);
-  const reranked = listedQuery !== "" && listedQuery === active.hits;
-  const activeIndex = chosen === -1 && !reranked && rows.length > footRows ? 0 : chosen;
+  const reranked = listedQuery !== "" && listedQuery === markedIn;
+  const list = useListboxRows({
+    marksFirst: !reranked && rows.length > footRows,
+    onPick: () => {
+      if (activeRow !== undefined) selectRow(activeRow);
+    },
+    rows: rows.map((row) => row.id),
+  });
+  const activeIndex = rows.findIndex((row) => row.id === list.active);
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
-  const highlightedQuery = !answerCard || shownId !== null || reranked ? listedQuery : "";
-  if (shownId !== active.id || highlightedQuery !== active.hits) {
-    setActive({ hits: highlightedQuery, id: shownId });
-  }
+  const shownIn = !answerCard || shownId !== null || reranked ? listedQuery : "";
+  if (shownIn !== markedIn) setMarkedIn(shownIn);
   useLayoutEffect(() => {
     if (shownId === null) {
       return;
@@ -679,269 +703,252 @@ function PaletteDialog({
   const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (inputMethodKey(event)) {
-      return;
-    }
+    if (list.keys(event, { within: walkable })) return;
     if (event.key === "Escape" && stopAnswer.current?.()) {
       event.preventDefault();
       event.stopPropagation();
       return;
     }
-    if (scope.handleKey(event)) {
-      event.preventDefault();
-    } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && walkable > 0) {
-      event.preventDefault();
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      const next =
-        activeIndex === -1
-          ? delta === 1
-            ? 0
-            : walkable - 1
-          : stepActive(activeIndex, delta, walkable);
-      setActive({ hits: listedQuery, id: rows[next]?.id ?? null });
-    } else if (event.key === "Enter" && activeRow !== undefined) {
-      event.preventDefault();
-      selectRow(activeRow);
-    }
+    if (scope.handleKey(event)) event.preventDefault();
   };
 
   return (
     <>
-      {/* biome-ignore lint/plugin/literal-style: the backdrop stays under the palette's filter panel, which AnchoredPanel portals to the body at z-index 300, below every layer variable. */}
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
-      {/* biome-ignore lint/plugin/literal-style: the palette stays under its own filter panel, which AnchoredPanel portals to the body at z-index 300, below every layer variable. */}
-      <div className="pointer-events-none fixed inset-x-0 top-12 bottom-0 z-50 flex items-start justify-center xl:top-20 xl:bottom-4 xl:px-4">
-        {/* biome-ignore lint/plugin/native-control: a base-ui Dialog would trap focus out of the filter panel that AnchoredPanel portals to the body, and close on a press in it. */}
-        <div
-          aria-label="Search"
-          aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
-          ref={dialog.containerRef}
-          role="dialog"
+      {scope.header}
+      <div
+        className={`shrink-0 border-b p-3 in-data-dialog-foot:sticky in-data-dialog-foot:top-0 in-data-dialog-foot:z-(--layer-page-bar) ${surfaceBg} ${borderDefault}`}
+      >
+        <ControlRow
+          chips={narrowings.map(({ label, name }) => ({
+            key: name,
+            label,
+            remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
+          }))}
+          search={{
+            combobox: {
+              activeId: activeRow?.id,
+              controls: "search-results",
+              expanded: rows.length > 0,
+            },
+            label: "Search",
+            maxLength: null,
+            onChange: (value) => {
+              setQuery(value);
+              setMarkedIn("");
+              list.setActive(undefined);
+            },
+            onKeyDown: handleKeyDown,
+            placeholder: "Search Dispatch",
+            ref: takeCaret,
+            value: query,
+          }}
+          trigger={{ ...narrowing, count: narrowings.length }}
+        />
+      </div>
+      <div className={`shrink-0 border-b ${borderDefault}`}>
+        <SearchOperators inUse={operators} />
+      </div>
+      {answerAllowed && configured === false ? (
+        <p className={barNoteClassName} data-testid="going-cannot-answer" role="status">
+          {NO_MODEL_WORDS}
+        </p>
+      ) : null}
+      {answerAllowed && configured && login !== undefined && pausedAt !== undefined ? (
+        <Suspense
+          fallback={
+            <p className={barNoteClassName} role="status">
+              Answering…
+            </p>
+          }
         >
-          {scope.header}
-          <div className={`shrink-0 border-b p-3 ${borderDefault}`}>
-            <ControlRow
-              chips={narrowings.map(({ label, name }) => ({
-                key: name,
-                label,
-                remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
-              }))}
-              search={{
-                combobox: {
-                  activeId: activeRow?.id,
-                  controls: "search-results",
-                  expanded: rows.length > 0,
-                },
-                label: "Search",
-                maxLength: null,
-                onChange: (value) => {
-                  setQuery(value);
-                  setActive({ hits: "", id: null });
-                },
-                onKeyDown: handleKeyDown,
-                placeholder: "Search Dispatch",
-                ref: inputRef,
-                value: query,
-              }}
-              trigger={{ ...narrowing, count: narrowings.length }}
+          <GoingCard
+            input={cardInput}
+            inputRef={inputRef}
+            key={`${project}\0${login}\0${searchText}`}
+            login={login}
+            project={project}
+            started={pausedAt}
+            stopRef={stopAnswer}
+            words={searchText}
+          />
+        </Suspense>
+      ) : null}
+      {rows.length === 0 ? null : (
+        <Listbox
+          aria-label="Search results"
+          className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
+          grouped
+          id="search-results"
+          onMouseDown={(event) => event.preventDefault()}
+          ref={listRef}
+        >
+          {commandSections.map((section) => (
+            <CommandGroup
+              activeId={activeRow?.id}
+              key={section.id}
+              onSelect={selectRow}
+              section={section}
             />
-          </div>
-          <div className={`shrink-0 border-b ${borderDefault}`}>
-            <SearchOperators inUse={operators} />
-          </div>
-          {answerAllowed && configured === false ? (
-            <p className={barNoteClassName} data-testid="going-cannot-answer" role="status">
-              {NO_MODEL_WORDS}
-            </p>
-          ) : null}
-          {answerAllowed && configured && login !== undefined && pausedAt !== undefined ? (
-            <Suspense
-              fallback={
-                <p className={barNoteClassName} role="status">
-                  Answering…
-                </p>
-              }
-            >
-              <GoingCard
-                input={cardInput}
-                inputRef={inputRef}
-                key={`${project}\0${login}\0${searchText}`}
-                login={login}
-                project={project}
-                started={pausedAt}
-                stopRef={stopAnswer}
-                words={searchText}
-              />
-            </Suspense>
-          ) : null}
-          {rows.length === 0 ? null : (
-            <Listbox
-              aria-label="Search results"
-              className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
-              grouped
-              id="search-results"
-              onMouseDown={(event) => event.preventDefault()}
-              ref={listRef}
-            >
-              {commandSections.map((section) => (
-                <CommandGroup
-                  activeId={activeRow?.id}
-                  key={section.id}
-                  onSelect={selectRow}
-                  section={section}
-                />
-              ))}
-              {hitGroups.map(({ owner, rows: hitRows }) => {
-                const header =
-                  owner.kind === "issue"
-                    ? {
-                        id: `issue:${owner.key}`,
-                        key: owner.key,
-                        name: owner.title,
-                        status: owner.status,
-                      }
-                    : {
-                        id: `document:${owner.artifact_id}`,
-                        key: owner.project,
-                        name: owner.name,
-                        status: undefined,
-                      };
-                const muted = header.status === "done";
-                return (
-                  <Fragment key={header.id}>
-                    <div
-                      aria-hidden="true"
-                      aria-label={`${header.key}: ${header.name}`}
-                      className={`flex min-w-0 items-center gap-2 border-b px-3 py-1 text-xs ${borderDefault} ${surfaceMutedBg} ${
-                        muted ? textMutedOnSurfaceMuted : ""
-                      }`}
-                      data-status={header.status}
-                      id={`search-group-${header.id}`}
-                      role="presentation"
-                    >
-                      <span className="font-semibold">{header.key}</span>
-                      <span
-                        className={`min-w-0 flex-1 truncate ${
-                          muted ? textMutedOnSurfaceMuted : textSecondaryOnSurfaceMuted
-                        }`}
-                      >
-                        {header.name}
-                      </span>
-                      {header.status === undefined ? null : <StatusBadge status={header.status} />}
-                    </div>
-                    <ListboxGroup aria-labelledby={`search-group-${header.id}`}>
-                      {hitRows.map((row) => (
-                        <ResultOption
-                          active={activeRow?.id === row.id}
-                          muted={muted}
-                          key={row.id}
-                          onSelect={() => selectRow(row)}
-                          preview={answerCard}
-                          result={row.result}
-                        />
-                      ))}
-                    </ListboxGroup>
-                  </Fragment>
-                );
-              })}
-              {footSections.map((section) => (
-                <CommandGroup
-                  activeId={activeRow?.id}
-                  key={section.id}
-                  onSelect={selectRow}
-                  section={section}
-                />
-              ))}
-            </Listbox>
-          )}
-          {sendToAgent === undefined ? null : <SendToAgentSaid {...sendToAgent.said} />}
-          {newIssue === undefined ? null : <NewIssueSaid {...newIssue.said} />}
-          {tooShort ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
-              Type at least 2 characters
-            </p>
-          ) : tooLong ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
-              Search with a short phrase: {searchText.length} characters is over the{" "}
-              {SEARCH_QUERY_MAX}-character limit
-            </p>
-          ) : waitingForQuery || search.isPending ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>Searching…</p>
-          ) : search.isError && search.data === undefined ? (
-            <div className="shrink-0 p-3">
-              <QueryError
-                message="Search failed."
-                onRetry={() => search.refetch()}
-                retrying={search.isFetching}
-              />
-            </div>
-          ) : results.length === 0 ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
-              No results for &quot;{searchText}&quot;
-            </p>
-          ) : search.data?.total !== undefined &&
-            (search.data.total > results.length || search.data.total_capped === true) ? (
-            <p className={barNoteClassName}>
-              Showing the best {results.length} of {search.data.total}
-              {search.data.total_capped === true ? "+" : ""} matches
-            </p>
-          ) : projects.isError && needle !== "" ? (
-            <div className="shrink-0 p-3">
-              <QueryError
-                message="Could not load projects."
-                onRetry={() => projects.refetch()}
-                retrying={projects.isFetching}
-              />
-            </div>
-          ) : null}
-          {degraded ? (
-            <p
-              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
-              data-testid="search-degraded"
-              role="status"
-            >
-              {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
-                "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
-              ) : degraded === SEARCH_DEGRADED_MEANING_PARTIAL ? (
-                "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
-              ) : (
-                <>
-                  Searching words only: meaning search{" "}
-                  {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"},
-                  so a hit that uses other words may be missing.
-                </>
-              )}
-            </p>
-          ) : null}
-          {broadened ? (
-            <p
-              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
-              data-testid="search-broadened"
-              role="status"
-            >
-              {SEARCH_BROADENED_NOTICE}
-            </p>
-          ) : null}
-          <div
-            className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 text-xs pointer-fine:flex ${borderDefault} ${textMutedOnSurface}`}
-            data-testid="search-keyboard-hints"
-          >
-            <span className="inline-flex items-center gap-1">
-              <Kbd>↑</Kbd>
-              <Kbd>↓</Kbd>
-              to move
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <Kbd>Enter</Kbd>
-              to open
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <Kbd>Esc</Kbd>
-              to close
-            </span>
-          </div>
+          ))}
+          {hitGroups.map(({ owner, rows: hitRows }) => {
+            const header =
+              owner.kind === "issue"
+                ? {
+                    id: `issue:${owner.key}`,
+                    key: owner.key,
+                    name: owner.title,
+                    status: owner.status,
+                  }
+                : {
+                    id: `document:${owner.artifact_id}`,
+                    key: owner.project,
+                    name: owner.name,
+                    status: undefined,
+                  };
+            const muted = header.status === "done";
+            return (
+              <Fragment key={header.id}>
+                <div
+                  aria-hidden="true"
+                  aria-label={`${header.key}: ${header.name}`}
+                  className={`flex min-w-0 items-center gap-2 border-b px-3 py-1 text-xs ${borderDefault} ${surfaceMutedBg} ${
+                    muted ? textMutedOnSurfaceMuted : ""
+                  }`}
+                  data-status={header.status}
+                  id={`search-group-${header.id}`}
+                  role="presentation"
+                >
+                  <span className="font-semibold">{header.key}</span>
+                  <span
+                    className={`min-w-0 flex-1 truncate ${
+                      muted ? textMutedOnSurfaceMuted : textSecondaryOnSurfaceMuted
+                    }`}
+                  >
+                    {header.name}
+                  </span>
+                  {header.status === undefined ? null : <StatusBadge status={header.status} />}
+                </div>
+                <ListboxGroup aria-labelledby={`search-group-${header.id}`}>
+                  {hitRows.map((row) => (
+                    <ResultOption
+                      active={activeRow?.id === row.id}
+                      muted={muted}
+                      key={row.id}
+                      onSelect={() => selectRow(row)}
+                      preview={answerCard}
+                      result={row.result}
+                    />
+                  ))}
+                </ListboxGroup>
+              </Fragment>
+            );
+          })}
+          {footSections.map((section) => (
+            <CommandGroup
+              activeId={activeRow?.id}
+              key={section.id}
+              onSelect={selectRow}
+              section={section}
+            />
+          ))}
+        </Listbox>
+      )}
+      {sendToAgent === undefined ? null : <SendToAgentSaid {...sendToAgent.said} />}
+      {newIssue === undefined ? null : <NewIssueSaid {...newIssue.said} />}
+      {tooShort ? (
+        <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
+          Type at least 2 characters
+        </p>
+      ) : tooLong ? (
+        <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
+          Search with a short phrase: {searchText.length} characters is over the {SEARCH_QUERY_MAX}
+          -character limit
+        </p>
+      ) : waitingForQuery || search.isPending ? (
+        <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>Searching…</p>
+      ) : search.isError && search.data === undefined ? (
+        <div className="shrink-0 p-3">
+          <QueryError
+            error={search.error}
+            message="Search failed."
+            onRetry={() => search.refetch()}
+            retrying={search.isFetching}
+          />
         </div>
+      ) : results.length === 0 ? (
+        <p className={`shrink-0 px-3 py-3 text-sm [overflow-wrap:anywhere] ${textMutedOnSurface}`}>
+          No results for &quot;{searchText}&quot;
+        </p>
+      ) : search.data?.total !== undefined &&
+        (search.data.total > results.length || search.data.total_capped === true) ? (
+        <p className={barNoteClassName}>
+          Showing the best {results.length} of {search.data.total}
+          {search.data.total_capped === true ? "+" : ""} matches
+        </p>
+      ) : projects.isError && needle !== "" ? (
+        <div className="shrink-0 p-3">
+          <QueryError
+            error={projects.error}
+            message="Could not load projects."
+            onRetry={() => projects.refetch()}
+            retrying={projects.isFetching}
+          />
+        </div>
+      ) : null}
+      {degraded ? (
+        <p
+          className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+          data-testid="search-degraded"
+          role="status"
+        >
+          {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
+            "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+          ) : degraded === SEARCH_DEGRADED_MEANING_PARTIAL ? (
+            "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
+          ) : (
+            <>
+              Searching words only: meaning search{" "}
+              {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"}, so a
+              hit that uses other words may be missing.
+            </>
+          )}
+        </p>
+      ) : null}
+      {broadened ? (
+        <p
+          className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+          data-testid="search-broadened"
+          role="status"
+        >
+          {SEARCH_BROADENED_NOTICE}
+        </p>
+      ) : null}
+      {wordsLeftOut > 0 ? (
+        <p
+          className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+          data-testid="search-words-left-out"
+          role="status"
+        >
+          {searchWordsLeftOutNotice(wordsLeftOut)}
+        </p>
+      ) : null}
+      <div
+        className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 text-xs pointer-fine:flex ${borderDefault} ${textMutedOnSurface}`}
+        data-testid="search-keyboard-hints"
+      >
+        <span className="inline-flex items-center gap-1">
+          <Kbd>↑</Kbd>
+          <Kbd>↓</Kbd>
+          to move
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <Kbd>Enter</Kbd>
+          to open
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <Kbd>Esc</Kbd>
+          to close
+        </span>
       </div>
     </>
   );
