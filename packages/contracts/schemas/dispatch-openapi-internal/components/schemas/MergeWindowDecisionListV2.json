@@ -23,10 +23,10 @@
     }
   },
   "required": [
+    "repository_reads",
     "items",
     "total",
-    "next",
-    "repository_reads"
+    "next"
   ],
   "type": "object"
 }
