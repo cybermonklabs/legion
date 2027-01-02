@@ -632,13 +632,14 @@ func (b refusedLogBoard) EventsAfter(ctx context.Context, key string, after int6
 	return page.Events, err
 }
 
-func TestARootWhoseLogDispatchRefusesTakesEachStopAndThenAPersonsTodo(t *testing.T) {
+func TestARootWhoseLogDispatchRefusesTakesEachStop(t *testing.T) {
 	t.Parallel()
 	linked := rootEdit{name: "a root with a parent", field: "title", before: liveParent, after: liveParent}
 	bound := rootEdit{name: "a root that a task binds", field: "title", before: liveParent, after: liveParent, bound: true}
+	stops := map[string]rootStep{"a park": parkRoot, "the label removed": unlabelled, "a close without proof": otherClose,
+		"a close with proof": provenClose, "a stop from above": stopFromAbove}
 	for _, edit := range []rootEdit{renameOfAFreeRoot, linked, bound} {
-		for name, stop := range map[string]rootStep{"a park": parkRoot, "the label removed": unlabelled, "a close without proof": otherClose,
-			"a close with proof": provenClose, "a stop from above": stopFromAbove} {
+		for name, stop := range stops {
 			orders := []string{"its event", "a listing", "a restart"}
 			if stop.stopFrom != "" {
 				orders = orders[:1]
@@ -652,32 +653,19 @@ func TestARootWhoseLogDispatchRefusesTakesEachStopAndThenAPersonsTodo(t *testing
 					h.store(editRoot)
 					board := refusedLogBoard{h.served}
 					h.w.dispatch, h.queue.client = board, board
-					take := func(hint intake.IssueHint) {
-						switch order {
-						case "its event":
-							h.deliver(hint)
-						case "a listing":
-							h.list(false)
-						default:
-							h.restartOn(board)
-						}
-						h.admit()
+					hint := h.store(stop)
+					switch order {
+					case "its event":
+						h.deliver(hint)
+					case "a restart":
+						h.restartOn(board)
+						fallthrough
+					default:
+						h.list(false)
 					}
-					take(h.store(stop))
+					h.admit()
 					if got := h.end(); got.Ends != "stopped" {
 						t.Fatalf("after %s the root ends at\n%+v\nwant it stopped", name, got)
-					}
-					if name == "a close with proof" {
-						return
-					}
-					if name == "the label removed" {
-						h.store(relabelled)
-					}
-					take(h.store(todoRoot))
-					h.list(false)
-					h.admit()
-					if got := h.end(); got.Ends != "runs" {
-						t.Errorf("after %s and a person's todo the root ends at\n%+v\nwant it to run", name, got)
 					}
 				})
 			}

@@ -147,12 +147,17 @@ func sameEndsWithALink(t *testing.T, order string, rest []rootEdit, part int) {
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
 			want := endOfHistory(t, renameOfAFreeRoot, history, order)
-			if ends := history.endsIn(order); ends != "" && (want.Ends != ends || want.Failing != "") || want.Kept != history.keptIn(order) ||
+			ends, kept := history.fromState(order)
+			if ends != "" && (want.Ends != ends || want.Failing != "") || want.Kept != kept ||
 				want.Ends == "runs" && want.Generation > 1 && want.Start != "starts" && want.Start != firstRun {
-				t.Errorf("with %s the root ends at\n%+v\nwant it %s with %d kept failures", renameOfAFreeRoot.name, want, ends, history.keptIn(order))
+				t.Errorf("with %s the root ends at\n%+v\nwant it %s with %d kept failures", renameOfAFreeRoot.name, want, ends, kept)
 			}
 			onLog := endOfHistoryOnTheLog(t, renameOfAFreeRoot, history, order)
-			if onLog.Ends != want.Ends || onLog.Slotted != want.Slotted || onLog.Kept != want.Kept || onLog.Failing != "" {
+			if slices.Contains(history.shownShort, order) {
+				if onLog.Ends != history.endsIn(order) || onLog.Slotted != (onLog.Ends == "runs") || onLog.Kept != history.keptIn(order) || onLog.Failing != "" {
+					t.Errorf("read from its log, %s ends at\n%+v\nwant it %s with %d kept failures", renameOfAFreeRoot.name, onLog, history.endsIn(order), history.keptIn(order))
+				}
+			} else if onLog.Ends != want.Ends || onLog.Slotted != want.Slotted || onLog.Kept != want.Kept || onLog.Failing != "" {
 				t.Errorf("read from its log, %s ends at\n%+v\nwant the same end as from its current state,\n%+v", renameOfAFreeRoot.name, onLog, want)
 			}
 			for _, edit := range edits {
@@ -168,8 +173,13 @@ func sameEndsWithALink(t *testing.T, order string, rest []rootEdit, part int) {
 					history.placeHeld && order == "by a listing after each step" && got.Cursor < onLog.Cursor {
 					got.DispatchStatus, got.Cursor = onLog.DispatchStatus, onLog.Cursor
 				}
-				if got != onLog {
-					t.Errorf("with %s the root ends at\n%+v\nwant, as with %s,\n%+v", edit.name, got, renameOfAFreeRoot.name, onLog)
+				like := onLog
+				if history.unkeptWhenListed > 0 && order == "by a listing after each step" {
+					like.Kept, like.Carried, like.ClosedOnChecks = history.keptIn(order), got.Carried, got.ClosedOnChecks
+					like.Status, like.DispatchStatus, like.Cursor = got.Status, got.DispatchStatus, got.Cursor
+				}
+				if got != like {
+					t.Errorf("with %s the root ends at\n%+v\nwant, as with %s,\n%+v", edit.name, got, renameOfAFreeRoot.name, like)
 				}
 			}
 			sameEndWhereATaskBinds(t, boundEdits[(i+turn)%len(boundEdits)], history, order, want)

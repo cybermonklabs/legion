@@ -85,6 +85,10 @@ type rootHistory struct {
 	closeUnreadWhereBound bool
 	endsBound             string
 	placeHeld             bool
+	shownShort            []string
+	endsShown             string
+	keptShown             int
+	unkeptWhenListed      int
 }
 
 func (h rootHistory) endsIn(order string) string {
@@ -99,6 +103,20 @@ func (h rootHistory) keptIn(order string) int {
 		return h.kept - 1
 	}
 	return h.kept
+}
+
+var unreadOrders = []string{"late", "late, the newest first", "late, after a listing", "late, after a restart", "late, after a listing and an admission pass", "only by listings"}
+
+// fromState returns the end and the kept failures that Dispatch's current state alone gives the root. That state names
+// the newest close and the newest todo, so for the orders in shownShort it lacks what the log tells of the moves before them.
+func (h rootHistory) fromState(order string) (string, int) {
+	if slices.Contains(h.shownShort, order) {
+		return h.endsShown, h.keptShown
+	}
+	if order == "by a listing after each step" {
+		return h.endsIn(order), h.keptIn(order) - h.unkeptWhenListed
+	}
+	return h.endsIn(order), h.keptIn(order)
 }
 
 var rootHistories = []rootHistory{
@@ -153,13 +171,16 @@ var rootHistories = []rootHistory{
 	{name: "close, a person's in_progress, todo, park, edit", steps: []rootStep{provenClose, {status: "in_progress"}, todoRoot, parkRoot, editRoot}, ends: "stopped"},
 	{name: "close, failed check, a session's in_progress, edit, todo", steps: []rootStep{provenClose, failedCheck, begunBySome, editRoot, todoRoot}, ends: "runs", kept: 1},
 	{name: "close, failed check, todo, close, failed check, edit, todo",
-		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, todoRoot}, ends: "runs", kept: 2},
+		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, todoRoot}, ends: "runs", kept: 2,
+		shownShort: unreadOrders[:2], endsShown: "runs", keptShown: 1, unkeptWhenListed: 2},
 	{name: "known close, failed check, todo, close, failed check, edit, todo", known: 1,
-		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, todoRoot}, ends: "runs", kept: 2},
+		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, todoRoot}, ends: "runs", kept: 2,
+		shownShort: unreadOrders[1:2], endsShown: "runs", keptShown: 1, unkeptWhenListed: 1},
 	{name: "close, failed check, todo, close, failed check, edit, park",
-		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, parkRoot}, ends: "stopped", kept: 2, failureReadOnReopen: true},
+		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, parkRoot}, ends: "stopped", kept: 2, failureReadOnReopen: true,
+		shownShort: unreadOrders, endsShown: "stopped", unkeptWhenListed: 1},
 	{name: "close, failed check, todo, close, failed check, edit, park, todo",
-		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, parkRoot, todoRoot}, ends: "runs", kept: 2},
+		steps: []rootStep{provenClose, failedCheck, todoRoot, provenClose, failedCheck, editRoot, parkRoot, todoRoot}, ends: "runs", kept: 2, unkeptWhenListed: 2},
 	{name: "close, todo, a person's close, edit, todo", steps: []rootStep{provenClose, todoRoot, otherClose, editRoot, todoRoot}, ends: "runs"},
 	{name: "park, todo, edit, label removed", steps: []rootStep{parkRoot, todoRoot, editRoot, {unlabels: true}}, ends: "stopped"},
 	{name: "known park, todo, edit, label removed", known: 1, steps: []rootStep{parkRoot, todoRoot, editRoot, {unlabels: true}}, ends: "stopped"},
@@ -175,7 +196,8 @@ var rootHistories = []rootHistory{
 	{name: "known park and todo, a person's close, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, todoRoot, editRoot}, ends: "runs"},
 	{name: "known park and todo, a person's close, a session's todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, sessionTodo, editRoot}, ends: "runs"},
 	{name: "known park and todo, park, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, parkRoot, todoRoot, editRoot}, ends: "runs"},
-	{name: "known park, edit, todo, a person's close, a session's todo", known: 1, steps: []rootStep{parkRoot, editRoot, todoRoot, otherClose, sessionTodo}, ends: "runs"},
+	{name: "known park, edit, todo, a person's close, a session's todo", known: 1, steps: []rootStep{parkRoot, editRoot, todoRoot, otherClose, sessionTodo}, ends: "runs",
+		shownShort: unreadOrders, endsShown: "stopped"},
 	{name: "close, a session's todo, edit", steps: []rootStep{provenClose, sessionTodo, editRoot}, ends: "stopped", closeUnreadWhereBound: true},
 	{name: "a person's close, a session's todo, edit", steps: []rootStep{otherClose, sessionTodo, editRoot}, ends: "runs"},
 	{name: "edit, an asked todo, park", steps: []rootStep{editRoot, askedTodo, parkRoot}, ends: "stopped"},
