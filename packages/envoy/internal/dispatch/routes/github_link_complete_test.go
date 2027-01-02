@@ -19,9 +19,9 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
@@ -167,7 +167,7 @@ func newLinkCompletionRigOn(t *testing.T, fake *linkGitHub, wire func(*pgxpool.C
 	for _, apply := range configure {
 		apply(ctx)
 	}
-	handler, background := New(ctx, api.Register, roles.All)
+	handler, background := New(ctx, app.MountAPI, roles.All)
 	cleanupRouterBackground(t, background)
 	return linkCompletionRig{
 		served:      served,

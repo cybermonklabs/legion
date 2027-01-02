@@ -29,7 +29,7 @@ func testAnchoredRoundTrips(t *testing.T, atCut bool) {
 	t.Helper()
 	when, forms := "present", []routedRoundTripRead{{apitest.SingleAskRoute, ""}, {v2AskRoute, "include=thread"}, {apitest.V1CommentRoute, ""}, {apitest.V2CommentRoute, ""}}
 	if atCut {
-		when, forms = "cut", []routedRoundTripRead{{apitest.SingleAskRoute, ""}, {apitest.V1CommentRoute, ""}}
+		when, forms = "cut", []routedRoundTripRead{{apitest.SingleAskRoute, ""}, {v2AskRoute, "include=thread"}, {apitest.V1CommentRoute, ""}}
 	}
 	database := storetest.Open(t)
 	seed, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Settle: time.Hour})

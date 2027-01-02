@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -113,7 +114,7 @@ func (f *fixture) registerAPI(t *testing.T, configure ...func(*api.DepsInput)) {
 	deps, err := api.NewDeps(input)
 	must(t, err)
 	mux := http.NewServeMux()
-	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
+	t.Cleanup(app.MountAPI(mux, t.Context(), deps).Wait)
 	f.handler = mux
 }
 

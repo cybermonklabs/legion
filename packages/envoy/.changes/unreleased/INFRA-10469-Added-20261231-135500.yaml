@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `GET /api/v2/asks/{id}` answers a past time, as its `/api/v1` route does. It takes `as_of`, an RFC 3339
+  time with an offset, and it answers a read-only token that carries a cut as of that cut. The answer
+  names the time in `Dispatch-As-Of`, and in `Dispatch-As-Of-Absent` each member that the records of that
+  time do not give. Before, the route refused `as_of` with `400 QUERY_KEY_UNKNOWN` and such a token with
+  `403 AS_OF_TOKEN_NOT_SERVED`.
+
+  In the `/api/v2` OpenAPI document, `snoozed_until` of `AskMarkV2` is no longer required, since an answer
+  at a past time leaves it out. An answer at the present still holds it.
+time: 2026-12-31T13:55:00Z
+custom:
+  Issue: INFRA-10469

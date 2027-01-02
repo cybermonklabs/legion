@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -177,7 +178,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	deps.Envoy = envoy.New(listener.URL, envoy.WithAccountTokenFile(listenerToken),
 		envoy.WithHTTPClient(&http.Client{Transport: recipientTransport{RoundTripper: listener.Client().Transport, fixture: f}}))
 	mux := http.NewServeMux()
-	background := api.Register(mux, t.Context(), deps)
+	background := app.MountAPI(mux, t.Context(), deps)
 	testcleanup.Add(t, background.Wait)
 	f.handler = mux
 	f.relay = background.RelayIntent

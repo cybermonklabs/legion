@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -847,7 +848,7 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 					<-reply.Done()
 					return nil, reply.Err()
 				}}
-				served := api.RegisterForTest(http.NewServeMux(), lifetime, core.Deps{AgentStream: source, Clock: fake})
+				served := app.MountForTest(http.NewServeMux(), lifetime, core.Deps{AgentStream: source, Clock: fake})
 				outcome := make(chan error, 1)
 				go func() {
 					_, err := api.ServerWaitForAgentStopForTest(served, t.Context(), model.Actor{}, apitest.InterruptTestSession, "pending", start, deadline, pressTimeAt(start))
@@ -1632,7 +1633,7 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 				return agentstream.Frame(stopped), nil
 			}
 		}}
-		served := api.RegisterForTest(http.NewServeMux(), lifetime, core.Deps{AgentStream: source, Clock: fake})
+		served := app.MountForTest(http.NewServeMux(), lifetime, core.Deps{AgentStream: source, Clock: fake})
 		type result struct {
 			frame agentstream.Frame
 			err   error

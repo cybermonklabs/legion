@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "routes",
     srcs = [
+        "as_of.go",
         "compare.go",
         "end.go",
         "followers.go",
@@ -16,11 +17,14 @@ go_library(
         "v2.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asks/routes",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
-        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchops/asks",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -34,8 +38,10 @@ go_library(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/keyset",
         "//packages/envoy/internal/dispatch/platform/labelfold",
         "//packages/envoy/internal/dispatch/platform/ownhistory",
+        "//packages/envoy/internal/dispatch/platform/resource",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/platform/threadpage",
         "//packages/envoy/internal/dispatch/pmdoc",

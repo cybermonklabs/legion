@@ -1058,3 +1058,74 @@ func TestTheRootOfAPersonsOwnAnswersAndReviewsStopsAtAnIssueTheyMayNotRead(t *te
 		})
 	}
 }
+
+type askUnderAPrivateIssue struct{ Seen, Hidden, Child string }
+
+func asksUnderAPrivateIssue(t *testing.T, asked func(f *routedrives.SightFixture, login, ask string)) (*routedrives.SightFixture, map[string]askUnderAPrivateIssue) {
+	t.Helper()
+	asks := map[string]askUnderAPrivateIssue{}
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *routedrives.SightFixture) {
+		apitest.RequireTaken(t, "give HIDDEN's issue P1", f.Rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+f.Hidden.Issue, map[string]any{"priority": 1}), http.StatusOK)
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
+			made := askUnderAPrivateIssue{Child: apitest.CreatedIssue(t, "file SEEN's issue under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": apitest.SightSeen, "title": "Under another", "parent": f.Hidden.Issue, "force": true})).Key}
+			for issue, ask := range map[string]*string{made.Child: &made.Seen, f.Hidden.Issue: &made.Hidden} {
+				created := f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which way?", "asked_of": login})
+				apitest.RequireTaken(t, "ask "+login, created, http.StatusCreated)
+				*ask = apitest.DecodeBody[model.Ask](t, created).ID
+				if asked != nil {
+					asked(f, login, *ask)
+				}
+			}
+			asks[login] = made
+		}
+	})
+	return f, asks
+}
+
+func TestAskReadsNameNoPrivateIssueThatAPriorityComesFrom(t *testing.T) {
+	t.Parallel()
+	f, asks := asksUnderAPrivateIssue(t, nil)
+	type row struct {
+		ID               string  `json:"id"`
+		Priority         *int    `json:"priority"`
+		ResolvedPriority *int    `json:"resolved_priority"`
+		PriorityFrom     *string `json:"priority_from"`
+	}
+	type rows struct {
+		Items []row
+		Asks  []row `json:"open_asks"`
+	}
+	list := func(t *testing.T, response *httptest.ResponseRecorder) []row {
+		read := apitest.DecodeBody[rows](t, response)
+		return append(read.Items, read.Asks...)
+	}
+	for login, made := range asks {
+		for target, read := range map[string]func(*testing.T, *httptest.ResponseRecorder) []row{
+			"/api/v2/asks?project=" + apitest.SightSeen:           list,
+			"/api/v2/issues/" + made.Child + "/asks":              list,
+			"/api/v2/issues/" + made.Child + "/ask-threads":       list,
+			"/api/v2/issues/" + made.Child + "?include=open_asks": list,
+			"/api/v2/asks/" + made.Seen: func(t *testing.T, response *httptest.ResponseRecorder) []row {
+				return []row{apitest.DecodeBody[row](t, response)}
+			},
+		} {
+			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, login)
+			apitest.RequireTaken(t, "GET "+target+" as "+login, response, http.StatusOK)
+			found := read(t, response)
+			at := slices.IndexFunc(found, func(r row) bool { return r.ID == made.Seen })
+			if at < 0 {
+				t.Errorf("GET %s as %s holds no ask %s: %s", target, login, made.Seen, response.Body)
+				continue
+			}
+			ask := found[at]
+			if ask.Priority != nil || ask.ResolvedPriority == nil || *ask.ResolvedPriority != 1 {
+				t.Errorf("GET %s as %s: the ask has priority %v and resolved_priority %v, want none and 1: %s", target, login, ask.Priority, ask.ResolvedPriority, response.Body)
+			}
+			if named := ask.PriorityFrom != nil; named != (login == apitest.SightControl) || named && *ask.PriorityFrom != f.Hidden.Issue {
+				t.Errorf("GET %s as %s: priority_from is %v, want HIDDEN's issue for %s alone: %s", target, login, ask.PriorityFrom, apitest.SightControl, response.Body)
+			}
+		}
+	}
+}

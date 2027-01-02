@@ -13,6 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
+// AsOfQuery is the part of a read's query that names the past time to answer.
+type AsOfQuery struct {
+	AsOf string `query:"as_of"`
+}
+
 // PageQuery is the part of a list's query that names a page of it.
 type PageQuery struct {
 	Limit  int `query:"limit"`
@@ -66,6 +71,7 @@ func PageOf[T any](items []T, query PageQuery) dispatchwire.Page[T] {
 
 type QueryField struct {
 	Key         string
+	Doc         string
 	Index       []int
 	Kind        QueryFieldKind
 	Required    bool
@@ -166,7 +172,7 @@ func QueryKeys(typ reflect.Type) QuerySchema {
 	for position := range typ.NumField() {
 		field := typ.Field(position)
 		name, option, _ := strings.Cut(field.Tag.Get("query"), ",")
-		key := QueryField{Key: name, Index: []int{position}, Comma: option == "comma"}
+		key := QueryField{Key: name, Doc: field.Tag.Get("doc"), Index: []int{position}, Comma: option == "comma"}
 		if values := field.Tag.Get("enum"); values != "" {
 			key.Enum = strings.Split(values, ",")
 		}
@@ -196,7 +202,7 @@ func TimeType() reflect.Type { return reflect.TypeFor[time.Time]() }
 func compileQueryField(field reflect.StructField, tag string) (QueryField, error) {
 	key, option, _ := strings.Cut(tag, ",")
 	compiled := QueryField{
-		Key: key, Comma: option == "comma", Required: field.Tag.Get("required") == "true", RefusesEmpty: field.Tag.Get("allowEmptyValue") == "false",
+		Key: key, Doc: field.Tag.Get("doc"), Comma: option == "comma", Required: field.Tag.Get("required") == "true", RefusesEmpty: field.Tag.Get("allowEmptyValue") == "false",
 	}
 	switch {
 	case key == "" || key == "-":

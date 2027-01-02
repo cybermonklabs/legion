@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -165,8 +166,8 @@ type Shown struct {
 	SnoozedUntil  *time.Time
 }
 
-// OnIssue is the issue that an ask stands on. ResolvedPriority and PriorityFrom are what Waiting
-// alone reads.
+// OnIssue is the issue that an ask stands on. ResolvedPriority and PriorityFrom are what Waiting,
+// Across and a case that is Resolved read.
 type OnIssue struct {
 	Key, Title                 string
 	Status, Assignee           *string
@@ -183,9 +184,13 @@ type Answer struct {
 	// Total counts the asks of a case that takes a Page, over all its pages, and OnHuman and OnAgent
 	// the open ones of Across by whose turn it is.
 	Total, OnHuman, OnAgent int
+	// Rest counts those that Filter.Behind keeps.
+	Rest int
 	// Viewer is the access that Across or Waiting chose the asks by. It is nil where there are none,
 	// and for the other cases.
 	Viewer *model.Viewer
+
+	Resolved bool
 	// Undecoded are the asks that OpenQuestions and OpenInDocument leave out, since a stored value of
 	// each cannot be read. Every other case fails on such an ask.
 	Undecoded []*UndecodableError
@@ -213,6 +218,7 @@ type Case struct {
 	unscoped bool
 	lenient  bool
 	planned  bool
+	resolved bool
 	// waits narrows by whom an ask waits on, which a read at a past time may not know.
 	waits bool
 }
@@ -250,6 +256,13 @@ func One(id string) Case {
 // Planned reads what hangs on the asks of a case by the plan that suits any of them.
 func (c Case) Planned() Case {
 	c.planned = true
+	return c
+}
+
+// Resolved reads with each ask the priority that its issue resolves to, and the issue which that
+// priority comes from. Its reader may not see that issue (access.ShowsIssueKey).
+func (c Case) Resolved() Case {
+	c.resolved = true
 	return c
 }
 
@@ -298,10 +311,10 @@ func OfDocument(id, state string, page *Page) Case {
 // with a stored value that cannot be read, and names it in Undecoded.
 func OpenInDocument(key, document string) Case {
 	return Case{hangs: reworded, lenient: true, write: func(s *statement) {
-		s.where(`a.issue_key = ` + s.arg(key))
+		s.where(`a.issue_key = `+s.arg(key), rows.IssueKey)
 		s.inState(rows.StateOpen)
-		s.where(`a.block_artifact_id = ` + s.arg(document) + `::uuid`)
-		s.orderBy(oldestFirst)
+		s.where(`a.block_artifact_id = `+s.arg(document)+`::uuid`, rows.BlockArtifactID)
+		s.orderBy(oldestFirst, rows.CreatedAt)
 	}}
 }
 
@@ -357,6 +370,12 @@ func OpenQuestions(key, spec string) Case {
 
 // Filter narrows Across. A zero field narrows nothing.
 type Filter struct {
+	// Issue and Artifact are what the asks stand on. Under one of them State is that of the ask alone, so
+	// an open ask of a closed issue is open.
+	Issue, Artifact string
+	// Document is a document of Issue, and narrows its asks to those of the document's blocks and quotes,
+	// with the sources of the questions that it copied.
+	Document string
 	State    string
 	Projects []string
 	// WaitsOn is a login that the asks wait on.
@@ -368,18 +387,39 @@ type Filter struct {
 	IDs []string
 	// Created orders by the time of the ask alone, and Descending the other way round.
 	Created, Descending bool
+	// Behind is the condition of the asks of a page and of all later ones, with its arguments, of which the
+	// first is $first. Answer.Rest counts them. Nil is a list that is paged by an offset.
+	Behind func(first int) (condition string, arguments []any)
 }
 
+// ByCreation is the order of a Filter that is Created.
+var ByCreation = keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset.Column{
+	{SQL: "a.created_at", Type: keyset.Time}, {SQL: "a.id", Type: keyset.UUID},
+}}
+
 // Across reads the asks of every project that the reader finds in a list. An open one is open by
-// its row and by the graph, on an issue that is open too. credential is the request's.
+// its row and by the graph, on an issue that is open too. credential is the request's. The case is
+// Resolved. At a past time a filter of the open asks names one project or one session.
 func Across(credential []byte, filter Filter, page *Page) Case {
-	return Case{page: page, hangs: reworded, write: func(s *statement) {
-		s.with = `with ` + s.sees(credential) + `
-	`
-		if filter.State == rows.StateOpen {
+	return Case{page: page, hangs: reworded, resolved: true, write: func(s *statement) {
+		s.terms, s.listed, s.behind = append(s.terms, s.sees(credential)), true, filter.Behind
+		if filter.State == rows.StateOpen && filter.Issue == "" && filter.Artifact == "" {
 			s.where(`a.open and a.issue_open`, rows.Open, rows.IssueOpen)
+			s.openAtCut(filter)
 		} else {
 			s.inState(filter.State)
+		}
+		if filter.Issue != "" {
+			s.where(`a.issue_key = `+s.arg(filter.Issue), rows.IssueKey)
+		}
+		if filter.Artifact != "" {
+			s.where(`a.artifact_id = `+s.arg(filter.Artifact), rows.ArtifactID)
+		}
+		if filter.Document != "" {
+			held := s.arg(filter.Document)
+			s.where(`exists (select 1 from artifacts doc where doc.id = ` + held + `::uuid and doc.kind = 'doc')`)
+			s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = `+held+`::uuid
+			or a.id::text = any(array(`+refs.CopiedAsks(held)+`)))`, rows.BlockArtifactID, rows.Anchor)
 		}
 		if len(filter.Projects) > 0 {
 			s.where(`a.project_key = any(`+s.arg(filter.Projects)+`::text[])`, rows.ProjectKey)
@@ -420,17 +460,12 @@ func Across(credential []byte, filter Filter, page *Page) Case {
 // that wait on none.
 func Waiting(credential []byte, project string, of *string, nobody bool) Case {
 	return Case{hangs: reworded, waits: of != nil || nobody, write: func(s *statement) {
-		sees := s.sees(credential)
+		s.terms = append(s.terms, s.sees(credential))
 		s.resolved = true
 		in := s.arg(project)
 		waiting := `a.open and a.issue_open and (` + in + ` = '' or a.project_key = ` + in + `)`
-		s.with = `with recursive ` + sees + `,
-		subjects as (
-			select distinct a.issue_key as key
-			from ` + rows.Seen(s.viewer, rows.IssueKey, rows.ProjectKey, rows.Open, rows.IssueOpen) + ` a
-			where a.issue_key is not null and ` + waiting + `
-		), ` + refs.IssuePriorityTerms + `
-	`
+		s.terms = append(s.terms, subjectsOf(rows.Seen(s.viewer, rows.IssueKey, rows.ProjectKey, rows.Open, rows.IssueOpen), waiting),
+			refs.IssuePriorityTerms)
 		s.join(refs.IssuePriorityJoinOn(`a.issue_key`))
 		s.where(waiting)
 		if nobody {
@@ -455,12 +490,32 @@ type statement struct {
 	args       []any
 	conditions []string
 	reads      []rows.Column
-	with       string
+	terms      []string
 	joins      string
 	order      string
 	viewer     string
+	listed     bool
 	resolved   bool
 	open       bool
+	cut        *time.Time
+	behind     func(first int) (condition string, arguments []any)
+}
+
+func (s *statement) with() string {
+	if len(s.terms) == 0 {
+		return ``
+	}
+	return `with recursive ` + strings.Join(s.terms, `,
+		`) + `
+	`
+}
+
+func subjectsOf(asks, condition string) string {
+	return `subjects as (
+			select distinct a.issue_key as key
+			from ` + asks + ` a
+			where a.issue_key is not null and ` + condition + `
+		)`
 }
 
 func (s *statement) arg(value any) string {
@@ -493,11 +548,27 @@ func (s *statement) inState(state string) {
 	}
 }
 
+func (s *statement) openAtCut(filter Filter) {
+	if s.cut == nil {
+		return
+	}
+	scope := OpenScope{Session: filter.Session}
+	if len(filter.Projects) > 0 {
+		scope.Project = filter.Projects[0]
+	}
+	inScope := inOpenScope(rows.ListedClause(scopeProject, scopeSession, s.viewer), s.arg(scope.Session), s.arg(scope.Project))
+	s.where(`a.id = any(array(` + asof.OpenAskCandidates(s.arg(*s.cut)+`::timestamptz`, inScope) + `))`)
+}
+
 func (s *statement) from(columns []rows.Column) string {
 	slices.Sort(columns)
 	columns = slices.Compact(columns)
 	if s.viewer != "" {
-		return ` from ` + rows.Seen(s.viewer, columns...) + ` a`
+		seen := rows.Seen
+		if s.listed {
+			seen = rows.Listed
+		}
+		return ` from ` + seen(s.viewer, columns...) + ` a`
 	}
 	return ` from ` + rows.Judged(columns...) + ` a`
 }
@@ -521,7 +592,14 @@ func (s *statement) count(b *pgx.Batch, answer *Answer) {
 		count(*) filter (where a.node_open and a.turn = 'human'),
 		count(*) filter (where a.node_open and a.turn = 'agent')`
 	}
-	b.Queue(s.with+`select `+counted+s.from(columns)+s.filter(), slices.Clone(s.args)...).QueryRow(func(row pgx.Row) error {
+	arguments := slices.Clone(s.args)
+	if s.behind != nil {
+		condition, more := s.behind(len(arguments) + 1)
+		counted += `,
+		count(*) filter (where ` + condition + `)`
+		arguments, into = append(arguments, more...), append(into, &answer.Rest)
+	}
+	b.Queue(s.with()+`select `+counted+s.from(columns)+s.filter(), arguments...).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(into...); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
 		}
@@ -536,22 +614,24 @@ var (
 	` + refs.AskScopeJoin(`a`, `sp`)
 )
 
-func (s *statement) list(reader Reader, c Case, atCut bool) string {
+func (s *statement) list(reader Reader, c Case) string {
 	priority, snoozed, scope, viewer := `null::int, null::text`, `null::timestamptz`, `null::text`, cmp.Or(s.viewer, `null::jsonb`)
-	if s.resolved {
+	if s.resolved || c.resolved {
 		priority = refs.IssuePriorityColumns
 	}
-	if reader.Snoozes != "" && !atCut {
+	if reader.Snoozes != "" && s.cut == nil {
 		snoozed = `sn.snoozed_until`
 		s.join(`left join ` + rows.SnoozedUnchecked + ` sn on sn.ask_id = a.id and sn.login = ` + s.arg(reader.Snoozes))
 	}
 	if !c.unscoped {
 		scope = readerScope(s.arg(refs.VisibilityArg(reader.Who)))
 	}
-	if c.page != nil {
+	if c.resolved {
+		s.resolve(c.page)
+	} else if c.page != nil {
 		s.pick(c.page)
 	}
-	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer +
+	return s.with() + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer +
 		s.from(slices.Clone(wholeColumns)) + scopeJoin + s.joins + s.filter() + `
 	order by ` + s.order
 }
@@ -559,9 +639,28 @@ func (s *statement) list(reader Reader, c Case, atCut bool) string {
 // pick narrows the statement to the asks of a page. PostgreSQL looks up all that a select names
 // before it sorts, so a list that reads its asks whole and then cuts pays for every ask it leaves out.
 func (s *statement) pick(page *Page) {
-	picked := `select a.id` + s.from(append(slices.Clone(s.reads), rows.ID)) + s.filter() + `
-		order by ` + s.order + ` limit ` + s.arg(page.Limit) + ` offset ` + s.arg(page.Offset)
+	picked := `select a.id` + s.from(append(slices.Clone(s.reads), rows.ID)) + s.filter() + s.paged(page)
 	s.viewer, s.conditions = ``, []string{`a.id = any(array(` + picked + `))`}
+}
+
+func (s *statement) paged(page *Page) string {
+	paged := `
+		order by ` + s.order
+	if page != nil {
+		paged += ` limit ` + s.arg(page.Limit) + ` offset ` + s.arg(page.Offset)
+	}
+	return paged
+}
+
+func (s *statement) resolve(page *Page) {
+	if s.behind != nil {
+		condition, arguments := s.behind(len(s.args) + 1)
+		s.args, s.conditions = append(s.args, arguments...), append(s.conditions, condition)
+	}
+	found := s.from(append(slices.Clone(s.reads), rows.ID, rows.IssueKey)) + s.filter()
+	s.terms = append(s.terms, `picked as materialized (select a.id, a.issue_key`+found+s.paged(page)+`)`, subjectsOf(`picked`, `true`), refs.IssuePriorityTerms)
+	s.join(refs.IssuePriorityJoinOn(`a.issue_key`))
+	s.viewer, s.conditions = ``, []string{`a.id = any(array(select picked.id from picked))`}
 }
 
 var readerScopes sync.Map
@@ -631,12 +730,15 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 		return nil, ErrNone
 	}
 	var s statement
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		s.cut = new(cut.Time())
+	}
 	c.write(&s)
+	answer.Resolved = s.resolved || c.resolved
 	if c.page != nil {
 		s.count(b, answer)
 	}
-	_, atCut := asof.CutFrom(ctx)
-	statement := s.list(reader, c, atCut)
+	statement := s.list(reader, c)
 	b.Queue(statement, s.args...).Query(func(found pgx.Rows) error {
 		for found.Next() {
 			var holder, scope *string
@@ -656,7 +758,7 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 				}
 				answer.Viewer = &chosenBy
 			}
-			if s.open && shown.State != rows.StateOpen || atCut && c.waits && shown.WaitingOnPerson == "" {
+			if s.open && shown.State != rows.StateOpen || s.cut != nil && c.waits && shown.WaitingOnPerson == "" {
 				continue
 			}
 			shown.ScopeDocument = holder

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/v2/asks` names the time of an answer at the present in `Dispatch-As-Of`. A client that reads
+  a list page by page sends the time of the first page as `as_of`, and gets the other pages as the list
+  stood then. `GET /api/v2/asks` takes `as_of` for the open asks of one `project` or one `author_session`
+  with `sort=created_at`.
+time: 2026-12-31T15:45:00Z
+custom:
+  Issue: INFRA-10469

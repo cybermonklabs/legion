@@ -18,7 +18,10 @@ type HeldSnapshot struct {
 	Act   func()
 }
 
-func (*HeldSnapshot) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (h *HeldSnapshot) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == asks.ThreadPageStatements[asks.StateAll] && h.Armed.CompareAndSwap(true, false) {
+		h.Act()
+	}
 	return ctx
 }
 

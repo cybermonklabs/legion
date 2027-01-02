@@ -1726,6 +1726,55 @@ describe("a move from the relay to the native path", () => {
       })()
   );
 
+  test(
+    "a new conversation runs a command that was sent before its records opened, once",
+    inRow(async () => {
+      const cwd = workDirectory();
+      const startedAt = Date.now() - 30_000;
+      const activation = earlierRow("custom", { customType: "session_activation" }, startedAt);
+      const journal = new ConfirmedJournal([activation]);
+      const { host, envoy } = await start("sent-before", new StandInEnvoy(), { cwd }, journal);
+      const raw = personMail({ body: "!echo run >> runs", issuedAt: startedAt + 10_000 });
+      host.dispatch.stores(raw);
+      expect(await envoy.library.give("m-1", raw)).toBe("handled");
+      await until(
+        "its person to be answered",
+        rowProbe(() => host.dispatch.replies.length > 0)
+      );
+      expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+      expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("run\n");
+    })
+  );
+
+  test.each([
+    { state: "has not read the first line", since: "nothing", lines: 1 },
+    { state: "has read the first line", since: "an answer", lines: 2 },
+    { state: "no longer sees the first line", since: "a-clear", lines: 2 },
+  ])(
+    "one loss that Envoy tells twice is told $lines times to an agent that $state",
+    async ({ since, lines }) =>
+      await inRow(async () => {
+        const { host, envoy } = await start(`loss-after-${since}`);
+        const at = Date.now() - HOUR;
+        const tell = (gap_id: string) => {
+          const word = Promise.withResolvers<HostWord>();
+          const gap = { gap_id, kind: "lost", session: RECORDED_SESSION, since: at } as const;
+          envoy.library.options.host.give({
+            kind: "gap",
+            gap: { ...gap, mailbox_id: "mailbox-a" },
+            answer: word.resolve,
+          });
+          return word.promise;
+        };
+        expect(await tell("a".repeat(32))).toBe("handled");
+        if (since === "an answer")
+          host.journal().append("message", { message: { role: "assistant", stopReason: "stop" } });
+        if (since === "a-clear") host.journal().append("reset_boundary", {});
+        expect(await tell("b".repeat(32))).toBe(lines === 1 ? "handled-before" : "handled");
+        expect(host.shown("may be missing")).toHaveLength(lines);
+      })()
+  );
+
   const queuedAtTheMove = async (label: string, body = WORDS) => {
     const envoy = new StandInEnvoy("legacy");
     const { host } = await start(label, envoy);

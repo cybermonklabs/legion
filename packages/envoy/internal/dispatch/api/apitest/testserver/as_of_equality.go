@@ -811,12 +811,21 @@ func (c AsOfComparison) DeletedBodies(doc any) []string {
 	return problems
 }
 
-func openAsksWindow(cut asof.Cut, then, asOf any) []string {
+func asOfIsTheCut(cut asof.Cut, then, asOf any) []string {
 	var problems []string
 	root, _ := asOf.(map[string]any)
-	if named, _ := root["as_of"].(string); !apitest.NamesInstant(named, cut.Time()) {
-		problems = append(problems, fmt.Sprintf("/as_of is %v as of the cut, want the cut %s: open asks count from the cut", root["as_of"], cut))
+	if named, _ := root[core.AsOfParameterForTest].(string); !apitest.NamesInstant(named, cut.Time()) {
+		problems = append(problems, fmt.Sprintf("/as_of is %v as of the cut, want the cut %s: open asks count from the cut", root[core.AsOfParameterForTest], cut))
 	}
+	for _, doc := range []any{then, asOf} {
+		apitest.DropMember(doc, []string{core.AsOfParameterForTest})
+	}
+	return problems
+}
+
+func openAsksWindow(cut asof.Cut, then, asOf any) []string {
+	problems := asOfIsTheCut(cut, then, asOf)
+	root, _ := asOf.(map[string]any)
 	asks, _ := root["asks"].([]any)
 	for index, element := range asks {
 		ask, _ := element.(map[string]any)
@@ -831,7 +840,6 @@ func openAsksWindow(cut asof.Cut, then, asOf any) []string {
 		}
 	}
 	for _, doc := range []any{then, asOf} {
-		apitest.DropMember(doc, []string{core.AsOfParameterForTest})
 		apitest.EachParent(doc, []string{"asks", "*"}, "", func(_ string, ask map[string]any) { delete(ask, "age_seconds") })
 	}
 	return problems

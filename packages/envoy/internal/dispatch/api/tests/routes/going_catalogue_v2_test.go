@@ -5,6 +5,7 @@ package routes_test
 import (
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,14 +21,34 @@ func theGoingTableHoldsOnlyRowsItCanCall(t *testing.T, routes []core.ApiRouteFor
 		t.Fatalf("build the /api/v2 catalogue of the served table: %v", err)
 	}
 
-	t.Run("a v2 row naming a route of /api/v1 fails the build", func(t *testing.T) {
-		table := maps.Clone(v2)
-		table["dispatch_whoami"] = []goingtools.Route{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
-		_, err := going.BuildGoingCatalogueWithForTest(routes, table)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/projects is no row of the route table") {
-			t.Fatalf("the build answered %v, want the v1 row named as no row of the /api/v2 table", err)
-		}
-	})
+	if unserved := going.UnservedTools(routes, v2); len(unserved) != 0 {
+		t.Errorf("the served table leaves out addresses of the tools: %q", unserved)
+	}
+	for _, elsewhere := range []string{"/api/v1/projects", "/api/internal/access/logins"} {
+		t.Run("a tool that also calls "+elsewhere+" stays out and is named", func(t *testing.T) {
+			if !slices.ContainsFunc(routes, func(route core.ApiRouteForTest) bool {
+				return route.Method == http.MethodPost && route.Pattern == elsewhere
+			}) {
+				t.Fatalf("no route serves POST %s", elsewhere)
+			}
+			table := maps.Clone(v2)
+			table["dispatch_whoami"] = []goingtools.Route{
+				{Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}},
+				{Method: http.MethodPost, Pattern: elsewhere, Path: map[string]string{}},
+			}
+			catalogue, err := going.BuildGoingCatalogueWithForTest(routes, table)
+			if err != nil {
+				t.Fatalf("build the catalogue of a table with an address that /api/v2 does not serve: %v", err)
+			}
+			if _, held := catalogue.Lookup("dispatch_whoami"); held || len(catalogue.Actions()) != len(v2) {
+				t.Errorf("the catalogue holds dispatch_whoami: %t, and %d tools, want the other %d alone", held, len(catalogue.Actions()), len(v2))
+			}
+			want := []string{"the tool dispatch_whoami calls POST " + elsewhere + ", which no module serves under /api/v2"}
+			if unserved := going.UnservedTools(routes, table); !slices.Equal(unserved, want) {
+				t.Errorf("the addresses that are not served are %q, want %q", unserved, want)
+			}
+		})
+	}
 	t.Run("a fixed body member the tool takes as an argument fails the build", func(t *testing.T) {
 		tools := []toolspec.DispatchTool{{Name: "dispatch_paint", Arguments: []toolspec.ToolField{{Name: "state"}}}}
 		table := map[string][]goingtools.Route{"dispatch_paint": {{

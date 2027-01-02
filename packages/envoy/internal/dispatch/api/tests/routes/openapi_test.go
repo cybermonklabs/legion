@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -108,7 +109,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	routes := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
+	routes := renderedRoutes()
 	for _, file := range files {
 		t.Run(filepath.Base(file.Path), func(t *testing.T) {
 			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(file.Bytes))
@@ -439,7 +440,7 @@ func TestARawFieldRowIsToldToTheStructThatDeclaresItsField(t *testing.T) {
 func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 	t.Parallel()
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil, nil)
 		original, err := api.OpenAPIEmitterSchemaForTest(emitter, model.Project{})
 		if err != nil {
 			t.Fatal(err)
@@ -492,7 +493,7 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 	t.Parallel()
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
 		fresh := func() *api.OpenAPIEmitterForTest {
-			emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+			emitter, _ := api.NewOpenAPIEmitterForTest(version, nil, nil)
 			return emitter
 		}
 		declares := func(emitter *api.OpenAPIEmitterForTest, roots ...any) map[string]map[string]any {
@@ -778,13 +779,16 @@ func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testin
 	if err := json.Unmarshal(files[at].Bytes, &document); err != nil {
 		t.Fatal(err)
 	}
-	routes := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
-	hooks := slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRouteForTest) bool {
+	hooks := slices.DeleteFunc(renderedRoutes(), func(route core.ApiRouteForTest) bool {
 		return testserver.OpenAPIPathOf(route) != api.OpenAPITestHooksDocumentPath
 	})
 	if keyed := requireInvocationHeaders(t, document, hooks); keyed == 0 {
 		t.Fatal("no test hook is a keyed write, so this test read no header")
 	}
+}
+
+func renderedRoutes() []core.ApiRouteForTest {
+	return slices.DeleteFunc(apptest.ReadOnlyTable(), testserver.MadeUp)
 }
 
 func requireInvocationHeaders(t *testing.T, document map[string]any, routes []core.ApiRouteForTest) int {
@@ -833,7 +837,7 @@ func requireInvocationHeaders(t *testing.T, document map[string]any, routes []co
 
 func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, document map[string]any) {
 	t.Helper()
-	requireInvocationHeaders(t, document, api.OpenAPIRoutesForTest(version))
+	requireInvocationHeaders(t, document, requestkit.ServedAtForTest(version, apptest.Table(false)))
 	if version != core.ApiV2ForTest {
 		return
 	}
@@ -1018,7 +1022,7 @@ func TestNoDocumentRequiresAMemberThatAnEmbeddedPointerCarries(t *testing.T) {
 		t.Fatalf("a holder whose embedded pointer is nil marshals to %s, want its own member alone", written)
 	}
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil, nil)
 		root, err := api.OpenAPIEmitterSchemaForTest(emitter, openAPIPointerHolder{})
 		if err != nil {
 			t.Fatal(err)

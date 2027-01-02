@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -38,7 +38,7 @@ func TestHTTPServerRecoversRegisteredAPIRoutes(t *testing.T) {
 				deps.Logger = logger
 				deps.Metrics = registry
 				mux := http.NewServeMux()
-				background := api.Register(mux, t.Context(), deps)
+				background := app.MountAPI(mux, t.Context(), deps)
 				mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 				server := httptest.NewUnstartedServer(nil)
 				server.Config = newHTTPServer(mux, nil, httpanswer.Options{Metrics: registry, Logger: logger})

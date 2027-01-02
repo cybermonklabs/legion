@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
@@ -62,7 +64,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	var documents [2]map[string]any
 	for index, declared := range []bool{false, true} {
 		mux := http.NewServeMux()
-		api.Register(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}, InvocationsDeclared: declared})
+		testcleanup.Add(t, app.MountAPI(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}, InvocationsDeclared: declared}).Wait)
 		for coding, encoding := range encodings {
 			response := testserver.ReadServedOpenAPI(t, mux, "", encoding)
 			answers[index][coding] = response
@@ -138,7 +140,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	if !reflect.DeepEqual(documents[0], documents[1]) {
 		t.Error("the declaration changed a document member other than x-dispatch-invocations")
 	}
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +162,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 	for i := range mounts {
 		mounted := &mounts[i]
 		mounted.mux = http.NewServeMux()
-		server := api.RegisterForTest(mounted.mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: mounted.hooks}})
+		server := app.MountForTest(mounted.mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: mounted.hooks}})
 		mounted.rows = api.ServerServedOpenAPIRoutesForTest(server, requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(server)))
 	}
 	hooked := mounts[1].mux
@@ -267,7 +269,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 
 	t.Run("two-servers", func(t *testing.T) {
 		second := http.NewServeMux()
-		api.Register(second, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+		app.MountAPI(second, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
 		for _, encoding := range []string{"", "gzip"} {
 			first := testserver.ReadServedOpenAPI(t, hooked, "", encoding)
 			other := testserver.ReadServedOpenAPI(t, second, "", encoding)

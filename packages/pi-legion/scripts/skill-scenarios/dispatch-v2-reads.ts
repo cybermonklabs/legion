@@ -34,6 +34,7 @@ export interface Move {
   readonly v1?: string;
   readonly under?: string;
   readonly query?: Readonly<Record<string, string>>;
+  readonly row?: (row: Json) => Json;
 }
 
 const PERSON_HISTORY = { from: "since", to: "until", token_name: "through_token" };
@@ -65,10 +66,10 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/known-sessions": { v1: "/agents/known", under: "sessions" },
   "/limit-set": { v1: "/limits" },
   "/machine-logins": { under: "credentials" },
-  "/me/answers": { under: "rows", query: PERSON_HISTORY },
+  "/me/answers": { under: "rows", query: PERSON_HISTORY, row: answerOrReply },
   "/me/reviews": { under: "rows", query: PERSON_HISTORY },
   "/me/signins": { v1: "/signins", under: "signins" },
-  "/me/threads": { v1: "/me/replies", under: "rows" },
+  "/me/threads": { v1: "/me/replies", under: "rows", row: noLabelsOfNoIssue },
   "/messages/{id}/corrections": { v1: "/messages/{id}/history", under: "entries" },
   "/priorities": { under: "priorities" },
   "/priorities/{id}/acts": { v1: "/priorities/{id}/history" },
@@ -522,13 +523,17 @@ function commentList(read: Read, template: string): Json {
 }
 
 function askRow(read: Read, ask: Json): Json {
+  const ofIssue = typeof ask.issue_key === "string";
   const document =
-    typeof ask.issue_key !== "string" && typeof ask.artifact_id === "string"
+    !ofIssue && typeof ask.artifact_id === "string"
       ? read.held(v1At("/artifacts/{id}", { id: ask.artifact_id }))
       : undefined;
   const opened = read.v1.opened(ask.id) ? STAND_INS.openedEventIdOfRunAsk : undefined;
+  const issue = read.issue(ask.issue_key);
   return {
-    ...askV2(ask, read.issue(ask.issue_key), document),
+    ...askV2(ask, issue, document),
+    resolved_priority: ofIssue ? issue?.resolved_priority : null,
+    priority_from: ofIssue ? issue?.priority_from : null,
     opened_event_id: ask.opened_event_id ?? opened,
     last_reply: lastReply(read, ask),
     ...(isJson(ask.thread) ? { thread: repliesV2(ask.thread) } : {}),
@@ -860,6 +865,21 @@ function personHistory(read: Read, template: string): Json {
   return page;
 }
 
+function noLabelsOfNoIssue(row: Json): Json {
+  const ofOwner = isJson(row.owner) ? row.owner.issue : undefined;
+  const ofNoIssue = [row.issue, ofOwner, row.root].every((held) => held === undefined);
+  return ofNoIssue ? { labels: [], ...row } : row;
+}
+
+function answerOrReply(row: Json): Json {
+  const ofAnswer = { agreement: STAND_INS.agreementOfAnswer, through_token: null };
+  return {
+    waiting_on_person: null,
+    ...(row.kind === "answer" ? ofAnswer : {}),
+    ...noLabelsOfNoIssue(row),
+  };
+}
+
 function checkList(read: Read, template: string): Json {
   const page = movedRead(read, template);
   const comparedNothing = ({ issue_key: key, compared_nothing: reason }: Json) => {
@@ -901,14 +921,15 @@ function relatedCheckStats(read: Read, template: string): Json {
 }
 
 function movedRead(read: Read, template: string): Json {
-  const { v1 = template, under, query }: Move = MOVED_READS[template] ?? {};
+  const { v1 = template, under, query, row = (held) => held }: Move = MOVED_READS[template] ?? {};
   const asked = renamed(read.query, query);
   if (!read.declared.query.has("limit")) {
     const body = read.object(read.at(v1, asked));
     return read.declared.members === undefined ? body : picked(body, read.declared.members);
   }
   const { listed, extra, total } = read.list(v1, asked, under);
-  return read.page(listed, { ...picked(extra, read.declared.members ?? []), total });
+  const shown = listed.map((held) => (isJson(held) ? row(held) : held));
+  return read.page(shown, { ...picked(extra, read.declared.members ?? []), total });
 }
 
 const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) => Json>>> = {

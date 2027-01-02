@@ -16,7 +16,9 @@ var _ = apitest.AddRows(storedTextReads, "storedTextReads", map[string]storedTex
 			"/api/v2/asks?project=$project&include=thread&limit=10&state=resolved",
 			"/api/v2/asks?project=$project&include=thread&limit=10&state=all",
 		},
-		why: "an answered or resolved ask carries its answer, its thread's answers and its resolution's reason, which no open ask does",
+		atTheCut: []string{"/api/v2/asks?project=$project&include=thread&limit=10&sort=created_at"},
+		why: "an answered or resolved ask carries its answer, its thread's answers and its resolution's reason, which no open ask does; " +
+			"a past time answers the asks open then, in the order of created_at",
 	},
 	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
 })

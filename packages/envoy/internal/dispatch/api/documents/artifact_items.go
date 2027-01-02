@@ -3,29 +3,12 @@ package documents
 import (
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
-
-func queueDocumentAskOwner(b *pgx.Batch, r *http.Request) error {
-	id, err := core.SeenArtifactID(r.Context(), r.PathValue("id"))
-	if err != nil {
-		return err
-	}
-	b.Queue(core.ArtifactByIDStatement, id).QueryRow(func(row pgx.Row) error {
-		artifact, err := core.ScanArtifactOrNotFound(row)
-		if err != nil {
-			return err
-		}
-		return core.RefuseNoProjectDocument(core.RequestAPIVersion(r), artifact)
-	})
-	return nil
-}
 
 func (s *Server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.ActingReader(w, r)

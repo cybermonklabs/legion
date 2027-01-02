@@ -261,7 +261,8 @@ func (h *Routes) ReadRewrite(w http.ResponseWriter, r *http.Request, selector *s
 			"at selects the run whose draft is streamed, and is read only with Accept: %s", draftstream.MediaType))
 		return
 	}
-	found, err := h.one(r.Context(), asks.Reader{Who: caller.Actor}, r.PathValue("id"), asking.Showing{})
+	id := r.PathValue("id")
+	found, err := h.one(r.Context(), asks.Reader{Who: caller.Actor}, id, asks.One(id), asking.Showing{})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Each ask that `/api/v2` reads carries `resolved_priority`, the priority its issue resolves to, and
+  `priority_from`, the issue above it which that priority comes from. At a past time both are those of
+  that time. `priority_from` is `null` where the caller does not read that issue, and
+  `resolved_priority` still holds its value there.
+time: 2026-12-31T04:03:00Z
+custom:
+  Issue: INFRA-10469

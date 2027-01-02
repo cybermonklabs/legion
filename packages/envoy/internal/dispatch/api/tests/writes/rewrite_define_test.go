@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -2116,7 +2117,7 @@ func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *t
 		rig.Rewrite(subject.Ask)
 		apitest.WaitUntil(t, "the model call of the Rewrite of "+subject.Name, func() bool { return len(rig.RewriteRequests()) > calls })
 		apitest.MarkDeleted(t, rig.Database, subject.Document, 1)
-		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+subject.Document, nil, "alice")
+		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+subject.Document, nil, "alice")
 		apitest.RequireDeletedAnswer(t, "the read of the document of "+subject.Name, read)
 		words := apitest.DecodeBody[apitest.RefusalAnswer](t, read).Error
 		if reason := rig.WaitRewrite(subject.Ask, model.RewriteFailed); reason != words {
@@ -2368,7 +2369,7 @@ func TestADefineStoppedDuringTheModelCallIsRecoveredByItsKey(t *testing.T) {
 	mux := http.NewServeMux()
 	deps := (*api.ServerDepsForTest(rig.Served))
 	deps.Notices = nil
-	successor := api.RegisterForTest(mux, t.Context(), deps)
+	successor := app.MountForTest(mux, t.Context(), deps)
 	t.Cleanup(func() { testserver.WaitBackgroundOf(t, successor) })
 	resent := apitest.KeyedRequest(t, mux, http.MethodPost, route, body, "alice", key)
 	if resent.Code != http.StatusCreated || !apitest.Replayed(resent) || apitest.DecodeBody[graphkit.DefinitionReadForTest](t, resent).ID != id {

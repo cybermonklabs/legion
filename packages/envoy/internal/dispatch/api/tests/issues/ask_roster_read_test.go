@@ -26,7 +26,7 @@ import (
 
 func TestAnAskListThatReadsAnAnswerDueToExpireFetchesTheNext(t *testing.T) {
 	t.Parallel()
-	for index, list := range []string{"the Inbox", "the ask list"} {
+	for _, list := range apitest.RoutedListTargets {
 		t.Run(list, func(t *testing.T) {
 			t.Parallel()
 			var calls atomic.Int32
@@ -57,7 +57,7 @@ func TestAnAskListThatReadsAnAnswerDueToExpireFetchesTheNext(t *testing.T) {
 
 			var read *httptest.ResponseRecorder
 			testwait.Returns(t, list+" to answer while the listener holds the fetch it started", func() {
-				read = apitest.DispatchRequest(t, handler, http.MethodGet, apitest.RoutedListTargets[index], nil, "alice")
+				read = apitest.DispatchRequest(t, handler, http.MethodGet, list, nil, "alice")
 			})
 			requireAskListHolder(t, read, list+" within the lead", "ses-old")
 			apitest.AwaitCalls(t, &calls, before+1)
@@ -67,7 +67,7 @@ func TestAnAskListThatReadsAnAnswerDueToExpireFetchesTheNext(t *testing.T) {
 			}
 			release()
 			testwait.Receive(t, "the fetch "+list+" started to end once the listener answered", core.RosterFetchStoredForTest(fetch))
-			read = apitest.DispatchRequest(t, handler, http.MethodGet, apitest.RoutedListTargets[index], nil, "alice")
+			read = apitest.DispatchRequest(t, handler, http.MethodGet, list, nil, "alice")
 			requireAskListHolder(t, read, list+" after the fetch", "ses-next")
 			if got := calls.Load() - before; got != 1 {
 				t.Errorf("%s made %d listener calls, want the fetch ahead's 1", list, got)
@@ -86,7 +86,7 @@ func requireAskListHolder(t *testing.T, read *httptest.ResponseRecorder, what, h
 
 func TestAnAskListAnswersTheNewerRosterAnotherProcessStoredWhileItHeldItsSnapshot(t *testing.T) {
 	t.Parallel()
-	for index, list := range []string{"the Inbox", "the ask list"} {
+	for _, list := range apitest.RoutedListTargets {
 		t.Run(list, func(t *testing.T) {
 			t.Parallel()
 			roster, snapshot := &apitest.FakeRoster{}, &testserver.HeldSnapshot{}
@@ -105,10 +105,10 @@ func TestAnAskListAnswersTheNewerRosterAnotherProcessStoredWhileItHeldItsSnapsho
 				apitest.RoundTripSeedRead[json.RawMessage](t, other, "/api/v2/agents")
 			}
 			snapshot.Armed.Store(true)
-			read := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.RoutedListTargets[index], nil, "alice")
+			read := apitest.DispatchRequest(t, handler, http.MethodGet, list, nil, "alice")
 			apitest.RequireRoundTripSeedResponse(t, read, http.StatusOK, "read "+list)
 			if snapshot.Armed.Load() {
-				t.Fatalf("%s never read its rows in a batch, so nothing was stored behind its snapshot", list)
+				t.Fatalf("%s never read its rows, so nothing was stored behind its snapshot", list)
 			}
 			if want := `"route_status":"` + model.RouteNoHolder + `"`; !strings.Contains(read.Body.String(), want) {
 				t.Errorf("%s answered %s, want %s: the other process's newer answer no longer lists the session", list, read.Body.String(), want)

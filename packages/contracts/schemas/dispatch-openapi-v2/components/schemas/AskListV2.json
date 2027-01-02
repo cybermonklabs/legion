@@ -22,6 +22,13 @@
     "limit": {
       "type": "integer"
     },
+    "next": {
+      "description": "The address of the next page, to be sent as it stands, or null on the last one. It is there where the list is in the order of created_at.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "offset": {
       "type": "integer"
     },
@@ -36,14 +43,14 @@
     }
   },
   "required": [
-    "items",
-    "total",
-    "limit",
-    "offset",
     "count",
     "waiting_on_human",
     "waiting_on_agent",
-    "as_of"
+    "as_of",
+    "items",
+    "total",
+    "limit",
+    "offset"
   ],
   "type": "object"
 }

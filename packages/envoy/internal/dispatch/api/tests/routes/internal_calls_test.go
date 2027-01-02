@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -102,7 +103,7 @@ func respelled(pattern string) string {
 // It leaves out the one that stands at a public address alone: the kept answer of a document's own remover.
 func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 	t.Parallel()
-	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+	served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
 	var table []core.ApiRouteForTest
 	entries, moved := 0, map[string]string{}
 	for _, row := range append(api.ServerRouteRowsForTest(served), testserver.MadeUpRows(served)...) {
@@ -186,7 +187,7 @@ func readDocument(t *testing.T, mux http.Handler, path string) map[string]map[st
 func TestTheInternalCallsStandInTheirOwnDocumentAlone(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+	served := app.MountForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
 	const document = core.InternalPrefix + "/openapi"
 	programs := map[string][]string{}
 	for path, operations := range readDocument(t, mux, document) {

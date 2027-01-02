@@ -44,14 +44,14 @@ func (h *Routes) ListThreadsV2(w http.ResponseWriter, r *http.Request, key strin
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	rows, err := finishedV2(r.Context(), listed.Shown, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
+	rows, err := h.finishedV2(r.Context(), caller.Actor, listed.Shown, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
 	items := make([]AskThreadV2, len(rows))
 	for index, row := range rows {
-		items[index] = AskThreadV2{AskV2: row, LastActivityAt: listed.Selected.Positions[index].Activity()}
+		items[index] = AskThreadV2{AskV2: row, LastActivityAt: listed.Positions[index].Activity()}
 	}
-	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, listed.Selected.Total, query.PageQuery))
+	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, listed.Total, query.PageQuery))
 }
