@@ -2628,8 +2628,10 @@ test("dispatch proxy --help says what the proxy does and how a tool calls it", a
     "DISPATCH_PROXY_SOCKET",
     "GET /api/...",
     "GET /metrics",
+    "POST /api/v2/issues/<key>/comments",
     "Idempotency-Key",
     "--unix-socket",
+    "http://dispatch/api/v2/issues",
     "AF_UNIX",
   ]) {
     expect(stdout, word).toContain(word);

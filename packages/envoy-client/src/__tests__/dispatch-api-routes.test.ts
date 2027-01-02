@@ -58,6 +58,12 @@ const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/markdown/file-round-trip",
 ]);
 
+const UNSENT_V2_WRITES: ReadonlySet<string> = new Set([
+  "POST /api/v2/artifacts/{id}/approval-requests",
+  "POST /api/v2/delivery-rank",
+  "POST /api/v2/projects/{key}/delivery-rank",
+]);
+
 const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/issues": "POST /api/v2/issues",
   "PATCH /api/v1/issues/{key}": "PATCH /api/v2/issues/{key}",
@@ -123,7 +129,7 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
   expect([...reached, ...unsent, ...Object.keys(SUCCEEDED_ON_V2)].sort()).toEqual(
     WRITE_ROUTES.filter((row) => !row.commands.includes("config"))
       .map((row) => `${row.method} ${row.pattern}`)
-      .filter((row) => !OLDER_FORMS.has(row))
+      .filter((row) => !OLDER_FORMS.has(row) && !UNSENT_V2_WRITES.has(row))
       .sort()
   );
 });
@@ -135,7 +141,7 @@ test("a change of an ask's state offers both commands that make one", () => {
   ]);
 });
 
-test("a write of a document names one command under /api/v1 and /api/v2", () => {
+test("a write names the same commands under /api/v1 and /api/v2", () => {
   for (const [method, old, moved] of [
     ["POST", "/api/v1/artifacts/doc-1/asks", "/api/v2/artifacts/doc-1/asks"],
     ["POST", "/api/v1/artifacts/doc-1/comments", "/api/v2/artifacts/doc-1/comments"],
@@ -150,6 +156,13 @@ test("a write of a document names one command under /api/v1 and /api/v2", () => 
     ["POST", "/api/v1/artifacts/doc-1/restores", "/api/v2/artifacts/doc-1/restores"],
     ["POST", "/api/v1/markdown/round-trip", "/api/v2/markdown-round-trips"],
     ["POST", "/api/v1/markdown/file-round-trip", "/api/v2/markdown-file-round-trips"],
+    [
+      "POST",
+      "/api/v1/artifacts/doc-1/approval-requests",
+      "/api/v2/artifacts/doc-1/approval-requests",
+    ],
+    ["POST", "/api/v1/delivery-rank", "/api/v2/delivery-rank"],
+    ["POST", "/api/v1/projects/CORE/delivery-rank", "/api/v2/projects/CORE/delivery-rank"],
   ] as const) {
     const commands = writeRoute(method, old)?.commands;
     expect(commands).toBeDefined();

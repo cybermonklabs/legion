@@ -791,6 +791,11 @@ Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; inval
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built with the Go
 tag `testhooks`, serves, keep their `/api/v1` rules the same way.
 
+`dispatch api` sends the header `Prefer: handling=strict` with every write.
+It asks Dispatch to refuse a body that has a member the route does not declare, such as a misspelled name.
+Where the answer does not say `Preference-Applied: handling=strict`, Dispatch did not check the body and ignored such a member.
+The command then says so in one line on standard error.
+
 `/api/v1` is deprecated. An answer of its routes
 carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route that
 answers for it (or `GET /api/v2`). Its routes go one by one, and a request under `/api/v1` that no

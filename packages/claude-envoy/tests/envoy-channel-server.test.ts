@@ -260,7 +260,7 @@ it("a cut comment's card keeps the part its frame carried and the note, and a de
   expect(cut).toContain("type: comment.created")
   expect(cut).toContain("body: The first paragraph.")
   expect(cut).toContain(
-    "the body is its first part only; read it whole with GET /api/v1/comments/22222222-2222-4222-8222-222222222222",
+    "the body is its first part only; read it whole with GET /api/v2/comments/22222222-2222-4222-8222-222222222222",
   )
   expect(deleted).toContain("type: comment.deleted")
   expect(deleted).toContain('deleted_at: "2026-11-03T00:00:00Z"')
@@ -1594,7 +1594,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
 }
 
 const WHOLE = "The whole stored body, past the cut."
-const CUT_NOTE = `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${FIRST_SEND}`
+const CUT_NOTE = `body_note: the body is its first part only; read it whole with GET /api/v2/messages/${FIRST_SEND}`
 const EDITED_AT = "2026-09-30T01:00:00Z"
 
 const CUT_READS = [

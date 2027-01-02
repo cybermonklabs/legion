@@ -806,7 +806,7 @@ describe("reading pictures", () => {
     expect(result.text).toBe(
       "big.png is 5,242,881 bytes, over the 3,750,000 bytes (5 MB of base64) a model is shown, so " +
         "dispatch doc-read cannot show this uploaded image/png picture (version 1). " +
-        "GET /api/v1/artifacts/pic-2/versions/1 serves its bytes."
+        "GET /api/v2/artifacts/pic-2/versions/1 serves its bytes."
     );
     expect(server.requests).toEqual([`/api/v1/agents/${session}/artifacts/big-png`]);
   });

@@ -10357,7 +10357,7 @@ describe("executeDispatchTool", () => {
     expect(result).toEqual({
       text:
         "chart.png is an uploaded image/png file (version 1, 6 bytes) that is not UTF-8 text, so " +
-        "dispatch doc-read cannot show it. GET /api/v1/artifacts/image-8/versions/1 serves its bytes.",
+        "dispatch doc-read cannot show it. GET /api/v2/artifacts/image-8/versions/1 serves its bytes.",
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
@@ -25276,10 +25276,10 @@ test("dispatch read --history of a full page ends with the route that reads the 
   expect(full.slice(-3)).toEqual([
     `${editedAt(page - 1)} · session session-42`,
     "Body: text 1",
-    `This is the newest page, and a page holds ${page} rows: GET /api/v1/comments/${correctedComment}/history?before=${editedAt(page - 1)} reads any older rows.`,
+    `This is the newest page, and a page holds ${page} rows: GET /api/v2/comments/${correctedComment}/corrections?offset=${page} reads any older rows.`,
   ]);
   expect((await read("message", correctedMessage, page)).at(-1)).toBe(
-    `This is the newest page, and a page holds ${page} rows: GET /api/v1/messages/${correctedMessage}/history?before=${editedAt(page - 1)} reads any older rows.`
+    `This is the newest page, and a page holds ${page} rows: GET /api/v2/messages/${correctedMessage}/corrections?offset=${page} reads any older rows.`
   );
 
   const short = await read("comment", correctedComment, page - 1);

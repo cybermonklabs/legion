@@ -199,7 +199,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
     const omitted = renderInbound(envelopeOf(omittedEvent), SESSION);
     expect(omitted.cutItem).toEqual(ITEM);
     expect(omitted.content).toContain(
-      `this event carries no body: it was too large for the bus; read it whole with GET /api/v1/comments/${COMMENT_ID}`
+      `this event carries no body: it was too large for the bus; read it whole with GET /api/v2/comments/${COMMENT_ID}`
     );
 
     const body = await wholeCarriedBody(client, ITEM, SESSION);
@@ -219,7 +219,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
     const kept = renderInbound(envelopeOf(cutEvent), SESSION, undefined, undefined);
     expect(kept.content).toContain(`body: ${CARRIED_BODY}`);
     expect(kept.content).toContain(
-      `the body is its first part only; read it whole with GET /api/v1/comments/${COMMENT_ID}`
+      `the body is its first part only; read it whole with GET /api/v2/comments/${COMMENT_ID}`
     );
 
     const rode = renderInbound(envelopeOf(wholeEvent), SESSION);
