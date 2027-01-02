@@ -1,0 +1,10 @@
+Fault: the notice of a closed child's late failure is also published to the project's controller, a copy beside the parent's architect
+Expect: was published as .*want one publish to the architect of .*the parent that owns its remedy
+diff --git a/packages/daemon/internal/daemon/closed_child_notice_composition.go b/packages/daemon/internal/daemon/closed_child_notice_composition.go
+index 4e2ad40d5f0..50f6426a035 100644
+--- a/packages/daemon/internal/daemon/closed_child_notice_composition.go
++++ b/packages/daemon/internal/daemon/closed_child_notice_composition.go
+@@ -114,2 +114,3 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
+ 		r.noticePublished(row, queued.Notice, nil, owner)
++		_, _ = r.notices.Publish(ctx, notify.RoleTopicPrefix+string(claim.ControllerToken(r.project)), row.FirstPublish.Message, notice, row.FirstPublish.DedupeKey)
+ 	}
