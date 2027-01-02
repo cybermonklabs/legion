@@ -889,7 +889,7 @@ func (w *window) alsoUnread(q int, fact string) []lowerRead {
 		return nil
 	}
 	if fact == queueFactName(w.prs[q].Number) {
-		if w.refusedOutsideQueue(q) {
+		if w.queueAlone(q) {
 			return nil
 		}
 	} else if fact != w.botUnread(q) && fact != w.readiness[q].Unread && fact != w.unreadLayer[q].Unread {

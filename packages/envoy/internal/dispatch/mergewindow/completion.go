@@ -1509,6 +1509,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			var held, named [maxCompletionWorlds][]int
 			var asks [maxCompletionWorlds]map[string]int
 			var unreadIn [maxCompletionWorlds][]string
+			var waiting []judgement
 			var first judgement
 			agree := len(worlds) > 0
 			for k, world := range worlds {
@@ -1519,6 +1520,9 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 					asks[k] = verdict.asked
 					unreadIn[k] = verdict.unread.names
 					classes[k] = completionClass(verdict.kind)
+					if verdict.kind == NotJudged {
+						waiting = append(waiting, verdict)
+					}
 					if k == 0 {
 						first = verdict
 						if first.kind == Queued {
@@ -1532,7 +1536,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			}
 			namedInAWorld := func(name string) bool {
 				for k := range worlds {
-					if classes[k] < 0 || slices.Contains(unreadIn[k], name) {
+					if classes[k] < 0 || classes[k] == NotJudged && slices.Contains(unreadIn[k], name) {
 						return true
 					}
 				}
@@ -1549,8 +1553,9 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 					asked = w.replayAsked(x, i, inputs, worlds, unread, held[:len(worlds)], named[:len(worlds)])
 				}
 				// A fact the replay did not try stays named where a world it tried still waits on
-				// it, and where it tried nothing at all (more inputs than maxCompletionFacts).
-				asked = w.keepUntried(original, inputs, namedInAWorld, &unread, asked)
+				// it, also where only such a world notes it, and where it tried nothing at all (more
+				// inputs than maxCompletionFacts).
+				asked = w.keepUntried(append([]judgement{original}, waiting...), inputs, namedInAWorld, &unread, asked)
 				slices.SortFunc(unread.names, compareFacts)
 				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: asked,
 					peerReadOnly:     w.samePeerReads(i, original, unread, inputs),
@@ -1577,7 +1582,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			first.asked = w.mergeOwnAsked(first.asked, original.asked)
 			if first.kind == NotJudged {
 				unread := first.unread.clone()
-				first.asked = w.keepUntried(original, inputs, namedInAWorld, &unread, first.asked)
+				first.asked = w.keepUntried(append([]judgement{original}, waiting...), inputs, namedInAWorld, &unread, first.asked)
 				if deciding := w.decidingReplayFacts(inputs, worlds, differ); len(deciding.names) > 0 {
 					first.asked = mergeAsked(first.asked, w.replayAsked(x, i, inputs, worlds, deciding, held[:len(worlds)], named[:len(worlds)]))
 					unread.merge(deciding)
@@ -1641,14 +1646,16 @@ func sameCompletionWait(a, b judgement, exact bool) bool {
 	}
 }
 
-func (w *window) keepUntried(original judgement, inputs []replayFact, named func(string) bool, unread *facts, asked map[string]int) map[string]int {
-	for _, name := range original.unread.names {
-		number, possible := original.asked[name]
-		if q := w.byNumber(number); possible && q >= 0 && w.untried(q, name) && named(name) &&
-			!slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.name == name }) {
-			asked = recordAsked(asked, number, name)
-			note := original.unread.notes[name]
-			unread.add(name, note.cause, note.pull)
+func (w *window) keepUntried(from []judgement, inputs []replayFact, named func(string) bool, unread *facts, asked map[string]int) map[string]int {
+	for _, j := range from {
+		for _, name := range j.unread.names {
+			number, possible := j.asked[name]
+			if q := w.byNumber(number); possible && q >= 0 && w.untried(q, name) && named(name) &&
+				!slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.name == name }) {
+				asked = recordAsked(asked, number, name)
+				note := j.unread.notes[name]
+				unread.add(name, note.cause, note.pull)
+			}
 		}
 	}
 	return asked
