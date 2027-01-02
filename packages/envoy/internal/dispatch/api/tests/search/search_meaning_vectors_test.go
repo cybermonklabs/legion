@@ -72,7 +72,7 @@ func graphs(t testing.TB, database *store.Store) {
 	}
 }
 
-func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, project string) (explaintest.Statement, []string) {
+func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKind, project string) (explaintest.Statement, []string) {
 	t.Helper()
 	q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{arm}, nil,
 		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity())
@@ -111,7 +111,7 @@ func runMeaningItem(t *testing.T, database *store.Store, item explaintest.Statem
 
 func residentProjects(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool, nil)
+	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("read the meaning vector graphs: %v", err)
 	}

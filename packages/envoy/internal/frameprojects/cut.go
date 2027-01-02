@@ -17,10 +17,6 @@ import (
 )
 
 // Reader is who a message is cut for. What names a session of Replaced counts as naming the reader.
-//
-// SourceProjects are what WithoutListenerFields returned when the text was stored without them, and none where
-// the text still holds them or where nobody knows them. A reader who sees them all sees each result of a check
-// and each changed reference of the text that does not say its project.
 type Reader struct {
 	Session           string
 	Replaced          []string
@@ -30,17 +26,12 @@ type Reader struct {
 	SeesCutReferences func() bool
 	SeesResult        func(project string) bool
 	KeepsUnsourced    bool
-	SourceProjects    []string
 
 	seesListed      func(session string) bool
 	readsDeliveryOf func(target, session string) bool
 }
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
-
-func (r Reader) seesSources(sees func(project string) bool) bool {
-	return len(r.SourceProjects) > 0 && !slices.ContainsFunc(r.SourceProjects, func(project string) bool { return !sees(project) })
-}
 
 // Is reports whether what names session names r.
 func (r Reader) Is(session string) bool {
@@ -109,6 +100,10 @@ var followerEventTypes = []string{
 	subscriptionRemoveRequested, "subscription.removed",
 }
 
+func (t Text) allowsSources(sees func(project string) bool) bool {
+	return len(t.SourceProjects) > 0 && !slices.ContainsFunc(t.SourceProjects, func(project string) bool { return !sees(project) })
+}
+
 // Cut returns the message without what its Dispatch event holds that the reader may not see, and
 // the text itself where there is nothing to cut.
 //
@@ -142,7 +137,7 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	originalBody := payload["body"]
 	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(event["payload"], payload, reader.Sees,
 		reader.SeesUnknownQuote, reader.SeesCutReferences, func(contracts.DispatchReference) bool {
-			return reader.seesSources(reader.Sees) || reader.seesUnplaced()
+			return t.allowsSources(reader.Sees) || reader.seesUnplaced()
 		})
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
@@ -157,7 +152,7 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 		if sees == nil {
 			sees, keepsUnsourced = reader.Sees, true
 		}
-		if resultsHidden, err = contracts.HideDispatchCheckResults(payload, sees, keepsUnsourced || reader.seesSources(sees)); err != nil {
+		if resultsHidden, err = contracts.HideDispatchCheckResults(payload, sees, keepsUnsourced || t.allowsSources(sees)); err != nil {
 			return nil, ErrDispatchProjectUnread
 		}
 	}
@@ -427,12 +422,7 @@ func (r Reader) hideHolders(payload map[string]json.RawMessage, member string, o
 		delete(payload, member)
 		return true, nil
 	}
-	for _, holder := range holders {
-		if hidden(holder) {
-			holder["session"] = json.RawMessage(blankSession)
-		}
-	}
-	payload[member], _ = json.Marshal(holders)
+	payload[member], _ = json.Marshal(slices.DeleteFunc(holders, hidden))
 	return true, nil
 }
 
