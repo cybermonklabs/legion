@@ -1,0 +1,335 @@
+package verification
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+const (
+	groupOne   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
+	groupTwo   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2"
+	groupThree = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3"
+	mainHead   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+// queued is one entry of a read of the merge queue, as the merge window stores it in
+// merge_window_queues.entries.
+type queued struct {
+	Number   int    `json:"number,omitempty"`
+	Head     string `json:"head,omitempty"`
+	Group    string `json:"group,omitempty"`
+	Position int    `json:"position,omitempty"`
+	State    string `json:"state,omitempty"`
+}
+
+// groupMarks is a database with the migrations applied and no writer: each test writes the merge
+// window's and the delivery read's rows itself, as they write them, and reads what the triggers
+// stored.
+type groupMarks struct {
+	t  *testing.T
+	db *store.Store
+}
+
+func newGroupMarks(t *testing.T) *groupMarks {
+	t.Helper()
+	t.Parallel()
+	return &groupMarks{t: t, db: storetest.Open(t)}
+}
+
+func (g *groupMarks) exec(query string, args ...any) {
+	g.t.Helper()
+	if _, err := g.db.Pool.Exec(g.t.Context(), query, args...); err != nil {
+		g.t.Fatalf("%s: %v", strings.Join(strings.Fields(query), " "), err)
+	}
+}
+
+func (g *groupMarks) count(query string, args ...any) int {
+	g.t.Helper()
+	var n int
+	if err := g.db.Pool.QueryRow(g.t.Context(), query, args...).Scan(&n); err != nil {
+		g.t.Fatalf("%s: %v", strings.Join(strings.Fields(query), " "), err)
+	}
+	return n
+}
+
+// recordGroup stores a live merge group commit as a merge_group event or a queue read records it.
+func (g *groupMarks) recordGroup(head string) {
+	g.t.Helper()
+	g.exec(`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, '', $3)
+		on conflict (repo, head_sha) do update set received_at = now()`, wRepo, head, mainHead)
+}
+
+// destroyGroup ends a group as a destroyed event or a queue read that no longer lists it ends it.
+func (g *groupMarks) destroyGroup(head string) {
+	g.t.Helper()
+	g.exec(`update merge_window_merge_groups set destroyed_at = now() where repo = $1 and head_sha = $2`, wRepo, head)
+}
+
+// readQueue stores a read of the merge queue as the window's recordWindowQueue stores it.
+func (g *groupMarks) readQueue(entries ...queued) {
+	g.t.Helper()
+	body, err := json.Marshal(entries)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.exec(`insert into merge_window_queues (repo, read_at, entries) values ($1, clock_timestamp(), $2::jsonb)
+		on conflict (repo) do update set read_at = excluded.read_at, entries = excluded.entries`, wRepo, string(body))
+}
+
+// moveHead stores head as number's head, as the delivery read stores a synchronize.
+func (g *groupMarks) moveHead(number int, head string) {
+	g.t.Helper()
+	tag, err := g.db.Pool.Exec(g.t.Context(), `update pull_request_heads set head_sha = $3 where lower(repo) = lower($1) and number = $2`,
+		wRepo, number, head)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if tag.RowsAffected() == 0 {
+		g.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+			values ($1, $2, $3, 'feature', 'main', 'open')`, wRepo, number, head)
+	}
+}
+
+// members answers the pull requests a group is bound to, in queue order, as "#number@head".
+func (g *groupMarks) members(head string) []string {
+	g.t.Helper()
+	rows, err := g.db.Pool.Query(g.t.Context(), `
+		select '#' || number || '@' || member_head from verification_group_members
+		where repo = $1 and head_sha = $2 order by position, number`, wRepo, head)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var member string
+		if err := rows.Scan(&member); err != nil {
+			g.t.Fatal(err)
+		}
+		out = append(out, member)
+	}
+	if err := rows.Err(); err != nil {
+		g.t.Fatal(err)
+	}
+	return out
+}
+
+// mark answers the mark number of a group's owed row, 0 where none is kept.
+func (g *groupMarks) mark(head string) int64 {
+	g.t.Helper()
+	var mark int64
+	err := g.db.Pool.QueryRow(g.t.Context(), `select coalesce((select mark from verification_owed_groups where repo = $1 and head_sha = $2), 0)`,
+		wRepo, head).Scan(&mark)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return mark
+}
+
+func (g *groupMarks) clearMarks() { g.t.Helper(); g.exec(`delete from verification_owed_groups`) }
+
+func member(number int, head string) string { return fmt.Sprintf("#%d@%s", number, head) }
+
+func wantMembers(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("members = %v, want %v", got, want)
+	}
+}
+
+// A read of the merge queue binds each recorded group it lists to the entries up to the group's
+// last one, at the heads it lists, and marks each live group owed. A group that the window records
+// later binds from the last stored read where that read lists it.
+func TestAQueueReadBindsEachRecordedGroupToTheEntriesUpToItsLastOne(t *testing.T) {
+	g := newGroupMarks(t)
+	g.recordGroup(groupOne)
+	g.readQueue(
+		queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"},
+		queued{Number: 8, Head: head2, Group: groupOne, Position: 2, State: "QUEUED"},
+		queued{Number: 9, Head: head3, Group: groupTwo, Position: 3, State: "QUEUED"},
+	)
+	wantMembers(t, g.members(groupOne), member(7, head1), member(8, head2))
+	wantMembers(t, g.members(groupTwo))
+	if g.mark(groupOne) == 0 {
+		t.Fatal("the queue read left the live group unmarked")
+	}
+	if g.mark(groupTwo) != 0 {
+		t.Fatal("a group the window does not record was marked")
+	}
+
+	g.recordGroup(groupTwo)
+	wantMembers(t, g.members(groupTwo), member(7, head1), member(8, head2), member(9, head3))
+	if g.mark(groupTwo) == 0 {
+		t.Fatal("the recorded group was left unmarked")
+	}
+}
+
+// A group's members are fixed at the first read that binds it: a later read that lists another head
+// for a member changes nothing bound, and it marks the group again with a new mark.
+func TestALaterQueueReadKeepsTheHeadsAGroupWasBoundAt(t *testing.T) {
+	g := newGroupMarks(t)
+	g.recordGroup(groupOne)
+	g.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
+	first := g.mark(groupOne)
+	g.readQueue(queued{Number: 7, Head: head2, Group: groupOne, Position: 1, State: "QUEUED"})
+	wantMembers(t, g.members(groupOne), member(7, head1))
+	if again := g.mark(groupOne); again == 0 || again == first {
+		t.Fatalf("mark after a changed read = %d, want a new mark after %d", again, first)
+	}
+}
+
+// A read equal to the last one stored marks nothing, so a reconcile pass that finds the queue as it
+// was does not decide every group again.
+func TestAQueueReadEqualToTheLastOneMarksNothing(t *testing.T) {
+	g := newGroupMarks(t)
+	g.recordGroup(groupOne)
+	entries := []queued{{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"}}
+	g.readQueue(entries...)
+	g.clearMarks()
+	g.readQueue(entries...)
+	if g.mark(groupOne) != 0 {
+		t.Fatal("an unchanged queue read marked the group")
+	}
+	g.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "AWAITING_CHECKS"})
+	if g.mark(groupOne) == 0 {
+		t.Fatal("a changed queue read left the group unmarked")
+	}
+}
+
+// A group stays unbound while an entry up to its last one names no pull request or head, and a
+// later read that names them binds it.
+func TestAGroupStaysUnboundWhileAnEntryBeforeItNamesNoHead(t *testing.T) {
+	g := newGroupMarks(t)
+	g.recordGroup(groupOne)
+	g.readQueue(
+		queued{Number: 7, Group: groupOne, Position: 1, State: "QUEUED"},
+		queued{Number: 8, Head: head2, Group: groupOne, Position: 2, State: "QUEUED"},
+	)
+	wantMembers(t, g.members(groupOne))
+	g.readQueue(
+		queued{Head: head1, Group: groupOne, Position: 1, State: "QUEUED"},
+		queued{Number: 8, Head: head2, Group: groupOne, Position: 2, State: "QUEUED"},
+	)
+	wantMembers(t, g.members(groupOne))
+	g.readQueue(
+		queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"},
+		queued{Number: 8, Head: head2, Group: groupOne, Position: 2, State: "QUEUED"},
+	)
+	wantMembers(t, g.members(groupOne), member(7, head1), member(8, head2))
+}
+
+// Queue order is GitHub's position where the read has one, whatever the order of the stored array.
+func TestAGroupsMembersFollowTheQueuePositions(t *testing.T) {
+	g := newGroupMarks(t)
+	g.recordGroup(groupOne)
+	g.readQueue(
+		queued{Number: 9, Head: head3, Position: 3, State: "QUEUED"},
+		queued{Number: 8, Head: head2, Group: groupOne, Position: 2, State: "QUEUED"},
+		queued{Number: 7, Head: head1, Position: 1, State: "QUEUED"},
+	)
+	wantMembers(t, g.members(groupOne), member(7, head1), member(8, head2))
+}
+
+// A destroyed group ends its mark and keeps no new one; a group the window's retention deletes takes
+// its members and decisions with it.
+func TestADestroyedGroupEndsItsMarkAndADeletedOneItsRows(t *testing.T) {
+	g := newGroupMarks(t)
+	g.recordGroup(groupOne)
+	g.recordGroup(groupTwo)
+	g.readQueue(
+		queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"},
+		queued{Number: 8, Head: head2, Group: groupTwo, Position: 2, State: "QUEUED"},
+	)
+	g.destroyGroup(groupOne)
+	if g.mark(groupOne) != 0 {
+		t.Fatal("the destroyed group kept its mark")
+	}
+	if g.mark(groupTwo) == 0 {
+		t.Fatal("destroying one group ended another's mark")
+	}
+	g.readQueue(queued{Number: 8, Head: head2, Group: groupTwo, Position: 1, State: "QUEUED"})
+	if g.mark(groupOne) != 0 {
+		t.Fatal("a queue read marked a destroyed group")
+	}
+	g.moveHead(7, head3)
+	if g.mark(groupOne) != 0 {
+		t.Fatal("a member's new head marked a destroyed group")
+	}
+	g.exec(`insert into verification_group_decisions (repo, head_sha, pass, members, missing) values ($1, $2, true, '[]', '[]')`, wRepo, groupOne)
+	g.exec(`delete from merge_window_merge_groups where repo = $1 and head_sha = $2`, wRepo, groupOne)
+	for _, table := range []string{"verification_owed_groups", "verification_group_members", "verification_group_decisions"} {
+		if n := g.count(`select count(*) from `+table+` where repo = $1 and head_sha = $2`, wRepo, groupOne); n != 0 {
+			t.Fatalf("%s keeps %d rows of the deleted group", table, n)
+		}
+	}
+	wantMembers(t, g.members(groupTwo), member(7, head1), member(8, head2))
+}
+
+// A member's new head marks each live group that holds it; a pull request no live group holds marks
+// none.
+func TestAMembersNewHeadMarksTheLiveGroupsThatHoldIt(t *testing.T) {
+	g := newGroupMarks(t)
+	g.moveHead(7, head1)
+	g.moveHead(9, head3)
+	g.recordGroup(groupOne)
+	g.recordGroup(groupTwo)
+	g.readQueue(
+		queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"},
+		queued{Number: 8, Head: head2, Group: groupTwo, Position: 2, State: "QUEUED"},
+	)
+	g.clearMarks()
+	g.moveHead(9, head1)
+	if g.mark(groupOne) != 0 || g.mark(groupTwo) != 0 {
+		t.Fatal("a pull request outside every group marked a group")
+	}
+	g.moveHead(8, head2)
+	if g.mark(groupOne) != 0 || g.mark(groupTwo) == 0 {
+		t.Fatalf("a first head row of #8 marked groups one %d and two %d, want two alone", g.mark(groupOne), g.mark(groupTwo))
+	}
+	g.clearMarks()
+	g.moveHead(7, head1)
+	if g.mark(groupOne) != 0 {
+		t.Fatal("an unchanged head marked the group")
+	}
+	g.moveHead(7, head3)
+	if g.mark(groupOne) == 0 || g.mark(groupTwo) == 0 {
+		t.Fatalf("#7's new head marked groups one %d and two %d, want both", g.mark(groupOne), g.mark(groupTwo))
+	}
+}
+
+// Each mark wakes the writer on its channel.
+func TestAGroupMarkWakesTheWriter(t *testing.T) {
+	g := newGroupMarks(t)
+	ctx, cancel := context.WithTimeout(g.t.Context(), 30*time.Second)
+	defer cancel()
+	conn, err := g.db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `listen `+OwedChannel); err != nil {
+		t.Fatal(err)
+	}
+	g.recordGroup(groupThree)
+	wait, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	note, err := conn.Conn().WaitForNotification(wait)
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("the group's mark sent no notification")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if note.Channel != OwedChannel {
+		t.Fatalf("notification on %q, want %q", note.Channel, OwedChannel)
+	}
+}

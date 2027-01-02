@@ -13,21 +13,7 @@ set local lock_timeout = '3s';
 
 create function public.verification_owe_group_on_merge_window_merge_groups() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-  repository text;
 begin
-  if tg_op = 'DELETE' then
-    delete from public.verification_owed_groups o using changed c where o.repo = c.repo and o.head_sha = c.head_sha;
-    delete from public.verification_group_members b using changed c where b.repo = c.repo and b.head_sha = c.head_sha;
-    delete from public.verification_group_decisions d using changed c where d.repo = c.repo and d.head_sha = c.head_sha;
-    return null;
-  end if;
-  delete from public.verification_owed_groups o using changed c
-   where o.repo = c.repo and o.head_sha = c.head_sha and c.destroyed_at is not null;
-  for repository in select distinct c.repo from changed c where c.destroyed_at is null loop
-    perform public.verification_bind_groups(repository, (select q.entries from public.merge_window_queues q where q.repo = repository));
-    perform public.verification_owe_group(repository, array(select c.head_sha from changed c where c.repo = repository and c.destroyed_at is null));
-  end loop;
   return null;
 end
 $$;
