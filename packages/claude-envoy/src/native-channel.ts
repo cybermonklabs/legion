@@ -165,7 +165,7 @@ export interface NativeChannel {
   wasNative(session: string): boolean
   wasUnnamed(person: Pick<PersonIdentity, "id" | "attempt">): boolean
   untilEnded(identity: HandledIdentity): Promise<void> | undefined
-  registry(): SessionRegistry | undefined
+  registry(): NativeRegistry | undefined
   noPathYet(): LoggableError
   relay(): NativeRelayLink | undefined
   relayIsUp(connection: ChannelConnection, isUp: boolean): void
@@ -264,9 +264,9 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       listener: host.listener,
       wasNative: (other) => nativeSessions.has(other),
       clock,
-      began(topics, times) {
+      began(topics) {
         const came = topics.filter((topic) => !isWaiting(topic, "unfollow"))
-        if (came.length > 0) host.began(came, times)
+        if (came.length > 0) host.began(came)
       },
       ended(topics) {
         const left = topics.filter((topic) => !isWaiting(topic, "follow"))

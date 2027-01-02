@@ -994,9 +994,14 @@ describe("a person's unsubscribe on the native path", () => {
   describe("for a topic that the agent did not name", () => {
     const keptIn = (host: Host): readonly string[] =>
       FORMS.filter((topic) => followsIn(host.journal().rows)?.topics.includes(topic));
-    const lists = async ({ library }: StandInEnvoy, topics: readonly string[]) => {
+    const lists = async (
+      { library }: StandInEnvoy,
+      topics: readonly string[],
+      listSeq = AT.listSeq
+    ) => {
       const answered = library.changes.splice(0).map(({ id }) => id);
-      await library.save({ answered, list: { topics, leavesOut: [], at: AT } });
+      await library.save({ answered, list: { topics, leavesOut: [], at: { ...AT, listSeq } } });
+      await settle();
     };
     const subagentFollows = async (label: string, before?: (host: Host) => Promise<unknown>) => {
       const sessionDirectory = workDirectory();
@@ -1119,6 +1124,27 @@ describe("a person's unsubscribe on the native path", () => {
         expect(followsIn(rows)?.asked).toBeUndefined();
         const notice = removalNotice(Date.now() + row.offset);
         expect(await envoy.library.give("m-1", notice)).toBe("handled");
+        await settle();
+        expect(keptIn(host)).toEqual(row.kept);
+      })()
+    );
+
+    test.each([
+      { what: "leaves", unfollows: false, kept: FORMS },
+      { what: "ends, where the agent unsubscribed meanwhile,", unfollows: true, kept: [] },
+    ])("$what one that Envoy's list had lacked since the agent's ask", (row) =>
+      inRow(async () => {
+        const askedAt = Date.now() - MINUTE;
+        const { host, envoy } = await start(`lacked-${row.unfollows}`);
+        await host.follow(TOPIC);
+        await lists(envoy, FORMS, 1n);
+        await lists(envoy, [], 2n);
+        await host.follow(TEAM);
+        expect(keptIn(host)).toEqual([]);
+        if (row.unfollows) await host.unfollow(TOPIC);
+        await lists(envoy, [...FORMS, TEAM], 3n);
+        expect(keptIn(host)).toEqual(FORMS);
+        expect(await envoy.library.give("m-1", removalNotice(askedAt))).toBe("handled");
         await settle();
         expect(keptIn(host)).toEqual(row.kept);
       })()

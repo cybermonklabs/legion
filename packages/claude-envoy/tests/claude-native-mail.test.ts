@@ -391,7 +391,7 @@ async function refusesWhatItWasAsked({ envoy: { library } }: NativeRun): Promise
   })
 }
 
-const laterRemoval = (topics: readonly string[], askedAt: number): string =>
+const laterRemoval = (topics: string[], askedAt: number): string =>
   removalNotice(topics, askedAt)
     .replaceAll(REMOVAL, LATER_REMOVAL)
     .replaceAll("card-removal", "card-later-removal")

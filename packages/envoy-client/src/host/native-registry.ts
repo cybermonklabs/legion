@@ -2,11 +2,18 @@ import {
   normalizeSubscriptionTopic,
   parseRoleClaimKey,
   ROLE_TOPIC_PREFIX,
+  topicForms,
 } from "@legion/contracts";
 import { LoggableError } from "../errors";
 import { machineID } from "../machine";
 import type { NativeClock } from "../native/clock";
-import { type EnvoyClient, listenerRoleKey, type RoleInfo, UNNAMED_HOLDER } from "../transport";
+import {
+  type EnvoyClient,
+  expandSubscriptionTopics,
+  listenerRoleKey,
+  type RoleInfo,
+  UNNAMED_HOLDER,
+} from "../transport";
 import { isOwnSubject } from "./follows";
 import type { RecordView } from "./records";
 import { savedFollows } from "./saved-follows";
@@ -39,6 +46,7 @@ export interface NativeRegistryOptions {
 export interface NativeRegistry extends SessionRegistry {
   sync(view?: RecordView, knownTopics?: readonly string[]): Promise<void>;
   follow(topics: readonly string[], view?: RecordView): Promise<RegistrationAnswer>;
+  forgetAsks(named: readonly string[]): Promise<void>;
   roleAnswered(role: RoleName, isHeld: boolean): void;
   roles(): readonly RoleName[];
   claimUnderWay(role: string): string | undefined;
@@ -125,6 +133,17 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
         for (const topic of wanted) known?.add(topic);
       }
       return { ...interest(topics), subagentDirect: true };
+    },
+    async forgetAsks(named) {
+      const view = await options.view();
+      const { lastAskAt } = savedFollows(view);
+      const saved = followsIn(view);
+      const left = expandSubscriptionTopics(named).filter(
+        (topic) => lastAskAt.has(topic) && !topicForms(topic).some((form) => saved.has(form))
+      );
+      if (left.length > 0) {
+        await native.change(left.map((topic) => ({ topic, kind: "unfollow" })));
+      }
     },
     async unsubscribe(input) {
       if (input.sessionID !== sessionID) {

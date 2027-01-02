@@ -9562,7 +9562,8 @@ function installSessionWays(
     serverClock,
     sendNotice,
     within,
-    followNew,
+    topicTurns,
+    followOnly,
     dropFollow,
     drainingFollows,
     childTopicHeld,
@@ -13409,7 +13410,10 @@ function installEnvoyToolExecute(
           }
           const asked = topicTurns.askToUnfollow();
           const native = nativeOf(vars);
-          if (native !== undefined) await native.registry.sync();
+          if (native !== undefined) {
+            await native.registry.sync();
+            await native.registry.forgetAsks(named ?? []);
+          }
           const target = vars.sessionID;
           const inbox = legacyAgentSubject(target);
           const candidates =

@@ -173,7 +173,7 @@ function removalHost(
     now: () => clock.now,
     random: () => 0,
   };
-  const follow = (topic: string, at = 0): void => {
+  const follow = (topic: string, at = 1): void => {
     followed.add(topic);
     turns.follow([topic], at);
     records.push(followRecord([topic]));
@@ -608,7 +608,7 @@ describe("an unsubscribe request", () => {
         const askedAt = f.clock.now + offset;
         f.clock.now += 10 * MINUTE_MS;
         await removals.carryOut({ ...REQUEST, askedAt });
-        expect(savedFollows(viewOf(f.records)).state?.topics ?? []).toEqual(topics);
+        expect(savedFollows(viewOf(f.records)).state?.topics ?? []).toEqual([...topics]);
       }
     );
 
