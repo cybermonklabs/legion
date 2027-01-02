@@ -304,11 +304,11 @@ func (e *Engine) PlanBoundReopen(ctx context.Context, tx pgx.Tx, child *record.I
 		return nil, err
 	}
 	if child == nil {
-		if err := store.LockNativeTaskIssue(ctx, tx, fact.Key); err != nil {
-			return nil, err
-		}
 		latest, err := e.store.Issue(ctx, tx, fact.Key)
 		if err != nil {
+			return nil, err
+		}
+		if err := store.LockNativeTaskIssue(ctx, tx, fact.Key); err != nil {
 			return nil, err
 		}
 		if latest != nil {
