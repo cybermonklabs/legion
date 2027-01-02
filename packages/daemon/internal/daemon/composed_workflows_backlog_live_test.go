@@ -337,6 +337,9 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 	if !reflect.DeepEqual(&stop.locator, stoppedBinding.ProcessLocator) || stop.generation != stoppedBinding.ProcessGeneration {
 		t.Fatal("the stop request did not address the original launch's process locator and generation")
 	}
+	composedCapture(t, name+"-launcher-stop.json", map[string]any{
+		"locator": stop.locator, "generation": stop.generation, "binding_id": stoppedBinding.BindingID,
+	})
 	readEnd := func() store.SavedTaskLaunch {
 		t.Helper()
 		launch := readLaunch()
@@ -523,6 +526,9 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 	}
 	composedCapture(t, name+"-move-replay.json", map[string]any{"original_outbox": originalMove.id, "replayed_outbox": replayID, "launch": ended})
 	final := readWorkflow("after-backlog-replay")
+	if releaseSlot(final).ReleaseID != closed.ReleaseID {
+		t.Fatal("replaying the suspension changed the original grant's release")
+	}
 	if attempt := attemptOf(final, taken.Attempt); attempt.Current || attempt.Report != nil ||
 		len(attempt.Launches) != 1 || attempt.Launches[0].Number != ended.Launch || !attempt.Launches[0].Retired ||
 		attempt.Launches[0].ScopeEndedAt == nil || attempt.Launches[0].BindingID != ended.BindingID || attempt.Launches[0].Session != ended.Session {
