@@ -407,8 +407,8 @@ func TestACarryTakesItsWordsFromAPassItsWriterSees(t *testing.T) {
 func TestTheAdviceOnAnEditNamesNoGateOfAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	results := newHiddenResults(t, testserver.TestServerOptions{})
-	handler, owner := results.Rig.Handler, "/api/v1/issues/"+results.parent
-	document := apitest.ArtifactIDNamed(t, handler, owner+"/artifacts", "spec.md")
+	handler, artifacts := results.Rig.Handler, "/api/v2/artifacts?issue="+results.parent
+	document := apitest.ArtifactIDNamed(t, handler, artifacts, "spec.md")
 	apitest.SeedExec(t, results.Rig.Database, "rest a gate of HIDDEN's child on the parent's spec",
 		`insert into design_gates (issue, step, artifact_id, holds) values ($1, 'spec', $2, true)`, results.child, document)
 	for index, reader := range []struct {
@@ -416,8 +416,8 @@ func TestTheAdviceOnAnEditNamesNoGateOfAHiddenIssue(t *testing.T) {
 		names bool
 	}{{apitest.SightControl, true}, {apitest.SightOutsider, false}} {
 		apitest.ApproveVersion(t, handler, document, "alice", index+1)
-		answer := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
-			"name": "spec.md", "content": "Edited by " + reader.login + ".\n", "precondition": apitest.UploadBaseNamed(t, handler, owner+"/artifacts", "spec.md"),
+		answer := apitest.DispatchRequest(t, handler, http.MethodPost, artifacts, map[string]any{
+			"name": "spec.md", "content": "Edited by " + reader.login + ".\n", "precondition": apitest.UploadBaseNamed(t, handler, artifacts, "spec.md"),
 		}, reader.login)
 		apitest.RequireTaken(t, "edit the approved spec as "+reader.login, answer, http.StatusCreated)
 		if body := answer.Body.String(); !strings.Contains(body, `"superseded_approval"`) || strings.Contains(body, results.child) != reader.names {

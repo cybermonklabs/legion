@@ -193,7 +193,7 @@ func deletedDocumentState(t *testing.T, w *callerfixture.CallerWorld, mount call
 	if owner == "" {
 		return built, noDocument, nil
 	}
-	named, document := besideDocument(t, mount, built, apitest.DispatchRequest(t, w.Handler, http.MethodPost, owner+"/artifacts", map[string]string{
+	named, document := besideDocument(t, mount, built, apitest.DispatchRequest(t, w.Handler, http.MethodPost, apitest.ArtifactsOf(owner), map[string]string{
 		"name": "deleted-" + uuid.NewString()[:8] + ".md", "content": "# A document the run deletes\n\nIts one passage.\n",
 	}, "alice"))
 	testserver.AwaitSettled(t, w.Database, document.ID)
@@ -208,7 +208,7 @@ func fileState(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.C
 		return built, noDocument, nil
 	}
 	name := "file-" + uuid.NewString()[:8] + ".txt"
-	named, _ := besideDocument(t, mount, built, apitest.MultipartRequest(t, w.Handler, owner+"/artifacts", map[string]string{"name": name}, name, "text/plain", []byte("A file.\n"), "alice"))
+	named, _ := besideDocument(t, mount, built, apitest.MultipartRequest(t, w.Handler, apitest.ArtifactsOf(owner), map[string]string{"name": name}, name, "text/plain", []byte("A file.\n"), "alice"))
 	return named, "", nil
 }
 
@@ -251,7 +251,7 @@ func spoiledDocumentState(spoil func(t *testing.T, w *callerfixture.CallerWorld,
 		if owner == "" {
 			return built, noDocument, nil
 		}
-		named, document := besideDocument(t, mount, built, apitest.DispatchRequest(t, w.Handler, http.MethodPost, owner+"/artifacts", map[string]string{
+		named, document := besideDocument(t, mount, built, apitest.DispatchRequest(t, w.Handler, http.MethodPost, apitest.ArtifactsOf(owner), map[string]string{
 			"name": "spoiled-" + uuid.NewString()[:8] + ".md", "content": "# A document the run spoils\n\nIts one passage.\n",
 		}, "alice"))
 		testserver.AwaitSettled(t, w.Database, document.ID)

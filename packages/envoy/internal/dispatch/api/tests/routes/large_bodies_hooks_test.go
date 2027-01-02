@@ -243,7 +243,7 @@ func TestALargeBodyWaitsForRoomUnderV1(t *testing.T) {
 	}
 	form, formType := upload("notes.md")
 	keyedForm, keyedFormType := upload("plans.md")
-	artifacts := "/api/v1/issues/" + apitest.DecodeBody[model.Issue](t, created).Key + "/artifacts"
+	artifacts := "/api/v2/artifacts?issue=" + apitest.DecodeBody[model.Issue](t, created).Key
 	const issues, documents = `select count(*) from issues where title = $1`, `select count(*) from artifacts where name = $1`
 	for _, row := range []struct{ name, target, contentType, body, key, count, saved string }{
 		{"an issue", "/api/v1/issues", "application/json", issue("Kettle"), "", issues, "Kettle"},
@@ -371,7 +371,7 @@ func TestALargeBodyThatIsRefusedIsLogged(t *testing.T) {
 		most                                 int64
 		carries                              []string
 	}{
-		{"no room", "/api/v1/issues/" + issue + "/artifacts", contentType, form.String(), "", 0, []string{fmt.Sprintf(" bytes=%d", form.Len()), " waited=", " operation="}},
+		{"no room", "/api/v2/artifacts?issue=" + issue, contentType, form.String(), "", 0, []string{fmt.Sprintf(" bytes=%d", form.Len()), " waited=", " operation="}},
 		{"no room, under a key", "/api/v2/issues/" + issue + "/comments", "application/json", comment, uuid.NewString(), 0, []string{" bytes=", " waited=", " operation="}},
 		{"too many bytes", "/api/v2/issues/" + issue + "/comments", "application/json", comment, "", core.LargeBodyBytes, []string{" bytes=", " kept=0", " operation="}},
 		{"too many bytes after a part was kept", "/api/v2/issues/" + issue + "/comments", "application/json", fmt.Sprintf("%-*s", 8*core.LargeBodyBytes, comment), "", 3 * core.LargeBodyBytes, []string{" kept=", " operation="}},
@@ -477,7 +477,7 @@ func TestARefusedBodyIsNotKeptWhileItsRestArrives(t *testing.T) {
 		files, err = os.ReadDir(spool)
 		return 0, io.EOF
 	})
-	sending := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+apitest.DecodeBody[model.Issue](t, created).Key+"/artifacts", io.MultiReader(form, atTheEnd))
+	sending := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?issue="+apitest.DecodeBody[model.Issue](t, created).Key, io.MultiReader(form, atTheEnd))
 	sending.Header.Set("Content-Type", formType)
 	sending.Header.Set("X-Dispatch-User", "alice")
 	sending.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
@@ -496,7 +496,7 @@ func TestARefusedFormKeepsNoneOfItsFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused := core.RefusedBodyError{Refusal: core.ErrRequestBodiesBusy}
-	sending := httptest.NewRequest(http.MethodPost, "/api/v1/issues/ANY-1/artifacts", io.MultiReader(form, iotest.ErrReader(refused)))
+	sending := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?issue=ANY-1", io.MultiReader(form, iotest.ErrReader(refused)))
 	sending.Header.Set("Content-Type", formType)
 	var prepared documentkit.ArtifactUploadPreparation
 	documentkit.Of(served.Server).PrepareArtifactUpload(httptest.NewRecorder(), sending, &prepared, documentkit.ArtifactUploadMediaType(sending))
@@ -522,7 +522,7 @@ func TestLargeBodiesCountWhileTheyArriveAndWait(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create the issue: %d %s", created.Code, created.Body.String())
 	}
-	artifacts := "/api/v1/issues/" + apitest.DecodeBody[model.Issue](t, created).Key + "/artifacts"
+	artifacts := "/api/v2/artifacts?issue=" + apitest.DecodeBody[model.Issue](t, created).Key
 	const size = 4 * core.LargeBodyBytes
 	issue := func(title string) string {
 		return fmt.Sprintf("%-*s", size, `{"project":"`+project+`","title":"`+title+`"}`)

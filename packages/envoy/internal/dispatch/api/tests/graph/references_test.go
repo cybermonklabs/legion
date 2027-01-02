@@ -582,7 +582,7 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		":::check{#k1 serves=\"dispatch://"+parent.Key+"/spec#b-r1\"}\nIt serves the parent's requirement.\n:::\n\n"+
 			":::check{#k2 serves=\"dispatch://"+parent.Key+"/artifact/"+design.Slug+"#b-r2\"}\nIt serves the parent's second requirement.\n:::\n\n"+
 			"It rests on "+otherRef+"/comment/"+rested.ID+" here.\n")
-	testserver.EditIssueDocument(t, handler, parent.Key, design.Slug, []map[string]any{{"op": "retype", "block": "r2", "type": "callout"}})
+	testserver.EditIssueDocumentFrom(t, handler, parent.Key, design.Slug, "alice", apitest.UploadBase(t, handler, design.ID), []map[string]any{{"op": "retype", "block": "r2", "type": "callout"}})
 	var pointers int
 	var targetType string
 	if err := database.Pool.QueryRow(ctx, `

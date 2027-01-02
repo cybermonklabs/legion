@@ -91,7 +91,7 @@ func (r *StoreWriterRig) IssueReopenRestoring() apitest.StoreWriter {
 
 func (r *StoreWriterRig) DecisionKeep(t *testing.T, ctx context.Context) apitest.StoreWriter {
 	const name = "lock-steps-choices.md"
-	apitest.RequireAgentWrite(t, "upload the agent's decision", apitest.SessionRequest(t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+"/artifacts", map[string]any{
+	apitest.RequireAgentWrite(t, "upload the agent's decision", apitest.SessionRequest(t, r.Handler, http.MethodPost, "/api/v2/artifacts?issue="+r.Issue, map[string]any{
 		"name": name, "content": "::::decision{#d1}\nThe lock steps hold REST first.\n::::\n", "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
 	choices := apitest.ReadDecisionDocument(t, r.Database, r.Issue, model.ArtifactSlug(name))

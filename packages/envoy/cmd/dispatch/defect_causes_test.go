@@ -212,7 +212,7 @@ func (run *defectsRun) editSpec(what, find, with string) int {
 		"ops":     []map[string]any{{"op": "replace", "find": find, "with": with}},
 		"summary": what,
 	})
-	return run.writtenVersion(what, run.seed(what, http.MethodPost, "/api/v1/issues/"+run.issue+"/artifacts/spec/edits", body, asUser(dispatchTestLogin), http.StatusOK))
+	return run.writtenVersion(what, run.seed(what, http.MethodPost, "/api/v2/artifacts/"+run.specID+"/edits", body, asUser(dispatchTestLogin), http.StatusOK))
 }
 
 func requireDefectsServerBinary(t *testing.T, binary string) {
@@ -321,7 +321,7 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 		`{"selected":["REST"],"text":"Plain HTTP for now.","expected_edited_at":null}`, asUser("bob"), http.StatusOK)
 	held := map[string]string{ask: "the answered ask a1 of its spec"}
 	if base == "" {
-		run.seed("the agent's decision", http.MethodPost, "/api/v1/issues/"+run.issue+"/artifacts", censusBody(t, map[string]any{
+		run.seed("the agent's decision", http.MethodPost, "/api/v2/artifacts?issue="+run.issue, censusBody(t, map[string]any{
 			"name":    "choices.md",
 			"content": ":::decision{#d1 shaped=\"dispatch://" + run.issue + "/spec#b-r2\"}\nREST for every service this quarter.\n:::\n",
 			"actor":   map[string]any{"kind": "session", "id": defectsAgentSession},
@@ -375,7 +375,7 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 			defectsAskOpener, strings.Count(spec.Markdown, defectsAskOpener), spec.Token, err, spec.Markdown)
 	}
 	tie := run.writtenVersion("the write that ties the ask to the first requirement", run.seed("the write that ties the ask to the first requirement",
-		http.MethodPost, "/api/v1/issues/"+run.issue+"/artifacts", censusBody(t, map[string]any{
+		http.MethodPost, "/api/v2/artifacts?issue="+run.issue, censusBody(t, map[string]any{
 			"name":         "spec.md",
 			"content":      strings.Replace(spec.Markdown, defectsAskOpener, defectsAskOpener+` shaped="`+pointer+`"`, 1),
 			"summary":      "the answered ask shaped the first requirement",

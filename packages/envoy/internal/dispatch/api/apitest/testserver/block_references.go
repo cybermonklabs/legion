@@ -33,6 +33,12 @@ func EditSpec(t *testing.T, handler http.Handler, key string, ops []map[string]a
 	return EditIssueDocument(t, handler, key, "spec", ops)
 }
 
+// EditSpecFrom is EditSpec with the precondition that the caller read.
+func EditSpecFrom(t *testing.T, handler http.Handler, key string, precondition map[string]string, ops []map[string]any) model.Version {
+	t.Helper()
+	return EditIssueDocumentFrom(t, handler, key, "spec", "alice", precondition, ops)
+}
+
 func EditIssueDocument(t *testing.T, handler http.Handler, key, slug string, ops []map[string]any) model.Version {
 	t.Helper()
 	return EditIssueDocumentAs(t, handler, key, slug, "alice", ops)
@@ -40,9 +46,17 @@ func EditIssueDocument(t *testing.T, handler http.Handler, key, slug string, ops
 
 func EditIssueDocumentAs(t *testing.T, handler http.Handler, key, slug, login string, ops []map[string]any) model.Version {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts/"+slug+"/edits", map[string]any{
-		"ops": ops, "summary": "edit",
-	}, login)
+	return EditIssueDocumentFrom(t, handler, key, slug, login, nil, ops)
+}
+
+// EditIssueDocumentFrom is EditIssueDocumentAs with the precondition that the caller read.
+func EditIssueDocumentFrom(t *testing.T, handler http.Handler, key, slug, login string, precondition map[string]string, ops []map[string]any) model.Version {
+	t.Helper()
+	body := map[string]any{"ops": ops, "summary": "edit"}
+	if precondition != nil {
+		body["precondition"] = precondition
+	}
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+apitest.IssueDocumentID(t, handler, key, slug)+"/edits", body, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("edit %s of %s as %s: status=%d body=%s", slug, key, login, response.Code, response.Body.String())
 	}

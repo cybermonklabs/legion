@@ -796,7 +796,7 @@ func (p *memoryServer) tryUploadNamed(mode, issue, name, markdown string) (uploa
 		return uploadResult{}, fmt.Errorf("unknown upload mode %q", mode)
 	}
 	started := time.Now()
-	answer, err := p.trySend(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", contentType, body, http.Header{"Authorization": {"Bearer " + memoryTestToken}})
+	answer, err := p.trySend(http.MethodPost, "/api/v2/artifacts?issue="+issue, contentType, body, http.Header{"Authorization": {"Bearer " + memoryTestToken}})
 	if err != nil {
 		return uploadResult{}, err
 	}
@@ -814,24 +814,29 @@ func (p *memoryServer) tryUploadNamed(mode, issue, name, markdown string) (uploa
 }
 
 func (p *memoryServer) uploadBase(issue, name string) (map[string]string, error) {
-	answer, err := p.trySend(http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/"+name+"/text", "", nil,
+	answer, err := p.trySend(http.MethodGet, "/api/v2/artifacts?issue="+issue+"&slug="+name+"&include=text", "", nil,
 		http.Header{"Authorization": {"Bearer " + memoryTestToken}})
 	if err != nil {
 		return nil, err
 	}
-	if answer.status == http.StatusNotFound {
-		return nil, nil
-	}
 	if answer.status != http.StatusOK {
 		return nil, fmt.Errorf("read the document %q of %s: status %d body %.300s", name, issue, answer.status, answer.body)
 	}
-	var document struct {
-		Token string `json:"token"`
+	var listed struct {
+		Items []struct {
+			Token string `json:"token"`
+		} `json:"items"`
 	}
-	if err := json.Unmarshal(answer.body, &document); err != nil {
+	if err := json.Unmarshal(answer.body, &listed); err != nil {
 		return nil, fmt.Errorf("decode the document %q of %s: %w", name, issue, err)
 	}
-	return map[string]string{"document": document.Token}, nil
+	switch len(listed.Items) {
+	case 0:
+		return nil, nil
+	case 1:
+		return map[string]string{"document": listed.Items[0].Token}, nil
+	}
+	return nil, fmt.Errorf("%d documents of %s are named %q", len(listed.Items), issue, name)
 }
 
 func requireAnswered(t *testing.T, upload uploadResult) {

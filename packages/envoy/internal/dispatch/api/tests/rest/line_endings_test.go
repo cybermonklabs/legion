@@ -46,9 +46,9 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 				Artifact model.Artifact `json:"artifact"`
 			}
 			for _, content := range []string{"First.\n", document} {
-				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+key, map[string]any{
 					"name": "notes.md", "content": eol(content),
-					"precondition": apitest.UploadBaseNamed(t, handler, "/api/v1/issues/"+key+"/artifacts", "notes.md"),
+					"precondition": apitest.UploadBaseNamed(t, handler, "/api/v2/artifacts?issue="+key, "notes.md"),
 				}, "alice")
 				ok(t, response, "upload")
 				uploaded = apitest.DecodeBody[struct {

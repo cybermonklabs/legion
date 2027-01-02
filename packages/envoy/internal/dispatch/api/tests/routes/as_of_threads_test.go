@@ -129,7 +129,7 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 	askReply := world.Comment(t, map[string]any{"body": "An answer its author withdraws later: ocelot.", "ask_id": ask})
 	document := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
-	}](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+	}](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts?project="+project,
 		map[string]string{"name": "notes.md", "content": "# Notes\n\nThe notes.\n"}, "alice")).Artifact.ID
 	remark := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments",
 		map[string]any{"body": "A remark its author withdraws later: walrus."}, "alice")).ID

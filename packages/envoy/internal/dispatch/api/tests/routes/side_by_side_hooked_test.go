@@ -30,7 +30,7 @@ func TestTheSettleAfterAHookWaitsForTheHookedDocumentService(t *testing.T) {
 		t.Fatal("the settle of the world's database does not wait for the document service its hooks write through")
 	}
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "hooked.md", "content": "- [ ] a task\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {

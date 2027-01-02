@@ -59,7 +59,7 @@ func seedEveryKind(t *testing.T, f *testserver.SightFixture, login string) every
 	seeded := everyKind{rows: map[string]string{}, conversation: seedConversation(t, f, login)}
 	seeded.issue = apitest.CreatedIssue(t, "file HIDDEN's issue with every kind of row for "+login, f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.SightHidden, "title": "Every kind for " + login, "spec": "# Spec\n\nA passage.", "force": true})).Key
-	uploaded := writtenAs(t, handler, http.StatusCreated, http.MethodPost, "/api/v1/projects/"+apitest.SightHidden+"/artifacts",
+	uploaded := writtenAs(t, handler, http.StatusCreated, http.MethodPost, "/api/v2/artifacts?project="+apitest.SightHidden,
 		map[string]any{"name": "kinds-" + strings.ReplaceAll(login, "@", "-") + ".md", "content": "# Kinds\n\nA passage."}, "alice")
 	artifact, _ := uploaded["artifact"].(map[string]any)
 	seeded.document = writtenID(t, artifact)

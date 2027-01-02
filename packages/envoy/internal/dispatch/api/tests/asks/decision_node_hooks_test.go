@@ -187,7 +187,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	requireDecidedBy(t, database, "an index pass", d1, "alice")
 	requireDecidedBy(t, database, "an index pass", decisions.Address("u1"), "alice")
 
-	testserver.EditSpec(t, handler, issue.Key, []map[string]any{
+	testserver.EditSpecFrom(t, handler, issue.Key, apitest.UploadBase(t, handler, spec.Id), []map[string]any{
 		{"op": "retype", "block": "f1", "type": "decision", "attributes": map[string]any{"decided_by": "carol"}},
 		{"op": "insert", "after": "end", "markdown": "The spec grows.\n"},
 	})
@@ -208,7 +208,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	testserver.EditIssueDocument(t, handler, issue.Key, "editor-md", []map[string]any{{"op": "retype", "block": paragraph, "type": "decision", "attributes": map[string]any{"decided_by": "bob"}}})
 	requireDecidedBy(t, database, "the editor operation", editor.Address(paragraph), "alice")
 	apitest.RequireValue(t, database, editor.Address(paragraph), refs.ValueUncertainty, "")
-	testserver.EditIssueDocument(t, handler, issue.Key, "editor-md", []map[string]any{
+	testserver.EditIssueDocumentFrom(t, handler, issue.Key, "editor-md", "alice", apitest.UploadBase(t, handler, editor.Id), []map[string]any{
 		{"op": "retype", "block": paragraph, "type": "decision", "attributes": map[string]any{"decided_by": "carol"}},
 		{"op": "insert", "after": "end", "markdown": "More.\n"},
 	})

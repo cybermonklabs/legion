@@ -81,10 +81,10 @@ func AsOfUpload(t *testing.T, handler http.Handler, owner, name, content string)
 	if content != "" {
 		body["content"] = content
 	}
-	if base := UploadBaseNamed(t, handler, owner+"/artifacts", name); base != nil {
+	if base := UploadBaseNamed(t, handler, owner, name); base != nil {
 		body["precondition"] = base
 	}
-	return DecodeBody[UploadedArtifact](t, AsOfWrite(t, handler, http.MethodPost, owner+"/artifacts", body, "alice")).Artifact
+	return DecodeBody[UploadedArtifact](t, AsOfWrite(t, handler, http.MethodPost, ArtifactsOf(owner), body, "alice")).Artifact
 }
 
 func ReserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {

@@ -346,7 +346,7 @@ func (r *versionSizeRig) upload(t *testing.T, name, content, base string) (strin
 	if base != "" {
 		body["precondition"] = map[string]string{"document": base}
 	}
-	answer := r.process.call(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", jsonBody(t, body), http.StatusCreated)
+	answer := r.process.call(t, http.MethodPost, "/api/v2/artifacts?issue="+r.issue, jsonBody(t, body), http.StatusCreated)
 	var uploaded struct {
 		Artifact struct {
 			ID string `json:"id"`

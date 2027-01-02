@@ -655,15 +655,16 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe first version.\n")
 	notes := apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe second version.\n").Artifact
-	uploadFile := func(content string) model.Artifact {
+	uploadFile := func(content string, fields map[string]string) apitest.UploadedArtifact {
 		t.Helper()
-		response := apitest.MultipartRequest(t, handler, owner+"/artifacts", map[string]string{"name": "data.txt"}, "data.txt", "text/plain", []byte(content), "alice")
+		response := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, fields, "data.txt", "text/plain", []byte(content), "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("upload data.txt: status=%d body=%s", response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[apitest.UploadedArtifact](t, response).Artifact
+		return apitest.DecodeBody[apitest.UploadedArtifact](t, response)
 	}
-	data := uploadFile("The data as first sent.")
+	first := uploadFile("The data as first sent.", map[string]string{"name": "data.txt"})
+	data := first.Artifact
 	route := "GET /api/v1/artifacts/{id}/versions/{number}"
 	versions, files := "/api/v1/artifacts/"+notes.ID+"/versions/", "/api/v1/artifacts/"+data.ID+"/versions/"
 	type versionRead struct {
@@ -704,7 +705,8 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time())
 	apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe third version, made after the cut.\n")
-	uploadFile("The data as sent again after the cut.")
+	uploadFile("The data as sent again after the cut.",
+		map[string]string{"name": "data.txt", "precondition": apitest.EncodeUploadBase(t, apitest.VersionBase(t, first.Version))})
 	testserver.SettleServed(t, served)
 
 	for index, read := range reads {

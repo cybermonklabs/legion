@@ -488,7 +488,7 @@ func turnVersion(artifactID, summary string) turnRequest {
 
 func turnUpload(target, name, content string) turnRequest {
 	return turnRequest{
-		name: "upload of " + name + ", " + strings.TrimSpace(content), method: http.MethodPost, target: target + "/artifacts",
+		name: "upload of " + name + ", " + strings.TrimSpace(content), method: http.MethodPost, target: apitest.ArtifactsOf(target),
 		body: map[string]any{"name": name, "content": content},
 	}
 }
@@ -509,7 +509,7 @@ func turnRename(artifactID, name string) turnRequest {
 
 func turnFile(name string) turnRequest {
 	return turnRequest{
-		name: "file " + name, method: http.MethodPost, target: "/api/v1/agents/" + apitest.AgentSession + "/artifacts", file: name,
+		name: "file " + name, method: http.MethodPost, target: "/api/v2/artifacts?agent=" + apitest.AgentSession, file: name,
 	}
 }
 

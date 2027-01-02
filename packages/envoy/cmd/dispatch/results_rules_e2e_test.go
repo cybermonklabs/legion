@@ -1182,7 +1182,7 @@ func (s *rulesServer) issueUnder(t *testing.T, project, title, repo, parent, ver
 			t.Fatalf("record GitHub's id of %s for %s: %v", repo, project, err)
 		}
 	}
-	s.process.call(t, http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts",
+	s.process.call(t, http.MethodPost, "/api/v2/artifacts?issue="+created.Key,
 		encodedBody(t, map[string]string{"name": "verification.md", "content": verification}), http.StatusCreated)
 	return created.Key
 }

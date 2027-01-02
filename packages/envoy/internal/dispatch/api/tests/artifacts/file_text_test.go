@@ -180,14 +180,18 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 		}
 	}
 
+	over := func(version string) map[string]string {
+		return map[string]string{"document": apitest.FileVersionTokenOf([]byte(version))}
+	}
+
 	data, _ := testserver.UploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte("alphaquince of version one\n"))
 	requireFileTextState(t, database, "data.txt at version 1", data, 1, "text", "alphaquince of version one\n")
 	searchFinds("alphaquince", data, true)
-	testserver.UploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte("betaquince of version two\n"))
+	testserver.UploadFileOver(t, handler, issue, "data.txt", "text/plain", []byte("betaquince of version two\n"), over("alphaquince of version one\n"))
 	requireFileTextState(t, database, "data.txt at version 2", data, 2, "text", "betaquince of version two\n")
 	searchFinds("betaquince", data, true)
 	searchFinds("alphaquince", data, false)
-	testserver.UploadFileVersion(t, handler, issue, "data.txt", "application/octet-stream", binary)
+	testserver.UploadFileOver(t, handler, issue, "data.txt", "application/octet-stream", binary, over("betaquince of version two\n"))
 	requireFileTextState(t, database, "data.txt at its binary version 3", data, 3, "not_text", "")
 	searchFinds("alphaquince", data, false)
 	searchFinds("betaquince", data, false)
@@ -204,7 +208,7 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 		done <- batch{result.Claimed, err}
 	}()
 	testwait.Receive(t, "the extractor's read of version 2 from the file store", gated.reached)
-	testserver.UploadFileVersion(t, handler, issue, "raced.txt", "application/octet-stream", binary)
+	testserver.UploadFileOver(t, handler, issue, "raced.txt", "application/octet-stream", binary, over("previousquince the previous build stored\n"))
 	requireFileTextState(t, database, "raced.txt at its binary version 3", raced, 3, "not_text", "")
 	close(gated.release)
 	if result := testwait.Receive(t, "the extractor's batch", done); result.err != nil || result.claimed != 1 {
@@ -227,6 +231,7 @@ func TestSearchDropsTheOldVersionOfAFileItCannotRead(t *testing.T) {
 	issue := testserver.FileIssue(t, handler)
 	fake := clocktest.New(fileTextClockStart)
 	worker := search.SearchItemsWorkerForTest(database, nil, fake)
+	var base map[string]string
 	for _, version := range []struct {
 		text    string
 		written bool
@@ -236,7 +241,8 @@ func TestSearchDropsTheOldVersionOfAFileItCannotRead(t *testing.T) {
 		{"the unreadquokka of version two " + strings.Repeat("1a@", 50_000), false, map[string]bool{"oldquokka": false, "unreadquokka": false}},
 		{"the newquokka of version three\n", true, map[string]bool{"oldquokka": false, "newquokka": true}},
 	} {
-		file, number := testserver.UploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte(version.text))
+		file, number := testserver.UploadFileOver(t, handler, issue, "data.txt", "text/plain", []byte(version.text), base)
+		base = map[string]string{"document": apitest.FileVersionTokenOf([]byte(version.text))}
 		requireFileTextState(t, database, fmt.Sprintf("data.txt at version %d", number), file, number, "text", version.text)
 		next := worker.Pass(ctx)
 		if next.IsZero() != version.written {
@@ -273,9 +279,9 @@ func TestAFileWhoseItemAMoveHoldsDelaysNoOtherRow(t *testing.T) {
 	issue := testserver.FileIssue(t, handler)
 	fake := clocktest.New(fileTextClockStart)
 	worker := search.SearchItemsWorkerForTest(database, nil, fake)
-	upload := func(name, text string) string {
+	upload := func(name, text string, base map[string]string) string {
 		t.Helper()
-		file, number := testserver.UploadFileVersion(t, handler, issue, name, "text/plain", []byte(text))
+		file, number := testserver.UploadFileOver(t, handler, issue, name, "text/plain", []byte(text), base)
 		requireFileTextState(t, database, fmt.Sprintf("%s at version %d", name, number), file, number, "text", text)
 		return file
 	}
@@ -285,13 +291,17 @@ func TestAFileWhoseItemAMoveHoldsDelaysNoOtherRow(t *testing.T) {
 			t.Errorf("%s a search for %s finds its file: %v, want %v", when, word, found, want)
 		}
 	}
-	held := upload("held.txt", "the oldquokka of version one\n")
+	over := func(version string) map[string]string {
+		return map[string]string{"document": apitest.FileVersionTokenOf([]byte(version))}
+	}
+	held := upload("held.txt", "the oldquokka of version one\n", nil)
 	if next := worker.Pass(ctx); !next.IsZero() {
 		t.Fatalf("after its pass over the first version the worker asks to run again at %v, want a rest", next)
 	}
 
-	upload("held.txt", "the unreadquokka of version two "+strings.Repeat("1a@", 50_000))
-	other := upload("other.txt", "the numbat of another file\n")
+	unread := "the unreadquokka of version two " + strings.Repeat("1a@", 50_000)
+	upload("held.txt", unread, over("the oldquokka of version one\n"))
+	other := upload("other.txt", "the numbat of another file\n", nil)
 	execFileText(t, database, "write a comment behind the files", `insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'About the wombat.')`, issue)
 	last := apitest.CountRows(t, database, `select max(id) from search_items_queue`)
 	move, err := database.Pool.Begin(ctx)
@@ -331,7 +341,7 @@ func TestAFileWhoseItemAMoveHoldsDelaysNoOtherRow(t *testing.T) {
 	requireNextIn(t, "after the retry that the parser ended the worker", fake, retry, 2*time.Second, 2*time.Second)
 	requireFound("after the retry", "oldquokka", held, false)
 
-	upload("held.txt", "the newquokka of version three\n")
+	upload("held.txt", "the newquokka of version three\n", over(unread))
 	fake.Set(retry)
 	if next := worker.Pass(ctx); !next.IsZero() {
 		t.Errorf("after its pass over the third version the worker asks to run again at %v, want a rest", next)
@@ -788,7 +798,7 @@ func TestAFileAnAgentsConversationOwnsHasNoFileText(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	issue := testserver.FileIssue(t, handler)
 	content := []byte("a note a person put in front of an agent\n")
-	response := apitest.MultipartRequest(t, handler, "/api/v2/agents/"+apitest.AgentSession+"/artifacts", map[string]string{"name": "note.txt"}, "note.txt", "text/plain", content, "alice")
+	response := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?agent="+apitest.AgentSession, map[string]string{"name": "note.txt"}, "note.txt", "text/plain", content, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload to the conversation: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -818,7 +828,7 @@ func TestAFileThatBecomesADocumentHasNoFileText(t *testing.T) {
 	if _, ok := readFileTextState(t, database, file); !ok {
 		t.Fatal("the seeded text file has no file_text row, so the test reads nothing")
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue, map[string]any{
 		"name": "verification.md", "content": "# Verification\n\nThe document the file becomes.\n",
 	}, "alice")
 	if response.Code != http.StatusCreated {

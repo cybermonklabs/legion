@@ -80,7 +80,7 @@ func fullMarginStoredCopy(t *testing.T, shape admittedShape) memoryTemplate[stri
 			Artifact struct{ ID string }
 		}
 		h.buildSnapshotFixture(t, func(ctx context.Context, handler http.Handler) error {
-			answer := postMemoryFixture(ctx, handler, "/api/v1/issues/"+h.issue+"/artifacts", bytes.NewReader(body), "Authorization", "Bearer "+memoryTestToken)
+			answer := postMemoryFixture(ctx, handler, "/api/v2/artifacts?issue="+h.issue, bytes.NewReader(body), "Authorization", "Bearer "+memoryTestToken)
 			if answer.Code != http.StatusCreated {
 				return fmt.Errorf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, answer.Code, answer.Body.Bytes())
 			}

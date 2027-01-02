@@ -65,7 +65,7 @@ func (p sightPlanter) plantConversation() {
 	}
 
 	p.f.Plant("planted04upload", "the name of an uploaded file of the hidden agent's conversation", "artifacts, session "+session)
-	file, sent := p.wrote("a file of the hidden agent's conversation", apitest.MultipartRequest(p.t, p.tour.Handler, "/api/v1/agents/"+session+"/artifacts",
+	file, sent := p.wrote("a file of the hidden agent's conversation", apitest.MultipartRequest(p.t, p.tour.Handler, "/api/v2/artifacts?agent="+session,
 		map[string]string{"name": "planted04upload.txt"}, "planted04upload.txt", "text/plain",
 		[]byte("A file."+p.f.Plant("planted04filetext", "the text of that uploaded file", "artifacts, session "+session)+"\n"), "alice"),
 		http.StatusCreated, "planted04upload", "planted04filetext")
@@ -74,7 +74,7 @@ func (p sightPlanter) plantConversation() {
 		p.keep("artifact", file.Artifact.ID)
 	}
 
-	upload, sent := p.wrote("a file of HIDDEN's first issue", apitest.MultipartRequest(p.t, p.tour.Handler, "/api/v1/issues/"+p.f.Hidden.Issue+"/artifacts",
+	upload, sent := p.wrote("a file of HIDDEN's first issue", apitest.MultipartRequest(p.t, p.tour.Handler, "/api/v2/artifacts?issue="+p.f.Hidden.Issue,
 		map[string]string{"name": "log.txt"}, "log.txt", "text/plain", []byte("A log."+p.f.Plant("planted38filetext", "the text of a file of an issue", p.f.Hidden.Issue+", log.txt")+"\n"), "alice"),
 		http.StatusCreated, "planted38filetext")
 	if sent {
@@ -233,7 +233,7 @@ func (p sightPlanter) plantTouching() apitest.ProjectFixture {
 		"spec": "# Spec\n\nIt rests on dispatch://" + hub.Key + "." + p.f.Plant("planted14spec", "the spec that cites "+hub.Key, "an issue of HIDDEN, spec") + "\n",
 	})
 
-	quoted, uploaded := p.wrote("the hidden document a visible one quotes", p.as(alice, http.MethodPost, "/api/v1/projects/"+apitest.SightHidden+"/artifacts", map[string]any{
+	quoted, uploaded := p.wrote("the hidden document a visible one quotes", p.as(alice, http.MethodPost, "/api/v2/artifacts?project="+apitest.SightHidden, map[string]any{
 		"name": "quoted.md", "content": "# Quoted\n\nA block." + p.f.Plant("planted15block", "a block that a visible document quotes", "HIDDEN's quoted.md") + "\n",
 	}), http.StatusCreated, "planted15block")
 	if uploaded {
@@ -246,7 +246,7 @@ func (p sightPlanter) plantTouching() apitest.ProjectFixture {
 			document := "dispatch://" + apitest.SightHidden + "/artifact/" + quoted.Artifact.Slug
 			address := refs.BlockRef(document, block)
 			p.f.Typed = append(p.f.Typed, address, document)
-			quoting, wrote := p.wrote("the visible document that quotes it", p.as(alice, http.MethodPost, "/api/v1/projects/"+apitest.SightSeen+"/artifacts", map[string]any{
+			quoting, wrote := p.wrote("the visible document that quotes it", p.as(alice, http.MethodPost, "/api/v2/artifacts?project="+apitest.SightSeen, map[string]any{
 				"name": "quoting.md", "content": "# Quoting\n\n[A block of another document](" + address + ") says it.\n",
 			}), http.StatusCreated)
 			if wrote {
@@ -424,7 +424,7 @@ func (p sightPlanter) plantReasoned() sightReasoned {
 			"\n:::callout{#planted51callout kind=\"note\" title=\"\"}\n[The rule](" + requirement + ") and [the question](" + question + ").\n:::\n",
 		"plan.md": apitest.PlanTaskServing("planted51task", requirement),
 	} {
-		written, wrote := p.wrote(name+" of "+issue.Key, p.as("alice", http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		written, wrote := p.wrote(name+" of "+issue.Key, p.as("alice", http.MethodPost, "/api/v2/artifacts?issue="+issue.Key,
 			map[string]any{"name": name, "content": content}), http.StatusCreated)
 		if !wrote {
 			continue
@@ -501,7 +501,7 @@ func (p sightPlanter) asQuestionSource(kind, id string) {
 
 func (p sightPlanter) plantAsking() {
 	p.t.Helper()
-	asking, wrote := p.wrote("a hidden document with a question block", p.as("alice", http.MethodPost, "/api/v1/projects/"+apitest.SightHidden+"/artifacts", map[string]any{
+	asking, wrote := p.wrote("a hidden document with a question block", p.as("alice", http.MethodPost, "/api/v2/artifacts?project="+apitest.SightHidden, map[string]any{
 		"name": "asking.md", "content": "# Asking\n\n:::ask{#planted53docquestion urgency=\"med\" multiple=\"false\"}\nWhich other one?\n:::\n",
 	}), http.StatusCreated)
 	if !wrote {

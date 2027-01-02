@@ -365,7 +365,7 @@ func TestEachAttemptReadsTheRequestAsItArrived(t *testing.T) {
 	t.Setenv("TMPDIR", spools)
 	var rig *testserver.KeyedRig
 	var read func(run int32, r *http.Request)
-	rig = testserver.NewKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(run int32, w http.ResponseWriter, r *http.Request) {
+	rig = testserver.NewKeyedRigAt(t, "/api/v2/artifacts", func(run int32, w http.ResponseWriter, r *http.Request) {
 		read(run, r)
 		if run%2 == 1 {
 			api.ServerWriteHandlerErrorForTest(rig.Server, w, r, meetConflict(t, r, rig.Database.Pool))
@@ -396,7 +396,7 @@ func TestEachAttemptReadsTheRequestAsItArrived(t *testing.T) {
 						t.Errorf("run %d read %d bytes (%v), want the first %d that arrived", run, len(got), err, len(want))
 					}
 				}
-				request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/TEST-1/artifacts", bytes.NewReader(body.sent))
+				request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?issue=TEST-1", bytes.NewReader(body.sent))
 				request.Header.Set("X-Dispatch-User", "alice")
 				if key != "" {
 					request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("%s-%d", key, len(body.sent)+int(body.firstRead)))
@@ -442,14 +442,14 @@ func TestEachAttemptReadsTheRequestAsItArrived(t *testing.T) {
 func TestAWriteWhoseBodyWasNotKeptLogsWhyItDoesNotRunAgain(t *testing.T) {
 	logged := apitest.CaptureLog(t)
 	var rig *testserver.KeyedRig
-	rig = testserver.NewKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(_ int32, w http.ResponseWriter, r *http.Request) {
+	rig = testserver.NewKeyedRigAt(t, "/api/v2/artifacts", func(_ int32, w http.ResponseWriter, r *http.Request) {
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
 			t.Errorf("read the body that could not be kept: %v", err)
 		}
 		api.ServerWriteHandlerErrorForTest(rig.Server, w, r, meetConflict(t, r, rig.Database.Pool))
 	})
 	t.Setenv("TMPDIR", filepath.Join(testtmp.Dir(t, "attempt-spools"), "missing"))
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/TEST-1/artifacts", bytes.NewReader(make([]byte, requestkit.KeyedBodyInMemoryForTest+1)))
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?issue=TEST-1", bytes.NewReader(make([]byte, requestkit.KeyedBodyInMemoryForTest+1)))
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	rig.Handler.ServeHTTP(response, request)
@@ -464,37 +464,34 @@ func TestAWriteWhoseBodyWasNotKeptLogsWhyItDoesNotRunAgain(t *testing.T) {
 
 func TestAnUploadThatConflictsIsStoredOnceWithTheBytesThatWereSent(t *testing.T) {
 	t.Parallel()
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
 	content := bytes.Repeat([]byte{0, 1, 3, 7}, requestkit.KeyedBodyInMemoryForTest/4+1)
-	project := 'A'
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, key := range []string{"", "upload"} {
-			t.Run(version+" key="+key, func(t *testing.T) {
-				issue := testserver.CreateTestIssue(t, handler, "UP"+string(project), "Holds an upload")
-				project++
-				path := version + "/issues/" + issue + "/artifacts"
-				apitest.ArmConflict(t, handler, http.MethodPost, path, 1, store.BeforeFirstWrite, "")
-				form, contentType, err := apitest.MultipartUpload(map[string]string{"name": "sent.bin"}, "sent.bin", "application/octet-stream", content)
-				if err != nil {
-					t.Fatal(err)
-				}
-				request := httptest.NewRequest(http.MethodPost, path, form)
-				request.Header.Set("X-Dispatch-User", "alice")
-				request.Header.Set("Content-Type", contentType)
-				if key != "" {
-					request.Header.Set(contracts.IdempotencyKeyHeader, key+strings.ReplaceAll(version, "/", "-"))
-				}
-				response := httptest.NewRecorder()
-				handler.ServeHTTP(response, request)
-				if attempts := testserver.AttemptsOf(t, handler, http.MethodPost, path); response.Code != http.StatusCreated || len(attempts) != 2 {
-					t.Fatalf("the upload answered %d %s after %+v, want 201 from its second attempt", response.Code, response.Body.String(), attempts)
-				}
-				if stored := apitest.CountRows(t, database, `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id
-					where a.issue_key = $1 and a.name = 'sent.bin' and v.content = $2`, issue, content); stored != 1 {
-					t.Fatalf("%d versions hold the bytes that were sent, want one", stored)
-				}
-			})
-		}
+	for _, key := range []string{"", "upload"} {
+		t.Run("key="+key, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+			issue := testserver.CreateTestIssue(t, handler, "UP", "Holds an upload")
+			const path = "/api/v2/artifacts"
+			apitest.ArmConflict(t, handler, http.MethodPost, path, 1, store.BeforeFirstWrite, "")
+			form, contentType, err := apitest.MultipartUpload(map[string]string{"name": "sent.bin"}, "sent.bin", "application/octet-stream", content)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, path+"?issue="+issue, form)
+			request.Header.Set("X-Dispatch-User", "alice")
+			request.Header.Set("Content-Type", contentType)
+			if key != "" {
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if attempts := testserver.AttemptsOf(t, handler, http.MethodPost, path); response.Code != http.StatusCreated || len(attempts) != 2 {
+				t.Fatalf("the upload answered %d %s after %+v, want 201 from its second attempt", response.Code, response.Body.String(), attempts)
+			}
+			if stored := apitest.CountRows(t, database, `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id
+				where a.issue_key = $1 and a.name = 'sent.bin' and v.content = $2`, issue, content); stored != 1 {
+				t.Fatalf("%d versions hold the bytes that were sent, want one", stored)
+			}
+		})
 	}
 }
 

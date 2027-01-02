@@ -39,9 +39,9 @@ func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
 	}
 	upload := func(markdown string) string {
 		t.Helper()
-		artifacts := "/api/v1/issues/" + key + "/artifacts"
+		artifacts := "/api/v2/artifacts?issue=" + key
 		body := map[string]any{"name": "quillwort-plan.md", "content": markdown}
-		if base := server.uploadBase(t, artifacts, "quillwort-plan.md"); base != nil {
+		if base := server.standingBase(t, key, "quillwort-plan.md"); base != nil {
 			body["precondition"] = base
 		}
 		return write(artifacts, body)

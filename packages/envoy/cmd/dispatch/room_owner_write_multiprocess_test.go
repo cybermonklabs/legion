@@ -329,7 +329,7 @@ func TestAnHTTPUploadsRebuildRefusesTheOwnersRemoteBrowser(t *testing.T) {
 		"name": "spec.md", "content": next, "precondition": map[string]string{"document": token},
 	})
 	requireFixture("just before the HTTP upload")
-	answer := pair.b.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", body, asUser(dispatchTestLogin))
+	answer := pair.b.send(t, http.MethodPost, "/api/v2/artifacts?issue="+issue, body, asUser(dispatchTestLogin))
 	var refusal struct{ Code, Error string }
 	if err := json.Unmarshal(answer.body, &refusal); err != nil {
 		t.Errorf("decode the refused upload: %v: %s", err, answer.body)

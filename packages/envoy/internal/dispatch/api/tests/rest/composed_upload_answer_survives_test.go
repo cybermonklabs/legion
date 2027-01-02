@@ -164,7 +164,7 @@ func seedAnswerSurvives(t *testing.T) answerSurvivesFixture {
 
 func (f answerSurvivesFixture) Upload(t *testing.T, content string) {
 	t.Helper()
-	uploaded := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts?issue="+f.issueKey, map[string]any{
 		"actor":        apitest.SessionActor(),
 		"name":         "spec.md",
 		"content":      content,

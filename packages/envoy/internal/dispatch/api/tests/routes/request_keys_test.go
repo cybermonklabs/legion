@@ -895,7 +895,7 @@ func TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone(t *testing.T) {
 
 func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(run int32, w http.ResponseWriter, r *http.Request) {
+	rig := testserver.NewKeyedRigAt(t, "/api/v2/artifacts", func(run int32, w http.ResponseWriter, r *http.Request) {
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("read the body: %v", err)
@@ -920,7 +920,7 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 		_, _ = part.Write(file)
 		_ = writer.Close()
 		size := body.Len()
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/KEYS-1/artifacts", &body)
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?issue=KEYS-1", &body)
 		request.Header.Set("Content-Type", writer.FormDataContentType())
 		request.Header.Set("X-Dispatch-User", "alice")
 		request.Header.Set(contracts.IdempotencyKeyHeader, "upload-1")
@@ -985,11 +985,11 @@ func TestAMultipartRepeatIsKnownByTheBoundaryItsFormIsReadWith(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(run int32, w http.ResponseWriter, _ *http.Request) {
+			rig := testserver.NewKeyedRigAt(t, "/api/v2/artifacts", func(run int32, w http.ResponseWriter, _ *http.Request) {
 				core.WriteJSON(w, http.StatusCreated, map[string]any{"run": run})
 			})
 			send := func(sent upload) *httptest.ResponseRecorder {
-				request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/KEYS-1/artifacts", strings.NewReader(sent.body))
+				request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?issue=KEYS-1", strings.NewReader(sent.body))
 				request.Header.Set("Content-Type", sent.contentType)
 				request.Header.Set("X-Dispatch-User", "alice")
 				request.Header.Set(contracts.IdempotencyKeyHeader, "upload-1")
