@@ -37,8 +37,7 @@ func (module Module) build(deps core.Deps) (built Built, faults []string) {
 		if at := slices.Index(unnamed, facts.Ref.Method+" "+facts.Ref.Path); at >= 0 {
 			operations[index] = binding.AtServedAddress()
 			unnamed = slices.Delete(unnamed, at, at+1)
-		}
-		if first, served := facts.Registration(1); served {
+		} else if first, served := facts.Registration(1); served {
 			if at := slices.Index(unnamed, first.Method+" "+first.Path); at >= 0 {
 				operations[index] = binding.HumaReadsV2()
 				unnamed = slices.Delete(unnamed, at, at+1)

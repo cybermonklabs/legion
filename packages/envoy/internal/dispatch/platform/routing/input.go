@@ -187,6 +187,7 @@ func (shape *inputShape) collect(typ reflect.Type, at []int) error {
 			case defaults && field.Tag.Get("allowEmptyValue") == "true":
 				return refuse("has a default, and allowEmptyValue too: the handler could not tell a key with no value from one that is left out")
 			}
+			within(field.Type, shape.noteResolver)
 			*into = append(*into, inputField{name: name, explode: option != "", index: index, field: field})
 		case field.Name == "Body":
 			if _, defaults := field.Tag.Lookup("default"); defaults {
@@ -379,5 +380,36 @@ func (shape inputShape) agrees(policy Policy) error {
 	if _, takes := shape.key("as_of"); takes != (policy.Read.AsOf == AsOfAnswers) {
 		return fmt.Errorf("its query takes as_of: %t, and its policy's Read answers a past time: %t (an input takes as_of from routing.PastTime)", takes, !takes)
 	}
+	if len(policy.Orders) > 0 {
+		if err := shape.namesItsPage(); err != nil {
+			return err
+		}
+	}
 	return shape.boundsPages(policy.List)
+}
+
+// namesItsPage says why the server could not open the page that a query names, in one of the orders of its
+// list, or nil.
+func (shape inputShape) namesItsPage() error {
+	if limit, limits := shape.key("limit"); limits && limit.field.Type.Kind() != reflect.Int {
+		return fmt.Errorf("its limit is a %s, and a page counts its rows in an int", limit.field.Type)
+	}
+	sort, sorts := shape.key("sort")
+	if !sorts {
+		return nil
+	}
+	fallback, defaults := sort.field.Tag.Lookup("default")
+	switch typ := sort.field.Type; {
+	case typ == querySortType():
+		fallback = strings.TrimPrefix(fallback, "-")
+	case typ.Kind() != reflect.String:
+		return fmt.Errorf("its sort is a %s, and an order has a name", typ)
+	}
+	if !defaults {
+		return errors.New("its sort has no default, which is the order of a request that names none")
+	}
+	if !slices.Contains(strings.Split(sort.field.Tag.Get("enum"), ","), fallback) {
+		return fmt.Errorf("its sort has the default %q, which its enum does not hold", fallback)
+	}
+	return nil
 }

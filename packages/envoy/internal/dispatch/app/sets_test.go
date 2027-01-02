@@ -3,11 +3,15 @@
 package app_test
 
 import (
+	"context"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
@@ -63,6 +67,10 @@ func TestAnOperationThatNoSetDeclaresIsNamed(t *testing.T) {
 	}
 }
 
+type paintByID struct {
+	ID string `path:"id"`
+}
+
 // TestAnOperationSaysWhatTheIDInItsPathNames composes one operation with an {id} in its path, whose
 // policy says what the id names, that no rule reads it, and nothing of it.
 func TestAnOperationSaysWhatTheIDInItsPathNames(t *testing.T) {
@@ -72,15 +80,24 @@ func TestAnOperationSaysWhatTheIDInItsPathNames(t *testing.T) {
 		ids    *routing.IDRoute
 		faults []string
 	}{
-		{"an id of a kind", &routing.IDRoute{Kind: "artifact"}, nil},
+		{"an id of a kind", &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}, nil},
+		{"an id of a kind and no answer for one that is not there", &routing.IDRoute{Kind: "artifact"}, []string{
+			"POST /api/v1/artifacts/{id}/scratch-paints: its IDs column resolves an id there and does not say what 404 the route answers for one it does not hold",
+			"POST /api/v2/artifacts/{id}/scratch-paints: its IDs column resolves an id there and does not say what 404 the route answers for one it does not hold"}},
 		{"an opaque id", &routing.IDRoute{Opaque: true, Reason: "a made-up id"}, nil},
-		{"nothing", nil, []string{"module scratch serves POST /artifacts/{id}/scratch-paints, whose policy does not say what {id} names: state its kind in IDs, or that it is opaque with the reason"}},
+		{"nothing", nil, []string{
+			"POST /api/v1/artifacts/{id}/scratch-paints: its IDs column says neither what its id names nor why no prefix is resolved there",
+			"POST /api/v2/artifacts/{id}/scratch-paints: its IDs column says neither what its id names nor why no prefix is resolved there"}},
 	} {
-		operation := testserver.PaintOperationOf(func(operation *routing.Operation[testserver.PaintByID, testserver.PaintOutput]) {
-			operation.Huma.Path, operation.Policy.ProjectOf, operation.Policy.IDs = "/artifacts/{id}/scratch-paints", routing.ProjectPathArtifact, stated.ids
+		operation := routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[paintByID, struct{}]{
+			Huma: huma.Operation{Method: http.MethodPost, Path: "/artifacts/{id}/scratch-paints", Description: "Paint the document."},
+			Policy: routing.Policy{
+				Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath,
+				Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact, IDs: stated.ids,
+			},
 		})
 		module := app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
-			return app.Built{Operations: []routing.Binding{routing.Bind(operation, testserver.Paints, routing.Hooks{})}}
+			return app.Built{Operations: []routing.Binding{routing.Bind(operation, func(context.Context, *paintByID) (*struct{}, error) { return nil, nil }, routing.Hooks{})}}
 		}}
 		if faults := app.BuildSets(append(app.Modules(), module), nil, everyRouteDeps).Faults; !slices.Equal(faults, stated.faults) {
 			t.Errorf("where its policy states %s, the composition refused %q, want %q", stated.why, faults, stated.faults)
