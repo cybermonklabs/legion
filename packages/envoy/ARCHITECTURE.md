@@ -3439,6 +3439,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where it needs alone a lock that is none of an issue, a document, a project or a board, it leaves Postgres's line for that lock and tries again until nobody has it, because its place there would stop all who share it.
   Of these writers, only those that wait for another process stand at a lock in Postgres, and at most eight do at a time, for all locks together, or one less than the pool has connections.
   While these places are taken, a further writer tries again after pauses that grow to 200 ms, so that many busy issues do not load the database with tries.
+  A writer that waits for a busy row takes no place, and always tries again after such pauses.
   The writer that has waited longest gets the next free place at once, since one with a long pause would otherwise lose it to a newcomer.
   A request that has committed no write of its own is refused where 32 others of its process wait for the same owner (`store.TurnLimits.Requests`), with `429 EDIT_QUEUE_FULL` and nothing stored.
   The refusal names that owner only to a caller who may see it.

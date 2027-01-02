@@ -403,3 +403,60 @@ func TestAnAskMarkWaitsForItsProjectHoldingNoTransactionID(t *testing.T) {
 		})
 	}
 }
+
+func TestAnInboxMarkAndAWriteOfADocumentAndAnIssueTakeThemInOneOrder(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: apitest.ItemRowSessionListener(t, "btw").URL, InboxStatementBound: apitest.PastTheRun,
+	})
+	var project string
+	if err := database.Pool.QueryRow(ctx, `select 'MARK' || n from generate_series(1, 500) n order by hashtext('issue:MARK' || n || '-1') limit 1`).Scan(&project); err != nil {
+		t.Fatalf("choose the project whose first issue's lock comes early: %v", err)
+	}
+	issue := apitest.CreateInteractionIssue(t, handler, project, "Marked", "A spec").Key
+	var document string
+	for number, issueFirst := 1, false; !issueFirst; number++ {
+		document = testserver.CreateProjectDocument(t, handler, project, fmt.Sprintf("Notes %d", number), "# Notes\n").ID
+		if err := database.Pool.QueryRow(ctx, `select hashtext($1) < hashtext($2)`,
+			store.IssueOwner(issue).LockKey(), store.ArtifactOwner(document).LockKey()).Scan(&issueFirst); err != nil {
+			t.Fatalf("compare the locks of %s and %s: %v", issue, document, err)
+		}
+	}
+	threads := []string{
+		apitest.SeedUnreadThread(t, handler, "/api/v1/artifacts/"+document+"/comments", "Ready in the document?"),
+		apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+issue+"/comments", "Ready on the issue?"),
+	}
+	testserver.AwaitSettledDocuments(t, database)
+	through := testserver.DatabaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
+	mark := markOverOneConnection(t, deps, http.MethodPost, "/api/v1/me/inbox/read", map[string]any{"read_through": through},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK || apitest.MarkedBy(t, answer) != len(threads) {
+				t.Errorf("the mark answered %d %s, want 200 and %d marks", answer.Code, answer.Body.String(), len(threads))
+			}
+			for thread, state := range threadStates(t, database, "alice", threads) {
+				if state.unread {
+					t.Errorf("the mark left thread %s unread", thread)
+				}
+			}
+		})
+
+	held := apitest.HoldIssueElsewhere(t, database, issue)
+	both, locked := apitest.BeginGateHold(t, database, "a write of the document and the issue"), make(chan error, 1)
+	go func() {
+		locked <- store.LockOwners(ctx, both.Tx, store.ArtifactOwner(document), store.IssueOwner(issue))
+	}()
+	storetest.WaitForLockWaiters(t, held.Tx, 1)
+	answered := make(chan string, 1)
+	go func() { answered <- mark.Call() }()
+	if answer, early := storetest.WaitForQueuedBehind(t, held.Tx, mark.Pid, answered); early {
+		t.Fatalf("the mark answered %s before it waited for %s", answer, issue)
+	}
+	held.Release()
+	if err := testwait.Receive(t, "the write of the document and the issue to have both", locked); err != nil {
+		t.Errorf("the write of the document and the issue beside the mark: %v", err)
+	}
+	both.Release()
+	testwait.Receive(t, "the mark to answer", answered)
+	mark.Wrote(t)
+}

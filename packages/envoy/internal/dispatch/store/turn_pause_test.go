@@ -88,3 +88,30 @@ func TestAWriteWithoutAPlaceTriesSeldomAndTheLongestWaitingTakesAFreedPlace(t *t
 	commitEach(t, process, others)
 	process.requireNobodyLeft()
 }
+
+func TestAWriteThatWaitsForARowTriesSeldom(t *testing.T) {
+	t.Parallel()
+	const row = `select id from turn_rows where id = 1 for update`
+	const watched, longestPauseAtLeast = 2 * time.Second, 150 * time.Millisecond
+	database, tries := openTestStore(t), &triesCounter{}
+	process := newTracedTurnProcess(t, database, "turn-row-pause", defaultTurnLimits, tries)
+	if _, err := database.Pool.Exec(t.Context(), `create table turn_rows as select 1 as id`); err != nil {
+		t.Fatal(err)
+	}
+	lockRow := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := LockRows(ctx, tx, row)
+		return err
+	}
+	release := takeOutside(t, database, lockRow)
+	writer := process.start(turnRequestContext(t), "the writer", lockRow)
+	testwait.Eventually(t, "the writer to have tried", func() bool { return tries.begun.Load() > 0 })
+	before, since := tries.begun.Load(), time.Now()
+	time.Sleep(watched)
+	got, most := tries.begun.Load()-before, 6+int64(time.Since(since)/longestPauseAtLeast)
+	if got > most {
+		t.Errorf("a write that waits for a row tried %d times in %v, want at most %d", got, time.Since(since), most)
+	}
+	release()
+	requireTurnCommit(t, process.granted(writer, "the writer"))
+	process.requireNobodyLeft()
+}
