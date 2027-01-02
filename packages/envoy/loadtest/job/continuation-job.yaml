@@ -21,7 +21,7 @@
 #   ${CONTINUATION_TITLE_WORD}  cost, negative-control and copy, optional: the word of the q= groups;
 #                              else empty, for the harness's own
 #   ${CONTINUATION_COPY_CALLER}  copy: the login of the caller the copy's instructions name; else empty
-#   ${CONTINUATION_IMAGE}      the worker image the issue pod runs, by digest: Go, git, curl, jq,
+#   ${CONTINUATION_IMAGE}      the Legion worker image, by digest: Go, git, curl, jq,
 #                              gcloud, PostgreSQL 18 with pgvector in /usr/lib/postgresql/18/bin, and
 #                              python3 with a loadable libpq.so.5 (pgfile_psql)
 #   ${CONTINUATION_BUCKET}     the build bucket's output prefix for this issue,
@@ -131,7 +131,7 @@ spec:
                     storage: 60Gi
       containers:
         - name: continuation
-          # The worker image the issue pod runs, by digest (${CONTINUATION_IMAGE}, above).
+          # The Legion worker image, by digest (${CONTINUATION_IMAGE}, above).
           image: "${CONTINUATION_IMAGE}"
           env:
             - name: CONTINUATION_MODE

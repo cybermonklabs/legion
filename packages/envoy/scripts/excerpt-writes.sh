@@ -281,7 +281,7 @@ step "refuse a Postgres already answering on 127.0.0.1:5433"
 pg_status=0
 pg_isready -q -h 127.0.0.1 -p 5433 || pg_status=$?
 if ((pg_status == 0 || pg_status == 1)); then
-  fail "a Postgres already answers on 127.0.0.1:5433; this script starts its own there, in a Job, never beside another server (an issue pod's own)"
+  fail "a Postgres already answers on 127.0.0.1:5433; this script starts its own there, in a Job, never beside another server (a Legion role's own)"
 fi
 
 step "make the cluster with legion-testpg ensure"

@@ -1299,7 +1299,7 @@ for (const font of [16, 24]) {
   });
 }
 
-// SLOW(>=2s): 6.5 s (one worker on the two CPUs of an issue pod, at 16b96e0b): two loads, a
+// SLOW(>=2s): 6.5 s (one worker on two CPUs, at 16b96e0b): two loads, a
 // If this test fails because it is brittle, delete it.
 test("the title is drawn whole after a key ends an edit whose words the reader dragged", async ({
   browser,

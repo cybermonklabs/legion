@@ -29,7 +29,7 @@
 #                     at the head, against the Job's own PostgreSQL 18 (an initdb of its own, started
 #                     with the settings of CI's Postgres services), with ISSUE_CONTINUATION_CAPTURE_DIR,
 #                     so the fixtures it captures reach the bucket too (continuation-fixtures.tgz): the
-#                     place the tester runs section 10's test where the issue pod cannot compile it.
+#                     place the tester runs section 10's test.
 #                     Then stack.sh reset,
 #                     which starts Dispatch on a clone of the seeded template, and loadgen
 #                     continuation-cost as person-0's personal agent token from seed-tokens: its
@@ -231,7 +231,7 @@
 # bucket are the deployment's, named at render and never in this public repository:
 #
 #   cd packages/envoy/loadtest/job
-#   export CONTINUATION_IMAGE=<the worker image the issue pod runs, by digest>
+#   export CONTINUATION_IMAGE=<the Legion worker image, by digest>
 #   export CONTINUATION_BUCKET=gs://<build bucket>/out/infra-7641
 #   export CONTINUATION_COMMIT=<the pushed head, 40 hex>
 #   CONTINUATION_RUN=cost-1 bash continuation-run.sh render cost >"$TMPDIR/infra-7641-cost-1.yaml"

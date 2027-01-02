@@ -39,7 +39,7 @@
 #                              no update and no refusal (the script's header); else empty
 #   ${ISSUE_LIST_V1_PART}      v1-tenfold alone: 1, 2 or 3, its one part to run; else empty
 #   ${ISSUE_LIST_PROFILE}      v1-tenfold alone: tenth seeds a tenth of production's issues; else empty
-#   ${ISSUE_LIST_IMAGE}        the worker image the issue pod runs, by digest: Go, git, curl, jq,
+#   ${ISSUE_LIST_IMAGE}        the Legion worker image, by digest: Go, git, curl, jq,
 #                              gcloud, and PostgreSQL 18 with pgvector in /usr/lib/postgresql/18/bin
 #   ${ISSUE_LIST_BUCKET}       the build bucket's output prefix for this issue,
 #                              gs://<build bucket>/out/infra-7548, which ISSUE_LIST_RUN is appended to
@@ -117,8 +117,7 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
-      # gVisor for lint-counts and scale-tests, as the issue pod runs Postgres and the
-      # same tests. The render deletes this line for each other mode: load, the timed comparison of
+      # gVisor for lint-counts and scale-tests. The render deletes this line for each other mode: load, the timed comparison of
       # the base and the head, and heap-only, v2-explain, v2-tenfold and v1-tenfold, which run in its
       # shape, so Postgres and Dispatch are timed without gVisor's syscall cost, and check-stream,
       # whose CPU bound needs the scheduler accounting gVisor does not expose (Sizing, above).
@@ -181,7 +180,7 @@ spec:
           emptyDir: {medium: Memory, sizeLimit: 2Gi}
       containers:
         - name: issue-list
-          # The worker image the issue pod runs, by digest (${ISSUE_LIST_IMAGE}, above).
+          # The Legion worker image, by digest (${ISSUE_LIST_IMAGE}, above).
           image: "${ISSUE_LIST_IMAGE}"
           env:
             - name: ISSUE_LIST_MODE

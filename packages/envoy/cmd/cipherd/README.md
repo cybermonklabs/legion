@@ -172,4 +172,4 @@ It skips unless `BROKER_TEST_RELEASED_CLIENT` names the directory that
 `packages/envoy/scripts/build-released-scalar-client.sh` wrote.
 `TestThePreviousScalarProducerResponse` captures that release's broker's actual answers for the
 strict-reader rollout check and also needs the script's `--with-broker` output.
-Run compilation and compiled-process checks on CI or a build Job, not in a shared issue pod.
+Run compilation and compiled-process checks on CI or a build Job, not in a Legion actor that an issue's roles share.

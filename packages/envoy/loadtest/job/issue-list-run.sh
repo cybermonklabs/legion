@@ -483,7 +483,7 @@
 # deployment's, named at render and never in this public repository:
 #
 #   cd packages/envoy/loadtest/job
-#   export ISSUE_LIST_IMAGE=<the worker image the issue pod runs, by digest>
+#   export ISSUE_LIST_IMAGE=<the Legion worker image, by digest>
 #   export ISSUE_LIST_BUCKET=gs://<build bucket>/out/infra-7548
 #   export ISSUE_LIST_COMMIT=<the pushed head, 40 hex> ISSUE_LIST_BASE_COMMIT=<the base, 40 hex>
 #   ISSUE_LIST_SIDE=base ISSUE_LIST_RUN=load-base-1 bash issue-list-run.sh render load >"$TMPDIR/infra-7548-load-base-1.yaml"

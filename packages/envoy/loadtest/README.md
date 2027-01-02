@@ -5,7 +5,7 @@ Never point a load-generating command at production or at a pod's live listener:
 ## Requirements
 
 - A Linux machine: the samplers read `/proc` and the cgroup files.
-  The local stack's rates are sized for 2 vCPUs, the shape of a Legion issue pod.
+  The local stack's rates are sized for 2 vCPUs.
 
 - No other heavy work on the machine during a step, since it is in every reading the step takes ([CPU lists and the quiet box](#cpu-lists-and-the-quiet-box)).
 
@@ -301,7 +301,7 @@ It needs the `tokens.json` the `--corpus` seeds mint.
 
 ### Steps in a Kubernetes Job
 
-Runs too large for an issue pod run in a Job on the build cluster, from a pushed commit of the public repository:
+Runs too large for a 2-vCPU machine run in a Job on the build cluster, from a pushed commit of the public repository:
 
 - `job/lists-job.yaml` runs `job/lists-run.sh`: the ten-times corpus, the roster front at 22,890 sessions, a probed step of [routes-INFRA-7293.txt](routes-INFRA-7293.txt), and `loadgen accesslog -judge`.
   It exits 0 when every route meets the limits, 3 when one does not, 4 when the step was set aside or the harness or its log collection failed.
