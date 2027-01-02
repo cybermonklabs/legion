@@ -190,11 +190,20 @@ func TestAFinishedKeyFillRunsStepsThatBeginAgain(t *testing.T) {
 	returned, _ := startKeyFill(t, database, fake)
 	requireKeyFillFinishes(t, "on a new database", database, fake, returned)
 
-	apitest.SeedExec(t, database, "begin steps again",
-		`update key_fills set next_block = 0, stale = 0, done_at = null where table_name = any($1)`, store.KeyFillStepsToBeginAgain())
-	requireKeyFillsDone(t, database, "before the worker has looked again", false)
-	fake.Set(fake.Armed()[0])
-	requireKeyFillFinishes(t, "after the steps began again", database, fake, returned)
+	for _, again := range []struct {
+		what  string
+		steps []string
+	}{
+		{"steps of the fill", store.KeyFillStepsToBeginAgain()},
+		{"only steps of tables that left the fill", []string{"answer_agreements", "user_ask_snooze"}},
+	} {
+		apitest.SeedExec(t, database, "begin "+again.what+" again",
+			`insert into key_fills (table_name) select unnest($1::text[])
+			on conflict (table_name) do update set next_block = 0, stale = 0, done_at = null`, again.steps)
+		requireKeyFillsDone(t, database, "before the worker has looked again for "+again.what, false)
+		fake.Set(fake.Armed()[0])
+		requireKeyFillFinishes(t, "after "+again.what+" began again", database, fake, returned)
+	}
 }
 
 func TestANewDatabasesKeyFillNeedsNoOperator(t *testing.T) {

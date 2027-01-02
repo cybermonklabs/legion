@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,6 +110,18 @@ func TestSnoozesMoveIntoThreads(t *testing.T) {
 	}
 }
 
+func TestTheMoveOfSnoozesStopsAtOneThatItCannotMove(t *testing.T) {
+	t.Parallel()
+	database := store.OpenMigratedTestStoreForTest(t, storetest.MigrationBefore(t, snoozesInThreadsVersion))
+	seedSnoozedQuestions(t, database)
+	snoozeExec(t, database, `insert into user_ask_snooze (login, ask_id, snoozed_until) values ('bob', $1, now())`, snoozedAlone)
+	snoozeExec(t, database, `begin; set local session_replication_role = replica; delete from asks where id = '`+snoozedAlone+`'; commit`)
+	err := storetest.MigrateThrough(t.Context(), database, snoozesInThreadsVersion)
+	if err == nil || !strings.Contains(err.Error(), "user_threads does not hold the snoozes of user_ask_snooze") {
+		t.Fatalf("the migration of a snooze on a question that is gone ends with %v, want it stopped", err)
+	}
+}
+
 func jsonText(t *testing.T, value any) string {
 	t.Helper()
 	text, err := json.Marshal(value)
@@ -196,6 +209,13 @@ func TestEachWriteOfASnoozeReachesTheOtherSide(t *testing.T) {
 				}
 				if row["snoozed_until"] != want {
 					t.Fatalf("step %d, %s: bob's snooze ends at %v, want %v", step, write.name, row["snoozed_until"], want)
+				}
+				var issue, document any = "CORE-1", nil
+				if question == snoozedOnPaper {
+					issue, document = nil, snoozedPaper
+				}
+				if row["issue_key"] != issue || row["artifact_id"] != document {
+					t.Fatalf("step %d, %s: bob's row stands on the issue %v and the document %v, want %v and %v", step, write.name, row["issue_key"], row["artifact_id"], issue, document)
 				}
 				if part != nil {
 					row["snoozed_until"] = nil
