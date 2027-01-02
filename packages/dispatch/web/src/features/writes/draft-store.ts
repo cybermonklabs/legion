@@ -139,15 +139,13 @@ const joinAwayDrafts: Join = (present, former) => {
   if (!keptAways(first) || !keptAways(second)) return undefined;
   const at = (away: (typeof first)[number]) =>
     JSON.stringify([away.anchor, away.replyTo, away.statement]);
-  const joined = second.reduce(
-    (list, away) =>
-      list.some((one) => at(one) === at(away))
-        ? list.map((one) =>
-            at(one) === at(away) ? { ...one, draft: joinedBody(one.draft, away.draft) } : one
-          )
-        : [...list, away],
-    first
-  );
+  const joined = [...first];
+  for (const away of second) {
+    const index = joined.findIndex((one) => at(one) === at(away));
+    const same = index === -1 ? undefined : joined[index];
+    if (same === undefined) joined.push(away);
+    else joined[index] = { ...same, draft: joinedBody(same.draft, away.draft) };
+  }
   return JSON.stringify(joined);
 };
 
