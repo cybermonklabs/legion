@@ -12,7 +12,7 @@ _NOTICE_PINS = {
     "GO_VERSION": "1.27.5",
     "JJ_TOOL": "github:sjawhar/jj@0.48.0-sami.20261222-110855",
     "KUBECTL_VERSION": "1.35.9",
-    "MISE_VERSION": "v2026.8.12",
+    "MISE_VERSION": "v2026.10.11",
     "UV_VERSION": "0.13.5",
     "WATCHMAN_TOOL": "github:facebook/watchman@2026.12.14.00",
     "YQ_VERSION": "4.54.1",
@@ -91,7 +91,7 @@ def _worker_notice_sources_impl(ctx):
             ("gopls/go.mod", "gopls-go.mod", "e8ab710ab2c8907a9bc0c1430830831f055848c7d055bf3892f8c4be31650df9"),
         ]),
         (("jdx/mise", pins["MISE_VERSION"]), [
-            ("Cargo.lock", "mise-Cargo.lock", "c175ee27283056f3e70debc71a3aca6a9d8b7729948d1ffa2947e58d4a1fa9c3"),
+            ("Cargo.lock", "mise-Cargo.lock", "6f2870ac0dba549a0fd77c666a4e4e0e85ac958f957fbd1aac7705a75c91dee0"),
             ("LICENSE", "mise-LICENSE", "4d22d6f9222adef0a45ef895bfdd6f71d6394b1784b1001a4bebb4298b8ddc69"),
         ]),
         (("kubernetes/kubernetes", "v" + pins["KUBECTL_VERSION"]), [
