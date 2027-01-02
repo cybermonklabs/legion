@@ -12,13 +12,14 @@ import (
 	"testing"
 )
 
-func archivedBase(t *testing.T, pin string) string {
+func requireArchivedBaseCopies(t *testing.T, checkout string) {
 	t.Helper()
-	const archiveName = "legion_release_one_base_7619cffb"
+	const commit = PayloadReaderCommit
+	const archiveName = "legion_release_one_base_42f3fd73"
 	const helper = "packages/envoy-client/test/base-release-reader.ts"
 	helperCommit := regexp.MustCompile(`(?m)^export const BASE_RELEASE_COMMIT = "([0-9a-f]{40})";`).FindSubmatch(readRepositoryFile(t, helper))
-	if len(helperCommit) != 2 || string(helperCommit[1]) != pin {
-		t.Fatalf("%s must name %s as BASE_RELEASE_COMMIT", helper, pin)
+	if len(helperCommit) != 2 || string(helperCommit[1]) != commit {
+		t.Fatalf("%s must name %s as BASE_RELEASE_COMMIT", helper, commit)
 	}
 	declarations := readRepositoryFile(t, "bazel/archives.MODULE.bazel")
 	var archive []byte
@@ -28,13 +29,13 @@ func archivedBase(t *testing.T, pin string) string {
 			break
 		}
 	}
-	if !bytes.Contains(archive, []byte(`strip_prefix = "legion-`+pin+`"`)) ||
-		!bytes.Contains(archive, []byte(`"https://github.com/cybermonklabs/legion/archive/`+pin+`.tar.gz"`)) {
-		t.Fatalf("%s in bazel/archives.MODULE.bazel must fetch %s at %s", archiveName, pinName, pin)
+	if !bytes.Contains(archive, []byte(`strip_prefix = "legion-`+commit+`"`)) ||
+		!bytes.Contains(archive, []byte(`"https://github.com/cybermonklabs/legion/archive/`+commit+`.tar.gz"`)) {
+		t.Fatalf("%s in bazel/archives.MODULE.bazel must fetch commit %s", archiveName, commit)
 	}
 	rootRunfile := os.Getenv("RELEASE_ONE_BASE_ROOT_PACKAGE_JSON")
 	if rootRunfile == "" {
-		t.Fatal("RELEASE_ONE_BASE_ROOT_PACKAGE_JSON is unset: run releaseonepin_test through Bazel with its pinned archive data")
+		t.Fatal("RELEASE_ONE_BASE_ROOT_PACKAGE_JSON is unset: run releaseonepin_test through Bazel with its archive data")
 	}
 	runfiles := os.Getenv("RUNFILES_DIR")
 	if runfiles == "" {
@@ -46,40 +47,63 @@ func archivedBase(t *testing.T, pin string) string {
 		}
 		rootRunfile = filepath.Join(runfiles, filepath.FromSlash(rootRunfile))
 	}
-	return filepath.Dir(rootRunfile)
-}
-
-func requireArchivedReaders(t *testing.T, base, pin string) {
-	t.Helper()
-	const digestFile = "testdata/archived-readers-sha256.txt"
-	pinned := readLocalFile(t, digestFile)
-	if !bytes.Contains(pinned, []byte("git archive "+pin+" ")) {
-		t.Fatalf("%s must hold the digest that its command gives for %s", digestFile, pin)
+	root := filepath.Dir(rootRunfile)
+	paths := []string{"package.json"}
+	for _, pkg := range []string{"contracts", "envoy-client", "pi-shared", "cipher-client"} {
+		paths = append(paths, "packages/"+pkg+"/package.json", "packages/"+pkg+"/src")
 	}
-	var paths []string
-	if err := filepath.WalkDir(base, func(path string, entry fs.DirEntry, err error) error {
+	cmd := gitCommand(filepath.Join(checkout, repositoryRoot), append([]string{"archive", "--format=tar", commit}, paths...)...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("open the reader's archive: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		stdout.Close()
+		t.Fatalf("start the reader's archive: %v", err)
+	}
+	defer func() {
+		stdout.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("git archive of %s: %v: %s", commit, err, stderr.String())
+		}
+	}()
+	stream := tar.NewReader(stdout)
+	var buffer [32 * 1024]byte
+	files := 0
+	for {
+		header, err := stream.Next()
+		if err == io.EOF {
+			break
+		}
 		if err != nil {
-			return err
+			t.Fatalf("read the reader's archive: %v", err)
 		}
-		name, err := filepath.Rel(base, path)
+		if header.Typeflag != tar.TypeReg {
+			continue
+		}
+		want := sha256.New()
+		if _, err := io.CopyBuffer(want, stream, buffer[:]); err != nil {
+			t.Fatalf("digest %s at %s: %v", header.Name, commit, err)
+		}
+		copied, err := os.Open(filepath.Join(root, filepath.FromSlash(header.Name)))
 		if err != nil {
-			return err
+			t.Fatalf("read the archived copy of %s: %v", header.Name, err)
 		}
-		if !entry.IsDir() {
-			paths = append(paths, filepath.ToSlash(name))
-		} else if filepath.ToSlash(name) == "packages/envoy" {
-			return filepath.SkipDir
+		got := sha256.New()
+		_, readErr := io.CopyBuffer(got, copied, buffer[:])
+		closeErr := copied.Close()
+		if readErr != nil || closeErr != nil {
+			t.Fatalf("digest the archived copy of %s: read %v; close %v", header.Name, readErr, closeErr)
 		}
-		return nil
-	}); err != nil {
-		t.Fatalf("list the archived readers: %v", err)
+		if !bytes.Equal(got.Sum(nil), want.Sum(nil)) {
+			t.Errorf("the archived %s (sha256 %x) is not its file at %s (sha256 %x)", header.Name, got.Sum(nil), commit, want.Sum(nil))
+		}
+		files++
 	}
-	slices.Sort(paths)
-	digest := sha256.New()
-	for _, path := range paths {
-		fmt.Fprintf(digest, "%x  %s\n", sha256.Sum256(readBaseFile(t, base, path)), path)
+	if files == 0 {
+		t.Fatal("the reader's archive held no source files")
 	}
-	if got := digest.Sum(nil); !bytes.HasSuffix(pinned, fmt.Appendf(nil, "\n%x\n", got)) {
-		t.Fatalf("the %d archived reader files and manifests (digest %x) are not the files of %s in %s", len(paths), got, pin, digestFile)
-	}
+	t.Logf("checked %d archived reader source files and manifests at %s", files, commit)
 }

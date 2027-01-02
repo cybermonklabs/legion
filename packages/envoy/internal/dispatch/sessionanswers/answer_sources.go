@@ -13,44 +13,25 @@ const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclin
 const personWords = `e.actor->>'kind' = 'user'
 		  and e.type in ` + model.PersonWordsEventTypesSQL
 
-// pendingIntents is the select of the SQL list columns from the delivery intents i to the session $1
-// (target session:<id>), of any post kind, that were created since an hour before the window's start
-// $2 by their post's own write (ownWrite) and that still list their post at the position
-// (unsettled), read through delivery_intents_session_target (target, created_at), or narrowed by
-// filter, a condition appended to its where clause (sourceFilter). As of a position, an event id
-// bound that is not empty, an intent counts where its post's event is at or below it (ownWrite), and
-// at a cut ($3, atCut) where it was created by the cut.
 func pendingIntents(columns string, atCut bool, filter, bound string) string {
-	createdByTheCut, own := "", ownWrite(bound)
+	queuedByTheCut, own := "", ownWrite(bound)
 	if atCut {
-		createdByTheCut, own = ` and i.created_at <= $3::timestamptz`, ownWrite("")
+		queuedByTheCut, own = ` and queued.send_queued_at <= $3::timestamptz`, ownWrite("")
 	}
 	return `select ` + columns + `
-		from delivery_intents i
-		where i.target = 'session:' || $1
-		  and i.created_at >= ` + deliveredSince + createdByTheCut + own + `
+		from public.comment_deliveries queued
+		where queued.target = 'session:' || $1
+		  and queued.send_key is not null and queued.send_queued_at >= ` + deliveredSince + queuedByTheCut + own + `
 		  and ` + unsettled(atCut, bound) + filter
 }
 
-// ownWrite holds the delivery intents i to those their post's own write committed, and, where bound
-// is not empty, whose event is at or below the event id bound: a comment's create, or the edit that
-// adds a mention, and an older build's create of a message or a broadcast copy, each of which
-// inserts the intent beside the event it appends, in one transaction, naming that event
-// (conversationkit.QueueLatestEventDeliveryIntent), so the intent shares the event's created_at,
-// that transaction's now(). A Retry's intent names the post's first event, which an earlier
-// transaction wrote, and the outbox adopts an older build's attempt in a transaction of its own, so
-// neither passes: their item is listed once their attempt is taken, as every taken attempt is. At a
-// cut, events is the events shadow, which holds the event of each intent created by the cut. The
-// event's created_at is read by events_pkey in a subquery of its own and compared outside it: with
-// both columns tested inside, the planner reads the event through events_created_at instead, and
-// with the bound on i.event_id, it reads delivery_intents through delivery_intents_event_id.
 func ownWrite(bound string) string {
-	condition := `own_write.id = i.event_id`
+	condition := `own_write.id = queued.send_event_id`
 	if bound != "" {
 		condition += ` and own_write.id <= ` + bound
 	}
 	return `
-		  and i.created_at = (select own_write.created_at from events own_write where ` + condition + `)`
+		  and queued.send_queued_at = (select own_write.created_at from events own_write where ` + condition + `)`
 }
 
 const deliveredSince = `$2::timestamptz - interval '1 hour'`
@@ -88,13 +69,11 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 	if commandOutcomes {
 		failedReceipts = failedPosts(filter, bound)
 	}
-	// A Retry's own intent holds the mode of the attempt it opened, which at a cut nothing else does.
-	pendingDelivery := `i.delivery`
+	pendingDelivery := `queued.delivery`
 	if atCut {
-		pendingDelivery = `(select newest.delivery from delivery_intents newest
-			where newest.post_kind in ('` + model.IntentPostComment + `', '` + model.IntentPostMessage + `', '` + model.IntentPostBroadcast + `')
-			  and newest.post_id = i.post_id and newest.target = i.target
-			  and newest.created_at <= $3::timestamptz
+		pendingDelivery = `(select newest.delivery from public.comment_deliveries newest
+			where newest.comment_id = queued.comment_id and newest.target = queued.target
+			  and newest.send_key is not null and newest.send_queued_at <= $3::timestamptz
 			order by newest.attempt desc limit 1)`
 	}
 	taken := `
@@ -131,7 +110,7 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		select id, null::text as delivery from (` + taken + `
 		) taken_posts
 		union all
-		` + pendingIntents(`i.post_id::text, `+pendingDelivery, atCut, filter.intents, bound) + `
+		` + pendingIntents(`queued.comment_id::text, `+pendingDelivery, atCut, filter.intents, bound) + `
 	), ` + answers + `, answer_events as materialized (
 		select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
 		from ` + answerEvents + `

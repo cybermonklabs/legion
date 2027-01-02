@@ -63,14 +63,14 @@ func (f *answersFixture) positionFor(t *testing.T, viewer model.Viewer) Position
 
 // A cursor tells its reader nothing of a person's event it may not read (positionQuery's event
 // arms, readableEvent): after a comment.created event on a private project's issue, or on a file of
-// a session that works in the project (OutOfSight), that the outbox has not published, one
-// published past the catch-up cursor, and one published with no catch-up cursor, a reader who does
+// a session that works in the project (OutOfSight), that the outbox has not published, or published
+// a moment ago, a reader who does
 // not see the project gets the event in the cursor's first two numbers alone, and a reader who sees
 // it gets the event's created_at as the cursor's Unsettled too. Of a direct message to that session,
 // which has no owner, neither gets more.
 func TestACursorCarriesNoTimeOfAnEventItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
-	for _, arm := range []string{"unpublished", "published past the catch-up cursor", "published with no catch-up cursor"} {
+	for _, arm := range []string{"unpublished", "published a moment ago"} {
 		for _, on := range []string{"an issue", "a session's file", "a hidden agent's direct message"} {
 			t.Run(arm+" on "+on, func(t *testing.T) {
 				t.Parallel()
@@ -86,10 +86,7 @@ func TestACursorCarriesNoTimeOfAnEventItsReaderMayNotRead(t *testing.T) {
 				}
 				var publishedAt *time.Time
 				if arm != "unpublished" {
-					publishedAt = new(at.Add(time.Second))
-				}
-				if arm == "published past the catch-up cursor" {
-					f.exec(`insert into event_recipients_catch_up (published_at, event_id) values ($1, 0)`, at.Add(-time.Hour))
+					publishedAt = new(time.Now())
 				}
 				f.writeEvent(recipientsEvent{owner: owner, eventType: eventType, actor: alice,
 					payload: map[string]any{"id": id}, at: at, publishedAt: publishedAt})
@@ -136,6 +133,39 @@ func TestACursorWaitsForTheOldestUnpublishedEventItsReaderMayRead(t *testing.T) 
 	}
 	if inside := f.positionFor(t, member); !inside.Unsettled.Equal(ago(10)) {
 		t.Errorf("a reader who sees the project gets Unsettled %v, want %v, the oldest event of all", inside.Unsettled, ago(10))
+	}
+}
+
+// The outbox writes the row of a session's late copy once the copy's event is published
+// (outbox's nameSessions), and no event names the item then: a position taken after the publish and
+// before that row has to hold the event unsettled, so that the next after read lists the item.
+func TestAnAfterReadFromAPositionBeforeALateCopysRowListsTheItem(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "The queue", nil, nil)
+	published := time.Now().UTC().Truncate(time.Microsecond)
+	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The queue is drained.", at: published.Add(-time.Minute)})
+	f.writeEvent(recipientsEvent{owner: comment.owner, eventType: "comment.created", actor: alice,
+		payload: f.commentPayload(comment), at: comment.CreatedAt, publishedAt: &published})
+	f.send()
+	position := f.position(t)
+
+	f.recipient("comment.created", comment.ID, model.RecipientKindSession, answersReader, model.RecipientReasonRoute, 1, false)
+	f.send()
+
+	change := f.changesSince(t, answersReader, position)
+	f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
+
+	f.exec(`update event_delivery_state set published_at = published_at - interval '1 minute' where published_at = $1`, published)
+	f.send()
+	settled := f.changesSince(t, answersReader, change.Next)
+	if !settled.Next.Unsettled.IsZero() {
+		t.Fatalf("a minute after the publish the next position %+v names something unsettled", settled.Next)
+	}
+	idle := f.changesSince(t, answersReader, settled.Next)
+	if len(idle.Changed) != 0 || len(idle.Removed) != 0 || idle.Next != settled.Next {
+		t.Fatalf("the after read from the settled position is %+v, want no changes and position %+v", idle, settled.Next)
 	}
 }
 

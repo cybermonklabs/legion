@@ -31,13 +31,15 @@ func messagesOn(t *testing.T, database *store.Store, key string, count int) []mo
 	return appendEvents(t, database, events.NewBroker(), written...)
 }
 
-func oweDelivery(t *testing.T, database *store.Store, eventID *int64, session string, since time.Time) {
+func oweDelivery(t *testing.T, database *store.Store, eventID *int64, target string, since time.Time) {
 	t.Helper()
+	post := uuid.NewString()
+	seedUnqueuedAttempt(t, database, post, target, 1, model.DeliveryStatePending)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id, created_at)
-		values ('message', $1, 'session:' || $2::text, 1, $3, $2::text, 'direct', 'steer', 'key', $4)
-	`, uuid.New(), session, eventID, since); err != nil {
-		t.Fatalf("owe session %s a delivery: %v", session, err)
+		values ('message', $1, $2, 1, $3, split_part($2, ':', 2), 'direct', 'steer', 'key', $4)
+	`, post, target, eventID, since); err != nil {
+		t.Fatalf("owe %s a delivery: %v", target, err)
 	}
 }
 
@@ -88,8 +90,8 @@ func TestOldestOwedNamesWhatIsStillOwed(t *testing.T) {
 	owed.Destinations = []OwedDestination{s1}
 	requireOldestOwed(t, deps, "an event that reached its owner's topics", owed)
 
-	oweDelivery(t, database, &first.ID, "s2", first.CreatedAt)
-	oweDelivery(t, database, &first.ID, "s2", first.CreatedAt)
+	oweDelivery(t, database, &first.ID, "session:s2", first.CreatedAt)
+	oweDelivery(t, database, &first.ID, "session:s2", first.CreatedAt)
 	owed.Destinations = []OwedDestination{s1, s2}
 	requireOldestOwed(t, deps, "an event with two deliveries to one session", owed)
 	exec("settle the event's deliveries", `update delivery_intents set state = 'sent', settled_at = now()`)
@@ -102,7 +104,7 @@ func TestOldestOwedNamesWhatIsStillOwed(t *testing.T) {
 	requireOldestOwed(t, deps, "an expired role copy", owed)
 
 	exec("settle the copy", `update outbox_role_copy_expiries set settled_at = now(), outcome = 'skipped'`)
-	oweDelivery(t, database, nil, "s2", first.CreatedAt)
+	oweDelivery(t, database, nil, "session:s2", first.CreatedAt)
 	alone := &Owed{Since: first.CreatedAt, Destinations: []OwedDestination{s2}}
 	requireOldestOwed(t, deps, "a delivery that names no event", alone)
 

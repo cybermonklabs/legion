@@ -89,7 +89,7 @@ func TestTheReleaseOneListenerBuildMustBeAtItsPin(t *testing.T) {
 		}
 	}
 	pins := filepath.Join(t.TempDir(), "dispatch-build-pins.txt")
-	write(pins, "RELEASE_ONE_BASE_COMMIT="+other+"\n"+releaseOneListenerPin+"="+pin+"\n", 0o644)
+	write(pins, "PREVIOUS_RELEASE_COMMIT="+other+"\n"+releaseOneListenerPin+"="+pin+"\n", 0o644)
 	listenerBuild := func(commit string, binary bool) string {
 		dir := t.TempDir()
 		write(filepath.Join(dir, "COMMIT"), commit+"\n", 0o644)

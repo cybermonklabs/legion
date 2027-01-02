@@ -91,12 +91,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
       expect(copies.map((frame) => [frame.event?.type, frame.delivery])).toEqual([
         ["comment.created", undefined],
       ]);
-      const intents = await database(
-        (db) => db<{ count: number }[]>`
-        select count(*)::int as count from delivery_intents where post_id = ${id}`
-      );
       expect(await attemptsOf(id)).toEqual([]);
-      expect(intents[0]?.count).toBe(0);
       expectNoMessageRoute(mark, "the unmentioned comment");
     }
   );

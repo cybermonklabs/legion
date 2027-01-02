@@ -28,13 +28,9 @@ const (
 // staticCopyWait is how long the outbox of either build has to send each copy.
 const staticCopyWait = 120 * time.Second
 
-// Copies can arrive before recordBatch commits their recipient rows. The wait
-// also allows one catch-up interval for publishes no outbox of this build recorded;
-// the margin covers the commit and answers-view reads.
-const (
-	staticAnswersReadMargin = 5 * time.Second
-	staticAnswersWait       = recipientsCatchUpInterval + staticAnswersReadMargin
-)
+// A copy can arrive before the record of its batch commits the recipient's row. The wait covers that
+// commit and the reads of the answers view.
+const staticAnswersWait = 10 * time.Second
 
 type staticCopy struct {
 	event, session string

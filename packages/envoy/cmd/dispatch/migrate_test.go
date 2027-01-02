@@ -298,6 +298,7 @@ type releasePassFixture struct{ name, change, table, verb, when, missing string 
 var releasePassFixtures = []releasePassFixture{
 	{"moved-posts-copy", `update moved_posts_copy set done = false`, "moved_posts_copy", "update", "", "pass moved-posts-copy"},
 	{"moved-post-writers-copy", `delete from release_pass_receipts where pass = 'moved-post-writers-copy'`, "release_pass_receipts", "insert", "new.pass = 'moved-post-writers-copy'", "pass moved-post-writers-copy"},
+	{"attempt-sends-copy", `delete from release_pass_receipts where pass = 'attempt-sends-copy'`, "release_pass_receipts", "insert", "new.pass = 'attempt-sends-copy'", "pass attempt-sends-copy"},
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
 	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
 	{"person-nodes-from-records", `update release_pass_receipts set pass = 'person-nodes-fill' where pass = 'person-nodes-from-records'`, "release_pass_receipts", "insert", "new.pass = 'person-nodes-from-records'", "pass person-nodes-from-records"},
@@ -707,16 +708,22 @@ const stepOffCopyPauseKey = 7074
 // written comment (a trigger only the test installs waits there, under the copy's guard, for an
 // advisory key the test holds): while it holds, the message has no comment, the process has logged
 // no listening line, and a request to its port gets no answer within two seconds. Once the test
-// lets the copy go, the process serves, the message has its comment and the copy's record is done.
+// lets the copy go, the process serves, the message has its comment, the copy's record is done, and the message's waiting
+// attempt has its place in the queue.
 // Production change that fails it: a boot that listens before its copy pass, so a request reaches
-// the process while a moved message has no comment.
+// the process while a moved message has no comment, or one that copies the queue before the messages, so that nobody ever
+// sends a message that waited.
 func TestAStepOffBootRunsTheCopyPassBeforeItListens(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := copiedPostsBase(t)
 	message := migrateRead[string](t, db, `
-		insert into messages (issue_key, author, body) values ('REL-1', '{"kind":"user","id":"alice"}', 'A post the base wrote.')
+		insert into messages (issue_key, author, body, target) values ('REL-1', '{"kind":"user","id":"alice"}', 'A post the base wrote.', 'session:one')
 		returning id::text`)
+	migrateSQL(t, db, `insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+		values ($1, 1, 'aside', 'one', 'pending', '{"kind":"user","id":"alice"}')`, message)
+	migrateSQL(t, db, `insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id)
+		values ('message', $1, 'session:one', 1, 'issue:REL-1', 'one', 'direct', 'aside', 'key of the base')`, message)
 	migrateSQL(t, db, fmt.Sprintf(`
 		create function step_off_copy_pause() returns trigger language plpgsql set lock_timeout = 0 as $$
 		begin
@@ -766,6 +773,9 @@ func TestAStepOffBootRunsTheCopyPassBeforeItListens(t *testing.T) {
 	p.waitHealthy(t)
 	if !migrateRead[bool](t, db, `select exists (select from comments where id = $1)`, message) {
 		t.Error("the step-off process serves and the base's message has no comment")
+	}
+	if key := migrateRead[string](t, db, `select coalesce(min(send_key), '') from comment_deliveries where comment_id = $1`, message); key != "key of the base" {
+		t.Errorf("the step-off process serves, and the waiting attempt of the base's message holds the key %q, want %q", key, "key of the base")
 	}
 	if !migrateRead[bool](t, db, `select done from moved_posts_copy`) {
 		t.Error("the step-off process serves and the copy's record is not done")
@@ -817,6 +827,7 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
 			for sql, want := range map[string]bool{
 				`select count(*) = 1 from release_pass_receipts where pass = 'moved-post-writers-copy'`:   true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'attempt-sends-copy'`:        true,
 				`select done from workflow_step_fill where singleton`:                                     true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'person-nodes-from-records'`: true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:      seeded,
@@ -1011,6 +1022,46 @@ func TestAMigrateGoesOnPastAPostThatMeetsItsTimeLimit(t *testing.T) {
 		t.Errorf("the migrate that ends the pass does not name it:\n%s", said)
 	}
 	stands("after the next migrate", posts, true)
+}
+
+// TestMigrateCopiesThePlacesInTheQueueOnce: the triggers bring each later write to its attempt, so one run of the copy is
+// enough for every build, and a receipt of any build lets a server serve.
+func TestMigrateCopiesThePlacesInTheQueueOnce(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	migrateSQL(t, db, migrateProject)
+	storedBefore := func(post string) {
+		t.Helper()
+		migrateSQL(t, db, fmt.Sprintf(`
+			insert into comments (id, issue_key, author, body) values ('%[1]s', 'REL-1', '{"kind":"session","id":"old"}', 'For one agent.');
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ('%[1]s', 'session:one', 1, 'aside', 'pending');
+			alter table delivery_intents disable trigger delivery_intents_to_attempt;
+			insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
+				values ('comment', '%[1]s', 'session:one', 1, 'one', 'mention', 'aside', 'key of %[1]s');
+			alter table delivery_intents enable trigger delivery_intents_to_attempt`, post))
+	}
+	requireKey := func(when, post, want string) {
+		t.Helper()
+		if got := migrateRead[string](t, db, `select coalesce(send_key, '') from comment_deliveries where comment_id = $1`, post); got != want {
+			t.Errorf("%s: the attempt holds the key %q, want %q", when, got, want)
+		}
+	}
+	const first, second = "00000000-0000-4000-8000-000000000011", "00000000-0000-4000-8000-000000000012"
+	storedBefore(first)
+	releaseResult(t, env, 0, `"pass":"attempt-sends-copy"`, "migrate")
+	requireKey("after the first migrate", first, "key of "+first)
+
+	storedBefore(second)
+	migrateSQL(t, db, `update release_pass_receipts set build = 'the-release-before' where pass = 'attempt-sends-copy'`)
+	releaseWaitSnapshot(t, env, 0, "")
+	releaseResult(t, env, 0, "", "migrate")
+	requireKey("after a migrate that found the receipt of another build", second, "")
+
+	migrateSQL(t, db, `delete from release_pass_receipts where pass = 'attempt-sends-copy'`)
+	releaseWaitSnapshot(t, env, 1, "pass attempt-sends-copy")
+	releaseResult(t, env, 0, "", "migrate")
+	requireKey("after a migrate without a receipt", second, "key of "+second)
 }
 
 const repairPlant = `

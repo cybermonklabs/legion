@@ -607,7 +607,7 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 	relay := func(t *testing.T, rig *servedRig) {
 		t.Helper()
 		rig.pass(t)
-		rig.outbox.relayDueIntents(t.Context(), unfenced{}, false)
+		rig.outbox.relayDueIntents(t.Context(), unfenced{})
 	}
 	for _, first := range []struct {
 		name  string

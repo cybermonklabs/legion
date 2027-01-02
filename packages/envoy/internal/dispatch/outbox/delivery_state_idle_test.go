@@ -105,7 +105,7 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	deliveryWriteLog(t, map[string]any{"kind": "idle", "claim_scans": outbox.claims.Load() - idleFrom,
 		"delivery_writes": stateOnlyDeliveryChanges(before, after), "oldest_unsent_reads": gaugeReads,
 		"queries": counts, "before": before, "after": after,
-		"expiry_period_ns": keptExpiryReadEvery.Nanoseconds(), "intent_pass": "not wired by this fixture; production adoption remains periodic"})
+		"expiry_period_ns": keptExpiryReadEvery.Nanoseconds(), "intent_pass": "not wired by this fixture"})
 	fresh, original := stateOnlyIdleAppend(t, other, 0)
 	log <- struct{}{}
 	waitFor(t, "the event another process committed claimed", func() bool { return outbox.claims.Load() != idleFrom })

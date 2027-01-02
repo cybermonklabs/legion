@@ -118,64 +118,6 @@ func (s *Server) clearDeletedPostBody(
 	}, nil
 }
 
-type pendingAttemptsRead struct {
-	table, owner string
-	matches      string
-	args         []any
-	pending      int
-}
-
-func commentAttemptsRead(pending []model.CommentDelivery) pendingAttemptsRead {
-	targets := make([]string, len(pending))
-	attempts := make([]int32, len(pending))
-	modes := make([]string, len(pending))
-	sessions := make([]*string, len(pending))
-	resolveErrors := make([]*string, len(pending))
-	for i, attempt := range pending {
-		targets[i], attempts[i], modes[i] = attempt.Target, int32(attempt.Attempt), attempt.Delivery
-		sessions[i], resolveErrors[i] = attempt.SessionID, attempt.ResolveError
-	}
-	return pendingAttemptsRead{
-		table: "comment_deliveries", owner: "comment_id",
-		matches: `exists (
-			select from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[])
-				as seen(target, attempt, delivery, session_id, resolve_error)
-			where (seen.target, seen.attempt, seen.delivery, seen.session_id, seen.resolve_error)
-				is not distinct from (d.target, d.attempt, d.delivery, d.session_id, d.resolve_error)
-		)`,
-		args:    []any{targets, attempts, modes, sessions, resolveErrors},
-		pending: len(pending),
-	}
-}
-
-func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pendingAttemptsRead) {
-	b.Queue("", `
-		update `+read.table+` d set state = 'failed', error = $2, claimed_at = now()
-		where d.`+read.owner+` = $1 and d.state = 'pending'
-		returning `+read.matches,
-		append([]any{itemID, deletedPostDeliveryError}, read.args...)...,
-	).Query(func(rows pgx.Rows) error {
-		settled, matched := 0, 0
-		for rows.Next() {
-			var seen bool
-			if err := rows.Scan(&seen); err != nil {
-				return err
-			}
-			settled++
-			if seen {
-				matched++
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if settled != read.pending || matched != settled {
-			return errDeleteContended
-		}
-		return nil
-	})
-}
-
 func (s *Server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return

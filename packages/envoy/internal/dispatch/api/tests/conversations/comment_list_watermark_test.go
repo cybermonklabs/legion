@@ -40,23 +40,11 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 
 	ctx := context.Background()
 	intent := model.DeliveryIntent{PostKind: model.IntentPostComment, PostID: comment.ID, Target: "session:s1", Attempt: 1}
-	claim := *conversations.NewAttemptClaimForTest(conversations.AttemptClaimFieldsForTest{Attempt: 1})
-	if err := database.Pool.QueryRow(ctx, `
-		select i.id::text, d.claimed_at from delivery_intents i
-		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
-		where i.post_kind = 'comment' and i.post_id = $1 and i.target = 'session:s1' and i.attempt = 1
-	`, comment.ID).Scan(&intent.ID, &(*conversations.AttemptClaimClaimedAtForTest(&claim))); err != nil {
-		t.Fatalf("read the mention's intent and the claim its write committed: %v", err)
-	}
-	stored, err := api.ServerLoadCommentForTest(served, ctx, database.Pool, comment.ID)
-	if err != nil {
-		t.Fatalf("load comment %s: %v", comment.ID, err)
-	}
 
 	before := testserver.CommentListValidator(t, handler, target, "GET "+target+" after the write")
 	lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
 	resolved := conversations.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
-	recorded, _, _, held, err := api.ServerRecordCommentIntentResolutionForTest(served, ctx, intent, stored, resolved, claim, nil)
+	recorded, held, err := api.ServerRecordCommentIntentResolutionForTest(served, ctx, intent, resolved, nil)
 	if err != nil {
 		t.Fatalf("record the delivery's resolution: %v", err)
 	}

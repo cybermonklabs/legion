@@ -407,7 +407,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	var passStatements int
 	var late []roleStatement
 	for _, statement := range statements {
-		if statement.application != holderTag || !roleResumeStatement.MatchString(statement.query) || strings.Contains(statement.query, roleSideQuestionRecord) {
+		if statement.application != holderTag || !roleResumeStatement.MatchString(statement.query) || notOfTheResumePass.MatchString(statement.query) {
 			continue
 		}
 		switch {
@@ -424,7 +424,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	if len(late) > 0 {
 		slices.SortFunc(late, func(x, y roleStatement) int { return x.started.Compare(y.started) })
-		t.Errorf("%s's first pass started %d statements on the backlog or the side questions after its cutoff at %v, other than the record of a send that had started; the first, %v into the pass: %s",
+		t.Errorf("%s's first pass started %d statements on the backlog or the side questions after its cutoff at %v, other than the record of a send that had started and the read of the oldest unsent post; the first, %v into the pass: %s",
 			tag, len(late), cutoff.Sub(periodRead), late[0].started.Sub(periodRead), strings.Join(strings.Fields(late[0].query), " "))
 	}
 	var lateSettles int
@@ -835,7 +835,7 @@ type roleStatement struct {
 
 var roleResumeStatement = regexp.MustCompile(`\b(comment_deliveries|definitions)\b`)
 
-const roleSideQuestionRecord = "side_question_claimed_at = $2"
+var notOfTheResumePass = regexp.MustCompile(`side_question_claimed_at = \$2|event_delivery_outstanding`)
 
 func sampleRoleStatements(t *testing.T, ctx context.Context, database *store.Store, applications ...string) (stop func() []roleStatement) {
 	t.Helper()

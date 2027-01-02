@@ -435,53 +435,42 @@ func TestMentionIntentAddresseeAndReachedRoleHolderMayReply(t *testing.T) {
 	})
 }
 
-func setMessageIntentAddressee(t *testing.T, rig *testserver.RoleRouteReplies, messageID, session string) {
-	t.Helper()
-	tag, err := rig.Database.Pool.Exec(t.Context(), `
-		update delivery_intents set addressee = $2
-		where post_kind = 'comment' and post_id = $1 and attempt = 1
-	`, messageID, session)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("set attempt 1's intent addressee: rows=%d err=%v", tag.RowsAffected(), err)
-	}
-}
-
-func TestAnUnpinnedMessageReplyRequiresItsOwnCommittedSessionIntent(t *testing.T) {
+func TestAnUnpinnedMessageReplyRequiresItsAttemptInTheQueue(t *testing.T) {
 	t.Parallel()
-	const addressed, other = "ses_intent_reply", "ses_other_reply"
+	const addressed = "ses_intent_reply"
 	rig := testserver.NewRoleRouteRepliesPending(t)
 	message := rig.PendingDirect(t, addressed, "Please answer.")
 	if message.Target == nil || *message.Target != "session:"+addressed {
 		t.Fatalf("route-only control: message target = %v, want the session making the reply", message.Target)
 	}
-	setMessageIntentAddressee(t, rig, message.ID, other)
-	apitest.ReplyRefused(t, "the route's session when its intent names another",
+	testserver.RemoveMessageIntent(t, rig, message.ID)
+	apitest.ReplyRefused(t, "the route's session where its attempt was in no queue",
 		rig.ReplyMessage(t, message, addressed, map[string]any{"body": "Not mine."}, false))
 	if session, state, reply := rig.MessageAttempt(t, message); session != "" || state != "pending" || reply != nil {
 		t.Fatalf("refusal left session %q in state %q with reply %v, want the unpinned pending attempt", session, state, reply)
 	}
 
-	setMessageIntentAddressee(t, rig, message.ID, addressed)
+	message = rig.PendingDirect(t, addressed, "Please answer this one.")
 	if response := rig.ReplyMessage(t, message, addressed, map[string]any{"body": "Answered."}, false); response.Code != http.StatusCreated {
-		t.Fatalf("the exact intent addressee's reply before the relay: %d %s, want 201", response.Code, response.Body.String())
+		t.Fatalf("the addressee's reply before the relay: %d %s, want 201", response.Code, response.Body.String())
 	}
 	if session, state, reply := rig.MessageAttempt(t, message); session != addressed || state != "sent" || reply == nil {
 		t.Fatalf("the answer left session %q in state %q with reply %v, want a sent attempt pinned to %s", session, state, reply, addressed)
 	}
 }
 
-func TestAnUnpinnedMessageAcceptRequiresItsOwnCommittedSessionIntent(t *testing.T) {
+func TestAnUnpinnedMessageAcceptRequiresItsAttemptInTheQueue(t *testing.T) {
 	t.Parallel()
-	const addressed, other = "ses_intent_accept", "ses_other_accept"
+	const addressed = "ses_intent_accept"
 	const body = "Take this as your turn."
 	rig := testserver.NewRoleRouteRepliesPending(t)
 
-	t.Run("intent names another session", func(t *testing.T) {
+	t.Run("an attempt that was in no queue", func(t *testing.T) {
 		message := rig.PendingDirect(t, addressed, body)
-		setMessageIntentAddressee(t, rig, message.ID, other)
+		testserver.RemoveMessageIntent(t, rig, message.ID)
 		response := apitest.AcceptDelivery(t, rig.Handler, message.ID, 1, addressed)
 		if response.Code != http.StatusForbidden || apitest.ResponseCode(t, response) != "ACCEPT_FORBIDDEN" {
-			t.Fatalf("accept with another session's intent: %d %s, want 403 ACCEPT_FORBIDDEN", response.Code, response.Body.String())
+			t.Fatalf("accept of an attempt in no queue: %d %s, want 403 ACCEPT_FORBIDDEN", response.Code, response.Body.String())
 		}
 		if session, state, _ := rig.MessageAttempt(t, message); session != "" || state != "pending" {
 			t.Fatalf("refusal left session %q in state %q, want an unpinned pending attempt", session, state)
@@ -490,11 +479,11 @@ func TestAnUnpinnedMessageAcceptRequiresItsOwnCommittedSessionIntent(t *testing.
 			t.Fatalf("refused accept wrote %d acceptance events, want none", len(events))
 		}
 	})
-	t.Run("intent names this session", func(t *testing.T) {
+	t.Run("an attempt in the queue", func(t *testing.T) {
 		message := rig.PendingDirect(t, addressed, body)
 		response := apitest.AcceptDelivery(t, rig.Handler, message.ID, 1, addressed)
 		if response.Code != http.StatusOK {
-			t.Fatalf("accept with this session's intent: %d %s, want 200", response.Code, response.Body.String())
+			t.Fatalf("accept by the attempt's addressee: %d %s, want 200", response.Code, response.Body.String())
 		}
 		accepted := apitest.DecodeBody[apitest.AcceptedAttempt](t, response)
 		if accepted.SessionID != addressed || accepted.Body != body || accepted.AcceptedAt == nil {

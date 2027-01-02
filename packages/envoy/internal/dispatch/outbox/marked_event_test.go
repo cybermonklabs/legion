@@ -507,6 +507,187 @@ func requireRows(t *testing.T, database *store.Store, event int64, what string, 
 	t.Errorf("%s has the rows %q, want %q", what, brief(got), brief(want))
 }
 
+func roleForwarded(publisher *recordingPublisher, event int64) bool {
+	return slices.ContainsFunc(publisher.all(), func(item contracts.Envelope) bool {
+		return item.SourceEventID == fmt.Sprint(event) && strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
+	})
+}
+
+// A try on the lookup path records a row of each recipient it reached, and an older release left a
+// row of each session that an older outbox had reached. Once a holder has settled the event, those rows stand
+// beside the settled ones, and only the settled recipients that nothing reached get a copy. The
+// try's own record can also come after the settling, from a holder that lost the hold as it sent.
+func TestAnEventSettledAroundAPartialTrySendsOnlyToWhomNothingReached(t *testing.T) {
+	t.Parallel()
+	for _, settledBeforeTheRecord := range []bool{false, true} {
+		t.Run(fmt.Sprintf("settled before the try's record=%t", settledBeforeTheRecord), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			database := storetest.Open(t)
+			const reached, claimant, movedTo, caughtUp = "session-reached", "session-claimant", "session-moved-to", "session-caught-up"
+			seedIssue(t, database, "T-1", new("session:"+reached))
+			claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: claimant})
+			event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
+				Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString()}})
+			settle := func() {
+				if _, err := database.Pool.Exec(ctx, `update issues set route = $1 where key = 'T-1'`, "session:"+movedTo); err != nil {
+					t.Errorf("move the route: %v", err)
+				}
+				if err := storetest.SettleRowsIn(ctx, database.Pool, event.ID, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
+					{Kind: model.RecipientKindSession, Addressee: movedTo, Reason: model.RecipientReasonRoute, Place: 1},
+					{Kind: model.RecipientKindSession, Addressee: claimant, Reason: model.RecipientReasonClaimant, Place: 2},
+				}); err != nil {
+					t.Error(err)
+				}
+			}
+
+			first := &countingPublisher{failTopics: map[string]error{contracts.LegacyAgentSubject(claimant): errors.New("publisher unavailable")}}
+			if settledBeforeTheRecord {
+				first.published = func(topic string) {
+					if topic == contracts.LegacyAgentSubject(reached) {
+						settle()
+					}
+				}
+			}
+			deps := Deps{Store: database, Publisher: first, Broker: events.NewBroker()}
+			holder := holding(t, deps).instance
+			if _, err := scanBatch(ctx, deps, unfenced{}, holder); err != nil {
+				t.Fatalf("scan the event on the lookup path: %v", err)
+			}
+			if !settledBeforeTheRecord {
+				settle()
+			}
+			recorded := map[string]storetest.RecipientRow{}
+			for _, row := range storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID] {
+				recorded[row.Addressee] = row
+			}
+			if row, ok := recorded[reached]; len(recorded) != 3 || !ok || row.Reason != model.RecipientReasonRoute || row.AtCommit {
+				t.Fatalf("control: the event has the rows %+v, want the two settled ones and the row of the try's reached route", recorded)
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
+				select id, 'session', $2, 'published', 3, true, false, created_at, false from events where id = $1
+			`, event.ID, caughtUp); err != nil {
+				t.Fatalf("write the row that an older release left: %v", err)
+			}
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = null where id = $1`, event.ID); err != nil {
+				t.Fatalf("make the event due: %v", err)
+			}
+
+			second := &countingPublisher{}
+			deps.Publisher = second
+			if _, err := scanBatch(ctx, deps, unfenced{}, holder); err != nil {
+				t.Fatalf("scan the settled event: %v", err)
+			}
+			var sessions []string
+			for _, topic := range second.attempted() {
+				if session, ok := subjectnames.AgentSession(topic); ok {
+					sessions = append(sessions, session)
+				}
+			}
+			slices.Sort(sessions)
+			if want := []string{claimant, movedTo}; !slices.Equal(sessions, want) {
+				t.Errorf("the settled event goes to the sessions %v, want %v", sessions, want)
+			}
+		})
+	}
+}
+
+// A holder can lose the hold between a send and its record, and the next one can settle the event
+// meanwhile. The late record then says what it reached and leaves the event to the settled rows,
+// also when the settling commits while the record waits for the event's row.
+func TestALateRecordLeavesAnEventSettledSinceItsReadOpen(t *testing.T) {
+	t.Parallel()
+	for _, recordWaits := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the record waits for the settling=%t", recordWaits), func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := storetest.Open(t)
+			const reached, settled = "session-reached", "session-settled"
+			seedIssue(t, database, "T-1", new("session:"+reached))
+			event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
+				Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString()}})
+			successor := uuid.New()
+			settling, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the settling: %v", err)
+			}
+			defer func() { _ = settling.Rollback(ctx) }()
+			commit := func() {
+				if err := settling.Commit(ctx); err != nil {
+					t.Errorf("commit the settling: %v", err)
+				}
+			}
+
+			former := &countingPublisher{published: func(topic string) {
+				if topic != contracts.LegacyAgentSubject(reached) {
+					return
+				}
+				if err := writePublisherHold(ctx, database, successor); err != nil {
+					t.Errorf("pass the hold to the successor: %v", err)
+				}
+				if err := storetest.SettleRowsIn(ctx, settling, event.ID, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
+					{Kind: model.RecipientKindSession, Addressee: settled, Reason: model.RecipientReasonRoute, Place: 1},
+				}); err != nil {
+					t.Error(err)
+				}
+				if !recordWaits {
+					commit()
+				}
+			}}
+			deps := Deps{Store: database, Publisher: former, Broker: events.NewBroker(), prior: &priorSends{unmarked: map[int64]struct{}{}}}
+			holder := holding(t, deps).instance
+			scanned := make(chan error, 1)
+			go func() {
+				_, err := scanBatch(ctx, deps, unfenced{}, holder)
+				scanned <- err
+			}()
+			if recordWaits {
+				testwait.Until(t, "the late record to wait for the event's row", func() (bool, bool) {
+					var waits bool
+					if err := database.Pool.QueryRow(ctx, `
+						select exists (select from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting+`)
+					`).Scan(&waits); err != nil {
+						t.Fatalf("read whether the record waits: %v", err)
+					}
+					return waits, waits
+				})
+				commit()
+			}
+			if err := testwait.Receive(t, "the former holder's batch", scanned); err != nil {
+				t.Fatalf("scan as the holder that loses the hold: %v", err)
+			}
+			var open bool
+			var published []string
+			if err := database.Pool.QueryRow(ctx, `select published_at is null, published_destinations from event_delivery where id = $1`,
+				event.ID).Scan(&open, &published); err != nil {
+				t.Fatalf("read the event after the late record: %v", err)
+			}
+			if !open || !slices.Contains(published, contracts.LegacyAgentSubject(reached)) {
+				t.Fatalf("after the late record the event is open=%t with the destinations %v, want it open with %s among them", open, published, reached)
+			}
+			if !deps.prior.mayInclude(event.ID) {
+				t.Error("the open event counts as recorded, so a fast batch could send again what it already sent")
+			}
+
+			next := &countingPublisher{}
+			deps.Publisher = next
+			if _, err := scanBatch(ctx, deps, unfenced{}, successor); err != nil {
+				t.Fatalf("scan as the successor: %v", err)
+			}
+			if got, want := next.attempted(), []string{contracts.LegacyAgentSubject(settled)}; !slices.Equal(got, want) {
+				t.Errorf("the successor sends to %v, want the settled recipient alone, %v", got, want)
+			}
+			if err := database.Pool.QueryRow(ctx, `select published_at is null from event_delivery where id = $1`, event.ID).Scan(&open); err != nil {
+				t.Fatalf("read the event after the successor's batch: %v", err)
+			}
+			if open {
+				t.Error("the event is open after its settled recipient got its copy, want it published")
+			}
+		})
+	}
+}
+
 // A former holder's late record and its successor's can each end one of two events and add a send to
 // the other. With event 2's row held, the successor's record waits first and the late one second, so
 // locks taken in two orders end in a deadlock once the row is let go.

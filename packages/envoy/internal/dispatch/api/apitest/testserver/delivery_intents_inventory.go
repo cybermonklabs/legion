@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -354,12 +355,12 @@ func requireHeldIntents(t *testing.T, held heldDeliveryWrite, want apitest.Inven
 	if held.write.PostKind != want.PostKind || held.write.PostID != want.PostID {
 		t.Errorf("the seam named the write %s %s, want %s %s", held.write.PostKind, held.write.PostID, want.PostKind, want.PostID)
 	}
-	var ids []string
+	var waits []string
 	for _, intent := range held.intents {
-		ids = append(ids, intent.ID)
+		waits = append(waits, attempts.KeyOf(intent).Wait())
 	}
-	if named := slices.Sorted(slices.Values(held.write.IntentIDs)); !slices.Equal(named, slices.Sorted(slices.Values(ids))) {
-		t.Errorf("the seam named the intents %q, and the write's transaction holds %q of its own", named, ids)
+	if named := slices.Sorted(slices.Values(held.write.IntentIDs)); !slices.Equal(named, slices.Sorted(slices.Values(waits))) {
+		t.Errorf("the seam named the intents %q, and the write's transaction holds %q of its own", named, waits)
 	}
 	if len(held.intents) != len(want.Intents) {
 		t.Fatalf("the write's transaction holds %d delivery intents of its own before its commit, want %d, one per addressee (dispatch://INFRA-7343's W3): %+v",

@@ -175,7 +175,7 @@ def dispatch_build_test(
       case_caps: the Go case cap fragment for this scenario, if any.
       declare: each variable the tests read a file of the target's from, mapped to the file: a
         label, or a pair of a label of a directory and a path in it. The runner exports each as
-        its absolute path in the runfiles, except a caller-set release-1 base or listener build.
+        its absolute path in the runfiles, except a caller-set release-1 listener build.
       args: the inner's arguments after the filter.
       services: the servers the target starts before the tests (bazel/go/services.bzl); [] for a
         scenario that runs against no server, such as one that runs a listener build alone.

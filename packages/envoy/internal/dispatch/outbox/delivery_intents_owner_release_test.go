@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -58,7 +59,7 @@ func TestAnOwnerWaitsForTheRelaysLaunchedAheadBeforeItsLaneGoesBack(t *testing.T
 	deps.Intents = func(
 		ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 	) (model.IntentOutcome, error) {
-		if intent.ID == intents[0].ID {
+		if attempts.KeyOf(intent) == attempts.KeyOf(intents[0]) {
 			// The first comment's relay starts once the two behind it are launched ahead of it,
 			// so its answer finds them still running.
 			for range len(intents) - 1 {

@@ -160,6 +160,339 @@ type recipientKey struct{ kind, addressee string }
 
 func (k recipientKey) String() string { return k.kind + " " + k.addressee }
 
+func sortedRecipients[V any](recipients map[recipientKey]V) []recipientKey {
+	return slices.SortedFunc(maps.Keys(recipients), func(a, b recipientKey) int {
+		return cmp.Or(cmp.Compare(a.kind, b.kind), cmp.Compare(a.addressee, b.addressee))
+	})
+}
+
+func walkTheWholeSet(t *testing.T) {
+	ctx := t.Context()
+	database := storetest.Open(t)
+	world := seedStaticWorld(t, database)
+	broker := events.NewBroker()
+	type written struct {
+		event  model.Event
+		walked string
+	}
+	var appended []written
+	var ids []int64
+	for _, w := range world {
+		for _, eventType := range contracts.DispatchEventTypes {
+			for _, variant := range worldPayloads(eventType, w) {
+				for _, actor := range worldActors {
+					walked := fmt.Sprintf("%s (%s) by %s %s on %s", eventType, variant.name, actor.Kind, actor.ID, w.key)
+					event := appendWorldEvent(t, database, broker, walked, model.Event{IssueKey: new(w.key), Type: eventType, Actor: actor, Payload: variant.payload})
+					appended = append(appended, written{event: event, walked: walked})
+					ids = append(ids, event.ID)
+				}
+			}
+		}
+	}
+
+	recorded := storetest.ReadRecipientRows(t, database, ids)
+	storetest.ForgetRecipients(t, database, ids...)
+	answers, err := SelectWriteDestinations(ctx, t.Context, withHeldRoles(Deps{Store: database}), ids)
+	if err != nil {
+		t.Fatalf("the lookup path's answer for the whole set's events: %v", err)
+	}
+	answered := make(map[int64]model.WriteEventDestinations, len(answers))
+	for _, answer := range answers {
+		answered[answer.Event.ID] = answer
+	}
+	chosen := lookupPathDestinations(t, database, ids)
+
+	reached, said := map[staticPair]bool{}, map[bool]bool{}
+	for _, item := range appended {
+		rows, follows := map[recipientKey]string{}, map[recipientKey]bool{}
+		var inPlace []recipientKey
+		for _, row := range recorded[item.event.ID] {
+			rows[recipientKey{row.Kind, row.Addressee}] = row.Reason
+			follows[recipientKey{row.Kind, row.Addressee}] = row.FollowsThread
+			inPlace = append(inPlace, recipientKey{row.Kind, row.Addressee})
+		}
+		named := map[recipientKey]bool{}
+		for _, recipient := range answered[item.event.ID].Items {
+			named[recipientKey{recipient.Kind, recipient.ID}] = true
+		}
+		for _, key := range sortedRecipients(rows) {
+			if !named[key] {
+				t.Errorf("%s: its write recorded the %s, which the lookup path does not name", item.walked, key)
+			}
+		}
+		for _, key := range sortedRecipients(named) {
+			if _, ok := rows[key]; !ok {
+				t.Errorf("%s: the lookup path names the %s, which its write did not record", item.walked, key)
+			}
+		}
+		admitted := admittedArms(t, item.event)
+		var inList []recipientKey
+		for _, dest := range chosen[item.event.ID] {
+			kind, addressee, ok := staticAddressee(dest)
+			if !ok {
+				continue
+			}
+			key := recipientKey{kind, addressee}
+			inList = append(inList, key)
+			reason, ok := rows[key]
+			if !ok {
+				continue
+			}
+			arm, ok := armOf(dest, admitted)
+			if !ok {
+				t.Errorf("%s: the lookup path chose the %s by the label %q, which names no arm recipients.Arms admits", item.walked, key, dest.label)
+				continue
+			}
+			if reason != dest.reason {
+				t.Errorf("%s: its write recorded the %s for the reason %q, where the lookup path chose it by route %s for %q",
+					item.walked, key, reason, arm, dest.reason)
+			}
+			if follows[key] != dest.followsThread {
+				t.Errorf("%s: its write recorded that the %s follows the thread: %t, where the lookup path says %t",
+					item.walked, key, follows[key], dest.followsThread)
+			}
+			said[dest.followsThread] = true
+			reached[staticPair{arm, dest.reason, item.event.Type}] = true
+		}
+		if !slices.Equal(inPlace, inList) {
+			t.Errorf("%s: its write recorded its rows in the place order %q, where the lookup path lists them %q", item.walked, inPlace, inList)
+		}
+	}
+	listed := listedPairs()
+	for _, pair := range sortedPairs(listed) {
+		if !reached[pair] {
+			t.Errorf("recipientstest.Rows lists %q, %s, and no event of the whole set has a row of it", listed[pair], pair)
+		}
+	}
+	if !said[true] || !said[false] {
+		t.Errorf("the whole set's rows say of follows_thread only %v, want rows that say each", said)
+	}
+}
+
+func appendWorldEvent(t *testing.T, database *store.Store, broker *events.Broker, walked string, event model.Event) model.Event {
+	t.Helper()
+	ctx := t.Context()
+	payload, err := declaredPayload(t, event.Type, event.Payload)
+	if err != nil {
+		t.Fatalf("%s: %v", walked, err)
+	}
+	event.Payload = payload
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the append of %s: %v", walked, err)
+	}
+	defer tx.Rollback(context.Background())
+	var appended model.Event
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		return broker.QueueAppend(batch, event, func(written model.Event) { appended = written })
+	}); err != nil {
+		t.Fatalf("append %s: %v", walked, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit %s: %v", walked, err)
+	}
+	return appended
+}
+
+func lookupPathDestinations(t *testing.T, database *store.Store, ids []int64) map[int64][]destination {
+	t.Helper()
+	items := readLookupPathEvents(t, database, ids)
+	want := newWanted()
+	for _, item := range items {
+		_, _ = eventDestinations(item, want)
+	}
+	found, err := loadLookups(t.Context(), database.Pool, nil, want)
+	if err != nil {
+		t.Fatalf("read the lookups of %d events: %v", len(items), err)
+	}
+	chosen := make(map[int64][]destination, len(items))
+	for _, item := range items {
+		selected, err := eventDestinations(item, found)
+		if err != nil {
+			t.Errorf("select the destinations of %s event %d: %v", item.event.Type, item.event.ID, err)
+		}
+		chosen[item.event.ID] = selected.list
+	}
+	return chosen
+}
+
+func requireRecordedAsLookedUp(t *testing.T, database *store.Store, event model.Event, want []string) {
+	t.Helper()
+	event = appendWorldEvent(t, database, events.NewBroker(), "the case's "+event.Type, event)
+	ids := []int64{event.ID}
+	type choice struct {
+		recipient recipientKey
+		reason    string
+	}
+	var recorded, chosen []choice
+	for _, row := range storetest.ReadRecipientRows(t, database, ids)[event.ID] {
+		recorded = append(recorded, choice{recipientKey{row.Kind, row.Addressee}, row.Reason})
+	}
+	storetest.ForgetRecipients(t, database, ids...)
+	for _, dest := range lookupPathDestinations(t, database, ids)[event.ID] {
+		if kind, addressee, ok := staticAddressee(dest); ok {
+			chosen = append(chosen, choice{recipientKey{kind, addressee}, dest.reason})
+		}
+	}
+	if !slices.Equal(recorded, chosen) {
+		t.Errorf("the write of the %s recorded %v, where the lookup path chooses %v", event.Type, recorded, chosen)
+	}
+	for _, topic := range want {
+		session, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
+		if ok && !slices.ContainsFunc(recorded, func(c choice) bool { return c.recipient == recipientKey{model.RecipientKindSession, session} }) {
+			t.Errorf("the write of the %s recorded %v, without the session %s", event.Type, recorded, session)
+		}
+	}
+}
+
+// Ignore stored recipient marks so the comparison exercises lookup selection.
+func readLookupPathEvents(t *testing.T, database *store.Store, ids []int64) []*batchEvent {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select e.id, e.issue_key, e.artifact_id::text, e.project_key,
+		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
+		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
+		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
+		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, '')
+		from events e
+		left join issues i on i.key = e.issue_key
+		left join artifacts ar on ar.id = e.artifact_id
+		left join issues ai on ai.key = ar.issue_key
+		where e.id = any($1::bigint[])
+		order by e.id
+	`, ids)
+	if err != nil {
+		t.Fatalf("read %d events: %v", len(ids), err)
+	}
+	defer rows.Close()
+	var items []*batchEvent
+	for rows.Next() {
+		item := &batchEvent{delivered: map[string]struct{}{}}
+		var actor, payload []byte
+		if err := rows.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
+			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
+			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant); err != nil {
+			t.Fatalf("read an event: %v", err)
+		}
+		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
+			t.Fatalf("decode the actor of event %d: %v", item.event.ID, err)
+		}
+		if item.event.Payload, err = model.DecodeEventPayload(item.event.Type, payload); err != nil {
+			t.Fatalf("decode the payload of event %d: %v", item.event.ID, err)
+		}
+		item.event, item.asksUnfollow = asPublished(item.event)
+		if item.item, err = envelope(item.event, item.slug, nil); err != nil {
+			t.Fatalf("the envelope of event %d: %v", item.event.ID, err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read %d events: %v", len(ids), err)
+	}
+	if len(items) != len(ids) {
+		t.Fatalf("read %d of %d events", len(items), len(ids))
+	}
+	return items
+}
+
+func walkACopyBehindAMentionIntent(t *testing.T) {
+	ctx := t.Context()
+	database := storetest.Open(t)
+	w := seedStaticWorld(t, database)[0]
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	mentions := []struct {
+		eventType, session, route, reason string
+	}{
+		{"comment.created", worldWriter, "4a", "author"},
+		{"comment.edited", worldClaimant, "2", "claimant"},
+	}
+	appended := make([]model.Event, len(mentions))
+	ids := make([]int64, len(mentions))
+	for index, mention := range mentions {
+		appended[index] = insertUnmarkedEvent(t, database, model.Event{IssueKey: new(w.key), Type: mention.eventType, Actor: alice, Payload: map[string]any{
+			"id": w.reply, "reply_to": w.root,
+			"mentions": []any{map[string]any{"target": "session:" + mention.session, "delivery": "steer", "session_id": mention.session}},
+		}})
+		seedUnqueuedAttempt(t, database, w.reply, "session:"+mention.session, 1, model.DeliveryStatePending)
+		insertPendingMentionIntent(t, database, appended[index], w.reply, mention.session)
+		ids[index] = appended[index].ID
+	}
+
+	chosen := lookupPathDestinations(t, database, ids)
+	for index, mention := range mentions {
+		admitted := admittedArms(t, appended[index])
+		copied := false
+		for _, dest := range chosen[ids[index]] {
+			kind, addressee, ok := staticAddressee(dest)
+			if !ok {
+				continue
+			}
+			arm, ok := armOf(dest, admitted)
+			if !ok || dest.reason == "" {
+				t.Errorf("the %s reaches the %s %s by no arm (label %q, reason %q)", mention.eventType, kind, addressee, dest.label, dest.reason)
+			}
+			if kind != "session" || addressee != mention.session {
+				continue
+			}
+			copied = true
+			if dest.postIntentComment != w.reply {
+				t.Errorf("the %s's copy for %s is no copy behind its mention intent: %+v", mention.eventType, mention.session, dest)
+			}
+			if arm != mention.route || dest.reason != mention.reason {
+				t.Errorf("the %s's copy for %s carries route %q for %q, want route %s for %q",
+					mention.eventType, mention.session, arm, dest.reason, mention.route, mention.reason)
+			}
+		}
+		if !copied {
+			t.Errorf("the %s has no copy for %s, whom it mentions: %+v", mention.eventType, mention.session, chosen[ids[index]])
+		}
+	}
+
+	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker(),
+		Intents: func(ctx context.Context, intent model.DeliveryIntent, _ *model.SendTurn, _ model.Fence) (model.IntentOutcome, error) {
+			for _, end := range []string{
+				`update comment_deliveries set state = $4, claimed_at = null where comment_id = $1 and target = $2 and attempt = $3`,
+				`update delivery_intents set state = $4, settled_at = now() where post_id = $1 and target = $2 and attempt = $3`,
+			} {
+				if _, err := database.Pool.Exec(ctx, end, intent.PostID, intent.Target, intent.Attempt, model.IntentFailed); err != nil {
+					return model.IntentOutcome{}, err
+				}
+			}
+			return model.IntentOutcome{Settled: true, State: model.IntentFailed}, nil
+		}})
+	if _, err := scanBatch(ctx, deps, unfenced{}, holding(t, deps).instance); err != nil {
+		t.Fatalf("scan batch: %v", err)
+	}
+	for index, mention := range mentions {
+		if publishedAt(t, database, ids[index]) == nil {
+			t.Fatalf("one batch did not publish the %s, event %d: %+v", mention.eventType, ids[index], readEventRow(t, database, ids[index]))
+		}
+	}
+	recorded := storetest.ReadRecipientRows(t, database, ids)
+	for index, mention := range mentions {
+		type choice struct {
+			reason  string
+			follows bool
+		}
+		want := map[recipientKey]choice{}
+		for _, dest := range chosen[ids[index]] {
+			if kind, addressee, ok := staticAddressee(dest); ok {
+				want[recipientKey{kind, addressee}] = choice{dest.reason, dest.followsThread}
+			}
+		}
+		got := map[recipientKey]choice{}
+		for _, row := range recorded[ids[index]] {
+			if row.AtCommit {
+				t.Errorf("the batch recorded the %s's row %+v as written at the commit, which its build did not write", mention.eventType, row)
+			}
+			got[recipientKey{row.Kind, row.Addressee}] = choice{row.Reason, row.FollowsThread}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("the batch recorded the %s's rows %v, want the recipients the lookups chose, %v", mention.eventType, got, want)
+		}
+	}
+}
+
 func insertPendingMentionIntent(t *testing.T, database *store.Store, event model.Event, comment, sessionID string) {
 	t.Helper()
 	target := "session:" + sessionID

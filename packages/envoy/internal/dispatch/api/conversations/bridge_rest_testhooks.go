@@ -17,8 +17,6 @@ var ListIssueMessageRootsQueryForTest = listIssueMessageRootsQuery
 
 const ListenerNotConfiguredTextForTest = listenerNotConfiguredText
 
-var LockCommentAttemptTxForTest = lockCommentAttemptTx
-
 var LockCommentMentionForTest = lockCommentMention
 
 var LockWithdrawnPostsForTest = lockWithdrawnPosts
