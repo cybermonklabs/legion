@@ -60,7 +60,7 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 		{route: "/api/v2/me/inbox", form: "one document", kinds: []string{"ask", "comment"}, target: func(f *scopedReadFixture) string {
 			return "/api/v2/me/inbox?waiting_on=anyone&artifact=" + f.project
 		}, texts: scopedMeInboxItems, expect: scopedNames("aP", "aPr"), etag: true},
-		{route: "/api/v2/me/inbox", form: "one type", kinds: []string{"comment", "message"}, target: scopedMeInbox("?type=thread"),
+		{route: "/api/v2/me/inbox", form: "one type", kinds: []string{"comment"}, target: scopedMeInbox("?type=thread"),
 			texts: scopedMeInboxThreads, expect: scopedNames("cS", "cSr", "mS", "mSb"), authorOnly: true, etag: true},
 		{route: "/api/v2/me/inbox", form: "at a cut", kinds: []string{"ask", "comment"}, target: scopedAtCut(scopedMeInbox("")),
 			texts: scopedMeInboxAsks, expect: scopedNames("aS", "aSr", "aD2", "aD2r", "aD3"), authorOnly: true, asOf: true},

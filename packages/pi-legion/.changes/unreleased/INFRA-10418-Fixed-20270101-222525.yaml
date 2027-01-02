@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A retro completes when it changed nothing in the shared workspace, also where Legion made the
+  workspace again from the default branch or the merger moved the working-copy commit. It records
+  that commit's change ID and commit ID once, before its first step. Its last check passes when
+  that change is gone, is as it was or is pushed, and no other unpushed edit is in the working
+  copy or in a commit under it. Commits that were under it at the start do not count. If a check
+  or another step stops the retro and the architect has no live session, it records the stop on
+  the issue, tells the project's controller and completes when that check passes.
+time: 2027-01-01T22:25:25Z
+custom:
+  Issue: INFRA-10418

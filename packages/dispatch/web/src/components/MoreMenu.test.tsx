@@ -466,6 +466,26 @@ test("a refused item takes the focus and says why, and a press on it does nothin
   }
 });
 
+test("an item whose write is out takes the focus, and a press on it does nothing and leaves the menu open", async () => {
+  const user = userEvent.setup();
+  const pressed = mock(() => {});
+  const view = render(
+    <MoreMenu actions={[action("New document", { onPress: pressed, pending: true })]} />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "More" }));
+    const item = screen.getByRole("menuitem", { name: "New document" });
+    expect(item).toHaveFocus();
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    await user.click(item);
+    expect(pressed).not.toHaveBeenCalled();
+    expect(screen.getByRole("menu", { name: "More" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
 function Leaving(): ReactNode {
   const [gone, setGone] = useState(false);
   return (
