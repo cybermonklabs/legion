@@ -4,7 +4,13 @@ import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { test } from "node:test";
-import { canonicalJson, ENGINE_SETTINGS, engineHash, readEngine } from "../lib/engine.mjs";
+import {
+  canonicalJson,
+  ENGINE_SETTINGS,
+  engineHash,
+  engineRoot,
+  readEngine,
+} from "../lib/engine.mjs";
 import { FAKE_ENGINE } from "./helpers.mjs";
 
 test("reads the stock engine object from the installed engine", () => {
@@ -93,6 +99,12 @@ test("a different extraction version is a different engine", () => {
   } finally {
     delete process.env.FAKE_EXTRACTION_VERSION;
   }
+});
+
+test("the engine root is three levels above lib where the engine is installed there, else /opt/codegraph", () => {
+  // In the source tree (packages/daemon/docker/codegraph/base/lib), three levels up holds no engine.
+  assert.equal(engineRoot({}), "/opt/codegraph");
+  assert.equal(engineRoot({ CODEGRAPH_BASE_ENGINE_ROOT: "/elsewhere" }), "/elsewhere");
 });
 
 test("against the image's engine when it is installed: 1.6.4, extraction 29, schema 16", {

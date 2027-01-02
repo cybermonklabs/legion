@@ -23,11 +23,13 @@ export const ENGINE_SETTINGS = [
   "CODEGRAPH_VALUE_REFS",
 ];
 
-// The installed CodeGraph bundle: CODEGRAPH_BASE_ENGINE_ROOT, else the directory two above this tool's
-// (/opt/codegraph/libexec/codegraph-base/lib -> /opt/codegraph).
+// The installed CodeGraph bundle: CODEGRAPH_BASE_ENGINE_ROOT, else the directory three above this file where it holds
+// the engine (installed: /opt/codegraph/libexec/codegraph-base/lib -> /opt/codegraph), else /opt/codegraph (the tool
+// run from a checkout of its source).
 export function engineRoot(env = process.env) {
   if (env.CODEGRAPH_BASE_ENGINE_ROOT) return env.CODEGRAPH_BASE_ENGINE_ROOT;
-  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const beside = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  return fs.existsSync(path.join(beside, "lib", "dist", "extraction")) ? beside : "/opt/codegraph";
 }
 
 // CodeGraph's own launcher, which the image moves to libexec; CODEGRAPH_BASE_CLI names another.
