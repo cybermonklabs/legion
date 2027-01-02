@@ -10,6 +10,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	projects := &Server{Server: s}
+	_ = projects
 	return core.RouteRow{
 		Method: http.MethodPatch, Pattern: "/projects/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightProjectSettings,
@@ -50,7 +51,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"twice, and a default_repository that is not a repository GitHub could hold are 400 INVALID_PROJECT. Every field is " +
 			"written in one transaction. Answers the project as GET /api/v2/projects lists it, with default_assignee " +
 			"where the patch named it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
-		Handler: projects.patchProjectV2, KeyedFor: projects.keyedProjectPatch,
 		Resource: "projects", Kind: routing.KindItem, Key: "{key}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: PatchProjectV2Input{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: projectV2{}},
