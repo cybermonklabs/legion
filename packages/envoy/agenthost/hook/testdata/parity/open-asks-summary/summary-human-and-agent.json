@@ -1,0 +1,113 @@
+{
+  "name": "summary-human-and-agent",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "session_id": "s-1",
+        "as_of": "2026-09-14T00:00:00Z",
+        "opened_since": false,
+        "count": 3,
+        "waiting_on_human": 1,
+        "waiting_on_agent": 1,
+        "asks": [
+          {
+            "id": "ask-1",
+            "ref": "/issues/LEGION-9#ask-9",
+            "question": "For a human?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-2",
+            "ref": "/issues/LEGION-9#ask-9",
+            "question": "For an agent?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "agent"
+          },
+          {
+            "id": "ask-3",
+            "ref": "/issues/LEGION-9#ask-9",
+            "question": "For nobody?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "other"
+          }
+        ]
+      }
+    }
+  ],
+  "requestHeaders": [
+    "User-Agent",
+    "Accept"
+  ],
+  "note": "An ask waiting on a human, one on an agent and one on neither: the third is dropped.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary:\n3 unanswered asks you authored on active issues and project documents.\n\nWaiting on human (1):\n- 1m 30s · P1 · LEGION-9: Bundle · asked of nobody · For a human? · ${DISPATCH_URL}/issues/LEGION-9#ask-9\n\nWaiting on agent (1):\n- 1m 30s · P1 · LEGION-9: Bundle · asked of nobody · For an agent? · ${DISPATCH_URL}/issues/LEGION-9#ask-9\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}
