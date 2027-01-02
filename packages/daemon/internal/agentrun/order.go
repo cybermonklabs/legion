@@ -60,6 +60,9 @@ func (r *runner) modelAsked(t *turn) {
 	}
 	t.asked = true
 	r.announce()
+	if r.endsUnsent {
+		r.poke()
+	}
 }
 
 func (r *runner) apply(signal Signal) {
@@ -442,6 +445,9 @@ func (r *runner) saveEnd(t *turn) error {
 		}
 	}
 	r.ended = append(r.ended, end)
+	if t.shown || t.ending.Reason == launcherwire.EndReasonCompleted {
+		r.readShellsIn(t.id)
+	}
 	r.turn, r.waiting = nil, waiting
 	if ending.Silent != nil && r.left.Attempt == "" {
 		r.anew = false // The question about some task that waits was this one.
