@@ -18,6 +18,13 @@ go_library(
 go_test(
     name = "dispatchclient_test",
     size = "small",
-    srcs = ["retry_test.go"],
+    srcs = [
+        "client_control_test.go",
+        "client_test.go",
+        "index_test.go",
+        "keys_test.go",
+        "retry_test.go",
+    ],
     embed = [":dispatchclient"],
+    deps = ["//packages/envoy/dispatchwire/tools"],
 )
