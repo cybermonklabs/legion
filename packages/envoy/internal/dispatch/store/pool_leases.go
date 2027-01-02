@@ -26,7 +26,7 @@ import (
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-two names are leased. The sixteen timer loops also record each pass in duty_passes
+// The leased names are these. The timer loops come first, and also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - webhook-redelivery: the GitHub webhook redelivery sweep.
@@ -50,7 +50,7 @@ import (
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
 //   - search-coverage-report: the search coverage report (embedqueue.RunReport).
 //
-// The two leased woken loops bring those loops' names to eighteen:
+// The leased woken loops:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //
