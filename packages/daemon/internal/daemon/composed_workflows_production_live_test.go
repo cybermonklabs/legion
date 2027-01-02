@@ -62,7 +62,11 @@ func (f *composedOutside) requireSubsetRepositoryRefusal(issue string, slot comp
 	body["current_architect_session"] = team.architectSession
 	reply := f.callWith(f.clients[team.rig], "access-settlement", http.MethodPost,
 		strings.TrimSuffix(path, "/take")+"/take-settlement", body, http.StatusOK)
-	var settled report.TaskTakeSettlement
+	var settled struct {
+		RequestID string            `json:"request_id"`
+		Grant     *report.TaskGrant `json:"grant"`
+		Refusal   string            `json:"refusal"`
+	}
 	if err := json.Unmarshal(reply, &settled); err != nil || settled.Grant != nil || settled.Refusal == "" || settled.RequestID != body["request_id"] {
 		f.t.Fatalf("the settlement did not retain the exact repository refusal: %s (%v)", reply, err)
 	}
