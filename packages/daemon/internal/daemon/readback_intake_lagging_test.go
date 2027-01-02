@@ -156,29 +156,13 @@ func TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission(t *testing.T) {
 	forgedKey, held := r.key(1), r.key(2)
 	r.seedRoot(r.rootAt(forgedKey, phase.Implementing))
 	r.board.feed(forgedKey, 1)
-	queued := r.rootAt(held, phase.Admitted)
-	queued.Status, queued.DispatchStatus = "todo", "todo"
-	r.seedRoot(queued)
-	r.board.feed(held, 2)
 	r.board.listing()
 	forged := r.issueUpdated(forgedKey, "in_progress", 50)
-	listed, releaseListing, releaseRead := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var listOnce, releaseOnce, readOnce sync.Once
-	t.Cleanup(func() {
-		releaseOnce.Do(func() { close(releaseListing) })
-		readOnce.Do(func() { close(releaseRead) })
-	})
+	releaseRead := make(chan struct{})
+	var readOnce sync.Once
+	t.Cleanup(func() { readOnce.Do(func() { close(releaseRead) }) })
 	var forgedReads atomic.Int64
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
-		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && req.URL.Query().Get("parent") == "" {
-			listOnce.Do(func() { close(listed) })
-			select {
-			case <-releaseListing:
-			case <-req.Context().Done():
-				return true
-			}
-			return false
-		}
 		if readbackExactRead(req, forgedKey, forged.ID) && forgedReads.Add(1) == 1 {
 			select {
 			case <-releaseRead:
@@ -188,21 +172,21 @@ func TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission(t *testing.T) {
 		}
 		return false
 	})
-	_, cancel, done := runTo(t, r.cfg, r.bootOverrides(), r.logs)
-	t.Cleanup(func() { stopRun(t, cancel, done, r.logs, stopHangGuard(stopBudget)) })
-	testwait.ReceiveWithin(t, taskCutoverObservation, "the boot's roster listing", "the forged notice goes out while the listing is held", listed)
-	forgedStream := r.publish(forged)
-	testwait.WithinPolling(t, taskCutoverObservation, testwait.Poll, "JetStream to deliver the forged notice while the listing is held", func() bool {
-		return readbackConsumer(t, r).Delivered.Stream >= forgedStream
+	r.boot()
+	var forgedStream uint64
+	r.restart(func() {
+		r.board.show(held, "todo")
+		r.board.feed(held, 2)
+		forgedStream = r.publish(forged)
 	})
-	before := readbackConsumer(t, r)
-	releaseOnce.Do(func() { close(releaseListing) })
 	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return len(r.lines(holdingMessage, nil)) > 0 }) {
 		info := readbackConsumer(t, r)
 		t.Fatalf("the boot's admission held no root while the notice of absent event %d at stream message %d was unread, want %s held behind the stream; "+
-			"%d reads of it; consumer before the listing: delivered %d, ack floor %d, pending %d, awaiting ack %d; now: delivered %d, ack floor %d, pending %d, awaiting ack %d",
-			forged.ID, forgedStream, held, forgedReads.Load(), before.Delivered.Stream, before.AckFloor.Stream, before.NumPending, before.NumAckPending,
-			info.Delivered.Stream, info.AckFloor.Stream, info.NumPending, info.NumAckPending)
+			"%d reads of it; consumer: delivered %d, ack floor %d, pending %d, awaiting ack %d",
+			forged.ID, forgedStream, held, forgedReads.Load(), info.Delivered.Stream, info.AckFloor.Stream, info.NumPending, info.NumAckPending)
+	}
+	if slotted := r.lines(slotTakenMessage, map[string]any{"issue": held}); len(slotted) != 0 {
+		t.Fatalf("%s took an admission slot while the notice of absent event %d was unread: %+v", held, forged.ID, slotted)
 	}
 	readOnce.Do(func() { close(releaseRead) })
 	if !testwait.Holds(2*taskCutoverObservation, testwait.Poll, func() bool { return len(r.lines(releaseMessage, nil)) > 0 }) {
