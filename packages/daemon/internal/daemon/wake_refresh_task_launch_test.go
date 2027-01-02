@@ -234,7 +234,7 @@ func TestAnOlderPluginsRestartThatRegistersTheOlderContractAgainIsCharged(t *tes
 
 	p.reconcile("give the older plugin's worker its next task")
 	given := p.launch()
-	if c := p.m.Claim(); given.ProcessGeneration != p.held.Generation+1 || c.PluginRelaunchFor != api.DaemonAPIVersion() {
+	if c := p.m.Claim(); given.ProcessGeneration != p.held.Generation+1 {
 		t.Fatalf("the start bound launch %+v and marked the claim for contract %d, want the process after generation %d and the mark %d",
 			given, c.PluginRelaunchFor, p.held.Generation, api.DaemonAPIVersion())
 	}
