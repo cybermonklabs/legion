@@ -1260,12 +1260,15 @@ func TestACallerWithoutATokenIsToldOfRemovedPrivateTopicsAndRolesWithoutTheirNam
 	}
 }
 
-func TestACallerWithoutATokenIsAnsweredNoTopicThatNamesAPrivateProject(t *testing.T) {
+func TestACallerThatMayNotReadAPrivateProjectIsAnsweredNoTopicThatNamesIt(t *testing.T) {
 	t.Parallel()
 	r := newCipherMailRig(t)
-	const id = "ses_mail_answered_topics"
-	inbox := contracts.AgentSubject("PRIV", id)
-	requireStatus(t, r.startWithoutToken(t, id, infraEvent, inbox), http.StatusOK, id+"'s start without a token")
+	const (
+		id     = "ses_mail_answered_topics"
+		other  = "ses_mail_answered_other_token"
+		member = "ses_mail_answered_member"
+	)
+	inbox := func(id string) string { return contracts.AgentSubject("PRIV", id) }
 	requireTopics := func(answer *httptest.ResponseRecorder, what string) {
 		t.Helper()
 		requireStatus(t, answer, http.StatusOK, what)
@@ -1275,24 +1278,41 @@ func TestACallerWithoutATokenIsAnsweredNoTopicThatNamesAPrivateProject(t *testin
 		}
 	}
 	claim := fmt.Sprintf(`{"session_id":%q,"role":"legion-infra-infra-3-tester"}`, id)
+	requireTopics(r.startWithoutToken(t, id, infraEvent, inbox(id)), "a registration without a token")
 	requireTopics(r.services(t)["open loopback"](http.MethodPost, "/v1/roles/set", claim), "a claim of a public role without a token")
-	for caller, call := range r.services(t) {
+	otherToken, memberToken := r.mintPerson(t, mailPerson, other, "INFRA"), r.mint(t, member, true)
+	requireTopics(r.subscribe(t, otherToken, other, infraEvent, inbox(other)), "a registration whose token names INFRA alone")
+	requireTopics(r.claimAs(t, otherToken, other, "legion-infra-infra-4-tester"), "a claim of a public role whose token names INFRA alone")
+
+	callers := r.services(t)
+	callers["a token that names INFRA alone"] = func(method, path, body string) *httptest.ResponseRecorder {
+		return r.call(t, method, otherToken, path, body)
+	}
+	for caller, call := range callers {
 		for _, path := range []string{"/v1/sessions", "/v1/registry/" + id, "/v1/interests/", "/v1/interests/" + id} {
 			requireTopics(call(http.MethodGet, path, ""), caller+"'s GET "+path)
 		}
-		bySubject := call(http.MethodGet, "/v1/interests/?subject="+inbox, "")
+		bySubject := call(http.MethodGet, "/v1/interests/?subject="+inbox(id), "")
 		requireStatus(t, bySubject, http.StatusOK, caller+"'s read of the sessions that follow one topic")
 		requireNothingPrivate(t, bySubject, caller+"'s read of the sessions that follow one topic")
 	}
-	reader := r.mint(t, "ses_mail_answered_reader", true)
-	if row := r.call(t, http.MethodGet, reader, "/v1/interests/"+id, ""); row.Code != http.StatusOK || !strings.Contains(row.Body.String(), inbox) {
-		t.Errorf("a caller whose token names PRIV reads %d %s, want %s in it", row.Code, row.Body, inbox)
+	for _, row := range []struct {
+		what, topic string
+		answer      *httptest.ResponseRecorder
+	}{
+		{"registration", inbox(member), r.subscribe(t, memberToken, member, infraEvent, inbox(member))},
+		{"role claim", inbox(member), r.claimAs(t, memberToken, member, "legion-infra-infra-5-tester")},
+		{"read of another session's topics", inbox(id), r.call(t, http.MethodGet, memberToken, "/v1/interests/"+id, "")},
+	} {
+		if row.answer.Code != http.StatusOK || !strings.Contains(row.answer.Body.String(), row.topic) {
+			t.Errorf("a %s whose token names PRIV is answered %d %s, want %s in it", row.what, row.answer.Code, row.answer.Body, row.topic)
+		}
 	}
 
 	r.stopAgents(t, func(_, path string) *httptest.ResponseRecorder {
 		return r.services(t)["open loopback"](http.MethodDelete, path, "")
 	}, id)
-	for caller, call := range r.services(t) {
+	for caller, call := range callers {
 		requireTopics(call(http.MethodGet, "/v1/registry/"+id+"?include=stopped", ""), caller+"'s read of the stopped session")
 	}
 }
