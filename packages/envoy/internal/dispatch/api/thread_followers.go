@@ -62,7 +62,8 @@ func (s *server) unfollowCommentThreadV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) changeThreadFollowerV2(w http.ResponseWriter, r *http.Request, follow bool, read conversations.ThreadFollowRead) bool {
-	if !(&conversations.Server{Server: s.Server}).RequireCommentV2(w, r, r.PathValue("id")) {
+	posts := &conversations.Server{Server: s.Server}
+	if posts.RefusedDirectPostWrite(w, r) || !posts.RequireCommentV2(w, r, r.PathValue("id")) {
 		return false
 	}
 	sessionID, actor, ok := apiasks.Of(s.Server).AskRoutes().FollowerV2(w, r, follow, core.V2Body[core.ActorInput](r).Actor)
