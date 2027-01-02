@@ -305,9 +305,10 @@ func TestAnUndoNamesWhatItsLastAttemptDidToASuggestion(t *testing.T) {
 	if suggestion := f.ReadSuggestion(t, id).Suggestion; suggestion == nil || suggestion.Accepted == nil || *suggestion.Accepted {
 		t.Fatalf("the undo left the reopened suggestion %+v, want it rejected", suggestion)
 	}
-	want := []goingplan.UndoField{apigoing.UndoneGoingFieldForTest("suggestion")}
+	want := []goingplan.UndoField{apigoing.UndoneGoingFieldForTest("anchor"), apigoing.UndoneGoingFieldForTest("body"), apigoing.UndoneGoingFieldForTest("suggestion"),
+		{Field: "comment", Beside: true, Message: "rejected; the suggestion stays in the conversation as rejected"}}
 	if undo := apitest.DecodeBody[goingplan.Undo](t, res); len(undo.Lines) != 1 || !slices.Equal(undo.Lines[0].Fields, want) {
-		t.Errorf("the undo names %+v, want the suggestion reversed: %s", undo.Lines, res.Body)
+		t.Errorf("the undo names %+v, want the fields of the suggestion reversed and the comment kept as rejected: %s", undo.Lines, res.Body)
 	}
 }
 
