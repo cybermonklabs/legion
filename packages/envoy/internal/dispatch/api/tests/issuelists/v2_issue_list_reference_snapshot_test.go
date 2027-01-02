@@ -16,16 +16,16 @@ import (
 
 const listIssueReference = "example-org%2Fsync%237"
 const linkIssueReference = `insert into issue_external_links (issue_key, url, kind)
-	values ($1, 'https://github.com/example-org/sync/issues/7', 'github_issue')`
+	values ($1, $2, 'github_issue')`
 
 func TestContinuedIssueListReadsReferencesInItsSnapshot(t *testing.T) {
 	t.Parallel()
 	probe := &holdFirstStatementOf{prefixes: []string{"begin isolation level repeatable read"}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
 	keys := apitest.CreateListedIssues(t, handler, "OPEN", 2)
-	apitest.SeedExec(t, database, "link one issue to the reference", linkIssueReference, keys[0])
+	apitest.SeedExec(t, database, "link one issue to the reference", linkIssueReference, keys[0], "https://github.com/example-org/sync/issues/7")
 	addLink := func() {
-		apitest.SeedExec(t, database, "link the other issue before the snapshot", linkIssueReference, keys[1])
+		apitest.SeedExec(t, database, "link the other issue before the snapshot", linkIssueReference, keys[1], "https://github.com/Example-Org/sync/issues/7")
 	}
 	probe.before.Store(&addLink)
 	const path = "/api/v2/issues?continuation=true&limit=1&ref=" + listIssueReference
@@ -59,7 +59,7 @@ func TestChangedIssueListCombinesReferencesCheckInAndBillingOwner(t *testing.T) 
 	apitest.PutDefaultAssignee(t, tour.Handler, project, owner)
 	apitest.WantStatus(t, "use the project billing owner", apitest.DispatchRequest(t, tour.Handler, http.MethodPatch,
 		"/api/v1/issues/"+key, map[string]any{"assignee": nil, "route": "role:reviewer"}, "alice"), http.StatusOK)
-	apitest.SeedExec(t, tour.Database, "link the checked-in issue to the reference", linkIssueReference, key)
+	apitest.SeedExec(t, tour.Database, "link the checked-in issue to the reference", linkIssueReference, key, "https://github.com/example-org/sync/issues/7")
 
 	for _, filter := range []string{
 		"&key=" + key + "&include=check_in,billing_owner_email",
