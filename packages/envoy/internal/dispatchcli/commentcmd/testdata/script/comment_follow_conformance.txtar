@@ -1,0 +1,180 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+env DISPATCH_HOST=omp
+env DISPATCH_SESSION_ID=5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch PUT /api/v2/comments/01942af2-2000-7000-8000-000000000043/followers/5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f follow.route
+fake-route dispatch DELETE /api/v2/comments/01942af2-2000-7000-8000-000000000043/followers/5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f unfollow.route
+fake-route dispatch DELETE /api/v2/comments/01942af2-2000-7000-8000-000000000044/followers/5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f empty.route
+fake-route dispatch PUT /api/v2/comments/01942af2-2000-7000-8000-000000000045/followers/5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f missing.route
+
+# leaf: comment follow help,completion,unknown-flag
+fake-mark dispatch
+dispatch-exit 0 comment follow --help
+stdout 'follow ID'
+dispatch-exit 0 __complete comment follow --dr
+stdout --dry-run
+dispatch-exit 2 comment follow 01942af2-2000-7000-8000-000000000043 --bogus
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 commnet follow 01942af2-2000-7000-8000-000000000043
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'comment'
+fake-idle dispatch
+
+# leaf: comment unfollow help,completion,unknown-flag
+fake-mark dispatch
+dispatch-exit 0 comment unfollow --help
+stdout 'unfollow ID'
+dispatch-exit 0 __complete comment unfollow --dr
+stdout --dry-run
+dispatch-exit 2 comment unfollow 01942af2-2000-7000-8000-000000000043 --bogus
+! stdout .
+stderr '(?i)unknown flag'
+fake-idle dispatch
+
+# leaf: comment follow output
+dispatch-exit 0 comment follow 01942af2-2000-7000-8000-000000000043
+stdout '^Following the thread of comment 01942af2-2000-7000-8000-000000000043: its replies reach this session directly\.$'
+stdout '^Recipients: session:5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f \(live\)\.$'
+fake-field dispatch PUT /api/v2/comments/01942af2-2000-7000-8000-000000000043/followers/5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f /actor/id 1 '5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f'
+fake-field dispatch PUT /api/v2/comments/01942af2-2000-7000-8000-000000000043/followers/5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f /actor/kind 1 'session'
+
+# leaf: comment follow json,whole
+dispatch-exit 0 comment follow 01942af2-2000-7000-8000-000000000043 --json
+cmp stdout follow.json
+
+# leaf: comment follow fields
+dispatch-exit 0 comment follow 01942af2-2000-7000-8000-000000000043 --fields how
+stdout 'explicit'
+
+# leaf: comment follow refused-field
+fake-mark dispatch
+dispatch-exit 2 comment follow 01942af2-2000-7000-8000-000000000043 --fields nonexistent
+! stdout .
+stderr 'fields'
+fake-idle dispatch
+
+# leaf: comment follow stderr
+dispatch-exit 1 comment follow 01942af2-2000-7000-8000-000000000045
+! stdout .
+stderr 'COMMENT_NOT_FOUND'
+
+# leaf: comment unfollow output
+dispatch-exit 0 comment unfollow 01942af2-2000-7000-8000-000000000043
+stdout '^Left the thread of comment 01942af2-2000-7000-8000-000000000043: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue''s claim still gets every reply \(dispatch issue release KEY ends that for later replies\), and so does a session the issue is routed to\.$'
+stdout '^Recipients: session:5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f \(live\)\.$'
+dispatch-exit 0 comment unfollow 01942af2-2000-7000-8000-000000000044
+stdout '^Left the thread of comment 01942af2-2000-7000-8000-000000000044: '
+! stdout 'Recipients'
+
+# leaf: comment unfollow json,whole
+dispatch-exit 0 comment unfollow 01942af2-2000-7000-8000-000000000043 --json
+cmp stdout unfollow.json
+dispatch-exit 0 comment unfollow 01942af2-2000-7000-8000-000000000044 --json
+stdout '"value": ?null'
+
+# leaf: comment unfollow fields,refused-field
+dispatch-exit 0 comment unfollow 01942af2-2000-7000-8000-000000000043 --fields value
+stdout 'null'
+fake-mark dispatch
+dispatch-exit 2 comment unfollow 01942af2-2000-7000-8000-000000000043 --fields nonexistent
+! stdout .
+stderr 'fields'
+fake-idle dispatch
+
+# leaf: comment follow dry-run
+fake-mark dispatch
+dispatch-exit 0 comment follow 01942AF2-2000 --dry-run
+stdout '"comment": "01942AF2-2000"'
+dispatch-exit 0 comment unfollow 01942af2-2000-7000-8000-000000000043 --dry-run
+stdout '"comment": "01942af2-2000-7000-8000-000000000043"'
+fake-idle dispatch
+
+# A dry run resolves the session first: an unknown host exits 1 with UNKNOWN_DISPATCH_HOST and sends nothing.
+# leaf: comment follow dry-run
+env DISPATCH_HOST=bogus
+fake-mark dispatch
+dispatch-exit 1 comment follow 01942af2-2000-7000-8000-000000000043 --dry-run
+! stdout .
+stderr 'UNKNOWN_DISPATCH_HOST'
+dispatch-exit 1 comment unfollow 01942af2-2000-7000-8000-000000000043 --dry-run
+! stdout .
+stderr 'UNKNOWN_DISPATCH_HOST'
+fake-idle dispatch
+env DISPATCH_HOST=omp
+
+# A call that acts for no session exits 1 with NO_SESSION and sends nothing (spec R7).
+# leaf: comment follow stderr
+env DISPATCH_SESSION_ID=
+fake-mark dispatch
+dispatch-exit 1 comment follow 01942af2-2000-7000-8000-000000000043
+! stdout .
+stderr 'NO_SESSION'
+dispatch-exit 1 comment unfollow 01942af2-2000-7000-8000-000000000043
+! stdout .
+stderr 'NO_SESSION'
+fake-idle dispatch
+env DISPATCH_SESSION_ID=5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+
+# An ID that names no comment exits 2 before any request.
+# leaf: comment follow stderr
+fake-mark dispatch
+dispatch-exit 2 comment follow 01942af
+! stdout .
+stderr 'comment must be a bare comment id'
+dispatch-exit 2 comment unfollow 'dispatch://LEG-1/comment/01942af2#b-abc'
+! stdout .
+stderr 'comment must be a bare comment id'
+fake-idle dispatch
+
+# leaf: comment follow old-forms
+fake-mark dispatch
+dispatch-exit 2 follow --comment 01942af2-2000-7000-8000-000000000043
+! stdout .
+stderr 'comment follow'
+dispatch-exit 2 follow
+! stdout .
+stderr 'ask follow ID'
+stderr 'comment follow ID'
+fake-idle dispatch
+
+# leaf: comment unfollow old-forms
+fake-mark dispatch
+dispatch-exit 2 unfollow --comment 01942af2-2000-7000-8000-000000000043
+! stdout .
+stderr 'comment unfollow'
+dispatch-exit 2 unfollow
+! stdout .
+stderr 'ask unfollow ID'
+stderr 'comment unfollow ID'
+fake-idle dispatch
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/comments/{id}": {"get": {"parameters": [{"in": "path", "name": "id"}, {"in": "query", "name": "session"}]}}, "/api/v2/comments/{id}/followers/{session_id}": {"put": {}, "delete": {}}}}
+
+-- follow.route --
+[{"body_file": "follow.json"}]
+
+-- follow.json --
+{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","title":"Fix the build","how":"explicit","write_recipients":{"known":true,"event_ids":[7],"items":[{"kind":"session","id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","state":"live"}]}}
+
+-- unfollow.route --
+[{"body_file": "unfollow.json"}]
+
+-- unfollow.json --
+{"value":null,"write_recipients":{"known":true,"event_ids":[8],"items":[{"kind":"session","id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","state":"live"}]}}
+
+-- empty.route --
+[{"status": 204}]
+
+-- missing.route --
+[{"status": 404, "body_file": "missing.json"}]
+
+-- missing.json --
+{"type": "about:blank", "status": 404, "title": "Not Found", "code": "COMMENT_NOT_FOUND", "detail": "comment not found"}

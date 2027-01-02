@@ -1,0 +1,128 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+env DISPATCH_HOST=omp
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/comments/01942af2-2000-7000-8000-000000000043/followers followers.route
+fake-route dispatch GET /api/v2/issues/DSP-1/subscribers subscribers.route
+fake-route dispatch GET /api/v2/issues/DSP-2/subscribers refused.route
+fake-route dispatch GET /api/v2/issues resolve.route
+
+# leaf: follower list help,completion,unknown-flag
+fake-mark dispatch
+dispatch-exit 0 follower list --help
+stdout 'follower list'
+dispatch-exit 0 __complete follower list --is
+stdout --issue
+dispatch-exit 2 follower list --issue DSP-1 --bogus
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 follower lsit --issue DSP-1
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'list'
+fake-idle dispatch
+
+# The list is a read: it runs with no session.
+# leaf: follower list output
+dispatch-exit 0 follower list --comment 01942af2-2000-7000-8000-000000000043
+stdout '^Thread of comment 01942af2-2000-7000-8000-000000000043: 2 followers$'
+stdout '^s-1 explicit Fix the build$'
+stdout '^s-2 writer -$'
+dispatch-exit 0 follower list --issue DSP-1
+stdout '^DSP-1: 2 subscribers$'
+stdout '^s-a live Fix the build$'
+stdout '^s-b - - \(unsubscribe requested\)$'
+! stdout 'Next page'
+
+# leaf: follower list json,whole
+dispatch-exit 0 follower list --issue DSP-1 --json
+cmp stdout subscribers.json
+dispatch-exit 0 follower list --comment 01942af2-2000-7000-8000-000000000043 --json
+stdout '\{"session_id":"s-1","how":"explicit","title":"Fix the build"\}'
+
+# leaf: follower list fields
+dispatch-exit 0 follower list --issue DSP-1 --fields session_id
+stdout 's-a'
+stdout 's-b'
+dispatch-exit 0 follower list --comment 01942af2-2000-7000-8000-000000000043 --fields how
+stdout 'explicit'
+stdout 'writer'
+
+# leaf: follower list refused-field
+fake-mark dispatch
+dispatch-exit 2 follower list --issue DSP-1 --fields nonexistent
+! stdout .
+stderr 'fields'
+fake-idle dispatch
+
+# An external reference is resolved first, and --all reads every page.
+# leaf: follower list output
+dispatch-exit 0 follower list --issue 'acme/infra#12' --all
+stdout '^DSP-1: 2 subscribers$'
+stdout '^s-a live Fix the build$'
+
+# leaf: follower list stderr
+dispatch-exit 1 follower list --issue DSP-2
+! stdout .
+stderr 'FORBIDDEN'
+fake-mark dispatch
+dispatch-exit 2 follower list --comment 01942af2-2000-7000-8000-000000000043 --issue DSP-1
+! stdout .
+stderr 'Name exactly one of comment and issue'
+dispatch-exit 2 follower list
+! stdout .
+stderr 'issue is required; supply issue or set LEGION_ISSUE'
+dispatch-exit 2 follower list --issue DSP-1 --all --limit 10
+! stdout .
+fake-idle dispatch
+
+# leaf: follower list dry-run
+fake-mark dispatch
+dispatch-exit 0 follower list --issue DSP-1 --dry-run
+stdout '"issue": "DSP-1"'
+fake-idle dispatch
+
+# leaf: follower list old-forms
+fake-mark dispatch
+dispatch-exit 2 followers --comment 01942af2-2000-7000-8000-000000000043
+! stdout .
+stderr 'follower list --comment'
+dispatch-exit 2 followers --issue DSP-1
+! stdout .
+stderr 'follower list --issue'
+dispatch-exit 2 followers
+! stdout .
+stderr 'follower list --comment ID'
+stderr 'follower list --issue KEY'
+fake-idle dispatch
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/comments/{id}": {"get": {"parameters": [{"in": "path", "name": "id"}, {"in": "query", "name": "session"}]}}, "/api/v2/comments/{id}/followers": {"get": {}}, "/api/v2/issues/{key}/subscribers": {"get": {"parameters": [{"in": "query", "name": "limit"}, {"in": "query", "name": "offset"}]}}, "/api/v2/issues": {"get": {"parameters": [{"in": "query", "name": "ref"}]}}}}
+
+-- followers.route --
+[{"body_file": "followers.json"}]
+
+-- followers.json --
+{"followers":[{"session_id":"s-1","how":"explicit","title":"Fix the build"},{"session_id":"s-2","how":"writer","title":""}]}
+
+-- subscribers.route --
+[{"body_file": "subscribers.json"}]
+
+-- subscribers.json --
+{"items":[{"session_id":"s-a","title":"Fix the build","live":true,"state":"live","last_seen":30,"topics":["dispatch.issue.DSP.DSP-1.>"],"removable":true},{"session_id":"s-b","title":"","live":false,"last_seen":20,"topics":null,"removable":false,"unsubscribe_requested":true,"via":"dispatch.issue.DSP.>"}],"total":2,"limit":50,"offset":0}
+
+-- resolve.route --
+[{"body_file": "resolve.json"}]
+
+-- resolve.json --
+{"items":[{"key":"DSP-1"}],"total":1,"limit":50,"offset":0}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this issue"}
