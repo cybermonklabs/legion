@@ -14,3 +14,6 @@ The two stopped runs of 03:33Z: 20270102T033303Z-5064b81eefa2-41b6 and 20270102T
 
 onto.sh puts the test of this branch on another release and pushes it. The scratch branches of the runs are deleted.
 Result: dispatch://INFRA-10514/comment/6a7f1f11-ab49-4c58-a00f-2ded0ea5ee60. Logs: tester-fill-runs.tar.gz on the issue.
+
+second_reading.py and second_reading.sql: the reading of production before and during the release with the deletion (#22929). In an eval cell, run the file, then `await second()`.
+It needs ready.sh beside it, which prints /healthz and runs the SQL with the read-only command for Dispatch's database in agent-infra's legion/references/reads.md.
