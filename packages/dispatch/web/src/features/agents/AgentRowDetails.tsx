@@ -1,8 +1,7 @@
+import type { Agent } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-
 import { agentMessagesQuery } from "../../api/queries";
-import type { Agent } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { textMutedOnCanvas } from "../../theme/classes";
