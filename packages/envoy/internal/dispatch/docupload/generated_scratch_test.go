@@ -282,7 +282,17 @@ func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument,
 			kind += ", with another list marker"
 		}
 	} else {
-		return kind, "the whole text stores the first\n" + apart(want, parts)
+		if strings.ReplaceAll(oneMarker(want), "\\", "") != strings.ReplaceAll(oneMarker(parts), "\\", "") {
+			return kind, "the whole text stores the first\n" + apart(want, parts)
+		}
+		again, err := codec.Read(t.Context(), []doctext.Piece{{Markdown: want, Source: doctext.Stored, Place: doctext.Whole}, {Markdown: parts, Source: doctext.Stored, Place: doctext.Whole}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again[0].Refused != nil || again[1].Refused != nil || !(&pmdoc.Node{Type: "doc", Children: again[0].Blocks}).Equal(&pmdoc.Node{Type: "doc", Children: again[1].Blocks}) {
+			return kind, "the whole text stores the first, and the two read differently\n" + apart(want, parts)
+		}
+		kind += ", with other escapes"
 	}
 	if !(&pmdoc.Node{Type: "doc", Children: filled(wantTree.Children)}).Equal(&pmdoc.Node{Type: "doc", Children: filled(tree.Children)}) {
 		return kind, "the blocks differ"
