@@ -2,7 +2,7 @@
 Heads: room.next 60835fee6b (infra-8402/room-wip), own layer 042590b5d4 (infra-8402/reading-wip), joined f91c6c5f9a.
 Runs, each on theorem-us-central1 behind the manager theorem-multikueue, namespace builds:
 - room6: Job legion-rt-c7zm6, pod legion-rt-c7zm6-l9vsk, run 20270102T132206Z-60835fee6b40-d3cd, at 60835fee6b, script room1.sh. TYPES, VET and BUILD 0, SMALL 1 (see room6-until-small.log); the docs suite had not reported.
-- own3: Job legion-rt-64r6t, run 20270102T134444Z-042590b5d407-9df6, at 042590b5d4, script own3.sh: each named form of code with both real copies, and nine planted faults.
+- own3: ended at 13:54, all green at 042590b5d4: the nine named forms with both real copies, and each of the nine planted faults is exit 1 (own3.log). Only the V8 run is left, after the next join.
 A client that gets SIGTERM deletes its Job. A run with --sh stores no log: where its log is lost, start the script again at the same commit.
 
 To do in the room branch, from SMALL:
