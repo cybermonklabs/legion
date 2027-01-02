@@ -24,7 +24,6 @@ go_library(
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/text",
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_sync//errgroup",
