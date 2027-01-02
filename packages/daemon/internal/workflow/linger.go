@@ -922,6 +922,9 @@ func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				return err
 			}
 		}
+		if member.Parent != nil && *member.Parent != root.Key {
+			continue
+		}
 		if err := e.superviseIssueClaims(ctx, tx, member, request, true, spared[member.Key]...); err != nil {
 			return err
 		}
