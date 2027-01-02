@@ -142,7 +142,7 @@ type IssueRouteReach struct {
 // NoResolvedPriority one that names no resolved_priority at all: null is an issue with none.
 type IssueEventPayload struct {
 	Issue
-	Needs              []string `json:"needs,omitempty"`
+	Needs              []string `json:"needs,omitzero"`
 	NoTitle            bool     `json:"-"`
 	NoResolvedPriority bool     `json:"-"`
 	ReferenceChangesPayload
