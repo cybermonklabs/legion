@@ -957,9 +957,15 @@ The six share one module, which pins their dependency versions, and one image; t
   The newest link to a session decides: it is asserted where the session follows, and not where it left.
   A comment that the session writes in the thread after it left ends that leave: the session gets replies again, and its newest link still says that it left.
   A session that only wrote in the thread has no link.
-  A follow and a leave are still stored in `comment_thread_follows` alone, and the trigger `comment_thread_follows_link` gives each write of that table its link before the commit, because the release before reads only the table.
-  The link takes its actor from the event `thread.follower_added` or `thread.follower_removed` of the same transaction, so a write of the table without that event fails.
+  A follow and a leave each append the event `thread.follower_added` or `thread.follower_removed`, and then write that link with the event as its cause (`internal/dispatch/api/conversations/thread_followers.go`).
+  They write no row of `comment_thread_follows`, and no command and no answer reads that table.
+  An earlier release that runs beside this one writes the table alone, so the trigger `comment_thread_follows_link` gives each row that is written there its link before the commit.
+  It takes the actor from the same event, and a row without that event fails.
   A link to a follower does not change the revision of a comment, and changes that of an ask.
+
+- An answer that lists who follows a question or a comment's thread leaves out each session that its reader may not see, by the rule of the agents' titles (`core.Server.SessionHidden`).
+  Delivery reads the followers without that rule, so a reply reaches a follower that its writer does not see in the list.
+  The answer to a follow names the session of that follow to whoever gave the command, without the title of one that they may not see.
 
 - `RepairIssueAsksOf` (`internal/dispatch/api/issues/issuekit/issue_ask_repair.go`), which puts right the asks of an issue that closed or reopened, stands in `api/issues/issuekit`, since `api/issues` and `api/usecases` both call it, although what touches an ask and a document at once is a use case elsewhere.
   It reads asks through `internal/dispatch/asks` and `asks/rows`, writes them through `internal/dispatch/usecases/asking` under the lock of their owner, and reads the issue, its events and its documents by their tables.
@@ -1348,6 +1354,10 @@ The six share one module, which pins their dependency versions, and one image; t
   A trigger writes the comment's id into the row (`comment_id`), so that a build that does not know the column writes it too.
   While its event stands, a second trigger keeps a row that has a `comment_id`, with no error, so a statement that deletes one answers `DELETE 0`, and who must delete one sets `comment_id` to null first.
   A session's row of a person's words that is older than the first trigger can have no `comment_id`, which no reader needs yet.
+
+- Each statement of the Go code that writes an attempt's row in the queue (`delivery_intents`), or the notice that its kept copy ran out (`kept_delivery_expiries`), locks the attempt (`comment_deliveries`) first.
+  The whole order is the issue or document, the post, the attempt, the row in the queue, the publisher hold; `internal/dispatch/store/README.md` ("The locks of a delivery attempt") says how a write takes it.
+  So a relay, a Stop and the end of a kept copy wait for one another in one direction, and a trigger can carry a write of the queue to its attempt without a deadlock.
 
 - `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch's Go code writes to the graph (`kinds.go`), and its writing functions take nothing else.
   A kind that a migration writes in SQL is outside these declarations.

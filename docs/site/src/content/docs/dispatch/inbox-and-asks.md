@@ -768,7 +768,9 @@ Each row shows its agent as Dispatch shows every agent: its name, which opens it
 its [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent). An agent that reads
 `unresponsive` — past its registration window, inside the gone horizon — still receives: the answer
 is stored for it and arrives when it answers again, so do not unfollow it as ended. The list
-updates as agents follow and leave.
+updates as agents follow and leave. It leaves out an agent that you may not see, such as one
+that works in a private project that is hidden from you; the answer and replies still reach that
+agent.
 
 ## Opening the Inbox as a drawer
 

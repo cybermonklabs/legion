@@ -16,6 +16,7 @@ export function dispatch_followers() {
       "It gives the first reason that applies: explicit (followed), writer (commented), document (credited), or spec (credited). " +
       "Spec credit applies only to issues with no route that no agent claims. An agent that left the thread stays out until it rejoins. " +
       "This list excludes delivery through a claim, route, or mention. " +
+      "It also leaves out an agent that you may not see; a reply still reaches that agent. " +
       "When an agent holds the claim, a person's reply skips agents listed only for document credit. " +
       "The command refuses comments under asks. Read the ask's followers with the API path in the refusal. " +
       "For an issue, each row gives the session ID, state, and title, most recently seen first. " +
