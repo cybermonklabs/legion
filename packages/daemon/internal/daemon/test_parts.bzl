@@ -161,6 +161,14 @@ _ATTESTATION = {
     "daemon_wait_retro_story_test": "TestAParallelRetrosWaitLetsTheMergeAndTheCloseGoAndItsTimeReachesItsStillOpenRun",
 }
 
+# Each of these tests runs a Dispatch, an Envoy listener and a daemon of its own for one delivery scenario,
+# so each has a part of its own.
+_DELIVER_EVENT = {
+    "daemon_deliver_architect_return_test": "TestAMessageThatStartsTheRootArchitectAgainReachesItOnceAfterAFailedStart",
+    "daemon_deliver_kept_review_test": "TestAKeptMessageWaitsForItsTaskAndReachesTheSessionThatTaskStartsOnce",
+    "daemon_deliver_stopped_backlog_test": "TestAMessageToAStoppedTaskOrToAnIssueInBacklogStartsNothing",
+}
+
 # Each of these tests runs a daemon rig for each of its three cases, side by side. As one test of twelve
 # cases they took up to 59.4 s in a shard of daemon_test, so each has a part of its own.
 _STOPPED_WAITS = {
@@ -197,6 +205,7 @@ PART_TESTS = (
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
     + sorted(_ATTESTATION.values())
+    + sorted(_DELIVER_EVENT.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
     + [_CLOSE_READ]
@@ -692,6 +701,30 @@ def daemon_test_parts(daemon_test_env):
     )
 
     for name, test in _ATTESTATION.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres_dispatch",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = ["jj"],
+        )
+
+    for name, test in _DELIVER_EVENT.items():
         go_test_part(
             name = name,
             size = "small",
