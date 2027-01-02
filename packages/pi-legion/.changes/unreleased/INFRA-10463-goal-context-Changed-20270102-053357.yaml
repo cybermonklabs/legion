@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A root architect's goal context and `read_goal_context` read the spec, its reviews, the plans and the last goal check from `/api/v2` of Dispatch. An issue whose goal check was deleted now reads "No goal check yet." and no longer fails the goal context.
+time: 2027-01-02T05:33:57Z
+custom:
+  Issue: INFRA-10463

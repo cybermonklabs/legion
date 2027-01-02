@@ -34,6 +34,7 @@ type State struct {
 	PendingStatusWrites  []PendingStatusWrite    `json:"pendingStatusWrites"`
 	HeldOutboxRows       []HeldOutboxRow         `json:"heldOutboxRows"`
 	WakesWaiting         []WakeWaiting           `json:"wakesWaiting"`
+	CapacityHold         *CapacityHoldView       `json:"capacityHold,omitempty"`
 	ClaimsToRefresh      int                     `json:"claimsToRefresh"`
 	Paused               *PausedView             `json:"paused,omitempty"`
 	LastPause            *PauseView              `json:"lastPause,omitempty"`
@@ -49,6 +50,21 @@ type State struct {
 	ProjectRelease       *ProjectReleaseResponse `json:"projectRelease,omitempty"`
 	KeptVolumes          *KeptVolumesView        `json:"keptVolumes,omitempty"`
 	intakeGiveUpsHidden  bool
+}
+
+// CapacityHoldView is the provider hold that blocks new admissions and paced wakes.
+type CapacityHoldView struct {
+	Until          time.Time             `json:"until"`
+	Cause          []CapacityRefusalView `json:"cause"`
+	HeldWakes      int                   `json:"heldWakes"`
+	HeldAdmissions int                   `json:"heldAdmissions"`
+}
+
+// CapacityRefusalView identifies a report that qualified the hold.
+type CapacityRefusalView struct {
+	Claim  string    `json:"claim"`
+	Status int       `json:"status"`
+	At     time.Time `json:"at"`
 }
 
 const ClaimsToRefreshField = "claimsToRefresh"

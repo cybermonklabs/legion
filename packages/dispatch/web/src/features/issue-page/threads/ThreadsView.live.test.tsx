@@ -3,6 +3,7 @@ import type {
   Actor,
   AskThreadPage,
   AskThreadRow,
+  CommentRead,
   CommentThreadPage,
   CommentThreadRow,
   DispatchEvent,
@@ -29,7 +30,6 @@ import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { refreshQueries } from "../../../api/query-refresh";
-import type { CommentRead } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";

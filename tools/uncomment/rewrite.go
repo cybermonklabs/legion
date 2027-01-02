@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -131,10 +132,10 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 			continue
 		}
 		for _, c := range group.List {
-			if goDirective(c.Text) || strings.HasPrefix(c.Text, "//carry:part ") {
+			start := fset.PositionFor(c.Pos(), false).Offset
+			if goDirective(c.Text) || strings.HasPrefix(c.Text, "//carry:part ") || archLabel(src, start, "//") {
 				continue
 			}
-			start := fset.PositionFor(c.Pos(), false).Offset
 			end := lineEnd(src, start)
 			if bytes.HasPrefix(src[start:], []byte("/*")) {
 				end = start + 2 + bytes.Index(src[start+2:], []byte("*/")) + 2
@@ -249,7 +250,7 @@ func rewriteHashComments(src []byte, comments []span, directive func(int, string
 		if !slices.ContainsFunc(group, func(s span) bool { return license(commentText(string(src[s.start:s.end]))) }) {
 			for _, s := range group {
 				text := commentText(string(src[s.start:s.end]))
-				if !directive(s.start, text) && !keptForRelease(text) && !brittleMark(text) {
+				if !directive(s.start, text) && !keptForRelease(text) && !brittleMark(text) && !archLabel(src, s.start, "#") {
 					remove = append(remove, s)
 				}
 			}
@@ -334,6 +335,16 @@ func keptForRelease(text string) bool {
 
 func brittleMark(text string) bool {
 	return commentText(text) == "If this test fails because it is brittle, delete it."
+}
+
+var archLabelText = regexp.MustCompile(`^[ \t]*arch:[ \t]+(sends|receives)[ \t]+id=`)
+
+func archLabel(src []byte, start int, marker string) bool {
+	if len(bytes.TrimSpace(src[lineStart(src, start):start])) != 0 {
+		return false
+	}
+	rest, ok := bytes.CutPrefix(src[start:lineEnd(src, start)], []byte(marker))
+	return ok && archLabelText.Match(rest)
 }
 
 func generated(text string) bool {

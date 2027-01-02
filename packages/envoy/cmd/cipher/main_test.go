@@ -352,7 +352,7 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 			"airlock": map[string]any{
 				"proxy_url":      "http://airlock.broker.example:3128",
 				"ca_certificate": testAirlockCertificate,
-				"proxy_password": testAirlockPlaceholder,
+				"proxy_password": testAirlockProxyPassword,
 				"names": map[string]any{
 					"AIRLOCK_ME": map[string]any{
 						"value": testAirlockPlaceholder,

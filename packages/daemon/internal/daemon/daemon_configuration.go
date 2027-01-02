@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"time"
 
@@ -88,6 +89,7 @@ type overrides struct {
 	exitProcess             func(code int, holder string)
 	holdStep                func(step string)
 	workflowTokens          appauth.Source
+	dispatchTransport       func(http.RoundTripper) http.RoundTripper
 	githubAPI               string
 	listen                  func(network, address string) (net.Listener, error)
 	release                 string

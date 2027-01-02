@@ -350,48 +350,46 @@ const oneChange = {
   },
 };
 const oneChangeReads = [
-  ["closes", "the first load"],
-  ["closes", "a later read that a person waits for"],
-  ["closes", "a later read in the background"],
-  ["opens", "the first load"],
-  ["opens", "a later read that a person waits for"],
-  ["opens", "a later read in the background"],
+  "the first load",
+  "a later read that a person waits for",
+  "a later read in the background",
 ] as const;
+const oneChangeCases = (["closes", "opens"] as const).flatMap((change) =>
+  oneChangeReads.flatMap((during) =>
+    [200, 600, 1_000, 1_150].map((after) => [change, during, after] as const)
+  )
+);
 
-test.each(oneChangeReads)(
-  "one issue that %s during %s is right in the list 1.5 seconds after its event, whenever it comes",
-  async (change, during) => {
+test.each(oneChangeCases)(
+  "one issue that %s during %s is right in the list 1.5 seconds after its event, %i ms in",
+  async (change, during, after) => {
     spyOn(api, "listIssues").mockRestore();
     const query = projectIssuesQuery("CORE", [], true);
-    for (const after of [200, 600, 1_000, 1_150]) {
-      server = rowsTo(600).map((row, index) => ({
-        ...row,
-        status: index < 300 ? "todo" : "in_progress",
-      }));
-      const client = pageClient();
-      const hear = waitingFeed(client);
-      wholeMs = 400;
-      namedMs = 400;
-      const stop = show(client, query);
-      if (during !== "the first load") {
-        await advance(5_000, 50);
-        expect(shown(client, query.queryKey)).toHaveLength(600);
-        const again = () => void client.refetchQueries({ exact: true, queryKey: query.queryKey });
-        if (during === "a later read in the background") readingAs(backgroundRead(), again);
-        else again();
-      }
-      await advance(after);
-      expect(client.isFetching({ exact: true, queryKey: query.queryKey })).toBe(1);
-      hear(oneChange[change]());
-      for (const wait of [1_500, 3_500]) {
-        await advance(wait);
-        expect(shown(client, query.queryKey)).toEqual(freshList({ open: true, project: ["CORE"] }));
-      }
-      expect(client.isFetching()).toBe(0);
-      stop();
+    server = rowsTo(600).map((row, index) => ({
+      ...row,
+      status: index < 300 ? "todo" : "in_progress",
+    }));
+    const client = pageClient();
+    const hear = waitingFeed(client);
+    wholeMs = 400;
+    namedMs = 400;
+    show(client, query);
+    if (during !== "the first load") {
+      await advance(5_000, 50);
+      expect(shown(client, query.queryKey)).toHaveLength(600);
+      const again = () => void client.refetchQueries({ exact: true, queryKey: query.queryKey });
+      if (during === "a later read in the background") readingAs(backgroundRead(), again);
+      else again();
     }
-  },
-  30_000
+    await advance(after);
+    expect(client.isFetching({ exact: true, queryKey: query.queryKey })).toBe(1);
+    hear(oneChange[change]());
+    for (const wait of [1_500, 3_500]) {
+      await advance(wait);
+      expect(shown(client, query.queryKey)).toEqual(freshList({ open: true, project: ["CORE"] }));
+    }
+    expect(client.isFetching()).toBe(0);
+  }
 );
 
 test("an ordinary invalidation during a named read still gets a whole read", async () => {
@@ -969,6 +967,29 @@ test("an issue that its event took out of the list does not come back with a who
   await advance(5_000, 50);
   expect(client.isFetching()).toBe(0);
   expect(cameBack).toBe(false);
+});
+
+test("a whole read that brings a newer row than the read by name beside it keeps the newer row", async () => {
+  server = rowsTo(600);
+  wholeMs = 400;
+  namedMs = 400;
+  const client = pageClient();
+  show(client);
+  await advance(5_000, 50);
+  readingAs(
+    backgroundRead(),
+    () => void client.refetchQueries({ exact: true, queryKey: projectKey })
+  );
+  await advance(100);
+  write("CORE-600", { title: "First" });
+  tell(client, issueEvent("CORE-600", ["title"]));
+  await advance(600);
+  write("CORE-600", { title: "Second" });
+  await advance(450);
+  expect(titleOf(client, "CORE-600")).toBe("First");
+  expect(named).toEqual([["CORE-600"]]);
+  await advance(200);
+  expect(titleOf(client, "CORE-600")).toBe("Second");
 });
 
 test("one change a second for two minutes shows each within 1.5 seconds and reads the whole list once a minute", async () => {

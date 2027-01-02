@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "priorities",
+    srcs = ["priorities.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchops/priorities",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/resource",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)
+
+go_test(
+    name = "priorities_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["priorities_test.go"],
+    deps = [
+        ":priorities",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/platform/routing",
+    ],
+)

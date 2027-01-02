@@ -8,7 +8,7 @@ import { listedRequests } from "./review-routes";
 import { watchAnswers } from "./task-drawing/surfaces";
 import { holdReads } from "./undo-updates";
 
-const VERSIONS = ["v1", "v2"] as const;
+const ROOTS = ["v1", "v2", "internal"] as const;
 const origin = "http://127.0.0.1:4319";
 
 interface Routed {
@@ -47,60 +47,65 @@ function routedPage() {
   return { page: page as unknown as Page, send };
 }
 
-test("a path of either version is one of the API's, and no other path is", () => {
-  for (const version of VERSIONS) {
-    expect(apiPath(`/api/${version}/me/inbox`)).toBe("me/inbox");
-    expect(isApiPath(`/api/${version}/issues/CORE-1`)).toBe(true);
+test("a path under each root is one of the API's, and no other path is", () => {
+  for (const root of ROOTS) {
+    expect(apiPath(`/api/${root}/me/inbox`)).toBe("me/inbox");
+    expect(isApiPath(`/api/${root}/issues/CORE-1`)).toBe(true);
   }
-  for (const path of ["/api/v3/issues", "/api/v1", "/api/github/rest/user", "/auth/whoami", "/"]) {
+  for (const path of [
+    "/api/v3/issues",
+    "/api/v1",
+    "/api/internal",
+    "/api/github/rest/user",
+    "/auth/whoami",
+    "/",
+  ]) {
     expect(isApiPath(path), path).toBe(false);
   }
 });
 
 test("a read of one issue, of a document at its address and of issues by key names the issues", () => {
-  for (const version of VERSIONS) {
-    const issues = `/api/${version}/issues`;
+  for (const root of ROOTS) {
+    const issues = `/api/${root}/issues`;
     for (const read of [
       "/CORE-1",
       "/CORE-1?as_of=1",
       "/CORE-1/artifacts?slug=spec",
       "?key=CORE-1",
     ]) {
-      expect(issueKeysOf(`${issues}${read}`), `${version} ${read}`).toEqual(["CORE-1"]);
+      expect(issueKeysOf(`${issues}${read}`), `${root} ${read}`).toEqual(["CORE-1"]);
     }
-    expect(issueKeysOf(`${issues}?key=CORE-1&key=CORE-2&limit=2`), version).toEqual([
+    expect(issueKeysOf(`${issues}?key=CORE-1&key=CORE-2&limit=2`), root).toEqual([
       "CORE-1",
       "CORE-2",
     ]);
     for (const read of ["", "?q=CORE-1", "/CORE-1/events", "/CORE-1/artifacts", "/CORE-1/a/b"]) {
-      expect(issueKeysOf(`${issues}${read}`), `${version} ${read}`).toEqual([]);
+      expect(issueKeysOf(`${issues}${read}`), `${root} ${read}`).toEqual([]);
     }
   }
 });
 
 test("holdReads holds a read and passes a write", async () => {
-  for (const version of VERSIONS) {
+  for (const root of ROOTS) {
     const { page, send } = routedPage();
     const reads = await holdReads(page);
     reads.hold();
-    expect(await send({ path: `/api/${version}/issues/CORE-1` }), version).toBe("held");
-    expect(reads.held(), version).toBe(1);
-    expect(await send({ method: "PATCH", path: `/api/${version}/issues/CORE-1` })).toBe(
-      "fell back"
-    );
+    expect(await send({ path: `/api/${root}/issues/CORE-1` }), root).toBe("held");
+    expect(reads.held(), root).toBe(1);
+    expect(await send({ method: "PATCH", path: `/api/${root}/issues/CORE-1` })).toBe("fell back");
   }
 });
 
 test("stripQuestionDocuments strips an answer and leaves the question map alone", async () => {
-  for (const version of VERSIONS) {
+  for (const root of ROOTS) {
     const { page, send } = routedPage();
     const removed = await stripQuestionDocuments(page, SOURCE_KINDS);
     const answer = { id: "one", question_document: "spec" };
-    expect(await send({ answer, path: `/api/${version}/asks/one` }), version).toEqual({
+    expect(await send({ answer, path: `/api/${root}/asks/one` }), root).toEqual({
       id: "one",
     });
-    expect(removed.fields, version).toBe(1);
-    expect(await send({ answer, path: `/api/${version}/asks?limit=1` }), version).toEqual({
+    expect(removed.fields, root).toBe(1);
+    expect(await send({ answer, path: `/api/${root}/asks?limit=1` }), root).toEqual({
       id: "one",
     });
   }
@@ -119,8 +124,8 @@ test("recordMapRequests keeps a question map sent alone or in a batch, in either
   for (const { list, read } of forms) {
     const map = { document: "spec", [list]: [] };
     const batch = (member: unknown) => ({ items: [{ body: member, read, status: 200 }] });
-    const batched = VERSIONS.map(
-      (version) => `/api/${version}/reference-reads?${new URLSearchParams({ read })}`
+    const batched = ROOTS.map(
+      (root) => `/api/${root}/reference-reads?${new URLSearchParams({ read })}`
     );
     const asked = [
       { answer: map, document: "spec", path: read, status: 200, via: "direct" },
@@ -164,7 +169,7 @@ test("watchAnswers with isApiPath keeps the answer of a read", async () => {
   const listeners: ((request: unknown) => void)[] = [];
   const page = { on: (_event: string, listener: () => void) => listeners.push(listener) };
   const answers = watchAnswers(page as unknown as Page, isApiPath);
-  const paths = [...VERSIONS.map((version) => `/api/${version}/references`), "/auth/whoami"];
+  const paths = [...ROOTS.map((root) => `/api/${root}/references`), "/auth/whoami"];
   for (const path of paths) {
     for (const listener of listeners) {
       listener({
@@ -179,16 +184,14 @@ test("watchAnswers with isApiPath keeps the answer of a read", async () => {
   expect(answers.answers.map(({ path }) => path)).toEqual([
     "/api/v1/references",
     "/api/v2/references",
+    "/api/internal/references",
   ]);
 });
 
 test("the Inbox number waits for each read that feeds it", async () => {
   const frame = {};
   const asked = [
-    ...VERSIONS.flatMap((version) => [
-      `/api/${version}/me/threads`,
-      `/api/${version}/credential-requests`,
-    ]),
+    ...ROOTS.flatMap((root) => [`/api/${root}/me/threads`, `/api/${root}/credential-requests`]),
     "/auth/whoami",
   ].map((path) => `${origin}${path}`);
   const page = {

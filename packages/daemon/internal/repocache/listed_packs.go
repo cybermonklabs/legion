@@ -144,6 +144,7 @@ func (c *cache) putObjects(ctx context.Context, set, current *listedSet, stored 
 		if _, held := stored[object.name]; listed && (stored == nil || held) {
 			continue
 		}
+		// arch: sends id=daemon-storage-cache in="Legion daemon" to="Cloud Storage" via="Google Cloud Storage or Amazon S3 API" crosses="Git packs and indexes for workspace provisioning" direction="two-way" when="runtime.kubernetes.repository_cache.bucket"
 		wrote, err := c.store.put(ctx, object.name, object.local)
 		if err != nil {
 			if listed {

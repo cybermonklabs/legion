@@ -101,6 +101,7 @@ _CONSUMER_SHARDS = [
             project,
             shard,
         ],
+        command_case = False,
         data = glob(
             [
                 "consumer/**",
@@ -115,6 +116,7 @@ _CONSUMER_SHARDS = [
             "scripts/shard-weights.json",
             "tsconfig.json",
             ":consumer_page",
+            "//packages/dispatch:playwright_case_timing",
         ],
         directory = "packages/design",
         env = {
