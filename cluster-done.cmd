@@ -1,0 +1,5 @@
+set -u; env | grep -iE 'DSN|DATABASE|POSTGRES|PG_|PLAYWRIGHT' | sed 's/=.*//' | tr '\n' ' '; echo; P=${DISPATCH_TEST_DATABASE_URL:-${LEGION_TEST_PG_DSN:-}}; export DISPATCH_TEST_DATABASE_URL=$P; B=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | tail -1); echo "postgres programs: ${DISPATCH_E2E_PG_BIN:-$B}"; export DISPATCH_E2E_PG_BIN=${DISPATCH_E2E_PG_BIN:-$B}; F=packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2.go
+/work/bin/rt-npm-cache bun install --frozen-lockfile || exit 70; (cd packages/dispatch; bun run build:contracts && bun run build:web) > /tmp/build.log 2>&1 || { tail -20 /tmp/build.log; exit 70; }; git rev-parse HEAD
+one() { (cd packages/dispatch; bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/steps.e2e.ts -g "the address of Finished opens Done"); }
+one; A=$?; echo "## done exit $A"
+sed -i 's|items\[index\].PlanFacts = facts\[items\[index\].Key\]|items[index].PlanFacts = facts[items[0].Key]|' $F; git diff --stat; one; C=$?; echo "## done control exit $C"; [ $A = 0 ] && [ $C != 0 ]

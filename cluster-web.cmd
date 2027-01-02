@@ -1,0 +1,1 @@
+set -e; /work/bin/rt-npm-cache bun install --frozen-lockfile; cd packages/dispatch; bun run build:contracts; rm -rf web/dist; bun run build:web; mkdir -p /work/webdist; cp -r web/dist/. /work/webdist/; git rev-parse HEAD > /work/webdist/COMMIT

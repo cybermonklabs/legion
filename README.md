@@ -68,6 +68,7 @@ Each of these runs with `ENGINE=webkit PLAYWRIGHT_BROWSERS_PATH=<dir> bash run.s
 | `plan.mjs` | plan and rating in Done: where the button lies in its cell, who answers a press at each height of the row, whether presses at its top, middle and bottom open the list, and its focus ring |
 | `group4.sh <label> <dist> <plan\|rows>` | `plan.mjs` at three widths, or `join.sh` with the taps at the parent's key and the comparison; waits for the build |
 | `errs.mjs` | the text of each uncaught page error on repeated loads; WebKit's "due to access control checks" is a read cut off by the next load |
+| `cluster.sh <commit> <out dir>` | c-facts and c-done with their controls, and a web build, on the build cluster; the last line says where the build is stored |
 | `base7.sh <label> <dist>` | a build in WebKit at 820 px by touch and 1440 px with a mouse: the foot of the lists, heights, titles, press areas; run it on two builds and compare |
 | `height.mjs`, `tabs7.sh <label> <dist>` | where a list and its pager end; `tabs7.sh` takes the two lists of Priorities that go down to the foot |
 | `labels7.mjs` | each label of Done: place, size, colour, cut or not, its words on hover; `MOST=0` shows only labels too long for the cell |
