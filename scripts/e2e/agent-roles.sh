@@ -317,14 +317,23 @@ def flat: [scan("\\S+")] | join(" ");
 def text: .definition.text // "" | flat;
 def gives($texts): (.given // "" | flat) as $given |
   [$texts[] as $text | $given | index($text) | select(. != null) | {at: ., long: -($text | length), $text}] | min_by([.at, .long]).text;
-def work($seen; $roles; $with; $verbs): . as $flow | reduce $roles[] as $r ({};
-  ($flow | last_report($r)) as $a | $seen.sessions[$a.report.session // ""] as $agent | ($a | text) as $task |
+# A message that a task waits names the attempt alone, and the agent asks Dispatch for the text.
+def waits($attempts): .given // "" | select(contains("\"kind\":\"task-waiting\"")) as $given |
+  [$attempts[] | .id // "" | select(. != "") | . as $id | select($given | contains($id))] | first // empty;
+def shown($flow; $seen; $with; $verbs): . as $a | $seen.sessions[$a.report.session // ""] as $agent | ($a | text) as $task |
   ([$flow.attempts[]? | text | select(. != "")] | unique) as $texts |
-  ([$agent.lines[]? | .task = gives($texts)] | (map(.task == $task) | rindex(true)) as $from | if $from == null then null else .[$from + 1:] end) as $after |
-  ($after // [] | (map(.task != null) | index(true)) as $to | .[:$to]) as $own |
-  .[$r] = {status: $a.report.status,
-    given: (if $agent and $task != "" then $after != null else null end),
-    command: (if $agent then [{done: true, runs: [$own[].runs[]?]}] | commands($with; $verbs) else null end)});
+  ([$agent.lines[]? | .task = gives($texts) | .waits = (waits($flow.attempts) // null)] | (map((.task == $task and $task != "") or (.waits != null and .waits == $a.id)) | rindex(true)) as $from | if $from == null then null else .[$from:] end) as $with_message |
+  (if $with_message == null then null else $with_message[1:] end) as $after |
+  ($after // [] | (map(.task != null or .waits != null) | index(true)) as $to | .[:$to]) as $own |
+  {status: $a.report.status,
+    given: (if $agent and ($task != "" or $after != null) then $after != null and ($with_message[0].task == $task or any($own[].runs[]?; test("^dispatch task start( |$)"))) else null end),
+    command: (if $agent then [{done: true, runs: [$own[].runs[]?]}] | commands($with; $verbs) else null end)};
+# An agent can report and end between two looks. Then an earlier report of its role with the same status shows the command.
+def work($seen; $roles; $with; $verbs): . as $flow | reduce $roles[] as $r ({};
+  ($flow | last_report($r)) as $last |
+  [($flow.attempts[]? | select(.definition.role == $r and .report != null and .report.status == $last.report.status)), $last |
+    shown($flow; $seen; $with; $verbs)] as $all |
+  .[$r] = (($all | map(select((.command // "") != "")) | last) // ($all | last)));
 def saw($homes): reduce ($homes | to_entries[]) as {$key, $value} (.;
   .homes[$key] = ((.homes[$key] // []) + [$value.program] | unique)
   | .sessions[$value.session] |= {program: $value.program, lines: ((.lines // []) + $value.lines | unique_by(.n))});'
@@ -761,6 +770,11 @@ EOF
     of_role 'the last report of a role' . '.attempts |= [{definition: {role: "tester", text: "First."}, report: {session: "s1", status: "refused"}}] + .' \
       '[{"tester":["a","b"]},{"status":"applied","given":true,"command":"dispatch report --body x"}]'
     of_role 'a task without a report' . 'del(.attempts[0].report)' '[{"tester":["a","b"]},{"status":null,"given":null,"command":null}]'
+    local waits='.sessions.s2.lines[0].given = "A task waits: a1\n{\"kind\":\"task-waiting\",\"attempt\":\"a1\"}"'
+    of_role 'a task that the agent asked for' "$waits | .sessions.s2.lines[1].runs = [\"dispatch task start\"]" '.attempts[0].id = "a1"' \
+      '[{"tester":["a","b"]},{"status":"applied","given":true,"command":"dispatch report --body x"}]'
+    of_role 'a task that waits, and nobody asked for it' "$waits" '.attempts[0].id = "a1"' '[{"tester":["a","b"]},{"status":"applied","given":false,"command":"dispatch report --body x"}]'
+    of_role 'another task that waits' "$waits" '.attempts[0].id = "a2"' '[{"tester":["a","b"]},{"status":"applied","given":false,"command":""}]'
     of_role 'a role that nobody saw' '{"homes": {}, "sessions": {}}' . '[{},{"status":"applied","given":null,"command":null}]'
   }
 
@@ -1242,7 +1256,7 @@ order() {
   shift 5
   IFS=';' read -r with verbs < <(needed "$who" "$what")
   [ "$role" != controller ] || told_controller='{"message": "none"}'
-  write_to "$role" "$text Use the command \`$with\`." || return 1
+  write_to "$role" "$text Use the command \`$with\`, and give it a tool call of its own, without another command." || return 1
   first=$sent helper_sent='' helper_word='' helper_target=''
   [ "$role" != controller ] || told_controller=$sent
   within "$limit" "the $who did this: $what" "$@" || effect=false
@@ -1372,6 +1386,12 @@ look_at_roles() {
 }
 watched() { look_at_roles || true; "$@"; }
 plan_version() { jq '.plan.version // 0' "$at/workflow.json"; }
+reads_line() {
+  local session
+  session=$(workflow && jq -er '[.attempts[] | select(.definition.role == "implementer" and .task == "line") | .launches[-1].session // empty] | last // empty' "$at/workflow.json") || return 1
+  rm -f "$at/claim-implementer"
+  read_of implementer && [ "$(of implementer .session)" = "$session" ]
+}
 stopped_task() { in_workflow --arg key "$1" "$stops"'stopped($key)'; }
 is_restarted() { read_of implementer && [ "$(of implementer .log)" != "$1" ]; }
 
@@ -1412,6 +1432,8 @@ drive_whole_issue() {
   order architect architect "change the plan" 1800 "Change the plan of this issue now: add the sentence 'The file ends with a line feed.' to the task that adds the file." \
     watched in_workflow --argjson version "$version" '(.plan.version // 0) > $version' || return 0
   order architect architect "stop one task" 1800 "Stop the task \`spare\` of this issue now, and no other task." watched stopped_task spare || return 0
+  # The implementer that was read can be that of the stopped task.
+  within 900 "the implementer of the file runs" reads_line || lack "nobody can read the implementer of the file" || return 0
   undo=(resume_project)
   order controller controller "pause the project" 900 "Pause the project now, with the reason 'a check of the commands'." in_state '.paused != null' || return 0
   order controller controller "resume the project" 900 "Resume the project now." in_state '.paused == null' || return 0
