@@ -99,27 +99,28 @@ type chooser struct {
 }
 
 func (c chooser) choose() ([]string, []string, error) {
-	found, err := c.decide(map[string]agentloop.Question{
-		"route": c.choice(c.options(nil, none, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
-	})
+	first := c.options(nil, none, writesNothing)
+	found, err := c.decide(c.byKind("route", first, "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules))
 	if err != nil {
 		return nil, nil, err
 	}
-	route := chosenWrite(found["route"])
+	route := c.picked(found, "route", first)
 	if route == "" {
 		return nil, nil, nil
 	}
 	changes := []string{route}
 	questions := map[string]agentloop.Question{}
+	offered := map[int]map[string]string{}
 	for number := 2; number <= maxWrites; number++ {
-		questions[changeID(number)] = c.choice(c.options(changes, none, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
+		offered[number] = c.options(changes, none, fmt.Sprintf(fewerChanges, number))
+		maps.Copy(questions, c.byKind(changeID(number), offered[number], "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number))
 	}
 	later, err := c.decide(questions)
 	if err != nil {
 		return nil, nil, err
 	}
 	for number := 2; number <= maxWrites; number++ {
-		if next := chosenWrite(later[changeID(number)]); next != "" {
+		if next := c.picked(later, changeID(number), offered[number]); next != "" {
 			changes = append(changes, next)
 		}
 	}
@@ -133,6 +134,56 @@ func (c chooser) choose() ([]string, []string, error) {
 }
 
 func changeID(number int) string { return fmt.Sprintf("change:%d", number) }
+
+func kindID(id string, at int) string { return fmt.Sprintf("%s:kind:%d", id, at+1) }
+
+func (c chooser) byKind(id string, options map[string]string, format string, args ...any) map[string]agentloop.Question {
+	kinds := c.kinds(options)
+	collapsed := maps.Clone(options)
+	questions := map[string]agentloop.Question{}
+	for at, kind := range kinds {
+		var heads []string
+		within := map[string]string{none: options[none]}
+		for _, name := range slices.Sorted(maps.Keys(options)) {
+			operation, write := c.catalogue.Named(name)
+			if !write || operation.Kind != kind {
+				continue
+			}
+			head := rowHead(c.catalogue, operation)
+			if chosen, marked := strings.CutPrefix(options[name], "The write chosen for change "); marked {
+				head += ", the write chosen for change " + chosen[:strings.Index(chosen, ".")]
+			}
+			heads = append(heads, head)
+			within[name] = options[name]
+			delete(collapsed, name)
+		}
+		collapsed[kind] = kind + ". It is one of these writes, chosen next among them alone: " + strings.Join(heads, "; ") + "."
+		questions[kindID(id, at)] = c.choice(within, format, args...)
+	}
+	questions[id] = c.choice(collapsed, format, args...)
+	return questions
+}
+
+func (c chooser) kinds(options map[string]string) []string {
+	var kinds []string
+	for name := range options {
+		if operation, write := c.catalogue.Named(name); write && operation.Kind != "" && !slices.Contains(kinds, operation.Kind) {
+			kinds = append(kinds, operation.Kind)
+		}
+	}
+	slices.Sort(kinds)
+	return kinds
+}
+
+func (c chooser) picked(found answers, id string, options map[string]string) string {
+	chosen := chosenWrite(found[id])
+	for at, kind := range c.kinds(options) {
+		if chosen == kind {
+			chosen, _ = bestWrite(found[kindID(id, at)])
+		}
+	}
+	return chosen
+}
 
 func (c chooser) beyondAsked(chosen []string) ([]string, []string, error) {
 	questions := map[string]agentloop.Question{}
@@ -233,7 +284,7 @@ func (c chooser) choice(options map[string]string, format string, args ...any) a
 func (c chooser) inOrder(options map[string]string) json.RawMessage {
 	var names, middle []string
 	for name := range options {
-		if _, write := c.catalogue.Named(name); write {
+		if _, write := c.catalogue.Named(name); write || c.kindRank(name) < len(groupOrder) {
 			names = append(names, name)
 		} else {
 			middle = append(middle, name)
@@ -269,11 +320,24 @@ func (c chooser) inOrder(options map[string]string) json.RawMessage {
 }
 
 func (c chooser) rank(name string) int {
-	operation, _ := c.catalogue.Named(name)
+	operation, write := c.catalogue.Named(name)
+	if !write {
+		return c.kindRank(name)
+	}
 	if at := slices.Index(groupOrder, operation.Group); at >= 0 {
 		return at
 	}
 	return len(groupOrder)
+}
+
+func (c chooser) kindRank(kind string) int {
+	rank := len(groupOrder)
+	for _, operation := range c.writes {
+		if at := slices.Index(groupOrder, operation.Group); operation.Kind == kind && at >= 0 {
+			rank = min(rank, at)
+		}
+	}
+	return rank
 }
 
 func placeKey(name string) string {

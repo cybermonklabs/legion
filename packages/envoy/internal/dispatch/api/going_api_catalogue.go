@@ -190,6 +190,7 @@ func goingAPIOperations(
 		Words:         route.Going.Words,
 		Example:       route.Going.Example,
 		Lead:          route.Going.Lead,
+		Kind:          route.Going.Kind,
 		Same:          goingAPIName(route.Going.Same),
 		Beyond:        route.Going.Beyond,
 		Edits:         route.Going.Edits,

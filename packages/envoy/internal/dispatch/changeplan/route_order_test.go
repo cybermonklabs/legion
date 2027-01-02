@@ -1,6 +1,7 @@
 package changeplan_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 type orderSource struct {
@@ -83,9 +85,15 @@ func TestAReviewIsOfferedAsThePersonsOwnVerdictAndAMessageAsWhatAsksAnotherToRev
 	if len(source.asked) == 0 || source.asked[0]["route"].Criteria == nil {
 		t.Fatalf("the chooser asked %v; want the choice of a write first", source.asked)
 	}
-	var options map[string]string
-	if err := json.Unmarshal(source.asked[0]["route"].Criteria, &options); err != nil {
-		t.Fatal(err)
+	options := map[string]string{}
+	for _, question := range source.asked[0] {
+		var offered map[string]string
+		if err := json.Unmarshal(question.Criteria, &offered); err != nil {
+			t.Fatal(err)
+		}
+		for name, said := range offered {
+			options[name] = cmp.Or(options[name], said)
+		}
 	}
 	for name, first := range map[string]string{
 		"POST /api/v2/artifacts/{id}/reviews": "Give your own verdict on a document (approve it, or ask for changes). ",
@@ -99,16 +107,21 @@ func TestAReviewIsOfferedAsThePersonsOwnVerdictAndAMessageAsWhatAsksAnotherToRev
 
 type recordedSource struct {
 	changeplan.Source
-	answers map[string]agentloop.Decision
-	asked   []map[string]agentloop.Question
+	catalogue goingapi.Catalogue
+	answers   map[string]agentloop.Decision
+	asked     []map[string]agentloop.Question
 }
 
 func (s *recordedSource) Decide(_ context.Context, _ json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
 	s.asked = append(s.asked, questions)
 	answers := map[string]agentloop.Decision{}
 	for id, question := range questions {
-		answer, recorded := s.answers[id]
+		parent, _, _ := strings.Cut(id, ":kind:")
+		answer, recorded := s.answers[parent]
+		var offered map[string]string
 		switch {
+		case recorded && json.Unmarshal(question.Criteria, &offered) == nil && offered != nil:
+			answer = s.folded(answer, offered)
 		case recorded:
 		case question.Type == "noul":
 			answer = agentloop.Decision{Type: "noul", Noul: 0.1}
@@ -118,6 +131,21 @@ func (s *recordedSource) Decide(_ context.Context, _ json.RawMessage, questions 
 		answers[id] = answer
 	}
 	return answers, nil
+}
+
+func (s *recordedSource) folded(recorded agentloop.Decision, offered map[string]string) agentloop.Decision {
+	probabilities := map[string]float64{}
+	for name, p := range recorded.Probabilities {
+		if _, apart := offered[name]; !apart {
+			if operation, write := s.catalogue.Named(name); write {
+				name = operation.Kind
+			}
+		}
+		if _, held := offered[name]; held {
+			probabilities[name] += p
+		}
+	}
+	return recordedChoice(probabilities)
 }
 
 func recordedChoice(probabilities map[string]float64) agentloop.Decision {
@@ -154,7 +182,7 @@ func TestTheFirstWriteAndEachLaterChangeAreReadByOneRule(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			alone := &recordedSource{answers: map[string]agentloop.Decision{"route": recordedChoice(c.answer), "change:2": recordedChoice(c.answer)}}
+			alone := &recordedSource{catalogue: realCatalogue(t), answers: map[string]agentloop.Decision{"route": recordedChoice(c.answer), "change:2": recordedChoice(c.answer)}}
 			chosen, err := changeplan.ChooseOperations(t.Context(), alone, request, realCatalogue(t))
 			if err != nil {
 				t.Fatal(err)
@@ -162,7 +190,7 @@ func TestTheFirstWriteAndEachLaterChangeAreReadByOneRule(t *testing.T) {
 			if c.write == "" && len(chosen) != 0 || c.write != "" && (len(chosen) == 0 || chosen[0] != c.write) {
 				t.Errorf("as the first write, %v chooses %v; want %q first", c.answer, chosen, c.write)
 			}
-			later := &recordedSource{answers: map[string]agentloop.Decision{
+			later := &recordedSource{catalogue: realCatalogue(t), answers: map[string]agentloop.Decision{
 				"route":    recordedChoice(map[string]float64{documentText: 0.82, issueMessage: 0.05, "none": 0.02}),
 				"change:2": recordedChoice(c.answer),
 			}}
