@@ -5,10 +5,12 @@ package routes_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -207,6 +209,100 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAnOperationTakesARowsPlaceWithItsKeptAnswer: a server does not start with an operation that states no
+// KeptAnswer in the place of a row that has one, at any sight class, and its refusal names the address. It starts
+// where the operation states it, with a KeyedFor too.
+func TestAnOperationTakesARowsPlaceWithItsKeptAnswer(t *testing.T) {
+	t.Parallel()
+	const leavesOut = "api.Register: the route table holds a write that doesn't say what its kept answer names (KeptAnswer): "
+	ofIssue := routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue}
+	ofCheck := ofIssue
+	ofCheck.KeptAnswer = routing.KeptCheck
+	byKey := ruled[keyInPath]
+	t.Run("a free address", func(t *testing.T) {
+		free := byKey(http.MethodPost, "/projects/{key}/paints", routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject})
+		if refusal := apptest.StartRefusal(t, append(app.Modules(), apptest.Serving("scratch", free)), core.Deps{}); refusal != "" {
+			t.Errorf("the server's start refused %q, want no refusal", refusal)
+		}
+	})
+	for _, started := range []struct {
+		why, path string
+		bind      func(method, path string, policy routing.Policy) routing.Binding
+		policy    routing.Policy
+		refusal   string
+	}{
+		{"a row without one", "/artifacts/{id}/restores", ruled[testserver.PaintByID],
+			routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact, IDs: &routing.IDRoute{Reason: "a made-up id"}}, ""},
+		{"stated", "/issues/{key}/results", byKey, ofCheck, ""},
+		{"stated beside a KeyedFor", "/issues/{key}/results", selecting[keyInPath], ofCheck, ""},
+		{"left out, at the sight of its path", "/issues/{key}/results", byKey, ofIssue, leavesOut + "POST /api/v2/issues/{key}/results"},
+		{"left out, at its caller's own sight", "/going-runs", ruled[struct{}],
+			routing.Policy{Sight: routing.SightOwn, Scope: routing.ScopeDeployment}, leavesOut + "POST /api/v2/going-runs"},
+	} {
+		t.Run(started.why, func(t *testing.T) {
+			binding := started.bind(http.MethodPost, started.path, started.policy)
+			if refusal := apptest.StartRefusal(t, apptest.Replacing([]routing.Binding{binding}, "POST /api/v2"+started.path), core.Deps{}); refusal != started.refusal {
+				t.Errorf("the server's start refused %q, want %q", refusal, started.refusal)
+			}
+		})
+	}
+}
+
+// TestTheRouteOfAnOperationReleasesItsRefusals: the composition reads the route of an operation with no server
+// to put the operation's hooks into the row's fields.
+func TestTheRouteOfAnOperationReleasesItsRefusals(t *testing.T) {
+	t.Parallel()
+	ofProject := routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject}
+	for _, listed := range []struct {
+		why      string
+		bind     func(method, path string, policy routing.Policy) routing.Binding
+		releases bool
+	}{
+		{"with WithholdsStoredSuccess", withholding[keyInPath], true},
+		{"without it", ruled[keyInPath], false},
+	} {
+		t.Run(listed.why, func(t *testing.T) {
+			binding := listed.bind(http.MethodPost, "/projects/{key}/paints", ofProject)
+			routes := api.OperationRoutes(binding)
+			if len(routes) != 1 || routes[0].Pattern() != "/api/v2/projects/{key}/paints" {
+				t.Fatalf("the operation has the routes %+v, want one at /api/v2", routes)
+			}
+			if releases := routes[0].Route.ReleasesRefusals(); releases != listed.releases {
+				t.Errorf("the operation's route releases its refusals: %t, want %t", releases, listed.releases)
+			}
+		})
+	}
+}
+
+type keyInPath struct {
+	Key string `path:"key"`
+}
+
+func ruled[I any](method, path string, policy routing.Policy) routing.Binding {
+	return ruledBy[I](method, path, policy, routing.Hooks{})
+}
+
+func withholding[I any](method, path string, policy routing.Policy) routing.Binding {
+	return ruledBy[I](method, path, policy, routing.Hooks{
+		WithholdsStoredSuccess: func(context.Context, *routing.Request, []byte) (bool, error) { return false, nil },
+	})
+}
+
+func selecting[I any](method, path string, policy routing.Policy) routing.Binding {
+	return ruledBy[I](method, path, policy, routing.Hooks{
+		KeyedFor: func(context.Context, *routing.Request) (routing.KeyedRule, bool) { return routing.KeyedRule{}, false },
+	})
+}
+
+func ruledBy[I any](method, path string, policy routing.Policy, hooks routing.Hooks) routing.Binding {
+	policy.Caller, policy.Versions = routing.Caller{Kind: routing.CallerSignedIn}, routing.OnlyV2
+	owner := func(context.Context, routing.PathValues) (string, bool, error) { return "", false, nil }
+	hooks.Project, hooks.DocumentOwner = owner, owner
+	return routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[I, testserver.PaintOutput]) {
+		operation.Huma.Method, operation.Huma.Path, operation.Policy = method, path, policy
+	}), testserver.Paints, hooks)
 }
 
 const (
@@ -787,6 +883,222 @@ func TestAKeyedWriteIsAnsweredFromTheDecisionThatItsModuleKeeps(t *testing.T) {
 	}
 	if len(digests) != 2 {
 		t.Errorf("the hook is given %d digests, want one of the write and one of the write that names a run", len(digests))
+	}
+}
+
+// TestAPutAndADeleteThatHumaReadsRunOnceUnderOneKey: a PUT and a DELETE whose input Huma reads take an
+// Idempotency-Key as a row does. A repeat gets the first answer and the handler does not run, and a
+// request under another key runs it.
+func TestAPutAndADeleteThatHumaReadsRunOnceUnderOneKey(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			ran := 0
+			binding := routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+				operation.Huma.Method, operation.Policy.Versions = method, routing.OnlyV2
+			}), func(_ context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
+				ran++
+				return &testserver.PaintOutput{Body: testserver.Paint{Colour: fmt.Sprintf("%s %d", in.Body.Colour, ran)}}, nil
+			}, routing.Hooks{
+				Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+			})
+			if at, _ := binding.Facts().At(2); at.Reader != routing.ReadByHuma {
+				t.Fatalf("the input of the %s has the reader %d, want Huma", method, at.Reader)
+			}
+			server := served(t, rig.Deps(), binding)
+			send := func(key string) *httptest.ResponseRecorder {
+				request := rig.Request(t, method, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: "red"})
+				request.Header.Set("Idempotency-Key", method+"-"+key)
+				response := httptest.NewRecorder()
+				server.ServeHTTP(response, request)
+				return response
+			}
+			first, again := send("one"), send("one")
+			if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), `"colour":"red 1"`) {
+				t.Fatalf("the first %s answered %d %s, want the 200 of its first run", method, first.Code, first.Body)
+			}
+			if ran != 1 || again.Code != first.Code || again.Body.String() != first.Body.String() || again.Header().Get("Idempotency-Replayed") != "?1" {
+				t.Errorf("the %s sent again under its key ran the handler %d times and answered %d %v %s, want one run and the first answer, replayed", method, ran, again.Code, again.Header(), again.Body)
+			}
+			ran = 1
+			if other := send("two"); ran != 2 || !strings.Contains(other.Body.String(), `"colour":"red 2"`) {
+				t.Errorf("the %s under another key answered %d %s, want the answer of a run of its own", method, other.Code, other.Body)
+			}
+		})
+	}
+}
+
+// TestAnOperationWithholdsAKeptAnswerAsARowDoes: each write of an operation with the hook
+// WithholdsStoredSuccess is answered as the same write is at a row with that rule. A repeat gets the kept
+// answer, or a refusal that says that the write stands where the rule withholds the answer, or the rule's
+// own error. A refused write keeps no answer, so it runs again under its key.
+func TestAnOperationWithholdsAKeptAnswerAsARowDoes(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	refusal := apicode.Refuse(apicode.ProjectScope, "no longer the project's painter")
+	var asked []string
+	var withheld bool
+	var judged, written error
+	write := func(project string) (testserver.Paint, error) {
+		asked = append(asked, "the handler of "+project)
+		return testserver.Paint{Colour: "red"}, written
+	}
+	withholds := func(project string, stored []byte) (bool, error) {
+		var paint testserver.Paint
+		if err := json.Unmarshal(stored, &paint); err != nil {
+			t.Errorf("the rule is given %q, want the stored answer's body: %v", stored, err)
+		}
+		asked = append(asked, "the stored "+paint.Colour+" of "+project)
+		return withheld, judged
+	}
+	refusals := []apicode.Refusal{core.ProjectNotCoveredRefusal}
+	operation := served(t, rig.Deps(), routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Policy.Refusals = refusals
+	}), func(_ context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
+		paint, err := write(in.Key)
+		if err != nil {
+			return nil, err
+		}
+		return &testserver.PaintOutput{Status: http.StatusOK, Body: paint}, nil
+	}, routing.Hooks{
+		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+		WithholdsStoredSuccess: func(_ context.Context, request *routing.Request, stored []byte) (bool, error) {
+			return withholds(request.PathValue("key"), stored)
+		},
+	}))
+	row := http.NewServeMux()
+	rowServer := app.MountTableForTest(testserver.RegistriesWithRows(func(s *core.Server) core.RouteRow {
+		return core.RouteRow{
+			Method: http.MethodPost, Pattern: "/projects/{key}/varnishes", Versions: routing.OnlyV2, Description: "Varnish the project.",
+			Resource: "varnishes", Kind: routing.KindCollection,
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath,
+			Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
+			Body:     routing.RequestBody{Kind: routing.BodyJSON, Type: testserver.Paint{}},
+			Shape:    core.RouteShape{Status: http.StatusOK, Response: testserver.Paint{}},
+			Refusals: refusals,
+			Handler: func(w http.ResponseWriter, r *http.Request) {
+				paint, err := write(r.PathValue("key"))
+				if err != nil {
+					s.WriteHandlerError(w, r, err)
+					return
+				}
+				core.WriteJSON(w, http.StatusOK, paint)
+			},
+			WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) { return withholds(r.PathValue("key"), stored) },
+		}
+	}))(row, t.Context(), rig.Deps())
+	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, rowServer) })
+	const handler, stored, paint = "the handler of BRK", "the stored red of BRK", `"colour":"red"`
+	for _, sent := range []struct {
+		why, key         string
+		withheld         bool
+		judged, written  error
+		asked            string
+		status           int
+		says             string
+		replayed, paints bool
+	}{
+		{why: "with a new key", key: "one", asked: handler, status: http.StatusOK, says: paint, paints: true},
+		{why: "again", key: "one", asked: stored, status: http.StatusOK, says: paint, replayed: true, paints: true},
+		{why: "again, its answer withheld", key: "one", withheld: true, asked: stored, status: http.StatusOK, says: apicode.AnswerNotKept.Name(), replayed: true},
+		{why: "again, its rule refusing", key: "one", judged: refusal, asked: stored, status: http.StatusForbidden, says: refusal.Message},
+		{why: "with another key, refused", key: "two", written: refusal, asked: handler, status: http.StatusForbidden, says: refusal.Message},
+		{why: "again after its refusal", key: "two", asked: handler, status: http.StatusOK, says: paint, paints: true},
+		{why: "again after its success", key: "two", asked: stored, status: http.StatusOK, says: paint, replayed: true, paints: true},
+	} {
+		withheld, judged, written = sent.withheld, sent.judged, sent.written
+		answers := map[string]*httptest.ResponseRecorder{}
+		for noun, server := range map[string]http.Handler{"paints": operation, "varnishes": row} {
+			asked = nil
+			request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/"+noun, testserver.Paint{Colour: "red"})
+			request.Header.Set("Idempotency-Key", sent.key+"-"+noun)
+			response := httptest.NewRecorder()
+			server.ServeHTTP(response, request)
+			if !slices.Equal(asked, []string{sent.asked}) {
+				t.Errorf("a write of %s sent %s asked %q, want %q alone", noun, sent.why, asked, sent.asked)
+			}
+			body := response.Body.String()
+			if response.Code != sent.status || !strings.Contains(body, sent.says) || strings.Contains(body, paint) != sent.paints ||
+				(response.Header().Get("Idempotency-Replayed") == "?1") != sent.replayed {
+				t.Errorf("a write of %s sent %s answered %d %v %s, want %d that says %q, replayed: %t", noun, sent.why, response.Code, response.Header(), body, sent.status, sent.says, sent.replayed)
+			}
+			response.Header().Del("Idempotency-Key")
+			answers[noun] = response
+		}
+		got, want := answers["paints"], answers["varnishes"]
+		if got.Code != want.Code || got.Body.String() != want.Body.String() || !reflect.DeepEqual(got.Header(), want.Header()) {
+			t.Errorf("sent %s, the operation answered %d %v %s, and the row %d %v %s",
+				sent.why, got.Code, got.Header(), got.Body.String(), want.Code, want.Header(), want.Body.String())
+		}
+	}
+}
+
+// TestAnOperationSelectsTheRequestsThatTakeNoKey by their body, at an address that was served before, where the
+// server's decoder reads it, and at a new one, where Huma does. A request that takes no key runs the write each time
+// it is sent. A step of an invocation takes its key where the rule says so. Each request that takes its key has the
+// binding's own hooks for its rule, also where the hook selects a rule that says nothing.
+func TestAnOperationSelectsTheRequestsThatTakeNoKey(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	rules := map[string]routing.KeyedRule{"blue": {Unkeyed: true}, "green": {Unkeyed: true, KeyedInInvocation: true}, "amber": {}}
+	for _, address := range []struct {
+		why    string
+		change func(*routing.Operation[testserver.PaintInput, testserver.PaintOutput])
+	}{
+		{"served before", nil},
+		{"new", func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Versions = routing.OnlyV2
+		}},
+	} {
+		t.Run(address.why, func(t *testing.T) {
+			var runs, judged, asked int
+			server := served(t, rig.Deps(), routing.Bind(testserver.PaintOperation(address.change), func(_ context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
+				runs++
+				return &testserver.PaintOutput{Status: http.StatusOK, Body: in.Body}, nil
+			}, routing.Hooks{
+				Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+				WithholdsStoredSuccess: func(context.Context, *routing.Request, []byte) (bool, error) {
+					asked++
+					return false, nil
+				},
+				AuthorizeStoredSuccess: func(_ context.Context, _ *routing.Request, stored []byte) ([]byte, error) {
+					judged++
+					return stored, nil
+				},
+				KeyedFor: func(_ context.Context, request *routing.Request) (routing.KeyedRule, bool) {
+					colour := request.Body.(testserver.Paint).Colour
+					if member := string(request.Members["colour"]); member != strconv.Quote(colour) {
+						t.Errorf("the member colour is %s, and the body says %q", member, colour)
+					}
+					rule, selected := rules[colour]
+					return rule, selected
+				},
+			}))
+			for _, sent := range []struct {
+				colour string
+				step   bool
+				runs   int
+			}{{"red", false, 1}, {"red", true, 1}, {"blue", false, 2}, {"blue", true, 2}, {"green", false, 2}, {"green", true, 1}, {"amber", false, 1}, {"amber", true, 1}} {
+				runs, judged, asked = 0, 0, 0
+				var repeat *httptest.ResponseRecorder
+				for range 2 {
+					request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: sent.colour})
+					request.Header.Set(contracts.IdempotencyKeyHeader, address.why[:3]+"-"+sent.colour+"-"+strconv.FormatBool(sent.step))
+					if sent.step {
+						request.Header.Set(contracts.DispatchInvocationIDHeader, address.why[:3]+"-"+sent.colour)
+						request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+					}
+					repeat = httptest.NewRecorder()
+					server.ServeHTTP(repeat, request)
+				}
+				replayed := repeat.Header().Get(contracts.IdempotencyReplayedHeader) == "?1"
+				if runs != sent.runs || judged != 2-sent.runs || asked != judged || replayed != (sent.runs == 1) || repeat.Code != http.StatusOK || !strings.Contains(repeat.Body.String(), sent.colour) {
+					t.Errorf("a %s paint, a step of an invocation: %t, sent twice ran %d times, asked WithholdsStoredSuccess %d times and AuthorizeStoredSuccess %d times and answered %d %v %s, want %d runs",
+						sent.colour, sent.step, runs, asked, judged, repeat.Code, repeat.Header(), repeat.Body, sent.runs)
+				}
+			}
+		})
 	}
 }
 

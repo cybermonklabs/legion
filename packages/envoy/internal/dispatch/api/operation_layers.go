@@ -64,6 +64,17 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 	if decision := route.Hooks.BeforeClaim; decision != nil {
 		route.Recovery.Keyed.ReplayBeforeClaim = s.replayDecision(route.Shape.Status, decision)
 	}
+	if withholds := route.Hooks.WithholdsStoredSuccess; withholds != nil {
+		route.WithholdsStoredSuccess = func(r *http.Request, stored []byte) (bool, error) {
+			return withholds(r.Context(), s.requestValue(r), stored)
+		}
+	}
+	if selects := route.Hooks.KeyedFor; selects != nil {
+		route.KeyedFor = func(r *http.Request) (core.KeyedRoute, bool) {
+			rule, selected := selects(r.Context(), s.requestValue(r))
+			return core.KeyedRoute{Unkeyed: rule.Unkeyed, NeverKeyed: !rule.KeyedInInvocation}, selected && rule.Unkeyed
+		}
+	}
 	return route
 }
 
