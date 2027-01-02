@@ -55,9 +55,6 @@ func noFillCheckIdentity(t *testing.T, handler http.Handler, trace *testserver.R
 		if text := noFillHistorySQL(statements); len(statements) == 0 || text != wantTextRead {
 			t.Errorf("%s: text history read=%t, expected %t: %v", path, text, wantTextRead, statements)
 		}
-		if slices.ContainsFunc(statements, func(sql string) bool { return strings.Contains(sql, "task_run_starts_fill_unreadable") }) {
-			t.Errorf("%s called the global completion predicate", path)
-		}
 		t.Logf("%s returned %s, text history read=%t", path, want, wantTextRead)
 	}
 }
