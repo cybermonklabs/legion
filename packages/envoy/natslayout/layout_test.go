@@ -1089,6 +1089,7 @@ func TestTheRecordsOfMovesCrossAsTheMoveToolsCallsAndTheListenersTwoReadsAlone(t
 		"$JS.API.STREAM.INFO.KV_envoy_session_consumers":    "KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers": "KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_interests":         "KV_envoy_interests",
+		"$JS.API.STREAM.INFO.KV_envoy_known_sessions":       "KV_envoy_known_sessions",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions":    "KV_envoy_known_sessions",
 		"$JS.API.STREAM.INFO.KV_envoy_fanout":               "KV_envoy_fanout",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_fanout":            "KV_envoy_fanout",
@@ -1167,6 +1168,10 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.mailbox.role.1.*.*.*", "ENVOY_ROLE_MAILBOXES_1", []string{"ROLE"}},
 	{"notifications.envoy.mailbox.role.2.*.*.*", "ENVOY_ROLE_MAILBOXES_2", []string{"ROLE"}},
 	{"notifications.envoy.mailbox.role.3.*.*.*", "ENVOY_ROLE_MAILBOXES_3", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.0.cutoff.*.n.*", "ENVOY_ROLE_MAILBOXES_0", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.1.cutoff.*.n.*", "ENVOY_ROLE_MAILBOXES_1", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.2.cutoff.*.n.*", "ENVOY_ROLE_MAILBOXES_2", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.3.cutoff.*.n.*", "ENVOY_ROLE_MAILBOXES_3", []string{"ROLE"}},
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
 	{"notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS"}},
@@ -1233,14 +1238,14 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 	}
 }
 
-// At each step ROLE imports exactly what the storage identity's grant sends: each request and key
-// write from the account that holds the store it names, the notices and wakes from the notification
-// stream's, and role mail by the three tokens of a copy, so neither the barrier nor another subject
-// crosses. One entry of the grant reaches no store: the connection's request about its own login,
+// At each step ROLE imports exactly what the grants of the storage identity and of role-move send: each request and
+// key write from the account that holds the store it names, the notices and wakes from the notification
+// stream's, and role mail by the three tokens of a copy and by the subjects of a cutoff, so neither the barrier nor
+// another subject crosses. One entry of the grant reaches no store: the connection's request about its own login,
 // which the server answers in every account. Of the other accounts only the readers and CLIENTS
 // import a request of the role service's own stores, CLIENTS at the containment cut exactly the
 // listeners' reads: both copies of the groups' records, and the info of each other store.
-func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
+func TestROLEImportsExactlyTheGrantsOfItsTwoLogins(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.ReplyRoot+".role-storage.service."+AccountWord(RoleLeasesAccount), natsgrant.RoleStorageInbox)
 	want := map[string]string{
@@ -1271,6 +1276,18 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		want["$JS.API.STREAM.INFO."+stream] = stream
 		want["$JS.API.STREAM.MSG.GET."+stream] = stream
 	}
+	for _, stream := range []string{"KV_envoy_known_sessions", "KV_envoy_session_consumers", "KV_envoy_roles"} {
+		want["$JS.API.STREAM.INFO."+stream] = stream
+		want["$JS.API.STREAM.MSG.GET."+stream] = stream
+	}
+	want["$KV.envoy_roles.>"] = "KV_envoy_roles"
+	for _, subject := range []string{
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
+		"notifications.envoy.kept.role.>", "notifications.envoy.kept.cursor.>", "notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.kept.cutoff.>",
+		"notifications.agent.*", "notifications.legion.*.reports",
+	} {
+		want[subject] = "ENVOY_NOTIFICATIONS"
+	}
 	owns := []string{
 		"$JS.API.*.*.KV_envoy_role_outcomes", "$JS.API.*.*.KV_envoy_role_outcomes.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_outcomes",
 		"$JS.API.*.*.KV_envoy_role_groups", "$JS.API.*.*.KV_envoy_role_groups.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_groups",
@@ -1284,6 +1301,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 			want["$JS.API.STREAM."+call+"."+stream] = stream
 		}
 		want["notifications.envoy.mailbox.role."+n+".*.*.*"] = stream
+		want["notifications.envoy.mailbox.role."+n+".cutoff.*.n.*"] = stream
 		owns = append(owns, "$JS.API.*.*."+stream, "$JS.API.*.*."+stream+".>", "$JS.API.STREAM.MSG.*."+stream, "$JS.FC."+stream+".>")
 	}
 	listenerReads := []string{
@@ -1307,6 +1325,10 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 			for _, entry := range natsgrant.RoleStorage().Publish {
 				crosses := slices.ContainsFunc(role.ServiceImports, func(i ServiceImport) bool { return natsgrant.SubjectsOverlap(entry, i.Subject) })
 				require.Equal(t, entry != "$SYS.REQ.USER.INFO", crosses, "%s crosses", entry)
+			}
+			for _, entry := range natsgrant.RoleMove().Publish {
+				crosses := slices.ContainsFunc(role.ServiceImports, func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, entry) })
+				require.True(t, crosses, "%s crosses", entry)
 			}
 			for _, a := range l.Accounts {
 				if a.Name == "ROLE" || strings.HasPrefix(a.Name, readerAccountPrefix) || (a.Name == "CLIENTS" && step == StepFirstHold) {
@@ -1392,7 +1414,11 @@ func TestEachRightOfAListenerOnTheRoleServiceHasARouteAtEveryStep(t *testing.T) 
 				t.Parallel()
 				scope, err := natsgrant.RoleListenerScope(machine, projects == nil, projects)
 				require.NoError(t, err)
-				rights, err := natsgrant.RoleListener(machine, scope)
+				callsOf := natsgrant.RoleListener
+				if kind == natsgrant.KindDispatchListener {
+					callsOf = natsgrant.RoleDispatchListener
+				}
+				rights, err := callsOf(machine, scope)
 				require.NoError(t, err)
 				entry, err := natsgrant.ListenerEntry(kind, machine, StoreAccountWords(), projects == nil, projects)
 				require.NoError(t, err)

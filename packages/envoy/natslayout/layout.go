@@ -15,8 +15,8 @@ import (
 // store at the first hold; the containment cut moves the other stores into the nine store accounts
 // after it. CLIENTS is the callout account, where every client the step places nowhere else sits.
 // Every other account holds the identities that must not share an account with CLIENTS' clients.
-// StepNative has no JETSTREAM and another callout account, GlobalAccount; SESSION, TOPOLOGY and STEPDOWN are
-// its alone.
+// StepNative has no JETSTREAM and another callout account, GlobalAccount; SESSION, TOPOLOGY,
+// STEPDOWN and ROLE_MOVE are its alone.
 const (
 	JetStreamAccount      = "JETSTREAM"
 	ClientsAccount        = "CLIENTS"
@@ -40,6 +40,7 @@ const (
 	SessionAccount        = "SESSION"
 	ProgramsAccount       = "PROGRAMS"
 	TopologyAccount       = "TOPOLOGY"
+	RoleMoveAccount       = "ROLE_MOVE"
 	StepDownAccount       = "STEPDOWN"
 )
 

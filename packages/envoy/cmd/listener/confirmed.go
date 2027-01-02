@@ -647,14 +647,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 		return
 	}
 	record.writeRoleSend()
-	send.countTooLarge(r)
 	if vouched == nil {
-		named := item.SourceSession
-		if record.handedOver() && sender.daemon {
-			named = sender.tokenSession
-		}
-		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, named, contracts.SubjectProjects(item.Topic)...)
+		send.stamp()
 	}
+	send.countTooLarge(r)
 	if err := d.tooLargeToPublish(send.item, bus.StoredMsgID(send.item), d.client.TooLargeToPublishAs); err != nil {
 		send.refused(err)
 		return

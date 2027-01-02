@@ -115,7 +115,9 @@ const grantRetry = 10 * time.Second
 
 func newGrantCase(t *testing.T) grantCase {
 	t.Helper()
-	declared := rowsOn(t, topology.LogServers)
+	declared := slices.DeleteFunc(rowsOn(t, topology.LogServers), func(row topology.Store) bool {
+		return row.Name() == groupsStream || row.Name() == groupsCopy
+	})
 	c := grantCase{last: declared[len(declared)-1].Name(), full: natsgrant.Topology()}
 	c.short = lacking(c.full, c.last)
 	require.Less(t, len(c.short.Publish), len(c.full.Publish), "the grant names no call of the row %s", c.last)
