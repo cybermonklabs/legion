@@ -145,7 +145,7 @@ func TestALegionCardThatAHiddenIssueBlocksSaysThatItIsBlocked(t *testing.T) {
 							got[card.Key] = column.ID + ": waits for nothing"
 							continue
 						}
-						lists := [][]string{card.BlockedBy, card.Needs, card.Waiting.BlockedBy, card.Waiting.Needs}
+						lists := [][]string{card.BlockedBy, card.Waiting.BlockedBy}
 						blockers, _ := json.Marshal(lists[0])
 						for _, list := range lists[1:] {
 							if other, _ := json.Marshal(list); string(other) != string(blockers) {

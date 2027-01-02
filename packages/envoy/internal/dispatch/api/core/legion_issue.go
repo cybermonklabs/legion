@@ -37,7 +37,6 @@ type legionIssueState struct {
 	Slot           *int                    `json:"slot"`
 	WaitingLine    *legionIssueWaitingLine `json:"waiting_line"`
 	BlockedBy      []string                `json:"blocked_by"`
-	Needs          []string                `json:"needs"`
 	WaitingOn      *legionIssueWaitingOn   `json:"waiting_on"`
 }
 
@@ -180,7 +179,6 @@ func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueSta
 		Roles: current.State.Roles(), Slot: current.State.Slot,
 		BlockedBy: current.Admission.BlockersOf(key), WaitingOn: legionIssueWaitOf(key, current.State.WaitingOn),
 	}
-	state.Needs = state.BlockedBy
 	if place, length, ok := current.Admission.Place(key); ok {
 		state.WaitingLine = &legionIssueWaitingLine{Place: place, Length: length}
 	}
@@ -201,7 +199,7 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 	}); err != nil {
 		return err
 	}
-	state.BlockedBy, state.Needs = blockers, blockers
+	state.BlockedBy = blockers
 	if state.WaitingLine != nil {
 		state.WaitingLine = nil
 		if place := slices.Index(line, key); place >= 0 {

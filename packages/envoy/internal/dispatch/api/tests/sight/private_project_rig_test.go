@@ -530,7 +530,6 @@ func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 					{"ancestors (parent)", slices.Contains(payload.Ancestors, parent)},
 					{"ancestors (root)", slices.Contains(payload.Ancestors, root)},
 					{"blocked_by", slices.Contains(payload.BlockedBy, blocker)},
-					{"needs", slices.Contains(payload.Needs, blocker)},
 					{"references_changed", apitest.NamesReference(payload.ReferencesChanged, "issue", cited)},
 					{"references_changed artifact", slices.ContainsFunc(payload.ReferencesChanged, func(ref model.ChangedReference) bool {
 						return ref.Kind == "artifact" && ref.Ref == "dispatch://"+cited+"/spec"
@@ -540,7 +539,7 @@ func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 						t.Errorf("%s contains a private issue: %t, want %t", row.field, row.found, authorized)
 					}
 				}
-				if !slices.Contains(payload.BlockedBy, public) || !slices.Contains(payload.Needs, public) ||
+				if !slices.Contains(payload.BlockedBy, public) ||
 					!apitest.NamesReference(payload.ReferencesChanged, "issue", public) ||
 					!slices.ContainsFunc(payload.ReferencesChanged, func(ref model.ChangedReference) bool {
 						return ref.Kind == "artifact" && ref.Ref == "dispatch://"+public+"/spec"

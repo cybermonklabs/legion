@@ -36,10 +36,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"priority_from (the key of that ancestor, or null for its own priority), phase, slot, and roles now in a turn. " +
 			"phase_since is when the issue entered its phase: when Dispatch recorded the phase changing, or when it first recorded the phase where it recorded no change. " +
 			"slot_use is working, between_turns, held_children, held_person, or held_idle. It is null for an issue without its own slot. " +
-			"The card gives blockers, under blocked_by and needs, each the same list, and what the issue waits on from a person. " +
-			"waiting identifies ready, slot, blocked, or person, with the time since waiting began and the blocking issues, under " +
-			"blocked_by and needs too. For a parent in awaiting_children, blocked_by and needs list the open " +
-			"children named by the daemon, not blocker links. The card gives waiting_place, the tree root, and " +
+			"The card gives under blocked_by only the issues that still hold the work, and what the issue waits on from a person. " +
+			"waiting identifies ready, slot, blocked, or person, with the time since waiting began and the same issues, under " +
+			"blocked_by. For a parent in awaiting_children, blocked_by lists the open " +
+			"children named by the daemon, which are no links. The card gives waiting_place, the tree root, and " +
 			"children, the number of unstarted descendants without their own card for which this is the nearest ancestor card. " +
 			"The Legion package defines these rules and the waiting line in SlotUse, CardWaiting, and WaitingLine. " +
 			"The header gives slots in use, the slot cap, queue length, and the last daemon read and its error. " +

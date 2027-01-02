@@ -13,6 +13,15 @@ const (
 	edgeRepliesTo = "replies_to"
 )
 
+func olderEdgeName(kind, from, to string) string {
+	for _, edge := range blockwire.RenamedEdges {
+		if edge.New == kind && edge.Ends == (blockwire.EdgeEnds{From: from, To: to}) {
+			return edge.Old
+		}
+	}
+	return kind
+}
+
 func edgesByOldNames(query Query, arms string, args *[]any) string {
 	held := slices.Clone(query.Kinds)
 	var renames []string
