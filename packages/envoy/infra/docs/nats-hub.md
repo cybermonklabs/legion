@@ -2166,6 +2166,7 @@ The upgrade:
 Take the auth service's release first, then the hub's pin: the hub's roll then restarts every pod after the auth service answers with the denies.
 Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
 `envoy-infra barrier-read` requires a fresh census showing every declared server at the needed login level, that level or a higher one in the hub's own `auth.conf`, no old client outside a held hold, and the hub's deny-render revision (`envoy-infra barrier-read` and `step-read`).
+With `--rule buckets-released-only` it also requires that the census ran in the caller's hold and shows no `buckets` client that can still publish ([The held render](#the-held-render)).
 
 The way back.
 Rolling a clustered hub's pin back below this release, before any stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, restores the earlier render with one more roll, since the pod template loses the annotation.
@@ -2997,6 +2998,16 @@ Without `heldRender` the hub writes the release render: no marker line, and ever
 It refuses a user whose kind it does not know, naming `heldRender` and the user, since it cannot tell whether that user has a stop path; every user the hub builds carries its kind.
 With a layout step, the verifier judges the held grants.
 
+The `buckets` Job, `envoy-infra buckets create`, signs in through the auth service, which answers it with the create of each operator-managed bucket and lets it in only while the writer hold's row reads `released`.
+Login level 9 holds that rule, `buckets-released-only`.
+A `buckets` client that signed in before the hold keeps its grant until it ends, whatever its level tag, since a callout client keeps the grant it was given ([A reload, not a replacement](#a-reload-not-a-replacement)).
+So a hold that rests on the rule shows, after the held render's roll, that no such client is left: `envoy-infra barrier-read --hold-id <id> --rule buckets-released-only`.
+The read passes only on a hub at level 9 or higher, with a census that ran in the hold, where no server has an open `buckets` client or one whose end is so recent that its server may still take what it sent.
+In a hold the census takes only servers of a build with `fix-closed-client-teardown`, where such an end counts for one minute.
+The roll restarts each server, which ends each `buckets` client on it, and the auth service refuses a new one while the row reads `prepare` or `held`, so a read after the roll passes.
+A read before the roll refuses each client that is still open as `buckets-client-left`, in every phase, `held` included, and a read outside a hold refuses the rule as `buckets-outside-hold`.
+A broker with `BROKER_NATS_HOLD_READ` unset reads no row and lets the Job in as in `released`, as it does every other client, so a hold that rests on the rule needs `BROKER_NATS_HOLD_READ=true` on each auth service that answers the hub.
+
 ### The file that each server runs
 
 A clustered hub's `auth.conf` names itself where it has a login level or a layout step.
@@ -3442,12 +3453,12 @@ So change both together.
 
 ### The login level
 
-`loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this
-level. A level is a list of subjects, with the grants that are exempt from each. No client that signs
-in at that level can publish on a subject of the list, except one with an exempt grant.
-`packages/envoy/natslevel/records` holds the list of each level. Level 0 promises nothing. Without
-`loginLevel` the hub's file names no level, and every auth service that has the login key answers, unless
-[the judge's queue](#the-judges-queue) is on.
+`loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this level.
+A level is a list of subjects, with the grants that are exempt from each, and a list of sign-in rules.
+No client that signs in at that level can publish on a subject of the list, except one with an exempt grant, and the auth service keeps each rule of the level.
+`packages/envoy/natslevel/records` holds the record of each level.
+Level 0 promises nothing.
+Without `loginLevel` the hub's file names no level, and every auth service that has the login key answers, unless [the judge's queue](#the-judges-queue) is on.
 
 The `delivery-pull-requests` durable needs the current Dispatch grant.
 Login level 5 guarantees that the other login grants cannot operate that durable.
@@ -3455,7 +3466,7 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-8`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-9`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
@@ -3473,6 +3484,10 @@ The order in which the session watch goes live, this raise included, is in [the 
 The watch's grant, `natsgrant.SessionWatch()`, is: create and read one named durable that filters `notifications.legion.wake`, plus a lookup of the private-projects list (STREAM.INFO and STREAM.MSG.GET on KV_envoy_private_projects), and nothing else.
 The lookup is there because a session whose token lists a private project is not suspended until the watch can read that project's private wakes.
 How the watch reads a key, and when its list is complete, is in [the auth service's README](../../cmd/cipherd/README.md).
+
+Level 9 denies what level 8 denies and adds the rule `buckets-released-only`: the auth service lets the `buckets` Job in only while the writer hold's row reads `released`, so no `buckets` client signs in with a stream create during a hold.
+A hold that rests on the rule names it to `envoy-infra barrier-read`, which then needs a hub at level 9 or higher ([The held render](#the-held-render)).
+Raise the hub to level 9 once every auth service that answers it offers that level.
 
 **Before you raise the level,** check these:
 
@@ -3556,6 +3571,8 @@ Below that level the hub can sign in an auth service without the kind, a release
 On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
 A step over several levels has the conditions and the costs of each step between them.
+From level 9 to 8 it passes, since both deny the same subjects.
+Below level 9 an auth service of an earlier release can let the `buckets` Job in during a hold, so take that step only while no hold rests on the rule `buckets-released-only`.
 From level 8 to 7 it passes, since both deny the same subjects.
 Below level 8 an auth service of an earlier release can answer a sign-in again.
 It refuses the topology step the consumer `catchup-old-mail`, and the read service each of its consumers.

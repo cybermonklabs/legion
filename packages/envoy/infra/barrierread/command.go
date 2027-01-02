@@ -34,7 +34,9 @@ const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulse
   The level is at least the first that leaves the mailbox barrier to the held operator alone: each
   level below it leaves that barrier to each writer of a mailbox. --deny and --rule name a further
   deny or sign-in rule that the caller rests on, as a login level's record names it, which can need
-  a higher one. --hold-id is the id of the caller's own writer hold, which must stand.
+  a higher one. --hold-id is the id of the caller's own writer hold, which must stand. With --rule
+  buckets-released-only, barrier-read passes only with --hold-id and when no buckets client can still
+  publish, in any phase and whatever its level tag: the held render's roll ends each open one.
   Each command finds the hub's auth.conf by --statefulset, in the ConfigMap that its pod template
   mounts, also in the middle of a roll.
   Each command starts one census, which creates and deletes the Job nats-census-read, and reads the

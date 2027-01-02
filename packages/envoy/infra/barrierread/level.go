@@ -28,9 +28,10 @@ func currentJudge() judge {
 }
 
 // OldClient are the clients of one server, of one kind and with one level tag, that a login service
-// below a level may have signed in: Open of them are connected, and at EndedAt the last one ended, ""
-// where none can still publish. Level is nil without a level tag. A server of which the census reports
-// no login level gives one OldClient with no Kind, since any of its clients can be old.
+// below a level may have signed in, or that signed in as the buckets kind: Open of them are connected,
+// and at EndedAt the last one ended, "" where none can still publish. Level is nil without a level tag.
+// A server of which the census reports no login level gives one OldClient with no Kind, since any of
+// its clients can be old.
 type OldClient struct {
 	Server  string
 	Kind    string
@@ -73,6 +74,47 @@ func (j judge) oldClients(reading census.Reading, level int) []OldClient {
 		}
 	}
 	return old
+}
+
+func (j judge) bucketsRule(in Inputs, reading census.Reading) error {
+	if !slices.Contains(in.Rules, natslevel.RuleBucketsReleasedOnly) {
+		return nil
+	}
+	if reading.Hold == nil {
+		return &Refusal{Rule: RuleBucketsOutsideHold, Object: natslevel.RuleBucketsReleasedOnly,
+			message: fmt.Sprintf("the rule %q keeps buckets clients out only while the writer hold is prepared or held, and this census ran outside a hold: run the read with --hold-id",
+				natslevel.RuleBucketsReleasedOnly)}
+	}
+	if left := j.bucketsClients(reading); len(left) > 0 {
+		return bucketsClientsLeft(left)
+	}
+	return nil
+}
+
+func (j judge) bucketsClients(reading census.Reading) []OldClient {
+	var left []OldClient
+	for _, s := range reading.Servers {
+		if s.Login == nil || s.VarzAfter == nil {
+			left = append(left, OldClient{Server: s.Name})
+			continue
+		}
+		build := natsversion.HubBuild{Version: s.VarzAfter.Version, GitCommit: s.VarzAfter.GitCommit}
+		for _, clients := range s.Login.Clients {
+			if clients.Kind != natsgrant.KindBuckets {
+				continue
+			}
+			ended := clients.LastEnded != "" && endedWithin(clients.LastEnded, s.VarzAfter.Now, census.EndedClientLookback(j.rule, build))
+			if clients.Open == 0 && !ended {
+				continue
+			}
+			client := OldClient{Server: s.Name, Kind: clients.Kind, Level: clients.Level, Open: clients.Open}
+			if ended {
+				client.EndedAt = clients.LastEnded
+			}
+			left = append(left, client)
+		}
+	}
+	return left
 }
 
 func endedWithin(ended, now string, lookback time.Duration) bool {
@@ -180,4 +222,21 @@ func oldClientsLeft(old []OldClient, needed int) error {
 	return &Refusal{Rule: RuleOldClient, Clients: old,
 		message: fmt.Sprintf("a login service below login level %d may have signed clients in that can still publish: %s; each open one must sign in again, and one that ended counts for up to 30 minutes",
 			needed, strings.Join(described, "; "))}
+}
+
+func bucketsClientsLeft(left []OldClient) error {
+	described := make([]string, len(left))
+	for i, clients := range left {
+		if clients.Kind == "" {
+			described[i] = clients.Server + " gave the census no login level, so any of its clients can be a buckets client"
+			continue
+		}
+		described[i] = fmt.Sprintf("%s has %d open buckets clients", clients.Server, clients.Open)
+		if clients.EndedAt != "" {
+			described[i] += ", and the last one that ended did so at " + clients.EndedAt
+		}
+	}
+	return &Refusal{Rule: RuleBucketsClientLeft, Clients: left,
+		message: fmt.Sprintf("a buckets client that signed in before the hold keeps its stream create until it ends, whatever its level tag, and some can still publish: %s; the held render's roll ends each open one, and one that ended counts for up to 30 minutes",
+			strings.Join(described, "; "))}
 }

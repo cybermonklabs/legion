@@ -32,6 +32,7 @@ go_test(
     name = "barrierread_test",
     size = "small",
     srcs = [
+        "buckets_test.go",
         "census_test.go",
         "file_entry_test.go",
         "fixture_test.go",
