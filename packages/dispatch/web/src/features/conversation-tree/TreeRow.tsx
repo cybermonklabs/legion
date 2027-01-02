@@ -250,7 +250,8 @@ function CheckLines({
           ))}
         </Field>
       )}
-      {row.sign !== undefined || lines.some((line) => line.name === "negative_control") ? null : (
+      {row.node.kind === "block" ||
+      lines.some((line) => line.name === "negative_control") ? null : (
         <Field name={TREE_WORDS.fields.failsWhen}>
           <span className="text-page-failed" data-tree-no-fails="">
             {TREE_WORDS.noFailsWhen}

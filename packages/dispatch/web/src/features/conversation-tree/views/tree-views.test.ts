@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import { type AssembledTree, answerRowId, assembleTree, type TreeRow } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
+import { GRAPH_LOOK } from "../graph-rows";
 import { rowIdOf } from "../row-id";
 import { answered, KEY, READER, treeNode } from "../tree-fixtures";
 import {
@@ -39,6 +40,31 @@ test("a further source is read from the canonical address of an ask as its answe
     VIEW_ROWS.answer2,
     VIEW_ROWS.post,
     VIEW_ROWS.constraint,
+  ]);
+});
+
+test("in Graph, whose rows have names of their own, a further source is found as in Conversation, and a decision of a document by its block", () => {
+  const block = treeNode({
+    id: `${KEY}/spec#d-disk`,
+    kind: "block",
+    supertag: "decision",
+    text: "The fast disk holds the log.",
+  });
+  const tree = assembleTree(
+    [
+      ...informedBy([
+        `dispatch://${KEY}/ask/${VIEW_IDS.q2}`,
+        `dispatch://${KEY}/comment/${VIEW_IDS.post}`,
+        `dispatch://${KEY}/spec#b-d-disk`,
+      ]),
+      block,
+    ],
+    GRAPH_LOOK
+  );
+  expect(furtherSources(tree, rowIn(tree, `graph/${VIEW_ROWS.r2}`))).toEqual([
+    `graph/${VIEW_ROWS.answer2}`,
+    `graph/${VIEW_ROWS.post}`,
+    `graph/block/${block.id}`,
   ]);
 });
 

@@ -164,6 +164,49 @@ test("a question written in a document is drawn as the question alone, with what
   ]);
 });
 
+test("a question written inside another block of a document stands under that block, whichever read gives it first, and keeps its place in the document", () => {
+  const document = { artifact_id: "a-spec", position: 1, slug: "spec" };
+  const callout = treeNode(
+    {
+      block_id: "n-one",
+      document,
+      id: `${KEY}/spec#n-one`,
+      kind: "block",
+      supertag: "callout",
+      text: "Disks",
+    },
+    ROOT
+  );
+  const written = treeNode(
+    {
+      block_id: "q-disk",
+      document,
+      id: `${KEY}/spec#q-disk`,
+      kind: "block",
+      supertag: "ask",
+      text: "Which disk?",
+    },
+    callout
+  );
+  const question = treeNode({ id: "a-disk", kind: "ask", text: "Which disk?" }, ROOT);
+  const asks = sampleAsks([question]).map((ask) => ({
+    ...ask,
+    block_artifact: { id: "a-spec", primary: true, slug: "spec" },
+    block_id: "q-disk",
+  }));
+  for (const [nodes, held] of [
+    [[question, callout, written], []],
+    [[callout, written], [question]],
+    [[question, callout, written], [question]],
+  ] as const) {
+    const tree = assembleTree(graphNodes(KEY, nodes, held, asks), GRAPH_LOOK);
+    const row = tree.rows.get("graph/ask/a-disk");
+    expect(tree.order).toEqual([`graph/block/${callout.id}`, "graph/ask/a-disk"]);
+    expect(row?.parent).toBe(`graph/block/${callout.id}`);
+    expect(row?.node).toMatchObject({ block_id: "q-disk", document: { slug: "spec" } });
+  }
+});
+
 test("the way back names a block by its words, not by the line that opens it", () => {
   const block = treeNode(
     {

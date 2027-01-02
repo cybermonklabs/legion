@@ -19,6 +19,7 @@ import { issueDetails } from "./issue-read-fixtures";
 import "./IssuePage";
 import "./NewIssueFrame";
 import "../margin/Margin";
+import "../plan/PlanPanel";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DETAILS_ATTRIBUTE } from "./details-attribute";
 import { holdUnseenWindow } from "./details-drawer-fixture";
@@ -339,3 +340,20 @@ test.each([
     expect(body.classList.contains("xl:pb-6")).toBe(holds);
   }
 );
+
+test("the address of Graph opens it on the new page alone: today's page, which has no way to it, says that the page is not found", async () => {
+  answerRequests(http.get("/api/v2/issues/:key/tree", () => Response.json(samplePage())));
+  drawAt(1440, `/issues/${KEY}/graph`);
+  expect(await screen.findByText(/not found/iu)).toBeDefined();
+  expect(document.querySelector("#issue-graph-panel")).toBeNull();
+  cleanup();
+  drawAt(1440, `/issues/${KEY}/graph${NEW}`);
+  expect(await screen.findByRole("tree", { name: "Graph" })).toBeDefined();
+});
+
+test("on a narrow screen Graph has the page's Outline button, as the other tabs with the tree have", async () => {
+  answerRequests(http.get("/api/v2/issues/:key/tree", () => Response.json(samplePage())));
+  drawAt(390, `/issues/${KEY}/graph${NEW}`);
+  expect(await screen.findByRole("tree", { name: "Graph" })).toBeDefined();
+  expect(screen.getByRole("button", { name: CONTROL_LABELS.outline })).toBeDefined();
+});

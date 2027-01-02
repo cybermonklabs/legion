@@ -26,7 +26,7 @@ export interface IssueGraphRead {
   readonly places: ReadonlyMap<string, GraphPlace>;
   readonly refreshError: Error | undefined;
   readonly retrying: boolean;
-  open(place: string): void;
+  open(place: string): Promise<ReadonlySet<string> | undefined>;
   retry(): void;
 }
 
@@ -81,10 +81,20 @@ export function useIssueGraph(
     return refetch();
   }, [client, queryKey, refetch]);
   const open = useCallback(
-    (place: string) => {
+    async (place: string) => {
+      const pagesOf = (held: GraphPages | undefined) =>
+        held?.pages.filter((page) => page.place === place) ?? [];
+      const before = pagesOf(data).length;
       presses.current = [...(presses.current ?? data?.pageParams ?? []), place];
       setOpening(place);
-      void goOn().then(() => setOpening(null));
+      const now = await goOn();
+      setOpening(null);
+      if (now.error !== null) {
+        presses.current = undefined;
+        return undefined;
+      }
+      const brought = pagesOf(now.data).slice(before);
+      return new Set(brought.flatMap((page) => page.read.nodes.map((node) => node.id)));
     },
     [data, goOn]
   );
@@ -111,7 +121,7 @@ export function useIssueGraph(
       (data === undefined ? unread : null) ??
       (conversation.first === undefined ? conversation.error : null),
     issueLenses: conversation.issueLenses,
-    loading: read.isPending || conversation.loading || wanted,
+    loading: read.isPending || conversation.loading || (wanted && failed === undefined),
     nodes,
     open,
     opening,

@@ -629,7 +629,12 @@ function IssueDetail({
   if (issue.data === undefined) {
     return framed(<PageError>Could not load this issue.</PageError>);
   }
-  if (route.kind === "threads" && !conversationPage.threads) return framed(<NotFoundPage />);
+  if (
+    (route.kind === "threads" && !conversationPage.threads) ||
+    (route.kind === "graph" && !whole)
+  ) {
+    return framed(<NotFoundPage />);
+  }
   if (landing?.kind === "redirect" && landing.owner !== undefined) {
     return framed(<ContinuedRedirect to={landing.to} />);
   }

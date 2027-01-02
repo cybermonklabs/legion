@@ -1,6 +1,6 @@
 import type { Ask } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-import { GLYPH_TOKENS, NODE_TYPE_NAMES } from "../issue-page/page-words";
+import { GLYPH_TOKENS } from "../issue-page/page-words";
 import { escapeMarkdownText } from "../threads/selection-markdown";
 import {
   type AssembledTree,
@@ -11,29 +11,8 @@ import {
 } from "./assemble";
 import type { ConversationNode, NodeResolution } from "./conversation-wire";
 import { CHILD_ISSUES, EARLIER_COMMENTS, type GraphPlace } from "./graph-pages";
+import { SIGNS } from "./TreeRowLabel";
 import type { DrawnItem } from "./tree-lines";
-import { TREE_WORDS } from "./tree-words";
-
-const { types } = GLYPH_TOKENS;
-
-const SIGNS: Readonly<Record<string, RowSign>> = {
-  artifact: { glyph: types.document, name: NODE_TYPE_NAMES.document },
-  ask: { glyph: types.ask, name: TREE_WORDS.kinds.question },
-  callout: { glyph: types.callout, name: NODE_TYPE_NAMES.callout },
-  check: { glyph: types.check, name: TREE_WORDS.kinds.check },
-  constraint: { glyph: types.requirement, name: TREE_WORDS.kinds.constraint },
-  criteria: { glyph: types.requirement, name: "criteria" },
-  criterion: { glyph: types.requirement, name: "criterion" },
-  decision: { glyph: types.decision, name: NODE_TYPE_NAMES.decision },
-  finding: { glyph: types.conclusion, name: "finding" },
-  issue: { glyph: types.child_issue, name: NODE_TYPE_NAMES.child_issue },
-  lens: { glyph: types.reading, name: "lens" },
-  plan_task: { glyph: types.plan_task, name: NODE_TYPE_NAMES.plan_task },
-  reading: { glyph: types.reading, name: NODE_TYPE_NAMES.reading },
-  requirement: { glyph: types.requirement, name: TREE_WORDS.kinds.requirement },
-  result: { glyph: types.result, name: NODE_TYPE_NAMES.result },
-  risk: { glyph: types.callout, name: "risk" },
-};
 
 function typeOf(node: ConversationNode): string {
   return node.kind === "block" ? node.supertag : node.kind;
@@ -57,7 +36,7 @@ function kindOf(node: ConversationNode): RowKind {
 function signOf(node: ConversationNode): RowSign | undefined {
   const type = typeOf(node);
   if (type === "comment" || type === "message") return undefined;
-  return SIGNS[type] ?? { glyph: types.component, name: type.replaceAll("_", " ") };
+  return SIGNS[type] ?? { glyph: GLYPH_TOKENS.types.component, name: type.replaceAll("_", " ") };
 }
 
 export const GRAPH_LOOK: TreeLook = { kindOf, prefix: "graph/", signOf };
@@ -201,12 +180,25 @@ export function graphNodes(
     families.set(parent, known);
     return known;
   };
+  const read = asAsked(nodes, asks ?? []);
+  const written = new Map(
+    read.flatMap((node) =>
+      node.kind === "ask" && node.block_id != null ? [[node.id, node] as const] : []
+    )
+  );
+  const inDocument = (node: ConversationNode): ConversationNode => {
+    const at = written.get(node.id);
+    if (at === undefined) return node;
+    return { ...node, block_id: at.block_id, document: at.document, parent: at.parent };
+  };
   const drawnOnce = new Set<string>();
-  for (const node of conversation) {
+  for (const given of conversation) {
+    const node = inDocument(given);
     drawnOnce.add(node.id);
     siblingsOf(node).placed.push(node);
   }
-  for (const node of asAsked(nodes, asks ?? [])) {
+  for (const given of read) {
+    const node = inDocument(given);
     if (drawnOnce.has(node.id)) continue;
     drawnOnce.add(node.id);
     if (node.kind === "issue") {

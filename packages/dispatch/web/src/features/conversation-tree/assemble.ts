@@ -22,6 +22,7 @@ import {
 } from "./conversation-wire";
 import { readNode } from "./read-node";
 import { rowIdOf } from "./row-id";
+import { documentReference } from "./tree-reference";
 
 export type RowKind =
   | "question"
@@ -81,6 +82,7 @@ export interface MapEntry {
 }
 
 export interface AssembledTree {
+  readonly prefix: string;
   readonly rows: ReadonlyMap<string, TreeRow>;
   readonly roots: readonly string[];
   readonly order: readonly string[];
@@ -193,7 +195,7 @@ function finish(draft: Draft, depth: number, look: TreeLook): TreeRow {
 }
 
 export function storedNodeAddress(node: ConversationNode): string {
-  return node.kind === "block" ? `dispatch://${node.id}` : nodeAddress(node);
+  return (node.kind === "block" ? documentReference(node.id) : undefined) ?? nodeAddress(node);
 }
 
 function rowAddress(
@@ -288,7 +290,7 @@ export function assembleTree(
     }
   };
   walk(roots, 0);
-  return { byAddress, order, roots, rows };
+  return { byAddress, order, prefix: look.prefix, roots, rows };
 }
 
 export function visibleRows(tree: AssembledTree, folded: ReadonlySet<string>): readonly string[] {

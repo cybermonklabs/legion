@@ -18,7 +18,6 @@ import { flushSync } from "react-dom";
 import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
-import { copyText } from "../../lib/clipboard";
 import { useNearCards } from "../../lib/near-cards";
 import { whatScrollsAt } from "../../lib/readers-place";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -27,7 +26,6 @@ import { CONTENTS_BESIDE } from "../issue-page/frame-places";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { KEY_REPORTS } from "../issue-page/page-structure";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
-import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { quoteBlocks } from "../threads/quote-reply";
@@ -48,7 +46,7 @@ import {
   waitsOnOthers,
   wroteBy,
 } from "./assemble";
-import { type ConversationNode, conversationTreeKey, nodeAddress } from "./conversation-wire";
+import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { rowLineKey } from "./kept-lines";
 import { rowIdOf } from "./row-id";
@@ -111,7 +109,6 @@ import {
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
-import { rowReference } from "./tree-reference";
 import { askAgain, commentAgain } from "./tree-remake";
 import { useOfferTreeReply, useTreeReplyPending } from "./tree-reply";
 import { roomToScroll } from "./tree-room";
@@ -125,6 +122,7 @@ import { crumbWords } from "./tree-zoom";
 import { useClosedIssueLines } from "./useClosedIssueLines";
 import { treeReadError } from "./useConversationTree";
 import { type NodePlace, type Opening, openingBefore, useNodeActs } from "./useNodeActs";
+import { useRowPress } from "./useRowPress";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 import { useTreePlace } from "./useTreePlace";
@@ -300,8 +298,18 @@ function ReadersTree({
   });
   const [told, tell] = useToldRow(selected);
   const [answering, setAnswering] = useState<string | null>(null);
-  const [menuRow, setMenuRow] = useState<string | null>(null);
-  const [copySaid, setCopySaid] = useState("");
+  const { closeMenu, copySaid, menuAct, menuItems, menuRow, press } = useRowPress({
+    focusRowSoon,
+    folded,
+    issueKey,
+    say: acts.say,
+    select,
+    setSelected,
+    showRow,
+    toggleFold,
+    tree,
+    zoomTo,
+  });
   const liveNow = useRef(lines.live);
   liveNow.current = lines.live;
   const editingRow = lines.live === null ? undefined : rowOfLineKey(lines.live);
@@ -1077,35 +1085,10 @@ function ReadersTree({
       },
       holdDatePicker: (id: string, open: boolean) => holdDatePicker(rowLineKey(id), open),
       leave: leaveRow,
-      closeMenu: (id: string) => {
-        setMenuRow((now) => (now === id ? null : now));
-        if (document.activeElement?.id !== rowDomId(id)) focusRowSoon(id);
-      },
+      closeMenu,
       menuAct: (id: string, act: BulletAct) => {
-        setMenuRow(null);
-        const row = treeNow.current.rows.get(id);
+        const row = menuAct(id, act);
         if (row === undefined) return;
-        if (act === "fold") {
-          toggleFold(id);
-          select(id, false);
-          return;
-        }
-        if (act === "zoom") {
-          select(id, false);
-          zoomTo(id);
-          return;
-        }
-        if (act === "copy") {
-          select(id, false);
-          const reference = rowReference(row.node, issueKey);
-          if (reference === undefined) return;
-          setCopySaid("");
-          void copyText(reference).then((copied) => {
-            acts.say(id, copied ? undefined : TREE_WORDS.notes.copyFailed);
-            setCopySaid(copied ? TREE_WORDS.notes.copied : "");
-          });
-          return;
-        }
         if (act === "edit") {
           startEdit(row);
           return;
@@ -1142,11 +1125,12 @@ function ReadersTree({
     }),
     [
       acts,
+      closeMenu,
       deleteRow,
       focusRowSoon,
       holdDatePicker,
-      issueKey,
       leaveRow,
+      menuAct,
       moveRow,
       openBeside,
       openUnder,
@@ -1154,9 +1138,7 @@ function ReadersTree({
       setSelected,
       showRow,
       startEdit,
-      toggleFold,
       writeLine,
-      zoomTo,
     ]
   );
   const hands = useSteadyHands(handsNow);
@@ -1343,48 +1325,17 @@ function ReadersTree({
   };
 
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
-    const press = pressed.current;
+    const down = pressed.current;
     pressed.current = undefined;
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-    const link = target.closest<HTMLAnchorElement>("a[href]");
-    const picked = link?.getAttribute("data-tree-select");
-    if (picked != null) {
-      event.preventDefault();
-      showRow(picked);
-      return;
-    }
-    const cited = target.closest<HTMLElement>("[data-dispatch-ref]");
-    const route = parseDispatchReference(cited?.getAttribute("data-dispatch-ref") ?? "");
-    if (isTreeNodeRoute(route)) {
-      event.preventDefault();
-      const id = tree.byAddress.get(nodeAddress(route));
-      if (id !== undefined) showRow(id);
-      return;
-    }
-    if (target.closest('[role="option"], [role="listbox"]') !== null) return;
-    const rowElement = target.closest<HTMLElement>(`[${ROW_ATTRIBUTE}]`);
-    const id = rowElement?.getAttribute(ROW_ATTRIBUTE);
-    if (id == null) return;
-    const bullet = target.closest("[data-tree-bullet]");
-    if (bullet !== null) {
-      setSelected(id);
-      if (menuRow === id) hands.closeMenu(id);
-      else setMenuRow(id);
-      return;
-    }
-    const mark = target.closest("[data-fold-mark]");
-    if (mark !== null) toggleFold(id);
-    if (target.closest(`textarea, button, a, input, label, ${IN_ANSWER}`) !== null) {
-      setSelected(id);
-      return;
-    }
-    const again = (press === undefined ? selected : press.selected) === id;
+    const on = press(event);
+    if (on === undefined) return;
+    const { id, target } = on;
+    const again = (down === undefined ? selected : down.selected) === id;
     const row = tree.rows.get(id);
     const onWords = target.closest("[data-tree-words]") !== null;
     const selecting = window.getSelection()?.isCollapsed === false;
     pressedRow.current = id;
-    if (press?.touch === true && onWords && !selecting) {
+    if (down?.touch === true && onWords && !selecting) {
       const line = lineOf.get(id);
       if (line !== undefined && reopens(line)) {
         flushSync(() => {
@@ -1400,7 +1351,7 @@ function ReadersTree({
     }
     select(id, false);
     if (!again) return;
-    if (press?.touch === true || window.matchMedia(TAP_TWICE).matches) {
+    if (down?.touch === true || window.matchMedia(TAP_TWICE).matches) {
       flushSync(enter);
       return;
     }
@@ -1486,18 +1437,7 @@ function ReadersTree({
       items.push({ act: "reopen", words: TREE_WORDS.menu.reopen });
     }
     if (mayDelete(row)) items.push({ act: "delete", words: TREE_WORDS.menu.delete });
-    if (row.children.length > 0) {
-      items.push({
-        act: "fold",
-        keys: folded.has(row.id) ? "→" : "←",
-        words: folded.has(row.id) ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold,
-      });
-    }
-    if (rowReference(row.node, issueKey) !== undefined) {
-      items.push({ act: "copy", words: TREE_WORDS.menu.copy });
-    }
-    items.push({ act: "zoom", keys: ".", words: TREE_WORDS.menu.zoom });
-    return items;
+    return [...items, ...menuItems(row)];
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
   const contents = contentsInSheet ? CONTENTS_BY_THE_FRAME : CONTENTS_BY_THE_TAB;
