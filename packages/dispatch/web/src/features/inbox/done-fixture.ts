@@ -114,10 +114,13 @@ export function threadsV2Of(page: MyRepliesResponse): MyThreadsV2 {
 
 export function answersV2Of(page: MyAnswersResponse): PageOfMyAnswerRow {
   return {
-    items: (page.rows ?? []).map(({ event_id, ...row }) => ({
+    items: (page.rows ?? []).map(({ event_id, through_token, waiting_on_person, ...row }) => ({
       ...row,
+      ...(row.kind === "answer"
+        ? { agreement: null, event_id, through_token: through_token ?? null }
+        : {}),
       labels: carriedLabels(row),
-      ...(event_id === undefined ? {} : { answer_event_id: event_id }),
+      waiting_on_person: waiting_on_person ?? null,
     })) as NonNullable<PageOfMyAnswerRow["items"]>,
     limit: page.limit,
     offset: page.offset,

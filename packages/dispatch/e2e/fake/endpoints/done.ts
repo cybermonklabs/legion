@@ -63,6 +63,7 @@ function issueLabels(thread: AskThread): readonly string[] {
 
 function answerItem(thread: AskThread, index: number, at: string): AnswerItem {
   return {
+    agreement: null,
     answer: {
       at,
       selected: [...(thread.answer?.selected ?? [])],
@@ -70,13 +71,13 @@ function answerItem(thread: AskThread, index: number, at: string): AnswerItem {
       text: null,
       user: thread.answer?.by ?? "",
     },
-    answer_event_id: index + 1,
     ask_id: thread.id,
     ask_kind: "question",
     ask_state: "answered",
     at,
     current: true,
     edited_at: null,
+    event_id: index + 1,
     kind: "answer",
     labels: [...issueLabels(thread)],
     owner: { issue: { key: thread.issue.key, title: thread.issue.title } },
@@ -85,6 +86,8 @@ function answerItem(thread: AskThread, index: number, at: string): AnswerItem {
     question_tree: tree(thread.question),
     ref: `/issues/${thread.issue.key}/asks/${thread.id}`,
     root: thread.issue.key,
+    through_token: null,
+    waiting_on_person: null,
   };
 }
 

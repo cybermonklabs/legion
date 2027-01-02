@@ -879,12 +879,36 @@ export const nextOffsetPage = (last: {
   return read < last.total ? read : undefined;
 };
 
+interface SentAnswerRow
+  extends Omit<MyAnswerRow, "event_id" | "through_token" | "waiting_on_person"> {
+  readonly answer_event_id?: number;
+  readonly event_id?: number;
+  readonly through_token?: MyAnswerRow["through_token"] | null;
+  readonly waiting_on_person?: string | null;
+}
+
+function answerRowOf({
+  answer_event_id,
+  event_id = answer_event_id,
+  through_token,
+  waiting_on_person,
+  ...row
+}: SentAnswerRow): MyAnswerRow {
+  return {
+    ...row,
+    ...(event_id === undefined ? {} : { event_id }),
+    ...(through_token == null ? {} : { through_token }),
+    ...(waiting_on_person == null ? {} : { waiting_on_person }),
+  };
+}
+
 export function answersPageOf(page: PageOfMyAnswerRow): MyAnswersResponse {
-  const rows = (page.items ?? []).map(({ answer_event_id, ...item }): MyAnswerRow => {
-    const row: MyAnswerRow = item;
-    return answer_event_id === undefined ? row : { ...row, event_id: answer_event_id };
-  });
-  return { limit: page.limit, offset: page.offset, rows, total: page.total };
+  return {
+    limit: page.limit,
+    offset: page.offset,
+    rows: (page.items ?? []).map(answerRowOf),
+    total: page.total,
+  };
 }
 
 const MY_ANSWERS_PAGE = 50;
