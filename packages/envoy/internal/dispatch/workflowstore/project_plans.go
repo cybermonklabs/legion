@@ -43,6 +43,10 @@ import (
 // runs and plans, and by its key to its attempts, each with its standing report, that report's
 // launch, its latest launch and its plan node. Its one row of counts stands alone when it lists no
 // issue.
+//
+// Its searches of the plans and steps of one issue end in `offset 0`, which keeps Postgres from
+// joining them another way: it counts the links into an issue far too low where the links of every
+// kind share one table, and then reads those of all issues first.
 func ProjectPlans(ctx context.Context, q store.Queryer, project string, window Window, filter PlansFilter) (PlansRead, error) {
 	// A null limit, which a Limit of 0 sends, keeps every issue.
 	var limit *int
