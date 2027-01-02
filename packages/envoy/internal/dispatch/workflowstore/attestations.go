@@ -119,15 +119,15 @@ func attestationID(issue string, generation int64, task, attester string, place 
 // PutAttestation keeps a source's newest fact and its per-run fact in the caller's transaction.
 // A correction to an older run must still update its node so the verification writer wakes.
 func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time) (Attestation, error) {
-	return putAttestation(ctx, tx, write, actor, at, false)
+	return writeAttestation(ctx, tx, write, actor, at, false)
 }
 
 // PutAttestationKeepingRun publishes a run once and rejects changes to its recorded fact.
 func PutAttestationKeepingRun(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time) (Attestation, error) {
-	return putAttestation(ctx, tx, write, actor, at, true)
+	return writeAttestation(ctx, tx, write, actor, at, true)
 }
 
-func putAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time, keepRun bool) (Attestation, error) {
+func writeAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time, keepRun bool) (Attestation, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
 		return Attestation{}, err
