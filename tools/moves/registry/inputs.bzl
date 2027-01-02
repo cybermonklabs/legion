@@ -44,6 +44,7 @@ def _registry_inputs_impl(rctx):
     has_moves = "object_format" in json.decode(rctx.read("comparison.json"))
     rctx.file("unused", "", executable = False)
     for name, tool in {
+        "biome": rctx.attr._biome,
         "bun": rctx.attr._bun,
         "typescript": rctx.attr._typescript,
     }.items():
@@ -95,6 +96,7 @@ def _project(rctx, environment):
 registry_inputs = repository_rule(
     implementation = _registry_inputs_impl,
     attrs = {
+        "_biome": attr.label(default = "//bazel/bun:biome"),
         "_bun": attr.label(default = "@bun//:bun"),
         "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
         "_source": attr.label(default = "//tools/moves/internal/registryinputs:main.go", allow_single_file = True),

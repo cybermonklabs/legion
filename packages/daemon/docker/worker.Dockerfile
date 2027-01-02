@@ -7,7 +7,7 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
-ARG OMP_SHA256=bf3c754612e00d65d6d8e447c8c06adfb6fb4b884aa6b3ce7da103404fda28e8
+ARG OMP_SHA256=8d360dad86906b95c3c19adfc39e4a98e7cbf365f27d0772e519df52598585b6
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -61,6 +61,12 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 
 FROM docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun
 
+FROM bun AS workspace-manifests
+RUN --network=none --mount=type=bind,target=/context \
+    cd /context \
+    && bun install --frozen-lockfile --ignore-scripts --lockfile-only \
+    && bun packages/daemon/docker/workspace-manifests.mjs /context /out
+
 FROM bun AS plugin-runtime-deps
 WORKDIR /repo
 # hadolint ignore=DL3008
@@ -68,23 +74,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends jq \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json bun.lock ./
 COPY patches patches
-COPY packages/contracts/package.json packages/contracts/package.json
-COPY packages/cipher-client/package.json packages/cipher-client/package.json
-COPY packages/envoy-client/package.json packages/envoy-client/package.json
-COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
-COPY packages/pi-legion/package.json packages/pi-legion/package.json
-COPY packages/pi-shared/package.json packages/pi-shared/package.json
-COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
-COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
-COPY packages/proof-editor/package.json packages/proof-editor/package.json
+COPY --from=workspace-manifests /out/ ./
 COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
-COPY packages/design/package.json packages/design/package.json
-COPY packages/dispatch/package.json packages/dispatch/package.json
-COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
-COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
-COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
-COPY docs/site/package.json docs/site/package.json
-COPY scripts/package.json scripts/package.json
 RUN start=$(date +%s); \
     BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 540s bun install --frozen-lockfile --ignore-scripts || { \
       status=$?; \
@@ -93,6 +84,14 @@ RUN start=$(date +%s); \
       fi; \
       exit "$status"; \
     }
+RUN set -eu; \
+    biome_pkg="$(bun -e "console.log(require('path').dirname(require.resolve('@biomejs/biome/package.json')))")"; \
+    biome_bin="$(bun -e "const p=require('path');console.log(require.resolve('@biomejs/cli-linux-x64/biome',{paths:[p.dirname(require.resolve('@biomejs/biome/package.json'))]}))")"; \
+    mkdir -p /out; \
+    cp -L "$biome_bin" /out/biome && chmod +x /out/biome; \
+    cp -L "$biome_pkg/LICENSE-MIT" /out/biome-LICENSE-MIT; \
+    version="$(/out/biome --version)"; echo "biome: $version"; \
+    test "$version" = "Version: 2.5.15"
 
 FROM plugin-runtime-deps AS plugin-deps
 RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,target=/tmp/resolve-playwright-core.mjs \
@@ -141,6 +140,8 @@ COPY scripts/plugin-skills.ts scripts/plugin-skills.ts
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
+COPY scripts/codex-skill-transform.ts scripts/codex-skill-transform.ts
+RUN bun build --target=bun scripts/codex-skill-transform.ts --outfile /out/codex-skill-transform.js
 
 ARG PI_ENVOY_VERSION
 WORKDIR /repo/packages/pi-envoy
@@ -328,8 +329,7 @@ RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
 FROM go-modules AS go-source
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
-COPY tools/moves/cmd tools/moves/cmd
-COPY tools/moves/internal tools/moves/internal
+COPY tools tools
 WORKDIR /src/packages/daemon
 
 FROM go-source AS go-notices
@@ -382,6 +382,7 @@ ARG GO_SHA256
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
+COPY packages/daemon/docker/claude-code-acp/package.json packages/daemon/docker/claude-code-acp/package-lock.json /opt/claude-code-acp/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
@@ -408,6 +409,9 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     done; \
     (cd /opt/language-servers \
       && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
+    (cd /opt/claude-code-acp \
+      && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund); \
+    test -s /opt/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js; \
     for tool in typescript-language-server tsc tsserver pyright pyright-langserver; do \
       ln -s "/opt/language-servers/node_modules/.bin/$tool" "/out/bin/$tool"; \
     done; \
@@ -762,6 +766,7 @@ COPY --from=worker-notice-sources / /in/
 COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version.built
 COPY packages/daemon/docker/language-servers/package.json /in/language-servers/package.json
 COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
+COPY packages/daemon/docker/claude-code-acp/package.json /in/claude-code-acp/package.json
 RUN --network=none set -eu; \
     test -s /in/worker-notice-pins; \
     while IFS='=' read -r name pinned; do \
@@ -783,10 +788,11 @@ RUN --network=none set -eu; \
     pin() { sed -n "s|^ *\"$2\": \"\([^\"]*\)\".*|\1|p" "/in/$1/package.json"; }; \
     typescript_version=$(pin language-servers typescript); tsls_version=$(pin language-servers typescript-language-server); pyright_version=$(pin language-servers pyright); \
     codegraph_version=$(pin codegraph @colbymchenry/codegraph); \
-    : "${typescript_version:?typescript pin not read from /in/language-servers/package.json}"; : "${tsls_version:?typescript-language-server pin not read from /in/language-servers/package.json}"; : "${pyright_version:?pyright pin not read from /in/language-servers/package.json}"; : "${codegraph_version:?@colbymchenry/codegraph pin not read from /in/codegraph/package.json}"; \
-    printf 'omp_repo=%s\nomp_tag=%s\njj_repo=%s\njj_tag=%s\ngh_tag=%s\nstack_repo=%s\nstack_tag=%s\nwatchman_repo=%s\nwatchman_tag=%s\ncodegraph_node_tag=%s\ncodegraph_version=%s\ntypescript_version=%s\ntsls_version=%s\npyright_version=%s\n' \
+    acp_version=$(pin claude-code-acp @agentclientprotocol/claude-agent-acp); \
+    : "${typescript_version:?typescript pin not read from /in/language-servers/package.json}"; : "${tsls_version:?typescript-language-server pin not read from /in/language-servers/package.json}"; : "${pyright_version:?pyright pin not read from /in/language-servers/package.json}"; : "${codegraph_version:?@colbymchenry/codegraph pin not read from /in/codegraph/package.json}"; : "${acp_version:?@agentclientprotocol/claude-agent-acp pin not read from /in/claude-code-acp/package.json}"; \
+    printf 'omp_repo=%s\nomp_tag=%s\njj_repo=%s\njj_tag=%s\ngh_tag=%s\nstack_repo=%s\nstack_tag=%s\nwatchman_repo=%s\nwatchman_tag=%s\ncodegraph_node_tag=%s\ncodegraph_version=%s\ntypescript_version=%s\ntsls_version=%s\npyright_version=%s\nacp_version=%s\n' \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$watchman_repo" "$watchman_tag" "$codegraph_node_tag" "$codegraph_version" \
-      "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env; \
+      "$typescript_version" "$tsls_version" "$pyright_version" "$acp_version" > /in/tags.env; \
     sed -n '1,/^ \*\/$/p' /in/agent-browser-installHook.js > /in/agent-browser-react-devtools-LICENSE; \
     grep -qx ' \*/' /in/agent-browser-react-devtools-LICENSE; grep -q 'MIT license' /in/agent-browser-react-devtools-LICENSE; \
     rm /in/agent-browser-installHook.js; \
@@ -841,7 +847,11 @@ COPY --from=toolchain /opt/language-servers/node_modules/typescript/ThirdPartyNo
 COPY --from=toolchain /opt/language-servers/node_modules/typescript-language-server/LICENSE /in/typescript-language-server-LICENSE
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/LICENSE.txt /in/pyright-LICENSE.txt
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/dist/typeshed-fallback/LICENSE /in/pyright-typeshed-LICENSE
+COPY --from=toolchain /opt/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/LICENSE /in/claude-agent-acp-LICENSE
+COPY --from=toolchain /opt/claude-code-acp/node_modules/@agentclientprotocol/sdk/LICENSE /in/acp-sdk-LICENSE
+COPY --from=toolchain /opt/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md /in/claude-agent-sdk-LICENSE.md
 COPY --from=virtual-git /out/opt/legion/virtual-git/source.txt /in/virtual-git-source
+COPY --from=plugin-deps --chmod=0644 /out/biome-LICENSE-MIT /in/biome-LICENSE-MIT
 RUN set -eu; mkdir -p /out; . /in/tags.env; \
     azure_cli_version=$(sed -n 's/^azure-cli==//p' /in/azure-cli/requirements.in); \
     : "${azure_cli_version:?azure-cli pin not read from /in/azure-cli/requirements.in}"; \
@@ -858,7 +868,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "$TAR_VERSION" "$TAR_VERSION" "${TAR_VERSION%-*}" "$TAR_ORIG_SHA256" "$TAR_VERSION" "$TAR_DEBIAN_SHA256" "$TAR_VERSION" > /in/tar-source; \
     cat "/in/tar-licenses/tar-${TAR_VERSION}-COPYING" >> /in/tar-source; \
     assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
-      "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The image ships only a chromium launcher and a download pin, not Chrome: a running pod fetches Chrome for Testing on first browser use. The downloaded browser's ABOUT and chrome://credits page stay with that runtime installation, not in these image notices. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
+      "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The image ships only a chromium launcher and a download pin, not Chrome: a running pod fetches Chrome for Testing on first browser use. The downloaded browser's ABOUT and chrome://credits page stay with that runtime installation, not in these image notices. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules, and the ACP adapter for Claude Code with the SDKs it runs under /opt/legion/claude-code-acp/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
       "Debian packages installed in the image, one per line, each with its terms in /usr/share/doc/<package>/copyright" /in/debian-packages \
       "Git for virtual workspaces: source and license locations" /in/virtual-git-source \
       "GNU tar ${TAR_VERSION}, /usr/bin/tar, in place of the binary of the Debian package tar: where its source is, then the COPYING of that source" /in/tar-source \
@@ -870,6 +880,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go modules compiled into /opt/legion/bin/legion-toolwrap" /in/go-notices-legion-toolwrap \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
+      "Biome 2.5.15, /opt/legion/bin/biome: LICENSE-MIT from @biomejs/biome npm package (Biome is offered under Apache-2.0 or MIT)" /in/biome-LICENSE-MIT \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-dispatch plugin, /opt/legion/pi-dispatch (also its dist/THIRD_PARTY_NOTICES)" /in/pi-dispatch-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
@@ -924,7 +935,10 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "TypeScript: the ThirdPartyNoticeText.txt its npm package ships" /in/typescript-ThirdPartyNoticeText.txt \
       "typescript-language-server ${tsls_version}, /opt/language-servers/node_modules/typescript-language-server (/usr/local/bin/typescript-language-server): the LICENSE its npm package ships" /in/typescript-language-server-LICENSE \
       "pyright ${pyright_version}, /opt/language-servers/node_modules/pyright (pyright and pyright-langserver at /usr/local/bin): the LICENSE.txt its npm package ships" /in/pyright-LICENSE.txt \
-      "pyright: the LICENSE of the typeshed stubs it bundles, /opt/language-servers/node_modules/pyright/dist/typeshed-fallback" /in/pyright-typeshed-LICENSE
+      "pyright: the LICENSE of the typeshed stubs it bundles, /opt/language-servers/node_modules/pyright/dist/typeshed-fallback" /in/pyright-typeshed-LICENSE \
+      "claude-agent-acp ${acp_version}, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp: the LICENSE its npm package ships" /in/claude-agent-acp-LICENSE \
+      "Agent Client Protocol SDK, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/sdk, which that adapter speaks: the LICENSE its npm package ships" /in/acp-sdk-LICENSE \
+      "Claude Agent SDK, /opt/legion/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk, which that adapter runs Claude Code through: the LICENSE.md its npm package ships" /in/claude-agent-sdk-LICENSE.md
 
 FROM runtime-base AS webkit-check
 RUN install -d -m 0755 -o 1000 -g 1000 /out
@@ -1041,6 +1055,7 @@ RUN set -eu; \
 
 COPY --from=toolchain /opt/node /opt/node
 COPY --from=toolchain /opt/language-servers /opt/language-servers
+COPY --from=toolchain /opt/claude-code-acp /opt/legion/claude-code-acp
 COPY --from=toolchain /opt/go /opt/go
 COPY --from=toolchain /opt/aws-cli /opt/aws-cli
 COPY --from=toolchain /opt/google-cloud-sdk /opt/google-cloud-sdk
@@ -1192,6 +1207,44 @@ COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
 COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
 COPY --from=plugin /out/codex-envoy /opt/legion/codex-envoy
 COPY --from=codex /out/codex /opt/legion/codex
+# Role files: stage each role's skills per host into /opt/legion/role-files/<role>/<host>/skills/
+# and role text into /opt/legion/roles/. Each role's directory is isolated — no cross-role union.
+# Community skills come from the pi-legion build output (bundled superpowers and compound-engineering).
+# At launch, the selected role's staged skills are linked to the host's discovery directory.
+# This has no dependency on pi-legion extensions, only its bundled community packages.
+USER root
+RUN --mount=type=bind,source=.legion/roles,target=/tmp/role-text-src \
+    set -eu; \
+    install -d -m 0755 -o root -g root /opt/legion/roles; \
+    install -d -m 0755 -o 1000 -g 1000 /opt/legion/role-files; \
+    for role in architect planner implementer tester reviewer merger; do \
+      src="/tmp/role-text-src/$role.md"; \
+      test -f "$src" || { echo "role text missing: $src" >&2; exit 1; }; \
+      install -m 0644 -o root -g root "$src" "/opt/legion/roles/$role.md"; \
+    done; \
+    echo "role-files: installed role text for 6 roles"
+USER 1000:1000
+COPY --chmod=0755 scripts/install-role-files.sh /opt/legion/bin/install-role-files
+COPY --from=plugin --chmod=0644 /out/codex-skill-transform.js /opt/legion/bin/codex-skill-transform.js
+COPY --chmod=0755 scripts/activate-role.sh /opt/legion/bin/activate-role
+RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp/role-skills.json \
+    set -eu; \
+    sp=/opt/legion/pi-legion/node_modules/superpowers/skills; \
+    ce=/opt/legion/pi-legion/node_modules/compound-engineering/skills; \
+    for role in architect planner implementer tester reviewer merger controller; do \
+      for host in omp claude codex; do \
+        dest="/opt/legion/role-files/$role/$host/skills"; \
+        install-role-files \
+          --role "$role" --host "$host" \
+          --target-dir "$dest" \
+          --skill-table /tmp/role-skills.json \
+          --skills-source /opt/legion/pi-legion/dist/skills \
+          --roles-source /nonexistent \
+          --community-root "superpowers=$sp" \
+          --community-root "compound-engineering=$ce"; \
+      done; \
+    done; \
+    echo "role-files: staged skills for 7 roles x 3 hosts"
 COPY --from=go /out/legion /opt/legion/bin/legion
 COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
@@ -1199,6 +1252,7 @@ COPY --from=go /out/legion-toolwrap /opt/legion/bin/legion-toolwrap
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
+COPY --from=plugin-deps --chmod=0755 /out/biome /opt/legion/bin/biome
 COPY --from=virtual-git /out/opt/legion/virtual-git /opt/legion/virtual-git
 RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=/tmp/virtual-git-check.sh \
     set -eu; \
@@ -1319,6 +1373,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     echo "bazelisk and Bazel files not root's alone: ${bazel_files:-none}"; test -z "$bazel_files"; \
     bazel_version="$(cd /tmp && USE_BAZEL_VERSION="$BAZEL_VERSION" HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 bazel --version)"; \
     echo "bazel --version: $bazel_version"; test "$bazel_version" = "bazel ${BAZEL_VERSION}"; \
+    biome="$(command -v biome)"; echo "biome: $biome"; test "$biome" = /opt/legion/bin/biome; \
+    biome_version="$(biome --version)"; echo "biome --version: $biome_version"; test "$biome_version" = "Version: 2.5.15"; \
     DISPATCH_HOST=omp DISPATCH_SESSION_ID=image-check HOME=/tmp \
       /opt/legion/pi-envoy/bin/dispatch --help > /tmp/dispatch-help; \
     echo "dispatch: $(sed -n 1p /tmp/dispatch-help)"; grep -q '^Usage: dispatch ' /tmp/dispatch-help; \
@@ -1434,4 +1490,9 @@ RUN --network=none \
     --mount=type=bind,source=packages/daemon/docker/gh-routing_test.sh,target=/tmp/gh-routing_test.sh \
     bash /tmp/gh-routing_test.sh
 USER 1000:1000
+COPY --chmod=0644 packages/daemon/docker/fonts/local.conf /etc/fonts/local.conf
+RUN --network=none \
+    --mount=type=tmpfs,target=/tmp/fontconfig-cache \
+    --mount=type=bind,source=packages/daemon/docker/fonts/check.sh,target=/tmp/fonts-check.sh \
+    XDG_CACHE_HOME=/tmp/fontconfig-cache sh /tmp/fonts-check.sh
 ENTRYPOINT ["legion"]

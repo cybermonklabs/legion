@@ -67,6 +67,7 @@ _EDITOR_TEST_DATA = glob(
     ],
 ) + [
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
     "//packages/test-fixtures:srcs",
 ]
@@ -159,6 +160,7 @@ bun_test(
         "tests/table-actions.ts",
         "tests/table-alignment-room.ts",
         "tests/two-editors.ts",
+        "tests/window-resize-observer.ts",
     ],
     tags = ["resources:memory:1200"],
 )
@@ -173,6 +175,7 @@ bun_test_parts(
         "tests/progressive-build-fixture.ts",
         "tests/table-actions.ts",
         "tests/two-editors.ts",
+        "tests/window-resize-observer.ts",
     ],
     parts = [
         [
@@ -284,6 +287,7 @@ bun_script_test(
         "tsconfig.json",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
+        "//packages/design:srcs",
         "//packages/test-fixtures:srcs",
     ],
     overlay = API_GENERATED,
@@ -307,6 +311,7 @@ filegroup(
         "tests/pending-raw.ts",
         "tsconfig.json",
         "//packages/contracts:srcs",
+        "//packages/design:srcs",
     ],
     visibility = ["//visibility:public"],
 )

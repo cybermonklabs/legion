@@ -77,12 +77,14 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 
 Keep a results job behind the broker's proxy placeholder, because the job must not hold a reusable Dispatch credential.
 
+A caller-introspection route also admits the read-only token of the `dispatch-judge` or `legion-full-suite-publisher` service, although each of these two services may otherwise call only the few reads whose declarations state `Judge` or `PublisherReads`.
+
 ## Deploy tokens
 
 For a deployment recorder, configure `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` for the reusable recorder, not a direct job in the caller workflow.
 The [broker configuration reference](/legion/broker/reference/config/) gives the entry's required identity fields.
 Give the recorder a fixed session with no `=`, since no row can name one that holds it, and grant its verified caller service and that session the repository and program pairs it records through `DISPATCH_DEPLOY_RECORDER_ROWS` in the [Dispatch configuration reference](/legion/dispatch/reference/configuration/).
-For the permitted routes, read the `DeploysScope` declarations under [`internal/dispatch/api`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api); the generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) give their contracts.
+For the permitted routes, read the `DeploysScope` declarations and the caller-introspection routes, which declare `CallerIntrospection`, under [`internal/dispatch/api`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api); the generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) give their contracts.
 
 ## Approve-only tokens
 
@@ -91,6 +93,9 @@ Keep the approve-only ask-kind check outside keyed replay, so a token cannot rec
 
 Keep delegated request keys separate by subject session and acting session, so neither an ordinary token nor another delegated subject of the same owner can replay the recorded actor.
 Refuse a delegated comment on an issue or a document whose body names a session or role outside code, because Dispatch would deliver the comment to that party; the reply to the token's own delivery delivers to nobody that its body names.
+A delegated JSON write accepts only the members its operation permits.
+A delegated body that is not one JSON object, such as a list, a string or an object with more text after it, is refused with `400 INVALID_JSON` before that rule applies.
+`null` counts as an object with no members, so the operation refuses it for what it lacks.
 Keep each GET whose read class writes state closed to a delegated token, because what it writes is none of the text answers that the token may write.
 
 For command-plan review and reversal, use your own current sign-in in a browser, including when retrying a keyed request.

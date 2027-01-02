@@ -23,6 +23,7 @@
     "packages/cipher-client",
     "packages/contracts",
     "packages/envoy-client",
+    "packages/dispatch-client",
     "packages/pi-envoy",
     "plugins/pi-dispatch",
     "packages/pi-legion",
@@ -35,7 +36,11 @@
     "packages/test-fixtures",
     "packages/envoy/internal/dispatch/pmdoc/gen",
     "docs/site",
-    "scripts"
+    "scripts",
+    "plugins/claude-code-cipher",
+    "plugins/codex-cipher",
+    "plugins/host-abi",
+    "plugins/pi-cipher"
   ],
   "catalog": {
     "@milkdown/core": "^7.22.1",

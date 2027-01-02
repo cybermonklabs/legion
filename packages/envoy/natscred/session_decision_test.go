@@ -94,3 +94,17 @@ func TestTheSessionKeeperMovesNoConnectionOntoATokenToTryAgain(t *testing.T) {
 		require.EqualValues(t, 1, conn)
 	})
 }
+
+func TestTheSessionKeeperLeavesARunningConnectionWhileAnotherListIsHeld(t *testing.T) {
+	t.Parallel()
+	presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: landedAt.Add(15 * time.Minute)}
+	var conn reconnects
+	onToken := natscred.SessionDecision(renewedAt, presented, &conn)
+	for _, row := range []struct {
+		name, problem string
+		reconnects    int
+	}{{"tok-first", "", 0}, {"tok-second", "another_list", 0}, {"tok-third", "another_list", 0}, {"tok-fourth", "", 1}} {
+		require.NoError(t, onToken(t.Context(), &cipherclient.Token{AccessToken: row.name, PathProblem: row.problem, Expiry: landedAt.Add(15 * time.Minute)}))
+		require.EqualValues(t, row.reconnects, conn, "the keeper's reconnects once %s landed with the problem %q", row.name, row.problem)
+	}
+}

@@ -123,9 +123,11 @@ packages/*/dist/
 packages/claude-envoy/legion/
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
+packages/contracts/src/dispatch-api-test-hooks.generated.ts
 packages/contracts/generated/
 packages/contracts/schemas/dispatch-openapi.json
 packages/contracts/schemas/dispatch-openapi-v2.json
+packages/contracts/schemas/dispatch-openapi-test-hooks.json
 
 .cache/
 

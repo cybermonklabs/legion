@@ -11,6 +11,10 @@ Run each from this directory.
 
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
   `bun run check:go` names a stale one without changing any generated files in the checkout.
+  The daemon-state models come from go-jsonschema v0.24.1, which `tools/pinned/go-jsonschema` pins: `go tool` runs it with `GOWORK=off`, or `LEGION_GO_JSONSCHEMA` names the executable, as `//packages/contracts:check_go` does.
+
+- `bun run gen:go:envoy-web` writes every output but the daemon-state models, so it needs no Go.
+  The Envoy image's web stage runs it, and so does `packages/envoy/scripts/build-dispatch-build.sh` at a commit that has it.
 
 - `bun run gen:api` runs Dispatch's Go emitter from this checkout and renders the TypeScript types.
   `bun install` only installs dependencies; it does not generate OpenAPI files.
@@ -19,18 +23,23 @@ Run each from this directory.
 
 Change the source and regenerate; never edit these by hand.
 
+- `schemas/daemon-state/` holds the daemon's full state, observed state and state-lane message schemas.
+  From `packages/daemon`, run `go run ./cmd/legion-state-contract --out ../contracts/schemas/daemon-state`, then `bun run gen:go` here to regenerate Dispatch's selected transport models in `internal/dispatch/legion/state_wire_generated.go`.
+  Add `--check` to the exporter to compare without rewriting.
+
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
   `listenerwire/native/envelope_generated.go` (the schema's one Go reader, which `DecodeEnvelope`
   and `StatedSender` use), `internal/contracts/generated.go` (the aliases and shared constants),
-  `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
-  and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
+  `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool,
+  each declaring its own tool and its place, so a new tool adds a file and changes no other),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
-  `internal/dispatch/webcaps/generated.go` (the page capability that Dispatch's server alone reads),
+  `internal/dispatch/webcaps/generated.go` (the unsubscribe capability, kept out of
+  `internal/contracts` so that a change to it rebuilds only what reads it),
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
-  server embeds), `internal/dispatch/api/issue_tree_history_fields_generated_test.go` (the
+  server embeds), `internal/dispatch/api/apitest/issue_tree_history_fields_generated.go` (the
   inventory of the issue tree's members at a stored version, from
-  `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
+  `src/dispatch-api-history-absent.ts` and compiled only with the `testhooks` build tag),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
   `listenerwire/delivery_ready_generated.go` (the `delivery_ready` wake report, `DeliveryReady`,
@@ -42,27 +51,35 @@ Change the source and regenerate; never edit these by hand.
   connection and the saved requests, from `schemas/launcher.schema.json`),
   and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
   `src/launcher.generated.ts`.
-  `listenerwire/native/role_service_generated.go`, `token_generated.go` and
+  `listenerwire/native/role_service_generated.go`, `session_list_generated.go`, `session_mail_generated.go`, `token_generated.go` and
   `rolecaller/question_generated.go` come from `src/envoy-native-*.ts` in the same way.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 
 - `generated/dispatch-api-v1/openapi.json` and `generated/dispatch-api-v2/openapi.json` are the
-  complete v1 and v2 OpenAPI documents. `bun run gen:api` writes both from the Go route table.
-  `DISPATCH_OPENAPI_PREBUILT=1` instead reads both documents supplied at those paths; it fails
-  if either is missing and does not invoke Go.
-  Bazel builds the documents with the public Dispatch command, then renders the TypeScript
-  using those declared files. `//packages/contracts:api_documents` supplies just the JSON;
+  complete v1 and v2 OpenAPI documents. Neither describes a test hook, and both builds render the
+  same bytes. `generated/dispatch-api-test-hooks/openapi.json` describes the test hooks, each at its
+  `/api/v1` and `/api/v2/_test` paths; only `dispatchd-test`, the build with the Go tag `testhooks`,
+  serves and renders it. `bun run gen:api` writes all three from the Go route table.
+  `DISPATCH_OPENAPI_PREBUILT=1` instead reads the documents supplied at those paths; it fails
+  if one is missing and does not invoke Go.
+  Bazel builds the public documents with the public Dispatch command and the test hooks' document
+  with `dispatchd-test`, then renders the TypeScript using those declared files.
+  `//packages/contracts:api_documents` supplies just the JSON;
   `//packages/contracts:api_generated` supplies the JSON and TypeScript at their workspace paths.
   `//packages/contracts:typecheck` uses those outputs and runs `bun x --no-install tsgo --noEmit`.
   `bun run typecheck` prepares the outputs first when run directly in this package.
 
-- `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` contain the TypeScript
-  types for their corresponding documents. The documents and both TypeScript modules are
-  untracked build outputs. `build:dispatch`, test and typecheck scripts prepare the outputs they read;
+- `src/dispatch-api.generated.ts`, `src/dispatch-api-v2.generated.ts` and
+  `src/dispatch-api-test-hooks.generated.ts` contain the TypeScript types for their corresponding
+  documents. The documents and the TypeScript modules are untracked build outputs.
+  `build:dispatch`, test and typecheck scripts prepare the outputs they read;
   if you run the type checker directly or use an editor, run `bun run gen:api` after a pull or branch switch
   that changes the route table.
+  Only type checks read the modules: `src/dispatch-api.ts`, `src/dispatch-api-v2.ts` and
+  `src/dispatch-api-test-hooks.ts` (`@legion/contracts/dispatch-api-test-hooks`, the end-to-end
+  client's hook types) re-export them with `export type *`.
 
 ## Legion worker events
 

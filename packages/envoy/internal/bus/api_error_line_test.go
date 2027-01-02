@@ -28,7 +28,7 @@ func TestAConsumerReadOfAMissingConsumerWritesOneAPIErrorLine(t *testing.T) {
 	ctx := testwait.Context(t)
 	read := func(t *testing.T) {
 		t.Helper()
-		if _, err := owner.ConsumerInfo(ctx, "missing"); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		if _, err := owner.consumerInfo(ctx, "missing"); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 			t.Fatalf("the read of the consumer missing answered %v, want %v", err, jetstream.ErrConsumerNotFound)
 		}
 	}
@@ -150,6 +150,71 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 }
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAReadOfThePrivacyAnswerWritesOneLineForEachErrorAnswer(t *testing.T) {
+	const misdirected = "envoy.test.privacy.list"
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, jsAPI("STREAM.INFO", privacyAnswerStream))
+	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithKeepClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner through the relay: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	admin := testnats.Connect(t, url)
+	testnats.RespondOn(t, admin, misdirected, `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`)
+	adminJS, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("open the admin's JetStream: %v", err)
+	}
+	for _, row := range []struct {
+		name    string
+		prepare func() error
+		refusal error
+		want    []eventlinetest.APIError
+	}{
+		{
+			name: "no bucket",
+			want: []eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "readPrivacyAnswerOnce", Code: 10059}},
+		},
+		{
+			name: "a bucket without the answer",
+			prepare: func() error {
+				_, err := adminJS.CreateKeyValue(&nats.KeyValueConfig{Bucket: PrivacyAnswerBucket, Storage: nats.MemoryStorage})
+				return err
+			},
+			want: []eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "readPrivacyAnswerOnce", Code: 10037}},
+		},
+		{
+			name: "a bucket without the answer, whose list is refused",
+			prepare: func() error {
+				relay.Misdirect(0, 1, misdirected)
+				return nil
+			},
+			refusal: nats.ErrStreamNotFound,
+			want: []eventlinetest.APIError{
+				{Family: "STREAM.MSG.GET", Caller: "readPrivacyAnswerOnce", Code: 10037},
+				{Family: "STREAM.INFO", Caller: "wholeListRequests.RequestWithContext", Code: 10059},
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.prepare != nil {
+				if err := row.prepare(); err != nil {
+					t.Fatalf("prepare the read: %v", err)
+				}
+			}
+			lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
+			entry, err := ReadPrivacyAnswer(testwait.Context(t), client)
+			if !errors.Is(err, row.refusal) || entry.Kind != LeaderAbsent || entry.Revision != 0 {
+				t.Fatalf("the read answered %+v, %v; want no entry and the error %v", entry, err, row.refusal)
+			}
+			if got := lines.APIErrors(t); !slices.Equal(got, row.want) {
+				t.Fatalf("the read wrote the API error lines %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 	const durable, misdirected = "bound", "envoy.test.bind.read"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), jsAPI("CONSUMER.INFO", Stream, durable))
@@ -174,12 +239,12 @@ func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 		{
 			name:   "no such consumer",
 			answer: func(err error) bool { return errors.Is(err, nats.ErrConsumerNotFound) },
-			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "bind", Code: 10014}},
+			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "deliveryAddress", Code: 10014}},
 		},
 		{
 			name: "a held consumer whose bind read is answered 10008", held: true,
 			answer: refused10008,
-			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "bind", Code: 10008}},
+			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "deliveryAddress", Code: 10008}},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -195,7 +260,7 @@ func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 					t.Fatalf("the read of %s before the bind: %v", durable, err)
 				}
 			}
-			_, err := client.Subscribe("", Stream, durable, func(*nats.Msg) {}, nats.ManualAck())
+			_, err := client.Subscribe(PushConsumer{Stream: Stream, Name: durable}, func(*nats.Msg) {})
 			if !row.answer(err) {
 				t.Fatalf("the bind of %s = %v, want the answer of the row", durable, err)
 			}

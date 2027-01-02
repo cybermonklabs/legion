@@ -44,6 +44,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
@@ -874,6 +875,89 @@ test("a failed mention says why, when Dispatch first tried it and when it stoppe
   }
 });
 
+test("a mention's delivery line links its session only once the delivery found it, the agent list holds it or Dispatch has a record of it", async () => {
+  const sent = (session: string, over: Partial<CommentDelivery>): CommentDelivery =>
+    mentionAttempt({ session_id: null, target: `session:${session}`, ...over });
+  const stub = stubLists({
+    agents: [agent("listed", "Listed")],
+    comments: [
+      comment("comment-1", {
+        body: "Over to you all",
+        deliveries: [
+          sent("waiting", { state: "pending" }),
+          sent("nobody", { error: "no live session nobody" }),
+          sent("recorded", { error: "no live session recorded" }),
+          sent("listed", { state: "pending" }),
+          sent("found", { session_id: "found", state: "queued" }),
+        ],
+      }),
+    ],
+  });
+  const known = stubKnownSessions(async (sessions) => ({
+    sessions: sessions
+      .filter((session) => session === "recorded")
+      .map((session) => ({ session_id: session, title: null })),
+  }));
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    const names = () =>
+      within(list)
+        .getAllByRole("listitem")
+        .map((row) => {
+          const name = row.querySelector<HTMLElement>("[data-agent-name]");
+          const link = name?.querySelector("a")?.getAttribute("href");
+          return [name?.textContent, name?.querySelector('[role="img"]') !== null, link];
+        });
+    await waitFor(() =>
+      expect(names()).toEqual([
+        ["session:waiting…", true, undefined],
+        ["session:nobody…", true, undefined],
+        ["session:recorded…", true, "/agents/recorded/live"],
+        ["Listed", true, "/agents/listed/live"],
+        ["session:found…", true, "/agents/found/live"],
+      ])
+    );
+  } finally {
+    view.unmount();
+    stub.restore();
+    known.mockRestore();
+  }
+});
+
+test("a delivery line links a session Dispatch has a record of while the agent list cannot be read", async () => {
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        deliveries: ["nobody", "recorded"].map((session) =>
+          mentionAttempt({ session_id: null, state: "pending", target: `session:${session}` })
+        ),
+      }),
+    ],
+  });
+  answerRegistry(new Error("the listener is down"));
+  const known = stubKnownSessions(async (sessions) => ({
+    sessions: sessions
+      .filter((session) => session === "recorded")
+      .map((session) => ({ session_id: session, title: null })),
+  }));
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await waitFor(() =>
+      expect(
+        within(list)
+          .getAllByRole("link")
+          .map((link) => link.getAttribute("href"))
+      ).toEqual(["/agents/recorded/live"])
+    );
+  } finally {
+    view.unmount();
+    stub.restore();
+    known.mockRestore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("an attempt a post's delete ended offers no Retry or mode change, and a standing post's still does", async () => {
   const deletion = { deleted_at: "2026-09-20T00:05:00Z", deleted_by: alice };
@@ -935,6 +1019,92 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
     expect(within(card).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: /instead/ })).not.toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a message a hidden session received reads as sent to the role it was addressed to, with no session link", async () => {
+  const received = { envelope_id: null, session_id: "", state: "sent" } as const;
+  const stub = stubLists({
+    messages: [
+      thread(
+        message("message-1", {
+          deliveries: [
+            attempt({ ...received, delivery: "btw" }),
+            attempt({ ...received, attempt: 2, delivery: "steer" }),
+          ],
+          target: "role:reviewer",
+        })
+      ),
+      thread(
+        message("message-2", {
+          body: "Did it fail?",
+          deliveries: [
+            attempt({
+              delivery: "btw",
+              envelope_id: null,
+              error: "the delivery failed",
+              message_id: "message-2",
+              session_id: "",
+              state: "failed",
+            }),
+          ],
+          target: "role:reviewer",
+        })
+      ),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    const latest = await screen.findByText("Sent to role:reviewer (Send)");
+    const sentCard = latest.closest<HTMLElement>("[data-turn]");
+    if (sentCard === null) throw new Error("the sent message is drawn in no turn");
+    expect(
+      within(sentCard).getByText("Attempt 1: Sent to role:reviewer (BTW)")
+    ).toBeInTheDocument();
+    expect(within(sentCard).queryByRole("link")).not.toBeInTheDocument();
+
+    const failedHeadline = await screen.findByText(
+      `Failed: the delivery failed. ${safeRetryGuidance("card", "the delivery failed")}`
+    );
+    const failedCard = failedHeadline.closest<HTMLElement>("[data-turn]");
+    if (failedCard === null) throw new Error("the failed message is drawn in no turn");
+    expect(within(failedCard).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(failedCard.textContent).not.toContain(answeredWithErrorGuidance("card"));
+    expect(within(failedCard).queryByRole("link")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a mention a hidden session received reads as sent to the role it was addressed to, with no session link", async () => {
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        body: "@reviewer take a look",
+        deliveries: [
+          mentionAttempt({
+            envelope_id: null,
+            error: null,
+            session_id: null,
+            state: "sent",
+            target: "role:reviewer",
+          }),
+        ],
+        mentions: [{ delivery: "steer", session_id: null, target: "role:reviewer" }],
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    const deliveries = await screen.findByRole("list", { name: "Mention deliveries" });
+    expect(within(deliveries).getByText(wholeText("role:reviewer · sent"))).toBeInTheDocument();
+    expect(within(deliveries).queryByRole("link")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     stub.restore();
@@ -2227,7 +2397,7 @@ test("a reply the docked composer holds refused is posted as a new comment after
   }
 });
 
-test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field", async () => {
+test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field, and the key still held writes nothing there", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const stub = stubLists({
@@ -2246,13 +2416,20 @@ test("the docked composer's Cancel reply pressed from the keyboard hands the foc
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     const cancel = within(composer).getByRole("button", { name: "Cancel reply" });
     act(() => cancel.focus());
-    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter>}");
     await waitFor(() => expect(cancel.isConnected).toBe(false));
     await afterFrameAndTasks();
     expect({
       onBody: document.activeElement === document.body,
       onField: document.activeElement === field,
     }).toEqual({ onBody: false, onField: true });
+    const writes = (repeat: boolean) =>
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat })
+      );
+    expect(writes(true)).toBe(false);
+    await user.keyboard("{/Enter}");
+    expect(writes(false)).toBe(true);
   } finally {
     view.unmount();
     stub.restore();
