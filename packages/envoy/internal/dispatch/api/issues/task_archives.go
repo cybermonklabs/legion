@@ -232,6 +232,11 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed map
 			continue
 		}
 		id := task.ID
+		if a := workflow.Attempt(slot.Attempt); a != nil && a.Current && !task.ProducesWork() {
+			if l := a.LatestLaunch(); l != nil && l.Session != "" && !l.Retired && l.EndedAt == nil {
+				return core.Errorf(apicode.PlanInput, "task %s cannot be cancelled while launch %d of attempt %s runs", id, l.Number, a.ID)
+			}
+		}
 		reported := reportedTaskWork(workflow, slot.Key)
 		archive, ok := verified[slot.Key]
 		keepsReport := reported != nil && !reported.Delivered
