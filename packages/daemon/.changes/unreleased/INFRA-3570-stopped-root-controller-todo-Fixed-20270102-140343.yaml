@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon acknowledges a controller's move to Todo that an older Dispatch server accepted while a stop held the root. The stop stays in place until a person moves the root to Todo, even if the daemon restarts and receives the controller's move again.
+time: 2027-01-02T14:03:43Z
+custom:
+  Issue: INFRA-3570

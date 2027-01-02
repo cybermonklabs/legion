@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,6 +158,119 @@ func TestTheNativeRouteRequiresAPersonsTodoAfterAStoppedRootsSpecApproval(t *tes
 			move(6, person, "todo")
 			if got := readIssue(t, pool, key); got.StoppedBy != "" {
 				t.Fatalf("the person's own todo did not clear the stop: %+v", got)
+			}
+		})
+	}
+}
+
+func TestTheNativeRouteAcknowledgesAStoppedRootsControllerTodoWithoutResuming(t *testing.T) {
+	t.Parallel()
+	const key, ask = "LEGION-208", "the-kept-answer"
+	const controllerSeq = 4
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
+	for _, parked := range []string{"backlog", "icebox"} {
+		t.Run(parked, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing,
+				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutRankState(ctx, tx, "LEGION",
+					record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: time.Now()}})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			board := &nativeStopBoard{events: map[int64]json.RawMessage{}, rows: make(map[string]dispatch.Issue)}
+			restart := func() *taskIssueQueue {
+				engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+				admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+				queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
+				queue.work.engine, queue.work.admission = engine, admission
+				return queue
+			}
+			queue := restart()
+			move := func(seq int64, actor dispatch.Actor, status string, fields map[string]any) {
+				t.Helper()
+				if fields == nil {
+					fields = make(map[string]any)
+				}
+				fields["parent"] = nil
+				board.events[1000+seq] = nativeStatusMove(key, seq, actor, status, fields)
+				board.rows[key] = dispatch.Issue{Key: key, Project: "LEGION", Title: key, Status: status, LastSeq: seq,
+					Rank: "A", HandedOver: true, Labels: []string{dispatch.LegionLabel}, ResolvedRepo: "acme/widgets"}
+			}
+			take := func(seq int64) bool {
+				t.Helper()
+				row := board.rows[key]
+				shown := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true,
+					Status: row.Status, Revision: row.LastSeq}
+				resumed, err := queue.applyLifecycle(ctx, shown, nativeLifecycleHint(key, seq), board.IssueEvent)
+				if err != nil {
+					t.Fatalf("take event at sequence %d while Dispatch shows %s at %d: %v", seq, row.Status, row.LastSeq, err)
+				}
+				settleOwedPasses(t, pool, queue.lifecycleHandlers...)
+				return resumed
+			}
+			move(2, person, parked, nil)
+			take(2)
+			stopped := readIssue(t, pool, key)
+			if stopped.StoppedBy != key || stopped.Status != parked {
+				t.Fatalf("premise: the person's move to %s left %+v", parked, stopped)
+			}
+			board.events[1003] = issueEvent(key, 3, "ask.answered", person, map[string]any{"id": ask, "kind": "question"})
+			answer, _, err := intake.DecodeDispatchEvent("LEGION", key, board.events[1003])
+			if err != nil {
+				t.Fatal(err)
+			}
+			applyFact(t, pool, "dispatch", intake.DispatchEventID(1003), answer, queue.lifecycleHandlers...)
+			settleOwedPasses(t, pool, queue.lifecycleHandlers...)
+			var outboxBefore int64
+			if err := pool.QueryRow(ctx, `select coalesce(max(id), 0) from outbox`).Scan(&outboxBefore); err != nil {
+				t.Fatal(err)
+			}
+			move(controllerSeq, nativeReadmitController, "todo", nativeReadmitControllerFields())
+			// Older Dispatch accepted the controller's move. The person had to park the issue
+			// again before making a Todo of their own. The worker sees that park at delivery.
+			move(5, person, parked, nil)
+			controllerID := intake.DispatchEventID(nativeLifecycleHint(key, controllerSeq).Event)
+			for _, delivery := range []string{"delivery", "replay after restart"} {
+				if take(controllerSeq) {
+					t.Fatalf("%s of the controller's Todo reported a resume", delivery)
+				}
+				marked, err := intake.Applied(ctx, pool, "dispatch", []string{controllerID})
+				if err != nil || !marked[controllerID] {
+					t.Fatalf("%s of the controller's Todo has processed mark %t, error %v, want a durable acknowledgment", delivery, marked[controllerID], err)
+				}
+				got := readIssue(t, pool, key)
+				if got.StoppedBy != key || got.StopSeq != stopped.StopSeq || got.Generation != stopped.Generation || got.Status != parked {
+					t.Fatalf("%s of the controller's Todo changed the stopped issue: %+v", delivery, got)
+				}
+				var effects int
+				if err := pool.QueryRow(ctx, `select count(*) from outbox where id > $1`, outboxBefore).Scan(&effects); err != nil || effects != 0 {
+					t.Fatalf("%s of the controller's Todo queued %d outbox rows, error %v, want none", delivery, effects, err)
+				}
+				queue = restart()
+			}
+			take(5)
+			move(6, person, "todo", nil)
+			take(6)
+			take(6)
+			resumed := readIssue(t, pool, key)
+			if resumed.StoppedBy != "" || resumed.Generation != stopped.Generation+1 || resumed.ReadmittedSeq != 6 {
+				t.Fatalf("the person's Todo left %+v, want one new generation resumed at sequence 6", resumed)
+			}
+			var starts int
+			var prompt string
+			if err := pool.QueryRow(ctx, `select count(*), coalesce(min(payload->>'task'), '') from outbox
+				where issue = $1 and id > $2 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect'`,
+				key, outboxBefore).Scan(&starts, &prompt); err != nil {
+				t.Fatal(err)
+			}
+			told := "dispatch://" + key + "/ask/" + ask + " (ask-answered by " + person.Name() + ")"
+			if starts != 1 || !strings.Contains(prompt, told) {
+				t.Fatalf("the person's Todo queued %d architect starts with prompt %q, want one naming the kept answer %q", starts, prompt, told)
 			}
 		})
 	}

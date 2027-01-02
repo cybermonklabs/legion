@@ -345,9 +345,6 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 	case "label_removed":
 		change.RemovedLabel, fact.LabelSetter = true, event.WriterRole
 	case "":
-		if fact.ControllerStatusMove && claim.IsTreeRoot(local.Key, local.Tree) {
-			return false, nil
-		}
 		fact.StatusChanged = true
 		change.Resumed = fact.PersonActor != "" || fact.ControllerStatusMove
 		change.SessionResume = !change.Resumed && record.SessionStop(change.Actor)
@@ -358,6 +355,10 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 	}
 	stop := change.Parked || change.RemovedLabel
 	hint := intake.IssueHint{Issue: snapshot.Issue, Event: event.ID, Revision: event.Seq, Kind: fact.Type, Lifecycle: true}
+	if change.Resumed && fact.ControllerStatusMove && claim.IsTreeRoot(local.Key, local.Tree) {
+		_, err := q.acknowledgeStoppedRootControllerTodo(ctx, hint, change, fact)
+		return false, err
+	}
 	if shown.Parent == nil {
 		closeSeq := snapshot.Lifecycle.CloseSeq
 		if snapshot.Lifecycle.Readmission == nil && closeSeq > local.LastDispatchSeq {

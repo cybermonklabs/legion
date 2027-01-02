@@ -2237,7 +2237,30 @@ func (q *taskIssueQueue) applyLifecycleEvent(ctx context.Context, snapshot dispa
 	return q.applyLifecycleEventShown(ctx, snapshot, snapshot, hint, change, fact)
 }
 
+func (q *taskIssueQueue) acknowledgeStoppedRootControllerTodo(ctx context.Context, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue) (bool, error) {
+	if q.work.records == nil || hint.Event <= 0 || !change.Resumed || !fact.ControllerStatusMove ||
+		fact.Status != "todo" || claim.KeyOfProject(q.work.dispatchProject, fact.Parent) {
+		return false, nil
+	}
+	id := intake.DispatchEventID(hint.Event)
+	applied, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
+	if err != nil || applied[id] {
+		return applied[id], err
+	}
+	local, err := q.readTaskIssue(ctx, "read the root before acknowledging its controller's Todo", hint.Issue)
+	if err != nil || local == nil || !claim.IsTreeRoot(local.Key, local.Tree) || !workflow.RequiresTodoEvent(*local) {
+		return false, err
+	}
+	// Older Dispatch could store this move while a stop held the root. Record delivery under its
+	// event ID without running the lifecycle handlers, so it leaves the person's own Todo available.
+	_, err = intake.ApplyFact(ctx, q.work.pool, "dispatch", id, fact)
+	return true, err
+}
+
 func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot, shown dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue) (bool, error) {
+	if acknowledged, err := q.acknowledgeStoppedRootControllerTodo(ctx, hint, change, fact); acknowledged || err != nil {
+		return false, err
+	}
 	if snapshot.Open && snapshot.Parent == nil && taskLifecycleStops(snapshot, change) {
 		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, shown, hint.Revision)
 		if err != nil {
