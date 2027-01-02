@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -41,9 +40,6 @@ func takeMarkedSnapshot(t *testing.T, database *store.Store) markedSnapshot {
 		union all
 		select 'block_refs', r.from_node || ' ' || r.kind || ' ' || r.to_kind || ' ' || r.to_id, r.node_kind is not null, r.xmin::text
 		from block_refs r
-		union all
-		select 'comments', c.id::text, c.node_kind is not null, c.xmin::text
-		from comments c
 		union all
 		select 'document_block_versions', v.artifact_id::text, false, v.xmin::text
 		from document_block_versions v
@@ -77,7 +73,6 @@ func takeMarkedSnapshot(t *testing.T, database *store.Store) markedSnapshot {
 
 func TestASecondBackfillWritesNothingOverMarkedRows(t *testing.T) {
 	database := storetest.Open(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	document := seedPreStoreDocument(t, database, "first", "second", "third")
 	if _, err := database.Pool.Exec(ctx, `
@@ -87,26 +82,6 @@ func TestASecondBackfillWritesNothingOverMarkedRows(t *testing.T) {
 	`, document.artifactID, document.refKey+"#second", document.refKey+"#third", document.refKey+"#first"); err != nil {
 		t.Fatalf("write the blocks' references: %v", err)
 	}
-	var owned string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into comments (artifact_id, author, body)
-		values ($1::uuid, '{"kind":"user","id":"alice"}', 'owned by the spec')
-		returning id::text
-	`, document.artifactID).Scan(&owned); err != nil {
-		t.Fatalf("write the owned comment: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into comments (issue_key, author, body, anchor)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'anchored on the spec', jsonb_build_object('artifact_id', $1::text));
-	`, document.artifactID); err != nil {
-		t.Fatalf("write the anchored comment: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into comments (artifact_id, author, body, reply_to)
-		values ($1::uuid, '{"kind":"session","id":"ses_backfill_twice"}', 'a reply by a session', $2::uuid)
-	`, document.artifactID, owned); err != nil {
-		t.Fatalf("write the reply: %v", err)
-	}
 	if _, err := database.Pool.Exec(ctx, `update issues set route = 'role:backfill-twice' where key = 'CORE-1'`); err != nil {
 		t.Fatalf("route the issue to a role: %v", err)
 	}
@@ -115,13 +90,13 @@ func TestASecondBackfillWritesNothingOverMarkedRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backfill the store: %v", err)
 	}
-	for _, kind := range []string{refs.BlockNodeKind, "block_ref", graphstore.KindComment, graphstore.KindRole} {
+	for _, kind := range []string{refs.BlockNodeKind, "block_ref", graphstore.KindRole} {
 		if done := reportedKind(t, first, kind); done.Rows == 0 || !done.Complete {
 			t.Fatalf("the first run reports %#v for %s, want rows written and none remaining: the corpus holds no row of it to run over again", done, kind)
 		}
 	}
 	before := takeMarkedSnapshot(t, database)
-	for _, table := range []string{"document_blocks", "block_refs", "comments"} {
+	for _, table := range []string{"document_blocks", "block_refs"} {
 		if before.marked[table] == 0 {
 			t.Fatalf("the first run marked no row of %s, so a second run over it would prove nothing: %v", table, before.marked)
 		}

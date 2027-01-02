@@ -15,7 +15,7 @@ import (
 // The census backfill's analyze of the columns its walks read their rows by (analyzeWalkedColumns)
 // runs under walkedColumnsAnalysisTimeout, the migration runner's bound, rather than the role's
 // default statement_timeout, and leaves its session at that default. The role's sessions start at
-// storetest.LockWaitRoleDefault, and a transaction of the test's own holds comments, the last
+// storetest.LockWaitRoleDefault, and a transaction of the test's own holds block_refs, the last
 // table the analyze reads, in share update exclusive mode, which the analyze's own lock waits
 // behind, until storetest.LockWaitPastTheDefault after the analyze's backend queued. The control
 // sends walkedColumnsAnalysis on the same session with no bound of its own while the same hold
@@ -43,14 +43,14 @@ func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 		t.Helper()
 		holder, err := database.Pool.Begin(ctx)
 		if err != nil {
-			t.Fatalf("begin the transaction that holds comments: %v", err)
+			t.Fatalf("begin the transaction that holds block_refs: %v", err)
 		}
 		defer func() { _ = holder.Rollback(context.Background()) }()
 		if _, err := holder.Exec(ctx, `set local statement_timeout = 0`); err != nil {
 			t.Fatalf("lift the holder's statement_timeout: %v", err)
 		}
-		if _, err := holder.Exec(ctx, `lock table comments in share update exclusive mode`); err != nil {
-			t.Fatalf("hold comments: %v", err)
+		if _, err := holder.Exec(ctx, `lock table block_refs in share update exclusive mode`); err != nil {
+			t.Fatalf("hold block_refs: %v", err)
 		}
 		answered := make(chan error, 1)
 		go func() { answered <- call() }()
@@ -58,13 +58,13 @@ func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 			if mayEndFirst {
 				return early
 			}
-			t.Fatalf("%s answered %v before it queued behind the hold on comments", what, early)
+			t.Fatalf("%s answered %v before it queued behind the hold on block_refs", what, early)
 		}
 		storetest.HoldPastTheDefault(t)
 		if err := holder.Rollback(ctx); err != nil {
-			t.Fatalf("let comments go: %v", err)
+			t.Fatalf("let block_refs go: %v", err)
 		}
-		return testwait.Receive(t, what+" to answer once comments was let go", answered)
+		return testwait.Receive(t, what+" to answer once block_refs was let go", answered)
 	}
 
 	control := behindAHold("the analyze with no bound of its own", true, func() error {

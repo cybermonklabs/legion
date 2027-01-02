@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -59,8 +58,7 @@ func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule 
 		return backfillBlocks(ctx, database, rule)
 	}
 	for _, write := range []func(context.Context, *store.Store) (KindBackfill, error){
-		blocks, backfillBlockRefs, backfillComments, backfillRuns, backfillRunFrames, backfillGoneRuns,
-		backfillEndedPreventions, backfillRoles, backfillSessions,
+		blocks, backfillBlockRefs, backfillGoneRuns, backfillEndedPreventions, backfillRoles, backfillSessions,
 	} {
 		done, err := write(ctx, database)
 		if err != nil {
@@ -139,10 +137,6 @@ func recordBackfillHorizon(ctx context.Context, database *store.Store, rule int)
 	}
 }
 
-const runOwed = `
-		from going_requests r
-		where not exists (select 1 from graph_nodes n where n.kind = '` + graphstore.KindInteraction + `' and n.id = r.id::text)`
-
 var runRowless = `
 		from graph_nodes n
 		where ` + graphstore.RowlessRunSQL
@@ -167,123 +161,6 @@ func owedBatches(ctx context.Context, database *store.Store, read, what, after s
 		}
 		after = owed[len(owed)-1]
 	}
-}
-
-func backfillRuns(ctx context.Context, database *store.Store) (KindBackfill, error) {
-	done := KindBackfill{Kind: graphstore.KindInteraction}
-	err := owedBatches(ctx, database, owedRunsRead, "the runs the store holds no node of", uuid.Nil.String(), func(owed []string) error {
-		for _, id := range owed {
-			written, err := writeOwedRun(ctx, database, id)
-			if err != nil {
-				return err
-			}
-			if written.Nodes > 0 {
-				done.Rows++
-				done.Nodes += written.Nodes
-				done.Tuples += written.Tuples
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return done, err
-	}
-	if err := database.Pool.QueryRow(ctx, `select count(*)`+runOwed).Scan(&done.Remaining); err != nil {
-		return done, fmt.Errorf("count the runs the store holds no node of: %w", err)
-	}
-	done.Complete = done.Remaining == 0
-	return done, nil
-}
-
-const owedRunsRead = `
-		select r.id::text` + runOwed + ` and r.id > $1::uuid
-		order by r.id
-		limit $2`
-
-func writeOwedRun(ctx context.Context, database *store.Store, id string) (graphstore.RunWritten, error) {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return graphstore.RunWritten{}, fmt.Errorf("begin the node of run %s: %w", id, err)
-	}
-	defer tx.Rollback(ctx)
-	written, err := graphstore.WriteRun(ctx, tx, id)
-	if err != nil {
-		return graphstore.RunWritten{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return graphstore.RunWritten{}, fmt.Errorf("commit the node of run %s: %w", id, err)
-	}
-	return written, nil
-}
-
-func backfillRunFrames(ctx context.Context, database *store.Store) (KindBackfill, error) {
-	done := KindBackfill{Kind: graphstore.AttributeFrame}
-	err := owedBatches(ctx, database, owedFrameRunsRead, "the runs holding a frame the store holds no value of", uuid.Nil.String(),
-		func(owed []string) error {
-			for _, run := range owed {
-				frames, written, err := writeRunFrames(ctx, database, run)
-				if err != nil {
-					return err
-				}
-				done.Rows += frames
-				done.Tuples += frames + written.Tuples
-				done.Nodes += written.Nodes
-			}
-			return nil
-		})
-	if err != nil {
-		return done, err
-	}
-	var left int64
-	if err := database.Pool.QueryRow(ctx, `select count(*) from going_events e where not `+graphstore.FrameHeldSQL).Scan(&left); err != nil {
-		return done, fmt.Errorf("count the frames the store holds no value of: %w", err)
-	}
-	done.Remaining = left
-	done.Complete = left == 0
-	return done, nil
-}
-
-const owedFrameRunsRead = `
-		select e.request_id::text from going_events e
-		where e.request_id > $1::uuid and not ` + graphstore.FrameHeldSQL + `
-		group by e.request_id
-		order by e.request_id
-		limit $2`
-
-func writeRunFrames(ctx context.Context, database *store.Store, run string) (int64, graphstore.RunWritten, error) {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return 0, graphstore.RunWritten{}, fmt.Errorf("begin the frames of run %s: %w", run, err)
-	}
-	defer tx.Rollback(ctx)
-	locked, err := graphstore.LockInteraction(ctx, tx, run)
-	if err != nil {
-		return 0, graphstore.RunWritten{}, err
-	}
-	if !locked {
-		written, err := graphstore.WriteRun(ctx, tx, run)
-		if err != nil {
-			return 0, graphstore.RunWritten{}, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return 0, graphstore.RunWritten{}, fmt.Errorf("commit the node of run %s: %w", run, err)
-		}
-		return 0, written, nil
-	}
-	frames, err := graphstore.ReadRunFrames(ctx, tx, run, true)
-	if err != nil {
-		return 0, graphstore.RunWritten{}, err
-	}
-	if len(frames) == 0 {
-		return 0, graphstore.RunWritten{}, nil
-	}
-	if err := graphstore.Write(ctx, tx, nil, frames); err != nil {
-		return 0, graphstore.RunWritten{}, fmt.Errorf("state the frames of run %s: %w", run, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, graphstore.RunWritten{}, fmt.Errorf("commit the frames of run %s: %w", run, err)
-	}
-	return int64(len(frames)), graphstore.RunWritten{}, nil
 }
 
 func backfillGoneRuns(ctx context.Context, database *store.Store) (KindBackfill, error) {
@@ -410,7 +287,7 @@ func writeEndedPreventions(ctx context.Context, database *store.Store, documents
 	return int64(len(retracted)), nil
 }
 
-const walkedColumnsAnalysis = `analyze document_blocks (node_kind), block_refs (node_kind), comments (node_kind)`
+const walkedColumnsAnalysis = `analyze document_blocks (node_kind), block_refs (node_kind)`
 
 const walkedColumnsAnalysisTimeout = pgmigrate.MigrationStatementTimeout
 
@@ -429,11 +306,8 @@ func analyzeWalkedColumns(ctx context.Context, database *store.Store) error {
 
 var BackfillIndexes = []string{
 	"events_artifact_version_number",
-	"events_comment_created_id",
 	"document_blocks_naming_no_node",
 	"block_refs_naming_no_node",
-	"events_message_state",
-	"comments_naming_no_node",
 }
 
 const backfillIndexesNotUsable = `

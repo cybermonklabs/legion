@@ -20,8 +20,6 @@ import (
 // prints a million in its count and twenty rows to start from.
 const reportedDifferences = 20
 
-const movedClass = `(c.node_kind is null and c.moved)`
-
 // projection is one kind of the store held against what projects it.
 //
 // rows is a select of (row_label, node_kind, node_address, digest): one row per projection row,
@@ -78,18 +76,6 @@ type projection struct {
 	// excludes those addresses from both comparisons, so a row no store entry answers by design
 	// is no difference.
 	pastBound string
-	// unmarked counts the rows of the kind's table that name no node and are no difference: an
-	// asks row a process of an earlier release wrote, which no arm of graph_edges answers. It is
-	// a full `select count(*)` of the rows of the kind's own population - an ask's anchor counts
-	// the unmarked asks that name a document to anchor to - so a kind whose every row is unmarked
-	// is no empty kind (KindReport.Empty).
-	// The row side reads marked rows alone, and the census reports the count as a class of its
-	// own. Empty for a kind whose row names no node only by a defect.
-	unmarked string
-	// moved counts the rows of the kind's table that are in the class of moved rows (movedClass),
-	// which its row side leaves out: a full `select count(*)`, reported as a class of its own and
-	// no difference. Empty for a kind whose table holds no comment.
-	moved string
 	// owed is a predicate over node.id, a present node of the kind (for a kind held triple by
 	// triple, the node holding the tuple), that holds where the node's row is owed by a writer
 	// that has not run yet rather than missing: such a node is no node-side difference. Empty for
@@ -101,16 +87,17 @@ type projection struct {
 	// row-side difference. Empty for a kind every writer of whose rows deletes a row in the write
 	// that ends its node.
 	rowOwed string
-	// emptyAgrees says a kind that holds no row, no present node and no unmarked row is no refusal:
+	// emptyAgrees says a kind that holds no row and no present node is no refusal:
 	// one of the tie kinds, a decision's, a reading's and an ask's, which a deployment holds none
 	// of until an agent writes a decision or an ask names a document. Every other kind is one every
 	// store holds rows of, and checking none of it refuses.
 	emptyAgrees bool
 	// mayBeEmpty says a deployment can hold no row of this kind - no run of the command bar, no
 	// lens - so a census that checked zero rows of it proves nothing of it and refuses nothing for
-	// it either (Unpopulated leaves it out). The visibility and state kinds of a run, a lens,
-	// a finding, a risk, a constraint and a lens kind, and the visibility and project kind of a document's blocks are such kinds. Where the last read zero rows and
-	// leftOut finds a node, blocks stand and none found its document, so the census refuses it.
+	// it either (Unpopulated leaves it out). The visibility and state kinds of a run, a lens, a
+	// finding, a risk, a constraint and a lens kind, and the visibility and project kind of a
+	// document's blocks are such kinds. Where the last read zero rows and leftOut finds a node,
+	// blocks stand and none found its document, so the census refuses it.
 	mayBeEmpty bool
 	leftOut    string
 }
@@ -132,15 +119,7 @@ type KindReport struct {
 	// PastBound is how many addresses this kind's row side named that are past the store's bound,
 	// each a class of its own and no difference (projection.pastBound).
 	PastBound int64
-	// CountsUnmarked says the kind holds its table's rows that name no node as a class of their
-	// own, and Unmarked is how many there are, none of them a difference (projection.unmarked).
-	CountsUnmarked bool
-	Unmarked       int64
-	// CountsMoved says the kind holds its table's rows of the class of moved rows apart, and Moved
-	// is how many there are, none of them a difference (projection.moved).
-	CountsMoved bool
-	Moved       int64
-	// EmptyAgrees says a kind that read no row, no present node and no unmarked row is no refusal
+	// EmptyAgrees says a kind that read no row and no present node is no refusal
 	// (projection.emptyAgrees).
 	EmptyAgrees bool
 	// MayBeEmpty is the kind's projection.mayBeEmpty, unless its rows left every node of it out
@@ -148,10 +127,8 @@ type KindReport struct {
 	MayBeEmpty bool
 }
 
-// Empty reports whether the kind read no row, no present node and no unmarked row, and so holds
-// nothing to compare. A table whose rows all name no node yet holds rows still: they are the
-// earlier release's, which the census cannot hold to a node until the backfill marks them.
-func (k KindReport) Empty() bool { return k.Rows == 0 && k.Nodes == 0 && k.Unmarked == 0 }
+// Empty reports whether the kind read no row and no present node, and so holds nothing to compare.
+func (k KindReport) Empty() bool { return k.Rows == 0 && k.Nodes == 0 }
 
 // Difference is one disagreement: why it is one, and the row or node it was found at.
 type Difference struct{ Cause, At string }
@@ -235,7 +212,7 @@ func (r *StoreReport) Differences() int64 {
 }
 
 // Unpopulated is every kind the census checked no row of, in the order it read them, but a kind
-// that may be empty (KindReport.EmptyAgrees) and is: no row, no present node and no unmarked row;
+// that may be empty (KindReport.EmptyAgrees) and is: no row and no present node;
 // and but a kind a deployment may hold none of (KindReport.MayBeEmpty).
 func (r *StoreReport) Unpopulated() []string {
 	var empty []string
@@ -251,11 +228,9 @@ func (r *StoreReport) Unpopulated() []string {
 // rows of every kind it covers and found no difference in either direction (R19), and where every
 // far end of a kind no table projects resolves. A total over the kinds is no such proof: two
 // empty sides of one kind agree, and one kind's rows say nothing about another's, so a census
-// whose comments carried every row would pass while it proved nothing of the blocks, the roles or
-// the sessions. One of the tie kinds is one exception: no row, no node and no
-// unmarked row of it is a store nothing of that kind was written to yet, and is no refusal
-// (projection.emptyAgrees). A table of the earlier release whose rows no backfill has marked yet
-// is not that store: its kind checked no row while rows stand, and it refuses. A kind a
+// whose blocks carried every row would pass while it proved nothing of the roles or the sessions.
+// One of the tie kinds is one exception: no row and no node of it is a store nothing of that kind
+// was written to yet, and is no refusal (projection.emptyAgrees). A kind a
 // deployment may hold none of - the visibility and state of a run, a lens, a finding, a risk, a
 // constraint and a lens kind, and the visibility and project of a document's blocks - is the other: it
 // refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
@@ -553,28 +528,20 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx) ([]KindReport, error) {
 // own, so each is planned and streamed exactly as before.
 func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (KindReport, error) {
 	kind := KindReport{Kind: held.name, NodeKind: held.nodeKind, Table: held.table, Note: held.note,
-		Triples: held.tuples != "", CountsUnmarked: held.unmarked != "", CountsMoved: held.moved != "",
-		EmptyAgrees: held.emptyAgrees, MayBeEmpty: held.mayBeEmpty}
+		Triples: held.tuples != "", EmptyAgrees: held.emptyAgrees,
+		MayBeEmpty: held.mayBeEmpty}
 	read := sidesOf(held)
-	pastBound, unmarked, moved := held.pastBound, held.unmarked, held.moved
+	pastBound := held.pastBound
 	if pastBound == "" {
 		pastBound = "select 0"
-	}
-	if unmarked == "" {
-		unmarked = "select 0"
-	}
-	if moved == "" {
-		moved = "select 0"
 	}
 	if err := tx.QueryRow(ctx, `select
 		(select count(*) from (`+held.rows+`) rows_read),
 		(select count(*) from (`+read.nodes+`) nodes_read),
 		(select count(*) from (`+read.rowsFound+`) rows_found),
 		(select count(*) from (`+read.nodesFound+`) nodes_found),
-		(`+pastBound+`),
-		(`+unmarked+`),
-		(`+moved+`)`, args...,
-	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound, &kind.Unmarked, &kind.Moved); err != nil {
+		(`+pastBound+`)`, args...,
+	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound); err != nil {
 		return KindReport{}, fmt.Errorf("census of %s: %w", held.name, err)
 	}
 	if kind.Rows == 0 && held.leftOut != "" {
@@ -781,14 +748,6 @@ func (r *StoreReport) Write(w io.Writer) {
 			side, pgmigrate.Thousands(kind.RowDifferences), side, pgmigrate.Thousands(kind.NodeDifferences),
 			pgmigrate.Thousands(kind.PastBound))
 		fmt.Fprintf(w, "census: store kind=%s checks %s\n", kind.Kind, kind.Note)
-		if kind.CountsUnmarked {
-			fmt.Fprintf(w, "census: store kind=%s unmarked_rows=%s (rows a writer of the release before wrote, which name no node yet, so graph_edges answers none of them)\n",
-				kind.Kind, pgmigrate.Thousands(kind.Unmarked))
-		}
-		if kind.CountsMoved {
-			fmt.Fprintf(w, "census: store kind=%s moved_rows=%s (moved posts' rows, which name no node until release 1's comment pass states it; no difference)\n",
-				kind.Kind, pgmigrate.Thousands(kind.Moved))
-		}
 		switch {
 		case kind.EmptyAgrees && kind.Empty():
 			fmt.Fprintf(w, "census: store kind=%s holds no row and no %s: nothing of it is written yet, which is no refusal\n", kind.Kind, side)

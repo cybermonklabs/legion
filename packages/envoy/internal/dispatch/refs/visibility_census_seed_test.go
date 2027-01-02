@@ -2,11 +2,11 @@ package refs_test
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -44,18 +44,15 @@ func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *sto
 func seedRun(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		var id string
-		if err := tx.QueryRow(ctx, `
-			insert into going_requests (author, project, words, created_at, ends_at)
-			values ('{"kind":"user","id":"alice"}', 'CENSUS', 'What did the census ask?', now(), now() + interval '30 seconds')
-			returning id::text
-		`).Scan(&id); err != nil {
+		at := time.Now().UTC().Truncate(time.Microsecond)
+		run := graphstore.Interaction{ID: uuid.NewString(), Author: model.Actor{Kind: "user", ID: "alice"}, Project: "CENSUS",
+			Words: "What did the census ask?", At: at, EndsAt: at.Add(30 * time.Second)}
+		nodes, tuples := graphstore.InteractionFacts(run)
+		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 			return err
 		}
-		written, err := graphstore.WriteRun(ctx, tx, id)
-		if err == nil && !written.Held {
-			err = fmt.Errorf("the record holds no run %s", id)
-		}
+		_, err := tx.Exec(ctx, `insert into going_requests (id, author, project) select id::uuid, made_by, 'CENSUS' from graph_nodes where kind = $1 and id = $2`,
+			graphstore.KindInteraction, run.ID)
 		return err
 	}); err != nil {
 		t.Fatalf("record a run of the command bar with its node: %v", err)
