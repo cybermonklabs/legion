@@ -31,7 +31,7 @@ interface Entry {
 }
 
 /** A read that a stopped server may refuse for a time. */
-const steady = <T>(what: string, read: () => Promise<T>, ms = 90_000): Promise<T> => {
+export const steady = <T>(what: string, read: () => Promise<T>, ms = 90_000): Promise<T> => {
   let last: unknown;
   return until(what, () => read().then((value) => ({ value }), (error: unknown) => void (last = error)), ms, () => String(last).slice(0, 400)).then(
     ({ value }) => value,
@@ -42,7 +42,7 @@ const steady = <T>(what: string, read: () => Promise<T>, ms = 90_000): Promise<T
 };
 
 /** Every message of this case that a stream holds from a place on, in the order of the stream. */
-async function entriesOf({ streams }: StreamsOfTheRig, stream: string, from: number, pattern: RegExp, prefix: string): Promise<readonly Entry[]> {
+export async function entriesOf({ streams }: StreamsOfTheRig, stream: string, from: number, pattern: RegExp, prefix: string): Promise<readonly Entry[]> {
   const { state } = await steady(`the state of ${stream}`, () => streams.info(stream));
   const found: Entry[] = [];
   for (let seq = from; seq <= state.last_seq; seq += 1) {
@@ -60,7 +60,7 @@ async function entriesOf({ streams }: StreamsOfTheRig, stream: string, from: num
 }
 
 /** Those that come after one with a higher place, each with the place that had come before it. */
-function lateIn(order: readonly string[], placeOf: ReadonlyMap<string, number>): readonly Json[] {
+export function lateIn(order: readonly string[], placeOf: ReadonlyMap<string, number>): readonly Json[] {
   let newest = 0;
   const late: Json[] = [];
   for (const words of new Set(order)) {

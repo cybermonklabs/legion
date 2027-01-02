@@ -8,6 +8,7 @@ import { goesBackOnTheRelay } from "./host-records-native-back-on-the-relay";
 import { clearsAfterASecondProgram, clearsTwice, deletesOnNative, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
 import { losesItsRecord } from "./host-records-native-lost-record";
+import { type Compaction, keepsItsOrderAtACompaction } from "./host-records-native-compaction-order";
 import { keepsItsOrderAtARefusal, type SaveRefusal } from "./host-records-native-refusal";
 import { keepsItsOrder } from "./host-records-native-server-stops";
 import { clearsInPlace, printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
@@ -241,6 +242,45 @@ export const piQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios:
 export const piWorksAtTheStoreLoss = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => losesMailboxes(session, "works"));
 export const piIsStoppedAtTheStoreLoss = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => losesMailboxes(session, "is stopped"));
 export const piNeverSeesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), neverSeesAProject);
+/** Well over the limit together with what the program itself always sends, and well under it without. */
+const COMPACTS_AT_TOKENS = 80_000;
+const FILLS_THE_CONVERSATION = "An earlier turn says this. ".repeat(9_000);
+const COMPACTS_BY_ITSELF = `compaction:\n  methodOrder:\n    - soft\n  keepRecentTokens: 1\n  thresholdTokens: ${COMPACTS_AT_TOKENS}\n`;
+const SUMMARY_REQUEST = "<conversation>";
+export const piKeepsItsOrderAtACompaction = (path: "native" | "relay") => (scenarios: PiScenarios, dir: string): Promise<void> => {
+  const opened = piNative(scenarios, dir, UNHURRIED);
+  const { host } = opened;
+  const { door, model } = scenarios;
+  host.files["agent/config.yml"] = COMPACTS_BY_ITSELF;
+  const asksForASummary = (request: Json): boolean => text(request.input.messages.findLast((message: Json) => message.role === "user")?.content).includes(SUMMARY_REQUEST);
+  const begins = async (round: string): Promise<Compaction> => {
+    const words = marker(`too-long-${round}`);
+    model.hold(words);
+    try {
+      await host.prompt(`${words} ${FILLS_THE_CONVERSATION}`);
+      await until("the agent to be in the long turn", () => (door.requests(words).length > 0 ? true : undefined), TURN_MS);
+      // The turn goes on, and the summary that the program asks for at its end is held in its place.
+      model.release(words);
+      model.hold(words);
+      await until("the program to ask for a summary", () => (door.requests(words).some(asksForASummary) ? true : undefined), ENDS_MS);
+    } catch (error) {
+      model.release(words);
+      throw new Refusal(`No compaction began by itself: ${String(error).slice(0, 600)}`);
+    }
+    return { goesOn: () => model.release(words) };
+  };
+  return savesItsLog(opened, (session) =>
+    keepsItsOrderAtACompaction(session, path, {
+      begins,
+      ended: async () => piEntries(await host.journal()).filter((entry) => entry.type === "compaction").map((entry) => Date.parse(entry.timestamp)),
+      read: (words) => door.requests(words).filter((request) => !asksForASummary(request)).map((request) => JSON.stringify(request.input.messages)),
+      rests: async () => {
+        const { streaming, settled, queued } = await host.state();
+        return streaming === false && settled === true && queued === 0;
+      },
+    })
+  );
+};
 export const piKeepsItsOrder = (path: "native" | "relay", store: "mailboxes" | "log") => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => keepsItsOrder(session, path, store));
 /** PostgreSQL refuses each write into the session's own conversation that brings the words, until the answer's `end`. */
 async function refusesASave(host: PiHost, words: string): Promise<SaveRefusal> {
