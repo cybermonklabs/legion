@@ -45,7 +45,7 @@ func requestPoolFaults(routes []core.ApiRoute, listed []string) []string {
 		name := route.Method + " " + route.Pattern
 		file := waits[name]
 		delete(waits, name)
-		switch answersLimited := slices.Contains([]routing.SightClass{routing.SightPath, routing.SightFiltered, routing.SightOwn, routing.SightProjectSettings}, route.Sight); {
+		switch answersLimited := slices.Contains([]routing.SightClass{routing.SightPath, routing.SightFiltered, routing.SightOwn, routing.SightProjectSettings, routing.SightOwner}, route.Sight); {
 		case route.OnRequestPool && route.FullMembersOnly:
 			fault(name, "sets OnRequestPool and FullMembersOnly: a route that refuses every limited member stays where it is until it loses the mark")
 		case route.OnRequestPool && usecases.KeyedMethodForTest(route):
@@ -102,6 +102,7 @@ func TestTheRequestPoolListRefusesEachFault(t *testing.T) {
 		{"a filtered route without a file", route(http.MethodGet, routing.SightFiltered, nil), false, "set OnRequestPool in its declaration"},
 		{"a caller's own rows without a file", route(http.MethodGet, routing.SightOwn, nil), false, "set OnRequestPool in its declaration"},
 		{"a project's settings without a file", route(http.MethodGet, routing.SightProjectSettings, nil), false, "set OnRequestPool in its declaration"},
+		{"an owner that the request names without a file", route(http.MethodGet, routing.SightOwner, nil), false, "set OnRequestPool in its declaration"},
 		{"a write with a key without a file", route(http.MethodPost, routing.SightPath, nil), false, "add the empty file"},
 		{"a write without a key and without a file", route(http.MethodPost, routing.SightPath, func(route *core.ApiRoute) { route.NoRequestKey = true }), false, "set OnRequestPool in its declaration"},
 		{"moved, with its file", route(http.MethodGet, routing.SightPath, moved), true, "has a file: delete"},
