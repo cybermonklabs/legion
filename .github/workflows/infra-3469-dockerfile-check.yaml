@@ -1,0 +1,88 @@
+# Scratch check for INFRA-3469 #dispatchd-dir (cybermonklabs/legion#18462); never merged. It runs the release
+# Dockerfile of 558a1ae4709221df77682f3828b643c9a0bbecef as the release does (the image job of release.yaml, both architectures), and runs the
+# image's envoy-dispatch against Postgres to read /api/v2/openapi. It publishes nothing.
+name: "INFRA-3469 scratch: release Dockerfile build and run (558a1ae47092)"
+on:
+  push:
+    branches: ["tmp/INFRA-3469-dockerfile-check-*"]
+permissions: {}
+jobs:
+  release_image:
+    uses: ./.github/workflows/release-envoy-image.yaml
+    permissions:
+      contents: read
+    with:
+      commit: "558a1ae4709221df77682f3828b643c9a0bbecef"
+      name: Listener binary and image
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: docker.io/pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: check
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 60
+    env:
+      HEAD_SHA: "558a1ae4709221df77682f3828b643c9a0bbecef"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Build the release Dockerfile
+        run: |
+          [[ $(git rev-parse HEAD) == "$HEAD_SHA" ]]
+          docker build --progress=plain --build-arg "LEGION_COMMIT=$HEAD_SHA" --file packages/envoy/docker/Dockerfile --tag dispatchd-check .
+      - name: Run the image's envoy-dispatch and read /api/v2/openapi
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          id=$(docker create dispatchd-check /usr/local/bin/envoy-dispatch)
+          docker cp "$id:/usr/local/bin/envoy-dispatch" out/envoy-dispatch
+          docker rm "$id" >/dev/null
+          go version -m out/envoy-dispatch > out/go-build.txt
+          installed=$(awk '$1 == "path" { print $2 }' out/go-build.txt)
+          echo "IMAGE_SERVER executable=/usr/local/bin/envoy-dispatch package=$installed"
+          [[ $installed == github.com/sjawhar/envoy/cmd/dispatchd ]]
+          docker image inspect --format '{{.Id}} {{json .Config.Entrypoint}}' dispatchd-check
+          docker run -d --init --name server --network host --entrypoint /usr/local/bin/envoy-dispatch \
+            -e DATABASE_URL='postgres://postgres:check@127.0.0.1:5432/postgres?sslmode=disable' \
+            -e DISPATCH_PORT=18766 -e DISPATCH_LISTEN_HOST=127.0.0.1 -e DISPATCH_NATS_DISABLED=1 \
+            -e DISPATCH_DEV_SIGNIN=1 -e DISPATCH_IDENTITY=cookie -e DISPATCH_AGENT_TOKEN=test-token \
+            -e DISPATCH_SERVER_URL=http://127.0.0.1:18766 dispatchd-check
+          url=http://127.0.0.1:18766/api/v2/openapi
+          code=000
+          for _ in $(seq 1 180); do
+            code=$(curl -s --max-time 2 --output out/openapi.raw.json --write-out '%{http_code}' "$url") || code=000
+            [[ $code != 200 ]] || break
+            [[ $(docker inspect -f '{{.State.Running}}' server) == true ]] || break
+            sleep 1
+          done
+          docker logs server > out/server.log 2>&1 || true
+          echo "GET /api/v2/openapi status=$code"
+          if [[ $code != 200 ]]; then tail -n 60 out/server.log; exit 1; fi
+          jq -e '(.openapi | startswith("3.1")) and (.paths|length>0) and (.components.schemas|length>0)' out/openapi.raw.json >/dev/null
+          jq -cS . out/openapi.raw.json > out/openapi.sorted.json
+          jq -c '{openapi, paths:(.paths|length), schemas:(.components.schemas|length)}' out/openapi.raw.json
+          sha256sum out/openapi.raw.json out/openapi.sorted.json
+          rc=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$url-infra-3469-control")
+          echo "CONTROL GET /api/v2/openapi-infra-3469-control status=$rc"
+          [[ $rc == 404 ]]
+          docker rm -f server >/dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dispatchd-check-openapi
+          path: out/
+          if-no-files-found: warn
