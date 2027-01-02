@@ -93,6 +93,33 @@ const TEXTS: Record<string, readonly string[]> = {
     "- a \\| b\n  | --- | - |\n  | - | - |",
     "1. a | b\n   \\--- | -\n   | - | - |",
   ],
+  "backslash-before-letter": [
+    "\\a*_*",
+    "\\a**_**",
+    "\\\\\\a*_*",
+    "\\a*_*\\b*_*",
+    "# \\a*_*",
+    "| \\a*_* |\n| - |",
+    "- \\a*_*",
+  ],
+  "character-of-two-units": [
+    "😀*_*",
+    "*_*😀",
+    "a😀**_**b",
+    "# 😀*_*",
+    "| 😀*_* |\n| - |",
+    "\\😀*_*",
+    "🐁 \\a*_* 🐁*_*",
+  ],
+  "carriage-return": ["a&#13;", "&#13;a", "&#13;", "# a&#13;", "- a\n\n  b&#13;", "<a@b.c>&#13;"],
+  "byte-order-mark": [
+    "&#xFEFF;a",
+    "&#xFEFF;# a",
+    "&#xFEFF;**a**",
+    "&#xFEFF;",
+    "&#xFEFF;&#xFEFF;a",
+    "&#xFEFF;- a",
+  ],
   "footnote-body-line": [
     "- [^a]:\n      b",
     "1. [^a]:\n       b",
@@ -108,6 +135,22 @@ for (const [cause, texts] of Object.entries(TEXTS)) {
     for (const text of texts) await expectReadsBack(engine.parseMarkdown(text));
   });
 }
+
+test("carriage-return: one inside words or a title is written as its code", async () => {
+  for (const text of [
+    "a&#13;b",
+    "# a&#13;b",
+    "**a&#13;b**",
+    "b&#13;**c**",
+    "[a&#13;b](u)",
+    "![a&#13;b](u)",
+    '[a](u "b&#13;c")',
+  ]) {
+    const doc = engine.parseMarkdown(text);
+    await expectReadsBack(doc);
+    expect(engine.serializeMarkdown(doc)).not.toContain("\r");
+  }
+});
 
 test("code-span-break: a paragraph keeps each character, beside code over two lines too", async () => {
   const halves = Array.from({ length: 1024 }, (_, low) => String.fromCodePoint(0x1f400 + low));

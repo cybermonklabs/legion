@@ -1,6 +1,7 @@
 import type { defaultHandlers, Handle, State } from "mdast-util-to-markdown";
 import { autolinkHandlers } from "./autolink-address.js";
 import { codeSpanHandlers } from "./code-span-breaks.js";
+import { codedNeighbourHandlers, withCodedNeighboursSettled } from "./coded-neighbours.js";
 import { directiveLikeLineHandlers } from "./directive-like-lines.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
@@ -15,7 +16,7 @@ type Root = Parameters<typeof defaultHandlers.root>[0];
 type Attention = "strong" | "emphasis";
 
 const plainText: Handle = (node, _parent, state, info) =>
-  /\s$/.test(node.value) && !/[*_\\]/.test(node.value)
+  /\s$/.test(node.value) && !/[*_\\\r]/.test(node.value)
     ? node.value
     : state.safe(node.value, info);
 
@@ -70,7 +71,7 @@ const rootHandler: Handle = (node: Root, parent, state, info) => {
   const document = withoutEmptyTexts(node);
   noteFootnoteReferences(document, state);
   noteFootnotes(document, state, info);
-  return hardBreakHandlers.root(document, parent, state, info);
+  return hardBreakHandlers.root(document, parent, state, info).replace(/^\uFEFF/, "&#xFEFF;");
 };
 
 export const markdownWriterSettings = {
@@ -79,12 +80,16 @@ export const markdownWriterSettings = {
     dispatchMark: dispatchMarkHandler,
     ...hardBreakHandlers,
     ...autolinkHandlers,
+    ...codedNeighbourHandlers,
     ...codeSpanHandlers,
     ...footnoteHandlers,
     ...tableHandlers,
     root: rootHandler,
-    paragraph: plainWhereItReadsAlike(codeSpanHandlers.paragraph),
-    heading: plainWhereItReadsAlike(directiveLikeLineHandlers.heading),
+    paragraph: plainWhereItReadsAlike(withCodedNeighboursSettled(codeSpanHandlers.paragraph)),
+    heading: plainWhereItReadsAlike(withCodedNeighboursSettled(directiveLikeLineHandlers.heading)),
   },
   join: [nonInterruptingSublistJoin],
+  unsafe: [
+    { character: "\r", inConstruct: "phrasing" as const, notInConstruct: "reference" as const },
+  ],
 };
