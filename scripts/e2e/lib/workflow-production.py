@@ -16,6 +16,8 @@ WORK_TASK_KEY = re.compile(r"(?:default/)?[a-z0-9][a-z0-9-]{0,63}")
 PATH = re.compile(r"/[a-zA-Z0-9_./-]+")
 HUMAN_LOGIN = "workflow-person@example.test"
 MAX_RECEIPT_BYTES = 64 * 1024
+TEST_PERSON_SOURCE = "packages/dispatch/e2e/test-person"
+TEST_PERSON_FILES = ("start-issuer.sh", "enrol-person.sh", "driver.ts")
 CASES = (
     "unplanned_takeover", "planned_handover", "subset",
     "backlog_source", "backlog_executing_immediate", "backlog_executing_delayed",
@@ -178,7 +180,7 @@ def validate_fixtures(fixtures):
     require(verification["merge_event_id"] < verification["close_event_id"])
 
 
-def validated_receipt(path, ref, run_id):
+def validated_receipt(path, ref, test_person_ref, run_id):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as file:
         mode = os.fstat(file.fileno()).st_mode
@@ -187,7 +189,8 @@ def validated_receipt(path, ref, run_id):
     require(len(contents) <= MAX_RECEIPT_BYTES)
     receipt = json.loads(contents.decode("utf-8"), object_pairs_hook=unique_object)
     require(matches(receipt, {
-        "ref": ref, "run_id": run_id, "builds": dict.fromkeys(("legion", "dispatch", "dispatch_cli", "envoy"), ref),
+        "ref": ref, "test_person_ref": test_person_ref, "run_id": run_id,
+        "builds": dict.fromkeys(("legion", "dispatch", "dispatch_cli", "envoy"), ref),
         "isolated": True, "real_agent_runs": True, "release_verified": True,
         "fixtures": {name: {**COMMON, **CASE_SCHEMAS[name]} for name in CASES},
         "controls": dict.fromkeys(CONTROLS, True),
@@ -203,40 +206,70 @@ def input_path(value):
     return path
 
 
-def ref_on_main(ref):
-    root = Path(__file__).resolve().parents[3]
-    git = ["git", "-C", str(root)]
+def read_git(root, *args):
+    git = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root)]
     env = {
         "PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
     }
 
-    def read_git(*args):
-        return subprocess.check_output([*git, *args], env=env, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return subprocess.check_output([*git, *args], env=env, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+
+def ref_on_main(ref):
+    root = Path(__file__).resolve().parents[3]
     main = "refs/remotes/origin/main"
-    if read_git("rev-parse", "--verify", f"{main}^{{commit}}").strip() == ref.encode("ascii"):
+    if read_git(root, "rev-parse", "--verify", f"{main}^{{commit}}").strip() == ref.encode("ascii"):
         return True
-    if read_git("cat-file", "-t", ref).strip() != b"commit":
+    if read_git(root, "cat-file", "-t", ref).strip() != b"commit":
         return False
-    return ref.encode("ascii") in read_git("rev-list", "--first-parent", main).splitlines()
+    return ref.encode("ascii") in read_git(root, "rev-list", "--first-parent", main).splitlines()
+
+
+def verify_test_person_checkout(value, ref):
+    checkout = Path(value)
+    require(checkout.is_absolute())
+    checkout = checkout.resolve(strict=True)
+    require(read_git(checkout, "rev-parse", "--show-toplevel") == os.fsencode(checkout) + b"\n")
+    require(read_git(checkout, "rev-parse", "--verify", "HEAD^{commit}").strip() == ref.encode("ascii"))
+    read_git(checkout, "diff-index", "--cached", "--quiet", "--no-ext-diff", "--no-textconv",
+             "--ignore-submodules=none", ref, "--", TEST_PERSON_SOURCE)
+
+    required = {f"{TEST_PERSON_SOURCE}/{name}" for name in TEST_PERSON_FILES}
+    tree = read_git(checkout, "ls-tree", "-rz", "--full-tree", ref, "--", TEST_PERSON_SOURCE)
+    for entry in tree.split(b"\0")[:-1]:
+        metadata, name = entry.split(b"\t", 1)
+        mode, kind, blob = metadata.decode("ascii").split()
+        require(kind == "blob" and mode in ("100644", "100755"))
+        relative = os.fsdecode(name)
+        path = checkout / relative
+        require(path.resolve(strict=True) == path)
+        actual_mode = path.lstat().st_mode
+        require(stat.S_ISREG(actual_mode) and bool(actual_mode & stat.S_IXUSR) == (mode == "100755"))
+        require(path.read_bytes() == read_git(checkout, "cat-file", "blob", blob))
+        required.discard(relative)
+    require(not required)
+    return checkout
 
 
 def inputs(args):
-    ref, driver_path, capture_parent = args
-    require(REF.fullmatch(ref) is not None)
+    ref, driver_path, capture_parent, test_person_path, test_person_ref = args
+    require(REF.fullmatch(ref) is not None and REF.fullmatch(test_person_ref) is not None)
     driver = input_path(driver_path)
     parent = input_path(capture_parent)
     require(driver.is_file() and os.access(driver, os.X_OK) and parent.is_dir())
     require(ref_on_main(ref))
-    return ref, driver, parent
+    checkout = verify_test_person_checkout(test_person_path, test_person_ref)
+    return ref, driver, parent, checkout, test_person_ref
 
 
-def run_driver(driver, ref, run_id, directory, receipt_path):
+def run_driver(driver, ref, run_id, directory, receipt_path, checkout, test_person_ref):
     env = os.environ.copy()
     for name in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "BASH_XTRACEFD", "PS4"):
         env.pop(name, None)
     env["TMPDIR"] = str(directory)
+    env["WORKFLOW_PRODUCTION_TEST_PERSON_CHECKOUT"] = str(checkout)
+    env["WORKFLOW_PRODUCTION_TEST_PERSON_REF"] = test_person_ref
     command = [
         driver, "--ref", ref, "--run-id", run_id,
         "--evidence-dir", directory, "--receipt", receipt_path, "--human-login", HUMAN_LOGIN,
@@ -270,7 +303,7 @@ def failure(code, run_id=None):
 
 def main():
     try:
-        ref, driver, parent = inputs(sys.argv[1:])
+        ref, driver, parent, checkout, test_person_ref = inputs(sys.argv[1:])
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
         return failure(2)
 
@@ -283,13 +316,13 @@ def main():
         return failure(2)
     receipt_path = directory / "receipt.json"
     try:
-        if not run_driver(driver, ref, run_id, directory, receipt_path):
+        if not run_driver(driver, ref, run_id, directory, receipt_path, checkout, test_person_ref):
             return failure(3, run_id)
     except (OSError, KeyboardInterrupt):
         return failure(3, run_id)
 
     try:
-        receipt = validated_receipt(receipt_path, ref, run_id)
+        receipt = validated_receipt(receipt_path, ref, test_person_ref, run_id)
     except (ValueError, OSError, RecursionError):
         return failure(4, run_id)
     print(json.dumps({"ok": True, **receipt}, separators=(",", ":"), sort_keys=True))

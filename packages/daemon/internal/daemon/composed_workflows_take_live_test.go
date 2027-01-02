@@ -687,7 +687,7 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 	}
 	head := f.gitHome.Commit(t, "retained-work", map[string]string{"work.txt": "retained\n"}, "Retain existing work")
 	if separate {
-		stopped := f.home.setStatus(source.Key, "backlog")
+		stopped := premergeComposedBacklogMove(f.home, source.Key)
 		composedCapture(t, f.name+"-source-status-write.json", stopped)
 		write := f.home.newestEvent(source.Key, "issue.updated", func(event scratchEvent) bool {
 			return event.Seq == stopped.LastSeq

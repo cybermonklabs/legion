@@ -162,7 +162,7 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 		t.Fatalf("the executing issue was not in progress before the move: %+v", before)
 	}
 	if sourceOnly {
-		moved := f.home.setStatus(source.Key, "backlog")
+		moved := premergeComposedBacklogMove(f.home, source.Key)
 		if moved.Status != "backlog" || !sameComposedParent(moved.Parent, source.Parent) {
 			t.Fatal("the source-only move changed the wrong issue or its parent")
 		}
@@ -207,7 +207,7 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 		f.finish([]composedWorkerStart{prior.start, worker.start}, []report.Receipt{standing, receipt})
 		return
 	}
-	moved := f.other.setStatus(team.issue, "backlog")
+	moved := premergeComposedBacklogMove(f.other, team.issue)
 	if moved.Status != "backlog" {
 		t.Fatalf("the executing issue did not move to backlog: %+v", moved)
 	}

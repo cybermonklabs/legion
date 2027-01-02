@@ -5,17 +5,21 @@ import (
 	"testing"
 )
 
+const composedTestPersonLogin = "workflow-person@example.test"
+
+type composedBacklogMoveActor struct {
+	Kind   string          `json:"kind"`
+	ID     string          `json:"id"`
+	Proven bool            `json:"proven"`
+	Owner  json.RawMessage `json:"owner,omitempty"`
+	Act    json.RawMessage `json:"act,omitempty"`
+}
+
 type composedBacklogMoveEvent struct {
-	ID    int64  `json:"id"`
-	Seq   int64  `json:"seq"`
-	Type  string `json:"type"`
-	Actor struct {
-		Kind   string          `json:"kind"`
-		ID     string          `json:"id"`
-		Proven bool            `json:"proven"`
-		Owner  json.RawMessage `json:"owner"`
-		Act    json.RawMessage `json:"act"`
-	} `json:"actor"`
+	ID      int64                    `json:"id"`
+	Seq     int64                    `json:"seq"`
+	Type    string                   `json:"type"`
+	Actor   composedBacklogMoveActor `json:"actor"`
 	Payload struct {
 		Status string `json:"status"`
 	} `json:"payload"`
@@ -30,7 +34,7 @@ func (event composedBacklogMoveEvent) provesPersonMove(login string, beforeSeq, 
 
 func TestComposedBacklogMoveRequiresTheSignedInPerson(t *testing.T) {
 	t.Parallel()
-	const person = "workflow-person@example.test"
+	const person = composedTestPersonLogin
 	const actor = `{"kind":"user","id":"workflow-person@example.test","proven":true}`
 	for _, tc := range []struct {
 		name     string
@@ -43,6 +47,7 @@ func TestComposedBacklogMoveRequiresTheSignedInPerson(t *testing.T) {
 	}{
 		{"cookie person", "issue.updated", actor, "backlog", 41, 42, true},
 		{"trusted smoke header", "issue.updated", `{"kind":"user","id":"smoke","proven":true}`, "backlog", 41, 42, false},
+		{"issuer username", "issue.updated", `{"kind":"user","id":"testpool_workflow-person@example.test","proven":true}`, "backlog", 41, 42, false},
 		{"unproven person", "issue.updated", `{"kind":"user","id":"workflow-person@example.test"}`, "backlog", 41, 42, false},
 		{"session", "issue.updated", `{"kind":"session","id":"workflow-person@example.test","proven":true}`, "backlog", 41, 42, false},
 		{"delegated actor", "issue.updated", `{"kind":"user","id":"workflow-person@example.test","proven":true,"act":{}}`, "backlog", 41, 42, false},

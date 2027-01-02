@@ -18,7 +18,7 @@ def uid(number):
     return f"00000000-0000-4000-8000-{number:012x}"
 
 
-def fixture_receipt(ref):
+def fixture_receipt(ref, test_person_ref):
     names = (
         "unplanned_takeover", "planned_handover", "subset",
         "backlog_source", "backlog_executing_immediate", "backlog_executing_delayed",
@@ -86,24 +86,58 @@ def fixture_receipt(ref):
         "live_manager", "management_fence", "parent_approval", "access_bypass",
     )
     return {
-        "ref": ref, "run_id": "DRIVER_RUN_ID",
+        "ref": ref, "test_person_ref": test_person_ref, "run_id": "DRIVER_RUN_ID",
         "builds": dict.fromkeys(("legion", "dispatch", "dispatch_cli", "envoy"), ref),
         "isolated": True, "real_agent_runs": True, "release_verified": True,
         "fixtures": fixtures, "controls": dict.fromkeys(controls, True),
     }
 
 
-def main():
-    workspace = Path(tempfile.mkdtemp(prefix="workflow-production-test."))
-    print(f"Synthetic evidence: {workspace}", flush=True)
+def main(workspace):
+    checkout = workspace / "test person"
+    checkout.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "core.hooksPath=" + os.devnull, *args], cwd=checkout, text=True,
+            env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
+        ).strip()
+
+    git("init", "-q", "--template=")
+    source = checkout / "packages/dispatch/e2e/test-person"
+    source.mkdir(parents=True)
+    for name in ("start-issuer.sh", "enrol-person.sh", "realm.jq"):
+        (source / name).write_text(f"synthetic {name}\n", encoding="utf-8")
+    git("add", "--", ".")
+
+    def commit():
+        return git(
+            "-c", "user.name=Synthetic Fixture", "-c", "user.email=fixture@example.test",
+            "commit-tree", git("write-tree"), "-m", "Synthetic test-person fixture",
+        )
+
+    incomplete_ref = commit()
+    person_driver = source / "driver.ts"
+    person_driver.write_text("synthetic driver.ts\n", encoding="utf-8")
+    git("add", "--", ".")
+    test_person_ref = commit()
+    git("update-ref", "--no-deref", "HEAD", test_person_ref)
     driver = workspace / "mock-driver"
     driver.write_text('''#!/bin/sh
 set -eu
-[ "$#" = 10 ] && [ "$1" = --ref ] && [ "$2" = "$EXAMPLE_REF" ]
-[ "$3" = --run-id ] && [ "$4" != '' ]
-[ "$5" = --evidence-dir ] && [ "$6" = "$PWD" ]
-[ "$7" = --receipt ] && [ "$8" = "$PWD/receipt.json" ]
-[ "$9" = --human-login ] && [ "${10}" = workflow-person@example.test ]
+[ "$#" = 10 ]
+[ "$1" = --ref ]
+[ "$2" = "$EXAMPLE_REF" ]
+[ "$3" = --run-id ]
+[ "$4" != '' ]
+[ "$5" = --evidence-dir ]
+[ "$6" = "$PWD" ]
+[ "$7" = --receipt ]
+[ "$8" = "$PWD/receipt.json" ]
+[ "$9" = --human-login ]
+[ "${10}" = workflow-person@example.test ]
+[ "$WORKFLOW_PRODUCTION_TEST_PERSON_CHECKOUT" = "$EXAMPLE_TEST_PERSON_CHECKOUT" ]
+[ "$WORKFLOW_PRODUCTION_TEST_PERSON_REF" = "$EXAMPLE_TEST_PERSON_REF" ]
 printf '%s stdout\\n' synthetic-private-output-not-a-receipt
 printf '%s stderr\\n' synthetic-private-output-not-a-receipt >&2
 [ "$MOCK_MODE" != missing ] || exit 0
@@ -116,18 +150,26 @@ sed "s/DRIVER_RUN_ID/$4/g" "$MOCK_RECEIPT" >"$8"
     ref = subprocess.check_output(
         ["git", "rev-parse", "--verify", "refs/remotes/origin/main"], cwd=ROOT, env={"PATH": os.defpath}, text=True,
     ).strip()
-    receipt = fixture_receipt(ref)
+    receipt = fixture_receipt(ref, test_person_ref)
     raw = json.dumps(receipt)
     capture = workspace / "capture"
     capture.mkdir(mode=0o700)
-    arguments = ["--ref", ref, "--driver", str(driver), "--capture-parent", str(capture)]
+    production_args = ["--ref", ref, "--driver", str(driver), "--capture-parent", str(capture)]
+    checkout_args = ["--test-person-checkout", str(checkout)]
+    pin_args = ["--test-person-ref", test_person_ref]
+    arguments = [*production_args, *checkout_args, *pin_args]
 
     def run(document, mode="valid", args=None, bash_args=()):
         fixture.write_text(document, encoding="utf-8")
         return subprocess.run(
             ["bash", *bash_args, str(WRAPPER), *(arguments if args is None else args)],
             cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, check=False,
-            env={"PATH": os.defpath, "MOCK_MODE": mode, "MOCK_RECEIPT": str(fixture), "EXAMPLE_REF": ref},
+            env={
+                "PATH": os.defpath, "MOCK_MODE": mode, "MOCK_RECEIPT": str(fixture), "EXAMPLE_REF": ref,
+                "EXAMPLE_TEST_PERSON_CHECKOUT": str(checkout), "EXAMPLE_TEST_PERSON_REF": test_person_ref,
+                "WORKFLOW_PRODUCTION_TEST_PERSON_CHECKOUT": str(workspace),
+                "WORKFLOW_PRODUCTION_TEST_PERSON_REF": incomplete_ref,
+            },
         )
 
     def read(result):
@@ -147,9 +189,14 @@ sed "s/DRIVER_RUN_ID/$4/g" "$MOCK_RECEIPT" >"$8"
         if "run_id" in value:
             assert (capture / ("workflow-production." + value["run_id"])).is_dir()
 
+    index = checkout / ".git/index"
+    index_mtime = index.stat().st_mtime_ns
     result = run(raw)
     value = read(result)
-    assert result.returncode == 0 and value["ok"] is True and value["ref"] == ref
+    assert result.returncode == 0 and value["ok"] is True and value["ref"] == ref, value
+    assert value["test_person_ref"] == test_person_ref
+    assert index.stat().st_mtime_ns == index_mtime
+    assert git("rev-parse", "HEAD") == test_person_ref
     assert value["fixtures"].keys() == receipt["fixtures"].keys()
     assert value["fixtures"]["subset"]["take"]["task"] == "b-contribution"
     assert value["fixtures"]["backlog_source"]["launch"]["task"] == "contribution"
@@ -166,7 +213,7 @@ sed "s/DRIVER_RUN_ID/$4/g" "$MOCK_RECEIPT" >"$8"
         path = run_dir / ("driver." + stream)
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
         assert path.read_text(encoding="utf-8") == f"{HOSTILE} {stream}\n"
-    print("PASS: complete receipt, pinned driver argv and private capture")
+    print("PASS: complete receipt, pinned driver argv and login environment, and private capture")
 
     def rejected(mutator):
         altered = copy.deepcopy(receipt)
@@ -180,6 +227,8 @@ sed "s/DRIVER_RUN_ID/$4/g" "$MOCK_RECEIPT" >"$8"
     reject(run(raw, mode="nonzero"), 3)
     rejected(lambda doc: doc.update(transcript=HOSTILE))
     rejected(lambda doc: doc.update(run_id="0" * 32))
+    rejected(lambda doc: doc.pop("test_person_ref"))
+    rejected(lambda doc: doc.update(test_person_ref=incomplete_ref))
     rejected(lambda doc: doc["builds"].update(envoy="e" * 40))
     rejected(lambda doc: doc["controls"].update(omit_shutdown=False))
     for control in ("live_manager", "management_fence", "parent_approval", "access_bypass"):
@@ -231,8 +280,36 @@ sed "s/DRIVER_RUN_ID/$4/g" "$MOCK_RECEIPT" >"$8"
     assert sorted(capture.iterdir()) == before, "invalid input started a driver"
     print("PASS: credential argv, duplicate options, an unknown ref and xtrace refused before launch")
 
+    reject(run(raw, args=[*production_args, *checkout_args]), 2)
+    reject(run(raw, args=[*production_args, *pin_args]), 2)
+    for invalid_root in ("test person", str(source), str(workspace / "absent")):
+        reject(run(raw, args=[*production_args, "--test-person-checkout", invalid_root, *pin_args]), 2)
+    for invalid_ref in (test_person_ref[:12], incomplete_ref):
+        reject(run(raw, args=[*production_args, *checkout_args, "--test-person-ref", invalid_ref]), 2)
+
+    realm = source / "realm.jq"
+    clean_realm = realm.read_bytes()
+    git("update-index", "--assume-unchanged", "--", str(realm))
+    realm.write_bytes(b"dirty\n")
+    reject(run(raw), 2)
+    git("update-index", "--no-assume-unchanged", "--", str(realm))
+    git("add", "--", str(realm))
+    realm.write_bytes(clean_realm)
+    reject(run(raw), 2)
+    git("add", "--", str(realm))
+
+    person_driver.unlink()
+    reject(run(raw), 2)
+    person_driver.write_text("synthetic driver.ts\n", encoding="utf-8")
+    git("update-ref", "--no-deref", "HEAD", incomplete_ref)
+    git("read-tree", incomplete_ref)
+    reject(run(raw, args=[*production_args, *checkout_args, "--test-person-ref", incomplete_ref]), 2)
+    assert sorted(capture.iterdir()) == before, "invalid test-person checkout started a driver"
+    print("PASS: omitted or invalid pins, dirty tracked content and missing tracked login files refused before launch")
+
 
 if __name__ == "__main__":
     if len(sys.argv) == 2:
         WRAPPER = Path(sys.argv[1]).resolve(strict=True)
-    main()
+    with tempfile.TemporaryDirectory(prefix="workflow-production-test.") as workspace:
+        main(Path(workspace).resolve())

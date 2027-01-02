@@ -69,6 +69,7 @@ type rigOptions struct {
 	script              string
 	model               rigModel
 	dispatch            bool
+	withTestPerson      bool
 	listenerBinary      string
 	listenerEnv         []string
 	dispatchTokenFile   string
@@ -92,6 +93,7 @@ type rig struct {
 	listenerURL, listenerToken string
 	front                      *rigFront
 	scratch                    *scratchDispatch
+	testPerson                 *composedTestPerson
 	standin                    *paneStandin
 	githubAPI                  string
 	choice                     rigModel
@@ -214,8 +216,13 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		if opts.dispatchTokenFile != "" {
 			env = append(env, "ENVOY_URL="+r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE="+opts.dispatchTokenFile)
 		}
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, natsSetupURL: r.nats.fixtureURL,
-			binary: opts.dispatchBinary, github: opts.dispatchGitHub, env: append(env, opts.dispatchEnv...)})
+		options := scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, natsSetupURL: r.nats.fixtureURL,
+			binary: opts.dispatchBinary, github: opts.dispatchGitHub, env: append(env, opts.dispatchEnv...)}
+		if opts.withTestPerson {
+			r.scratch, r.testPerson = startComposedProductionDispatch(t, options)
+		} else {
+			r.scratch = startScratchDispatchOn(t, options)
+		}
 	}
 
 	r.legion = buildProofLegion(t, root, work)
