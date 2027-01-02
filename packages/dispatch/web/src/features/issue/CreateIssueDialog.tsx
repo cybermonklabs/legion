@@ -1,3 +1,4 @@
+import type { CreateIssueInput, Issue } from "@legion/contracts";
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button, FIELD_LABEL, Field, Input } from "@legion/design/ui";
@@ -12,10 +13,8 @@ import {
   useState,
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
-import type { CreateIssueInput, Issue } from "../../api/types";
 import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/held-press";
 import { ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
