@@ -82,7 +82,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerg
 	if slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {
 		return slices.Contains(r.Members, a.ID) && !slices.Contains(r.Released, a.ID)
 	}) {
-		return true
+		return a.LatestLaunch() == nil || !a.LatestLaunch().Retired
 	}
 	expected, ready := w.taskInputs(*task, replayMerger)
 	return ready && sameAttemptInputs(expected, a.Inputs)
