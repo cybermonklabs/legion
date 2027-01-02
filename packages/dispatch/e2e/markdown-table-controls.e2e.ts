@@ -34,7 +34,7 @@ import { isPhone } from "./reading-pane";
 import { conversationTurn, expandedComment, expectIssueReference } from "./reference-surfaces";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
-import { centerOf, touchDrag } from "./touch";
+import { pressFinger } from "./touch";
 import { assertPageFits } from "./unclipped";
 
 function cellsOf(markdown: string): string {
@@ -927,7 +927,13 @@ async function dragResizeEdge(
   const page = header.page();
   const edge = header.locator("[data-markdown-table-resize]");
   await expect(edge).toBeVisible();
-  const from = await centerOf(edge);
+  const { from, onGrip } = await edge.evaluate((grip) => {
+    grip.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    const { x, y, width, height } = grip.getBoundingClientRect();
+    const from = { x: x + width / 2, y: y + height / 2 };
+    return { from, onGrip: document.elementFromPoint(from.x, from.y) === grip };
+  });
+  expect(onGrip, "the resize edge is unobscured at its center").toBe(true);
   const to = { x: from.x + delta, y: from.y };
   if (pointer === "touch") {
     const offset = await page.evaluate(() => ({
@@ -935,7 +941,52 @@ async function dragResizeEdge(
       y: visualViewport?.offsetTop ?? 0,
     }));
     const touchStart = { x: from.x - offset.x, y: from.y - offset.y };
-    await touchDrag(page, touchStart, { x: touchStart.x + delta, y: touchStart.y }, 0);
+    const probe = await edge.evaluateHandle((grip) => {
+      const controller = new AbortController();
+      const down = {
+        onGrip: false,
+        trusted: false,
+        pointer: "",
+        target: "",
+        label: "",
+        bounds: "",
+      };
+      document.addEventListener(
+        "pointerdown",
+        (event) => {
+          const element = event.target instanceof Element ? event.target : null;
+          const button = element?.closest("button");
+          down.onGrip = element === grip;
+          down.trusted = event.isTrusted;
+          down.pointer = event.pointerType;
+          down.target = element?.localName ?? "";
+          down.label = (button ?? element)?.getAttribute("aria-label") ?? "";
+          down.bounds = JSON.stringify((button ?? element)?.getBoundingClientRect().toJSON());
+        },
+        { capture: true, once: true, signal: controller.signal }
+      );
+      return { controller, down };
+    });
+    try {
+      const finger = await pressFinger(page, touchStart);
+      try {
+        const down = await probe.evaluate(({ down }) => down);
+        expect(
+          down,
+          `a trusted touch starts on the resize edge\n${JSON.stringify(down)}`
+        ).toMatchObject({
+          onGrip: true,
+          trusted: true,
+          pointer: "touch",
+        });
+        await finger.moveTo({ x: touchStart.x + delta, y: touchStart.y });
+      } finally {
+        await finger.lift();
+      }
+    } finally {
+      await probe.evaluate(({ controller }) => controller.abort());
+      await probe.dispose();
+    }
     return;
   }
   if (pointer === "pen") {
