@@ -1,0 +1,14 @@
+Fault: Remove the positional attestation route’s OwnProjectOnly flag alone.
+Expect: The outside_daemon cases still answer 403 PROJECT_SCOPE and store no records on all three positional mounts.
+
+--- a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_attestations_{generation}_{task}_{attester}_{place}+put.go
++++ b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_attestations_{generation}_{task}_{attester}_{place}+put.go
+@@ -42,7 +42,7 @@
+ 		Resource:    "attestations", Kind: routing.KindItem, Key: "{generation}/{task}/{attester}/{place}",
+ 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: attestationInput{}},
+ 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.AttestationRecord{}},
+-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, OwnProjectOnly: true,
++		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+ 		Refusals: attestationWriteRefusals(),
+ 	}
+ })

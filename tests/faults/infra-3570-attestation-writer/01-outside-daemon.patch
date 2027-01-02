@@ -12,3 +12,14 @@ Expect: v2_named/outside_daemon rejects a successful write and a stored attestat
  		GoingExempt: goingWriteLegionRecord,
  		Refusals:    attestationWriteRefusals(),
  	}
+--- a/packages/envoy/internal/dispatch/api/core/route_callers_late.go
++++ b/packages/envoy/internal/dispatch/api/core/route_callers_late.go
+@@ -49,7 +49,7 @@
+ 				s.RefuseCaller(w, r, rule)
+ 				return
+ 			}
+-			if target, _ := r.Context().Value(writeTargetProjectKey{}).(string); target != project {
++			if target, _ := r.Context().Value(writeTargetProjectKey{}).(string); target != project && r.PathValue("number") == "" {
+ 				s.WriteHandlerError(w, r, OutsideProjectScopeError(writer.CallerProject))
+ 				return
+ 			}

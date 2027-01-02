@@ -1,11 +1,19 @@
 package core
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+type writeTargetProjectKey struct{}
+
+// WithWriteTargetProject carries the project that the scope check resolved for the target.
+func WithWriteTargetProject(ctx context.Context, project string) context.Context {
+	return context.WithValue(ctx, writeTargetProjectKey{}, project)
+}
 
 func (s *Server) BrokerCredentialActor(r *http.Request) (model.Actor, bool, error) {
 	actor, _, ok := AdmittedCallerOf(r)

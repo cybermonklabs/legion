@@ -119,6 +119,15 @@ func attestationID(issue string, generation int64, task, attester string, place 
 // PutAttestation keeps a source's newest fact and its per-run fact in the caller's transaction.
 // A correction to an older run must still update its node so the verification writer wakes.
 func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time) (Attestation, error) {
+	return putAttestation(ctx, tx, write, actor, at, false)
+}
+
+// PutAttestationKeepingRun publishes a run once and rejects changes to its recorded fact.
+func PutAttestationKeepingRun(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time) (Attestation, error) {
+	return putAttestation(ctx, tx, write, actor, at, true)
+}
+
+func putAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time, keepRun bool) (Attestation, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
 		return Attestation{}, err
@@ -127,7 +136,12 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 	if _, _, err := putNode(ctx, tx, nodeWrite{
 		kind: KindAttestationRun, id: runID, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
-			return differingAttestationFact(stated, held)
+			changed, err := differingAttestationFact(stated, held)
+			if err == nil && keepRun && len(held) != 0 && len(changed) != 0 {
+				return nil, refusal(ErrAttestationInput, "attestation attempt %d entry %d already records different fields: %s",
+					write.Attempt, write.Entry, strings.Join(changed, ", "))
+			}
+			return changed, err
 		},
 	}); err != nil {
 		return Attestation{}, err

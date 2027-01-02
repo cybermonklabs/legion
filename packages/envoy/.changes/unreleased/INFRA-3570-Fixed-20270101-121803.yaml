@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   Dispatch requires the issue's Legion daemon to prove its identity with its own
   project-bound broker token before it records an attestation.
+  The version 1 route refuses a write that changes the recorded fields of the same run.
 time: 2027-01-01T12:18:03Z
 custom:
     Issue: INFRA-3570

@@ -49,6 +49,10 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 				s.RefuseCaller(w, r, rule)
 				return
 			}
+			if target, _ := r.Context().Value(writeTargetProjectKey{}).(string); target != project {
+				s.WriteHandlerError(w, r, OutsideProjectScopeError(writer.CallerProject))
+				return
+			}
 		} else if !s.isIssueDaemon(r, actor, r.PathValue(path)) {
 			s.RefuseCaller(w, r, rule)
 			return

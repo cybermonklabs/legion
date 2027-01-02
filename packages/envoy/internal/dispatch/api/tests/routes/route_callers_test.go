@@ -894,6 +894,9 @@ func callerRuleAdmits(s *api.ServerForTest, route core.ApiRouteForTest, r *http.
 	if facts.FenceRefuses != nil {
 		lateParts = api.ServerFenceDaemonWritesForTest(s, route, lateParts)
 	}
+	if route.Caller.ProvenIssueDaemon {
+		lateParts = api.ServerWithinProjectScopeForTest(s, route, lateParts)
+	}
 	api.ServerGateCallerRuleForTest(s, route, func(w http.ResponseWriter, r *http.Request) {
 		early = true
 		if _, read := core.ViewerFromForTest(r.Context()); !read && api.ServerDepsForTest(s).Store != nil {

@@ -30,7 +30,7 @@ func putAttestationAt(rig *testserver.BrokerTokenRig, daemon func(string, string
 // The daemon writes an attestation at /api/v1 and at /api/v2, each answering it as it stands, and a
 // person reads every attestation of the issue at /api/v2, in key order. A write that leaves out a
 // member, a place that is no whole number and a verdict outside its words are 400 STEP_INPUT naming
-// each; an issue Dispatch does not hold is 404 ISSUE_NOT_FOUND.
+// each. A key of no issue resolves to no project the daemon may write and gets 403 PROJECT_SCOPE.
 func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)

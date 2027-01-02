@@ -25,6 +25,6 @@ Expect: v1_positional/identical_replay rejects the second listed attestation and
 +			}
 +		}
 +	}
- 	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, time.Now())
- 	switch {
- 	case errors.Is(err, workflowstore.ErrAttestationInput):
+ 	put := workflowstore.PutAttestation
+ 	if core.RequestAPIVersion(r) == core.ApiV1 {
+ 		put = workflowstore.PutAttestationKeepingRun

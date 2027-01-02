@@ -1,0 +1,14 @@
+Fault: Let a delegated credential that proves the issue daemon publish an attestation.
+Expect: delegated_issue_daemon rejects a successful write and a stored attestation on every mount.
+
+--- a/packages/envoy/internal/dispatch/api/core/route_callers_late.go
++++ b/packages/envoy/internal/dispatch/api/core/route_callers_late.go
+@@ -45,7 +45,7 @@
+ 				return
+ 			}
+ 			project := writer.CallerProject.Key()
+-			if project == "" || !writer.ProvesProjectDaemon(project) || writer.Credential.Delegated {
++			if project == "" || !writer.ProvesProjectDaemon(project) {
+ 				s.RefuseCaller(w, r, rule)
+ 				return
+ 			}

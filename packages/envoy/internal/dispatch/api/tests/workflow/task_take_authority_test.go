@@ -3,6 +3,7 @@
 package workflow_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -747,11 +749,15 @@ func checkOutsideReviewAttestation(t *testing.T, version string, named bool) {
 		"step": step.ID, "entry": checked.CheckSerial, "attempt": step.Attempt, "verdict": receipt.Verdict,
 		"source_head": produced.Commit, "read_head": receipt.Commit, "report": receipt.HandoffID,
 	}
-	send := func(t *testing.T, version, target string, caller testserver.TourCaller, actor map[string]any, key string) *httptest.ResponseRecorder {
+	request := func(t *testing.T, version, target string, caller testserver.TourCaller, actor map[string]any, key string) *http.Request {
 		t.Helper()
 		path := "/api/" + version + "/issues/" + issue.Key + target
 		route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: path}})
-		return source.Send(t, route, testserver.TourRequest{As: caller, Body: apitest.WithFields(body, map[string]any{"actor": actor})}, key)
+		return source.Request(t, route, testserver.TourRequest{As: caller, Body: apitest.WithFields(body, map[string]any{"actor": actor})}, key)
+	}
+	send := func(t *testing.T, version, target string, caller testserver.TourCaller, actor map[string]any, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return source.Serve(request(t, version, target, caller, actor, key))
 	}
 	unrelatedProject := source.Project(t)
 	unrelated := testserver.OutageByItsDaemon(t, source.RouteTour, unrelatedProject, nil).As
@@ -777,6 +783,18 @@ func checkOutsideReviewAttestation(t *testing.T, version string, named bool) {
 		}) {
 			return
 		}
+	}
+	if !t.Run("delegated issue daemon", func(t *testing.T) {
+		req := request(t, version, target, source.Daemon, apitest.DaemonSessionOf(issue.Project), uuid.NewString())
+		response := attestationAsDelegatedDaemon(t, source.RouteTour, req)
+		rows, stored, _ := readRecords(t)
+		if response.Code != http.StatusForbidden || len(rows) != 0 || stored != 0 {
+			t.Fatalf("delegated issue daemon: status %d, %d listed attestations and %d stored nodes, want 403 and zero: %s",
+				response.Code, len(rows), stored, response.Body)
+		}
+		apitest.RequireRefused(t, response, http.StatusForbidden, "STEP_WRITER")
+	}) {
+		return
 	}
 	if version == "v1" {
 		if !t.Run("retired v1 named route", func(t *testing.T) {
@@ -844,7 +862,7 @@ func checkOutsideReviewAttestation(t *testing.T, version string, named bool) {
 	}) {
 		return
 	}
-	t.Run("identical replay", func(t *testing.T) {
+	if !t.Run("identical replay", func(t *testing.T) {
 		again, response := publish(t, "identical replay")
 		if !reflect.DeepEqual(first, again) {
 			t.Fatalf("identical replay changed the saved attestation: first %+v, again %+v", first, again)
@@ -852,7 +870,52 @@ func checkOutsideReviewAttestation(t *testing.T, version string, named bool) {
 		if version != "v1" && response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
 			t.Fatal("the replay did not return the original keyed response")
 		}
+	}) {
+		return
+	}
+	t.Run("changed verdict replay", func(t *testing.T) {
+		body["verdict"] = "fail"
+		response := send(t, version, target, source.Daemon, apitest.DaemonSessionOf(issue.Project), requestKey)
+		rows, stored, _ := readRecords(t)
+		wantStatus, wantCode := http.StatusUnprocessableEntity, "KEY_REUSED"
+		if version == "v1" {
+			wantStatus, wantCode = http.StatusBadRequest, "STEP_INPUT"
+		}
+		if response.Code != wantStatus || len(rows) != 1 || stored != 2 || !reflect.DeepEqual(rows[0], first) {
+			t.Fatalf("changed verdict replay: status %d, attestations %+v and %d stored nodes, want %d and the original attestation: %s",
+				response.Code, rows, stored, wantStatus, response.Body)
+		}
+		apitest.RequireRefused(t, response, wantStatus, wantCode)
 	})
+}
+
+func attestationAsDelegatedDaemon(t *testing.T, tour *testserver.RouteTour, request *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	caller, human, err := api.ServerOptionalActorForTest(tour.Served, request)
+	if err != nil {
+		t.Fatalf("resolve the issue daemon's broker credential: %v", err)
+	}
+	credential := *caller.Credential
+	credential.Delegated, credential.ActingSession = true, caller.ID
+	caller.Credential = &credential
+	resolved := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: caller, Human: human})
+	request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, resolved))
+
+	mux := http.NewServeMux()
+	for _, route := range tour.Table() {
+		if route.Method != http.MethodPut || !route.Caller.ProvenIssueDaemon {
+			continue
+		}
+		handler := api.ServerGateCallerRuleLateForTest(tour.Served, route, route.Handler)
+		handler = api.ServerReadV2BodyForTest(tour.Served, usecases.MustV2DecoderForTest(route), handler)
+		handler = api.ServerWithinProjectScopeForTest(tour.Served, route, handler)
+		handler = api.ServerGateCallerRuleForTest(tour.Served, route, handler)
+		handler = api.ServerGateCallerScopesForTest(tour.Served, route, handler)
+		mux.HandleFunc(route.Method+" "+route.Pattern, api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, handler))
+	}
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	return response
 }
 
 func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterFailedReview(t *testing.T) {
