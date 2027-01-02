@@ -188,7 +188,10 @@ var itemRowLockTable = []itemRowLockCase{
 func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testing.T) {
 	t.Parallel()
 	for _, writer := range itemRowLockTable {
-		t.Run(writer.name, func(t *testing.T) { apitest.HoldWriterBehindOwnerLock(t, writer.Writer(), writer.ready(t)) })
+		t.Run(writer.name, func(t *testing.T) {
+			t.Parallel()
+			apitest.HoldWriterBehindOwnerLock(t, writer.Writer(), writer.ready(t))
+		})
 	}
 }
 
