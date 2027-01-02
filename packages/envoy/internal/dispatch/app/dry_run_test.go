@@ -75,14 +75,14 @@ func newTriedRemarks(t *testing.T) *triedRemarks {
 	set := routing.NewSet("scratch", routing.Policy{})
 	policy := routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindCollection,
-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, Versions: routing.OnlyV2, DryRuns: true,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, Versions: routing.OnlyV2, DryRuns: true, RequiresRequestKey: true,
 	}
 	write := routing.Declare(set, routing.Operation[triedRemarkInput, remarkOrTrial]{
 		Huma:    huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/scratch-remarks", Description: "Add a remark to a project.", DefaultStatus: http.StatusCreated},
 		Policy:  policy,
 		Answers: routing.AnswerForm{Also: []routing.StatusBody{{Status: http.StatusOK, Body: remarkTrial{}}}},
 	})
-	policy.Kind, policy.DelegationRead, policy.DryRuns = routing.KindComputation, true, false
+	policy.Kind, policy.DelegationRead, policy.DryRuns, policy.RequiresRequestKey = routing.KindComputation, true, false, false
 	computation := routing.Declare(set, routing.Operation[remarkInput, remarkOutput]{
 		Huma:   huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/scratch-remark-trials", Description: "Say what a remark would add."},
 		Policy: policy,
@@ -160,6 +160,14 @@ func TestADryRunOfAnOperationKeepsNothingUnderItsKey(t *testing.T) {
 	}
 }
 
+func TestADryRunNeedsNoKeyWhereItsWriteRequiresOne(t *testing.T) {
+	t.Parallel()
+	served := newTriedRemarks(t)
+	remarkAnswered(t, "the write without a key", served.post(t, "", addsRemark, "", shortRemark, ""), http.StatusBadRequest, codeOf(apicode.KeyInvalid.Name()), false)
+	remarkAnswered(t, "the dry run without a key", served.post(t, "", addsRemark, "?dry_run=true", shortRemark, ""), http.StatusOK, `{"would_add":"short"}`, false)
+	served.ran(t, "a write and a dry run without a key", 1, 0)
+}
+
 // TestAnotherWordForADryRunNeitherWritesNorReachesATokenThatMayOnlyCompute sends each query as the
 // holder of such a token, whose body is no JSON, so that a gate which let it pass would answer for the
 // body; then another word as a person, under a key that the corrected request takes.
@@ -219,6 +227,7 @@ func TestADryRunIsTimedApartFromItsWrite(t *testing.T) {
 		registry := metrics.New()
 		request := apitest.JsonRequest(t, http.MethodPost, addsRemark+query, scratchRemark{Text: "short"}, nil)
 		request.Header.Set(identity.UserHeader, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, "a-remark")
 		observer := accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}})
 		served.server.Mux.ServeHTTP(httptest.NewRecorder(), request.WithContext(accesslog.WithObserver(request.Context(), observer)))
 		if timed := string(registry.Text(accesslog.RequestDurationMetric)); !strings.Contains(timed, `route="`+timedAs+`"`) {

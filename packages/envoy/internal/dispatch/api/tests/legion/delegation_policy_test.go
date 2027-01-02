@@ -299,12 +299,13 @@ func TestTheDelegationPolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 			change(row)
 		})
 	}
-	trying := func(undecoded bool) core.ApiRouteForTest {
+	trying := func(change func(*core.RouteRowForTest)) core.ApiRouteForTest {
 		return mounted(func(row *core.RouteRowForTest) {
-			row.Delegation, row.DryRuns, row.Undecoded = "", true, undecoded
+			row.Delegation, row.DryRuns = "", true
 			row.Query = struct {
 				DryRun bool `query:"dry_run"`
 			}{}
+			change(row)
 		})
 	}
 	ofRouteFile := func(change func(*core.ApiRouteForTest)) core.ApiRouteForTest {
@@ -325,8 +326,11 @@ func TestTheDelegationPolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 		{"a state with no operation", state, resolving(func(row *core.RouteRowForTest) { row.Delegation = "" })},
 		{"a write that states a read too", comments, mounted(func(row *core.RouteRowForTest) { row.Kind, row.DelegationRead = routing.KindComputation, true })},
 		{"a row the decoder does not read", comments, mounted(func(row *core.RouteRowForTest) { row.Undecoded = true })},
-		{"a dry run", "", trying(false)},
-		{"a dry run that the decoder does not read", comments + " states a dry run, and the decoder does not read", trying(true)},
+		{"a dry run", "", trying(asStated)},
+		{"a dry run that the decoder does not read", comments + " states a dry run, and the decoder does not read", trying(func(row *core.RouteRowForTest) { row.Undecoded = true })},
+		{"a dry run of a read", "GET /api/v2/widgets/{id}/comments states a dry run and stores nothing without", trying(func(row *core.RouteRowForTest) {
+			row.Method, row.Body = http.MethodGet, routing.RequestBody{}
+		})},
 		{"no state for a route that takes several", state, resolving(func(row *core.RouteRowForTest) { row.DelegationState = "" })},
 		{"a state the route does not declare", state, resolving(func(row *core.RouteRowForTest) { row.DelegationState = "settled" })},
 		{"a state for a route that takes none", comments, mounted(func(row *core.RouteRowForTest) { row.DelegationState = "resolved" })},

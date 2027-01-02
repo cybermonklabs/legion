@@ -20,8 +20,7 @@ func (route ApiRoute) AsksDryRun(r *http.Request) bool {
 // compute can ask for, and that stores nothing, names no write's recipients and keeps no answer. It reads
 // the same pool as the write.
 func (route ApiRoute) ForDryRuns() ApiRoute {
-	route.StoresNothing, route.DelegationRead = true, true
-	route.NoRequestKey, route.RequiresRequestKey = true, false
+	route.StoresNothing, route.DelegationRead, route.NoRequestKey = true, true, true
 	return route
 }
 
