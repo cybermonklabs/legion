@@ -68,6 +68,7 @@ export function pathToken(accessToken: string, path: string, pathProblem = ""): 
       pathPlace: null,
       pathProblem,
       listDiffers: "",
+      sends: "",
       authority: rightsTo("ACME"),
     },
   };

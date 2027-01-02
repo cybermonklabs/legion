@@ -1841,6 +1841,63 @@ A longer order that no start stands for and no walk met has not been played.
 Its tables vary where the message lies, what the host says of it and when, which sessions run again, which calls or answers are lost or late, where the connection breaks and whether the message's project goes.
 In each play the mail behind that message has to come in order, once, or twice where an operator gives it again, and the place has to reach the end.
 
+### Messages that the session stores itself
+
+`SessionMail.sends` (`own-sends.ts`) stores a message to an agent or to a team's topic in the log, and asks the role service to store one to a role.
+The bytes of a message, what each answer means and every number are the contract's (`packages/contracts/src/envoy-native-session-send.ts`), which the library in Go reads too.
+A stack has to give its sessions the right to this, and a stack that does not refuses each such message.
+`sends.isAllowed` says what the session's present token says of it (`envoy_sends`), and a host that reads `false` there sends through the listener.
+
+It stands at the connection, beside the live view, and the mail's `step` knows nothing of it.
+So the order search of session mail has no message of this kind in it, and `native-own-sends.test.ts` has the cases of its own.
+
+`send` gives one answer, and no later than ten seconds after the call.
+`stored` and `refused` are the last word.
+`kept` says that nobody knows yet whether the message is stored: the library sends the same message again by itself until it knows, and `later` has the last word.
+An agent that sent a kept message again by itself would send it twice, so its host says that there is no need to.
+
+- A second call with the key of an earlier one for the same receiver is that message.
+  It gets that message's answer, also under other rights and without a connection, where that one waits, is stored or may be stored.
+  Otherwise nothing of it is stored, and the call is a new message.
+  The library knows the last 1,000 keys of messages that are or may be stored, and a session that starts anew knows none.
+  Then only the reader's own check of the key is left.
+
+- A message that is refused or given up says whether a try of it had no answer (`may_be_stored`).
+  Its agent then hears that it may have arrived, and not that it did not.
+
+- Each try has the same id, by which the log knows a message again for 72 hours after it has stored it.
+  The library goes on after that too, since a message with an end to its tries could get lost in a long outage.
+  So a message can be stored a second time where its first answer got lost and no later try came through for three days.
+
+- Each try on one connection has the same reply address, so a late answer to an earlier one still counts.
+
+- A message gets its address and its bytes under the rights of the connection that it goes out on.
+  One to an agent or a team keeps them once a try of it may have been stored.
+  One that is said without a connection has none until then, since rights that have ended could put a private title on a topic that others read.
+  Where the session has lost a project since it said the message, a new form of the message carries the session's id alone, since the title can be about that project.
+  A message that is said without a connection counts as said under the projects of the last connection and of the one that it first goes out on.
+
+- The room for a message is decided once, when it is said, and without a connection for its body under the projects of the last connection.
+  So a message that was answered `kept` is never refused because the store is full.
+
+- The hub says on the connection that it refuses a subject, and names nothing but that subject.
+  It ends each message that is on its way there, since a message that waited for an answer would wait forever.
+
+- The address and the body of a message to a role hold the session's rights.
+  Under other rights it is formed anew with its id, by which the role service knows it again.
+  A message to an agent or a team that may be stored keeps its bytes, and the hub refuses it where the session has lost the right to its subject.
+
+- Messages that an outage kept go out in the order in which they were said.
+  Otherwise one that is kept can be stored after a later one.
+
+- The messages are in memory alone.
+  The log of the program names each one once it is kept, and again once it is stored, so a line of the first kind without one of the second names a message that can be lost.
+
+The connection outlives the mail while a message is kept, and dials again where it breaks, for eleven minutes at most.
+It serves those messages alone then: the live view and the session's mail have ended with the `close`.
+A host for which a person waits calls `sends.close` with a shorter time, and shows the messages that it gives up.
+On the old path the library has no connection, so it gives them up at once.
+
 ### What a host relies on
 
 `SessionMailOpening` (`mail-open.ts`) is all that the library asks of a host: what it has saved, `signIn`, `presence`, `log`, and the `SessionMailHost` (`host.ts`) that takes its mail.
@@ -1848,8 +1905,9 @@ In each play the mail behind that message has to come in order, once, or twice w
 
 | From | To | What crosses the boundary |
 | --- | --- | --- |
-| Host | Library | What it has saved (`SessionMailOptions`), its changes of topics, the roles that it wants, the end, and one answer for each item that it was given |
+| Host | Library | What it has saved (`SessionMailOptions`), its changes of topics, the roles that it wants, the messages that it sends, the end, and one answer for each item that it was given |
 | Library | Host | `give` with one message, one gap or one message that cannot be read, `save` with news of the list, `wholeList` with a question for its topics, and notices in `tell` and `tellSession` |
+| Library | Log and role service | Each message that the session stores itself, until an answer says that it is stored or refused |
 | Library | Service | The calls `list`, `mail`, `receipt`, `refuse`, `read` and `heartbeat`, each under the context of the connection's rights |
 | Service | Library | Each answer on the inbox of that context, and each stored copy on the session's live name |
 
