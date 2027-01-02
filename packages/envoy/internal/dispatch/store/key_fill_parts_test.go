@@ -464,6 +464,18 @@ func TestTheKeyFillNamesARowThatOutlastsItsTablesLongerLimit(t *testing.T) {
 					(1000 * extract(epoch from current_setting('transaction_timeout')::interval))::bigint::text;
 		end $$;
 		create trigger endless_crowded_row after update on crowded_block for each row when (old.id = 40) execute function endless_crowded_row()`)
+	changeRow(t, database, fmt.Sprintf(`create sequence terminal_crowded_row_tries;
+		create function delay_terminal_crowded_row() returns trigger language plpgsql as $$
+		begin
+			if (1000 * extract(epoch from current_setting('transaction_timeout')::interval))::bigint = %s then
+				if nextval('terminal_crowded_row_tries') = %d then
+					perform pg_sleep(%f);
+				end if;
+			end if;
+			return new;
+		end $$;
+		create trigger delay_terminal_crowded_row before update of fills on crowded_block for each row when (old.id = 40) execute function delay_terminal_crowded_row()`,
+		long, keyFillRowTries-1, fill.rowLimit.Seconds()*2))
 	fill.around = func(_ context.Context, batch func() (bool, error)) (bool, error) {
 		before := len(trace.applied)
 		done, err := batch()
