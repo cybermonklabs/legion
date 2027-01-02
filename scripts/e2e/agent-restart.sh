@@ -1436,7 +1436,7 @@ watches() {
     at=$(date +%s)
     ! staging read pods >"$dir/pods.json" || jq -c --argjson at "$at" '{at: $at, pods: .}' "$dir/pods.json" >>"$dir/looks.jsonl"
     watched=$(date +%s)
-    if jq -es --slurpfile before "$dir/before.json" --argjson from "$down_at" "$2" "$dir/looks.jsonl" >/dev/null; then return; fi
+    if jq -es --slurpfile before "$dir/before.json" --argjson from "${down_at:-null}" "$2" "$dir/looks.jsonl" >/dev/null; then return; fi
     [ "$SECONDS" -lt "$end" ] || return 1
     sleep 5
   done
