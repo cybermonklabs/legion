@@ -91,8 +91,12 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := core.OutlivingTheClient(r)
-	sessionID, ok := agentSessionUUID(w, r)
-	if !ok {
+	sessionID, problem := core.AgentStreamSessionID(r.PathValue("session_id"))
+	if problem == "" && len(sessionID) != 36 {
+		problem = "session_id must be a session uuid"
+	}
+	if problem != "" {
+		core.WriteError(w, r, apicode.SessionIDInput, problem)
 		return
 	}
 	input := core.V2Body[agentInterruptInput](r)
@@ -105,7 +109,13 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
 	}
-	if !s.showsAgent(w, r, sessionID, noStopResponder) {
+	seen, err := s.SeesAgent(r.Context(), w, sessionID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !seen {
+		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
 		return
 	}
 
@@ -191,34 +201,15 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, answer func()) {
-	s.answerIfSeen(ctx, w, r, sessionID, noStopResponder, answer)
-}
-
-// answerIfSeen gives an answer that waited for the agent only to a caller who still sees the agent: their
-// projects are read again after the wait, and a caller who lost the agent meanwhile gets the answer for an
-// unseen agent, unseen.
-func (s *Server) answerIfSeen(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID, unseen string, answer func()) {
 	seen, err := s.SeesAgentsAfterWait(ctx, w, sessionID)
 	switch {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	case !seen[sessionID]:
-		writeAgentInterruptNoAnswer(w, r, unseen, "no_responder")
+		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
 	default:
 		answer()
 	}
-}
-
-func agentSessionUUID(w http.ResponseWriter, r *http.Request) (string, bool) {
-	sessionID, problem := core.AgentStreamSessionID(r.PathValue("session_id"))
-	if problem == "" && len(sessionID) != 36 {
-		problem = "session_id must be a session uuid"
-	}
-	if problem != "" {
-		core.WriteError(w, r, apicode.SessionIDInput, problem)
-		return "", false
-	}
-	return sessionID, true
 }
 
 const noStopResponder = "no session is listening for the stop request"
@@ -324,17 +315,6 @@ func (s *Server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 type withdrawalCounts struct{ recorded, skipped int }
 
 func (s *Server) logAgentStop(ctx context.Context, message string, actor model.Actor, sessionID, turnID, outcome, cause string, elapsed time.Duration, counts withdrawalCounts, recordError bool) {
-	attrs := []slog.Attr{
-		slog.String("turn_id", turnID),
-		slog.Int("withdrawn_recorded", counts.recorded), slog.Int("withdrawn_skipped", counts.skipped),
-	}
-	if recordError {
-		attrs = append(attrs, slog.Bool("record_error", true))
-	}
-	s.logAgentRequest(ctx, message, actor, sessionID, outcome, cause, elapsed, attrs...)
-}
-
-func (s *Server) logAgentRequest(ctx context.Context, message string, actor model.Actor, sessionID, outcome, cause string, elapsed time.Duration, attrs ...slog.Attr) {
 	callerKind, actingSession := "person", ""
 	if actor.Act != nil {
 		callerKind, actingSession = "agent", actor.Act.Session
@@ -352,17 +332,22 @@ func (s *Server) logAgentRequest(ctx context.Context, message string, actor mode
 			pluginError = "registry read failed"
 		}
 	}
-	attrs = append(attrs,
+	attrs := []slog.Attr{
 		slog.String("session_id", sessionID), slog.String("caller_kind", callerKind),
 		slog.String("person", actor.ID), slog.String("acting_session", actingSession),
 		slog.String("session_plugin", plugin), slog.String("session_plugin_version", version),
-		slog.String("outcome", outcome), slog.Int64("elapsed_ms", elapsed.Milliseconds()),
-	)
+		slog.String("turn_id", turnID), slog.String("outcome", outcome),
+		slog.Int("withdrawn_recorded", counts.recorded), slog.Int("withdrawn_skipped", counts.skipped),
+		slog.Int64("elapsed_ms", elapsed.Milliseconds()),
+	}
 	if cause != "" {
 		attrs = append(attrs, slog.String("cause", cause))
 	}
 	if pluginError != "" {
 		attrs = append(attrs, slog.String("session_plugin_error", pluginError))
+	}
+	if recordError {
+		attrs = append(attrs, slog.Bool("record_error", true))
 	}
 	s.Log().LogAttrs(ctx, slog.LevelInfo, message, attrs...)
 }

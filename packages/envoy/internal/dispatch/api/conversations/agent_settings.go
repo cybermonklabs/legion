@@ -73,14 +73,9 @@ func (input *agentChangeInput) ValidateJSONBody(body []byte) error {
 	return nil
 }
 
-// agentSettingResponse answers each change of PATCH /agents/{session_id}: held_messages as it is now stored, or
-// the setting and value that a person asked for, with the agent's reason where it refused the change.
 type agentSettingResponse struct {
-	Outcome      string             `json:"outcome" enum:"set,refused"`
+	Outcome      string             `json:"outcome" enum:"set"`
 	HeldMessages *core.HeldMessages `json:"held_messages,omitempty"`
-	Setting      string             `json:"setting,omitempty" enum:"model,thinking"`
-	Value        string             `json:"value,omitempty"`
-	Reason       string             `json:"reason,omitempty"`
 }
 
 func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request) {

@@ -2191,27 +2191,17 @@ describe("what the header shows of the session's settings", () => {
     expect(currentModel(state)).toBe("anthropic/old-model");
   });
 
-  const LEVELS = { level: "auto", levels: ["auto", "low", "high"] };
-  for (const [what, fields, modelPicker, thinkingPicker] of [
-    ["with a choice of both", {}, true, true],
-    ["with one model, the current one", { models: ["anthropic/model-a"] }, false, true],
-    ["with one model, not the current one", { models: ["openai/model-c"] }, true, true],
-    ["with no list of models", { models: [] }, false, true],
-    ["with one thinking level", { thinking: { ...LEVELS, levels: ["auto"] } }, true, false],
-    ["with no thinking level to set", { thinking: null }, true, false],
-  ] as const) {
-    test(`settings that Dispatch changes itself, ${what}, need no built-in and give no notice`, () => {
-      const settings = settingsFrame(2, { settable: true, ...fields });
-      const state = applyFrames(EMPTY_CONVERSATION, [settings, commandsFrame(3, [])]);
-      expect(sessionSettingsView(state, true, 1)).toEqual({
-        modelPicker,
-        notice: undefined,
-        reported: true,
-        settings,
-        thinkingPicker,
-      });
+  test("settings that Dispatch changes itself offer no picker yet and give no notice", () => {
+    const settings = settingsFrame(2, { settable: true });
+    const state = applyFrames(EMPTY_CONVERSATION, [settings, commandsFrame(3, SWITCHES)]);
+    expect(sessionSettingsView(state, true, 1)).toEqual({
+      modelPicker: false,
+      notice: undefined,
+      reported: true,
+      settings,
+      thinkingPicker: false,
     });
-  }
+  });
 });
 
 describe("a part of a type the view does not know", () => {

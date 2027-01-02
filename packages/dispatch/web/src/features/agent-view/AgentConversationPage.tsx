@@ -23,15 +23,10 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
-import {
-  ApiError,
-  agentMessageRequest,
-  agentSettingRequest,
-  apiErrorMessage,
-  interruptRequest,
-} from "../../api/client";
+import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
+import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
 import { pressOfWrite } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
@@ -91,12 +86,7 @@ import {
   useKeyboardOverlay,
 } from "./use-keyboard-overlay";
 import type { LineHold } from "./use-live-follow";
-import {
-  type SwitchAnswer,
-  type SwitchRequest,
-  switchMessageInput,
-  useSessionSwitch,
-} from "./use-session-switch";
+import { type SwitchRequest, switchMessageInput, useSessionSwitch } from "./use-session-switch";
 import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
 type Presence = AgentStreamStatus | "not-listed" | "silent";
@@ -149,13 +139,6 @@ function livePresence(
   if (silent) return "silent";
   if (listFact === "unresponsive") return undefined;
   return listFact === "gone" ? "not-listed" : status;
-}
-
-function unansweredChange(refusal: Error): string | undefined {
-  if (!(refusal instanceof ApiError) || refusal.code !== "AGENT_NO_ANSWER") return undefined;
-  return refusal.stopNoAnswerCause === "no_responder"
-    ? "The change reached no session. Nothing changed."
-    : "The session did not answer the change. The header shows the model and thinking level it last reported.";
 }
 
 const NOT_ANSWERING_WHY =
@@ -357,25 +340,18 @@ export function AgentConversationPage({
   const sessionSwitch = useSessionSwitch(sessionId, stored.data);
   const [ownSendCount, setOwnSendCount] = useState(0);
   const queryClient = useQueryClient();
-  const switchWrite = useKeyedWrite<SwitchAnswer, { request: SwitchRequest; session: string }>({
+  const switchWrite = useKeyedWrite<Message, { request: SwitchRequest; session: string }>({
     inline: true,
     label: ({ request }) =>
       request.kind === "model"
         ? `Switch ${label}'s model to ${request.value}`
         : `Switch ${label}'s thinking level to ${request.value}`,
-    onSuccess: (_answer, { request, session }) => {
-      if (request.settable) return;
+    onSuccess: (_message, { session }) => {
       if (session === sessionId) setOwnSendCount((previous) => previous + 1);
       void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(session).queryKey });
     },
     target: ({ session }) => `session:${session}`,
-    request: ({ request, session }) =>
-      request.settable
-        ? agentSettingRequest(
-            session,
-            request.kind === "model" ? { model: request.value } : { thinking: request.value }
-          )
-        : agentMessageRequest(session, switchMessageInput(request)),
+    request: ({ request, session }) => agentMessageRequest(session, switchMessageInput(request)),
   });
   const [stopPress, setStopPress] = useState<{
     turnId: string;
@@ -486,15 +462,12 @@ export function AgentConversationPage({
     },
     [mode, sends, sessionId]
   );
-  const settable = settings.reported ? settings.settings.settable : undefined;
   const onPick = useCallback(
-    (picked: SwitchRequest) => {
-      const request = { ...picked, settable };
+    (request: SwitchRequest) =>
       void sessionSwitch
         .run(request, () => switchWrite.mutateAsync({ request, session: sessionId }))
-        .catch(() => {});
-    },
-    [sessionId, sessionSwitch, settable, switchWrite]
+        .catch(() => {}),
+    [sessionId, sessionSwitch, switchWrite]
   );
   const switchRefusal =
     switchWrite.isError && switchWrite.variables?.session === sessionId ? switchWrite.error : null;
@@ -619,9 +592,7 @@ export function AgentConversationPage({
             "the switch",
             "sent",
             "Picking a model or thinking level again sends a new switch."
-          ) ??
-            unansweredChange(switchRefusal) ??
-            `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
+          ) ?? `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
         </p>
       )}
       {}
