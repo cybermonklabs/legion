@@ -1,7 +1,4 @@
--- The refill row and refilled_at tell the daemon whether a project needs a refill.
--- The memory assignment holds the carry mark that the daemon uses.
---
--- It carries no way back: supported releases use those fields and neither dropped column.
+-- It carries no way back: supported releases use neither dropped column.
 do $retire$
 begin
   if exists (

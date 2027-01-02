@@ -1117,9 +1117,6 @@ func (e *Engine) fenceStop(ctx context.Context, tx pgx.Tx, key string, in record
 	return false, nil
 }
 
-// fenceStops claims the stop on each reached issue, and answers the ones whose claim it won and that
-// it releases (stopNeedsRelease): the open ones it marks and releases. A held issue is claimed too,
-// so a replay of this stop after the issue's own todo does not take it again.
 func (e *Engine) fenceStops(ctx context.Context, tx pgx.Tx, in record.StopInput, reached []record.Issue) ([]record.Issue, map[string]bool, error) {
 	open := make([]record.Issue, 0, len(reached))
 	fenced := map[string]bool{}
