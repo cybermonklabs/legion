@@ -23,17 +23,17 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"DELETE " + v2ProjectSource: {
-		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
+		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.InvalidInput},
 	},
 	"PUT " + v2ProjectSource: {
-		{Name: "a blank branch", Change: refusalBody("architecture", map[string]any{"branch": "  "}), Code: apicode.SourceInput},
-		{Name: "neither part", Change: refusalBody("architecture", nil), Code: apicode.SourceInput},
+		{Name: "a blank branch", Change: refusalBody("architecture", map[string]any{"branch": "  "}), Code: apicode.InvalidInput},
+		{Name: "neither part", Change: refusalBody("architecture", nil), Code: apicode.InvalidInput},
 	},
 	"DELETE " + v2ProjectPerson: {
-		{Name: "an email that names nobody", Change: refusalPath("email", "nobody"), Code: apicode.ProjectAccessInput},
+		{Name: "an email that names nobody", Change: refusalPath("email", "nobody"), Code: apicode.InvalidInput},
 	},
 	"PUT " + v2ProjectPerson: {
-		{Name: "an email that names nobody", Change: refusalPath("email", "nobody"), Code: apicode.ProjectAccessInput},
+		{Name: "an email that names nobody", Change: refusalPath("email", "nobody"), Code: apicode.InvalidInput},
 	},
 })
 

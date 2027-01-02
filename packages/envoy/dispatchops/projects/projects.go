@@ -43,13 +43,13 @@ var SetSource = routing.Declare(Operations, routing.Operation[SetSourceInput, So
 		Method: http.MethodPut,
 		Path:   "/projects/{key}/sources/{owner}/{repo}",
 		Description: "Say what the project reads from a repository: its architecture, its spec or both, each from a branch. " +
-			"The body names both, and null takes one away and leaves the other. Both null is 400 SOURCE_INPUT: DELETE takes the whole source away. " +
+			"The body names both, and null takes one away and leaves the other. Both null is 400 INVALID_INPUT: DELETE takes the whole source away. " +
 			"A part that is on and has the branch already stays as it is. For each other branch Dispatch first asks GitHub whether its app can read it: " +
 			"a missing branch, a commit SHA, a relative ref (main~1, HEAD) and a refs/ path are 409 SOURCE_ACCESS, as a credential problem is, and then neither part is written. " +
 			"A new branch for the architecture starts its imports afresh and keeps the components. An architecture that is taken away takes its components with it. " +
 			"Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 	},
-	Policy: sourceWrite(projectMissing, sourceInvalid, sourceUnreadable),
+	Policy: sourceWrite(projectMissing, sourceUnreadable),
 })
 
 var RemoveSource = routing.Declare(Operations, routing.Operation[RemoveSourceInput, struct{}]{
@@ -60,7 +60,7 @@ var RemoveSource = routing.Declare(Operations, routing.Operation[RemoveSourceInp
 		Description: "Take a repository away from the project's sources, its architecture with the components and its spec. " +
 			"A bearer names its session in actor or in the key session. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 	},
-	Policy: sourceWrite(projectMissing, sourceInvalid, sourceMissing, namesNoSession, sessionMismatch),
+	Policy: sourceWrite(projectMissing, sourceMissing, namesNoSession, sessionMismatch),
 })
 
 var AddPerson = routing.Declare(Operations, routing.Operation[PersonInput, AccessAnswer]{
@@ -71,7 +71,7 @@ var AddPerson = routing.Declare(Operations, routing.Operation[PersonInput, Acces
 			"each a full member; an administrator's agent credential writes only a project its own list names. " +
 			"The person sees the project from then on, a restricted member included, once they have signed in. " +
 			"A person the list names already stays as they were, and nothing is written. " +
-			"An email that names nobody is 400 PROJECT_ACCESS_INPUT, and a list of 500 already is 409 ACCESS_LIST_FULL. " +
+			"An email that names nobody is 400 INVALID_INPUT, and a list of 500 already is 409 ACCESS_LIST_FULL. " +
 			"Adding a person appends project.access_changed naming the caller. Answers the project's access.",
 	},
 	Policy: personWrite(accessListFull),
@@ -95,13 +95,11 @@ var (
 	inputInvalid     = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 	ownerBusy        = apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull}
 	projectMissing   = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
-	sourceInvalid    = apicode.Refusal{Condition: apicode.SourceInputInvalid, Code: apicode.SourceInput}
 	sourceMissing    = apicode.Refusal{Condition: apicode.SourceMissing, Code: apicode.SourceNotFound}
 	sourceUnreadable = apicode.Refusal{Condition: apicode.SourceUnreadable, Code: apicode.SourceAccess}
 	namesNoSession   = apicode.Refusal{Condition: apicode.BearerNamesNoSession, Code: apicode.ActorKind}
 	sessionMismatch  = apicode.Refusal{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch}
 	accessNotOwned   = apicode.Refusal{Condition: apicode.AccessNotOwned, Code: apicode.ProjectOwnerRequired}
-	accessInvalid    = apicode.Refusal{Condition: apicode.AccessInputInvalid, Code: apicode.ProjectAccessInput}
 	accessListFull   = apicode.Refusal{Condition: apicode.AccessListAtCapacity, Code: apicode.AccessListFull}
 	approvalInFlight = apicode.Refusal{Condition: apicode.MachineApprovalPending, Code: apicode.MachineLoginApprovalInFlight}
 )
@@ -129,7 +127,7 @@ func personWrite(refusals ...apicode.Refusal) routing.Policy {
 		AdminsReach: true,
 		Scope:       routing.ScopeProject,
 		ProjectOf:   routing.ProjectPathProject,
-		Refusals:    append([]apicode.Refusal{inputInvalid, ownerBusy, projectMissing, accessNotOwned, accessInvalid}, refusals...),
+		Refusals:    append([]apicode.Refusal{inputInvalid, ownerBusy, projectMissing, accessNotOwned}, refusals...),
 	}
 }
 

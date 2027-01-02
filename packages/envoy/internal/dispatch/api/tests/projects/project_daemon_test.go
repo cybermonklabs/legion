@@ -79,8 +79,9 @@ func TestAPatchOfTheDaemonAnswersAsItsOwnRoutes(t *testing.T) {
 		}
 		if own.Code != http.StatusOK {
 			ownCode, _ := testserver.RefusalOf(t, own)
-			if code, _ := testserver.RefusalOf(t, patched); code != ownCode || code != apicode.LegionSettingInput.Name() {
-				t.Errorf("%s: the patch is refused %s, and the daemon's own route refuses %s", address.name, code, ownCode)
+			code, words := testserver.RefusalOf(t, patched)
+			if ownCode != apicode.LegionSettingInput.Name() || code != apicode.InvalidInput.Name() || !strings.HasPrefix(words, "body.daemon.state_url: ") {
+				t.Errorf("%s: the patch is refused %s %q, and the daemon's own route refuses %s", address.name, code, words, ownCode)
 			}
 		} else if set, answer := apitest.DecodeBody[patchedDaemon](t, own), apitest.DecodeBody[struct{ Daemon patchedDaemon }](t, patched); answer.Daemon != set {
 			t.Errorf("%s: the patch answered %+v, and the daemon's own route %+v", address.name, answer.Daemon, set)
@@ -143,7 +144,7 @@ func TestARefusedDaemonWritesNothingOfItsPatch(t *testing.T) {
 		apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.OAuthScopeRequired.Name())
 	}
 	malformed := rig.AsPerson(t, http.MethodPatch, path, map[string]any{"proven_sessions": false, "daemon": map[string]any{"state_url": "no-address"}})
-	apitest.RequireRefused(t, malformed, http.StatusBadRequest, apicode.LegionSettingInput.Name())
+	apitest.RequireRefused(t, malformed, http.StatusBadRequest, apicode.InvalidInput.Name())
 
 	if after := eventCount(t, rig.Database); after != before {
 		t.Errorf("the refused patches appended %d events, want none", after-before)

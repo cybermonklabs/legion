@@ -174,7 +174,7 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 	}
 	answer, err := change(r.Context(), by, r.PathValue("key"), r.PathValue("email"))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.writeAccessError(w, r, err)
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, answer)
@@ -187,7 +187,7 @@ func (s *Server) AddProjectPerson(ctx context.Context, by model.Actor, key, emai
 	}
 	person, err := access.PersonPrincipal(email)
 	if err != nil {
-		return model.ProjectAccess{}, accessRefusal(err)
+		return model.ProjectAccess{}, err
 	}
 	return s.changeProjectAccess(ctx, by, key, "", func(ctx context.Context, tx pgx.Tx) (model.ProjectAccess, []model.Event, error) {
 		answer, event, err := access.AddPrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
@@ -205,7 +205,7 @@ func (s *Server) RemoveProjectPerson(ctx context.Context, by model.Actor, key, e
 	}
 	person, err := access.PersonPrincipal(email)
 	if err != nil {
-		return model.ProjectAccess{}, accessRefusal(err)
+		return model.ProjectAccess{}, err
 	}
 	return s.changeProjectAccess(ctx, by, key, person, func(ctx context.Context, tx pgx.Tx) (model.ProjectAccess, []model.Event, error) {
 		owes, err := access.RemovalOwes(ctx, tx, key, person)

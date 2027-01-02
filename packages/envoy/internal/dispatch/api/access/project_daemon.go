@@ -46,11 +46,11 @@ func daemonPatchOf(sent json.RawMessage) (*daemonPatch, error) {
 	}
 	var input ProjectDaemonInput
 	if err := json.Unmarshal(sent, &input); err != nil {
-		return nil, core.Errorf(apicode.LegionSettingInput, `daemon is {"state_url": "<URL>"}, or null for no daemon`)
+		return nil, apicode.RefuseInput("daemon", apicode.InvalidInput, `body.daemon: it is {"state_url": "<URL>"}, or null for no daemon`)
 	}
 	stateURL, refusal := dispatchsettings.StateURL(input.StateURL)
 	if refusal != "" {
-		return nil, core.Errorf(apicode.LegionSettingInput, "daemon.state_url %s", refusal)
+		return nil, apicode.RefuseInput("daemon", apicode.InvalidInput, "body.daemon.state_url: the daemon's address %s", refusal)
 	}
 	return &daemonPatch{stateURL: stateURL}, nil
 }

@@ -74,8 +74,8 @@ func (source ProjectSource) readsSpecFrom(branch string) bool {
 
 func (wanted SourceBranches) trimmed() (SourceBranches, error) {
 	if wanted.Architecture == nil && wanted.Spec == nil {
-		return SourceBranches{}, core.Errorf(apicode.SourceInput,
-			"a source reads the architecture, the spec or both, and this one names neither; DELETE takes the source away")
+		return SourceBranches{}, core.Errorf(apicode.InvalidInput,
+			"body.architecture, body.spec: both are null, and a source reads at least one; DELETE takes the source away")
 	}
 	for _, part := range []struct {
 		name   string
@@ -86,7 +86,7 @@ func (wanted SourceBranches) trimmed() (SourceBranches, error) {
 		}
 		branch := strings.TrimSpace(**part.branch)
 		if branch == "" {
-			return SourceBranches{}, core.Errorf(apicode.SourceInput, "%s.branch is required", part.name)
+			return SourceBranches{}, apicode.RefuseInput(part.name, apicode.InvalidInput, "body.%s.branch: a branch is required", part.name)
 		}
 		*part.branch = &branch
 	}
@@ -103,7 +103,7 @@ type sourceCheck struct {
 func (s *Server) SetProjectSource(ctx context.Context, actor model.Actor, key, owner, name string, wanted SourceBranches) (ProjectSource, error) {
 	owner, name, err := checkkit.ParseSourceRepo(owner + "/" + name)
 	if err != nil {
-		return ProjectSource{}, err
+		return ProjectSource{}, core.Errorf(apicode.InvalidInput, "path.repo: %s", err)
 	}
 	if wanted, err = wanted.trimmed(); err != nil {
 		return ProjectSource{}, err
@@ -200,7 +200,7 @@ func (s *Server) SetProjectSource(ctx context.Context, actor model.Actor, key, o
 func (s *Server) RemoveProjectSource(ctx context.Context, actor model.Actor, key, owner, name string) error {
 	owner, name, err := checkkit.ParseSourceRepo(owner + "/" + name)
 	if err != nil {
-		return err
+		return core.Errorf(apicode.InvalidInput, "path.repo: %s", err)
 	}
 	repo := owner + "/" + name
 	tx, err := s.beginSourceWrite(ctx, key, repo)

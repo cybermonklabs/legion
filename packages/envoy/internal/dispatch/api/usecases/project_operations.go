@@ -9,7 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchops/projects"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -166,6 +168,9 @@ func (h projectHandlers) changePerson(ctx context.Context, in *projects.PersonIn
 		return nil, err
 	}
 	answer, err := change(ctx, by.(model.Actor), in.Key, in.Email)
+	if errors.Is(err, access.ErrPrincipalInput) {
+		return nil, core.Errorf(apicode.InvalidInput, "path.email: %s", err)
+	}
 	if err != nil {
 		return nil, err
 	}

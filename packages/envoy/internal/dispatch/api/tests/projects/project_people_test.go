@@ -93,7 +93,7 @@ func TestTheWritesOfAPersonAreRefusedAsUnderAccess(t *testing.T) {
 	}{
 		{"a full member who does not own it", "OPEN", "other@example.com", apitest.AccessFull, both, http.StatusForbidden, apicode.ProjectOwnerRequired},
 		{"a full member, for an email that names nobody", "OPEN", "nobody", apitest.AccessFull, both, http.StatusForbidden, apicode.ProjectOwnerRequired},
-		{"the owner, for an email that names nobody", "OPEN", "nobody", apitest.AccessOwner, both, http.StatusBadRequest, apicode.ProjectAccessInput},
+		{"the owner, for an email that names nobody", "OPEN", "nobody", apitest.AccessOwner, both, http.StatusBadRequest, apicode.InvalidInput},
 		{"a full member who cannot see it", "HIDDEN", "other@example.com", apitest.AccessFull, both, http.StatusNotFound, apicode.ProjectNotFound},
 		{"the owner, for a project that does not exist", "NOPE", "other@example.com", apitest.AccessOwner, both, http.StatusNotFound, apicode.ProjectNotFound},
 		{"the owner, for one person more than a list holds", "FULL", "other@example.com", apitest.AccessOwner, []string{http.MethodPut}, http.StatusConflict, apicode.AccessListFull},
@@ -104,7 +104,9 @@ func TestTheWritesOfAPersonAreRefusedAsUnderAccess(t *testing.T) {
 			under := f.Send(t, method, "/api/v2/projects/"+refused.project+"/access/persons/"+refused.person, nil, refused.login)
 			answer := f.Send(t, method, "/api/v2/projects/"+refused.project+"/people/"+refused.person, nil, refused.login)
 			apitest.WantAccess(t, what, answer, refused.status, refused.code)
-			if answer.Code != under.Code || answer.Body.String() != under.Body.String() {
+			if refused.code == apicode.InvalidInput {
+				apitest.WantAccess(t, what+", under access", under, refused.status, apicode.ProjectAccessInput)
+			} else if answer.Code != under.Code || answer.Body.String() != under.Body.String() {
 				t.Errorf("%s: %d %s, and under access %d %s", what, answer.Code, answer.Body, under.Code, under.Body)
 			}
 			if after := storedAccess(t, f, refused.project); after != stored {

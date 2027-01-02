@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"every boot. default_repository sets " + projectDefaultRepositoryText + ": \"owner/name\" sets it, read " +
 			"lowercase with one trailing .git trimmed, and null clears it. daemon names the Legion daemon that the " +
 			"project's state is read from: {state_url} sets it, an absolute http(s) URL with a host, no path and no user, " +
-			"password, query or fragment (400 LEGION_SETTING_INPUT otherwise), and null takes it away and keeps what was " +
+			"password, query or fragment (400 INVALID_INPUT otherwise), and null takes it away and keeps what was " +
 			"already read. A write of daemon appends no event. The default repository and the daemon " +
 			"belong to the deployment, so a credential scoped to one project is refused them (403 " +
 			"PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's " +
@@ -66,7 +66,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
-			{Condition: apicode.LegionStateURLInvalid, Code: apicode.LegionSettingInput},
+			core.ValueInvalidRefusal,
 		},
 	}
 })
