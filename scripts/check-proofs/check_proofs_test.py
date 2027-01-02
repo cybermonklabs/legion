@@ -365,21 +365,50 @@ class DriverTest(ProofFixture):
         self.assertIn("--test_env=LEGION_GO_SHARD_FILTER=^TestProof$/^limit,_busy$|^TestProof$/^retry$",
                       receipt["commands"][1]["argv"])
 
-    def test_plan_admits_only_complete_maps_and_packs_runnable_treatments(self):
+    def test_plan_names_complete_and_rows_jobs_and_omits_unmarked_checks(self):
         self.proof()
+        self.map(self.row(), self.row("control"), check="rows-candidate")
+        (self.maps / "rows-candidate.rows").touch()
         self.map(self.row(), self.row("control"), check="unfinished")
         self.map(self.row(runner="none"), check="no-runner", complete=True)
-        (self.maps / "branches.tsv").write_text("branch\tchecks\ninfra-3570/example\texample,unfinished\n")
-        pr = self.invoke("plan", "--event", "pull_request", "--branch", "infra-3570/example")
-        self.assertEqual(pr.returncode, 0, pr.stderr)
-        self.assertEqual(json.loads(pr.stdout)["include"], [{"check": "example", "probe": ""}])
-        main = self.invoke("plan", "--event", "push")
-        self.assertEqual(main.returncode, 0, main.stderr)
-        self.assertEqual(json.loads(main.stdout)["include"],
-                         [{"check": "example", "probe": ""}, {"check": "", "probe": "unfinished", "part": 1, "parts": 1}])
-        self.assertIn("no-runner", main.stderr)
+        branch = "infra-3570/example"
+        (self.maps / "branches.tsv").write_text(f"branch\tchecks\n{branch}\texample,rows-candidate,unfinished\n")
+        expected = [
+            {"check": "example", "name": "infra-3570/example", "counts": True},
+            {"check": "rows-candidate", "name": "rows of rows-candidate", "counts": False},
+        ]
+        for event in ("pull_request", "push"):
+            with self.subTest(event):
+                run = self.invoke("plan", "--event", event, "--branch", branch)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(json.loads(run.stdout)["include"], expected)
         excluded = self.invoke("plan", "--event", "pull_request", "--branch", "infra-3570/unlisted")
         self.assertEqual(json.loads(excluded.stdout)["include"], [])
+
+    def test_plan_refuses_a_check_with_both_markers(self):
+        self.proof()
+        (self.maps / "example.rows").touch()
+        run = self.invoke("plan", "--event", "push")
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assertIn("example has both .complete and .rows markers", run.stderr)
+
+    def test_rows_job_receipt_marks_passing_cases_as_uncounted(self):
+        self.map(self.row(), self.row("control"))
+        (self.maps / "example.rows").touch()
+        self.env["CHECK_PROOFS_JOB_NAME"] = "rows of example"
+        summary = self.root / "github-summary"
+        self.env["GITHUB_STEP_SUMMARY"] = str(summary)
+        out = self.root / "out"
+        run = self.invoke("run", "example", "--out", str(out))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        receipt = json.loads((out / "example.json").read_text())
+        self.assertIs(receipt.get("counts"), False)
+        self.assertEqual(receipt["job"], "rows of example")
+        self.assertEqual(receipt["outcome"], "passed")
+        self.assertEqual([case["end"] for case in receipt["cases"]], ["pass", "fail"])
+        for path in (out / "example.md", summary):
+            self.assertEqual(path.read_text().splitlines()[0], "rows only: this job proves no whole check")
 
     def test_plan_gives_an_unlisted_branch_the_default_row(self):
         self.proof()
@@ -387,9 +416,11 @@ class DriverTest(ProofFixture):
         branches = self.maps / "branches.tsv"
         branches.write_text("branch\tchecks\ninfra-3570/example\texample\n*\tanother\n")
         listed = self.invoke("plan", "--event", "pull_request", "--branch", "infra-3570/example")
-        self.assertEqual(json.loads(listed.stdout)["include"], [{"check": "example", "probe": ""}])
+        self.assertEqual(json.loads(listed.stdout)["include"],
+                         [{"check": "example", "name": "infra-3570/example", "counts": True}])
         unlisted = self.invoke("plan", "--event", "pull_request", "--branch", "fix/unlisted")
-        self.assertEqual(json.loads(unlisted.stdout)["include"], [{"check": "another", "probe": ""}])
+        self.assertEqual(json.loads(unlisted.stdout)["include"],
+                         [{"check": "another", "name": "infra-3570/another", "counts": True}])
         branches.write_text("branch\tchecks\ninfra-3570/example\texample\n")
         unlisted = self.invoke("plan", "--event", "pull_request", "--branch", "fix/unlisted")
         self.assertEqual(json.loads(unlisted.stdout)["include"], [])

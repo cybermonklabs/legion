@@ -592,7 +592,7 @@ def redact_output(text):
     return text
 
 
-def save_report(args, report):
+def save_report(args, report, *, rows_only):
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=True)
     (output / f"{args.check}.json").write_text(redact_output(json.dumps(report, indent=2)) + "\n", encoding="utf-8")
@@ -600,6 +600,8 @@ def save_report(args, report):
     if report["driver_changed_in_pr"] is not None:
         provenance += " Pull request changes proof files." if report["driver_changed_in_pr"] else " Pull request leaves proof files unchanged."
     lines = [report["outcome"], provenance, "", f"`{args.check}` at `{report['head']}`"]
+    if rows_only:
+        lines[:0] = ["rows only: this job proves no whole check", ""]
     if report["reason"]:
         lines.extend(["", f"**{report['reason']}**", "", report["detail"]])
     lines.extend(["", f"{len(report['cases'])} case results across {len(report['commands'])} Bazel calls."])
@@ -618,7 +620,7 @@ def save_report(args, report):
 
 
 def run(args):
-    check_name(args.check)
+    marker = proof_marker(args.map, args.check)
     started = time.monotonic()
     report = {"check_id": args.check, "sha256": None, "repo": os.environ.get("GITHUB_REPOSITORY"),
               "pull_request": os.environ.get("CHECK_PROOFS_PULL_REQUEST") or None,
@@ -628,6 +630,7 @@ def run(args):
               "event": os.environ.get("GITHUB_EVENT_NAME"), "event_head": os.environ.get("GITHUB_SHA"),
               "run_id": os.environ.get("GITHUB_RUN_ID"), "job": os.environ.get("CHECK_PROOFS_JOB_NAME", os.environ.get("GITHUB_JOB")),
               "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"), "mode": "treatment_only" if args.treatment_only else "proof",
+              "counts": marker == "complete" and not args.treatment_only,
               "bazel_version": None, "go_version": None, "commands": [], "cases": [], "faults": []}
     issues = []
     try:
@@ -658,7 +661,7 @@ def run(args):
     report.update(reason=reason, detail=detail, issues=[{"reason": r, "detail": d} for r, d in issues],
                   outcome="absent" if reason in ABSENCE else "failed" if reason else "passed",
                   seconds=round(time.monotonic() - started, 3))
-    save_report(args, report)
+    save_report(args, report, rows_only=marker == "rows")
     if reason:
         print(f"{reason}: {detail}", file=sys.stderr)
     else:
@@ -727,6 +730,15 @@ def branch_checks(path, branch):
     return split_list(rows.get(branch, rows.get("*", "")))
 
 
+def proof_marker(directory, check):
+    check_name(check)
+    complete = (directory / f"{check}.complete").is_file()
+    rows = (directory / f"{check}.rows").is_file()
+    if complete and rows:
+        raise Refusal("UNMAPPED", f"{check} has both .complete and .rows markers")
+    return "complete" if complete else "rows" if rows else None
+
+
 def plan(args):
     inventory = sorted(path.stem for path in args.map.glob("*.tsv") if path.name != "branches.tsv")
     if args.event == "pull_request":
@@ -736,8 +748,13 @@ def plan(args):
     else:
         wanted = ["*"]
     selected = inventory if wanted == ["*"] else sorted(set(wanted))
-    matrix, unfinished, notes = [], [], []
+    matrix, notes = [], []
+    prefix = f"{args.name_prefix}: " if args.name_prefix else ""
     for check in selected:
+        marker = proof_marker(args.map, check)
+        if marker is None:
+            notes.append((check, "no .complete or .rows marker"))
+            continue
         try:
             rows = read_map(args.map, check)
             if not any(row.role == "treatment" for row in rows):
@@ -747,24 +764,19 @@ def plan(args):
                 notes.append((check, "unavailable runner" + (f" ({reasons[0]})" if reasons else "")))
             elif not any(row.role != "treatment" for row in rows):
                 notes.append((check, "no controls"))
-            elif not (args.map / f"{check}.complete").is_file():
-                notes.append((check, "missing completion marker"))
             else:
-                matrix.append({"check": check, "probe": ""})
-                continue
-            if args.event != "pull_request" and any(row.role == "treatment" and row.runner == "bazel" for row in rows):
-                unfinished.append(check)
+                counts = marker == "complete"
+                name = f"{prefix}infra-3570/{check}" if counts else f"rows of {check}"
+                matrix.append({"check": check, "name": name, "counts": counts})
         except (Refusal, csv.Error, UnicodeError, TypeError) as error:
             notes.append((check, str(error)))
-    parts = min(4, len(unfinished), 256 - len(matrix))
-    if len(matrix) > 256 or (unfinished and not parts):
+    if len(matrix) > 256:
         raise Refusal("UNMAPPED", "The check plan exceeds GitHub Actions' 256-leg matrix limit")
-    for index in range(parts):
-        matrix.append({"check": "", "probe": ",".join(unfinished), "part": index + 1, "parts": parts})
     for check, note in notes:
         print(f"{check}: {note}", file=sys.stderr)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        Path(summary).write_text("### Check proofs\n\n" + f"{len(matrix) - max(parts, 0)} complete checks.\n\n"
+        complete = sum(job["counts"] for job in matrix)
+        Path(summary).write_text("### Check proofs\n\n" + f"{complete} complete checks, {len(matrix) - complete} rows-only jobs.\n\n"
                                  + "".join(f"- `{check}` — {note}\n" for check, note in notes), encoding="utf-8")
     print(json.dumps({"include": matrix}, separators=(",", ":")))
     return 0
@@ -792,6 +804,7 @@ def main():
     planner.add_argument("--event", choices=["push", "pull_request", "workflow_dispatch"], required=True)
     planner.add_argument("--branch", default="")
     planner.add_argument("--checks", default="")
+    planner.add_argument("--name-prefix", choices=["", "manual", "trial"], default="")
     planner.set_defaults(function=plan)
     args = parser.parse_args()
     try:
