@@ -1575,7 +1575,8 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 		case CapturedProcessHeld:
 			held, locator := *p, row.locator
 			// As the first import, bind the claim's process only where it runs the captured session at the captured
-			// generation: a claim that gave the captured session up runs another one, which is not the captured launch's.
+			// generation: a claim that gave the captured session up records another session or none, and the roster ends
+			// the captured launch as a lost session.
 			if row.generation != p.Generation || row.session != p.Session {
 				held.Generation, locator = 0, nil
 			}
@@ -1603,9 +1604,10 @@ const (
 	// import binds the captured launch to the claim's process of the captured generation, or holds it for the claim. It is
 	// also the custody of a process whose session the claim gave up (its abandoned session): the import holds the launch
 	// with no process, as main's import holds every captured launch. The task roster ends such a launch as a lost session
-	// (Store.EndLostTaskSession), at the time the claim gave the session up, only while the claim runs another session and
-	// still records this one as given up. It follows the launch where the claim runs the session again, and leaves it
-	// open where the claim is over or has since given up another session.
+	// (Store.EndLostTaskSession), at the time the claim gave the session up, only while the claim still records that
+	// session as given up and records another session or none. It follows the launch where the claim runs the session
+	// again, and does not end it while the claim is over (outside a retro start after the issue closed), failed or out of
+	// tries, while a stop holds the task, or once the claim has given up another session.
 	CapturedProcessHeld CapturedProcessCustody = iota
 	// CapturedProcessEnded: a release ended the captured process, at ReleaseEnd.At.
 	CapturedProcessEnded
