@@ -183,7 +183,8 @@ Where it runs out of the search's time, the answer keeps its page, `total` is `r
 A search with a condition first looks up the rows that meet it, its quotes and excluded words included (`SearchParameters.conditionRows`), however many rows hold its words.
 Two statements do so.
 The first finds the rows that meet the condition and asks nothing about the reader, an issue's status or the time of its last change.
-PostgreSQL gives no worker process to a statement that names a function not marked as safe for them, as three functions of the access rules are not, or that looks up a row of another table for each row.
+PostgreSQL gives no worker process to a statement that names a function not marked as safe for them, as `search_vector` is not, which the count of status comments calls.
+It gives none either to a scan that looks up a row of another table for each row.
 The first asks for up to four worker processes (`searchConditionScan`).
 PostgreSQL chooses how many from its own statistics of how often a word stands in the whole table, so rows that the reader may not read count in that choice, which changes no statement, no row and not how far a scan goes.
 The second tests every filter, keeps the rows that the reader may read and counts them, so the read gives the total and the search sends no count.
@@ -194,6 +195,20 @@ For documents that number is 250, because the exact score of a long text costs a
 A kind with more matches is scanned, and the scan compares the address of each row with those that were found, in place of testing its words again.
 Where more than 20,000 rows meet the condition (`searchConditionMetShare`), the lookup stops, each kind is scanned with the condition as its test, and the second statement counts up to 1,001.
 The rows of every project count towards those 20,000, but the search sends the same statements on both sides of that number, so they tell a reader nothing of other rows.
+
+The lookup above is that of `DISPATCH_SEARCH_CONDITION_STOP=off`.
+Without that setting, or with `on`, it reads one kind after the other, issues first and documents last, because a document's text costs the most to test (`SearchParameters.conditionRowsByKind`).
+One statement for each kind finds its rows that meet the condition and tests every filter on them, so it counts only rows that the reader may read, and a hidden row never moves the place where it stops.
+Its scan asks for the same worker processes as the first statement above, and the filters stand outside that scan.
+Its scan asks the indexes for the rows of the kind that hold the words of a phrase, and tests the phrase on those, so each kind opens the long texts of its own rows alone.
+The count of status comments is a statement of its own, so that the scans keep their worker processes.
+It runs only for a reader from whom a project is hidden.
+Issues, asks and comments are each read up to 1,001 rows, and documents only until all kinds hold 1,001, which is all that the total needs.
+A kind before the documents does not stop at the sum, because its list would then have to be scanned for a phrase that few of its rows hold, which takes longer than the rest of its rows.
+A kind that it read to its end gives its rows to the list as before.
+Each other kind is scanned with the condition as its test: its phrase stands in many rows, so that scan finds its best 100 soon.
+The rows, their order and the total are those of `off`.
+At most it costs the whole lookup and one such scan for each kind that it did not finish.
 A row that was saved a moment ago is noted in the table `search_items_unwritten` until the worker has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 Until then a search looks it up by its key and scores it itself, from its stored words where its text has more than 4,096 bytes, and from its text where it is shorter.
 The place among the hundred best of a kind is that of the kind's own index, so the same formula takes the weights of the words and the mean length from that index there (`searchKeywordListOwnProbes`).
@@ -708,6 +723,11 @@ A page that another reading answers, such as keywords alone, has another ranking
 Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` turns on, is never done for broadened reads, or for operator queries because checking the issue's conditions would require reading its search vector.
 Go normalizes issue-key forms so the statement can join by the `issues` primary key instead of testing a pattern against every issue.
 A key takes the short path of an issue-only search only where its project exists and the reader can read it, so a hidden project answers as a missing one does, and a word such as `utf-8` still gets the full search.
+A full search of the present whose whole text is one issue key with its hyphen reads no text, unless issues are the only kind that it asks for: it lists the issue and then only what references it.
+It takes the links that the read of an issue's references takes (`refs.ReferencingItems`), and leaves out the name that that read gives each item, because only the items of one page are shown.
+Unlike that read, it lists the items of no project that the reader may read, such as a comment on a file of their own conversation.
+It reads whether the reader may read the issue before it reads a reference, so a key that names no issue and the key of another person's author-only issue answer alike.
+A reference counts from the time at which its link was stored, and an edit that keeps the link keeps that time.
 A present search of one bare number of at least 10 digits, with no kind named, puts candidates whose own text holds that number as a whole word outside link addresses before other candidates.
 The indexed vector must match the quoted number, and Dispatch's Markdown parser projects each current source field before PostgreSQL's text parser tests the whole field for that number.
 Stored document and primary-spec Markdown enters the same projection as other current fields, including displayed ask blocks and plan tasks; the indexed quoted-number match remains a separate gate.
@@ -855,6 +875,7 @@ For every other caller, whether or not its credential lists projects, it is only
 For a delegated token, with which a daemon sends a request for a session, the session that searched is that session, not the daemon's, so the daemon does not read the words that the session searched for.
 A record that holds no session, as each one that an earlier release stored, is such a caller's own only where the record's caller is the caller's own session, and a caller whose credential proves no session, such as a personal token or the shared agent token, has none of its own.
 An issue-only search of one readable key reads that issue in its `keys` step, so its record has no `statement` step.
+A full search for only such a key has the `shape` `references` and no `statement` step either: its step `keys` reads the project and the issue, its step `references` reads the list, and an answer with no issue to list for has the first alone.
 Such a record is listed only to a reader who may see a project that the key can name, and from whom no other such project is hidden.
 `OPEN21` can name `OPEN-21` and `OPEN2-1`, so to a reader who may not see `OPEN2` a total of 1 would tell that a private issue exists.
 The rule holds for a reader's own searches too, because a reader can see fewer projects than when it searched.
