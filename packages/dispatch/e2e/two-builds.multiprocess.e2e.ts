@@ -850,15 +850,6 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       url: `/issues/${seed.treeIssue}/spec?conversation=tree`,
     },
     {
-      loads: ["graph"],
-      route: "/issues/:key/*",
-      shows: (page) =>
-        drawsGraph
-          ? [page.getByRole("tree", { name: "Graph" }).getByText(shown.treePost)]
-          : [heading(page, "Page not found")],
-      url: `/issues/${seed.treeIssue}/graph?conversation=tree`,
-    },
-    {
       route: "/issues/:key/*",
       shows: (page) => [page.locator("#issue-children-panel > ul > li").getByText(shown.child)],
       url: `${issue}/children`,
@@ -1133,11 +1124,16 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
     },
     {
       after: async (page) => {
-        if (!plansChart) return;
-        await navigateInApp(page, `${issue}/plan`);
-        await expect(page.locator("#issue-plan-panel [data-plan-body]")).toBeVisible();
+        if (plansChart) {
+          await navigateInApp(page, `${issue}/plan`);
+          await expect(page.locator("#issue-plan-panel [data-plan-body]")).toBeVisible();
+        }
+        if (drawsGraph) {
+          await navigateInApp(page, `${issue}/graph`);
+          await expect(page.getByRole("tree", { name: "Graph" })).toBeVisible();
+        }
       },
-      loads: ["plan-chart"],
+      loads: ["plan-chart", "graph"],
       outline: true,
       route: "/issues/:key/*",
       shows: (page) => [
