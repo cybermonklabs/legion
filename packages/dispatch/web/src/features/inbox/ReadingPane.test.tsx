@@ -4206,7 +4206,7 @@ test("a decision whose document cannot be read says so in its card with Retry, w
   }
 });
 
-const HEAD_HELD = "[&_[data-ask-card-head]]:invisible";
+const HEAD_HELD = "[&_[data-ask-card-head]:not(:focus-within)]:opacity-0";
 
 function phoneDecisionCard(): HTMLElement {
   const card = screen
