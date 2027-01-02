@@ -2,8 +2,10 @@ package verification
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -326,5 +328,63 @@ func TestTheCatchUpBindsAGroupThatNoReadBound(t *testing.T) {
 	}
 	if conclusion := r.conclusion(groupOne); conclusion != "success" {
 		t.Fatalf("group one after the catch-up = %q, want success", conclusion)
+	}
+}
+
+// The writer logs a run it posts at a group commit once, as a run that no pull request decides:
+// with pr 0 and the revision of the group decision the run carries. A failed read of the journal
+// after the post keeps the group's mark, and the retry, which hands the publisher nothing since the
+// run is posted, logs the line. A round that finds the run unchanged logs nothing again.
+func TestAGroupRunIsLoggedOnceAndAFailedReadKeepsItsMark(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.reader.pass(issue1, 7, head1)
+	r.drain()
+	groupLines := func() []postedLine {
+		t.Helper()
+		var lines []postedLine
+		for _, line := range r.postedLines() {
+			if line.Head == groupOne {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	groupMarks := func() int {
+		t.Helper()
+		return r.count(`select count(*) from verification_owed_groups where head_sha = $1`, groupOne)
+	}
+	r.recordGroup(groupOne)
+	r.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
+	r.writer.failLogReads(errors.New("the journal is unreadable"))
+	r.round()
+	run, ok := r.runs()[groupOne]
+	if !ok || run.Conclusion != "success" {
+		t.Fatalf("group one's run = %+v, want a posted success", run)
+	}
+	if lines := groupLines(); len(lines) != 0 {
+		t.Fatalf("a round that could not read the journal logged %+v", lines)
+	}
+	if n := groupMarks(); n != 1 {
+		t.Fatalf("group one has %d marks after a post whose line is not logged, want its mark kept", n)
+	}
+	handed := len(r.publisher.handed())
+	r.clock.Advance(time.Hour)
+	r.round()
+	if now := len(r.publisher.handed()); now != handed {
+		t.Fatalf("the retry handed the publisher %d posts more, want none: the run is posted", now-handed)
+	}
+	revision := int64(r.count(`select max(revision)::integer from verification_group_decisions where repo = $1 and head_sha = $2`, wRepo, groupOne))
+	want := postedLine{Msg: postedMsg, Repository: wRepo, PR: 0, Head: groupOne, CheckRunID: run.ID, Conclusion: "success", Revision: revision}
+	if lines := groupLines(); len(lines) != 1 || lines[0] != want {
+		t.Fatalf("the retry logged %+v, want exactly %+v", lines, want)
+	}
+	if n := groupMarks(); n != 0 {
+		t.Fatalf("the retry that logged the run left %d marks of group one", n)
+	}
+	r.exec(`select verification_owe_group($1, array[$2::text])`, wRepo, groupOne)
+	r.drain()
+	if lines := groupLines(); len(lines) != 1 {
+		t.Fatalf("a round that found group one's run unchanged logged it again: %+v", lines)
 	}
 }
