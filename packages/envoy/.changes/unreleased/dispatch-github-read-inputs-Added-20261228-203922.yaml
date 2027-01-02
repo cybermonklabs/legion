@@ -1,0 +1,5 @@
+kind: Added
+body: GCP Dispatch deployments can configure a repository-scoped GitHub reader through the existing secrets broker and projected service account.
+time: 2026-12-28T20:39:22Z
+custom:
+  Issue: INFRA-3570
