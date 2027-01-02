@@ -65,14 +65,20 @@ func checkCallerIssuer(key, issuer string) error {
 		return fmt.Errorf("%s %q is not a URL: %w", key, issuer, err)
 	case parsed.Scheme != "https" || parsed.Host == "":
 		return fmt.Errorf("%s %q is not an https URL with a host, as a cluster's token issuer is", key, issuer)
-	case parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "":
+	case parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(issuer, "#"):
 		return fmt.Errorf("%s %q carries a user, a query or a fragment, which an OpenID issuer may not", key, issuer)
 	}
 	return nil
 }
 
-func checkActorCallerIssuer(cfg Config) error {
-	if cfg.CallerRecords == nil || cfg.Runtime.Name != RuntimeActors || cfg.Runtime.Actors == nil {
+func checkCallerRecords(cfg Config) error {
+	if cfg.CallerRecords == nil {
+		return nil
+	}
+	if cfg.DispatchURL == "" {
+		return fmt.Errorf("%s needs dispatch_url: the daemon keeps the record in its workflow, which reads each caller's class from the issues it records", callerRecordsKey)
+	}
+	if cfg.Runtime.Name != RuntimeActors || cfg.Runtime.Actors == nil {
 		return nil
 	}
 	issuers := make([]string, 0, len(cfg.Runtime.Actors.ActorTokenIssuers))

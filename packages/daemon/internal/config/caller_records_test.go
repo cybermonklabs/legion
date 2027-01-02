@@ -62,6 +62,10 @@ func TestTheCallerRecordsBlockRefusals(t *testing.T) {
 			"carries a user, a query or a fragment"},
 		"an issuer with a fragment": {kubernetesFile + "caller_records:\n  issuer: https://issuer.example/clusters/test#part\n",
 			"carries a user, a query or a fragment"},
+		"an issuer with an empty query": {kubernetesFile + "caller_records:\n  issuer: \"https://issuer.example?\"\n",
+			"carries a user, a query or a fragment"},
+		"an issuer with an empty fragment": {kubernetesFile + "caller_records:\n  issuer: \"https://issuer.example#\"\n",
+			"carries a user, a query or a fragment"},
 		"an issuer with leading whitespace": {kubernetesFile + "caller_records:\n  issuer: \" " + testCallerIssuer + "\"\n",
 			"carries leading or trailing whitespace"},
 		"a member named twice": {kubernetesFile + "caller_records:\n" + issuer + issuer,
@@ -118,5 +122,23 @@ func TestAnActorsDaemonTakesOnlyACallerRecordsIssuerOfItsActorTokenIssuers(t *te
 	}
 	if got := cfg.CallerRecords; !reflect.DeepEqual(got, &CallerRecordsConfig{Issuer: testCallerIssuer}) {
 		t.Errorf("control: caller_records of the kubernetes file = %+v, want the issuer %s", got, testCallerIssuer)
+	}
+}
+
+// The daemon keeps the caller record in its workflow, which reads each caller's class from the issues
+// it records, so a file that sets caller_records and no dispatch_url is refused: its daemon could run
+// the actors that an earlier boot started and write no entry for them. The control is the same actors
+// file with no caller_records block, which loads.
+func TestTheCallerRecordsBlockNeedsDispatchURL(t *testing.T) {
+	t.Parallel()
+	const noDispatch = "project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"
+	body := actorsTLS + noDispatch + actorsBlock
+	if _, err := LoadForValidation(writeConfigFile(t, body), noEnv); err != nil {
+		t.Fatalf("control: the actors file with no dispatch_url and no caller_records: %v", err)
+	}
+	const want = "caller_records needs dispatch_url: the daemon keeps the record in its workflow, which reads each caller's class from the issues it records"
+	_, err := LoadForValidation(writeConfigFile(t, body+"caller_records:\n  issuer: https://issuer.staging.example\n"), noEnv)
+	if err == nil || err.Error() != want {
+		t.Errorf("the actors file with caller_records and no dispatch_url: err %v, want %q", err, want)
 	}
 }

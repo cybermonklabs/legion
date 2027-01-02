@@ -1171,7 +1171,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if cfg.Runtime.Name == RuntimeActors && !cfg.APITLSRequested() {
 		return Config{}, errors.New("runtime actors needs tls_cert_file and tls_key_file: an actor's launcher dials the worker stream over WSS, and the daemon serves the stream only on its TLS API listener")
 	}
-	if err := checkActorCallerIssuer(cfg); err != nil {
+	if err := checkCallerRecords(cfg); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
