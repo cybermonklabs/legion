@@ -65,7 +65,6 @@
 ["TestANewerEventOfAnUnrecordedIssueStillApplies"]	300
 ["TestAPersonsReplyHoldingTheLoopsMarkerIsTheirReply"]	300
 ["TestAQuietResolutionDecodesAsNoFact"]	300
-["TestARankInputIsProcessedOncePerDaemon"]	300
 ["TestARecordAReplayClaimsIsNeitherReplayedAgainNorDiscarded"]	300
 ["TestARefusedCheckReportAppliesWhenItIsSentAgain"]	300
 ["TestARefusedFactThatIsNoCheckReportStaysRecorded"]	300
@@ -121,7 +120,6 @@
 ["TestApplyHandlersCarriesTheStartedRole"]	300
 ["TestBaselineReviewEventsAcceptCarryProvenance"]	300
 ["TestClearingAnIntakeFailureCountsAsSupervision"]	300
-["TestConsumeAcknowledgesAnotherProjectsDispatchEventWithoutApplyingIt"]	300
 ["TestConsumeCommitsRefusalAndAcknowledges"]	300
 ["TestConsumeDeduplicatesOneEventAcrossDeliveries"]	300
 ["TestConsumeNaksRollbackAndAppliesRedeliveryOnce"]	300
@@ -130,7 +128,6 @@
 ["TestConsumeTermsPoisonMessagesOnce"]	300
 ["TestDecodeDispatchIssueNamesASessionActor"]	300
 ["TestDecodeMessageReadsAnEnvelopeThatCarriesTheRoleFieldAsWithoutIt"]	300
-["TestDecodeOnlyWatchedForeignIssues"]	300
 ["TestDecodeProjectUpdatedRankOrder"]	300
 ["TestDecodeTheListenerWakeReport"]	300
 ["TestEveryDispatchFactIsReadBackBeforeItApplies"]	300

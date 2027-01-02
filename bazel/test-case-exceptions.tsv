@@ -3115,7 +3115,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestDefaultBranchesSharesOneReadInFlight"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_99","go",["TestDefaultBranchesSharesOneReadInFlight"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_3","go",["TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestDeliveryRankReaderRetriesTheBootAsk"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_103","go",["TestDeliveryRankReaderRetriesTheBootAsk"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_104","go",["TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestDeploymentReadsTheConfigurationAlone"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_53","go",["TestDeploymentReadsTheConfigurationAlone"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestEachLaneKeepsItsOrderUnderTheBound"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestEachLaneKeepsItsOrderUnderTheBound"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestEachReviewHoldEndsWithItsOwnDelivery"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_57","go",["TestEachReviewHoldEndsWithItsOwnDelivery"]]
@@ -3771,7 +3770,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestANewerEventOfAnUnrecordedIssueStillApplies"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAPersonsReplyHoldingTheLoopsMarkerIsTheirReply"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAQuietResolutionDecodesAsNoFact"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestARankInputIsProcessedOncePerDaemon"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestARecordAReplayClaimsIsNeitherReplayedAgainNorDiscarded"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestARefusedCheckReportAppliesWhenItIsSentAgain"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestARefusedFactThatIsNoCheckReportStaysRecorded"]	300	-
@@ -3827,7 +3825,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestApplyHandlersCarriesTheStartedRole"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestBaselineReviewEventsAcceptCarryProvenance"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestClearingAnIntakeFailureCountsAsSupervision"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestConsumeAcknowledgesAnotherProjectsDispatchEventWithoutApplyingIt"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestConsumeCommitsRefusalAndAcknowledges"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestConsumeDeduplicatesOneEventAcrossDeliveries"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestConsumeNaksRollbackAndAppliesRedeliveryOnce"]	300	-
@@ -3836,7 +3833,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestConsumeTermsPoisonMessagesOnce"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestDecodeDispatchIssueNamesASessionActor"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestDecodeMessageReadsAnEnvelopeThatCarriesTheRoleFieldAsWithoutIt"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestDecodeOnlyWatchedForeignIssues"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestDecodeProjectUpdatedRankOrder"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestDecodeTheListenerWakeReport"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestEveryDispatchFactIsReadBackBeforeItApplies"]	300	-

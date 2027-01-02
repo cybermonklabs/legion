@@ -549,7 +549,6 @@
 ["TestDefaultBranchesSharesOneReadInFlight"]	120
 ["TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0"]	120
 ["TestDeliveryRankReaderRetriesTheBootAsk"]	120
-["TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer"]	120
 ["TestDeploymentReadsTheConfigurationAlone"]	120
 ["TestEachLaneKeepsItsOrderUnderTheBound"]	120
 ["TestEachReviewHoldEndsWithItsOwnDelivery"]	120
