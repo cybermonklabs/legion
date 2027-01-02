@@ -53,7 +53,6 @@ import {
 } from "../conversation/send-request";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
-import type { DraftParties } from "../refs/draft-party-markdown";
 import {
   type DraftPartyReader,
   loadDraftParties,
@@ -61,6 +60,7 @@ import {
   useDraftPartyReader,
 } from "../refs/draft-party-reader";
 import { partyMention } from "../refs/party-mention";
+import type { DraftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";

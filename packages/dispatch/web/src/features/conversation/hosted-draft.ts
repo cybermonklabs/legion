@@ -1,5 +1,5 @@
-import type { DraftParties } from "../refs/draft-party-markdown";
 import type { DraftPartyReader } from "../refs/draft-party-reader";
+import type { DraftParties } from "../refs/party-references";
 import { openingSeeds, type SeededMention, withoutOpeningSeeds } from "./composer-draft";
 import type { DraftHost } from "./useComposerMoves";
 

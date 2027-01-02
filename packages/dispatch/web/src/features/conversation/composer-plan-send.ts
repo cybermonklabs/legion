@@ -4,7 +4,6 @@ import type { RefObject } from "react";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { addressNames, readAgentStates } from "../refs/agent-registry";
-import type { DraftParties } from "../refs/draft-party-markdown";
 import {
   type DraftPartyReader,
   loadDraftParties,
@@ -12,6 +11,7 @@ import {
   readDraftParties,
 } from "../refs/draft-party-reader";
 import { mentionOptions } from "../refs/party-options";
+import type { DraftParties } from "../refs/party-references";
 import type { FollowedBlocks } from "./block-spans";
 import {
   effectiveTargetsOf,
