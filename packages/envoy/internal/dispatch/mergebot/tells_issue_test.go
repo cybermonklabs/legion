@@ -305,14 +305,15 @@ func TestMergeBotTellsTheEvaluatedIssueAfterStagingRuns(t *testing.T) {
 		{mergebot.StagingStalled, false, stallStagingRun},
 	} {
 		for _, tc := range []struct {
-			name, claim, want         string
-			moved, unread, readBefore bool
+			name, claim, want                      string
+			moved, unread, readBefore, readUnknown bool
 		}{
-			{"relinked", "NEXT-1", "NEXT-1", false, false, false},
-			{"cleared", "", "", false, false, false},
-			{"moved", "NEXT-1", "TEST-1", true, false, false},
-			{"unread_claim", "NEXT-1", "TEST-1", false, true, false},
-			{"relinked_in_a_read_before_the_staging", "NEXT-1", "TEST-1", false, false, true},
+			{"relinked", "NEXT-1", "NEXT-1", false, false, false, false},
+			{"cleared", "", "", false, false, false, false},
+			{"moved", "NEXT-1", "TEST-1", true, false, false, false},
+			{"unread_claim", "NEXT-1", "TEST-1", false, true, false, false},
+			{"relinked_in_a_read_before_the_staging", "NEXT-1", "TEST-1", false, false, true, false},
+			{"relinked_in_a_read_of_unknown_time", "NEXT-1", "TEST-1", false, false, false, true},
 		} {
 			if tc.unread && ending.concluded {
 				continue
@@ -339,6 +340,9 @@ func TestMergeBotTellsTheEvaluatedIssueAfterStagingRuns(t *testing.T) {
 				r.readiness.Evaluation.InputReadAt = s.StartedAt
 				if tc.readBefore {
 					r.readiness.Evaluation.InputReadAt = s.StartedAt.Add(-time.Second)
+				}
+				if tc.readUnknown {
+					r.readiness.Evaluation.InputReadAt = time.Time{}
 				}
 				r.group.Members = nil
 				r.recordGroup(t)

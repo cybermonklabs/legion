@@ -594,6 +594,48 @@ func (f *failedTargetReads) FailedTargets(ctx context.Context, repo string, run 
 func TestStagingRedRunThatLandsReadsItsFailuresOnceWhileItWaits(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
+	reads, answer := waitOnRedRunThatLands(t, r, 3)
+	if n := reads.reads.Load(); n != 1 {
+		t.Fatalf("3 steps of the wait read the run's failed targets %d times, want once", n)
+	}
+	answer()
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if st := r.first(t); st.Verdict != mergebot.StagingLands {
+		t.Fatalf("control: after the answer the red run is %q, want %q: %+v; logs %s", st.Verdict, mergebot.StagingLands, st, r.logs.String())
+	}
+	if n := reads.reads.Load(); n != 1 {
+		t.Fatalf("control: the run's end read its failed targets again: %d reads, want 1", n)
+	}
+}
+
+// While a red run whose recorded cause lets its group land waits for readiness, a read of its jobs
+// that shows a job past its execution time limit, or a cancelled job, makes the bot work out the
+// cause again, and the run does not land on the recorded cause.
+func TestStagingRedRunThatLandsWorksOutItsCauseAgainWhereItsJobsChange(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, conclusion string }{
+		{"a_job_timed_out", "timed_out"},
+		{"a_job_was_cancelled", "cancelled"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			reads, answer := waitOnRedRunThatLands(t, r, 1)
+			jobs := append(redStagingJobs(), mergebot.RunJob{Name: "another-leg", HeadSHA: "sha", Status: "completed", Conclusion: row.conclusion, Steps: 1})
+			r.g.jobs[100] = jobs
+			answer()
+			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+			st := r.first(t)
+			if st.Verdict == mergebot.StagingLands || reads.reads.Load() != 2 {
+				t.Fatalf("after a job read %s the red run is %q with %d reads of its failed targets, want no landing and a second read: %+v; logs %s",
+					row.conclusion, st.Verdict, reads.reads.Load(), st, r.logs.String())
+			}
+		})
+	}
+}
+
+func waitOnRedRunThatLands(t *testing.T, r *stagingRig, steps int) (*failedTargetReads, func()) {
+	t.Helper()
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 	r.step(t)
 	admissions, heads := slices.Clone(r.readiness.Evaluation.Admissions), r.readiness.Evaluation.Heads
@@ -609,22 +651,14 @@ func TestStagingRedRunThatLandsReadsItsFailuresOnceWhileItWaits(t *testing.T) {
 	r.g.failures[100] = landsRedFailures(t)
 	reads := &failedTargetReads{StagingReads: r.g}
 	r.b.StagingGitHub = reads
-	for range 3 {
+	for range steps {
 		mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
 	}
 	if st := r.first(t); st.Verdict != "" || len(st.Pushes) != 1 || st.Pushes[0].CompletedAt.IsZero() {
 		t.Fatalf("a pending conflict answer did not hold the red run that lands: %+v; logs %s", st, r.logs.String())
 	}
-	if n := reads.reads.Load(); n != 1 {
-		t.Fatalf("3 steps of the wait read the run's failed targets %d times, want once", n)
-	}
-	r.readiness.Evaluation.Admissions, r.readiness.Evaluation.Heads = admissions, heads
-	r.evaluate(t, r.b)
-	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
-	if st := r.first(t); st.Verdict != mergebot.StagingLands {
-		t.Fatalf("control: after the answer the red run is %q, want %q: %+v; logs %s", st.Verdict, mergebot.StagingLands, st, r.logs.String())
-	}
-	if n := reads.reads.Load(); n != 1 {
-		t.Fatalf("control: the run's end read its failed targets again: %d reads, want 1", n)
+	return reads, func() {
+		r.readiness.Evaluation.Admissions, r.readiness.Evaluation.Heads = admissions, heads
+		r.evaluate(t, r.b)
 	}
 }
