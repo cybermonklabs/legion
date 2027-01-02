@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A comment's delivery attempt carries the session's write receipt: `write_receipt`
+  (`WRITE_RECEIPTS`: `pending`, `unconfirmed`, `written` or `not_written`) and `write_receipt_at`,
+  both optional and nullable, where null or absent says nothing of whether the session has the
+  post. The event `comment.written` (`CommentWrittenEventPayloadSchema`) carries an attempt's new
+  receipt, and the Dispatch frame schema takes both members. The v2 OpenAPI document describes the
+  take's `write_receipt: "required"` at `PUT /api/v2/comments/{id}/deliveries/{attempt}/state`,
+  its `written` and `not_written` states, and the code `WRITE_RECEIPT_UNACCEPTED`.
+time: 2027-01-02T02:55:07Z
+custom:
+    Issue: INFRA-10057

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A worker on Claude Code keeps its session when its next task names its model without the
+  provider. Such a worker reports `anthropic/claude-x`, and a plan can name `claude-x`. The daemon
+  took these for two models and started every next task in a new session, so the worker lost its
+  conversation. Models of two providers that share a name still count as two.
+time: 2027-01-02T05:40:00Z
+custom:
+  Issue: INFRA-9239
