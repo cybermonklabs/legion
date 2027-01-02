@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const mainAt4975SearchQuery = `
@@ -239,6 +241,9 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
 	defer stop()
 	apitest.CreateTestProject(t, handler, searchResultsProjects[:]...)
+	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
+	})
 	ctx := context.Background()
 	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	type corpusStep struct {
@@ -267,6 +272,17 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		})
 		return written.RowsAffected(), err
 	}
+	byRow := []struct{ table, trigger, on string }{
+		{"issues", "issues_issue_resolved_insert", "enable"},
+		{"artifacts", "artifacts_scope_marks", "enable always"},
+		{"comments", "comments_scope_marks", "enable always"},
+		{"asks", "asks_scope_marks", "enable always"},
+		{"messages", "messages_scope_marks", "enable always"},
+		{"messages", "write_comment_of_message", "enable"},
+	}
+	for _, row := range byRow {
+		setTableTriggers(t, ctx, database, row.table, "disable", row.trigger)
+	}
 	if err := write([]corpusStep{
 		{"the issues", `
 			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
@@ -274,6 +290,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			       case when n = 1 then 'Wombat wombat wombat census' else 'Wombat census ' || n end,
 			       case when n % 3 = 0 then 'done' else 'todo' end, item.author, lpad(n::text, 20, '0'), item.at, item.at` +
 			searchResultsItem, items, searchResultsItems},
+		{"what the issues resolve to", `select issue_resolved_recompute(array(select key from issues), false)`, nil, 1},
 	}, rows); err != nil {
 		t.Fatal(err)
 	}
@@ -285,6 +302,10 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			select item.key || '-' || n, item.author,
 			       case when n = 1 then 'Tapir tapir tapir.' else 'A tapir sighting, ' || n || '.' end, item.at` +
 				searchResultsItem, items, searchResultsItems},
+			{"the messages' comments", `select message_comments_make(array(select id from messages))`, nil, 1},
+			{"the windows those comments owe", `
+			update comment_block_state set windows_owed_at = now() where comment_id in (select id from messages)
+		`, nil, searchResultsItems},
 		}, rows)
 	}()
 	err := write([]corpusStep{
@@ -306,6 +327,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			       case when n = 1 then 'Okapi okapi okapi.' else 'An okapi sighting, ' || n || '.' end, item.at` +
 			searchResultsItem + `
 			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
+			order by n
 		`, items, searchResultsItems},
 		{"the asks", `
 			insert into asks (issue_key, artifact_id, author, question, created_at)
@@ -313,11 +335,28 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			       case when n = 1 then 'Quokka quokka quokka?' else 'A quokka count, ' || n || '?' end, item.at` +
 			searchResultsItem + `
 			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
+			order by n
 		`, items, searchResultsItems},
 	}, rows)
 	if err := errors.Join(err, <-messages); err != nil {
 		t.Fatal(err)
 	}
+	if err := write([]corpusStep{
+		{"the marks below the items", `
+			select comment_list_mark_below(array(
+			  select id from comments union all select id from asks union all select id from messages))
+		`, nil, 1},
+	}, rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range byRow {
+		setTableTriggers(t, ctx, database, row.table, row.on, row.trigger)
+	}
+	drained := make(chan error, 1)
+	go func() {
+		_, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		drained <- err
+	}()
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -364,6 +403,9 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	})
 	stop()
 	apitest.FillMeaningVectors(t, ctx, database)
+	if err := <-drained; err != nil {
+		t.Fatalf("drain the search items queue beside the windows' write: %v", err)
+	}
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)
