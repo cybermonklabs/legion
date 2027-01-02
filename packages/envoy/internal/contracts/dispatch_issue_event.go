@@ -324,7 +324,6 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	nullKey("priority_from")
 	if kind == "issue.pull_request_attribution_changed" {
 		nullKey("from")
-		nullKey("to")
 		var reason string
 		if json.Unmarshal(payload["reason"], &reason) == nil && slices.ContainsFunc(prtext.Keys(strings.ToUpper(reason)), hidden) {
 			delete(payload, "reason")

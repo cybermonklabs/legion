@@ -194,12 +194,17 @@ func (cut EventCut) hideResults(sees func(project string) bool, results map[stri
 			return role, readable
 		})
 	}
-	if kind == resultSuperseded {
+	hidden := false
+	switch {
+	case kind == resultSuperseded:
 		_, later := results[cut.text("result_id")]
 		_, earlier := results[cut.text("supersedes")]
-		return (!later || !earlier) && contracts.HideDispatchResult(cut.payload), nil
+		hidden = !later || !earlier
+	case contracts.IsDispatchResultEvent(kind):
+		project, named := contracts.IssueProject(cut.text(contracts.DispatchSecondIssueField(kind)))
+		hidden = named && !sees(project)
 	}
-	return contracts.IsDispatchResultEvent(kind) && contracts.HideDispatchResultOfHiddenIssue(kind, cut.payload, sees), nil
+	return hidden && contracts.HideDispatchResult(cut.payload), nil
 }
 
 // DirectConversationEvent reports whether event is of a direct conversation: a message event of no issue, or a comment event of no
