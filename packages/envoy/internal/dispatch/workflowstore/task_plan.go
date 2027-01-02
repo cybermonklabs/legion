@@ -598,7 +598,7 @@ func (w *TaskWorkflow) givesResult(a *TaskAttempt) bool {
 		return false
 	case a.Delivered:
 		return true
-	case !w.inputsCanStand(a):
+	case !w.inputsCanStand(a) && !w.LaunchAllowed(a):
 		return false
 	case a.Report != nil:
 		return (a.PassStands || w.passStandsOn(a, w.inputsCanStand) || w.reviewAwaitsChecks(a)) && !w.roundReturns(a)
