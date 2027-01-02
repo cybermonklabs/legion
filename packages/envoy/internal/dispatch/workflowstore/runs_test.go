@@ -257,7 +257,7 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 	}
 }
 
-func TestANodeIsWholeWhereItsAttemptAddsNothing(t *testing.T) {
+func TestAnAttemptChangesOnlyTheRecordOfANodeWithNoEnd(t *testing.T) {
 	t.Parallel()
 	document := &report.StepPlanDocument{ArtifactID: uuid.NewString(), Version: 1}
 	filled := func(mark string, at int) StepRead {
@@ -280,9 +280,14 @@ func TestANodeIsWholeWhereItsAttemptAddsNothing(t *testing.T) {
 	for _, field := range reflect.VisibleFields(reflect.TypeFor[Step]()) {
 		open := node
 		reflect.ValueOf(&open.Step).Elem().FieldByIndex(field.Index).SetZero()
-		if changed := recordText(OverNode(open, attempt)) != recordText(open); changed == open.whole() {
-			t.Errorf("without its %s the node is whole: %t, and its attempt changes the run: %t", field.Name, open.whole(), changed)
+		if changed := recordText(OverNode(open, attempt)) != recordText(open); changed != (field.Name == "StartedAt") {
+			t.Errorf("the attempt changes the record of an ended node without its %s: %t", field.Name, changed)
 		}
+	}
+	open := node
+	open.EndedAt, open.Result = nil, ""
+	if recordText(OverNode(open, attempt)) == recordText(open) {
+		t.Error("the attempt changes nothing of a node with no end")
 	}
 }
 

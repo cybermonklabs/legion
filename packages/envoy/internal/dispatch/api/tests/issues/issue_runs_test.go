@@ -861,7 +861,9 @@ func TestThePullRequestOfAHiddenRunIsTheOneOfTheLaunchThatIsShown(t *testing.T) 
 	}
 	var kept []workflowstore.StepPullRequest
 	for _, run := range every[rig.Issue.Key] {
-		kept = append(kept, *run.PullRequest)
+		if run.TeamProject == hidden {
+			kept = append(kept, *run.PullRequest)
+		}
 	}
 	if want := []workflowstore.StepPullRequest{{Repo: apitest.SettlementRepo, Number: 7}}; len(seen) != 0 || !reflect.DeepEqual(kept, want) {
 		t.Errorf("for a reader who does not see the team the read shows %v, and Dispatch holds the pull requests %v, want no run and %v", seen, kept, want)

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -114,8 +116,8 @@ func nodeRun(step Step) StepRead {
 }
 
 // OverNodes lays each attempt over the node of its id: runs holds the one run of each node, in the
-// order of nodes, and native the attempts that no node holds. Each attempt began: it has a start with a
-// session.
+// order of nodes, and native the attempts that no node holds. An attempt that never began is not
+// one of attempts, unless it has stopped.
 func OverNodes(nodes, attempts []StepRead) (runs, native []StepRead) {
 	runs, native = slices.Clone(nodes), slices.Clone(attempts)
 	for i := range runs {
