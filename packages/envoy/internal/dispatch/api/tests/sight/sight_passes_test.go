@@ -270,6 +270,7 @@ var sightEchoes = map[string]string{
 	"PATCH /api/v1/me/agent-tokens/{id}":                                                                                sightTokensList,
 	"PATCH /api/v2/me/agent-tokens/{id}":                                                                                sightTokensList,
 	"POST /api/v2/going-requests":                                                                                       sightAskedOf,
+	"GET /api/internal/agents/{session_id}/unsubscribe-requests":                                                        sightLeftTopic,
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests":                                                              sightLeftTopic,
 	"GET /api/v1/me/agents/state":                                                                                       sightPinnedAgent,
 	"GET /api/v2/me/marks":                                                                                              sightPinnedAgent,
