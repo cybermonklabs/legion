@@ -740,6 +740,10 @@ func contentSeedOverrides(table string) map[string]string {
 	overrides := map[string]map[string]string{
 		"agent_sessions":              {"id": "'catalog-session'", "person": "'carol'", "project_key": "'SEEDA'", "placed_by_broker": "true"},
 		"artifacts":                   {"project_key": "'SEEDA'", "session_id": "null", "issue_key": issue, "created_by": `'{"kind":"user","id":"carol"}'`},
+		"refs":                        {"from_kind": "'comment'", "to_kind": "'issue'", "to_id": issue},
+		"block_refs":                  {"to_kind": "'issue'", "to_id": issue},
+		"comment_block_refs":          {"to_kind": "'issue'", "to_id": issue},
+		"ask_block_refs":              {"to_kind": "'issue'", "to_id": issue},
 		"artifact_versions":           {"artifact_id": artifact, "authors": `'[{"kind":"user","id":"carol"}]'`},
 		"artifact_version_forms":      {"version_id": "(select id from artifact_versions order by id limit 1)"},
 		"artifact_reviews":            {"version": "1", "actor": `'{"kind":"user","id":"carol"}'`, "content_sha256": "null", "content_sha256_source": "null", "carries_version": "null", "event_seq": "null", "ask_id": "null"},

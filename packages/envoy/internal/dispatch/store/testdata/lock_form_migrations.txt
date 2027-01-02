@@ -102,7 +102,3 @@
 20270102040756_search_write_tables_closed.up.sql
 20270102085125_comments_check_in_report.up.sql
 20270102085126_comments_check_in_report_check_in.up.sql
-20270102083011_refs_server_only.up.sql
-20270102083012_block_refs_server_only.up.sql
-20270102083013_comment_block_refs_server_only.up.sql
-20270102083014_ask_block_refs_server_only.up.sql

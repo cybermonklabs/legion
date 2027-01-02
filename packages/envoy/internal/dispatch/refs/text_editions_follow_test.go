@@ -387,6 +387,7 @@ func TestTextEditionsReadsTheWordsOfACommentInPieces(t *testing.T) {
 
 // TestAChangeOfKeysAloneWritesNoEdition changes the columns that say who may read a text, and the marks
 // of owed work. The keys of a text reach its rows in the old tables too, where the release before reads them.
+// Only post_body_history keeps the readers of the day on which the words were replaced.
 func TestAChangeOfKeysAloneWritesNoEdition(t *testing.T) {
 	t.Parallel()
 	w := newEditionsWorld(t)
@@ -403,10 +404,13 @@ func TestAChangeOfKeysAloneWritesNoEdition(t *testing.T) {
 	}
 	w.save(func(s *editionsSave) { s.reword(id, "B"); s.index(id) })
 	w.exec(`update artifacts set project_key = 'EDP' where id = $1`, w.document)
-	for _, table := range []string{"text_editions", "comment_block_state", "comment_blocks", "comment_block_texts", "ask_block_state", "ask_blocks", "ask_block_texts", "post_body_history"} {
+	for _, table := range []string{"text_editions", "comment_block_state", "comment_blocks", "comment_block_texts", "ask_block_state", "ask_blocks", "ask_block_texts"} {
 		if keys := w.read(`select distinct coalesce(project_key, 'none') from ` + table); !slices.Equal(keys, []string{"EDP"}) {
 			t.Errorf("after the document moved to EDP the rows of %s have the projects %q", table, keys)
 		}
+	}
+	if keys := w.read(`select distinct coalesce(project_key, 'none') from post_body_history`); !slices.Equal(keys, []string{"EDN"}) {
+		t.Errorf("after the document moved to EDP the earlier words have the projects %q, want the one in which they were replaced", keys)
 	}
 }
 

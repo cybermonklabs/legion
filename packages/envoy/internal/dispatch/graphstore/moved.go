@@ -56,8 +56,8 @@ func MovedTo(ctx context.Context, q store.Queryer, address string) (Moved, bool,
 func ItemMovedToSQL(kind, id string, visible func(kindExpr, idExpr string) string) string {
 	return `(select case when moved.kind in ('` + KindRequirement + `', '` + KindCheck + `') then 'dispatch://' || moved.kind || '/' || moved.id
 		else 'dispatch://' || coalesce(
-			(select k.issue_key from asks k where moved.kind = '` + KindAsk + `' and k.id = ` + store.CastableUUID("moved.id") + `),
-			(select c.issue_key from comments c where moved.kind = '` + KindComment + `' and c.id = ` + store.CastableUUID("moved.id") + `)
+			(select k.issue_key from ` + store.RowByKey("asks", "k", "id", store.CastableUUID("moved.id")) + ` where moved.kind = '` + KindAsk + `'),
+			(select c.issue_key from ` + store.RowByKey("comments", "c", "id", store.CastableUUID("moved.id")) + ` where moved.kind = '` + KindComment + `')
 		) || '/' || moved.kind || '/' || moved.id end
 		from public.item_moved_to(` + kind + `, ` + id + `) moved
 		where moved.kind is not null and ` + visible("moved.kind", "moved.id") + `)`

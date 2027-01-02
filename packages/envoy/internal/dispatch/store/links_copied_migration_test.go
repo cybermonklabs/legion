@@ -101,31 +101,38 @@ func TestTheLinksMoveOnlyAfterTheirCopyHasEnded(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := t.Context()
-			before := migrationBefore(t, linksCopiedVersion)
-			database := openMigratedTestStore(t, before)
-			for _, plant := range []string{row.holds, row.then} {
-				if plant != "" {
-					execFixture(t, ctx, database, "plant "+row.name, `set session_replication_role = replica; `+plant+`; reset session_replication_role`)
-				}
-			}
-			err := database.Migrate(ctx)
-			if row.refusal == "" {
-				if err != nil {
-					t.Fatalf("migrate: %v", err)
-				}
-				return
-			}
-			if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), row.refusal) {
-				t.Fatalf("migrate answered %v, want SQLSTATE 55000 and %q", err, row.refusal)
-			}
-			if version := schemaVersion(t, database); version != before {
-				t.Fatalf("the refused migration left schema version %d, want %d", version, before)
-			}
-			execFixture(t, ctx, database, "end the copy as the release before does", row.ended)
-			if err := database.Migrate(ctx); err != nil {
-				t.Fatalf("migrate once the copy has ended: %v", err)
-			}
+			migratesOnlyOnceEnded(t, linksCopiedVersion, []string{row.holds, row.then}, row.refusal, row.ended)
 		})
+	}
+}
+
+// migratesOnlyOnceEnded migrates a database that stands before the version and holds the planted rows. With a refusal,
+// the first try changes nothing and says it, and the next one passes once ended has run.
+func migratesOnlyOnceEnded(t *testing.T, version int, plants []string, refusal, ended string) {
+	t.Helper()
+	ctx := t.Context()
+	before := migrationBefore(t, version)
+	database := openMigratedTestStore(t, before)
+	for _, plant := range plants {
+		if plant != "" {
+			execFixture(t, ctx, database, "plant the rows", `set session_replication_role = replica; `+plant+`; reset session_replication_role`)
+		}
+	}
+	err := database.Migrate(ctx)
+	if refusal == "" {
+		if err != nil {
+			t.Fatalf("migrate: %v", err)
+		}
+		return
+	}
+	if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("migrate answered %v, want SQLSTATE 55000 and %q", err, refusal)
+	}
+	if stands := schemaVersion(t, database); stands != before {
+		t.Fatalf("the refused migration left schema version %d, want %d", stands, before)
+	}
+	execFixture(t, ctx, database, "end the copy as the release before does", ended)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate once the copy has ended: %v", err)
 	}
 }

@@ -543,7 +543,7 @@ func commitTimeTriggersThatStartAnother(t *testing.T, s *Store, idleBehind map[s
 		select c.relname, t.tgname, p.proname, t.tgdeferrable, t.tgtype::int,
 			array(select a.attname::text from pg_attribute a where a.attrelid = t.tgrelid and a.attnum = any(t.tgattr::int2[]))
 		from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_proc p on p.oid = t.tgfoid
-		where not t.tgisinternal and c.relnamespace = 'public'::regnamespace`
+		where not t.tgisinternal and t.tgenabled <> 'D' and c.relnamespace = 'public'::regnamespace`
 	rows, err := s.Pool.Query(t.Context(), deferrable)
 	if err != nil {
 		t.Fatalf("read the triggers: %v", err)

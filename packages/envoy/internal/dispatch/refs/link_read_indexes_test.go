@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -114,7 +115,7 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 			t.Errorf("%s, as the role of requests: %+v, want the owner's answer, %+v", name, got, want)
 		}
 	}
-	for _, fault := range sent.LostIndexes(t) {
+	for _, fault := range sent.LostIndexes(t, refstest.EditionsToSearch) {
 		excepted := map[string]string{"document_indexed_versions": "version", "asks": "block_id"}[fault.Table]
 		ofOneDocument := slices.Equal(fault.Without, []string{excepted}) && !fault.Whole && fault.Refused == nil
 		if fault.Function == "" && fault.SQL != "begin" && fault.SQL != "commit" && !ofOneDocument {

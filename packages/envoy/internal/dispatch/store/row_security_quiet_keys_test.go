@@ -26,6 +26,7 @@ var propagatedKeyRuns = map[string]string{
 	"asks_scope_marks":                      comparesItsColumns,
 	"backlink_mark_artifacts":               comparesItsColumns,
 	"backlink_mark_document_blocks":         comparesItsColumns,
+	"backlink_mark_links":                   getsNoRow,
 	"backlink_mark_message_blocks":          comparesItsColumns,
 	"backlink_mark_pending":                 getsNoRow,
 	"backlink_mark_text_editions":           comparesItsColumns,

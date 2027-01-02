@@ -118,12 +118,12 @@ func documentBlockIDs(param string) string {
 // every list until an edition holds its id again.
 func itemBlockIDs(kind ItemKind, param string) string {
 	tables, _ := kind.tables()
-	return `(select ` + partNodeSQL(kind) + ` from ` + heldPartsSQL(tables, ` = `+param+`::uuid`) + ` b)`
+	return `(select ` + partNodeSQL(kind) + ` from ` + heldPartsSQL(tables, ` = `+param+`::uuid`) + ` b offset 0)`
 }
 
 func movedBlockIDs(param string) string {
 	comments, _ := ItemComment.tables()
-	return `(select ` + partNodeSQL(ItemMessage) + ` from ` + heldPartsSQL(comments, ` = `+param+`::uuid`) + ` b)`
+	return `(select ` + partNodeSQL(ItemMessage) + ` from ` + heldPartsSQL(comments, ` = `+param+`::uuid`) + ` b offset 0)`
 }
 
 // itemBlockCurrent is the condition that the item's block aliased b is one of its item's current
@@ -280,17 +280,8 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			listed = ` and (g.from_kind = 'artifact' or g.from_id = any(` + bind(ids) + `))`
 			into += ` and l.from_id = any(` + bind(query.list.texts) + `::uuid[])`
 		}
-		partsIn := ""
-		if itemBlocks {
-			tables, _ := item.tables()
-			own += ` and not (g.kind = 'part_of' and g.from_kind = '` + item.BlockKind() + `')`
-			partsIn = `
-			union all
-			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from ` + partTies(tables, heldPartsSQL(tables, ` = `+blocks+`::uuid`)) + ` where ` + source + listed
-		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from ` + nodeEdges("to", query.Kind, id) + ` and ` + own + listed + partsIn + `
+			from ` + nodeEdges("to", query.Kind, id) + ` and ` + own + listed + `
 			union all
 			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text, null::text
 			from (` + links(into) + `) g (` + linkEdgeColumns + `) where ` + source + listed
@@ -323,12 +314,6 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			select g.kind, g.to_kind, g.to_id, g.at, g.legacy_source_seq, g.from_id, null::text
 			from (` + decidedBlocks(refKey) + `) g
 			where ` + gatedKind("block", "g.from_id", seen) + ` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
-		}
-		if part, ok := partKind(query.Kind); ok {
-			arms += ` and g.kind <> 'part_of'
-			union all
-			select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from ` + partTies(part, standingPartSQL(part, id)) + ` where ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
 		}
 		for _, text := range textsOf(query, blocks, binder(&args)) {
 			arms += `

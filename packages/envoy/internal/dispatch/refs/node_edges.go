@@ -35,10 +35,12 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 		return `select 'comment', x.id::text, '` + relation + `', '` + kind + `', x.` + column + `::text, x.created_at, null, null
 			from comments x where x.` + column + ` = ` + key
 	}
-	blocksOf := func(item ItemKind) string {
+	partsOf := func(item ItemKind) string {
 		tables, _ := item.tables()
-		return `select '` + item.BlockKind() + `', b.node_id, 'part_of', '` + kind + `', b.` + tables.item + `::text, b.created_at, null, null
-			from ` + tables.blocks + ` b where ` + itemBlockCurrent + ` and b.` + tables.item + ` = ` + key
+		return `select g.* from ` + partTies(tables, heldPartsSQL(tables, ` = `+key))
+	}
+	if part, ok := partKind(kind); ok && end == "from" {
+		return `g.kind = 'part_of'`, []string{`select g.* from ` + partTies(part, standingPartSQL(part, address))}
 	}
 	switch end + " " + kind {
 	case "from ask":
@@ -91,13 +93,13 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 	case "to ask":
 		return `g.from_kind = 'comment' and g.kind = 'replies_to' or g.from_kind = 'ask_block' and g.kind = 'part_of'`, []string{
 			naming("replies_to", "ask_id"),
-			blocksOf(ItemAsk),
+			partsOf(ItemAsk),
 		}
 	case "to comment":
 		return `g.to_kind = 'comment' and (g.from_kind = 'comment' and g.kind in ('replies_to', 'answers') or g.from_kind = 'comment_block' and g.kind = 'part_of')`, []string{
 			naming("replies_to", "reply_to"),
 			naming("answers", "answers"),
-			blocksOf(ItemComment),
+			partsOf(ItemComment),
 		}
 	case "to component":
 		return `g.from_kind = 'component' and g.kind in ('part_of', 'depends_on', 'needs') or g.from_kind = 'issue' and g.kind = 'affects'`, []string{
