@@ -37,6 +37,8 @@ const concurrentDecisions = 64
 
 const maxWaiting = 1024
 
+const maxWaitingSessions = 1536
+
 const maxRefusing = 1024
 
 const maxOpening = 2048
@@ -95,6 +97,7 @@ type Service struct {
 type replicaSettings struct {
 	tick, bound, budget                     time.Duration
 	maxWaiting, maxRefusing, slots, commits int
+	maxWaitingSessions                      int
 	maxOpening, openings                    int
 	maxLinesLetIn, maxLinesRefused          int
 	holdDelivery                            func()
@@ -106,7 +109,8 @@ func deployed() replicaSettings {
 	return replicaSettings{
 		tick: livenessTick, bound: livenessBound, budget: decideBudget,
 		maxWaiting: maxWaiting, maxRefusing: maxRefusing, slots: concurrentDecisions, commits: maxCommitting,
-		maxOpening: maxOpening, openings: runtime.GOMAXPROCS(0),
+		maxWaitingSessions: maxWaitingSessions,
+		maxOpening:         maxOpening, openings: runtime.GOMAXPROCS(0),
 		maxLinesLetIn: maxLinesLetIn, maxLinesRefused: maxLinesRefused,
 	}
 }
@@ -233,9 +237,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		login:        newLoginStatus(clk.Now()),
 		offered:      offered,
 		loginStopped: make(chan struct{}),
-		sessions:     newRoom("sessions", rs.slots),
-		services:     newRoom("services", rs.slots),
-		opening:      newRoom("opening", rs.openings),
+		sessions:     newRoom("sessions", rs.slots, rs.maxWaitingSessions),
+		services:     newRoom("services", rs.slots, rs.maxWaiting),
+		opening:      newRoom("opening", rs.openings, rs.maxOpening),
 		commits:      make(chan struct{}, rs.commits),
 		done:         make(chan struct{}),
 		beaten:       make(chan struct{}),
