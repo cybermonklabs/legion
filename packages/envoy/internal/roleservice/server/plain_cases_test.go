@@ -240,7 +240,7 @@ func program(t *testing.T, name, directory string) string {
 
 func showWhenFailed(t *testing.T, name string, process *cmdtest.Process) {
 	t.Cleanup(func() {
-		if t.Failed() {
+		if !t.Skipped() {
 			t.Logf("%s logged:\n%s", name, process.Output.String())
 		}
 	})
