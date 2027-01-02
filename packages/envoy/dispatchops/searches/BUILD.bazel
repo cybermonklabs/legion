@@ -12,13 +12,11 @@ go_library(
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/api/search/searchkit",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/keyset",
         "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/platform/resource",
         "//packages/envoy/internal/dispatch/platform/routing",
-        "//packages/envoy/internal/dispatch/store",
         "@com_github_danielgtaylor_huma_v2//:huma",
     ],
 )
