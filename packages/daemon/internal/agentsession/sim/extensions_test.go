@@ -132,11 +132,11 @@ type extensionDriverLog struct {
 	retainLease bool
 }
 
-func (l extensionDriverLog) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
+func (l extensionDriverLog) AcquireLease(ctx context.Context, sid uuid.UUID, owner string, alone bool) (sessionlog.Taken, error) {
 	if sid != l.sid {
-		return 0, sessionlog.ErrHeld
+		return sessionlog.Taken{}, sessionlog.ErrHeld
 	}
-	return l.Log.Acquire(ctx, sid, owner)
+	return l.Log.AcquireLease(ctx, sid, owner, alone)
 }
 
 func (l extensionDriverLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
