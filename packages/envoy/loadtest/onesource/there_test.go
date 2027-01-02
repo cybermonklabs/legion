@@ -475,13 +475,13 @@ func TestOnlyARunOfThisIssueWhosePodHasEndedIsTakenDown(t *testing.T) {
 // Not parallel: it sets the environment.
 func TestARunInTheClusterNeedsALockAndAnIssueOfItsOwn(t *testing.T) {
 	dir := t.TempDir()
-	of := func(lock string) string {
+	of := func(lock, postgres string) string {
 		one, images := []string{"one"}, map[onesource.Build]struct{ Commit, Image string }{}
 		for _, build := range []onesource.Build{onesource.Original, onesource.BeforeThem, onesource.Fill, onesource.Graph} {
 			images[build] = struct{ Commit, Image string }{"aaa", "image"}
 		}
 		raw, err := json.Marshal(onesource.Cluster{
-			Script: one, Kubectl: one, Namespace: "a", Lock: lock, Lost: one, Secrets: [2]string{"a", "b"}, Database: "a", SSLMode: "a", Public: "a", Results: [2]string{"a", "b"}, Up: one, Start: one,
+			Postgres: postgres, MachineKey: "machine", Script: one, Kubectl: one, Namespace: "a", Lock: lock, Lost: one, Secrets: [2]string{"a", "b"}, Database: "a", SSLMode: "require", Public: "a", Results: [2]string{"a", "b"}, Up: one, Start: one,
 			Load: one, Roll: one, Down: one, API: "a", Worker: "b", Server: "a", Window: "a", Judge: one, Report: "a", Attend: one, Work: "/work", Images: images,
 		})
 		path := filepath.Join(dir, lock)
@@ -499,9 +499,24 @@ func TestARunInTheClusterNeedsALockAndAnIssueOfItsOwn(t *testing.T) {
 		t.Setenv("POD_UID", one.uid)
 		fs := flag.NewFlagSet("one-source-lists", flag.ContinueOnError)
 		err := onesource.RunLists(context.Background(), fs, func(fs *flag.FlagSet, args []string) error { return fs.Parse(args) }, onesource.Also{},
-			[]string{"-dir", dir, "-skip-deletion", "-cluster-file", of(one.lock)}, io.Discard)
+			[]string{"-dir", dir, "-skip-deletion", "-cluster-file", of(one.lock, "")}, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), one.says) {
 			t.Errorf("issue %q, pod %q, lock %q: %v; want %q", one.issue, one.uid, one.lock, err, one.says)
+		}
+	}
+	t.Setenv("POD_UID", "a-uid")
+	for _, one := range []struct {
+		postgres string
+		trial    bool
+		logs     map[string]string
+	}{{"", false, onesource.SilentLogs}, {"postgres-0", false, onesource.SilentServer}, {"postgres-0", true, onesource.SilentServer}} {
+		there, err := onesource.ThereOf("-dir", dir, "-skip-deletion", "-masked", "-runs", "30", "-hour", "1h", "-warm", "10m", fmt.Sprintf("-trial=%t", one.trial),
+			"-expect-machine", "a", "-expect-shared-buffers", "9", "-expect-effective-cache-size", "9", "-cluster-file", of("own-dispatch-loadtest-lock", one.postgres))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(there.Expected.Logs, one.logs) || there.Whole == one.trial {
+			t.Errorf("with the database in the pod %q and a trial %v, the log has to be %v, and the clone to be whole %v", one.postgres, one.trial, there.Expected.Logs, there.Whole)
 		}
 	}
 }

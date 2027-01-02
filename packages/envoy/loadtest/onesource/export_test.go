@@ -454,3 +454,14 @@ func EndedBy(ctx context.Context, h *Hour, what Word, failed error) { h.endedBy(
 
 // Finished ends the load of an hour and gives the hour what its judge says.
 func Finished(ctx context.Context, h *Hour, log *Log, load Load) { h.finished(ctx, log, load, nil) }
+
+// ThereOf gives the rig of a run in the cluster as loadgen one-source-lists makes it.
+func ThereOf(args ...string) (*There, error) {
+	var in listsInputs
+	fs := flag.NewFlagSet("one-source-lists", flag.ContinueOnError)
+	in.flags(fs)
+	if err := errors.Join(fs.Parse(args), in.checked()); err != nil {
+		return nil, err
+	}
+	return in.there(nil, nil, Also{})
+}

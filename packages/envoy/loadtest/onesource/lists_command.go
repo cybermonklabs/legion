@@ -434,6 +434,9 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 		return nil, Refuse("masked clones need -expect-machine, -expect-shared-buffers, -expect-effective-cache-size and machine_key in -cluster-file")
 	}
 	if in.masked {
+		if there.Postgres != "" {
+			there.Expected.Logs = SilentServer
+		}
 		config, err := reach("a", "a", "a", "a", there.SSLMode)
 		if err != nil {
 			return nil, err
