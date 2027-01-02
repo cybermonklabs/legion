@@ -71,6 +71,7 @@ type nativeSession struct {
 	over        bool
 	topicsSaid  string
 	roleSaid    string
+	trouble     string
 	session     *nativeclient.Session
 	rights      nativeclient.Rights
 	open        *nativeConnection

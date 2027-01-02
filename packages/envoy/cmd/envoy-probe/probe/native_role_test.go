@@ -32,6 +32,7 @@ type roleSide struct {
 	world  *storetest.World
 	engine *roleservice.Engine
 
+	role           string
 	listenerServes bool
 	atListener     string
 	silent         bool
@@ -73,7 +74,7 @@ func (s *roleSide) caller(session string) rolelease.Caller {
 
 func (s *roleSide) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == roleRoute+nativeRoleName:
+	case r.Method == http.MethodGet && r.URL.Path == roleRoute+s.role:
 		s.saysHolder(w)
 	case r.URL.Path == publishRoute:
 		var body listenerwire.PublishRequest
@@ -89,7 +90,7 @@ func (s *roleSide) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *roleSide) saysHolder(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
-	holder := listenerwire.RoleHolder{Role: nativeRoleName, HolderState: "live"}
+	holder := listenerwire.RoleHolder{Role: s.role, HolderState: "live"}
 	switch {
 	case s.silent:
 		http.Error(w, `{"error":"try again"}`, http.StatusServiceUnavailable)
@@ -97,7 +98,7 @@ func (s *roleSide) saysHolder(w http.ResponseWriter) {
 	case s.listenerServes:
 		holder.Holder, holder.ClientInstanceID, holder.ClaimRevision = s.atListener, nativeProcess, 7
 	default:
-		read, err := s.engine.ReadHolder(s.t.Context(), s.caller(nativeID), native.RoleLeaseReadRequest{Role: nativeRoleName, Project: contracts.NoProject})
+		read, err := s.engine.ReadHolder(s.t.Context(), s.caller(nativeID), native.RoleLeaseReadRequest{Role: nativeRoleOf(s.role).Name, Project: nativeRoleOf(s.role).Project})
 		if err != nil || read.Result == native.LeaseResultUnavailable {
 			s.t.Errorf("the role service says %+v of the holder: %v", read, err)
 		}
@@ -107,7 +108,7 @@ func (s *roleSide) saysHolder(w http.ResponseWriter) {
 	}
 	if holder.Holder == "" {
 		w.WriteHeader(http.StatusNotFound)
-		_ = json.NewEncoder(w).Encode(listenerwire.RoleRefusal{Error: "role " + nativeRoleName + " has no holder", Reason: "unclaimed"})
+		_ = json.NewEncoder(w).Encode(listenerwire.RoleRefusal{Error: "role " + s.role + " has no holder", Reason: "unclaimed"})
 		return
 	}
 	_ = json.NewEncoder(w).Encode(holder)
@@ -156,10 +157,15 @@ func (s *roleSide) isTaken(session string) {
 
 func withNativeRole(t *testing.T, test func(r *nativeRig, s *roleSide)) {
 	t.Helper()
+	withRole(t, nativeRoleName, test)
+}
+
+func withRole(t *testing.T, role string, test func(r *nativeRig, s *roleSide)) {
+	t.Helper()
 	listener := newStubListener(t)
 	synctest.Test(t, func(t *testing.T) {
-		s := &roleSide{t: t}
-		r := newNativeRigOn(t, listener, s, Settings{NativeSessionID: nativeID, NativeRole: nativeRoleName})
+		s := &roleSide{t: t, role: role}
+		r := newNativeRigOn(t, listener, s, Settings{NativeSessionID: nativeID, NativeRole: role})
 		s.rig, r.hub.roles = r, s
 		s.world = storetest.NewWorldOn(r.clock.Now)
 		stores := s.world.Stores()
@@ -264,6 +270,27 @@ func TestTheProbeTakesItsRoleBackFromAnotherSession(t *testing.T) {
 		r.roleWords(roleWord{RoleHeld, ""}, roleWord{RoleNotHeld, RoleHeldByOther}, roleWord{RoleHeld, ""})
 		r.toRole(3, 3, 0)
 	})
+}
+
+func TestTheProbeLogsOnceWhyItCannotHoldItsRole(t *testing.T) {
+	t.Parallel()
+	for role, want := range map[string]int{nativeRoleName: 0, "OTHER.probe-state-native-role": 1} {
+		t.Run(role, func(t *testing.T) {
+			t.Parallel()
+			withRole(t, role, func(r *nativeRig, s *roleSide) {
+				s.world.Private("OTHER", rolelease.No)
+				r.run()
+				r.ticks(5)
+				logged := r.logs.Lines(`"word":"` + string(nativeclient.WordNotAllowed) + `"`)
+				if strings.Count(logged, "\n") != want || strings.Count(logged, "the session's rights do not reach the role's project") != want {
+					t.Errorf("five sends on, the probe has logged %q, want %d lines that say why it may not claim its role", logged, want)
+				}
+				if (len(s.texts) > 0) != (want == 0) {
+					t.Errorf("the probe has sent %d messages to the role", len(s.texts))
+				}
+			})
+		})
+	}
 }
 
 func TestTheProbeSendsToItsRoleOnTheNativePathAlone(t *testing.T) {

@@ -129,14 +129,14 @@ func (r *roleSendRig) write(t *testing.T, name, text string) string {
 	return path
 }
 
-func (r *roleSendRig) serviceTokenFile(t *testing.T, account string) string {
+func serviceTokenFile(t *testing.T, account string) string {
 	t.Helper()
 	claims, err := json.Marshal(map[string]any{"sub": account, "iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(30 * time.Minute).Unix()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	encoded := base64.RawURLEncoding.EncodeToString
-	return r.write(t, "token-"+id.New(), encoded([]byte(`{"alg":"none"}`))+"."+encoded(claims)+".unsigned")
+	return writeFile(t, "token", encoded([]byte(`{"alg":"none"}`))+"."+encoded(claims)+".unsigned")
 }
 
 func readServiceToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
@@ -158,7 +158,7 @@ func readServiceToken(_ context.Context, raw string) (string, bool, time.Time, t
 
 func (r *roleSendRig) startRoleService(t *testing.T) (stop func()) {
 	t.Helper()
-	credential, _ := natscred.RoleService(natscred.ServiceFile(r.serviceTokenFile(t, roleServiceAccount), natscred.ServiceTokenFileEnvVar))
+	credential, _ := natscred.RoleService(natscred.ServiceFile(serviceTokenFile(t, roleServiceAccount), natscred.ServiceTokenFileEnvVar))
 	conn, err := nats.Connect(r.hub.URL(), credential, nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
 	if err != nil {
 		t.Fatalf("connect as the role service: %v", err)
@@ -193,7 +193,7 @@ func (r *roleSendRig) startListener(t *testing.T) *stack {
 	s := &stack{natsURL: r.hub.URL(), token: id.New(), client: newProbeHTTPClient(t)}
 	s.listener = listenertest.Start(t, listenertest.Options{
 		NATSURL: s.natsURL, MachineID: roleSendMachine, Token: s.token, Unprovisioned: true,
-		Env: []string{natscred.ServiceTokenFileEnvVar + "=" + r.serviceTokenFile(t, passListenerAccount)},
+		Env: []string{natscred.ServiceTokenFileEnvVar + "=" + serviceTokenFile(t, passListenerAccount)},
 	})
 	t.Cleanup(func() {
 		if t.Failed() {

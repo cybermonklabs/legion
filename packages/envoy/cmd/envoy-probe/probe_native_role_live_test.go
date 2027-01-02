@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -72,6 +74,22 @@ func startStoredRoleService(t *testing.T, hub brokerHub) {
 	})
 }
 
+func awaitListenerServes(t *testing.T, listenerURL string) {
+	t.Helper()
+	testwait.Until(t, "the listener to have read that it serves the role", func() (string, bool) {
+		response, err := http.Get(listenerURL + "/metrics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body), strings.Contains(string(body), `envoy_listener_role_group_number{group="`+bus.RoleGroupRest+`",side="`+string(roles.GroupListener)+`"}`)
+	})
+}
+
 func TestTheThirdSessionAloneProvesItsOwnMailAndItsRoleWhileTheRoleServiceServesIt(t *testing.T) {
 	t.Parallel()
 	const session, role = "ses_probe_role_third", "ACME.probe-role-third"
@@ -79,7 +97,12 @@ func TestTheThirdSessionAloneProvesItsOwnMailAndItsRoleWhileTheRoleServiceServes
 	var admin *nats.Conn
 	var js nats.JetStreamContext
 	atService, atListener := roles.Group{Side: roles.GroupService}, roles.Group{Side: roles.GroupListener}
-	s := startBrokerStack(t, "probe-role", broker, admitsNative(broker, session), func(hub brokerHub) {
+	admits := admitsNative(broker, session)
+	admits.ServiceToken = func(ctx context.Context, raw string) (identity.Caller, error) {
+		account, _, issued, expiry, err := readServiceToken(ctx, raw)
+		return identity.Caller{Account: identity.Account{Kind: kubernetes.Kind, Address: account}, IssuedAt: issued, Expiry: expiry}, err
+	}
+	s := startBrokerStack(t, "probe-role", broker, admits, func(hub brokerHub) {
 		var err error
 		if admin, err = testnats.ConnectSeed(t, hub.natsURL, hub.adminSeed); err != nil {
 			t.Fatal(err)
@@ -179,6 +202,7 @@ func TestTheThirdSessionAloneProvesItsOwnMailAndItsRoleWhileTheRoleServiceServes
 	requireSends("while the role service serves the role", 2)
 
 	rolestoretest.Serve(t, admin, atListener, atListener)
+	awaitListenerServes(t, s.listener.URL)
 	tickUntil(probe.RoleNotHeld)
 	before := sends
 	for range 3 {

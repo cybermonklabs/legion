@@ -134,6 +134,7 @@ It must not send while a listener serves the role: a listener gives a message to
 Set the role only once the session is on the native path and the role service serves the group of that role.
 Until then, and after the group has gone back to the listeners, the probe sends nothing on this path, and `envoy_probe_stopped` fires for `native_role`.
 For a planned way back, unset the role.
+A message that the probe sends just as the group goes back can stay without a receipt, and then `envoy_probe_delivery_overdue` fires once for `native_role`.
 
 ## Series
 
@@ -201,6 +202,7 @@ The `code` of `not_held` is `off_path` where the session is not on the native pa
 Otherwise it is the listener's own word for a role that no session holds now: `unclaimed` or `holder_lapsed`.
 After a group has gone back to the listeners it is mostly `unclaimed`, since the session holds no claim at a listener.
 The log on standard error has one line for each of these changes.
+Where the role service refuses the claim, or gives no answer for two minutes, the log also says so in the words of the native client: `not_allowed` with the reason where the session's rights do not reach the role's project, `no_rights`, or `still`.
 A login that the hub ends shows as `lost` with the code `connection` and `stands` right after it, every ten minutes or so.
 
 The probe exits 0 at SIGTERM or an interrupt.
