@@ -4,5 +4,8 @@ go_library(
     name = "testcleanup",
     srcs = ["testcleanup.go"],
     importpath = "github.com/sjawhar/envoy/internal/testcleanup",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )

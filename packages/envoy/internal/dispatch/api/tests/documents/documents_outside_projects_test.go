@@ -25,14 +25,18 @@ func TestADocumentOutsideTheCallersProjectsAnswersAsNone(t *testing.T) {
 	}
 	const none = "00000000-0000-4000-8000-00000000c0de"
 	for _, request := range []struct {
+		status       int
 		method, rest string
 		body         any
 	}{
-		{http.MethodGet, "/spec-form", nil},
-		{http.MethodGet, "/spec-form?version=1", nil},
-		{http.MethodGet, "/spec-form?version=one", nil},
-		{http.MethodGet, "/spec-form?version=0", nil},
-		{http.MethodGet, "/spec-form?number=1", nil},
+		{http.StatusNotFound, http.MethodGet, "/spec-form", nil},
+		{http.StatusNotFound, http.MethodGet, "/spec-form?version=1", nil},
+		{http.StatusNotFound, http.MethodGet, "/spec-form?version=one", nil},
+		{http.StatusNotFound, http.MethodGet, "/spec-form?version=0", nil},
+		{http.StatusNotFound, http.MethodGet, "/spec-form?number=1", nil},
+		{http.StatusNotFound, http.MethodGet, "/spec-form?session=%00;bad", nil},
+		{http.StatusBadRequest, http.MethodGet, "/spec-form?session=%FF", nil},
+		{http.StatusBadRequest, http.MethodGet, "/spec-form?version=%00", nil},
 	} {
 		send := func(id, login string) *httptest.ResponseRecorder {
 			return f.Send(t, request.method, "/api/v2/artifacts/"+id+request.rest, request.body, login)
@@ -41,10 +45,10 @@ func TestADocumentOutsideTheCallersProjectsAnswersAsNone(t *testing.T) {
 			hidden, absent := document[:length], none[:length]
 			for _, login := range []string{apitest.AccessRestricted, apitest.AccessFull} {
 				held, missing := send(hidden, login), send(absent, login)
-				if held.Code != http.StatusNotFound || missing.Code != http.StatusNotFound ||
+				if held.Code != request.status || missing.Code != request.status ||
 					strings.ReplaceAll(held.Body.String(), hidden, absent) != missing.Body.String() || !maps.EqualFunc(held.Header(), missing.Header(), slices.Equal) {
-					t.Errorf("%s %s%s with the body %v as %s: %d %v %s, want the 404 of no document: %d %v %s", request.method, hidden, request.rest, request.body, login,
-						held.Code, held.Header(), held.Body.String(), missing.Code, missing.Header(), missing.Body.String())
+					t.Errorf("%s %s%s with the body %v as %s: %d %v %s, want %d as for no document: %d %v %s", request.method, hidden, request.rest, request.body, login,
+						held.Code, held.Header(), held.Body.String(), request.status, missing.Code, missing.Header(), missing.Body.String())
 				}
 			}
 			if owned := send(hidden, apitest.AccessOwner); owned.Code == http.StatusNotFound {

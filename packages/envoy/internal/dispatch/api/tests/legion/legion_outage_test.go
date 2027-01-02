@@ -563,6 +563,42 @@ func TestLegionOutageKeepsOneOpenOutagePerProject(t *testing.T) {
 	}
 }
 
+// Two joins of one new outage that both read no issue open one: the second's create finds the first's
+// issue once it holds the project's lock, rolls back and joins that issue.
+func TestTwoJoinsOfOneNewOutageOpenOneIssue(t *testing.T) {
+	t.Parallel()
+	r := testserver.NewOutageRig(t)
+	held := apitest.BeginGateHold(t, r.Database, "the owner lock of "+apitest.BrokerTestProject)
+	if err := store.LockOwner(t.Context(), held.Tx, store.ProjectOwner(apitest.BrokerTestProject)); err != nil {
+		t.Fatalf("hold the owner lock of %s: %v", apitest.BrokerTestProject, err)
+	}
+	first := apitest.StartRequest(func() *httptest.ResponseRecorder {
+		return r.Send(t, "new-first", apitest.OutageJoin(1, 41, "A/x", "launch refused: no pod"))
+	})
+	storetest.WaitForLockWaiters(t, held.Tx, 1)
+	second := apitest.StartRequest(func() *httptest.ResponseRecorder {
+		return r.Send(t, "new-second", apitest.OutageJoin(1, 42, "B/y", "no start error is recorded"))
+	})
+	if _, early := storetest.AwaitWriterInMemory(t, r.Database, "the second join", second.Done); early {
+		t.Fatalf("the second join answered %d %s while the first's create stood before it", second.Response.Code, second.Response.Body)
+	}
+	held.Release()
+	testwait.Receive(t, "the first join to answer once the project was released", first.Done)
+	testwait.Receive(t, "the second join to answer once the project was released", second.Done)
+
+	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, apitest.WantStatus(t, "the first join", first.Response, http.StatusOK))
+	joined := apitest.DecodeBody[core.LegionOutageRecordForTest](t, apitest.WantStatus(t, "the second join", second.Response, http.StatusOK))
+	if opened.Issue == "" || joined != opened {
+		t.Errorf("the joins of one outage answered %+v and %+v, want one issue", opened, joined)
+	}
+	if got := apitest.CountRows(t, r.Database, "select count(*) from issues where project_key=$1", apitest.BrokerTestProject); got != 1 {
+		t.Errorf("the two joins made %d issues, want one", got)
+	}
+	if got := apitest.CountRows(t, r.Database, "select count(*) from comments where issue_key=$1", opened.Issue); got != 2 {
+		t.Errorf("the outage's issue holds %d comments, want one of each join", got)
+	}
+}
+
 // A join whose answer is lost after commit is recovered under its key with the same issue, and
 // opens no second issue.
 func TestLegionOutageRecoversALostAnswer(t *testing.T) {

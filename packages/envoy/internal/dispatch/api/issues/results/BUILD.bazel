@@ -9,7 +9,6 @@ go_library(
         "bridge_rest_testhooks.go",
         "bridge_shared_testhooks.go",
         "results.go",
-        "results_as_of.go",
         "results_carry.go",
         "results_ci_absence.go",
         "results_currency.go",
@@ -29,7 +28,10 @@ go_library(
         "v2_issues.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues/results",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",

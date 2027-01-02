@@ -566,20 +566,25 @@ func (s *Start) lookAtStart(ctx context.Context, cfg Config, d Takeover, judge L
 	if sign, err := s.lookAtPlace(ctx, cfg, d, judge); err != nil || sign != nil {
 		return sign, err
 	}
+	s.steps.done("place")
 	if err := s.readLists(ctx, cfg, d); err != nil {
 		return nil, err
 	}
+	s.steps.done("lists")
 	if sign, err := s.lookAtRowLists(ctx, cfg, d, judge); err != nil || sign != nil {
 		return sign, err
 	}
 	if err := s.readEarlierLists(ctx, cfg, d); err != nil {
 		return nil, err
 	}
+	s.steps.done("earlier_lists")
 	if err := s.readCopies(ctx, cfg.Slice, d); err != nil {
 		return nil, err
 	}
+	s.steps.done("copies")
 	named := s.named()
 	found, sign, err := compareAtStart(ctx, judge, named)
+	s.steps.done("compare")
 	if err == nil && sign == nil {
 		s.compared, s.logLast, s.right = named, found.Store.Last, len(s.copies)
 	}

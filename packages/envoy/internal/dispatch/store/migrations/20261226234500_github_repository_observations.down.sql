@@ -1,0 +1,1 @@
+drop table public.github_repository_observations;

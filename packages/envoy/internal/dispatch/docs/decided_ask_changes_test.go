@@ -903,7 +903,7 @@ func (r *changedAskRig) settleUnderABusyCopyLock(t *testing.T, document string) 
 			return false, true
 		default:
 		}
-		waits = lockWaits(t, ctx, r.service.store, copyLockWait) > 0
+		waits = copyLockWaits(t, r.service.store) > 0
 		return waits, waits
 	}) {
 		r.lockWaited++
@@ -925,7 +925,6 @@ func newChangedAskRig(t *testing.T) *changedAskRig {
 		service.settle = time.Hour
 		holdRoomsResident(t, service)
 	}
-	createDocument(t, database, "# The issue of the comments")
 	return rig
 }
 

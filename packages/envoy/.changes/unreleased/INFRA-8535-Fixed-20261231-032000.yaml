@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A holder that runs now hears that messages of its role ended unread, also when no other message waits. `envoy-role-service` pushes to it once a minute for 5 minutes after it noted the gap. Before, only a push that told of a waiting message led the holder to read, so it could learn of the gap days later, with the next message.
+time: 2026-12-31T03:20:00Z
+custom:
+  Issue: INFRA-8535
