@@ -15,6 +15,9 @@ go_binary(
 
 go_test(
     name = "passed_test",
-    srcs = ["passed_test.go"],
+    srcs = [
+        "passed_test.go",
+        "unread_test.go",
+    ],
     embed = [":passed_lib"],
 )

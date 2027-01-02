@@ -38,8 +38,10 @@ export GOCACHE=$state/gocache GOFLAGS=${GOFLAGS:-}
 # decide <programs> <name>: for each set of options and packages, the plug-in lists the tests, the engine builds their programs (with RUN=1 it runs
 # what has no record) and says what holds.
 decide() {
-  local options packages n=0 plugin units
-  while IFS=$'\t' read -r options packages; do
+  local line options packages n=0 plugin units
+  # A line of packages without options begins with the tab, which read takes away when it splits by tabs itself. The plug-in reads its standard input.
+  while IFS= read -r line <&3; do
+    options=${line%%$'\t'*} packages=${line#*$'\t'}
     n=$((n + 1))
     read -ra options <<< "$options"; read -ra packages <<< "$packages"
     plugin=(gotests "${options[@]}" -keep "$state/keep" -where /etc/hosts -where /etc/resolv.conf)
@@ -55,7 +57,7 @@ decide() {
     incremental-engine status --store "$state/store" --root "$PWD" -- "${plugin[@]}" -says "$work/says.$2.$n" "${packages[@]}" > "$work/status.$2.$n"
     cd "$root"
     step "what holds of ${#packages[@]} packages with ${options[*]:-no options}"
-  done < "$1"
+  done 3< "$1"
 }
 # The programs of the answers that hold need no Bazel: the plug-in builds them while Bazel answers for the rest.
 if [[ -s $ask && ${#kept[@]} -gt 0 ]] && grep -vxFf "$ask" "$work/labels" > "$work/held-labels"; then

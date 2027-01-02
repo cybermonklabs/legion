@@ -3,7 +3,8 @@
 //	leaveout -list <file> -targets <file> -built <file> -status <file> [-says <file>] [-report <file>]
 //
 // The list is what `bazel test --target_pattern_file` reads, one label a line. It is rewritten in place, and only after everything was read and
-// decided. Bazel then tests what is left as it always does. Where anything is not known, the target stays in the list.
+// decided. Bazel then tests what is left as it always does. Where anything is not known, the target stays in the list. A -built file that cannot be
+// read counts as empty, and the report says so: then no target is left out, and the next run of the command passed writes the file anew.
 package main
 
 import (
@@ -33,10 +34,13 @@ type held struct {
 	GapUnknown bool
 }
 
-// records are the tests that hold, and how each target was built and started when Bazel last saw it pass.
+// records are the tests that hold, and how each target was built and started when Bazel last saw it pass. Ended is the status of each target whose
+// last run in Bazel gave it no way, and Unread says why the file of those ways could not be read.
 type records struct {
-	Tests map[string]held
-	Built map[string]string
+	Tests  map[string]held
+	Built  map[string]string
+	Ended  map[string]string
+	Unread string
 }
 
 // said is what a plug-in writes of one unit (-says of the Go plug-in).
@@ -134,6 +138,8 @@ func whyItRuns(label string, of target, recorded records) string {
 		return "nobody could say which tests it runs"
 	case of.Built == "":
 		return "nobody knows how Bazel builds and starts it"
+	case !known && recorded.Ended[label] != "" && recorded.Ended[label] != "PASSED":
+		return "Bazel's last run of it ended " + recorded.Ended[label]
 	case !known:
 		return "nobody noted how Bazel built and started it when it last passed"
 	case was != of.Built:
@@ -167,6 +173,9 @@ func (d *decision) report() string {
 		return b.String()
 	}
 	say("%d of %d targets with known tests are left out, because a record of each of their tests still holds.", len(d.out), len(d.out)+len(d.run))
+	if d.recorded.Unread != "" {
+		say("The file of how Bazel built and started each target that it saw pass cannot be read, so it counts as empty: %s", d.recorded.Unread)
+	}
 	gaps, unknown := map[string]bool{}, map[string]bool{}
 	for _, v := range d.out {
 		var from []string
@@ -218,8 +227,8 @@ func run(f files) error {
 	if err := readJSON(f.targets, &targets); err != nil {
 		return err
 	}
-	if err := readJSON(f.built, &recorded.Built); err != nil {
-		return err
+	if err := readBuilt(f.built, &recorded); err != nil {
+		recorded.Unread = err.Error()
 	}
 	for _, name := range f.says {
 		// Each file adds its units to those of the files before it.
@@ -259,6 +268,29 @@ func readJSON(name string, into any) error {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
+}
+
+func readBuilt(name string, into *records) error {
+	var built map[string]struct {
+		Built  string `json:"built"`
+		Status string `json:"status"`
+	}
+	err := readJSON(name, &built)
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		built = nil
+	}
+	into.Built, into.Ended = map[string]string{}, map[string]string{}
+	for label, s := range built {
+		if s.Built != "" {
+			into.Built[label] = s.Built
+		} else {
+			into.Ended[label] = s.Status
+		}
+	}
+	return err
 }
 
 // replace puts the new text in the place of the file at once, so that a stop in between leaves the whole list.

@@ -20,6 +20,7 @@ func known() (map[string]target, records) {
 	return targets, records{
 		Tests: map[string]held{"app TestA": {From: "c1"}, "app TestB": {From: "c2"}, "app TestC": {From: "c1"}},
 		Built: map[string]string{one: "as before", two: "as before"},
+		Ended: map[string]string{},
 	}
 }
 
@@ -35,6 +36,10 @@ func TestATargetIsLeftOutOnlyWhereAllThatItRestsOnHolds(t *testing.T) {
 		{"no record of a test of both", func(_ map[string]target, r records) { delete(r.Tests, "app TestB") }, nil, "no record holds of app TestB"},
 		{"another way to build or start it", func(m map[string]target, _ records) { m[two] = target{Tests: m[two].Tests, Built: "other"} }, []string{one}, "Bazel builds or starts it in another way"},
 		{"nobody recorded how it was built", func(_ map[string]target, r records) { delete(r.Built, two) }, []string{one}, "nobody noted how Bazel built and started it"},
+		{"Bazel saw it fail last", func(_ map[string]target, r records) {
+			delete(r.Built, two)
+			r.Ended[two] = "FAILED"
+		}, []string{one}, "Bazel's last run of it ended FAILED"},
 		{"nobody knows how it is built now", func(m map[string]target, r records) {
 			m[two] = target{Tests: m[two].Tests}
 			r.Built[two] = ""
@@ -106,7 +111,7 @@ func TestTheListIsWrittenAnewOnlyWhereAllCouldBeRead(t *testing.T) {
 	whole := one + "\n" + other + "\n" + two + "\n"
 	texts := map[string]string{
 		f.targets:   `{"` + one + `": {"tests": ["app TestA"], "built": "b"}, "` + two + `": {"tests": ["app TestB"], "built": "b"}}`,
-		f.built:     `{"` + one + `": "b", "` + two + `": "b"}`,
+		f.built:     `{"` + one + `": {"built": "b", "status": "PASSED", "at": 1}, "` + two + `": {"built": "b", "status": "PASSED", "at": 1}}`,
 		f.status[0]: "holds app TestA: as it was\nruns app TestB: app.go changed\n",
 		f.says[0]:   `{"app TestA": {"tests": ["TestA"], "commit": "c1"}, "app TestB": {"tests": ["TestB"], "commit": "c1"}}`,
 	}
@@ -136,7 +141,7 @@ func TestTheListIsWrittenAnewOnlyWhereAllCouldBeRead(t *testing.T) {
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
-		if (err != nil) != (without != "") || string(got) != want {
+		if (err != nil) != (without != "" && without != f.built) || string(got) != want {
 			t.Errorf("without %q the error is %v and the list\n%s\nwant\n%s", filepath.Base(without), err, got, want)
 		}
 	}
