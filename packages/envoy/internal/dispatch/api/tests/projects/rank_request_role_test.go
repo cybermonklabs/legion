@@ -130,14 +130,14 @@ func TestAnIssueWriteFindsTheOrderOfAProjectThatItsWriterDoesNotSee(t *testing.T
 	requests, outsider := rankOutsiderOn(t, rig)
 	ctx := store.WithViewer(t.Context(), outsider)
 	if err := pgx.BeginFunc(ctx, requests, func(tx pgx.Tx) error {
-		found, err := deliveryrank.AffectedProjects(ctx, tx, []deliveryrank.Seed{{Issue: blocker, Gate: true, Moves: true}})
+		found, err := deliveryrank.MovedProjects(ctx, tx, []deliveryrank.Seed{{Issue: blocker, Gate: true}})
 		if err != nil {
 			return err
 		}
 		want := []string{apitest.BrokerTestProject, apitest.PrivateTestProject}
 		slices.Sort(want)
-		if !slices.Equal(found.Moved, want) {
-			t.Errorf("a close of %s finds the orders of %v, want those of %v, since %s waits for it", blocker, found.Moved, want, hidden)
+		if !slices.Equal(found, want) {
+			t.Errorf("a close of %s finds the orders of %v, want those of %v, since %s waits for it", blocker, found, want, hidden)
 		}
 		var seen int
 		if err := tx.QueryRow(ctx, `select count(*) from issues where key = $1`, hidden).Scan(&seen); err != nil {
@@ -404,20 +404,14 @@ func TestAWriteOfARequestPublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 	_, ledger := rig.Served.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	writer := issuekit.Of(rig.Served.Server)
-	seeds := []deliveryrank.Seed{{Issue: waiting, Gate: true, Moves: true}}
-	locked, err := writer.LockRankProjects(ctx, tx, seeds)
-	if err != nil {
-		t.Fatalf("lock the projects whose order the write moves: %v", err)
-	}
-	joined := issuekit.IssueWriteTransaction{RankSeeds: seeds, RankProjects: locked.All}
-	moved, err := joined.MovedRankOrders(ctx, tx)
+	orders, err := issuekit.ReadRankOrders(ctx, tx, []deliveryrank.Seed{{Issue: waiting, Gate: true}})
 	if err != nil {
 		t.Fatalf("find the orders that the write moves: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, waiting); err != nil {
 		t.Fatalf("end the issue as the request: %v", err)
 	}
-	if err := writer.QueueRankOrderChanges(ledger, moved); err != nil {
+	if err := writer.QueueRankOrders(ledger, orders); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.Commit(ctx); err != nil {

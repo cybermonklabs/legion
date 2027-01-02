@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,6 +23,9 @@ const (
 	rankOrderGiveWay = 200 * time.Millisecond
 	rankOrderLook    = 5 * time.Second
 	rankOrderRead    = 5 * time.Second
+
+	rankOrderWrites      = "the writes"
+	rankOrderWritesAtOne = 32
 )
 
 type rankOrderTurn struct {
@@ -35,6 +39,9 @@ type rankOrderTurn struct {
 // It also looks for waiting projects every rankOrderLook, because a notice is lost where the
 // connection that listens for it died without an error. Only the holder of the outbox's publisher hold
 // runs it.
+//
+// A turn of its own, under the name rankOrderWrites, reads the projects of each committed write again
+// (stageMissedRankOrders).
 //
 // A row is one of three kinds, and a turn of a project does them in this order:
 //   - A writer below 0 switched the visibility of the project. Each project with an issue that a
@@ -126,15 +133,23 @@ func (s *Server) RunRankOrders(ctx context.Context, wake <-chan struct{}) {
 func (s *Server) projectsAwaitingRankOrder(ctx context.Context) ([]string, error) {
 	ctx, cancel := s.Clock().WithTimeout(ctx, rankOrderRead)
 	defer cancel()
-	rows, err := s.Deps.Store.Pool.Query(ctx, `select project_key from delivery_rank_order_wakes
-		where advanced or writer <= 0 group by project_key order by min(writer), project_key`)
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select $1 as waiting, null::bigint as first where exists (select from delivery_rank_order_writes)
+		union all
+		select project_key, min(writer) from delivery_rank_order_wakes where advanced or writer <= 0 group by project_key
+		order by first nulls first, waiting`, rankOrderWrites)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (waiting string, err error) {
+		return waiting, row.Scan(&waiting, nil)
+	})
 }
 
 func (s *Server) serveRankOrder(ctx context.Context, project string) error {
+	if project == rankOrderWrites {
+		return s.stageMissedRankOrders(ctx)
+	}
 	switched, reread, err := s.rankRereadsOwed(ctx, project)
 	if err != nil {
 		return err
@@ -154,6 +169,46 @@ func (s *Server) serveRankOrder(ctx context.Context, project string) error {
 		return err
 	}
 	return s.publishRankOrder(ctx, pending)
+}
+
+type rankOrderWrite struct {
+	ID     int64
+	Seeds  []deliveryrank.Seed
+	Staged []string
+}
+
+// stageMissedRankOrders reads the projects again that the oldest committed writes of
+// delivery_rank_order_writes move, and stages each one that its write missed. A write locks no project,
+// so it cannot see a link that commits between its read and its own commit: that link gives an issue of
+// another project its place by what the write changes, and its own read took the write for not done.
+// Both have committed here. A link that commits later reads the write's result, and stages the projects
+// itself.
+func (s *Server) stageMissedRankOrders(ctx context.Context) error {
+	ctx, cancel := s.Clock().WithTimeout(store.WithSystemWork(ctx), rankOrderRead)
+	defer cancel()
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select id, seeds, staged from delivery_rank_order_writes order by id limit $1`, rankOrderWritesAtOne)
+	if err != nil {
+		return err
+	}
+	writes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[rankOrderWrite])
+	if err != nil {
+		return fmt.Errorf("read the writes whose delivery orders are read again: %w", err)
+	}
+	for _, write := range writes {
+		missed, err := deliveryrank.MovedProjects(ctx, s.Deps.Store.Pool, write.Seeds)
+		if err != nil {
+			return err
+		}
+		missed = slices.DeleteFunc(missed, func(project string) bool { return slices.Contains(write.Staged, project) })
+		if _, err := s.Deps.Store.Pool.Exec(ctx, `
+			with taken as (delete from delivery_rank_order_writes where id = $1 returning id)
+			insert into delivery_rank_order_wakes (project_key)
+				select missed.key from unnest($2::text[]) as missed(key) where exists (select from taken)
+				on conflict do nothing`, write.ID, missed); err != nil {
+			return fmt.Errorf("stage the delivery orders that write %d missed: %w", write.ID, err)
+		}
+	}
+	return nil
 }
 
 func (s *Server) rankRereadsOwed(ctx context.Context, project string) (switched, reread bool, err error) {

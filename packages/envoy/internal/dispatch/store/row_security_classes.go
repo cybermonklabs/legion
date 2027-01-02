@@ -344,6 +344,7 @@ var RowSecurityClasses = RowSecurityList{
 	"delivery_changes_pending":             {Class: RowSecurityServer, Holds: "a repository and a ref", Requests: true},
 	"delivery_owed_envelopes":              {Class: RowSecurityServer, Holds: "a GitHub event, with its text"},
 	"delivery_rank_issue_revisions":        {Class: RowSecurityServer, Holds: "an issue", Requests: true},
+	"delivery_rank_order_writes":           {Class: RowSecurityServer, Holds: "the issues of a write, with the projects whose order it moves", Requests: true},
 	"delivery_rank_project_revisions":      {Class: RowSecurityServer, Holds: "a project", Requests: true},
 	"delivery_reconcile_progress":          {Class: RowSecurityServer, Holds: "the repositories that a pass covers", Requests: true},
 	"delivery_session_groups":              {Class: RowSecurityServer, Holds: "a group's name, which can be a session's title, and the sessions that made it", Requests: true},

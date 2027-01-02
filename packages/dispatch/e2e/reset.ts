@@ -117,6 +117,7 @@ const tables = [
   "delivery_rank_issue_revisions",
   "delivery_rank_project_revisions",
   "delivery_rank_order_wakes",
+  "delivery_rank_order_writes",
   "people",
   "person_nodes",
   "person_node_hours",

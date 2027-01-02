@@ -440,12 +440,12 @@ type issueWriteLocks struct {
 }
 
 type issueWriteOwners struct {
-	move         PriorityMove
-	inheriting   []refs.IssueDescendant
-	named        []string
-	chain        []string
-	rankProjects []string
-	feed         core.ControllerFeed
+	move       PriorityMove
+	inheriting []refs.IssueDescendant
+	named      []string
+	chain      []string
+	feed       core.ControllerFeed
+	boards     []string
 }
 
 type issueWriteFound struct {
@@ -488,7 +488,7 @@ type issueWritePrepared struct {
 	above          reopenAbove
 	advice         *displaymodel.WriteAdvice
 	comment        *conversationkit.PreparedIssueComment
-	movedOrders    []string
+	orders         RankOrders
 }
 
 type issueWriteRows struct {
@@ -544,7 +544,7 @@ func (w *issueWrite) open(ctx context.Context) (err error) {
 }
 
 func (w *issueWrite) prepare(ctx context.Context, prepared func(PreparedIssueWrite) (IssueWriteResult, error)) (IssueWriteResult, error) {
-	answer, err := firstIssueWriteAnswer(ctx, w.endOutage, w.readLocked, w.decide, w.prepareColumns, w.prepareRest)
+	answer, err := firstIssueWriteAnswer(ctx, w.endOutage, w.readLocked, w.decide, w.prepareColumns, w.prepareRest, w.prepareOrders)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}

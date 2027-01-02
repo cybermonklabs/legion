@@ -1071,7 +1071,11 @@ export const restoreNotices: readonly RestoreNotice[] = [
       "pull_request_window_facts",
     ],
   },
-  { channel: "dispatch_rank_orders", payload: "''", tables: ["delivery_rank_order_wakes"] },
+  {
+    channel: "dispatch_rank_orders",
+    payload: "''",
+    tables: ["delivery_rank_order_wakes", "delivery_rank_order_writes"],
+  },
   {
     channel: "dispatch_task_progress_owed",
     payload: "''",

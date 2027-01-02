@@ -273,7 +273,6 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 	var parentProject, boardParent, p0Role, artifactID, key, specRef string
 	var number int
 	var createdAt time.Time
-	var movedOrders []string
 	for {
 		var opened issueCreateOpening
 		tx, err = s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -289,7 +288,6 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 		defer tx.Rollback(ctx)
 		trees, number, artifactID = opened.trees, opened.number, opened.artifactID
 		parentProject, parentAssignee, boardParent = opened.parentProject, opened.parentAssignee, ""
-		movedOrders = opened.movedOrders
 		if outage != nil {
 			held, err := outage.Before(ctx, tx)
 			if err != nil {
@@ -410,6 +408,15 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 		ctx, tx, core.RouteName(ctx), key, actor, model.IssueStatusTriage,
 		documentkit.AdviceIssueRow{Project: input.Project, Parent: parentRef, Labels: labels}, documentkit.AdviceAsks{},
 	)
+
+	seeds := make([]deliveryrank.Seed, len(waits.Targets))
+	for index, blocker := range waits.Targets {
+		seeds[index] = deliveryrank.Seed{Issue: blocker}
+	}
+	orders, err := ReadRankOrders(ctx, tx, seeds)
+	if err != nil {
+		return CreatedIssue{}, err
+	}
 
 	// The write phase: the statements from here on run back to back.
 	var written int
@@ -539,7 +546,7 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 	}); err != nil {
 		return CreatedIssue{}, err
 	}
-	if err := s.QueueRankOrderChanges(ledger, movedOrders); err != nil {
+	if err := s.QueueRankOrders(ledger, orders); err != nil {
 		return CreatedIssue{}, err
 	}
 	var outageComment *model.Event
@@ -622,7 +629,6 @@ type issueCreateOpening struct {
 	parentProject  string
 	parentAssignee *string
 	trees          *treelocks.Trees
-	movedOrders    []string
 	number         int
 	artifactID     string
 }
@@ -666,15 +672,6 @@ func (s *Server) openIssueCreate(
 			return opened, err
 		}
 	}
-	seeds := make([]deliveryrank.Seed, len(blockers))
-	for index, blocker := range blockers {
-		seeds[index] = deliveryrank.Seed{Issue: blocker, Moves: true}
-	}
-	ranks, err := s.LockRankProjects(ctx, tx, seeds)
-	if err != nil {
-		return opened, err
-	}
-	opened.movedOrders = ranks.Moved
 	if err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(input.Project), `
 		select next_number, gen_random_uuid()::text from projects where key = $1
 	`, []any{input.Project}, &opened.number, &opened.artifactID); err != nil {

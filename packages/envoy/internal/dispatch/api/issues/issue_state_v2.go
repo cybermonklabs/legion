@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -262,7 +261,6 @@ type issueStateOpening struct {
 	chains         map[string][]string
 	provenSessions map[string]bool
 	trees          *treelocks.Trees
-	rankProjects   []string
 	feed           core.ControllerFeed
 }
 
@@ -320,11 +318,6 @@ func (run *issueStateRun) open(ctx context.Context, tx pgx.Tx, preparation *issu
 		}
 	}
 	if !change.DryRun && !preparation.reading {
-		projects, err := issuekit.Of(run.server).LockRankProjects(ctx, tx, locks.rankSeeds)
-		if err != nil {
-			return opening, err
-		}
-		opening.rankProjects = projects.All
 		if len(locks.changesAsks) > 0 || run.reason != nil || change.IncludeChildren || change.UnlinkChildren {
 			opening.feed = locks.feed
 		} else if err := locks.feed.LockProjects(ctx, tx); err != nil {
@@ -378,7 +371,7 @@ func (run *issueStateRun) plan(
 		Server: s,
 		Chains: opening.chains, Owners: opening.owners,
 		Named: run.key, Reason: run.reason,
-		Trees: opening.trees, ProvenSessions: provenSessions, RankProjects: opening.rankProjects,
+		Trees: opening.trees, ProvenSessions: provenSessions,
 	}
 	planned := &issueStatePlan{
 		plan: plan, joined: joined, feed: opening.feed, checks: preparation.checks,
@@ -487,7 +480,6 @@ func (run *issueStateRun) lockDependencies(
 
 type issueStateLocks struct {
 	owners, changesAsks []string
-	rankSeeds           []deliveryrank.Seed
 	chains              map[string][]string
 	feed                core.ControllerFeed
 }
@@ -533,7 +525,6 @@ func readIssueStateLocks(ctx context.Context, tx pgx.Tx, steps []core.StatusChan
 		if !step.Reparent && !step.ChangesStatus() && !reopens[step.Key] {
 			continue
 		}
-		locks.rankSeeds = append(locks.rankSeeds, deliveryrank.Seed{Issue: step.Key, Gate: true})
 		if step.Reparent {
 			locks.feed.Changed = append(locks.feed.Changed, step.Key)
 			below, err := refs.IssueInheritingDescendantRows(ctx, tx, step.Key)
@@ -542,7 +533,6 @@ func readIssueStateLocks(ctx context.Context, tx pgx.Tx, steps []core.StatusChan
 			}
 			for _, descendant := range below {
 				locks.owners = append(locks.owners, descendant.Key)
-				locks.rankSeeds = append(locks.rankSeeds, deliveryrank.Seed{Issue: descendant.Key})
 			}
 		}
 		if step.StatusAfter == nil {
@@ -558,9 +548,6 @@ func readIssueStateLocks(ctx context.Context, tx pgx.Tx, steps []core.StatusChan
 		if reopens[step.Key] {
 			locks.changesAsks = append(locks.changesAsks, step.Key)
 			locks.changesAsks = append(locks.changesAsks, chain...)
-			for _, above := range chain {
-				locks.rankSeeds = append(locks.rankSeeds, deliveryrank.Seed{Issue: above, Gate: true})
-			}
 		} else if step.Closes() {
 			locks.feed.Closed = append(locks.feed.Closed, step.Key)
 			locks.changesAsks = append(locks.changesAsks, step.Key)
@@ -610,7 +597,7 @@ func (run *issueStateRun) apply(
 			adapter.Moved = append(adapter.Moved, move)
 		}
 	}
-	movedOrders, err := planned.joined.MovedRankOrders(ctx, tx)
+	orders, err := issuekit.ReadRankOrders(ctx, tx, planned.joined.RankSeeds)
 	if err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
@@ -670,7 +657,7 @@ func (run *issueStateRun) apply(
 		planned.appended = append(planned.appended, event)
 		planned.displays[run.key] = append(planned.displays[run.key], body)
 	}
-	if err := issuekit.Of(s).QueueRankOrderChanges(ledger, movedOrders); err != nil {
+	if err := issuekit.Of(s).QueueRankOrders(ledger, orders); err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
 	planned.answer = core.StatusChangeAnswer{Issue: planned.plan.Named, Changed: []core.StatusChangeEntry{}}

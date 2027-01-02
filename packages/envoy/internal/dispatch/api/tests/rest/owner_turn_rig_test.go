@@ -67,6 +67,7 @@ type turnRequest struct {
 }
 
 type commitHold struct {
+	before       string
 	reached, let chan struct{}
 	reach, free  sync.Once
 }
@@ -159,13 +160,16 @@ func (o *turnObserver) sent(conn *pgx.Conn, sql string) {
 	o.mu.Lock()
 	if call := o.byPID[conn.PgConn().PID()]; call != nil {
 		o.steps++
+		if call.holds != nil && call.holds.before != "" && strings.Contains(statement, call.holds.before) {
+			hold = call.holds
+		}
 		transaction := call.conns[conn.PgConn().PID()]
 		transaction.asked = transaction.asked || strings.Contains(statement, "owner_lock('") || strings.Contains(statement, "advisory_xact_lock")
 		switch {
 		case strings.HasPrefix(statement, "begin"):
 			transaction.reads = strings.Contains(statement, "read only")
 		case strings.HasPrefix(statement, "commit"):
-			if !transaction.reads {
+			if !transaction.reads && call.holds != nil && call.holds.before == "" {
 				hold = call.holds
 			}
 		case statement == "rollback":
@@ -299,15 +303,20 @@ func (p *turnProcess) sendAll(t *testing.T, requests []turnRequest) []*turnCall 
 
 func (p *turnProcess) sendHeld(t *testing.T, request turnRequest) *turnCall {
 	t.Helper()
-	hold := &commitHold{reached: make(chan struct{}), let: make(chan struct{})}
+	return p.sendHeldBefore(t, "", request)
+}
+
+func (p *turnProcess) sendHeldBefore(t *testing.T, statement string, request turnRequest) *turnCall {
+	t.Helper()
+	hold := &commitHold{before: strings.ToLower(statement), reached: make(chan struct{}), let: make(chan struct{})}
 	p.holds = append(p.holds, hold)
 	call := p.start(t, &turnCall{turnRequest: request, holds: hold})
 	select {
 	case <-hold.reached:
 	case <-call.done:
-		t.Fatalf("%s answered before its commit: %s", call.name, call.answer())
+		t.Fatalf("%s answered before its commit, or the statement at which it is held: %s", call.name, call.answer())
 	case <-testwait.Context(t).Done():
-		t.Fatalf("%s neither reached its commit nor answered", call.name)
+		t.Fatalf("%s neither answered nor reached its commit, or the statement at which it is held", call.name)
 	}
 	return call
 }

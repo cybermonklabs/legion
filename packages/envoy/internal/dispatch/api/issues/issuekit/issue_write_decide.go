@@ -219,26 +219,6 @@ func (w *issueWrite) lockAlone(ctx context.Context) (err error) {
 	if err := docs.ClaimIssueDocuments(ctx, tx, changesAsks...); err != nil {
 		return err
 	}
-	gate := input.Status != nil && before.Status != read.Status || reopens || w.movesParent()
-	if gate || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided || read.Waits.Provided || read.ChangesBlockers {
-		seeds := []deliveryrank.Seed{{Issue: key, Gate: gate, Links: read.Waits.Provided || read.ChangesBlockers}}
-		if reopens {
-			for _, above := range w.owners.chain {
-				seeds = append(seeds, deliveryrank.Seed{Issue: above, Gate: true})
-			}
-		}
-		for _, other := range slices.Concat(before.BlockedBy, read.Targets.Targets, w.locks.rankPlan.Owners) {
-			seeds = append(seeds, deliveryrank.Seed{Issue: other})
-		}
-		for _, below := range w.owners.inheriting {
-			seeds = append(seeds, deliveryrank.Seed{Issue: below.Key})
-		}
-		locked, err := w.server.LockRankProjects(ctx, tx, seeds)
-		if err != nil {
-			return err
-		}
-		w.owners.rankProjects = locked.All
-	}
 	var feed core.ControllerFeed
 	if read.Closes {
 		feed.Closed = []string{key}
@@ -246,18 +226,27 @@ func (w *issueWrite) lockAlone(ctx context.Context) (err error) {
 	if read.PriorityProvided || input.Advances != nil || w.movesParent() {
 		feed.Changed = []string{key}
 	}
+	var boards []string
+	if input.Rank != nil {
+		boards = slices.Sorted(slices.Values(w.locks.rankPlan.RankProjects))
+	} else if w.locks.restoresRank {
+		boards = []string{w.locks.project}
+	}
 	if read.Closes || reopens || call.Comment != nil {
-		w.owners.feed = feed
-	} else if err := feed.LockProjects(ctx, tx); err != nil {
+		w.owners.feed, w.owners.boards = feed, boards
+		return nil
+	}
+	if err := feed.LockProjects(ctx, tx); err != nil {
 		return err
 	}
-	if input.Rank != nil {
-		return boardrank.Lock(ctx, tx, w.locks.rankPlan.RankProjects...)
+	return lockBoards(ctx, tx, boards)
+}
+
+func lockBoards(ctx context.Context, tx pgx.Tx, projects []string) error {
+	if len(projects) == 0 {
+		return nil
 	}
-	if w.locks.restoresRank {
-		return boardrank.Lock(ctx, tx, w.locks.project)
-	}
-	return nil
+	return boardrank.Lock(ctx, tx, projects...)
 }
 
 func (w *issueWrite) movesParent() bool {
@@ -461,14 +450,16 @@ func refuseUnreachedRoute(ctx context.Context, q core.Queryer, before model.Issu
 	return err
 }
 
+func (w *issueWrite) setColumn(column string, value any) {
+	w.columns.args = append(w.columns.args, value)
+	w.changing.sets = append(w.changing.sets, column+" = $"+strconv.Itoa(len(w.columns.args)))
+}
+
 func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, error) {
 	call, read, input, key, tx, before := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx, w.found.before
 	var err error
 	w.columns.args = []any{key}
-	set := func(column string, value any) {
-		w.columns.args = append(w.columns.args, value)
-		w.changing.sets = append(w.changing.sets, column+" = $"+strconv.Itoa(len(w.columns.args)))
-	}
+	set := w.setColumn
 	if input.Title != nil {
 		set("title", *input.Title)
 	}
@@ -484,14 +475,6 @@ func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, err
 		w.columns.args = append(w.columns.args, read.Status)
 		placeholder := "$" + strconv.Itoa(len(w.columns.args))
 		w.changing.sets = append(w.changing.sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
-	}
-	if w.locks.restoresRank {
-		set("rank", *core.GoingMutation(ctx).Rank)
-	} else if input.Rank != nil {
-		if w.columns.rankPlaced, err = boardrank.Allocate(ctx, tx, call.RankVisibility, w.locks.rankPlan); err != nil {
-			return nil, err
-		}
-		set("rank", w.columns.rankPlaced.Rank)
 	}
 	if read.PriorityProvided {
 		set("priority", read.Priority)
@@ -529,8 +512,7 @@ func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, err
 		set("due_date", read.DueDate)
 	}
 	w.columns.linksMoved = w.decided.blockersMoved.Moved()
-	w.columns.rankMoved = input.Rank != nil && (w.columns.rankPlaced.Rank != before.Rank || len(w.columns.rankPlaced.Rewritten) > 0)
-	w.changing.changed = len(w.changing.sets) > 0 || read.ComponentsProvided || read.Waits.Provided || w.columns.linksMoved || read.AdvancesProvided
+	w.changing.changed = len(w.changing.sets) > 0 || input.Rank != nil || w.locks.restoresRank || read.ComponentsProvided || read.Waits.Provided || w.columns.linksMoved || read.AdvancesProvided
 	return nil, nil
 }
 
@@ -559,14 +541,10 @@ func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error)
 		w.prepared.restoredEvents = append(w.prepared.restoredEvents, w.prepared.above.restoredEvents()...)
 	}
 	afterRow := documentkit.AdviceIssueRow{Project: before.Project, Parent: w.decided.afterParent, Labels: before.Labels}
-	afterStatus := before.Status
-	if input.Status != nil {
-		afterStatus = read.Status
-	}
 	if w.decided.labelsAfter != nil {
 		afterRow.Labels = *w.decided.labelsAfter
 	}
-	w.prepared.advice = documentkit.Of(w.server.Server).WriteAdviceBefore(ctx, tx, call.AdviceRoute, key, actor, afterStatus, afterRow, documentkit.AdviceAsks{
+	w.prepared.advice = documentkit.Of(w.server.Server).WriteAdviceBefore(ctx, tx, call.AdviceRoute, key, actor, w.statusAfter(), afterRow, documentkit.AdviceAsks{
 		Excluded: w.prepared.closingAsks.AskIDs(),
 		Opened:   restored.Restored,
 	})
@@ -581,33 +559,58 @@ func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error)
 			return nil, err
 		}
 	}
-	moves := w.locks.restoresRank || w.columns.rankMoved || w.decided.parentChanged || w.columns.linksMoved ||
-		len(w.prepared.above.moves) > 0 || deliveryrank.StatusMoves(before.Status, afterStatus)
-	if moves || w.decided.statusChanged {
+	return nil, nil
+}
+
+func (w *issueWrite) prepareOrders(ctx context.Context) (*IssueWriteResult, error) {
+	call, read, key, tx, before := w.call, w.read, w.call.Key, w.opened.Tx, w.found.before
+	err := lockBoards(ctx, tx, w.owners.boards)
+	if err != nil {
+		return nil, err
+	}
+	if w.locks.restoresRank {
+		w.setColumn("rank", *core.GoingMutation(ctx).Rank)
+	} else if call.Fields.Rank != nil {
+		if w.columns.rankPlaced, err = boardrank.Allocate(ctx, tx, call.RankVisibility, w.locks.rankPlan); err != nil {
+			return nil, err
+		}
+		w.columns.rankMoved = w.columns.rankPlaced.Rank != before.Rank || len(w.columns.rankPlaced.Rewritten) > 0
+		w.setColumn("rank", w.columns.rankPlaced.Rank)
+	}
+	afterStatus := w.statusAfter()
+	if w.locks.restoresRank || w.columns.rankMoved || w.decided.parentChanged || w.columns.linksMoved ||
+		len(w.prepared.above.moves) > 0 || deliveryrank.StatusMoves(before.Status, afterStatus) {
 		seeds := []deliveryrank.Seed{{
 			Issue: key, Gate: w.decided.parentChanged || (before.Status == "done") != (afterStatus == "done"),
-			Links: w.columns.linksMoved, Enters: deliveryrank.InOrder(afterStatus), Moves: moves,
+			Links: w.columns.linksMoved, Enters: deliveryrank.InOrder(afterStatus),
 		}}
 		for _, above := range w.prepared.above.keys() {
-			seeds = append(seeds, deliveryrank.Seed{Issue: above, Gate: true, Enters: true, Moves: true})
+			seeds = append(seeds, deliveryrank.Seed{Issue: above, Gate: true, Enters: true})
 		}
 		for _, blocker := range slices.Concat(before.BlockedBy, read.Targets.Targets) {
-			seeds = append(seeds, deliveryrank.Seed{Issue: blocker, Moves: moves})
+			seeds = append(seeds, deliveryrank.Seed{Issue: blocker})
 		}
 		for _, position := range w.columns.rankPlaced.Rewritten {
-			seeds = append(seeds, deliveryrank.Seed{Issue: position.Key, Moves: true})
+			seeds = append(seeds, deliveryrank.Seed{Issue: position.Key})
 		}
-		if w.prepared.movedOrders, err = w.scope.movedRankOrders(ctx, tx, w.owners.rankProjects, seeds); err != nil {
+		if w.prepared.orders, err = w.scope.rankOrders(ctx, tx, seeds); err != nil {
 			return nil, err
 		}
 	}
 	if call.Close != nil {
-		// A write of the project's gated steps takes only the project's owner lock, and it changes which
-		// checks verified close counts without a new revision of the issue. The close now holds that lock
-		// (the issue is among the rank orders' seeds), so the checks it judged hold through its write.
+		// A write of the project's gated steps changes which checks verified close counts, without a new
+		// revision of the issue, and the close takes no lock that keeps it out. One that commits before this
+		// read makes the close judge again. One that commits after it comes after the close.
 		if err := w.server.confirmVerifiedCloseInputs(ctx, tx, key, w.opened.verified); err != nil {
 			return nil, err
 		}
 	}
 	return nil, nil
+}
+
+func (w *issueWrite) statusAfter() string {
+	if w.call.Fields.Status != nil {
+		return w.read.Status
+	}
+	return w.found.before.Status
 }
