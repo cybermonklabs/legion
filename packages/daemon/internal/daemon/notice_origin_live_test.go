@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -40,7 +41,7 @@ func TestTheListenerReceiptsOneDaemonNoticeAfterItsPublishReplyIsLostLive(t *tes
 		http.Error(w, "the listener has not started", http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(edge.Close)
-	r := startRig(t, rigOptions{script: "scripts/e2e/lib/live-rig.sh", project: "LEGION", model: rigModelStandin, headListener: true,
+	r := startRig(t, rigOptions{script: "scripts/e2e/lib/live-rig.sh", project: "LEGION", model: testsupport.RigModelStandin, headListener: true,
 		listenerEnv: []string{"ENVOY_AGENT_SECRETS_URL=" + broker.url, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + broker.accountFile,
 			"ENVOY_PUBLIC_URL=" + edge.URL}})
 	upstream, err := url.Parse(r.listenerURL)

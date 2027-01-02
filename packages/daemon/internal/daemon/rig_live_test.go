@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -67,7 +68,7 @@ var rigListenerClient = &http.Client{Timeout: 10 * time.Second}
 
 type rigOptions struct {
 	script              string
-	model               rigModel
+	model               testsupport.RigModel
 	dispatch            bool
 	listenerBinary      string
 	listenerEnv         []string
@@ -94,7 +95,7 @@ type rig struct {
 	scratch                    *scratchDispatch
 	standin                    *paneStandin
 	githubAPI                  string
-	choice                     rigModel
+	choice                     testsupport.RigModel
 	model                      string
 	home                       string
 	profile                    string
@@ -319,12 +320,12 @@ func removeRigScratch(t *testing.T, dir string, budget time.Duration) {
 
 func (r *rig) modelInputs(t *testing.T) rigModelInputs {
 	t.Helper()
-	choice, err := rigModelFor(r.opts.model)
+	choice, err := testsupport.RigModelFor(r.opts.model)
 	if err != nil {
 		t.Fatalf("the panes' model: %v; %s, through scripts/e2e/lib/live-rig.sh, names it", err, r.opts.script)
 	}
 	in := rigModelInputs{choice: choice}
-	if choice == rigModelStandin {
+	if choice == testsupport.RigModelStandin {
 		return in
 	}
 	in.base, in.command, in.file, in.id = os.Getenv(rigModelBaseEnv), os.Getenv(rigModelKeyCommandEnv), os.Getenv(rigModelKeyFileEnv), os.Getenv(rigModelIDEnv)
@@ -353,7 +354,7 @@ func (r *rig) modelInputs(t *testing.T) rigModelInputs {
 }
 
 type rigModelInputs struct {
-	choice                  rigModel
+	choice                  testsupport.RigModel
 	base, command, file, id string
 }
 
@@ -366,7 +367,7 @@ func (r *rig) writeProfile(in rigModelInputs) {
 	}
 	var provider string
 	switch in.choice {
-	case rigModelStandin:
+	case testsupport.RigModelStandin:
 		r.standin = newPaneStandin(t, rigModelProvider)
 		r.model = standinModel(rigModelProvider)
 		provider = fmt.Sprintf("  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
@@ -601,7 +602,7 @@ func (r *rig) storedFor(session string) []storedMessage {
 	return stored
 }
 
-func (r *rig) roleNotices(token claim.Token, kind string) []rigNotice {
+func (r *rig) roleNotices(token claim.Token, kind string) []testsupport.RigNotice {
 	r.t.Helper()
 	holder, state, err := r.roleHolder(token)
 	if err != nil || holder == "" || state != notify.StateLive {
@@ -611,14 +612,14 @@ func (r *rig) roleNotices(token claim.Token, kind string) []rigNotice {
 	return r.noticesFor(holder, kind)
 }
 
-func (r *rig) noticesFor(session, kind string) []rigNotice {
-	var notices []rigNotice
+func (r *rig) noticesFor(session, kind string) []testsupport.RigNotice {
+	var notices []testsupport.RigNotice
 	for _, stored := range r.storedFor(session) {
-		notice, ok := noticeIn(stored.data)
-		if !ok || notice.kind != kind {
+		notice, ok := testsupport.NoticeIn(stored.data)
+		if !ok || notice.Kind != kind {
 			continue
 		}
-		notice.at, notice.seq, notice.data = stored.at, stored.seq, stored.data
+		notice.At, notice.Seq, notice.Data = stored.at, stored.seq, stored.data
 		notices = append(notices, notice)
 	}
 	return notices

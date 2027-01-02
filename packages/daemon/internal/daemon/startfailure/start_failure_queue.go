@@ -1,4 +1,4 @@
-package daemon
+package startfailure
 
 import (
 	"context"
@@ -21,7 +21,7 @@ type startFailureObservation struct {
 
 type startFailureWriter func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 
-type startFailureQueue struct {
+type Queue struct {
 	mu       sync.Mutex
 	pending  map[claim.Token]startFailureObservation
 	serial   uint64
@@ -30,24 +30,24 @@ type startFailureQueue struct {
 	interval time.Duration
 }
 
-func newStartFailureQueue(write startFailureWriter, interval time.Duration) *startFailureQueue {
-	return &startFailureQueue{pending: make(map[claim.Token]startFailureObservation), wake: make(chan struct{}, 1), write: write, interval: interval}
+func New(write startFailureWriter, interval time.Duration) *Queue {
+	return &Queue{pending: make(map[claim.Token]startFailureObservation), wake: make(chan struct{}, 1), write: write, interval: interval}
 }
 
-func (q *startFailureQueue) signal() {
+func (q *Queue) signal() {
 	select {
 	case q.wake <- struct{}{}:
 	default:
 	}
 }
 
-func (q *startFailureQueue) attempt(ctx context.Context, o startFailureObservation) (bool, error) {
+func (q *Queue) attempt(ctx context.Context, o startFailureObservation) (bool, error) {
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return q.write(bounded, o.token, o.identity, o.launch, o.text)
 }
 
-func (q *startFailureQueue) record(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
+func (q *Queue) Record(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 	o := startFailureObservation{token: token, identity: identity, launch: launch, text: storetext.FarSideError(redact.TokenRunsShown(text, "[redacted]"))}
 	written, err := q.attempt(ctx, o)
 	q.mu.Lock()
@@ -68,7 +68,7 @@ func (q *startFailureQueue) record(ctx context.Context, token claim.Token, ident
 	return false, err
 }
 
-func (q *startFailureQueue) run(ctx context.Context) {
+func (q *Queue) Run(ctx context.Context) {
 	interval := q.interval
 	if interval <= 0 {
 		interval = time.Second

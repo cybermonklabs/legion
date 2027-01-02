@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -69,7 +70,7 @@ type archWorld struct {
 
 func startArchWorld(t *testing.T, opts archOptions) *archWorld {
 	t.Helper()
-	r := startRig(t, rigOptions{script: opts.script, model: rigModelStandin})
+	r := startRig(t, rigOptions{script: opts.script, model: testsupport.RigModelStandin})
 	w := &archWorld{rig: r, opts: opts, arm: os.Getenv(opts.armEnv), routes: map[claim.Token]string{}}
 	if !slices.Contains(opts.arms, w.arm) {
 		t.Fatalf("%s is %q: it takes one of %v, and %s sets it", opts.armEnv, w.arm, opts.arms, opts.script)

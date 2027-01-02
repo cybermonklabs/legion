@@ -745,7 +745,6 @@
 ["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]	120
 ["TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound"]	120
 ["TestStartAgentHandsTheStepsAgentOnlyToANeverLaunchedClaimRecordingNone"]	120
-["TestStartFailureRetryDoesNotBlockANewerLaunch"]	120
 ["TestStartWaitsDecidesEachWait"]	120
 ["TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence"]	120
 ["TestStepStandsAnswersFromTheClaimsCustomStep"]	120

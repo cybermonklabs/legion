@@ -1,4 +1,4 @@
-package daemon
+package testsupport
 
 import (
 	"flag"
@@ -22,17 +22,17 @@ const daemonTestParallelism = 4
 
 var processDSN string
 
-func TestMain(m *testing.M) {
+func ProcessDSN() string { return processDSN }
+
+func Main(m *testing.M, skipFixtures bool, dispatchTemplate func(func() int) int) {
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	if os.Getenv(idleRigURLVariable) != "" || os.Getenv(replyOrderCopy) != "" {
+	if skipFixtures {
 		os.Exit(testnats.Main(m))
 	}
 	testtransport.Install()
-	// fixtureenv unsets every LEGION_ key a test does not name (internal/fixtureenv, Guard), so the
-	// payload export's two inputs are named here with the package's other test inputs.
 	fixtureenv.MustGuard("LEGION_KEPT_PROPERTY_SEED", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_KEPT_PROPERTY_STEPS",
 		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE",
 		"LEGION_CLAIMS_MEASURE",
@@ -64,7 +64,7 @@ func TestMain(m *testing.M) {
 	}
 	status := testpg.Main("legion_daemon_test", func() int {
 		return testbuild.Main(func() int {
-			return scratchDispatchTemplateMain(func() int { return testnats.Main(m) })
+			return dispatchTemplate(func() int { return testnats.Main(m) })
 		})
 	})
 	if evidence := os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE"); status == 0 && evidence != "" {

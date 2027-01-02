@@ -387,7 +387,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.readReportRetryStart = workflow.readReportRetryStart
 		plan.reportTaskText = workflow.reportTaskText
 		plan.taskConfirmed = workflow.taskConfirmed
-		plan.recordStartFailure = workflow.startFailures.record
+		plan.recordStartFailure = workflow.startFailures.Record
 		plan.podTriesStopped = workflow.podTriesStopped
 		if workflow.taskIssues != nil {
 			plan.checkProcessStart = workflow.checkProcessStart

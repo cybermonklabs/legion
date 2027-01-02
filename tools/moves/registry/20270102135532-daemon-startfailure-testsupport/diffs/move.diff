@@ -1,0 +1,612 @@
+diff --git a/bazel/casecap/fragments/packages/daemon/internal/daemon/daemon_test.tsv b/bazel/casecap/fragments/packages/daemon/internal/daemon/daemon_test.tsv
+index d0f0ee7e785734816ee6c666fd7ab5252febac8f..c1f15b8d0618037930f2a1b31520e191bbcc0d24 100644
+--- a/bazel/casecap/fragments/packages/daemon/internal/daemon/daemon_test.tsv
++++ b/bazel/casecap/fragments/packages/daemon/internal/daemon/daemon_test.tsv
+@@ -745,7 +745,6 @@
+ ["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]	120
+ ["TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound"]	120
+ ["TestStartAgentHandsTheStepsAgentOnlyToANeverLaunchedClaimRecordingNone"]	120
+-["TestStartFailureRetryDoesNotBlockANewerLaunch"]	120
+ ["TestStartWaitsDecidesEachWait"]	120
+ ["TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence"]	120
+ ["TestStepStandsAnswersFromTheClaimsCustomStep"]	120
+diff --git a/bazel/casecap/fragments/packages/daemon/internal/daemon/startfailure/startfailure_test.tsv b/bazel/casecap/fragments/packages/daemon/internal/daemon/startfailure/startfailure_test.tsv
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a05526448843f127b0786796a4f9d741a4e6492
+--- /dev/null
++++ b/bazel/casecap/fragments/packages/daemon/internal/daemon/startfailure/startfailure_test.tsv
+@@ -0,0 +1 @@
++["TestStartFailureRetryDoesNotBlockANewerLaunch"]	60
+diff --git a/bazel/test-case-exceptions.tsv b/bazel/test-case-exceptions.tsv
+index 4adea88f1491beadb5fcddce6095bb4e399d440d..a9f82c5f6bc667b0b4146a624bb6d90cf55d4c15 100644
+--- a/bazel/test-case-exceptions.tsv
++++ b/bazel/test-case-exceptions.tsv
+@@ -2555,6 +2555,7 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/daemon/internal/corerun:corerun_test	go	["TestFailedSettleRollsBackNestedAndOuterApplies"]	300	-
+ //packages/daemon/internal/corerun:corerun_test	go	["TestSameIssueReentrySeesTheOuterApplyBeforeSettle"]	300	-
+ //packages/daemon/internal/corerun:corerun_test	go	["TestTheRunnerKeepsOneSubjectRowForEachSubjectOfItsCore"]	300	-
++//packages/daemon/internal/daemon/startfailure:startfailure_test	go	["TestStartFailureRetryDoesNotBlockANewerLaunch"]	60	["//packages/daemon/internal/daemon:daemon_test","go",["TestStartFailureRetryDoesNotBlockANewerLaunch"]]
+ //packages/daemon/internal/daemon:daemon_kept_property_test	go	["TestKeptDecisionsReachTheCurrentArchitectOnce"]	120	-
+ //packages/daemon/internal/daemon:daemon_mark_launch_test	go	["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120	["//packages/daemon/internal/daemon:daemon_test","go",["TestAMarkTheLaunchCouldNotWriteStaysDue"]]
+ //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestTheAgentModelCheckOnTheRealOhMyPi"]	120	-
+@@ -3311,7 +3312,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/daemon/internal/daemon:daemon_test	go	["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_85","go",["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]]
+ //packages/daemon/internal/daemon:daemon_test	go	["TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_20","go",["TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound"]]
+ //packages/daemon/internal/daemon:daemon_test	go	["TestStartAgentHandsTheStepsAgentOnlyToANeverLaunchedClaimRecordingNone"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_16","go",["TestStartAgentHandsTheStepsAgentOnlyToANeverLaunchedClaimRecordingNone"]]
+-//packages/daemon/internal/daemon:daemon_test	go	["TestStartFailureRetryDoesNotBlockANewerLaunch"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_2","go",["TestStartFailureRetryDoesNotBlockANewerLaunch"]]
+ //packages/daemon/internal/daemon:daemon_test	go	["TestStartWaitsDecidesEachWait"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_91","go",["TestStartWaitsDecidesEachWait"]]
+ //packages/daemon/internal/daemon:daemon_test	go	["TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_24","go",["TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence"]]
+ //packages/daemon/internal/daemon:daemon_test	go	["TestStepStandsAnswersFromTheClaimsCustomStep"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_23","go",["TestStepStandsAnswersFromTheClaimsCustomStep"]]
+diff --git a/packages/daemon/internal/daemon/BUILD.bazel b/packages/daemon/internal/daemon/BUILD.bazel
+index b348c94a69f555c6a5ee91c3da133570052e7b2b..d02f1c46a2cedb02582cb613538dac8044fa1323 100644
+--- a/packages/daemon/internal/daemon/BUILD.bazel
++++ b/packages/daemon/internal/daemon/BUILD.bazel
+@@ -48,6 +48,7 @@ go_library(
+         "//packages/daemon/internal/credential",
+         "//packages/daemon/internal/daemon/foreground",
+         "//packages/daemon/internal/daemon/intakelimit",
++        "//packages/daemon/internal/daemon/startfailure",
+         "//packages/daemon/internal/dispatch",
+         "//packages/daemon/internal/engine",
+         "//packages/daemon/internal/experiment",
+@@ -248,6 +249,7 @@ go_test(
+         "//packages/daemon/internal/core/workflow",
+         "//packages/daemon/internal/corerun/workflowcore",
+         "//packages/daemon/internal/credential",
++        "//packages/daemon/internal/daemon/testsupport",
+         "//packages/daemon/internal/dispatch",
+         "//packages/daemon/internal/dispatch/dispatchtest",
+         "//packages/daemon/internal/engine",
+@@ -388,7 +390,6 @@ go_test(
+         "//packages/envoy/testnatscallout",
+         "//packages/envoy/testnatsstream",
+         "//packages/envoy/testpool",
+-        "//packages/envoy/testtransport",
+         "//packages/envoy/tlstimeout",
+         "//packages/envoy/tlstimeout/tlstimeouttest",
+         "//packages/envoy/topology",
+diff --git a/packages/daemon/internal/daemon/architect_world_live_test.go b/packages/daemon/internal/daemon/architect_world_live_test.go
+index b7c64104d45228c8157722ce7b96aa6587906f07..e656a61148fc179e6ca5f21e02c4e69d82f298cd 100644
+--- a/packages/daemon/internal/daemon/architect_world_live_test.go
++++ b/packages/daemon/internal/daemon/architect_world_live_test.go
+@@ -20,6 +20,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
+ 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+ 	"github.com/sjawhar/legion/daemon/internal/runtime"
+ 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+diff --git a/packages/daemon/internal/daemon/bootstrap_test.go b/packages/daemon/internal/daemon/bootstrap_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..94677961b452ef3ff14ded23e8af6b65d2bf8b89
+--- /dev/null
++++ b/packages/daemon/internal/daemon/bootstrap_test.go
+@@ -0,0 +1,13 @@
++package daemon
++
++import (
++	"os"
++	"testing"
++
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
++)
++
++func TestMain(m *testing.M) {
++	skipFixtures := os.Getenv(idleRigURLVariable) != "" || os.Getenv(replyOrderCopy) != ""
++	testsupport.Main(m, skipFixtures, scratchDispatchTemplateMain)
++}
+diff --git a/packages/daemon/internal/daemon/daemon.go b/packages/daemon/internal/daemon/daemon.go
+index 1ffa91cd506915a44b6c814286528fcc1f2fed8c..d11527860f5fd2b068b797bb407ee342cbe0499e 100644
+--- a/packages/daemon/internal/daemon/daemon.go
++++ b/packages/daemon/internal/daemon/daemon.go
+@@ -387,7 +387,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides)
+ 		plan.readReportRetryStart = workflow.readReportRetryStart
+ 		plan.reportTaskText = workflow.reportTaskText
+ 		plan.taskConfirmed = workflow.taskConfirmed
+-		plan.recordStartFailure = workflow.startFailures.record
++		plan.recordStartFailure = workflow.startFailures.Record
+ 		plan.podTriesStopped = workflow.podTriesStopped
+ 		if workflow.taskIssues != nil {
+ 			plan.checkProcessStart = workflow.checkProcessStart
+diff --git a/packages/daemon/internal/daemon/daemon_test.go b/packages/daemon/internal/daemon/daemon_test.go
+index 70a46b54d7bc865ef718e97084d59c984525e95a..01c9a395ba9a19e28b5c0915b7a8f67602c7eba1 100644
+--- a/packages/daemon/internal/daemon/daemon_test.go
++++ b/packages/daemon/internal/daemon/daemon_test.go
+@@ -38,6 +38,7 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+ 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+diff --git a/packages/daemon/internal/daemon/first_message_identity_live_test.go b/packages/daemon/internal/daemon/first_message_identity_live_test.go
+index 4083a4b6fbce6b832c4cd00099960af3a055e089..7987370d26d51955e45dac745404c5a08b846207 100644
+--- a/packages/daemon/internal/daemon/first_message_identity_live_test.go
++++ b/packages/daemon/internal/daemon/first_message_identity_live_test.go
+@@ -18,6 +18,7 @@ import (
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
+ 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+ 	"github.com/sjawhar/legion/daemon/internal/testport"
+ )
+diff --git a/packages/daemon/internal/daemon/goal_check_change_reads_live_test.go b/packages/daemon/internal/daemon/goal_check_change_reads_live_test.go
+index 36b0cc6f74e8a324f376f0eacbc2670bba9fae59..e8acede2d9e3204f2d05299f3fab116ff97684ee 100644
+--- a/packages/daemon/internal/daemon/goal_check_change_reads_live_test.go
++++ b/packages/daemon/internal/daemon/goal_check_change_reads_live_test.go
+@@ -14,6 +14,8 @@ import (
+ 	"strings"
+ 	"testing"
+ 	"unicode/utf8"
++
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
+ )
+ 
+ type goalLivePullMetadata struct {
+diff --git a/packages/daemon/internal/daemon/goal_check_live_test.go b/packages/daemon/internal/daemon/goal_check_live_test.go
+index 75fadb500a00ffb0a52011752fba8ed939b8aa89..469dd61ac6e2abb91369d444d1f7e44e9091edd2 100644
+--- a/packages/daemon/internal/daemon/goal_check_live_test.go
++++ b/packages/daemon/internal/daemon/goal_check_live_test.go
+@@ -35,6 +35,7 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/appauth"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+ 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+ 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+diff --git a/packages/daemon/internal/daemon/issue_create_kind_support_test.go b/packages/daemon/internal/daemon/issue_create_kind_support_test.go
+index 0545ea040d985dba4b8f6b1e846bd2fc605657f6..226aafe2967af13a3aa77452a7f9172ab2b00c1a 100644
+--- a/packages/daemon/internal/daemon/issue_create_kind_support_test.go
++++ b/packages/daemon/internal/daemon/issue_create_kind_support_test.go
+@@ -31,6 +31,7 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/appauth"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
+ 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+ 	"github.com/sjawhar/legion/daemon/internal/phase"
+ 	"github.com/sjawhar/legion/daemon/internal/runtime"
+diff --git a/packages/daemon/internal/daemon/message_refused_live_test.go b/packages/daemon/internal/daemon/message_refused_live_test.go
+index c8d690e3c9d1c34708019bd831d5dd7a1b7af4cc..f267e8a7459a4a33a7b006b540ba56af170307b5 100644
+--- a/packages/daemon/internal/daemon/message_refused_live_test.go
++++ b/packages/daemon/internal/daemon/message_refused_live_test.go
+@@ -23,6 +23,7 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/api"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
+ 	"github.com/sjawhar/legion/daemon/internal/intake"
+ 	"github.com/sjawhar/legion/daemon/internal/notify"
+ 	"github.com/sjawhar/legion/daemon/internal/phase"
+diff --git a/packages/daemon/internal/daemon/notice_origin_live_test.go b/packages/daemon/internal/daemon/notice_origin_live_test.go
+index 9498616dfeefbf6ea1c9daeec70b8e5781045328..a2fea5d9216f591d1f7675a8d0d1847213d1ec2e 100644
+--- a/packages/daemon/internal/daemon/notice_origin_live_test.go
++++ b/packages/daemon/internal/daemon/notice_origin_live_test.go
+@@ -20,6 +20,7 @@ import (
+ 	"github.com/sjawhar/envoy/listenerwire"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+ 	"github.com/sjawhar/legion/daemon/internal/notify"
+ 	"github.com/sjawhar/legion/daemon/internal/phase"
+@@ -40,7 +41,7 @@ func TestTheListenerReceiptsOneDaemonNoticeAfterItsPublishReplyIsLostLive(t *tes
+ 		http.Error(w, "the listener has not started", http.StatusServiceUnavailable)
+ 	}))
+ 	t.Cleanup(edge.Close)
+-	r := startRig(t, rigOptions{script: "scripts/e2e/lib/live-rig.sh", project: "LEGION", model: rigModelStandin, headListener: true,
++	r := startRig(t, rigOptions{script: "scripts/e2e/lib/live-rig.sh", project: "LEGION", model: testsupport.RigModelStandin, headListener: true,
+ 		listenerEnv: []string{"ENVOY_AGENT_SECRETS_URL=" + broker.url, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + broker.accountFile,
+ 			"ENVOY_PUBLIC_URL=" + edge.URL}})
+ 	upstream, err := url.Parse(r.listenerURL)
+diff --git a/packages/daemon/internal/daemon/prod_run_live_test.go b/packages/daemon/internal/daemon/prod_run_live_test.go
+index 2aa743fda0e94fde5190386192174f538db1f687..de5566eea669fbac3e4fc10f324bdd738cfdd71b 100644
+--- a/packages/daemon/internal/daemon/prod_run_live_test.go
++++ b/packages/daemon/internal/daemon/prod_run_live_test.go
+@@ -15,6 +15,7 @@ import (
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
+ 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+ 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+ )
+diff --git a/packages/daemon/internal/daemon/rig_live_test.go b/packages/daemon/internal/daemon/rig_live_test.go
+index 7a363a19a7c33d4855b60e1c317f96495e02eef6..18dad211d8f7a8c982062fd52f2f75258b371fa3 100644
+--- a/packages/daemon/internal/daemon/rig_live_test.go
++++ b/packages/daemon/internal/daemon/rig_live_test.go
+@@ -26,6 +26,7 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/appauth"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
+ 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+ 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+ 	"github.com/sjawhar/legion/daemon/internal/intake"
+diff --git a/packages/daemon/internal/daemon/rig_runtime_live_test.go b/packages/daemon/internal/daemon/rig_runtime_live_test.go
+index 90b40c650d73512c18fdb65899459990f1fc9dbb..a038717b2841f77c561ca05400a6b49090d6c9a9 100644
+--- a/packages/daemon/internal/daemon/rig_runtime_live_test.go
++++ b/packages/daemon/internal/daemon/rig_runtime_live_test.go
+@@ -30,6 +30,7 @@ import (
+ 	"github.com/sjawhar/envoy/testgo"
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
+ 	"github.com/sjawhar/legion/daemon/internal/phase"
+ 	"github.com/sjawhar/legion/daemon/internal/runtime"
+ 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+diff --git a/packages/daemon/internal/daemon/rig_smoke_live_test.go b/packages/daemon/internal/daemon/rig_smoke_live_test.go
+index a157d930c7d7e5385cdf20ad91423fde23563368..17e028531f0e82e7878f56d2ac02c29d7c422d9d 100644
+--- a/packages/daemon/internal/daemon/rig_smoke_live_test.go
++++ b/packages/daemon/internal/daemon/rig_smoke_live_test.go
+@@ -23,6 +23,7 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/api"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
++	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
+ 	"github.com/sjawhar/legion/daemon/internal/notify"
+ 	"github.com/sjawhar/legion/daemon/internal/phase"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+diff --git a/packages/daemon/internal/daemon/startfailure/BUILD.bazel b/packages/daemon/internal/daemon/startfailure/BUILD.bazel
+new file mode 100644
+index 0000000000000000000000000000000000000000..a471fbf7c2cd30077790f5ecd0c0da01b5b5f648
+--- /dev/null
++++ b/packages/daemon/internal/daemon/startfailure/BUILD.bazel
+@@ -0,0 +1,28 @@
++load("//bazel/go:defs.bzl", "go_library", "go_test")
++
++go_library(
++    name = "startfailure",
++    srcs = ["start_failure_queue.go"],
++    importpath = "github.com/sjawhar/legion/daemon/internal/daemon/startfailure",
++    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
++    deps = [
++        "//packages/daemon/internal/claim",
++        "//packages/daemon/internal/redact",
++        "//packages/daemon/internal/store/storetext",
++        "//packages/daemon/internal/supervise",
++    ],
++)
++
++go_test(
++    name = "startfailure_test",
++    size = "small",
++    srcs = ["start_failure_queue_test.go"],
++    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/startfailure/startfailure_test.tsv",
++    embed = [":startfailure"],
++    race = "on",  # keep
++    tags = ["x86_64"],
++    deps = [
++        "//packages/daemon/internal/claim",
++        "//packages/daemon/internal/supervise",
++    ],
++)
+diff --git a/packages/daemon/internal/daemon/startfailure/start_failure_queue.go b/packages/daemon/internal/daemon/startfailure/start_failure_queue.go
+index 0ddabaecab3107ccf2aa62ada42581331143d896..5176f533d31d4e6471bef5f455b7c8daaf29699b 100644
+--- a/packages/daemon/internal/daemon/startfailure/start_failure_queue.go
++++ b/packages/daemon/internal/daemon/startfailure/start_failure_queue.go
+@@ -1,4 +1,4 @@
+-package daemon
++package startfailure
+ 
+ import (
+ 	"context"
+@@ -21,7 +21,7 @@ type startFailureObservation struct {
+ 
+ type startFailureWriter func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
+ 
+-type startFailureQueue struct {
++type Queue struct {
+ 	mu       sync.Mutex
+ 	pending  map[claim.Token]startFailureObservation
+ 	serial   uint64
+@@ -30,24 +30,24 @@ type startFailureQueue struct {
+ 	interval time.Duration
+ }
+ 
+-func newStartFailureQueue(write startFailureWriter, interval time.Duration) *startFailureQueue {
+-	return &startFailureQueue{pending: make(map[claim.Token]startFailureObservation), wake: make(chan struct{}, 1), write: write, interval: interval}
++func New(write startFailureWriter, interval time.Duration) *Queue {
++	return &Queue{pending: make(map[claim.Token]startFailureObservation), wake: make(chan struct{}, 1), write: write, interval: interval}
+ }
+ 
+-func (q *startFailureQueue) signal() {
++func (q *Queue) signal() {
+ 	select {
+ 	case q.wake <- struct{}{}:
+ 	default:
+ 	}
+ }
+ 
+-func (q *startFailureQueue) attempt(ctx context.Context, o startFailureObservation) (bool, error) {
++func (q *Queue) attempt(ctx context.Context, o startFailureObservation) (bool, error) {
+ 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+ 	defer cancel()
+ 	return q.write(bounded, o.token, o.identity, o.launch, o.text)
+ }
+ 
+-func (q *startFailureQueue) record(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
++func (q *Queue) Record(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
+ 	o := startFailureObservation{token: token, identity: identity, launch: launch, text: storetext.FarSideError(redact.TokenRunsShown(text, "[redacted]"))}
+ 	written, err := q.attempt(ctx, o)
+ 	q.mu.Lock()
+@@ -68,7 +68,7 @@ func (q *startFailureQueue) record(ctx context.Context, token claim.Token, ident
+ 	return false, err
+ }
+ 
+-func (q *startFailureQueue) run(ctx context.Context) {
++func (q *Queue) Run(ctx context.Context) {
+ 	interval := q.interval
+ 	if interval <= 0 {
+ 		interval = time.Second
+diff --git a/packages/daemon/internal/daemon/startfailure/start_failure_queue_test.go b/packages/daemon/internal/daemon/startfailure/start_failure_queue_test.go
+index 8127effdfc9b8c620b4a38d48cba2da9a7ee891d..ede5c0cc9e0fd6c96899b1bc19dd8cf8fdef91c4 100644
+--- a/packages/daemon/internal/daemon/startfailure/start_failure_queue_test.go
++++ b/packages/daemon/internal/daemon/startfailure/start_failure_queue_test.go
+@@ -1,4 +1,4 @@
+-package daemon
++package startfailure
+ 
+ import (
+ 	"context"
+@@ -11,7 +11,7 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/supervise"
+ )
+ 
+-//nolint:paralleltest // the newer launch's record must return within a second of real time, which the load of the package's parallel tests on a 4-CPU runner can take from a call that does not wait.
++//nolint:paralleltest // the newer launch's record must return within a second of real time, which the load of parallel tests on a 4-CPU runner can take from a call that does not wait.
+ func TestStartFailureRetryDoesNotBlockANewerLaunch(t *testing.T) {
+ 	var calls atomic.Int32
+ 	inRetry, release := make(chan struct{}), make(chan struct{})
+@@ -31,14 +31,14 @@ func TestStartFailureRetryDoesNotBlockANewerLaunch(t *testing.T) {
+ 			return generation == 2, nil
+ 		}
+ 	}
+-	q := newStartFailureQueue(write, time.Millisecond)
++	q := New(write, time.Millisecond)
+ 	identity := supervise.StartObligation{Project: "LEGION", Issue: "LEGION-208", Generation: 1, Kind: "step", Subject: "LEGION-208/a/1/tester/1", Episode: 5}
+-	if _, err := q.record(context.Background(), "legion-legion-legion-208-tester", identity, 1, "real failure"); err == nil {
++	if _, err := q.Record(context.Background(), "legion-legion-legion-208-tester", identity, 1, "real failure"); err == nil {
+ 		t.Fatal("the unavailable store appeared to record the first failure")
+ 	}
+ 	ctx, cancel := context.WithCancel(context.Background())
+ 	done := make(chan struct{})
+-	go func() { defer close(done); q.run(ctx) }()
++	go func() { defer close(done); q.Run(ctx) }()
+ 	select {
+ 	case <-inRetry:
+ 	case <-time.After(5 * time.Second):
+@@ -46,7 +46,7 @@ func TestStartFailureRetryDoesNotBlockANewerLaunch(t *testing.T) {
+ 	}
+ 	newer := make(chan error, 1)
+ 	go func() {
+-		_, err := q.record(context.Background(), "legion-legion-legion-208-tester", identity, 2, "newer failure")
++		_, err := q.Record(context.Background(), "legion-legion-legion-208-tester", identity, 2, "newer failure")
+ 		newer <- err
+ 	}()
+ 	select {
+diff --git a/packages/daemon/internal/daemon/testsupport/BUILD.bazel b/packages/daemon/internal/daemon/testsupport/BUILD.bazel
+new file mode 100644
+index 0000000000000000000000000000000000000000..b470b519f234ad0dd6e3b959759030c0474346de
+--- /dev/null
++++ b/packages/daemon/internal/daemon/testsupport/BUILD.bazel
+@@ -0,0 +1,21 @@
++load("//bazel/go:defs.bzl", "go_library")
++
++go_library(
++    name = "testsupport",
++    testonly = True,
++    srcs = [
++        "main.go",
++        "rig_model.go",
++        "rig_notices.go",
++    ],
++    importpath = "github.com/sjawhar/legion/daemon/internal/daemon/testsupport",
++    visibility = ["//packages/daemon/internal/daemon:__subpackages__"],
++    deps = [
++        "//packages/daemon/internal/fixtureenv",
++        "//packages/daemon/internal/testbuild",
++        "//packages/daemon/internal/testnats",
++        "//packages/daemon/internal/testpg",
++        "//packages/envoy/testtransport",
++        "@com_github_jackc_pgx_v5//pgconn",
++    ],
++)
+diff --git a/packages/daemon/internal/daemon/testsupport/main.go b/packages/daemon/internal/daemon/testsupport/main.go
+index 55e820b3a9825b08b827fa63b0e32772379f6ddb..8889181cbfbb3b5450c6f7b687ef0aa5e8599dfb 100644
+--- a/packages/daemon/internal/daemon/testsupport/main.go
++++ b/packages/daemon/internal/daemon/testsupport/main.go
+@@ -1,4 +1,4 @@
+-package daemon
++package testsupport
+ 
+ import (
+ 	"flag"
+@@ -22,17 +22,17 @@ const daemonTestParallelism = 4
+ 
+ var processDSN string
+ 
+-func TestMain(m *testing.M) {
++func ProcessDSN() string { return processDSN }
++
++func Main(m *testing.M, skipFixtures bool, dispatchTemplate func(func() int) int) {
+ 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
+ 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
+ 		os.Exit(1)
+ 	}
+-	if os.Getenv(idleRigURLVariable) != "" || os.Getenv(replyOrderCopy) != "" {
++	if skipFixtures {
+ 		os.Exit(testnats.Main(m))
+ 	}
+ 	testtransport.Install()
+-	// fixtureenv unsets every LEGION_ key a test does not name (internal/fixtureenv, Guard), so the
+-	// payload export's two inputs are named here with the package's other test inputs.
+ 	fixtureenv.MustGuard("LEGION_KEPT_PROPERTY_SEED", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_KEPT_PROPERTY_STEPS",
+ 		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE",
+ 		"LEGION_CLAIMS_MEASURE",
+@@ -64,7 +64,7 @@ func TestMain(m *testing.M) {
+ 	}
+ 	status := testpg.Main("legion_daemon_test", func() int {
+ 		return testbuild.Main(func() int {
+-			return scratchDispatchTemplateMain(func() int { return testnats.Main(m) })
++			return dispatchTemplate(func() int { return testnats.Main(m) })
+ 		})
+ 	})
+ 	if evidence := os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE"); status == 0 && evidence != "" {
+diff --git a/packages/daemon/internal/daemon/testsupport/rig_model.go b/packages/daemon/internal/daemon/testsupport/rig_model.go
+index d937b7b64b7a07e7678aab3b92c2b777740809a4..ff6acbad4b45684cb5f26c330e1d0cb65888733b 100644
+--- a/packages/daemon/internal/daemon/testsupport/rig_model.go
++++ b/packages/daemon/internal/daemon/testsupport/rig_model.go
+@@ -1,6 +1,6 @@
+ //go:build e2e
+ 
+-package daemon
++package testsupport
+ 
+ import (
+ 	"fmt"
+@@ -9,29 +9,29 @@ import (
+ 
+ const rigModelEnv = "LEGION_E2E_RIG_MODEL"
+ 
+-type rigModel string
++type RigModel string
+ 
+ const (
+-	rigModelStandin rigModel = "standin"
+-	rigModelGateway rigModel = "gateway"
+-	rigModelEither  rigModel = "either"
++	RigModelStandin RigModel = "standin"
++	RigModelGateway RigModel = "gateway"
++	RigModelEither  RigModel = "either"
+ )
+ 
+-func rigModelFor(model rigModel) (rigModel, error) {
++func RigModelFor(model RigModel) (RigModel, error) {
+ 	named := os.Getenv(rigModelEnv)
+-	chosen := rigModel(named)
+-	if chosen != rigModelStandin && chosen != rigModelGateway {
++	chosen := RigModel(named)
++	if chosen != RigModelStandin && chosen != RigModelGateway {
+ 		return "", fmt.Errorf("%s is %q, which names no model a run takes: scripts/e2e/lib/live-rig.sh names %s or %s there",
+-			rigModelEnv, named, rigModelStandin, rigModelGateway)
++			rigModelEnv, named, RigModelStandin, RigModelGateway)
+ 	}
+ 	switch model {
+-	case rigModelEither:
++	case RigModelEither:
+ 		return chosen, nil
+-	case rigModelStandin, rigModelGateway:
++	case RigModelStandin, RigModelGateway:
+ 		if chosen != model {
+ 			return "", fmt.Errorf("%s names %s, and the proof runs on %s alone", rigModelEnv, chosen, model)
+ 		}
+ 		return chosen, nil
+ 	}
+-	return "", fmt.Errorf("the proof asks for the model %q, which is none of %s, %s and %s", model, rigModelStandin, rigModelGateway, rigModelEither)
++	return "", fmt.Errorf("the proof asks for the model %q, which is none of %s, %s and %s", model, RigModelStandin, RigModelGateway, RigModelEither)
+ }
+diff --git a/packages/daemon/internal/daemon/testsupport/rig_notices.go b/packages/daemon/internal/daemon/testsupport/rig_notices.go
+index df5be7e6356c70021327a8ee304921b2dce3d5a3..5c0f1054e7d9df3ec7c04a54eb85eeb8853cd5d4 100644
+--- a/packages/daemon/internal/daemon/testsupport/rig_notices.go
++++ b/packages/daemon/internal/daemon/testsupport/rig_notices.go
+@@ -1,6 +1,6 @@
+ //go:build e2e
+ 
+-package daemon
++package testsupport
+ 
+ import (
+ 	"encoding/json"
+@@ -8,20 +8,20 @@ import (
+ 	"time"
+ )
+ 
+-type rigNotice struct {
+-	at     time.Time
+-	seq    uint64
+-	kind   string
+-	claim  string
+-	reason string
+-	key    string
+-	data   []byte
++type RigNotice struct {
++	At     time.Time
++	Seq    uint64
++	Kind   string
++	Claim  string
++	Reason string
++	Key    string
++	Data   []byte
+ }
+ 
+-func noticeIn(data []byte) (rigNotice, bool) {
++func NoticeIn(data []byte) (RigNotice, bool) {
+ 	var value any
+ 	if err := json.Unmarshal(data, &value); err != nil {
+-		return rigNotice{}, false
++		return RigNotice{}, false
+ 	}
+ 	var find func(v any) (map[string]any, bool)
+ 	find = func(v any) (map[string]any, bool) {
+@@ -53,11 +53,11 @@ func noticeIn(data []byte) (rigNotice, bool) {
+ 	}
+ 	found, ok := find(value)
+ 	if !ok {
+-		return rigNotice{}, false
++		return RigNotice{}, false
+ 	}
+ 	text := func(key string) string {
+ 		s, _ := found[key].(string)
+ 		return s
+ 	}
+-	return rigNotice{kind: text("kind"), claim: text("claim"), reason: text("reason"), key: text("key")}, true
++	return RigNotice{Kind: text("kind"), Claim: text("claim"), Reason: text("reason"), Key: text("key")}, true
+ }
+diff --git a/packages/daemon/internal/daemon/workflow.go b/packages/daemon/internal/daemon/workflow.go
+index d2605d4119d50b9a9ee43a17825650a4642f78fc..103d44bd130ee10a6b410f70aff6d5ae3af1f712 100644
+--- a/packages/daemon/internal/daemon/workflow.go
++++ b/packages/daemon/internal/daemon/workflow.go
+@@ -31,6 +31,7 @@ import (
+ 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
+ 	"github.com/sjawhar/legion/daemon/internal/corerun"
+ 	"github.com/sjawhar/legion/daemon/internal/credential"
++	"github.com/sjawhar/legion/daemon/internal/daemon/startfailure"
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+ 	"github.com/sjawhar/legion/daemon/internal/fault"
+ 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+@@ -66,7 +67,7 @@ type workflowRuntime struct {
+ 	outsideTaskFits                                         outsideTaskCapabilityCheck
+ 	completeReport                                          api.ReportCompleter
+ 	runner                                                  *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
+-	startFailures                                           *startFailureQueue
++	startFailures                                           *startfailure.Queue
+ 	alerts                                                  *alertline.Route
+ 	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error)
+ 	requestClose                                            func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
+@@ -307,7 +308,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
+ 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, overMoved: w.overMoved,
+ 		log: log, catchUps: w.catchUps, gateSteps: cfg.Gates.Steps(), publishGates: true, starts: &w.architectStarts}
+ 	w.pool = st.Pool()
+-	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
++	w.startFailures = startfailure.New(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
+ 		if identity.Project != w.dispatchProject {
+ 			return false, fmt.Errorf("the start failure names project %s, not this daemon's project", identity.Project)
+ 		}
+diff --git a/packages/daemon/internal/daemon/workflow_lifecycle.go b/packages/daemon/internal/daemon/workflow_lifecycle.go
+index 8562739d8c8a5ac739e9683a261da74aa5411995..c6cba2bf1dadc26f7a9beecfc77fa7646c5efae5 100644
+--- a/packages/daemon/internal/daemon/workflow_lifecycle.go
++++ b/packages/daemon/internal/daemon/workflow_lifecycle.go
+@@ -232,7 +232,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
+ 	})
+ 	if w.startFailures != nil {
+ 		group.Go(func() error {
+-			w.startFailures.run(pg.Worker(running, pg.ClassSupervise))
++			w.startFailures.Run(pg.Worker(running, pg.ClassSupervise))
+ 			return nil
+ 		})
+ 	}
