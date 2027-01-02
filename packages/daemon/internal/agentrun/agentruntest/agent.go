@@ -312,6 +312,7 @@ type live struct {
 	store       store
 	total       float64
 	compactions bool
+	notices     bool
 	cursors     bool
 	set         map[string]string
 	turn        *Turn
@@ -477,6 +478,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			Session struct {
 				Compaction *struct{} `json:"compaction"`
 				Cursors    *struct{} `json:"cursors"`
+				Notices    *struct{} `json:"notices"`
 			} `json:"session"`
 		} `json:"clientCapabilities"`
 		Cursor string `json:"cursorId"`
@@ -492,6 +494,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case acp.AgentMethodInitialize:
 		l.mu.Lock()
 		l.compactions = asked.Client.Session.Compaction != nil
+		l.notices = asked.Client.Session.Notices != nil
 		l.cursors = l.agent.Rewinds != nil && asked.Client.Session.Cursors != nil
 		l.mu.Unlock()
 		initialized := map[string]any{
@@ -1068,6 +1071,19 @@ func (t *Turn) Compaction(status string) {
 		update["error"] = "the summary failed"
 	}
 	t.live.update(update)
+}
+
+// Warn gives a warning of the program itself, which the conversation does not keep. Like the real adapters, it
+// writes the warning as words of the agent for a client that reads no notices.
+func (t *Turn) Warn(title string) {
+	t.live.mu.Lock()
+	reads := t.live.notices
+	t.live.mu.Unlock()
+	if !reads {
+		t.live.update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": acp.TextBlock("Warning: " + title + "\n\n")})
+		return
+	}
+	t.live.update(map[string]any{"sessionUpdate": "notice", "severity": "warning", "title": title})
 }
 
 // Reply shows the prompt, says text and completes the turn.
