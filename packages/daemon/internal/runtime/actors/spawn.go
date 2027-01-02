@@ -334,8 +334,11 @@ func (r *Runtime) ensureActor(ctx context.Context, kind OwnerKind, key string) (
 		break
 	}
 	if owner.UID != "" {
-		r.keep(owner)
-		return owner, nil
+		fresh, err := newActorName(kind, key)
+		if err != nil {
+			return Owner{}, err
+		}
+		owner.Name, owner.RequestID, owner.UID = fresh, uuid.NewString(), ""
 	}
 	bound, err := r.createRecorded(ctx, owner)
 	if err != nil {
