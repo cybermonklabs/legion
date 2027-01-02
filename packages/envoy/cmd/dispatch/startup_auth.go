@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -50,7 +51,7 @@ func devSignInSharedSigningKey(shared string) string {
 
 func logServiceTokens(boot bootConfig) {
 	for _, issuer := range boot.OIDCIssuers {
-		slog.Info("dispatch: verifying service-account tokens", "name", issuer.Name, "issuer", redact.URL(issuer.URL), "audience", boot.OIDCAudience)
+		slog.Info("dispatch: verifying service-account tokens", "name", issuer.Name, "issuer", redact.URL(issuer.URL), "audience", cmp.Or(issuer.Audience, boot.OIDCAudience))
 	}
 }
 

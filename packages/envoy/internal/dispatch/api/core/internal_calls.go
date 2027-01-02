@@ -18,6 +18,7 @@ const (
 	SearchMeasure        Program = "scripts/search-measure"
 	CoverageProbe        Program = "the probe of the search index"
 	MergeBotCheck        Program = "merge-bot-check"
+	GroupSetFeed         Program = "the role front's group-set feed"
 )
 
 // RowAddress is what the route's row declares. It is the same at each address of the row, so a rule

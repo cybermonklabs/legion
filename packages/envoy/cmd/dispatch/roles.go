@@ -117,6 +117,7 @@ const (
 	jobCIIntake
 	jobChangePlanner
 	jobTesterWaitNotices
+	jobWorkspaceGroupExpiry
 )
 
 const (
@@ -223,6 +224,7 @@ var jobs = [...]struct {
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
 	jobTesterWaitNotices:              {"tester wait notices", workerRole, nil, nil},
+	jobWorkspaceGroupExpiry:           {"workspace group expiry", roles.All, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {

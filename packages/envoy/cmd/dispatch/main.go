@@ -100,6 +100,7 @@ func runDispatch(startup *startupState) {
 	startup.configureWakes()
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
+	startup.startWorkspaceGroupExpiry()
 	defer startup.stopping.wait("NATS connections of the rooms and the private projects", func() {
 		closeTogether(closePrivateProjects, startup.closeRooms)
 	})

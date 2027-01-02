@@ -8,4 +8,5 @@ const (
 
 const (
 	GoingWriteProjectAccess = "who may see a project, and its members, is an owner's or an administrator's own decision"
+	GoingWriteGroupSet      = "the group set is the role front's feed's write alone, read from Google Workspace"
 )

@@ -294,7 +294,3 @@ func writeGroupMembers(ctx context.Context, tx pgx.Tx, name string, people []str
 	slices.Sort(listing)
 	return gone, listing, nil
 }
-
-func groupChangeEvent(name, change string, by model.Actor) model.Event {
-	return model.AccessGroupChanged.New(model.Event{}, by.Recorded(), model.AccessGroupEventPayload{Name: name, Change: change})
-}

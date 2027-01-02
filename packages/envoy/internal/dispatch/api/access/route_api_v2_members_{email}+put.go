@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:       routing.ScopeDeployment,
 		Resource:    "members", Kind: routing.KindItem, Key: "{email}",
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, adminRequiredRefusal, memberInputRefusal, memberUnknownRefusal, memberOwnsRefusal,
+			core.UndeclaredKeyRefusal, adminRequiredRefusal, groupSetStaleRefusal, memberInputRefusal, memberUnknownRefusal, memberOwnsRefusal,
 			restrictedMemberRefusal,
 		},
 	}
