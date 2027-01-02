@@ -66,6 +66,9 @@ The side that defines a shape holds its source; the other side is generated from
   The Go side refuses an answer with a field that it does not know, and its tests read answers that the editor's code gives under Bun, so a change on one side alone fails.
   A block in them is ProseMirror's JSON, and a position counts the bytes of the Markdown in UTF-8.
 
+- The request `edit document`, with which Dispatch's server has the document editor's code apply an agent's edit, and its answer are written in TypeScript (`packages/proof-editor/src/edit-rules/messages.ts`).
+  `packages/envoy/internal/dispatch/docs/editor_edit.go` and `editor_refusals.go` copy them by hand, with the same strict reading.
+
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into the two public trees, `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and into `schemas/dispatch-openapi-internal/`, the calls that only Dispatch's own programs make, and `go run -tags testhooks ./cmd/dispatch openapi` into those three and the test hooks' `schemas/dispatch-openapi-test-hooks/`; `scripts/gen-api.ts` renders the TypeScript from them on install and before each typecheck.
   The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.

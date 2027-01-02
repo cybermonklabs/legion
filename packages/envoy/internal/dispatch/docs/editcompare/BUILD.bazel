@@ -1,3 +1,4 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
@@ -13,9 +14,15 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestEachEditGetsOneAnswer"]),
+        anchored([
+            "TestEachEditGetsOneAnswer",
+            "TestTheEditorInV8GivesOneAnswer",
+        ]),
     ],  # keep
-    data = ["testdata/answers.jsonl"],
+    data = [
+        "testdata/answers.jsonl",
+        "testdata/ruled.json",  # keep
+    ],
     deadline = 60,  # keep
     shards = 1,  # keep
     shared_inner = True,  # keep
@@ -46,6 +53,14 @@ go_test_part(
         "bun",
         "source_tree",
     ],
+)
+
+# keep
+go_test_by_hand(
+    name = "edits_v8",
+    gotags = ["editorengine"],
+    of = "editcompare_test",
+    tests = ["TestTheEditorInV8GivesOneAnswer"],
 )
 
 # keep
