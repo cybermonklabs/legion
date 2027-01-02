@@ -139,6 +139,7 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		inserted: make(map[string]bool),
 		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
+		copies:   make(map[string]*acpclient.Session),
 		writers:  make(map[part]written),
 		saved:    make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
@@ -208,6 +209,7 @@ type runner struct {
 	reading sync.Mutex
 	sending sync.Mutex
 	telling sync.Mutex
+	setting sync.Mutex
 
 	tries sync.Map
 
@@ -243,6 +245,7 @@ type runner struct {
 	inserted     map[string]bool
 	commands     map[string]bool
 	messages     map[string]*message
+	copies       map[string]*acpclient.Session
 	shells       []*shellRun
 	shell        *shellRun
 	serving      context.Context
@@ -454,12 +457,15 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 			return err
 		}
 	}
+	if err := r.chooseAgain(ctx, session); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation, r.reopened = session, opened.ID, true
 	r.addCancelled()
 	r.daemon.Opened(r)
-	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
+	r.hub.Open(opened.ID, r.agent(conn), r.withoutPlan(session.ConfigOptions()), sourcesOf(opened))
 	r.loseShells()
 	switch {
 	case r.interrupted():
