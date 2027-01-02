@@ -1322,6 +1322,36 @@ test("a person who scrolls back to the end of the conversation loses New reply, 
   }
 });
 
+test("while the panel follows a reply, the browser's scroll anchoring cannot move the view; it is back once the person reads higher up", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const shape: Resizable = { above: 800, high: 600, reach: 2000, wide: 400 };
+  const restore = resizableView(shape);
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    // Chrome moves a view with anchoring on when text above its anchor grows, and the panel read
+    // that move as the person's scroll: following stopped and New reply showed at the end.
+    expect(view.style.overflowAnchor).toBe("none");
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.style.overflowAnchor).toBe("");
+    await shell.user.click(screen.getByRole("button", { name: "New reply" }));
+    expect(view.style.overflowAnchor).toBe("none");
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
 test("a person who scrolls back to the end after the view changed size while they read higher up loses New reply too", async () => {
   const shell = openShell();
   const resizes = holdResizes();
