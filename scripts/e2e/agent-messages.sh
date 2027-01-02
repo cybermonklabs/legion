@@ -330,6 +330,11 @@ if [ "$case" = after-last-request ]; then
   finish
 fi
 
+# Claude Code asks the model again by itself after one refusal, so only a fault that stays ends its turn.
+refusals=1
+[ "$program" = omp ] || refusals=0
+turn_failed() { look && jq -e --slurpfile at "$dir/moments.json" 'any(.[]; .kind == "answer" and .at >= $at[0].said and (.text // "" | startswith("API Error:")))' "$dir/last.json" >/dev/null; }
+
 at_work
 within 900 "the implementer runs a long command" sleeping || unknown "the implementer runs no command of 100 seconds"
 moment sleep "$(<"$dir/sleep.json")"
@@ -391,14 +396,14 @@ case $case in
     ;;
   model-error)
     faulty=yes
-    staging on "$issue" model status:400:40 --from pod --times 1 || unknown "the fault did not start"
+    staging on "$issue" model status:400:40 --from pod --times "$refusals" || unknown "the fault did not start"
     soon 300 "a request to the model waits for its refusal" met_one || unknown "no request to the model met the fault"
     say "$first_text" || unknown "the message was not written"
     moment said "$(now)"
     ;;
   model-error-body)
     faulty=yes
-    staging on "$issue" model status:400 --from pod --times 1 --body "$mark" || unknown "the fault did not start"
+    staging on "$issue" model status:400 --from pod --times "$refusals" --body "$mark" || unknown "the fault did not start"
     say "$first_text" || unknown "the message was not written"
     moment said "$(now)"
     within 900 "the request to the model that holds the message was refused" met_one || true
@@ -452,6 +457,14 @@ case $case in
 esac
 
 # model-error and model-error-body: the fault stands until the agent has the message.
+if [ "$refusals" = 0 ]; then
+  soon 1200 "a model error has ended the turn" turn_failed || true
+  staging met "$issue" >"$dir/met.json" || unknown "nobody can read which requests the fault met"
+  staging off "$issue" || unknown "the fault did not end"
+  faulty=''
+  within 1200 "the agent has the message and acts after it" settled || true
+  finish
+fi
 within 1200 "the agent has the message and acts after it" settled || true
 staging met "$issue" >"$dir/met.json" || unknown "nobody can read which requests the fault met"
 staging off "$issue" || unknown "the fault did not end"
