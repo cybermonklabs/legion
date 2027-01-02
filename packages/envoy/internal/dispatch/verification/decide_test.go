@@ -401,6 +401,9 @@ func TestDecideNamesEachCheckResultItCounts(t *testing.T) {
 	if first.ID != "k1/result-1" || replacing.ID != "k1/result-2" {
 		t.Fatalf("Decide counted k1 as %+v and, after a replacing pass at the same commit from the same session, as %+v; want each named by its check and result", first, replacing)
 	}
+	if unseen := counted(""); unseen.ID != "k1" {
+		t.Fatalf("Decide counted k1 as %+v for a result its reader names no id of; want it named by its check alone", unseen)
+	}
 }
 
 func neededTaskPull() *workflowstore.StepPullRequest {

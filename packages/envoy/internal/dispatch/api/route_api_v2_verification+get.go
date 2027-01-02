@@ -20,6 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or a task run of the issue names it: a launch placed on it, or a report, in any state, whose result names it, in any plan generation and whether or not the run has ended. " +
 			"The answer gives repo, number, head, issue, revision (0: a decision made for this read and stored nowhere), pass and legion_pr. " +
 			"counted lists each record the decision counted, with its kind, id, commit, source and detail: a check's result with its recording session, role or CI job; " +
+			"a result of an issue that the caller does not see counts as it does for everyone, and gives the check's id and its commit alone; " +
 			"an attestation record with its task, step and session; the acceptance step record with its writer and the session it acted through; and, on a Legion pull request, the open design gate. " +
 			"Under a task plan the decision reads the task evidence the merge gate reads, with no carry: it counts a testing or review task's report at the head as an attestation " +
 			"and an acceptance task's report at the head as the acceptance, each with its session, attempt and report. " +

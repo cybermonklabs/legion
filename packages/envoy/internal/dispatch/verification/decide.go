@@ -72,7 +72,8 @@ type Check struct {
 }
 
 // CheckResult is one result a check's pass stands on. Source names its recording session and role,
-// or the CI job and run. CarriedFrom is the earlier commit an agent's carry names, or "".
+// or the CI job and run. CarriedFrom is the earlier commit an agent's carry names, or "". A result
+// whose issue the caller does not see gives its Commit alone, and its record is named by its check.
 type CheckResult struct {
 	ID          string
 	Commit      string
@@ -227,7 +228,10 @@ func (d *decider) checks() error {
 			continue
 		}
 		for _, result := range check.Results {
-			record := Record{Kind: KindCheck, ID: check.ID + "/" + result.ID, Commit: result.Commit, Source: result.Source, Detail: result.Detail}
+			record := Record{Kind: KindCheck, ID: check.ID, Commit: result.Commit, Source: result.Source, Detail: result.Detail}
+			if result.ID != "" {
+				record.ID += "/" + result.ID
+			}
 			if result.CarriedFrom != "" {
 				record.Carried = &Carry{From: result.CarriedFrom}
 			}
