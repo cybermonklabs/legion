@@ -95,6 +95,18 @@ func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatc
 	if err != nil {
 		return taskWait, false, err
 	}
+	if gone && launch.EndedAt == nil {
+		var late bool
+		if late, err = store.ReadOnly(ctx, pool, "read whether the holder of the task wait ended after its deadline", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			var after bool
+			err := tx.QueryRow(ctx, `select exists (select 1 from claims where token = $1 and process_ended_at > $2)`,
+				string(launch.Claim), taskWait.WakeAt).Scan(&after)
+			return after, err
+		}); err != nil {
+			return taskWait, false, err
+		}
+		gone = !late
+	}
 	end := report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof()}
 	switch due := !now.Before(taskWait.WakeAt); {
 	case due && (passed || gone || taskWaitScopeEnded(snapshot, taskWait)):
