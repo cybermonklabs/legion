@@ -227,9 +227,7 @@ func TestAnIssueElsewhereIsFreeOfADeletedProject(t *testing.T) {
 			rows := func() []string {
 				t.Helper()
 				read, err := f.Database.Pool.Query(t.Context(), `
-					select i.key || ' ' || i.status || ' ' || i.last_seq || ' ' || coalesce((
-						select e.type || ' ' || e.payload from events e where e.issue_key = i.key order by e.seq desc limit 1), '')
-					from issues i where i.project_key = 'GONE' order by i.key`)
+					select key || ' ' || status || ' below ' || coalesce(parent_key, 'nothing') from issues where project_key = 'GONE' order by key`)
 				if err != nil {
 					t.Fatal(err)
 				}
