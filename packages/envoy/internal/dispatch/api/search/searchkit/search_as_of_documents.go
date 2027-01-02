@@ -8,8 +8,11 @@ import (
 
 const searchAsOfDocumentWords = `v.search @@ ` + searchAsOfQueryWords
 
-const searchAsOfPriceOfWords = `
-             and (case when v.number < 0 then (select count(*) from generate_series(1, v.number)) else 0 end) is not null`
+func searchAsOfPriceOfRow(number string) string {
+	return ` and (case when ` + number + ` < 0 then (select count(*) from generate_series(1, ` + number + `)) else 0 end) is not null`
+}
+
+var searchAsOfPriceOfWords = searchAsOfPriceOfRow("v.number")
 
 const searchAsOfPhrase = `(
           select found[1]
@@ -96,13 +99,12 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged string, filters
       offset 0) w
     cross join lateral (select w.created_at, document_version_words(` + versions.TextOf("w") + `) as search offset 0) v
     join artifacts a on a.id = w.artifact_id` + issueOfChanged + `
-    join projects p on p.key = a.project_key
    where v.search @@ q.tsq` + filters("i.status", "a.created_by")
 }
 
 var searchAsOfReadableVersionsWithoutWords = `
       select n.artifact_id, n.number, n.created_at, n.markdown
-        from unnest(array(select x.id from artifact_versions x where x.search is null and x.mime is null)) as waiting (id)
+        from unnest(array(select x.id from artifact_versions x where x.search is null and x.mime is null` + searchAsOfPriceOfRow("x.number") + `)) as waiting (id)
         join artifact_versions n on n.id = waiting.id
         join artifacts a on a.id = n.artifact_id
         join projects p on p.key = a.project_key

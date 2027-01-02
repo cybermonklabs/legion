@@ -489,7 +489,9 @@ const SearchStepBM25ReadForTest = searchStepBM25Read
 
 const SearchAsOfDocumentWordsForTest = searchAsOfDocumentWords
 
-const SearchAsOfPriceOfWordsForTest = searchAsOfPriceOfWords
+var SearchAsOfPriceOfRowForTest = searchAsOfPriceOfRow
+
+var SearchAsOfPriceOfWordsForTest = searchAsOfPriceOfWords
 
 var SearchStepClockEndEmbeddingForTest = searchStepClock.endEmbedding
 

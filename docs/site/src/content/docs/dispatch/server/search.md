@@ -785,6 +785,9 @@ So the read of the documents at a past time has one more condition (`searchAsOfP
 It stands there for its price alone: PostgreSQL counts it for each row of the whole table, but only for the rows that the word index finds.
 The price is about what reading the words of a long document costs: three pages, each fetched alone, at the 4 units that PostgreSQL counts for such a page (`random_page_cost`).
 It comes from the `generate_series` in the dear branch: PostgreSQL does not know its end, so it expects 1,000 rows and counts 12.5 units for them.
+The read of the versions that have no words yet (`searchAsOfReadableVersionsWithoutWords`) has the same price for each row (`searchAsOfPriceOfRow`).
+PostgreSQL has no statistics of `search` and `mime` together, so it expects many such versions where a few stand, and without the price it can read the whole table for them.
+A row with this price is read by no parallel worker, because its `generate_series` takes the number of the row: to start workers would take longer than to read those few versions.
 PostgreSQL takes two plans within 1 % of each other for equal, so a dear join beside the choice would hide that price.
 The search therefore chooses the documents with the words in a part of its own, which `offset 0` closes (`searchAsOfDocumentsWithTheWords`), and joins them afterwards to the table `public.artifacts` (`searchAsOfDocumentsOfTheReader`).
 So a search for a common word goes over the rows of all documents with that word, in a small project too.

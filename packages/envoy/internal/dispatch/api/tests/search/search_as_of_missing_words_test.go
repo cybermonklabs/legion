@@ -4,21 +4,27 @@ package search_test
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func takeEveryVersionsWordsOut(t *testing.T, database *store.Store) {
@@ -296,5 +302,96 @@ func TestASearchAtACutReadsNoRowsOfAProjectItsReaderMayNotSee(t *testing.T) {
 	target := testserver.WithAsOf(t, "/api/v1/search/results?keywords_only=true&q="+url.QueryEscape(apitest.ProjectAccessWord), f.Cut)
 	if response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, "alice"); response.Code == http.StatusOK {
 		t.Errorf("alice, who may read VAULT, gets an answer at %s, so the search does not read the rows that the test broke: %s", target, response.Body.String())
+	}
+}
+
+// TestASearchAtACutReadsTheVersionsWithoutWordsByTheirIndexAlone: PostgreSQL has no statistics of two columns together, so
+// it expects a fifth of these versions to stand without their words, where three do, and without a price for each row it
+// reads the whole table for them. Workers stand ready here for nothing, and the three must still be read without them,
+// while each other step keeps the workers that it has without that price.
+func TestASearchAtACutReadsTheVersionsWithoutWordsByTheirIndexAlone(t *testing.T) {
+	t.Parallel()
+	statements := &apitest.StatementCounter{}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWI", "Stow the marlinspike", "The stowage notes.")
+	document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "many.md", "The marlinspike lies aft.\n").ID
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	storetest.MakeVersionWords(t, w.database)
+	const stored, bytes = 20_000, 1250
+	storetest.PastTheTriggers(t, w.database, "write many versions, three of them without words", fmt.Sprintf(`
+		with file as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+			values ('%s', 'ASWI', 'image-png', 'image.png', 'image', '{"kind":"user","id":"alice"}', now() - interval '1 day') returning id
+		)
+		insert into artifact_versions (artifact_id, number, content, mime, size, authors, created_at)
+		select file.id, n, convert_to(rpad('', %d, 'x'), 'UTF8'), 'image/png', %d, '[]', now() - n * interval '1 second'
+		  from file cross join generate_series(1, %d) n order by md5(n::text)`, w.issue, bytes, bytes, stored*3/10), fmt.Sprintf(`
+		insert into artifact_versions (artifact_id, number, markdown, search, size, authors, created_at)
+		select '%s', n, rpad('The marlinspike lies aft.', %d, ' .'), to_tsvector('english', 'The marlinspike lies aft.'), %d, '[]', now() - n * interval '1 second'
+		  from generate_series(2, %d) n order by md5(n::text)`, document, bytes, bytes, stored*7/10),
+		fmt.Sprintf(`update artifact_versions set search = null where artifact_id = '%s' and number in (30, 20, 10)`, document))
+	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
+		t.Fatal(err)
+	}
+	sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?q=marlinspike&kind=document", cut), cut.String(), "statements that read the documents' words",
+		func(sql string) bool { return strings.Contains(sql, searchkit.SearchAsOfPriceOfWordsForTest) },
+		func(answer displaymodel.SearchResponse) string {
+			if len(answer.Results) == 0 {
+				return "finds nothing"
+			}
+			return ""
+		})
+	price := searchkit.SearchAsOfPriceOfRowForTest("x.number")
+	if count := strings.Count(sent.SQL, price); count != 1 {
+		t.Fatalf("the statement names the price of a version without words %d times, want once", count)
+	}
+	unpriced := sent
+	unpriced.SQL = strings.Replace(sent.SQL, price, "", 1)
+	freeWorkers := []string{"set local max_parallel_workers_per_gather = 2", "set local parallel_setup_cost = 0", "set local parallel_tuple_cost = 0",
+		"set local min_parallel_table_scan_size = 0", "set local min_parallel_index_scan_size = 0"}
+	read := func(statement explaintest.Statement, settings []string) (waiting, byWorkers []string, outline string) {
+		t.Helper()
+		plan := searchPlanAtTheCut(t, w.database, statement, append(slices.Clone(*searchkit.SearchKeywordScanForTest), settings...), "costs off")
+		tree := apitest.NewSearchPlanTree(t, plan)
+		for at, node := range tree.Nodes {
+			if node.Relation == "" {
+				continue
+			}
+			shared := tree.Above(at, func(above int) bool { return strings.HasPrefix(tree.Nodes[above].Type, "Gather") })
+			if node.Relation != "artifact_versions" || node.Alias != "x" {
+				if shared {
+					byWorkers = append(byWorkers, node.String())
+				}
+				continue
+			}
+			for _, part := range explaintest.Subtree(tree.Nodes, at) {
+				if scan := tree.Nodes[part]; scan.Relation != "" || scan.Index != "" {
+					waiting = append(waiting, scan.String())
+				}
+			}
+			if shared {
+				waiting = append(waiting, "by workers")
+			}
+		}
+		return waiting, byWorkers, explaintest.Outline(t, plan)
+	}
+	want := []string{"Bitmap Heap Scan on artifact_versions", "Bitmap Index Scan using artifact_versions_without_words"}
+	if waiting, _, outline := read(sent, nil); !slices.Equal(waiting, want) {
+		t.Errorf("a search at the cut reads the versions without words by %q, want %q\n%s", waiting, want, outline)
+	}
+	if waiting, _, outline := read(unpriced, nil); slices.Equal(waiting, want) {
+		t.Errorf("a search at the cut reads the versions without words by their index with no price for a row too, so this test shows nothing\n%s", outline)
+	}
+	waiting, byWorkers, outline := read(sent, freeWorkers)
+	if !slices.Equal(waiting, want) {
+		t.Errorf("where workers cost nothing, a search at the cut reads the versions without words by %q, want %q\n%s", waiting, want, outline)
+	}
+	waiting, before, outline := read(unpriced, freeWorkers)
+	if !slices.Contains(waiting, "by workers") || len(before) == 0 {
+		t.Errorf("with no price for a row and workers that cost nothing, the versions without words are read by %q and the rest takes workers for %q, so this test shows nothing\n%s", waiting, before, outline)
+	}
+	if !slices.Equal(byWorkers, before) {
+		t.Errorf("where workers cost nothing, a search at the cut gives them %q, want what they read with no price for a version without words, %q", byWorkers, before)
 	}
 }

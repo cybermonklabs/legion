@@ -33,7 +33,6 @@ import (
 func TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain(t *testing.T) {
 	t.Parallel()
 	const boundBlocks = 4 * contracts.SearchKindDepth
-	// A look-up in artifacts reads two pages of its index and one of the table.
 	lookUps := map[string]float64{"artifacts": 1, "projects": 0}
 	const pagesOfALookUp = 3
 	// The cut reads keyword versions, so this fixture needs no present-only index drain.
