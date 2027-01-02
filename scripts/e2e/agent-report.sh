@@ -20,6 +20,18 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=scripts/e2e/lib/agent-run.sh
 . "$root/scripts/e2e/lib/agent-run.sh"
 
+# The implementer of the default plan can start before the plan of the issue's text, and Dispatch then cancels its task.
+without_cancelled_default() {
+  jq 'any(.tasks[]?; .key == "default/implementer" and .cancelled) as $gone
+    | .attempts |= map(select(($gone and .task_key == "default/implementer") | not))'
+}
+# begun_with BEFORE NOW: the work before the fault, which begins with the plan's first attempt when that of the default plan
+# is gone.
+begun_with() {
+  jq -n --slurpfile before "$1" --slurpfile now "$2" \
+    'if any($before[0][].id; IN($now[0][].id)) then $before[0] else $now[0][:1] end'
+}
+
 # The implementer's work as Dispatch records it: attempts, launches and the receipt of each, with its launch.
 work_of() {
   jq '[.attempts[] | select(.definition.role == "implementer")
@@ -535,19 +547,21 @@ self_test() {
   expect killed "started again for work that was done" later.json "${counts/'"launches":1'/'"launches":2'}"
   expect lost-answer "the receipt changed" after.json "${counts/'"r"'/'"s"'}" later.json "${counts/'"r"'/'"s"'}"
   expect killed "the receipt changed" later.json "${counts/'"r"'/'"s"'}"
-  printf '{"attempts":[{"id":"a","definition":{"role":"implementer"},"launches":[{"number":1}],"report":{"id":"r","launch":1,"status":"applied","summary":"s","commit":"c1","pull_request":{"number":3}}},
-    {"id":"d","task_key":"default/implementer","definition":{"role":"implementer"},"launches":[{"number":1}],"report":null},
-    {"id":"t","definition":{"role":"tester"},"launches":[],"report":null}]}' | of_plan >"$work/workflow.json"
-  if [ "$(work_of "$work/workflow.json" | jq -c .)" != '[{"id":"a","launches":1,"receipt":"r","from":1,"status":"applied","facts":["s","","c1",3]}]' ]; then
-    printf 'FAIL self-test, the implementer of an answer of Dispatch: %s\n' "$(work_of "$work/workflow.json" | jq -c .)" >&2
-    faults=1
-  fi
+  local real='{"id":"a","task_key":"T-1/plan#work@1","definition":{"role":"implementer"},"launches":[{"number":1}],"report":{"id":"r","launch":1,"status":"applied","summary":"s","commit":"c1","pull_request":{"number":3}}}'
+  local default='{"id":"d","task_key":"default/implementer","definition":{"role":"implementer"},"launches":[{"number":1}],"report":null}'
+  local tester='{"id":"t","definition":{"role":"tester"},"launches":[],"report":null}'
+  seen_work() { printf '{"attempts":[%s],"tasks":[{"key":"default/implementer","cancelled":%s}]}' "$1" "$2" | without_cancelled_default >"$work/workflow.json" && work_of "$work/workflow.json" | jq -c .; }
   same() {
     [ "$2" = "$3" ] || {
       printf 'FAIL self-test, %s: want %s, got %s\n' "$1" "$3" "$2" >&2
       faults=1
     }
   }
+  same "the implementer of an answer of Dispatch" "$(seen_work "$default,$real,$tester" true)" '[{"id":"a","launches":1,"receipt":"r","from":1,"status":"applied","facts":["s","","c1",3]}]'
+  same "the implementer of a default plan that stays" "$(seen_work "$default,$tester" false)" '[{"id":"d","launches":1,"receipt":null,"from":null,"status":null,"facts":null}]'
+  begun() { printf '%s' "$1" >"$work/begun.json" && printf '%s' "$2" >"$work/now.json" && begun_with "$work/begun.json" "$work/now.json" | jq -c .; }
+  same "the work of a plan that took the place of the default one" "$(begun '[{"id":"d"}]' '[{"id":"a"},{"id":"b"}]')" '[{"id":"a"}]'
+  same "the work that goes on" "$(begun '[{"id":"a","launches":1}]' '[{"id":"a","launches":2}]')" '[{"id":"a","launches":1}]'
   local faulted='[{"requests":4,"same":1},{"requests":2,"same":2},{"requests":0,"same":0}]'
   same "what the fault met" "$(matched_in 'pod report' <<<"$faulted" | jq -c .)" '{"pod":4,"report":2}'
   local claude='{"agent":"a","program":"claude-code"}' codex='{"agent":"b","program":"codex"}' other='{"agent":"c","program":"omp"}'
@@ -856,9 +870,10 @@ self_test >/dev/null || unknown "the judge does not see its own faults"
 trap - EXIT
 
 work_now() {
-  staging read "$issue" work | of_plan >"$dir/workflow.json" || return 1
+  staging read "$issue" work | without_cancelled_default >"$dir/workflow.json" || return 1
   agents=$(agents_in "$dir/workflow.json")
   work_of "$dir/workflow.json" >"$1"
+  [ ! -e "$dir/before.json" ] || { begun_with "$dir/before.json" "$1" >"$dir/before-now.json" && mv "$dir/before-now.json" "$dir/before.json"; }
 }
 on() {
   faulty=yes
