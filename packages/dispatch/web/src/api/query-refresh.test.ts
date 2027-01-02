@@ -11,16 +11,21 @@ import {
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
-import { questionsQuery } from "../features/refs/reference-queries";
+import {
+  questionsQuery,
+  REFERENCE_READ,
+  referenceNodeQuery,
+} from "../features/refs/reference-queries";
 import type { TextSource } from "../features/refs/text-references";
 import { useQueriesOnScreen } from "../hooks/useQueriesOnScreen";
 import { ApiError, type ReferenceSourceKind } from "./client";
-import { questionMapTargets } from "./event-refresh";
+import { eventRefreshTargets, questionMapTargets } from "./event-refresh";
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
 import {
   MIN_REFETCH_INTERVAL_MS,
   ownQuery,
+  type RefreshTarget,
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
@@ -402,6 +407,87 @@ test("a test of a first load's data runs on the response that lands, and fetches
     lacks.stop();
   }
 });
+
+function newVersion(issueKey: string | null): readonly RefreshTarget[] {
+  return eventRefreshTargets(
+    {
+      actor: { id: "bob", kind: "user" },
+      artifact_id: "document-1",
+      created_at: "2026-12-20T00:00:00Z",
+      id: 1,
+      issue_key: issueKey,
+      notify: true,
+      payload: { artifact_id: "document-1", version: 2 },
+      project: "CORE",
+      seq: 1,
+      type: "artifact.version",
+    } as unknown as DispatchEvent,
+    "alice"
+  );
+}
+
+test.each(["before", "after"] as const)(
+  "a missing block that nothing shows any more %s the event of the document's next version is read when it is shown again",
+  async (gone) => {
+    const queryClient = newClient();
+    let reads = 0;
+    const show = (): (() => void) =>
+      new QueryObserver(queryClient, {
+        ...REFERENCE_READ,
+        queryFn: async () => {
+          reads += 1;
+          throw new ApiError(404, { code: "NOT_FOUND", error: "no such block" });
+        },
+        queryKey: referenceNodeQuery("dispatch://CORE/artifact/plan-md#b-typed").queryKey,
+        retry: false,
+      }).subscribe(() => {});
+    const hide = show();
+    await advance(100);
+    if (gone === "before") hide();
+    refreshQueries(queryClient, newVersion(null));
+    if (gone === "after") hide();
+    await advance(2_000);
+    expect(reads).toBe(1);
+    show()();
+    await advance(100);
+    expect(reads).toBe(2);
+    const stop = show();
+    await advance(2_000);
+    stop();
+    expect(reads).toBe(2);
+  }
+);
+
+test.each([
+  ["a project's document", "before", 50],
+  ["a project's document", "after", 400],
+  ["an issue's document", "before", 50],
+  ["an issue's document", "after", 400],
+] as const)(
+  "a block of %s whose 404 lands %s the event of the document's next version is read once more",
+  async (owner, _order, latencyMs) => {
+    const queryClient = newClient();
+    const address = owner === "an issue's document" ? "CORE-1/spec" : "CORE/artifact/plan-md";
+    const missingAtFirst = (fetch: number) =>
+      fetch === 1
+        ? Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such block" }))
+        : { edges: [], node: { id: "typed", kind: "block" } };
+    const read = (reference: string) =>
+      servedQuery(queryClient, referenceNodeQuery(reference).queryKey, latencyMs, missingAtFirst);
+    const typed = read(`dispatch://${address}#b-typed`);
+    const elsewhere = read("dispatch://OTHER/artifact/plan-md#b-typed");
+    try {
+      await advance(100);
+      refreshQueries(queryClient, newVersion(owner === "an issue's document" ? "CORE-1" : null));
+      await advance(3_000);
+      expect(typed.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+      expect(elsewhere.starts).toEqual([0]);
+    } finally {
+      typed.stop();
+      elsewhere.stop();
+    }
+  }
+);
 
 test("a read left inside the second after a fetch an event landed in still owes that event when it is rendered again", async () => {
   const queryClient = newClient();
