@@ -215,7 +215,7 @@ func TestAnOrderOfTheNewWayIsTakenForTheRolesThatReadTheirTaskByCommand(t *testi
 	}
 	for role, taken := range map[claim.Role]bool{
 		claim.RolePlanner: true, claim.RoleImplementer: true, claim.RoleTester: true, claim.RoleReviewer: true, claim.RoleMerger: true,
-		claim.RoleArchitect: false, "critic": false,
+		claim.RoleArchitect: true, "critic": false,
 	} {
 		token, err := claim.NewToken("legion", testTree, role)
 		if err != nil {
@@ -422,6 +422,34 @@ func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) 
 			}
 			if commands := commandsOf(g.sent(spec.Claim)); commands != "" {
 				t.Fatalf("a refused start sent commands %q", commands)
+			}
+		})
+	}
+}
+
+func TestTheOrderOfTheControllerNamesNoIssue(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for backend, program := range map[runtime.Backend]string{
+		runtime.BackendClaude: shimwire.AgentProgramClaudeCode,
+		runtime.BackendOmp:    shimwire.AgentProgramOhMyPi,
+	} {
+		t.Run(program, func(t *testing.T) {
+			spec := controllerSpec(t)
+			spec.Backend, spec.AgentProgram, spec.Model = backend, program, "the-model"
+			start := launcherCommand(launchOf(t, r, spec), r)
+			if start.Agent == nil || start.Agent.Program != program || start.Agent.Role != string(claim.RoleController) ||
+				start.Agent.RoleType != string(claim.RoleController) || start.Agent.Issue != "" {
+				t.Fatalf("the order of the controller is %+v, want one of %s with its role and without an issue", start.Agent, program)
+			}
+			if token := shimwire.EnvValue(start.Env, bootTokenKey+"_FILE"); token == "" {
+				t.Error("the order names no file of the boot token, with which `legion controller` logs in")
+			}
+			if err := start.Validate(); err != nil {
+				t.Errorf("the order was refused: %v", err)
 			}
 		})
 	}
