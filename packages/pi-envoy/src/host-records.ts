@@ -497,7 +497,10 @@ export function createEntryRecords(
   };
 
   let walking: Promise<void> | undefined;
-  const walk = async (address: Binding): Promise<HostRead<Fold>> => {
+  const walkTo = async <Answer>(
+    address: Binding,
+    answer: (into: Fold) => Answer
+  ): Promise<HostRead<Answer>> => {
     let held: PromiseWithResolvers<void> | undefined;
     try {
       if (!sameBinding(address, binding) || !isOpen()) return unavailable(CLOSED);
@@ -517,7 +520,7 @@ export function createEntryRecords(
             live.length === fold.entries.length &&
             live[fold.length - 1] === fold.tip))
       ) {
-        return fold.failure ?? { kind: "found", value: fold };
+        return fold.failure ?? { kind: "found", value: answer(fold) };
       }
       const view = live ?? manager.getEntries();
       const next = fold !== undefined && keeps(fold, view, live) ? fold : start();
@@ -542,7 +545,7 @@ export function createEntryRecords(
       next.tip = entries[next.length - 1];
       next.leaf = moves === movedAt ? leaf : undefined;
       fold = next;
-      return next.failure ?? { kind: "found", value: next };
+      return next.failure ?? { kind: "found", value: answer(next) };
     } catch (error) {
       return unavailable(messageFor(error));
     } finally {
@@ -552,6 +555,7 @@ export function createEntryRecords(
       }
     }
   };
+  const walk = (address: Binding): Promise<HostRead<Fold>> => walkTo(address, (into) => into);
 
   const isTaken = ({ person }: HandledIdentity): boolean =>
     person !== undefined && taken.has(handledAttemptKey(person.id, person.attempt));
@@ -841,23 +845,16 @@ export function createEntryRecords(
     store,
     tellsSaves: manager.flushSyncThenConfirm !== undefined,
     isOpen,
-    async survey() {
-      const walked = await walk(binding);
-      if (walked.kind !== "found") return walked;
-      const { cards, tagged, olderEntries, used, copiedThrough, olderCopiedThrough } = walked.value;
-      return {
-        kind: "found",
-        value: {
-          entries: [...entries],
-          cards: [...cards],
-          tagged: [...tagged],
-          olderEntries,
-          used,
-          copiedThrough,
-          olderCopiedThrough,
-        },
-      };
-    },
+    survey: () =>
+      walkTo(binding, (into) => ({
+        entries: [...into.entries],
+        cards: [...into.cards],
+        tagged: [...into.tagged],
+        olderEntries: into.olderEntries,
+        used: into.used,
+        copiedThrough: into.copiedThrough,
+        olderCopiedThrough: into.olderCopiedThrough,
+      })),
     effectOf: (row) => effectOf(binding, row),
     untilSaved,
     savedEntry(customType, data) {

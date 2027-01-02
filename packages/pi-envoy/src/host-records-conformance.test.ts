@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { noticeIdentity } from "@legion/envoy-client/host/record-runtime";
-import { type ConfirmedHostRecords, hostRecord } from "@legion/envoy-client/host/records";
+import {
+  type ConfirmedHostRecords,
+  type HostRead,
+  hostRecord,
+} from "@legion/envoy-client/host/records";
 import {
   recordsConformance,
   repeatLineConformance,
@@ -10,7 +14,12 @@ import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { ConfirmedJournal, earlierRow, type JournalRow } from "../test/confirmed-host";
 import { useRecordedRows } from "../test/recorded-rows";
-import { createEntryRecords, type RecordHost, type RecordSlicing } from "./host-records";
+import {
+  createEntryRecords,
+  type JournalSurvey,
+  type RecordHost,
+  type RecordSlicing,
+} from "./host-records";
 import { ENVOY_MESSAGE } from "./missed-messages";
 
 useRecordedRows();
@@ -332,6 +341,61 @@ describe("the records' read of a journal that grows", () => {
     expect(await reading.kindOf("gap:new")).toBe("found");
     expect(await reading.kindOf("gap:gone")).toBe("absent");
   });
+
+  test.each([
+    [
+      "lists a new journal",
+      (journal: ConfirmedJournal, list: (rows: JournalRow[]) => void, added: JournalRow[]): void =>
+        list([...journal.rows.slice(0, 1), ...added]),
+      { entries: ["turn 0", "turn 1", "gap:new"], cards: ["gap:new"] },
+    ],
+    [
+      "grows its list",
+      (journal: ConfirmedJournal, _list: (rows: JournalRow[]) => void, added: JournalRow[]): void =>
+        void journal.rows.push(...added),
+      { entries: ["turn 0", "gap:old", "turn 1", "gap:new"], cards: ["gap:old", "gap:new"] },
+    ],
+  ] as const)(
+    "a survey answers with the entries and the cards of the walk that answered it, when the host %s and the next walk pauses before the survey takes its answer",
+    async (_what, change, next) => {
+      const journal = new ConfirmedJournal();
+      const turn = journal.append("message", { turn: 0 });
+      const old = card(journal, "gap:old");
+      await journal.save();
+      const nextTurn = earlierRow("message", { turn: 1 }, Date.now());
+      const added = unlisted(journal, "gap:new");
+      const names = new Map<unknown, string>([
+        [turn, "turn 0"],
+        [old, "gap:old"],
+        [nextTurn, "turn 1"],
+        [added, "gap:new"],
+      ]);
+      const named = (read: HostRead<JournalSurvey>) =>
+        read.kind === "found"
+          ? {
+              entries: read.value.entries.map((entry) => names.get(entry)),
+              cards: read.value.cards.map(({ entry }) => names.get(entry)),
+            }
+          : read.kind;
+      const { slicing, paused, resumed } = pausingAt(2, 2);
+      const reading = readingOver(journal, { slicing });
+      const first = reading.records.survey();
+      change(journal, reading.list, [nextTurn, added]);
+      const second = reading.records.survey();
+      await paused.promise;
+      const surveyed = await first;
+      const during = named(surveyed);
+      resumed.resolve();
+      const after = named(await second);
+
+      const walked = { entries: ["turn 0", "gap:old"], cards: ["gap:old"] };
+      expect({ during, kept: named(surveyed), after }).toEqual({
+        during: walked,
+        kept: walked,
+        after: { entries: [...next.entries], cards: [...next.cards] },
+      });
+    }
+  );
 });
 
 recordsConformance({
