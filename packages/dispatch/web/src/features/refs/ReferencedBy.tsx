@@ -27,7 +27,7 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
 import { referencesQuery } from "./reference-queries";
-import { standsFailed, useNewIssuePageFreshness } from "./reference-target";
+import { useNewIssuePageFreshness, useReadFailure } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
 import { blockItem, edgesBySource, referencedByRowKey } from "./referenced-by-keys";
 import { drawsEdge, NODE_LABELS } from "./referenced-by-kinds";
@@ -296,19 +296,20 @@ interface ReferencedByProps extends ListPlace {
 
 export function ReferencedBy({ reference, ...drawing }: ReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
-  const query = useQuery({ ...referencesQuery(reference), ...freshness });
+  const read = referencesQuery(reference);
+  const query = useQuery({ ...read, ...freshness });
   const edges = query.data?.edges?.filter(drawsEdge);
-  const unavailable = standsFailed(query) || query.isError;
+  const failure = useReadFailure(read.queryKey, query);
   return (
     <ListDrawing
       {...drawing}
       edges={edges}
       empty={edges?.length === 0}
       heading={edges?.length}
-      loading={query.isPending && !unavailable}
+      loading={query.isPending && failure === undefined}
       page={false}
       retry={() => query.refetch({ cancelRefetch: false }).then((answer) => !answer.isError)}
-      unavailable={unavailable ? { error: query.error, retrying: query.isFetching } : undefined}
+      unavailable={failure && { error: failure.error, retrying: query.isFetching }}
     />
   );
 }
