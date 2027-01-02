@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=scripts/e2e/lib/agent-target.sh
+. "$root/scripts/e2e/lib/agent-target.sh"
+# shellcheck source=scripts/e2e/lib/agent-processes.sh
+. "$root/scripts/e2e/lib/agent-processes.sh"
+
 usage() {
   cat <<'EOF'
 agent-stop.sh: a person stops an issue, and its agents and their background work end (INFRA-8609)
@@ -37,13 +43,6 @@ EOF
 unknown() {
   echo "UNKNOWN: $*" >&2
   exit 2
-}
-
-writer_of() {
-  awk -v name="$1" '{
-    for (i = 1; i < NF; i++)
-      if ($i == name && substr($(i + 1), 1, 1) == "/") { print $(i + 1); exit }
-  }'
 }
 
 both_run() {
@@ -228,9 +227,10 @@ if [ -n "$case" ]; then
   esac
   [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
-  [[ ${STAGING_RUN_STOP_COMMAND:-} == /* && -x $STAGING_RUN_STOP_COMMAND ]] || unknown "STAGING_RUN_STOP_COMMAND names no executable by its absolute path"
-  [ -x "${STAGING_RUN_DISPATCH_BIN:-}" ] && [ -n "${STAGING_RUN_DISPATCH_URL:-}" ] && [ -n "${STAGING_RUN_BROKER_URL:-}" ] ||
-    unknown "STAGING_RUN_DISPATCH_BIN, STAGING_RUN_DISPATCH_URL and STAGING_RUN_BROKER_URL are needed to read the issue"
+  can_stop || unknown "STAGING_RUN_STOP_COMMAND names no executable by its absolute path"
+  on_copy || [ -n "${STAGING_RUN_BROKER_URL:-}" ] || unknown "STAGING_RUN_BROKER_URL is needed to read the issue"
+  [ -x "${STAGING_RUN_DISPATCH_BIN:-}" ] && [ -n "${STAGING_RUN_DISPATCH_URL:-}" ] ||
+    unknown "STAGING_RUN_DISPATCH_BIN and STAGING_RUN_DISPATCH_URL are needed to read the issue"
   namespace=${AGENT_STAGING_NAMESPACE:-}
   context=${AGENT_STAGING_CONTEXT:-}
   [ -n "$namespace" ] || unknown "AGENT_STAGING_NAMESPACE names no namespace"
@@ -244,9 +244,7 @@ else
   }
   [ -z "$pod" ] || { [ -n "$namespace" ] && [ -n "$context" ]; } || unknown "--pod also needs --namespace and --context"
 fi
-kube=(--kubeconfig /dev/null)
-[ -z "$context" ] || kube=(--context "$context")
-root=$(cd "$(dirname "$0")/../.." && pwd)
+cluster_of "$context"
 
 evidence=''
 followers=()
@@ -266,12 +264,12 @@ finish() {
 }
 trap finish EXIT
 
-cluster() { kubectl "${kube[@]}" --namespace "$namespace" "$@"; }
+cluster() { kubectl "${reach[@]}" --namespace "$namespace" "$@"; }
 
 # there runs a shell command where the agents run. It takes the place of its subshell, so that the end of
 # a follower ends what it runs.
 there() {
-  [ -z "$pod" ] || exec kubectl "${kube[@]}" --namespace "$namespace" exec "$pod" -c roles -- sh -c "$1" sh "${@:2}"
+  [ -z "$pod" ] || exec kubectl "${reach[@]}" --namespace "$namespace" exec "$pod" -c roles -- sh -c "$1" sh "${@:2}"
   exec sh -c "$1" sh "${@:2}"
 }
 
@@ -279,29 +277,6 @@ pod_is_gone() {
   local found
   [ -n "$pod" ] && found=$(cluster get pod "$pod" --ignore-not-found -o name 2>>"$evidence/errors") && [ -z "$found" ]
 }
-
-# An agent and what it starts have the issue and a role in their environment. The launcher of a pod has
-# no role there. The second word is a pattern for a line of the environment that the process must have too.
-# Each listing first finds a process of its own, so that "none" never means "saw nothing".
-# Every user can read the state of a process, so one that was listed once counts until it has ended, also
-# when its environment can no longer be read. Its number with its start time names it, because the
-# number alone can go to another process.
-# shellcheck disable=SC2016
-list_processes='AGENT_STOP_LISTS=1 sh -c "grep -qsz ^AGENT_STOP_LISTS= /proc/[0-9]*/environ" || exit 3
-  issue=$1 whose=$2
-  shift 2
-  {
-    grep -slzx -e "LEGION_ISSUE=$issue" /proc/[0-9]*/environ | xargs -r grep -slz "^LEGION_ROLE=" | xargs -r grep -slz -e "$whose"
-    for each; do echo "/proc/${each%:*}/environ $each"; done
-  } | sort -u -k 1,1 |
-  while read -r file known; do
-    each=${file%/environ}
-    state=$(cat "$each/stat" 2>/dev/null) || continue
-    set -- ${state##*) }
-    case $1 in [XZ]) continue ;; esac
-    id=${each#/proc/}:${20}
-    [ "${known:-$id}" != "$id" ] || printf "%s\n" "$id $(tr "\0\n" "  " <"$each/cmdline")"
-  done'
 
 # processes prints the processes of the issue, and which of the given ones still run, each with its
 # number and start time first. A pod that is gone has none.
@@ -358,17 +333,14 @@ writers_found() {
 }
 
 dispatch_reads() {
-  env -u DISPATCH_TOKEN DISPATCH_URL="$STAGING_RUN_DISPATCH_URL" AGENT_SECRETS_URL="$STAGING_RUN_BROKER_URL" \
-    "$STAGING_RUN_DISPATCH_BIN" api --path "/api/v2/issues/$issue$1" 2>>"$evidence/errors"
+  dispatch_as_run api --path "/api/v2/issues/$issue$1" 2>>"$evidence/errors"
 }
 stop_issue() {
   if [ -z "$case" ]; then
     dispatch issue-update --issue "$issue" --status backlog
     return
   fi
-  local sequence
-  sequence=$(dispatch_reads '' | jq -er .last_seq) || return 1
-  "$STAGING_RUN_STOP_COMMAND" --issue "$issue" --expected-sequence "$sequence"
+  stop_as_person "$issue" 2>>"$evidence/errors"
 }
 
 clocks() { stopped=$(there 'date +%s.%N' 2>>"$evidence/errors") && began=$(date +%s.%N); }
