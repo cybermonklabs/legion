@@ -364,7 +364,9 @@ An upload that does replace a document the owner already holds under that name s
 Read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload with `--force --precondition-json '{"document":"sha256:…"}'`: `--force` asks the command for the document's next version, which it otherwise refuses before it sends the upload, and Dispatch checks the token against the live document under the write's own lock.
 The read also prints `Delete count: <n>` under the token, the document's count of deletes; send it with the token as `--delete-count <n>`, so the upload is judged at the read its content was made at, and Dispatch refuses it `409 DOCUMENT_DELETED_SINCE_READ` if the document was deleted since that read.
 The count goes in that flag alone: `--precondition-json` holds no count, and a `delete_count` inside it is refused before anything is sent.
-`dispatch doc-edit` and `dispatch edit-ask` take the count the same way, and `dispatch doc-edit` prints the token and the count it was made at, which the next guarded edit sends.
+`dispatch doc-edit` and `dispatch edit-ask` take the count the same way, and `dispatch doc-edit` prints the count it was made at.
+An edit that carried the document's token also prints the document's new token, which the next guarded edit sends; after any other edit, read the document again before you send a token.
+Dispatch refuses an edit without a token that removes text it does not quote, such as a delete by block id, with status 428, and nothing is written; `dispatch doc-edit --help` lists these edits.
 The count is the number the read printed, never the number of blocks or deletes in your own change: a document never deleted has count 0, and a write naming a count above the document's is refused `400 DELETE_COUNT_NOT_READ`, with a message that names both counts, and nothing is written.
 A call that names no count reads the document's text just before it writes and sends that read's count.
 An upload naming a token the document has moved past is refused `409 PRECONDITION_FAILED` and nothing is written: the refusal tells you to read the document again with `dispatch doc-read`, which prints the token it carries now, decide what that version says, and upload again naming that token.
@@ -745,6 +747,7 @@ A person turns on, changes, pauses, moves and removes a check-in with `PATCH /ap
   `thread_id` is a comment of the issue, and the check-in takes the thread of that comment.
   Add `prompt` (1 to 4000 characters) or `interval_hours` (1, 2, 4, 12 or 24) to replace the default prompt or the default interval of 2 hours.
   The person who turns it on is its owner.
+  A limited member can name only an agent of theirs of which a login named the issue's project: any other session is one that Dispatch does not know (`400 INVALID_INPUT`).
 - To change it, send only the members to change: `session_id`, `prompt` or `interval_hours`.
 - To pause or resume it, send `"state": "paused"` or `"state": "active"`.
   A resume starts a new interval from now.
@@ -970,8 +973,10 @@ It sends no other write. A tool reads much and writes little. Where a `dispatch`
 write, the write goes through that command, and the proxy's refusal of the write names that
 command. Where no other `dispatch` command sends a write under `/api/v1`, and for each write under
 `/api/v2` that the proxy ties to no command, the refusal names `dispatch api --method`, which sends
-it with no `Idempotency-Key`. No `dispatch` command sends a session move other than the
-reservation, `POST /api/v2/session-moves`, and its refusal says so. The
+it with no `Idempotency-Key`. `dispatch api` also sends the reservation of a session's move,
+`PUT /api/internal/session-moves/<session id>` or `POST /api/v2/session-moves`, and the refusal names
+that call. No `dispatch` command sends another session move or another write under
+`/api/internal`, and the refusal says so. The
 comment is the one write that a tool needs, such as a report that it posts at the end of a run.
 The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
 it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
@@ -1033,7 +1038,7 @@ answers 403 or 404 itself, so each 403 and 404 is Dispatch's answer.
 | Answer | When |
 | --- | --- |
 | `400 PROXY_TARGET_REFUSED` | The request target names a host: `http://…` or `//…`. |
-| `405 PROXY_METHOD_REFUSED` | Each other method or path, and a comment POST with no `Idempotency-Key`. The error names the `dispatch` command to use, where one exists. For a write under `/api/v1` that no other `dispatch` command sends, and for a write under `/api/v2` that the proxy ties to no command, it names `dispatch api --method`, except that for a session move other than the reservation it says that no `dispatch` command sends the write. The proxy also refuses a target that holds a `#` or a control character, and a path with a `.` or `..` segment (plain or percent-encoded), a backslash, or `%2F` or `%5C` in either case: each can reach another route than the one the target names. |
+| `405 PROXY_METHOD_REFUSED` | Each other method or path, and a comment POST with no `Idempotency-Key`. The error names the `dispatch` command to use, where one exists. For a write under `/api/v1` that no other `dispatch` command sends, and for a write under `/api/v2` that the proxy ties to no command, it names `dispatch api --method`, except that for a session move other than the reservation, as for each other write under `/api/internal`, it says that no `dispatch` command sends the write. The proxy also refuses a target that holds a `#` or a control character, and a path with a `.` or `..` segment (plain or percent-encoded), a backslash, or `%2F` or `%5C` in either case: each can reach another route than the one the target names. |
 | `502 PROXY_TRADE_REFUSED` | The token has ended and the broker refused a new one. The error is in the broker's words, and the proxy sends nothing to Dispatch. |
 | `502 PROXY_DISPATCH_UNREACHABLE` | Dispatch did not answer. |
 

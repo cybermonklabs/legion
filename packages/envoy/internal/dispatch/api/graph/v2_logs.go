@@ -46,7 +46,7 @@ type referencesV2 struct {
 
 func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 	httpanswer.DeclareReadBound(w, referencesReadBound)
-	actor, human, ok := s.AdmittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -69,7 +69,7 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	edgeQuery.Since, edgeQuery.DependencyKind = positions.After, query.DependencyKind
 	edgeQuery.Kinds = edgeKindsToRead(edgeQuery.Kinds)
-	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
+	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, false)
 	if !ok {
 		return
 	}

@@ -5,24 +5,28 @@ import (
 	"cmp"
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
 )
 
 const (
 	optionsUpdate  = "config_option_update"
+	modeUpdate     = "current_mode_update"
 	subagentUpdate = "subagent_update"
 	keptSubagents  = 64
 )
 
 var stateKinds = []string{
-	"available_commands_update", optionsUpdate, "current_mode_update",
+	"available_commands_update", optionsUpdate, modeUpdate,
 	"plan", "plan_update", "session_info_update", subagentUpdate, "usage_update", legionacp.UpdateProgramState,
+	legionacp.UpdateSessionRewound,
 }
 
-type topic struct{ session, kind, subagent string }
+type topic struct{ session, kind, id string }
 
 type standing struct {
 	line   int64
@@ -39,8 +43,18 @@ type aboutLine struct {
 		State    struct {
 			State string `json:"state"`
 		} `json:"state"`
-		Compaction string `json:"compactionId"`
-		Status     string `json:"status"`
+		Compaction   string `json:"compactionId"`
+		Status       string `json:"status"`
+		Message      string `json:"messageId"`
+		Cursor       string `json:"cursorId"`
+		Capabilities struct {
+			Rewind *struct{} `json:"rewind"`
+		} `json:"capabilities"`
+		Anchor struct {
+			Kind     string `json:"type"`
+			Message  string `json:"messageId"`
+			Position string `json:"position"`
+		} `json:"anchor"`
 	} `json:"update"`
 }
 
@@ -75,19 +89,43 @@ func (h *Hub) change(line aboutLine, params json.RawMessage) (name topic, now st
 		return topic{}, standing{}, true
 	}
 	name = topic{session: line.Session, kind: line.Update.Kind}
-	if name.kind == subagentUpdate {
-		name.subagent = line.Update.Subagent
+	switch name.kind {
+	case subagentUpdate:
+		name.id = line.Update.Subagent
+	case legionacp.UpdateSessionRewound:
+		name.id = line.Update.Cursor
 	}
 	now = h.state[name]
 	update := make(fields, len(now.update)+len(sent.Update))
 	maps.Copy(update, now.update)
 	maps.Copy(update, sent.Update)
-	changes = !maps.EqualFunc(update, now.update, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
+	changes = !maps.EqualFunc(update, now.update, same)
 	now.update = update
 	if state := line.Update.State.State; state != "" {
 		now.ended = state == "idle"
 	}
 	return name, now, changes
+}
+
+func same(a, b json.RawMessage) bool {
+	var x, y any
+	return bytes.Equal(a, b) || json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+}
+
+func (h *Hub) followMode(settings fields) {
+	var options []acp.SessionConfigOption
+	held, sent := h.state[topic{session: h.session, kind: modeUpdate}]
+	if !sent || json.Unmarshal(settings["configOptions"], &options) != nil {
+		return
+	}
+	for _, option := range options {
+		if mode := option.Select; mode != nil && mode.Category != nil && *mode.Category == acp.SessionConfigOptionCategoryMode {
+			now := acp.SessionCurrentModeUpdate{SessionUpdate: modeUpdate, CurrentModeId: acp.SessionModeId(mode.CurrentValue)}
+			if encoded, err := encode(now.CurrentModeId); err == nil && !same(encoded, held.update["currentModeId"]) {
+				h.say(now)
+			}
+		}
+	}
 }
 
 func (h *Hub) keep(name topic, now standing) {

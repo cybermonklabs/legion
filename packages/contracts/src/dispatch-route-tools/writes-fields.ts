@@ -159,7 +159,7 @@ export const issueFieldWrites = ({
         "Closing withdraws open asks. Reopening restores eligible withdrawn asks. Check the open asks after reopening. " +
         "If a document is deleted, its ask blocks and requests to approve it stay resolved. An ordinary ask that quotes the deleted document can still reopen. " +
         "If an approval request fails the spec check, its resolution records the findings. The issue still reopens. " +
-        "Catalogue calls do not post a close-reason message. Use the CLI to close with a reason, move by before or after, or merge or remove external links. " +
+        "Catalogue calls do not post a close-reason comment. Use the CLI to close with a reason, move by before or after, or merge or remove external links. " +
         "A fold records the reason on the cancelled child's close event. Use folded_into to name the carrier and expected_sequence to bind the original child revision. " +
         "An ended close (ended true, with status done, reason and expected_sequence) sends one reasoned close request to POST /api/v2/issues/{key}/close. " +
         "Use it only for work that was abandoned or superseded, and say so in the reason; delivered work whose checks fail or have not run needs a fix, not an ended close. " +
@@ -202,7 +202,7 @@ export const issueFieldWrites = ({
           .string()
           .describe(
             "With status done, give a nonblank reason. Omit reason with other statuses. A fold records its reason on the close event; an ended close sends it as the reason of its close request. " +
-              "For an ordinary close, the CLI first sends the close as a dry run, with any link, repository or parent change of the call, then posts the reason, then tries the close. " +
+              "For an ordinary close, the CLI first sends the close as a dry run, with any link, repository or parent change of the call, then posts the reason as a comment, then tries the close. " +
               "It posts nothing if the issue is already closed on the first read or the dry run refuses the close. " +
               "If the dry run returns PARENT_STATUS_CONFLICT, the CLI still posts the reason and attempts the close. " +
               "After a failed close, read the issue. If done, stop. If open, fix the refusal. Cite an already posted note in the new reason. " +

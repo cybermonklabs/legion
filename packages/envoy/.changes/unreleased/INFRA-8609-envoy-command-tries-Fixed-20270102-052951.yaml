@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The `envoy` command ends with exit code 75 and names the key when Envoy refuses a try after an earlier try got no answer.
+  Before, it said that the message was not sent, and an agent could then send it twice.
+  With a key that Envoy already holds, the command says that nothing new was sent.
+time: 2027-01-02T05:29:51Z
+custom:
+  Issue: INFRA-8609

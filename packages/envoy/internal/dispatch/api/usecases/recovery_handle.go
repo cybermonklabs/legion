@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -30,7 +31,9 @@ func (s *Server) readRecovery(ctx context.Context, route core.KeyedRoute, held s
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), core.KeyedBookkeeping)
 	defer cancel()
-	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+core.RecoveryPointRead+` from request_keys where `+held, args...).Scan(&recovery)
+	err = store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select `+core.RecoveryPointRead+` from request_keys where `+held, args...).Scan(&recovery)
+	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("read the recovery point of an idempotency key: %w", err)
 	}

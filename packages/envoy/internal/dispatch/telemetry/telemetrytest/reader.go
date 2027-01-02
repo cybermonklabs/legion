@@ -19,14 +19,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-var Connect = telemetry.Login{User: "legion_connect", Password: "connect"}
+var Connect = eventstoreaccess.Login{User: "legion_connect", Password: "connect"}
 
 const (
 	readerNATSUser     = "clickhouse"
@@ -175,13 +175,13 @@ func stopKeptReaders() ([]error, int) {
 // does not pass while a batch fills.
 func (s *Store) StartReader(t testing.TB) {
 	t.Helper()
-	s.StartReaderOn(t, shortPeriodConfig(t, countedConfig(t, telemetry.ReaderConfig)))
+	s.StartReaderOn(t, shortPeriodConfig(t, countedConfig(t, eventstoreaccess.ReaderConfig)))
 }
 
 // StartShippedReader starts the reader with every setting it ships with.
 func (s *Store) StartShippedReader(t testing.TB) {
 	t.Helper()
-	s.StartReaderOn(t, countedConfig(t, telemetry.ReaderConfig))
+	s.StartReaderOn(t, countedConfig(t, eventstoreaccess.ReaderConfig))
 }
 
 const filterLabel = "per_session_copies"
@@ -216,7 +216,7 @@ func (s *Store) StartReaderOn(t testing.TB, config []byte) {
 
 func (s *Store) StartReaderAt(t testing.TB, name string) {
 	t.Helper()
-	s.startReader(t, telemetry.ReaderConfig, s.server(t, name).Native)
+	s.startReader(t, eventstoreaccess.ReaderConfig, s.server(t, name).Native)
 }
 
 func (s *Store) grantWriter(t testing.TB) {

@@ -1,10 +1,18 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  Ask,
+  IssueDetails,
+  IssueReferenceSummary,
+  ReferenceTarget,
+  Version,
+} from "@legion/contracts";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { Link } from "react-router-dom";
-
+import { fileVersion } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
@@ -17,18 +25,10 @@ import {
 } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
-import type {
-  Artifact,
-  Ask,
-  IssueDetails,
-  IssueReferenceSummary,
-  ReferenceTarget,
-  Version,
-} from "../../api/types";
+import { appKeymap } from "../../hooks/keymap";
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./ProofDocument";
@@ -767,13 +767,7 @@ test("ProofDocument shows the version failure, not a diff, when showDiff is true
     unsettled: false,
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
-    blob: new Blob(['{"markdown":"","number":1,"version":{"number":1},"blocks":[]}'], {
-      type: "application/json",
-    }),
-    mime: "application/json",
-    version: 1,
-  });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(fileVersion(1));
   const { sync, view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
 
   try {

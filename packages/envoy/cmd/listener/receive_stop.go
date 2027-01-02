@@ -161,14 +161,7 @@ func (r *durableReceiver) handBack(t *receiveTerm, relayWrites time.Duration) {
 	r.mu.Unlock()
 	drained := r.drainComplete(t)
 	if drained {
-		readCtx, cancel := context.WithTimeout(budget, r.timing.handBackRead)
-		unbound := r.readsUnbound(readCtx, l.releasedWithStaleBinding())
-		cancel()
-		clearCtx, cancel := context.WithTimeout(budget, handBackClearWait)
-		if err := l.Drained(clearCtx, unbound); err != nil {
-			r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
-		}
-		cancel()
+		r.clearAfterDrain(budget, l)
 	}
 	t.close()
 	marked, why := r.markHandBack(end, subscribed && drained, handled)
@@ -253,6 +246,17 @@ func (r *durableReceiver) linger(deadline time.Time) (time.Duration, lingerEnd) 
 			return time.Since(start), lingerEndUntaken
 		}
 		<-poll.C
+	}
+}
+
+func (r *durableReceiver) clearAfterDrain(budget context.Context, l *lease) {
+	readCtx, cancel := context.WithTimeout(budget, r.timing.handBackRead)
+	unbound := r.readsUnbound(readCtx, l.releasedWithStaleBinding())
+	cancel()
+	clearCtx, cancel := context.WithTimeout(budget, handBackClearWait)
+	defer cancel()
+	if err := l.Drained(clearCtx, unbound); err != nil {
+		r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
 	}
 }
 

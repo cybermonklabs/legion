@@ -1,7 +1,6 @@
+import type { AskUrgency } from "@legion/contracts";
 import { Button, ChoiceChips } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { AskUrgency } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { refusedFor } from "../../components/held-press";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";

@@ -11,6 +11,7 @@ import type {
   ParentStatusConflictIssue,
   StatusChangeEntry,
   TargetCandidate,
+  Version,
   WriteAdvice,
 } from "./dispatch-api.generated";
 import type { DispatchEvent } from "./dispatch-api-events";
@@ -49,7 +50,7 @@ export interface ArtifactVersionBlob {
   readonly version: number;
 }
 
-export type ArtifactVersionContent = ArtifactVersionText | ArtifactVersionBlob;
+export type ArtifactVersionContent = ArtifactVersionText | Version;
 
 export interface IDCandidate extends Candidate {
   readonly kind: "ask" | "comment" | "message" | "artifact" | "block";
