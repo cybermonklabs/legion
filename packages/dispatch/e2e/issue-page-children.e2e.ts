@@ -219,9 +219,27 @@ test("by keyboard alone the section pages its rows, folds and stays folded after
   await phase(browser, seedChildren, async (page, seeded) => {
     await openConversation(page, seeded.many);
     await expect(rows(page)).toHaveCount(20);
+    console.log(
+      "PROBE-BEFORE",
+      await page.evaluate(() => {
+        const a = document.activeElement;
+        return `${a?.tagName} role=${a?.getAttribute("role")} label=${a?.getAttribute("aria-label")} text=${a?.textContent?.slice(0, 30)}`;
+      })
+    );
     await page.keyboard.press("t");
     await page.keyboard.press("h");
     await expect(page).toHaveURL(new RegExp(`/issues/${seeded.many}/children$`));
+    for (const wait of [0, 100, 400, 1500]) {
+      await page.waitForTimeout(wait);
+      console.log(
+        "PROBE-TH",
+        wait,
+        await page.evaluate(() => {
+          const a = document.activeElement;
+          return `${a?.tagName} role=${a?.getAttribute("role")} label=${a?.getAttribute("aria-label")} child=${a?.closest("[data-child-row]")?.getAttribute("data-child-row")} text=${a?.textContent?.slice(0, 30)}`;
+        })
+      );
+    }
     await expect
       .poll(() => focusedChild(page), { message: "t h did not reach the first row" })
       .toBe(seeded.manyKeys[0] ?? "");
