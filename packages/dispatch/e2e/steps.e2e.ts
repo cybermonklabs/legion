@@ -22,7 +22,7 @@ import { expectView, openView, viewPanel } from "./issue-views";
 import { watchLiveSockets } from "./live-socket-watch";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
-import { expect, type Locator, type Page, type Response, test } from "./test";
+import { expect, type Locator, NO_SERVER_STATE, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
 const runDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
@@ -1035,9 +1035,8 @@ test("Late Steps reveal the first cell when the reader stays on t2 @phone", asyn
 
 const liveViews = process.env.LEGION_E2E_WORKFLOW_VIEWS;
 if (liveViews !== undefined) {
-  test.describe("real daemon workflow views", () => {
+  test.describe("real daemon workflow views", { annotation: NO_SERVER_STATE }, () => {
     test.use({
-      freshDatabase: async ({}, use) => use(undefined),
       signedIn: false,
       extraHTTPHeaders: { "X-Dispatch-User": "smoke" },
     });
@@ -1070,10 +1069,9 @@ if (liveViews !== undefined) {
       await expect(parentTask(parent)).toContainText("Build the parser in its existing issue");
       await child.goto(parentPath);
       const childLink = parentTask(child).locator(`a[href^="/issues/${fixture.child}"]`);
-      await expect.soft(childLink, "the parent task must link to its original child").toHaveCount(
-        1,
-        { timeout: 2000 }
-      );
+      await expect
+        .soft(childLink, "the parent task must link to its original child")
+        .toHaveCount(1, { timeout: 2000 });
       if ((await childLink.count()) === 1) {
         await childLink.click();
       } else {
@@ -1130,7 +1128,8 @@ if (liveViews !== undefined) {
             for (const [id, want] of Object.entries(states)) {
               if (want === undefined) continue;
               const timestamps = starts[id];
-              if (timestamps === undefined) throw new Error(`no canonical ${phase} attempts for ${id}`);
+              if (timestamps === undefined)
+                throw new Error(`no canonical ${phase} attempts for ${id}`);
               expect(timestamps, `canonical ${phase} attempts for ${id}`).toHaveLength(want.length);
               const rows = task
                 .getByRole("table", { name: `Steps of task ${id}` })
@@ -1140,16 +1139,17 @@ if (liveViews !== undefined) {
               if ((await rows.count()) !== want.length) continue;
               for (const [index, state] of want.entries()) {
                 const startedAt = timestamps[index];
-                if (startedAt === undefined) throw new Error(`no canonical start for ${id}/${index + 1}`);
+                if (startedAt === undefined)
+                  throw new Error(`no canonical start for ${id}/${index + 1}`);
                 const row = rows.nth(index);
                 const cells = row.getByRole("cell");
-                await expect.soft(cells.nth(5), mismatch).toHaveText(String(index + 1), { timeout: 2200 });
+                await expect
+                  .soft(cells.nth(5), mismatch)
+                  .toHaveText(String(index + 1), { timeout: 2200 });
                 await expect.soft(cells.nth(8), mismatch).toContainText(state, { timeout: 2200 });
-                await expect.soft(row.locator("time").first(), mismatch).toHaveAttribute(
-                  "datetime",
-                  startedAt,
-                  { timeout: 2200 }
-                );
+                await expect
+                  .soft(row.locator("time").first(), mismatch)
+                  .toHaveAttribute("datetime", startedAt, { timeout: 2200 });
               }
             }
             await page.screenshot({
@@ -1161,7 +1161,10 @@ if (liveViews !== undefined) {
       }
       expect(navigations, "both pages must update without a reload or navigation").toBe(0);
       await expect
-        .soft(parentTask(parent), "the parent must distinguish ready work from pending verification")
+        .soft(
+          parentTask(parent),
+          "the parent must distinguish ready work from pending verification"
+        )
         .toContainText(/pending verification|awaiting verification|unverified/i, { timeout: 2500 });
       await openView(child, "Verification");
       const production = child
@@ -1172,7 +1175,24 @@ if (liveViews !== undefined) {
         "unknown"
       );
       await expect(production.getByTestId("verification-check-no-results")).toBeVisible();
-      await child.screenshot({ fullPage: true, path: testInfo.outputPath("child-verification.png") });
+      await child.screenshot({
+        fullPage: true,
+        path: testInfo.outputPath("child-verification.png"),
+      });
+      for (const [side, page, issue, task] of [
+        ["parent", parent, fixture.parent, fixture.parentTask],
+        ["child", child, fixture.child, fixture.work],
+      ] as const) {
+        await page.goto(`/issues/${issue}/steps?task=${task}`);
+        await expect(page).toHaveURL(new RegExp(`/issues/${issue}/plan\\?task=${task}$`));
+        await expect(
+          viewPanel(page, "Plan").getByRole("table", { name: `Steps of task ${fixture.work}` })
+        ).toBeVisible();
+        await page.screenshot({
+          fullPage: true,
+          path: testInfo.outputPath(`${side}-old-steps.png`),
+        });
+      }
       expect(errors).toEqual([]);
     });
   });
