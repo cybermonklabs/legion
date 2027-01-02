@@ -20,6 +20,7 @@
 package follow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -159,7 +160,7 @@ func presence() native.Presence {
 	machine, _ := os.Hostname()
 	dir, _ := os.Getwd()
 	return native.FitPresence(native.Presence{
-		Plugin: command, PluginVersion: buildversion.String(), MachineID: machine, Host: machine, Dir: dir, Title: command,
+		Plugin: command, PluginVersion: cmp.Or(buildversion.ConnectionBuild(), buildversion.String()), MachineID: machine, Host: machine, Dir: dir, Title: command,
 	})
 }
 

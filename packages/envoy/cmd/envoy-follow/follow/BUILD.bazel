@@ -31,6 +31,7 @@ go_test(
     size = "small",
     srcs = [
         "body_test.go",
+        "follow_test.go",
         "handover_test.go",
         "host_test.go",
         "newer_test.go",
