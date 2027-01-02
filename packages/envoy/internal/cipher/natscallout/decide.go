@@ -44,6 +44,8 @@ import (
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
 // it must be safe for concurrent calls.
 type Deps struct {
+	observeLoginRequest func(name, server string, received time.Time)
+
 	Introspect     func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken   func(ctx context.Context, raw string) (identity.Caller, error)
 	DaemonProjects func(account, issuer string) ([]string, bool)
