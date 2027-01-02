@@ -230,7 +230,7 @@ Look at `/readyz` of each replica, and in its log for `catch-up does not write i
 ### envoy_catchup_lists_uncompared
 
 After a new log, or a new store of the records, one replica compares the list of each session with the log.
-A session whose list it could not compare hears `unavailable` for each call that rests on this comparison, or on the value that cannot be read, and it asks again.
+A session whose list it could not compare, or whose name it could not give back to the session that replaced it, hears `unavailable` for each call that rests on this comparison, or on the value that cannot be read, and it asks again.
 The series counts these sessions.
 Look in the log of the replica that has `envoy_catchup_duty_held{duty="lists"}` at 1 for `catch-up could not compare the lists of some sessions and tries again`, which names their number and the first error.
 Up to 100 of them stand by name in the field `open` of the key `duty.lists` in `envoy_session_records`: those without a copy of their list as soon as `uncopied_for` there names the present stores, and all of them once `done_for` does.

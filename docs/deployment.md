@@ -1142,7 +1142,7 @@ When the session database or a folder cannot be read, the daemon keeps the conve
 
 A role that a plan or a repository defines follows the built-in role of its type: `design` the architect, `planning` the planner, `implementation` the implementer, `testing` the tester and `review` the reviewer.
 Where that role is in `acp_roles`, the role's agent has the same program, skills and way to get its task.
-In a pod whose launcher is too old for that program, its agent runs on Oh My Pi, and it moves in a new conversation with its first task in a newer pod.
+Where that program is Claude Code and the pod's launcher is too old for it, the role's agent runs on Oh My Pi, and it moves in a new conversation with its first task in a newer pod.
 The retro that Dispatch adds follows the implementer.
 A retro that a plan defines follows the role of its type.
 A role of a type that the deployment defines runs on Oh My Pi.
