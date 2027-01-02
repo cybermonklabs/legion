@@ -1,6 +1,20 @@
 {
   "additionalProperties": false,
   "properties": {
+    "draft": {
+      "description": "Whether the pull request is a draft: the merge window's facts where they were read at its current head, else its newest draft or ready record, else null.",
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "failed_checks": {
+      "description": "The checks that fail at the pull request's current head in Dispatch's CI record, as the merge window judges a name (the newest run of each App, and the newest status of a context), by name. A name a gap of the record touches is left out, and so are the reviewer verdict checks (tester, architect, legion-verdict). Empty where none fails or the record holds nothing of the head.",
+      "items": {
+        "$ref": "#/components/schemas/IssuePullFailedCheckV2"
+      },
+      "type": "array"
+    },
     "number": {
       "type": "integer"
     },
@@ -14,7 +28,9 @@
   "required": [
     "repo",
     "number",
-    "state"
+    "state",
+    "draft",
+    "failed_checks"
   ],
   "type": "object"
 }
