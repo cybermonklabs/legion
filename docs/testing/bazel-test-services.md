@@ -79,8 +79,8 @@ When you change the action, also compare the SHA-256 of two builds with no cache
 `postgres_dispatch_daemon` (`//bazel/postgres:server_dispatch_daemon`) holds Dispatch's template, as `postgres_dispatch` does, and the daemon's test template (`packages/daemon/internal/testpg/daemontemplate`).
 Its own `PostgresSnapshot` action, `//bazel/postgres:dispatch_daemon_snapshot`, runs Dispatch's builder and then the daemon's (`//packages/daemon/internal/testpg/cmd/buildtemplate`), and its clock stands at the later of the two newest migrations.
 No test compares the bytes of two builds of that archive, as `dispatch_snapshot_bytes_test` does for `dispatch_snapshot`.
-The daemon's template is named `legion_daemon_snapshot_` and the start of a digest of the daemon's migrations.
-The service sets `LEGION_TEST_BAZEL_TEMPLATE=1`: there `testpg.Main` clones that template, loads its SQL checks from a clone of it, and migrates nothing; it fails if the server holds no template of its binary's migrations.
+The daemon's template is named `legion_daemon_snapshot_` and the start of a digest of the daemon's migrations and of the statements of the claim indexes it builds after them.
+The service sets `LEGION_TEST_BAZEL_TEMPLATE=1`: there `testpg.Main` clones that template, loads its SQL checks from a clone of it, and migrates nothing; it fails if the server holds no template of its binary's schema.
 The five parts of the live owner-steps client proof (`scripts/e2e/lib/proofs.bzl`) use it, so each part spends none of its 60 s on either migration, and `testpg.RequireBazelSnapshot` fails a part that runs on another service.
 
 A PostgreSQL service of a test with `size = "small"` keeps its data and log in a private directory under `/dev/shm` when there is room for its reservation: 512 MiB, 1,024 MiB for `postgres_dispatch_large`, or 2,048 MiB for `postgres_large`.

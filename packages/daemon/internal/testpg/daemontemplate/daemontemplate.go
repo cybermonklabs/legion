@@ -23,7 +23,8 @@ const snapshotPrefix = "legion_daemon_snapshot_"
 
 // SnapshotName is the name of the template in the Bazel snapshot (testdb.Steps.Snapshot):
 // snapshotPrefix and the start of a digest of the name and the text of each of the daemon's
-// migrations. So a test binary finds no template that other migrations made.
+// migrations and of the statement of each claim index that Migrate builds after them. So a test
+// binary finds no template that other migrations or other claim indexes made.
 func SnapshotName() (string, error) {
 	all, err := store.Migrations()
 	if err != nil {
@@ -33,6 +34,10 @@ func SnapshotName() (string, error) {
 	for _, migration := range all {
 		_, _ = fmt.Fprintf(h, "%s\x00%d\x00", migration.Name, len(migration.SQL))
 		h.Write([]byte(migration.SQL))
+	}
+	for _, build := range store.ClaimIndexBuilds() {
+		_, _ = fmt.Fprintf(h, "claim index\x00%d\x00", len(build))
+		h.Write([]byte(build))
 	}
 	return snapshotPrefix + hex.EncodeToString(h.Sum(nil))[:16], nil
 }

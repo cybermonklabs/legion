@@ -282,7 +282,7 @@ func (s *Template) prepare(dsn string) error {
 		var immutable bool
 		if err := admin.QueryRow(ctx, "select not datallowconn from pg_database where datname = $1", s.borrowed).Scan(&immutable); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) && s.borrowed == s.steps.Snapshot {
-				return fmt.Errorf("the server's Bazel snapshot holds no template %s, the one of this binary's migrations (%s is 1)", s.borrowed, BazelTemplateEnv)
+				return fmt.Errorf("the server's Bazel snapshot holds no template %s, the one of this binary's schema (%s is 1)", s.borrowed, BazelTemplateEnv)
 			}
 			return fmt.Errorf("read prepared template %s: %w", s.borrowed, err)
 		}

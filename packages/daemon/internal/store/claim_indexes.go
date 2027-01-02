@@ -35,6 +35,16 @@ var claimIndexes = []claimIndex{{
 	options:   "deduplicate_items=off",
 }}
 
+// ClaimIndexBuilds returns the statement that builds each index of claims that BuildClaimIndexes
+// builds, in its order, so the name of a test template can name them (testpg/daemontemplate).
+func ClaimIndexBuilds() []string {
+	builds := make([]string, len(claimIndexes))
+	for i, index := range claimIndexes {
+		builds[i] = index.build
+	}
+	return builds
+}
+
 var ErrClaimIndexBuildHeld = errors.New("store: another session holds the claim index build's advisory key, so this attempt builds nothing")
 
 var ErrClaimIndexNameTaken = errors.New("store: another relation holds the name of an index of claims the daemon builds")

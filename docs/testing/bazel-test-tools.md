@@ -74,7 +74,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The checkout is read-only inside the sandbox, so only a target outside it publishes there; a sandboxed test that runs what a Bun build writes takes that output as a build input instead: `bun_build` (`bazel/bun/defs.bzl`) for a package script, `bun_output` for a command that writes outside the checkout, as `//packages/pi-envoy:release`, `//packages/pi-legion:release` and `//packages/claude-envoy:plugin` do.
   A `bun_output` names in `tools` the programs of this repository's pins its command runs, which it puts first on the command's `PATH` under their own names: the two plugin packs name `//bazel/tools:jq`, so they rewrite the manifest with the pinned jq, not the host's.
 
-- `bun_checkout_store`, for a target that also names `source_tree`, links the store a build action already unpacked (`@bun_checkout//:store`) into the source tree's copy with `bazel/bun/link-store.sh`, the script `bazel/bun/runner.sh` runs for a Bun test.
+- `bun_checkout_store`, for a target that also names `source_tree` or `source_tree_git`, links the store a build action already unpacked (`@bun_checkout//:store`) into the source tree's copy with `bazel/bun/link-store.sh`, the script `bazel/bun/runner.sh` runs for a Bun test.
   The run unpacks no archive and publishes nothing, so a test under a 60-second deadline does not spend it on the install.
   The live daemon proofs with a client (`scripts/e2e/lib/proofs.bzl`) name it in place of `bun_checkout`.
 

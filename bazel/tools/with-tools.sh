@@ -136,7 +136,7 @@ fi
 if [ -n "${LEGION_BUN_CHECKOUT_STORE:-}" ]; then
   bash "${LEGION_BUN_LINK_STORE:?bun_checkout_store names bazel/bun/link-store.sh in LEGION_BUN_LINK_STORE}" \
     "$LEGION_BUN_CHECKOUT_STORE" \
-    "${LEGION_TEST_CHECKOUT:?bun_checkout_store links the install into the source tree copy; the target names source_tree}"
+    "${LEGION_TEST_CHECKOUT:?bun_checkout_store links the install into the source tree copy; the target names source_tree or source_tree_git}"
 fi
 
 if [ -n "${LEGION_TEST_IMAGES:-}" ]; then

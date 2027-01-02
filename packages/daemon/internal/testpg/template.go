@@ -140,9 +140,12 @@ var snapshot string
 // making a template of its own.
 func RequireBazelSnapshot(t testing.TB) {
 	t.Helper()
-	if name := PreparedName(t); snapshot == "" || name != snapshot {
-		t.Fatalf("testpg: this process clones %s, not the template of a Bazel snapshot: run it on the postgres_dispatch_daemon service (bazel/go/services.bzl), which sets %s=1",
-			name, testdb.BazelTemplateEnv)
+	if snapshot == "" {
+		t.Fatalf("testpg: %s is not 1, so this process would make a template of its own, not clone the template of a Bazel snapshot: run it on the postgres_dispatch_daemon service (bazel/go/services.bzl)",
+			testdb.BazelTemplateEnv)
+	}
+	if name := PreparedName(t); name != snapshot {
+		t.Fatalf("testpg: this process clones %s, not %s, the template of the Bazel snapshot", name, snapshot)
 	}
 }
 
