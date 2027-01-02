@@ -443,3 +443,31 @@ func TestANearEvenQuestionNamesEachWriteOnce(t *testing.T) {
 		t.Fatalf("asked %q, %v; want %q: two writes whose rows read the same are named once", further(func(string) bool { return false }), err, want)
 	}
 }
+
+func TestAFurtherChangeQuestionNamesASecondWriteOnlyWithAQuarterOfTheFirstsShare(t *testing.T) {
+	t.Parallel()
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: changeIssue, Method: "PATCH", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Change an issue.", Kept: goingapi.KeptFields, Row: "Change"},
+		{Name: postComment, Method: "POST", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Description: "Comment on an issue.", Row: "Comment on"},
+		{Name: reviewIssue, Method: "POST", Pattern: "/api/v2/issues/{key}/reviews", Group: "issues", Description: "Review an issue's change.", Row: "Review"},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		odds map[string]float64
+		want string
+	}{
+		{"a second write of almost no share", map[string]float64{none: 0.2, postComment: 0.2, reviewIssue: 0.004}, "Should I also comment on an issue, or is that all?"},
+		{"a second write of 0.05 beside 0.31", map[string]float64{none: 0.4, postComment: 0.31, reviewIssue: 0.05}, "Should I also comment on an issue, or is that all?"},
+		{"a second write of 0.07 beside 0.38", map[string]float64{none: 0.45, postComment: 0.38, reviewIssue: 0.07}, "Should I also comment on an issue, or is that all?"},
+		{"two writes near each other", map[string]float64{none: 0.4, postComment: 0.2, reviewIssue: 0.15}, "Should I also comment on an issue or review an issue, or is that all?"},
+	} {
+		source := scripted{choices: map[string]string{"route": changeIssue}, odds: map[string]map[string]float64{"change:2": tc.odds}}
+		_, _, further, err := chooseWrites(t.Context(), source, Request{Words: "set DEMO-1 to todo", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, catalogue)
+		if asked := further(func(string) bool { return false }); err != nil || asked != tc.want {
+			t.Errorf("%s: asked %q, %v; want %q: a second write is named only with a quarter of the first's share", tc.name, asked, err, tc.want)
+		}
+	}
+}

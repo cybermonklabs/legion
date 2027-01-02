@@ -19,6 +19,7 @@ const (
 	maxWrites     = 4
 	nothingMargin = 1.5
 	nearEven      = 1.3
+	secondOffer   = 0.25
 	groupFloor    = 0.1
 	groupsWeighed = 3
 	routeFloor    = 0.4
@@ -154,7 +155,10 @@ func (c chooser) nearEven(answer agentloop.Decision, changes []string, held func
 	}
 	ranked := slices.SortedFunc(maps.Keys(fresh), func(a, b string) int { return cmp.Or(cmp.Compare(fresh[b], fresh[a]), strings.Compare(a, b)) })
 	var heads []string
-	for _, name := range ranked[:min(2, len(ranked))] {
+	for at, name := range ranked[:min(2, len(ranked))] {
+		if at == 1 && fresh[name] < secondOffer*fresh[ranked[0]] {
+			break
+		}
 		for _, operation := range c.writes {
 			if head := lowered(rowHead(c.catalogue, operation)); (operation.Name == name || name == documentText && operation.Edits != "") && !slices.Contains(heads, head) {
 				heads = append(heads, head)
