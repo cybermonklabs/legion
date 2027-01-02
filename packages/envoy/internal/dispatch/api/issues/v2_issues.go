@@ -263,11 +263,6 @@ type IssueDecisionsV2Query struct {
 	View           string   `query:"view" enum:"spec-marks"`
 }
 
-type keepDecisionStateInput struct {
-	State      string `json:"state"`
-	TextSHA256 string `json:"text_sha256" required:"true"`
-}
-
 type issueSubscribersV2Query struct {
 	core.SessionListQuery `dispatch:"private"`
 }
@@ -381,45 +376,6 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees.Resolve()
 	routing.WriteJSON(w, http.StatusOK, coverage)
-}
-
-func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
-	if s.AnsweredUnderWriteSchema(w, r, s.putDecisionStateV2) {
-		return
-	}
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	key, blockID := r.PathValue("key"), r.PathValue("block_id")
-	if !s.RequireIssueV2(w, r, key) {
-		return
-	}
-	body := core.V2Body[keepDecisionStateInput](r)
-	if body.TextSHA256 == "" {
-		core.WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
-		return
-	}
-	document, decision, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if refusal := core.ArtifactDeletedError(document); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
-		return
-	}
-	if decision.TextSHA256 != body.TextSHA256 {
-		core.WriteError(w, r, apicode.DecisionChanged,
-			"the decision changed since it was read; read it again and keep what it says now")
-		return
-	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, false)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, keep)
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {

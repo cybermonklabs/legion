@@ -4,6 +4,9 @@ package artifacts_test
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -75,6 +78,65 @@ func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 				t.Fatalf("the decision after the keep = %#v; want it kept and waiting for no review", after)
 			}
 		})
+	}
+}
+
+// TestADecisionTakesNoStateButKept: the one state that an approve-only token may send is the one state that
+// the route takes, so each other body is refused alike for every credential that may approve.
+func TestADecisionTakesNoStateButKept(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
+	rig.Broker.Says("a-sign-in-that-may-approve", apitest.SignInApproveAnswer(rig.Caller.Jkt))
+	apitest.CreateReferenceAPIProject(t, rig.Handler, "STA")
+	issue := apitest.CreateSpecIssue(t, rig.Handler, "STA", "A spec to decide about.\n")
+	uploaded := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": "choices.md", "actor": apitest.SessionActor(), "content": ":::decision{#one-state}\nKeep the one state, for the first reason.\n:::\n",
+	})
+	apitest.RequireAgentWrite(t, "the agent's decision", uploaded, http.StatusCreated)
+	sum := decisionAtBlock(t, testserver.ReadIssueDecisions(t, rig.Handler, issue.Key), "one-state").TextSHA256
+	events := apitest.IssueEventTypes(t, rig.Handler, issue.Key)
+	target := "/api/v2/issues/" + issue.Key + "/decisions/one-state/state"
+	const keys = "no-other-state-"
+	sent := 0
+	for name, token := range map[string]string{
+		"a token that may only approve":       rig.ApproveOnly,
+		"a person's sign-in that may approve": "a-sign-in-that-may-approve",
+		"a person at a browser":               "",
+	} {
+		for _, body := range []map[string]any{
+			{"state": "withdrawn", "text_sha256": sum},
+			{"state": "", "text_sha256": sum},
+			{"state": nil, "text_sha256": sum},
+			{"text_sha256": sum},
+			{"State": "kept", "text_sha256": sum},
+		} {
+			key := keys + strconv.Itoa(sent)
+			sent++
+			var answer *httptest.ResponseRecorder
+			if token == "" {
+				answer = apitest.KeyedRequest(t, rig.Handler, http.MethodPut, target, body, "alice", key)
+			} else {
+				request := rig.Caller.Presenting(t, http.MethodPut, target, token, body)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				answer = rig.Serve(request)
+			}
+			if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusBadRequest || code != "INVALID_INPUT" {
+				t.Errorf("%s sends %v: %d %s, want 400 INVALID_INPUT", name, body, answer.Code, answer.Body.String())
+			}
+		}
+	}
+	if after := decisionAtBlock(t, testserver.ReadIssueDecisions(t, rig.Handler, issue.Key), "one-state"); after.Kept != nil {
+		t.Errorf("the refused bodies left the decision kept: %#v", after.Kept)
+	}
+	if after := apitest.IssueEventTypes(t, rig.Handler, issue.Key); !slices.Equal(after, events) {
+		t.Errorf("the refused bodies moved the issue's events from %v to %v", events, after)
+	}
+	var claimed int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key like $1`, keys+"%").Scan(&claimed); err != nil {
+		t.Fatal(err)
+	}
+	if claimed != 0 {
+		t.Errorf("the refused bodies took %d keys, want none", claimed)
 	}
 }
 
