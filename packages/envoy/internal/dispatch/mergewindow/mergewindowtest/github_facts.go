@@ -248,8 +248,7 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 			from pull_request_heads h where f.repo=$1 and f.number=$2 and f.head_sha=$3
 			and h.repo=f.repo and h.number=f.number and h.head_sha=$3 and h.base_ref=$4 and h.state='open'`,
 			Repo, p.Number, o.Head, o.BaseRef, o)
-		settled := o.Conflict == mergewindow.MergeableConflicting || o.Review == "REVIEW_REQUIRED" ||
-			o.Review == "CHANGES_REQUESTED" || o.Rules.Ref != "main"
+		settled := o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED" || o.Rules.Ref != "main"
 		complete = complete && tag.RowsAffected() == 1 && o.Base != "" && o.Review != "" && o.Conflict != "" &&
 			(settled || o.HeadChecks != nil && (o.Conflict != mergewindow.MergeableYes || o.MergeChecks != nil))
 	}
