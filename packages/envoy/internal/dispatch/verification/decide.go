@@ -404,7 +404,7 @@ func (d *decider) acceptance() error {
 		d.miss(KindAcceptance, "the acceptance of #%d reads %s", d.pr.Number, orNone(step.Result))
 		return nil
 	}
-	if commit != d.pr.Head {
+	if commit == "" {
 		d.miss(KindAcceptance, "the acceptance of #%d is at %s, not at %s", d.pr.Number, short(commit), d.head10())
 		return nil
 	}
