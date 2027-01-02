@@ -67,7 +67,7 @@ func (read ListedNativeStepRead) picked(ctx context.Context, q store.Queryer, ch
 		       a.plan_id, a.plan_version, a.task, p.started_at, coalesce(a.fix_check, ''),
 		       p.launch, l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at,
 		       coalesce(r.id::text, ''), coalesce(r.handoff_id::text, ''), coalesce(r.commit_id, ''),
-		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, '')
+		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.state, ''), coalesce(r.task_decision, '')
 		from picked p
 		cross join lateral (
 			select a.task_id, a.task_key, a.plan_id, a.plan_version, a.task, a.fix_check
@@ -80,7 +80,7 @@ func (read ListedNativeStepRead) picked(ctx context.Context, q store.Queryer, ch
 			limit 1
 		) l
 		left join lateral (
-			select r.id, r.handoff_id, r.commit_id, r.result_pull_request, r.rating, r.rating_reason, r.task_decision
+			select r.id, r.handoff_id, r.commit_id, r.result_pull_request, r.rating, r.rating_reason, r.state, r.task_decision
 			from workflow_run_reports r where r.issue_key = p.issue and r.run_id = p.id and r.launch = p.launch
 				and r.state in ('accepted', 'applied')
 			limit 1
@@ -104,7 +104,8 @@ func (read ListedNativeStepRead) picked(ctx context.Context, q store.Queryer, ch
 		if err := rows.Scan(&issue, &attempt.ID, &attempt.Task, &attempt.TaskKey,
 			&attempt.PlanID, &attempt.PlanVersion, &stored, &attempt.StartedAt, &attempt.FixCheck,
 			&launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt,
-			&receipt.ID, &receipt.HandoffID, &receipt.Commit, &receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &decision); err != nil {
+			&receipt.ID, &receipt.HandoffID, &receipt.Commit, &receipt.PullRequest, &receipt.Rating, &receipt.RatingReason,
+			&receipt.Status, &decision); err != nil {
 			return nil, nil, fmt.Errorf("read the picked native steps of the listed issues: %w", err)
 		}
 		if receipt.ID != "" {
@@ -113,6 +114,7 @@ func (read ListedNativeStepRead) picked(ctx context.Context, q store.Queryer, ch
 			receipts[receipt.ID] = nativeStepReceipt{issue, attempt.ID}
 		}
 		attempt.Definition = report.AttemptPlanTask(stored.PlanTask)
+		attempt.Decision = decision
 		launch.RoleType = stored.LaunchRoleTypes[launch.Number]
 		attempt.Launches = []AttemptLaunch{launch}
 		w := workflows[issue]
@@ -120,8 +122,8 @@ func (read ListedNativeStepRead) picked(ctx context.Context, q store.Queryer, ch
 			w = &TaskWorkflow{TaskWorkflow: report.TaskWorkflow{Issue: issue}, byAttempt: map[string]taskAttemptState{}}
 			workflows[issue] = w
 		}
+		w.byAttempt[attempt.ID] = taskAttemptState{index: len(w.Attempts), decision: decision}
 		w.Attempts = append(w.Attempts, attempt)
-		w.byAttempt[attempt.ID] = taskAttemptState{decision: decision}
 		if newest := read.plans[issue].newest; newest != nil && newest.Plan.TaskForm() {
 			task := listedNativeTask{issue, attempt.Task}
 			cursors[task] = listedNativeCursor{task, *attempt.StartedAt, attempt.ID}
@@ -132,6 +134,9 @@ func (read ListedNativeStepRead) picked(ctx context.Context, q store.Queryer, ch
 	}
 	accepted, err := readListedNativeStepReportTimes(ctx, q, receipts)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := readConvertedRetroRatings(ctx, q, workflows, accepted); err != nil {
 		return nil, nil, err
 	}
 	for issue, w := range workflows {

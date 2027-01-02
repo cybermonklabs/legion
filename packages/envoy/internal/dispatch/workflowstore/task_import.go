@@ -328,6 +328,12 @@ func convertedRetroImport(importID string, attempt TaskImportAttempt) bool {
 }
 
 func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer string, plan *Plan, attempts []TaskImportAttempt, retro TaskImportAttempt, reported *report.Receipt, old, importing bool) (generatedTask, *TaskImportAttempt, error) {
+	return importedRetroSourceFrom(func(id string) (ReportRun, error) {
+		return ReadReportRun(ctx, q, issue, id)
+	}, writer, plan, attempts, retro, reported, old, importing)
+}
+
+func importedRetroSourceFrom(readRun func(string) (ReportRun, error), writer string, plan *Plan, attempts []TaskImportAttempt, retro TaskImportAttempt, reported *report.Receipt, old, importing bool) (generatedTask, *TaskImportAttempt, error) {
 	var duty generatedTask
 	var sourceID string
 	if old {
@@ -349,7 +355,7 @@ func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer str
 		retro.Result || retro.LegacyReviewID != 0 || retro.PreparedPlacement != nil {
 		return duty, nil, nil
 	}
-	run, err := ReadReportRun(ctx, q, issue, retro.ID)
+	run, err := readRun(retro.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return duty, nil, nil
 	}
@@ -391,7 +397,7 @@ func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer str
 		if task == nil || task.ChildIssue != "" || !plan.SeparatelyMerges(*task) || !old && task.TaskKey() != duty.serves {
 			continue
 		}
-		work, err := ReadReportRun(ctx, q, issue, candidate.ID)
+		work, err := readRun(candidate.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -443,7 +449,7 @@ type retainedRetroDuty struct {
 
 func (w *TaskWorkflow) readRetainedConvertedRetros(ctx context.Context, q store.Queryer) error {
 	if !slices.ContainsFunc(w.Attempts, func(a TaskAttempt) bool {
-		return w.byAttempt[a.ID].imported && a.Definition.Role == generatedRetro && strings.HasPrefix(a.Task, "converted-")
+		return w.byAttempt[a.ID].imported && convertedRetroCandidate(&a)
 	}) {
 		return nil
 	}
