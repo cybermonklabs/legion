@@ -347,6 +347,16 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCal
 	if err != nil {
 		return nil, err
 	}
+	var personal *verifiedCloseCheckRead
+	if call.PersonalDone && edit == nil && read != nil && read.OnlyMissingProductionResults {
+		personal, err = s.readPersonalDone(checkkit.WithGitHubFacts(ctx, read.Facts), call.Key)
+		if err != nil {
+			return nil, err
+		}
+		if personal != nil {
+			read.Refusal = nil
+		}
+	}
 	call.CloseRead = read
 	if read != nil && read.Refusal == nil {
 		if err := s.SettleIssueBeforeClose(call.Outliving, call.Key); err != nil {
@@ -354,7 +364,7 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCal
 		}
 		s.Hooks.AfterCloseSettlementForAPI(ctx, call.Key)
 	}
-	return nil, nil
+	return personal, nil
 }
 
 func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *core.IssueWriteCall) (*verifiedCloseCheckRead, error) {
@@ -385,7 +395,11 @@ func (s *Server) writeIssueTransaction(
 			return err
 		}
 		if verifiedRead != nil {
-			err = lockCloseDeploys(ctx, tx, verifiedRead.comparisons.Deploys)
+			if call.CloseRead != nil {
+				err = lockCloseDeploys(ctx, tx, call.CloseRead.Comparisons.Deploys, verifiedRead.comparisons.Deploys)
+			} else {
+				err = lockCloseDeploys(ctx, tx, verifiedRead.comparisons.Deploys)
+			}
 		} else {
 			err = LockCloseReads(ctx, tx, call.CloseRead)
 		}
@@ -958,6 +972,11 @@ func (w *issueWrite) decide(ctx context.Context) (*IssueWriteResult, error) {
 	)
 	if err != nil {
 		return nil, err
+	}
+	if w.decided.closing && w.opened.verified != nil && w.opened.verified.personal != nil {
+		if err := w.server.judgePersonalDone(ctx, tx, before, w.opened.verified); err != nil {
+			return nil, err
+		}
 	}
 	if err := w.scope.judgeParentStatus(ctx, tx, plan, call.Writer.CallerProject); err != nil {
 		return nil, err

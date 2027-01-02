@@ -823,6 +823,12 @@ on the issue resumes verification, and so does the controller's `todo` on a chil
 other status of the workflow leaves verification paused.
 A session with a claim in the tree can change the Dispatch status within the workflow while
 verification stays paused.
+
+A signed-in person can use **Close issue** when an already-delivered issue is waiting only for results on the current production build.
+That build must contain the deliveries that each check covers, and each missing check must have passed on the immediately preceding production build.
+An absent prior pass, a failed check, or any other close blocker still keeps the issue open.
+This records an ordinary close, not a verified close or a new check result.
+
 The daemon also asks Dispatch for verified close when the architect calls `close_root` on a root or a child.
 The operation queues the close request.
 Dispatch checks delivery, results, defects and asks, and refuses `CLOSE_CHILD_OPEN` while any issue

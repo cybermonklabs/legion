@@ -260,6 +260,11 @@ func (s *Server) readCloseChecksUnderSchema(
 	}
 	read.Comparisons = closeCheckComparisonsOf(reader, results.Checks)
 	read.Refusal = closeChecksRefusal(key, results)
+	if read.Refusal != nil && read.Inputs.ApprovedVersion != 0 {
+		read.OnlyMissingProductionResults = !slices.ContainsFunc(results.Checks, func(check displaymodel.CheckBlock) bool {
+			return check.PassStands.Answer != model.PassStandsYes && !checkkit.MissingProductionResult(check)
+		})
+	}
 	return read, nil
 }
 

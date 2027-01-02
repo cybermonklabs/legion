@@ -138,6 +138,108 @@ func TestReceiptsAndThePointerAreAdmittedByOneSwitch(t *testing.T) {
 	wantCurrent("after the switch, with a later tie as the greatest (deployed_at, id),", stored.Deploy.ID)
 }
 
+func TestThePrecedingDeployNeedsAnOrderedProductionBuild(t *testing.T) {
+	t.Parallel()
+	t.Run("a legacy deployment stays the predecessor of the first receipt", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		broker := events.NewBroker()
+		first, created, err := RecordDeploy(ctx, pool, broker, routeDeploy("renderer", 1))
+		if err != nil || !created {
+			t.Fatalf("record the legacy deployment before a project names its repository: %v, %v", created, err)
+		}
+		admitReceipts(t, ctx, pool)
+		second, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 2), receiptOfRun("second", 1))
+		if err != nil || second.Outcome != OrderCurrent {
+			t.Fatalf("record the first receipt: %s, %v", second.Outcome, err)
+		}
+		if prior, err := PreviousProductionDeploy(ctx, pool, second.Deploy); err != nil || prior.ID != first.ID {
+			t.Fatalf("the first receipt returned preceding deploy %d, %v; want legacy row %d", prior.ID, err, first.ID)
+		}
+	})
+	t.Run("adopting an older row cannot hide a legacy predecessor", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		broker := events.NewBroker()
+		first := routeDeploy("renderer", 1)
+		older, _, err := RecordDeploy(ctx, pool, broker, first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("renderer", 2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		admitReceipts(t, ctx, pool)
+		proof := receiptOfRun("first", 1)
+		proof.Adopts = &older.ID
+		adopted, err := RecordReceiptDeploy(ctx, pool, broker, first, proof)
+		if err != nil || adopted.Outcome != OrderUnresolved {
+			t.Fatalf("adopt an older legacy deployment: %s, %v", adopted.Outcome, err)
+		}
+		third, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 3), receiptOfRun("third", 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prior, err := PreviousProductionDeploy(ctx, pool, third.Deploy); err != nil || prior.ID != second.ID {
+			t.Fatalf("adoption returned preceding deploy %d, %v; want legacy row %d", prior.ID, err, second.ID)
+		}
+	})
+	t.Run("an unproved observation intervenes until a receipt identifies its Apply", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		broker := events.NewBroker()
+		admitReceipts(t, ctx, pool)
+		if _, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 1), receiptOfRun("first", 1)); err != nil {
+			t.Fatal(err)
+		}
+		second := routeDeploy("renderer", 2)
+		history, created, err := RecordDeploy(ctx, pool, broker, second)
+		if err != nil || !created || history.OrderOutcome != string(OrderUnresolved) {
+			t.Fatalf("record an unproved deployment: %v, %s, %v", created, history.OrderOutcome, err)
+		}
+		third, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 3), receiptOfRun("third", 1))
+		if err != nil || third.Outcome != OrderCurrent {
+			t.Fatalf("record the new current deployment: %s, %v", third.Outcome, err)
+		}
+		if prior, err := PreviousProductionDeploy(ctx, pool, third.Deploy); err != nil || prior.ID != 0 {
+			t.Fatalf("an unproved observation returned preceding deploy %d, %v; want no proved predecessor", prior.ID, err)
+		}
+		proof := receiptOfRun("second", 1)
+		proof.Adopts = &history.ID
+		adopted, err := RecordReceiptDeploy(ctx, pool, broker, second, proof)
+		if err != nil || adopted.Outcome != OrderSuperseded {
+			t.Fatalf("record the late Apply of the preceding build: %s, %v", adopted.Outcome, err)
+		}
+		if prior, err := PreviousProductionDeploy(ctx, pool, third.Deploy); err != nil || prior.ID != history.ID {
+			t.Fatalf("late Apply returned preceding deploy %d, %v; want %d", prior.ID, err, history.ID)
+		}
+	})
+	t.Run("two same-clock deploys of the same commit do not identify the previous build", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		broker := events.NewBroker()
+		admitReceipts(t, ctx, pool)
+		first := routeDeploy("renderer", 1)
+		if _, err := RecordReceiptDeploy(ctx, pool, broker, first, receiptOfRun("first", 1)); err != nil {
+			t.Fatal(err)
+		}
+		tied := first
+		tied.ConfigFingerprint = new("a different deployment configuration")
+		ambiguous, err := RecordReceiptDeploy(ctx, pool, broker, tied, receiptOfRun("tied", 1))
+		if err != nil || ambiguous.Outcome != OrderSameClock {
+			t.Fatalf("record the same-clock deployment: %s, %v", ambiguous.Outcome, err)
+		}
+		third, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 3), receiptOfRun("third", 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prior, err := PreviousProductionDeploy(ctx, pool, third.Deploy); err != nil || prior.ID != 0 {
+			t.Fatalf("an ambiguous comparison returned preceding deploy %d, %v; want none", prior.ID, err)
+		}
+	})
+}
+
 // TestAnOldServersWriteIsReconciledBeforeTheSwitch is the contract's planted old-server write: a
 // row written the way the release before this one writes one leaves the pointer behind, the switch
 // refuses while that is so, and the reconcile corrects it under the writers' locks.
