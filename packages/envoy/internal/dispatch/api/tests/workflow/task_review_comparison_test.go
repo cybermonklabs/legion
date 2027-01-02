@@ -206,7 +206,8 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 				t.Fatal("a launch without signed proof queried the provider or the comparison worker")
 			}
 			observe := signedPullConsumer(t, f, false, base)
-			observe(repo, number, repositoryID, mergewindowtest.PullRequestID(number), time.Now().UTC().Truncate(time.Second).Add(time.Second),
+			openedAt := time.Now().UTC().Truncate(time.Second).Add(time.Second)
+			observe(repo, number, repositoryID, mergewindowtest.PullRequestID(number), openedAt,
 				"opened", "Dispatch: "+f.Issue.Key, func(fields map[string]any) {
 					fields["sha"], fields["ref"] = head, "review-evidence"
 				})
@@ -253,12 +254,25 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 					where repo=$1 and number=$2`, repo, number, moved); err != nil {
 					t.Fatal(err)
 				}
-				apitest.WantStatus(t, "refuse while the exact pull head has an uncommitted update",
-					f.Call(t, http.MethodPut, path, f.Daemon, input), http.StatusConflict)
+				apitest.RequireRefused(t, f.Call(t, http.MethodPut, path, f.Daemon, input),
+					http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 				var launches int
 				if err := f.Database.Pool.QueryRow(ctx, `select count(*) from workflow_run_launches
 					where issue_key=$1 and run_id=$2`, f.Issue.Key, attempt).Scan(&launches); err != nil || launches != 0 || githubReads.Load() != 1 {
 					t.Fatalf("locked reviewer launch: rows=%d, provider reads=%d, error=%v", launches, githubReads.Load(), err)
+				}
+				if err := writer.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				observe(repo, number, repositoryID, mergewindowtest.PullRequestID(number), openedAt.Add(time.Second),
+					"synchronize", "Dispatch: "+f.Issue.Key, func(fields map[string]any) {
+						fields["sha"], fields["ref"] = moved, "review-evidence"
+					})
+				input.ReadinessRevision = f.LaunchRevision(t, attempt)
+				apitest.RequireRefused(t, f.Call(t, http.MethodPut, path, f.Daemon, input), http.StatusConflict, "RUN_REPORT_CONFLICT")
+				if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_launches
+					where issue_key = $1 and run_id = $2`, f.Issue.Key, attempt); got != 0 {
+					t.Fatalf("the signed head change left %d launches for the stale request, want zero", got)
 				}
 				return
 			}

@@ -229,7 +229,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 }
 
 func assignedReviewPull(attempt *workflowstore.TaskAttempt, opening *report.ResultPullRequest) bool {
-	return opening == nil && attempt.PreparedPlacement == nil && attempt.Definition.PullRequest > 0
+	return opening == nil && attempt.Definition.PullRequest > 0
 }
 
 func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, workflow *workflowstore.TaskWorkflow,

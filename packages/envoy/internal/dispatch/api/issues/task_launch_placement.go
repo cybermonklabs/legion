@@ -161,14 +161,16 @@ func assignedTaskPullIdentity(ctx context.Context, tx pgx.Tx, issue, project str
 	if err != nil {
 		return workflowstore.ReportPullIdentity{}, err
 	}
-	if repositoryID > 0 {
-		identity, _, err := workflowstore.ReadReportPullIdentityInRepository(ctx, tx, issue, pull.Repository, pull.Number, repositoryID, true)
-		if errors.Is(err, workflowstore.ErrReportPullObservationsDisagree) {
-			return identity, conflictingReportPull(&pull, "Dispatch holds observations of the assigned pull request with different IDs")
-		}
-		if err != nil || identity.Known() {
-			return identity, err
-		}
+	if repositoryID == 0 {
+		return workflowstore.ReportPullIdentity{}, core.Errorf(apicode.RunReportPullIdentityUnavailable,
+			"Dispatch has no recorded project repository ID for %s while confirming pull #%d. Retry after Dispatch records the repository identity.", pull.Repository, pull.Number)
+	}
+	identity, _, err := workflowstore.ReadReportPullIdentityInRepository(ctx, tx, issue, pull.Repository, pull.Number, repositoryID, true)
+	if errors.Is(err, workflowstore.ErrReportPullObservationsDisagree) {
+		return identity, conflictingReportPull(&pull, "Dispatch holds observations of the assigned pull request with different IDs")
+	}
+	if err != nil || identity.Known() {
+		return identity, err
 	}
 	return workflowstore.ReportPullIdentity{}, unconfirmedLaunchPull(pull, "Dispatch has not recorded the assigned pull in the project's repository")
 }
@@ -183,7 +185,8 @@ func unconfirmedAssignedTaskPull(ctx context.Context, tx pgx.Tx, issue string, p
 			return err
 		}
 	}
-	return unconfirmedLaunchPull(pull, "Dispatch has not recorded a signed event for the assigned pull's current head and base")
+	return core.Errorf(apicode.RunReportPullIdentityUnavailable,
+		"Dispatch needs a signed GitHub event for the current head and base of %s#%d. If none arrives, edit the pull request on GitHub and retry after Dispatch receives the event.", pull.Repository, pull.Number)
 }
 
 func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
@@ -248,7 +251,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if !assigned.MatchesIdentity(prepared.RepositoryID, prepared.PullID) {
 			return nil, preparedPullRefusal(prepared.PullRequest, "the assigned pull identity differs from the prepared placement")
 		}
-		return preparedTaskLaunchPlacement(workflow.Issue, a, input, pullHead, boundLegacyOpening, sameBinding)
+		return preparedTaskLaunchPlacement(ctx, tx, workflow.Issue, a, input, pullHead, boundLegacyOpening, sameBinding)
 	}
 	if boundLegacyOpening != nil {
 		assigned = boundLegacyOpening
@@ -259,7 +262,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	requiresSignedAssignment := plannedPull && mayTakeNewTaskPlace(a, turn)
 	if plannedPull && a.BoundPull != nil {
 		assigned.RepositoryID, assigned.PullID = a.BoundPull.RepositoryID, a.BoundPull.PullID
-	} else if plannedPull {
+	} else if plannedPull || !production && opening == nil && assigned != nil && mayTakeNewTaskPlace(a, turn) {
 		identity, err := workflowstore.TaskBoundPullIdentity(ctx, tx, workflow.Issue, a.TaskKey, assigned.Repository, assigned.Number)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
@@ -346,16 +349,18 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if !launchRepositoryMatches(requested, assigned.Repository, currentRepository, replayRepository) {
 			return nil, core.ErrReportStale
 		}
-		// Older daemons require an exact confirmation to keep the requested name.
-		if plannedPull && a.BoundPull != nil && input.Revision != "" &&
+		keepFormerName := plannedPull && a.BoundPull != nil && input.Revision != ""
+		if (mayTakeNewTaskPlace(a, turn) || keepFormerName) &&
 			strings.EqualFold(requested, assigned.Repository) && !strings.EqualFold(requested, currentRepository) {
-			if input.Revision != currentHead || assigned.RepositoryID <= 0 || assigned.PullID <= 0 {
+			if keepFormerName && input.Revision != currentHead || assigned.RepositoryID <= 0 || assigned.PullID <= 0 {
 				return nil, core.ErrReportStale
 			}
 			if err := requireFormerTaskPullName(ctx, tx, *assigned); err != nil {
 				return nil, err
 			}
-			placementRepository = requested
+			if keepFormerName {
+				placementRepository = requested
+			}
 		}
 	}
 	reviewInputs := report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type) &&
@@ -473,7 +478,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 // requireFormerTaskPullName permits a renamed pull's previous name until the
 // provider records a replacement there, even on a different pull number.
 func requireFormerTaskPullName(ctx context.Context, tx pgx.Tx, pull report.ResultPullRequest) error {
-	if err := lockTaskPullHead(ctx, tx, pull.Repository, pull.Number); err != nil {
+	if err := lockTaskLaunchPullHead(ctx, tx, pull.Repository, pull.Number); err != nil {
 		return err
 	}
 	var replaced bool
@@ -497,7 +502,7 @@ func requireFormerTaskPullName(ctx context.Context, tx pgx.Tx, pull report.Resul
 		return err
 	}
 	if replaced {
-		return core.ErrReportStale
+		return conflictingReportPull(&pull, "the requested repository name now identifies a different repository or pull request")
 	}
 	return nil
 }
@@ -507,8 +512,8 @@ func launchRepositoryMatches(requested, assigned, current, saved string) bool {
 		strings.EqualFold(requested, current) || strings.EqualFold(requested, saved)
 }
 
-func preparedTaskLaunchPlacement(issue string, attempt *workflowstore.TaskAttempt, input report.Binding,
-	pullHead taskPullHeadReader, boundOpening *report.ResultPullRequest, replay bool) (*report.Placement, error) {
+func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, attempt *workflowstore.TaskAttempt,
+	input report.Binding, pullHead taskPullHeadReader, boundOpening *report.ResultPullRequest, replay bool) (*report.Placement, error) {
 	prepared := attempt.PreparedPlacement
 	placement := prepared
 	latest := attempt.LatestLaunch()
@@ -534,9 +539,46 @@ func preparedTaskLaunchPlacement(issue string, attempt *workflowstore.TaskAttemp
 		}
 		placement = latest.Placement
 	}
-	current, err := pullHead(report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest})
+	subject := report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest}
+	current, err := pullHead(subject)
 	if err != nil {
 		return nil, err
+	}
+	imported := report.ResultPullRequest{RepositoryID: prepared.RepositoryID, PullID: prepared.PullID}
+	if latest == nil {
+		switch {
+		case current.Identified() && !current.Ambiguous && imported.MatchesIdentity(current.RepositoryID, current.PullRequestID):
+			subject.RepositoryID, subject.PullID = current.RepositoryID, current.PullRequestID
+		case current.Repository == "":
+			subject.RepositoryID, subject.PullID = prepared.RepositoryID, prepared.PullID
+			switch {
+			case boundOpening != nil:
+				subject.RepositoryID, subject.PullID = boundOpening.RepositoryID, boundOpening.PullID
+			case subject.RepositoryID == 0 && subject.PullID > 0:
+				subject.RepositoryID, err = workflowstore.ReadRepositoryIDByPullID(ctx, tx, subject.Number, subject.PullID)
+			case subject.RepositoryID > 0 && subject.PullID == 0:
+				var identity workflowstore.ReportPullIdentity
+				identity, _, err = workflowstore.ReadReportPullIdentityInRepository(ctx, tx, issue, subject.Repository, subject.Number, subject.RepositoryID, true)
+				subject.PullID = identity.PullID
+			}
+			if errors.Is(err, workflowstore.ErrReportPullObservationsDisagree) {
+				return nil, preparedPullRefusal(placement.PullRequest, "Dispatch holds conflicting observations of the pull identity")
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if subject.RepositoryID > 0 && subject.PullID > 0 {
+			current, err = pullHead(subject)
+			if err != nil {
+				return nil, err
+			}
+			if current.Repository != "" && !strings.EqualFold(current.Repository, subject.Repository) {
+				if err := requireFormerTaskPullName(ctx, tx, subject); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	proved := current.InRepository != nil && *current.InRepository
 	legacyExact := current.LegacyOwnRepositoryObservation && current.Identified() &&
@@ -547,7 +589,7 @@ func preparedTaskLaunchPlacement(issue string, attempt *workflowstore.TaskAttemp
 		switch {
 		case current.Ambiguous:
 			return nil, preparedPullRefusal(placement.PullRequest, "Dispatch holds conflicting observations of the pull identity")
-		case !current.AttributionComplete || current.Issue != issue || !strings.EqualFold(current.Repository, placement.Repository):
+		case !current.AttributionComplete || current.Issue != issue:
 			return nil, preparedPullRefusal(placement.PullRequest, "the current observation does not attribute the pull to this issue and repository")
 		case current.State != "open":
 			return nil, preparedPullRefusal(placement.PullRequest, "the pull is no longer open")
@@ -556,17 +598,21 @@ func preparedTaskLaunchPlacement(issue string, attempt *workflowstore.TaskAttemp
 		case current.RepositoryID != 0 && placement.RepositoryID != 0 && placement.RepositoryID != current.RepositoryID,
 			current.PullRequestID != 0 && placement.PullID != 0 && placement.PullID != current.PullRequestID:
 			return nil, preparedPullRefusal(placement.PullRequest, "the recorded pull identity differs from the prepared placement")
-		case !(report.ResultPullRequest{RepositoryID: prepared.RepositoryID, PullID: prepared.PullID}).MatchesIdentity(current.RepositoryID, current.PullRequestID):
+		case !imported.MatchesIdentity(current.RepositoryID, current.PullRequestID):
 			return nil, preparedPullRefusal(placement.PullRequest, "the observed pull identity is incomplete")
 		case !proved && !replaysUnread:
 			return nil, preparedPullRefusal(placement.PullRequest, "Dispatch lacks current own-repository proof")
 		}
 	}
-	if boundOpening != nil {
-		if current.Repository == "" || !boundOpening.MatchesIdentity(current.RepositoryID, current.PullRequestID) {
-			return nil, preparedPullRefusal(placement.PullRequest, "Dispatch cannot confirm the original pull identity")
+	if boundOpening != nil && (current.Repository == "" && latest != nil ||
+		current.Repository != "" && !boundOpening.MatchesIdentity(current.RepositoryID, current.PullRequestID)) {
+		return nil, preparedPullRefusal(placement.PullRequest, "Dispatch cannot confirm the original pull identity")
+	}
+	if latest == nil {
+		if !current.SignedLaunchObservation {
+			return nil, unconfirmedAssignedTaskPull(ctx, tx, issue, subject, current)
 		}
-		if latest == nil {
+		if boundOpening != nil {
 			confirmed := *placement
 			confirmed.RepositoryID, confirmed.PullID = boundOpening.RepositoryID, boundOpening.PullID
 			return &confirmed, nil

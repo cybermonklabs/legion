@@ -1,3 +1,9 @@
 kind: Fixed
-body: A task assigned an existing pull request waits for a signed event for the current head and base, even when Dispatch has a cached answer from GitHub. A pull from an earlier repository with the same name cannot supply the placement. Dispatch saves and reuses the confirmed repository ID, pull request ID and head.
+body: >-
+  Dispatch requires a signed GitHub event for the current head and base before saving a new placement
+  for an explicitly assigned checking or implementation task, or confirming an imported prepared placement.
+  Repository renames preserve the pull identity. Requests using a reused former name are refused.
+  Launch confirmation can retry while a pull update is in progress.
+  Dispatch can recover signed evidence from retained webhook notifications during rollout.
+  If the matching notification has expired, update the pull on GitHub and retry after Dispatch receives the event.
 time: 2027-01-02T03:41:43Z

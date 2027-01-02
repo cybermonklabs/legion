@@ -98,9 +98,23 @@ func TestAssignedReviewsBindTheirOwnPullsAfterTheIssuePullMerges(t *testing.T) {
 	var tasks []map[string]any
 	for _, review := range assigned {
 		_, pullID := apitest.TestPullIDs(repo, review.number)
-		observe(repo, review.number, repositoryID, pullID, at.Add(2*time.Second), "opened", body, func(head map[string]any) {
-			head["sha"] = review.head
-		})
+		if review.task == "first-review" {
+			cachedAt := at.Add(2 * time.Second)
+			if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, nil, delivery.PullRequestHead{
+				Repo: repo, Number: review.number, HeadSHA: review.head, HeadRef: "task-branch",
+				PullRepositoryID: repositoryID, PullRequestID: pullID, BaseRef: "main", State: "open",
+				IssueKey: &rig.Issue.Key, AttributionComplete: true, AttributionSource: "body",
+				VerifiedHeadRepository: repo, EventAt: &cachedAt, CheckedAt: &cachedAt,
+				URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, review.number),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			rig.ServeTaskPullIdentity(repo, review.number)
+		} else {
+			observe(repo, review.number, repositoryID, pullID, at.Add(2*time.Second), "opened", body, func(head map[string]any) {
+				head["sha"] = review.head
+			})
+		}
 		tasks = append(tasks, map[string]any{"id": review.task, "role": "reviewer", "merges": false,
 			"repository": repo, "pull_request": review.number})
 	}
@@ -115,9 +129,23 @@ func TestAssignedReviewsBindTheirOwnPullsAfterTheIssuePullMerges(t *testing.T) {
 			TeamRun: team, BindingID: uuid.NewString(), Session: rig.Worker(t, "session-"+task).Token,
 			ReadinessRevision: rig.LaunchRevision(t, attempt),
 		}
-		result := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm "+task+" without checkout hints",
-			rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, binding), http.StatusOK))
+		ask := func() *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, binding)
+		}
 		_, pullID := apitest.TestPullIDs(repo, number)
+		if task == "first-review" {
+			apitest.RequireRefused(t, ask(), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+			if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2`,
+				rig.Issue.Key, attempt); count != 0 {
+				t.Fatalf("review with only a provider observation saved %d launches, want none", count)
+			}
+			observe(repo, number, repositoryID, pullID, at.Add(3*time.Second), "synchronize", body, func(fields map[string]any) {
+				fields["sha"] = head
+			})
+			binding.ReadinessRevision = rig.LaunchRevision(t, attempt)
+		}
+		result := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm "+task+" without checkout hints", ask(), http.StatusOK))
 		want := report.Placement{Workspace: "issue", PlaceKey: rig.Issue.Key, Repository: repo, PullRequest: number,
 			Revision: head, RepositoryID: repositoryID, PullID: pullID}
 		var saved report.Placement
@@ -148,6 +176,7 @@ func TestExistingPullLaunchRequiresItsSignedObservation(t *testing.T) {
 		eventFirst       bool
 		noReader         bool
 		renamed          bool
+		reusedFormerName bool
 	}{
 		{name: "provider_only"},
 		{name: "provider_only_with_merge_window", withMergeWindow: true},
@@ -156,6 +185,7 @@ func TestExistingPullLaunchRequiresItsSignedObservation(t *testing.T) {
 		{name: "cached_plan_head_with_merge_window", withMergeWindow: true, cachedHead: true},
 		{name: "event_before_assignment", eventFirst: true},
 		{name: "event_under_new_name", renamed: true},
+		{name: "former_name_reused_after_rename", renamed: true, reusedFormerName: true},
 		{name: "without_window_or_reader", noReader: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -337,6 +367,12 @@ func TestExistingPullLaunchRequiresItsSignedObservation(t *testing.T) {
 			}
 			want := report.Placement{Workspace: "issue", PlaceKey: rig.Issue.Key, Repository: eventRepo, PullRequest: number,
 				Revision: head, RepositoryID: repositoryID, PullID: pullID}
+			if tc.reusedFormerName {
+				observe(repo, number, repositoryID+1, pullID+1, at.Add(4*time.Second), "opened", "The repository name has been reused.")
+				checkSignedPullHead(t, rig, repo, number, repositoryID+1, pullID+1, "open", "", true, false)
+				requestLaunch("using a former repository name after its reuse", http.StatusConflict, false)
+				binding.Repository = eventRepo
+			}
 			if got := requestLaunch("after the matching event was committed", http.StatusOK, false); got == nil || *got != want {
 				t.Fatalf("prepared launch = %+v, want %+v", got, want)
 			}

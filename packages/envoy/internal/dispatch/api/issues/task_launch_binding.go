@@ -221,31 +221,49 @@ func readLockedTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, n
 
 func readLockedTaskPullHeadForPull(ctx context.Context, tx pgx.Tx, pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
 	if pull.RepositoryID == 0 && pull.PullID == 0 {
-		return readLockedTaskPullHead(ctx, tx, pull.Repository, pull.Number)
+		if err := lockTaskLaunchPullHead(ctx, tx, pull.Repository, pull.Number); err != nil {
+			return workflowstore.TaskPullHead{}, err
+		}
+		return workflowstore.ReadTaskPullHead(ctx, tx, pull.Repository, pull.Number)
 	}
 	found, err := workflowstore.ReadTaskPullHeadForPull(ctx, tx, pull)
 	if err != nil || found.Repository == "" {
 		return found, err
 	}
-	if err := lockTaskPullHead(ctx, tx, found.Repository, pull.Number); err != nil {
+	if err := lockTaskLaunchPullHead(ctx, tx, found.Repository, pull.Number); err != nil {
 		return workflowstore.TaskPullHead{}, err
 	}
 	current, err := workflowstore.ReadTaskPullHeadForPull(ctx, tx, pull)
-	if err == nil && !strings.EqualFold(current.Repository, found.Repository) {
-		return workflowstore.TaskPullHead{}, core.ErrReportStale
+	if err == nil && current.Repository != "" && !strings.EqualFold(current.Repository, found.Repository) {
+		return workflowstore.TaskPullHead{}, taskLaunchPullLockUnavailable()
 	}
 	return current, err
 }
 
 func lockTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, number int) error {
+	locked, err := tryLockTaskPullHead(ctx, tx, repository, number)
+	if err == nil && !locked {
+		return core.ErrReportStale
+	}
+	return err
+}
+
+func lockTaskLaunchPullHead(ctx context.Context, tx pgx.Tx, repository string, number int) error {
+	locked, err := tryLockTaskPullHead(ctx, tx, repository, number)
+	if err == nil && !locked {
+		return taskLaunchPullLockUnavailable()
+	}
+	return err
+}
+
+func taskLaunchPullLockUnavailable() error {
+	return core.Errorf(apicode.RunReportPullIdentityUnavailable,
+		"Dispatch could not lock the current pull request observation. Confirm the launch again.")
+}
+
+func tryLockTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, number int) (bool, error) {
 	var locked bool
 	err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared(`+store.PullRequestHeadLockKey+`)
 		from (values ($2::bigint)) pr(number)`, repository, number).Scan(&locked)
-	if err != nil {
-		return err
-	}
-	if !locked {
-		return core.ErrReportStale
-	}
-	return nil
+	return locked, err
 }

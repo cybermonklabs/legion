@@ -73,7 +73,7 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 				if err := delivery.UpsertPullRequestHead(ctx, pool, nil, delivery.PullRequestHead{
 					Repo: repo, Number: number, HeadSHA: head, HeadRef: branch, BaseRef: "main", State: "open",
 					PullRepositoryID: originalRepoID, PullRequestID: pullID, PullRequestAuthor: author,
-					EventAt: &at, CheckedAt: &checkedAt, VerifiedHeadRepository: repo,
+					EventAt: &at, CheckedAt: &checkedAt, VerifiedHeadRepository: repo, FromEvent: pullID == originalPullID,
 					IssueKey: &issue.Key, AttributionSource: "branch", AttributionComplete: true,
 					URL: "https://github.com/acme/widgets/pull/73",
 				}); err != nil {

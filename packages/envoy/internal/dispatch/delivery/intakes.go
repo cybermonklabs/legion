@@ -158,7 +158,7 @@ func startPullIntakeAndRecordWatch(ctx context.Context, tuning *intakeTuning, de
 	}
 	var running sync.WaitGroup
 	running.Go(func() { watch.run(ctx) })
-	running.Go(func() { intake.run(ctx) })
+	running.Go(func() { intake.Run(ctx) })
 	return sync.OnceFunc(func() {
 		stopIntakes(&running, &intake.heldDurable)
 		client.Close()
