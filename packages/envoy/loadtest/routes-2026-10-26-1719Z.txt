@@ -13,15 +13,16 @@
 # caller the same answer, at the counted read's weight:
 #   - A row of a list is one page, of 200 rows where the caller reads the whole list. A list of the
 #     seed that has more pages has rows for them: the agents list, a row for each page of a step's
-#     400 sessions, and an issue's members and links. {later_page} draws one of the pages after the
-#     first over the 400 issues of LGA, which a step of 400 sessions reads: 161 of members and
-#     168 of links, so 0.40 and 0.42 of a page for each read of an issue.
+#     400 sessions; a project's issues, a row for each page of the 400 issues of LGA, which a step of
+#     400 sessions reads; and an issue's members and links. {later_page} draws one of the pages after
+#     the first over those 400 issues: 161 of members and 168 of links, so 0.40 and 0.42 of a page
+#     for each read of an issue.
 #     A step with other sessions has other pages than those rows read.
 #   - An issue's references are three lists, and `dispatch read` prints all three.
 #   - include= names what the issue page and `dispatch read` show of an issue.
 #   - The replies row reads the unread threads of one issue.
 #   - The rows of the last group read one page, since the capture does not name their callers.
-# So the capture's 100 reads are 120.7 requests here: a step at --requests R sends R/1.207 of its
+# So the capture's 100 reads are 126.7 requests here: a step at --requests R sends R/1.267 of its
 # reads a second.
 #
 # Format, one route per line:
@@ -30,9 +31,10 @@
 # Placeholders: {key} {project} {artifact_id} {key_ref} (URL-escaped dispatch://<key>).
 # A route's name in summary.json and TABLES.md is "<caller> GET <path template>".
 
-# dashboard tab (39)
+# dashboard tab (39 reads, 45 requests)
 22 browser person GET /api/v2/issues/{key}?include=approval_gate,blocks,children,comment_count,conversation_nodes,design_gates,open_asks,plan_needs,progress,pull_request,reach
-6 browser person GET /api/v1/issues?project={project}
+6 browser person GET /api/v2/issues?project={project}&limit=200
+6 browser person GET /api/v2/issues?project={project}&limit=200&offset=200
 4 browser person GET /api/v2/me/inbox
 3 browser person GET /api/v2/me/threads?issue={key}&state=unread
 2 browser person GET /api/v2/me/marks?kind=issue&limit=200

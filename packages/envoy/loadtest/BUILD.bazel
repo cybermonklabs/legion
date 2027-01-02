@@ -76,7 +76,6 @@ go_library(
         "accept.go",
         "accesslog.go",
         "accesslog_issuelist.go",
-        "accesslog_v1forms.go",
         "api.go",
         "ask_comparison.go",
         "ask_comparison_db.go",
@@ -201,7 +200,6 @@ go_library(
         "tables_help.go",
         "tokens.go",
         "util.go",
-        "wholeread.go",
         "xactsampler.go",
     ],
     embedsrcs = [
@@ -447,7 +445,6 @@ SEED_PROFILE = ["TestTheIssueListSeedWritesTheProfileItIsAsked"]
 TENTH_CORPUS = [
     "TestTheIssueListSeedReadsBackItsCorpus",
     "TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth",
-    "TestTheV1TenfoldCountsCountWhatTheFormsList",
 ]
 
 ASK_COMPARISON = [
@@ -471,7 +468,6 @@ go_test(
         "accesslog_issuelist_test.go",
         "accesslog_streams_cost_hooks_test.go",
         "accesslog_test.go",
-        "accesslog_v1forms_test.go",
         "ask_comparison_test.go",
         "cloudsqlcpu_test.go",
         "conditionalreads_test.go",
@@ -529,7 +525,6 @@ go_test(
         "seedfinish_test.go",
         "stubembed_test.go",
         "stubmodel_test.go",
-        "wholeread_test.go",
     ],
     args = [
         "-test.skip",
@@ -550,8 +545,6 @@ go_test(
         "routes-2026-10-26-1719Z.txt",  # keep
         "routes-INFRA-7293.txt",  # keep
         "routes-INFRA-7548.txt",  # keep
-        "routes-INFRA-7548-v1-tenfold.counts.sql",  # keep
-        "routes-INFRA-7548-v1-tenfold.txt",  # keep
         "routes-INFRA-7548-v2-priority-gate.txt",  # keep
         "routes-INFRA-7548-v2-tenfold.counts.sql",  # keep
         "routes-INFRA-7548-v2-tenfold.txt",  # keep
@@ -797,18 +790,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored([TENTH_CORPUS[1]]),
-    ],
-    shared = True,
-)
-
-# keep
-go_test_part(
-    name = "loadtest_tenth_v1_counts_test",
-    size = "small",
-    of = "loadtest_test",
-    args = [
-        "-test.run",
-        anchored([TENTH_CORPUS[2]]),
     ],
     shared = True,
 )

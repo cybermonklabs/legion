@@ -74,7 +74,6 @@ type callResult struct {
 	connFailure       string
 	cut               bool
 	bytes             int64
-	whole             *wholeRead
 }
 
 type connInfo struct {
@@ -310,14 +309,10 @@ func (a *api) callRawRequest(ctx context.Context, method, path string, w who, co
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
-		switch form := headers.form; {
-		case form != nil && form.whole && resp.StatusCode/100 == 2:
-			res.whole, res.bytes, err = form.readWhole(resp)
+		if headers.form != nil {
+			res.body, res.bytes, err = headers.form.read(resp)
 			res.cut = err != nil
-		case form != nil:
-			res.body, res.bytes, err = form.read(resp)
-			res.cut = err != nil
-		default:
+		} else {
 			res.body, err = io.ReadAll(resp.Body)
 		}
 		_ = resp.Body.Close()

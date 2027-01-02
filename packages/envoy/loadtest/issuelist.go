@@ -39,15 +39,11 @@ const dispatchTreesHeader = "Dispatch-Trees"
 
 const issueListUserAgent = "loadgen-issue-list/"
 
-const wholeWord = "whole"
-
 type routeForm struct {
 	gzip      bool
 	trees     bool
-	whole     bool
 	userAgent string
 	keep      bool
-	perSecond int64
 	pager     *formPager
 	cycle     string
 }
@@ -78,14 +74,9 @@ func parseRouteForm(caller string, words []string) (*routeForm, error) {
 				return nil, errors.New("a form names one value cycle")
 			}
 			f.cycle = word
-		case wholeWord:
-			f.whole = true
 		default:
-			return nil, fmt.Errorf("%q after the encoding is not %s, %s or a value cycle", word, treesWord, wholeWord)
+			return nil, fmt.Errorf("%q after the encoding is not %s or a value cycle", word, treesWord)
 		}
-	}
-	if f.whole && f.cycle != "" {
-		return nil, fmt.Errorf("a form that names %s names no value cycle", wholeWord)
 	}
 	return f, nil
 }
@@ -256,10 +247,6 @@ const (
 	pageCursorHole = "il_page_cursor"
 )
 
-const issueListPriorities = 12
-
-func priorityHole(place int) string { return "il_priority_" + strconv.Itoa(place) }
-
 type v2Reader struct {
 	mark     string
 	identity requestReader
@@ -284,21 +271,12 @@ func restrictedReaderProject(c issuelistseed.Corpus) issuelistseed.ProjectSize {
 	return issuelistseed.ProjectSize{}
 }
 
-func laterPriorityHoles() []string {
-	var holes []string
-	for place := 2; place <= issueListPriorities; place++ {
-		holes = append(holes, priorityHole(place))
-	}
-	return holes
-}
-
-var issueListPlaceholders = append([]string{
-	"il_big_project", "il_project_2243", "il_project_108", "il_project_12_to_49", "il_one_issue_project", "il_restricted_project",
+var issueListPlaceholders = []string{
+	"il_big_project", "il_restricted_project",
 	"il_subtree_869", "il_subtree_869_project", "il_largest_subtree", "il_largest_subtree_project", "il_parent_20", "il_leaf",
-	largestPriorityHole, "il_open_priority", "il_keys_100", "il_check_in_session", changedAfterHole, "il_after_every_update",
+	largestPriorityHole, "il_keys_100", "il_check_in_session", changedAfterHole,
 	"il_updated_from", "il_updated_to", "il_closed_from", "il_closed_to", pageOffsetHole, pageCursorHole,
-	"il_big_last_offset_50", "il_big_last_offset_250",
-}, laterPriorityHoles()...)
+}
 
 func issueListValues(c issuelistseed.Corpus) map[string]string {
 	largest := ""
@@ -325,19 +303,8 @@ func issueListValues(c issuelistseed.Corpus) map[string]string {
 		}
 		return ""
 	}
-	lastOffset := func(limit int) string {
-		i := slices.IndexFunc(c.Projects, func(p issuelistseed.ProjectSize) bool { return p.Key == c.LargestProject })
-		if i < 0 || c.Projects[i].Issues == 0 {
-			return ""
-		}
-		return strconv.Itoa((c.Projects[i].Issues - 1) / limit * limit)
-	}
 	values := map[string]string{
 		"il_big_project":             c.LargestProject,
-		"il_project_2243":            c.ProjectOf2243,
-		"il_project_108":             c.ProjectOf108,
-		"il_project_12_to_49":        c.ProjectOf12To49,
-		"il_one_issue_project":       c.OneIssueProject,
 		"il_restricted_project":      restrictedReaderProject(c).Key,
 		"il_subtree_869":             c.Subtree869,
 		"il_subtree_869_project":     projectOf(c.Subtree869),
@@ -347,19 +314,10 @@ func issueListValues(c issuelistseed.Corpus) map[string]string {
 		"il_leaf":                    c.Leaf,
 		"il_check_in_session":        issuelistseed.CheckInSession,
 		largestPriorityHole:          largest,
-		"il_open_priority":           c.OpenListPriority,
-		"il_after_every_update":      moment(c.AfterEveryUpdate),
 		"il_updated_from":            moment(c.UpdatedWindow.From),
 		"il_updated_to":              moment(c.UpdatedWindow.To),
 		"il_closed_from":             moment(c.ClosedWindow.From),
 		"il_closed_to":               moment(c.ClosedWindow.To),
-		"il_big_last_offset_50":      lastOffset(50),
-		"il_big_last_offset_250":     lastOffset(250),
-	}
-	for at, hole := range laterPriorityHoles() {
-		if at+1 < len(c.Priorities) {
-			values[hole] = c.Priorities[at+1].ID
-		}
 	}
 	for hole, value := range values {
 		values[hole] = url.QueryEscape(value)
@@ -466,15 +424,14 @@ func (r route) writeIssueList(b *strings.Builder, hole string) {
 }
 
 type issueListFormLine struct {
-	Form         string               `json:"form"`
-	Rate         float64              `json:"rate"`
-	Group        int                  `json:"group,omitempty"`
-	Path         string               `json:"path"`
-	Identity     string               `json:"identity"`
-	Encoding     string               `json:"encoding"`
-	Trees        bool                 `json:"trees"`
-	PriorityPage bool                 `json:"priority_page"`
-	Values       []issueListValueLine `json:"values,omitempty"`
+	Form     string               `json:"form"`
+	Rate     float64              `json:"rate"`
+	Group    int                  `json:"group,omitempty"`
+	Path     string               `json:"path"`
+	Identity string               `json:"identity"`
+	Encoding string               `json:"encoding"`
+	Trees    bool                 `json:"trees"`
+	Values   []issueListValueLine `json:"values,omitempty"`
 }
 
 type issueListValueLine struct {
@@ -531,7 +488,7 @@ func issueListFormLines(mixPath, corpusPath string) ([]issueListFormLine, error)
 			encoding = encodingGzip
 		}
 		line := issueListFormLine{Form: rt.Caller, Rate: rt.Weight, Group: rt.Group, Path: rt.render(seedIssue{}, "", nil, ""), Identity: ident,
-			Encoding: encoding, Trees: rt.form.trees, PriorityPage: templateForm(rt.Template).priorityPage}
+			Encoding: encoding, Trees: rt.form.trees}
 		if rt.cycle != nil {
 			for _, request := range rt.cycle.routes {
 				line.Values = append(line.Values, issueListValueLine{Form: request.Caller, Value: request.value, Path: request.render(seedIssue{}, "", nil, "")})

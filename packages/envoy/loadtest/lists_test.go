@@ -187,8 +187,8 @@ func TestEveryCommittedRouteMixSendsWholePathsOfAPIV2(t *testing.T) {
 		old    []string
 		render func(route, *rand.Rand) string
 	}{
-		"":                       {nil, []string{"/api/v1/issues"}, fromIssue},
-		"routes-conditional.txt": {nil, []string{"/api/v1/issues"}, fromIssue},
+		"":                       {nil, nil, fromIssue},
+		"routes-conditional.txt": {nil, nil, fromIssue},
 		listsMixName:             {nil, []string{"/auth/whoami"}, fromIssue},
 		"routes-read-limits.txt": {nil, nil, func(rt route, rng *rand.Rand) string {
 			rt.seedIDs = ids

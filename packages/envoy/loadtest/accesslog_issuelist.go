@@ -5,24 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 const (
-	issueListV1Route      = "GET /api/v1/issues"
 	issueListV2Route      = "GET /api/v2/issues"
 	issueListProjectRoute = "GET /api/v2/projects/{key}/issues"
-	issueListOnePriority  = "GET /api/v1/issues?advances={id}"
 )
 
-var issueListRoutes = []string{issueListV1Route, issueListV2Route, issueListProjectRoute}
+var issueListRoutes = []string{issueListV2Route, issueListProjectRoute}
 
 var issueListPatterns = func() []string {
 	patterns := make([]string, len(issueListRoutes))
@@ -39,67 +34,19 @@ func filterRow(filter string) string { return filter + "=" }
 var queryHoleKeys = map[string]string{"{il_keys_100}": "key"}
 
 const (
-	advancesNoneValue = "none"
-	advancesAnyValue  = "any"
-)
-
-const (
 	dispatchSharedPool            = 42
 	dispatchIndexBuildConnections = 6
 )
 
 const unmeasured = "unmeasured: the log holds no line of it"
 
-type answerClass struct {
-	name  string
-	below int64
-	share int64
-}
-
-var answerClasses = []answerClass{
-	{"below 2 KB", 2_000, 2960},
-	{"2 KB to 100 KB", 100_000, 4510},
-	{"100 KB to 1 MB", 1_000_000, 2220},
-	{"1 MB to 5 MB", 5_000_000, 120},
-	{"5 MB or more", 0, 190},
-}
-
-func classOf(n int64) int {
-	for i, c := range answerClasses[:len(answerClasses)-1] {
-		if n < c.below {
-			return i
-		}
-	}
-	return len(answerClasses) - 1
-}
-
-func (c answerClass) tolerance() int64 { return min(100, c.share/5) }
-
-func (c answerClass) outside(n, total int) bool {
-	if total == 0 {
-		return true
-	}
-	off := 10_000*int64(n) - c.share*int64(total)
-	if off < 0 {
-		off = -off
-	}
-	return off > c.tolerance()*int64(total)
-}
-
 type listForm struct {
-	route        string
-	filters      []string
-	onePriority  bool
-	priorityPage bool
-	priorityList bool
-}
-
-func onlyPriorityListKeys(keys []string) bool {
-	return !slices.ContainsFunc(keys, func(key string) bool { return key != "advances" && key != "open" })
+	route   string
+	filters []string
 }
 
 func (f *listForm) addFilter(key string) {
-	if (f.route == issueListV2Route || f.route == issueListProjectRoute) && slices.Contains(issueListFilters, key) && !slices.Contains(f.filters, key) {
+	if slices.Contains(issueListFilters, key) && !slices.Contains(f.filters, key) {
 		f.filters = append(f.filters, key)
 	}
 }
@@ -111,26 +58,13 @@ func templateForm(template string) listForm {
 	}
 	f := listForm{route: "GET " + pattern}
 	_, query, _ := strings.Cut(template, "?")
-	var ids, keys []string
-	keyword := false
 	for _, pair := range strings.Split(query, "&") {
-		key, value, _ := strings.Cut(pair, "=")
-		keys = append(keys, key)
+		key, _, _ := strings.Cut(pair, "=")
 		if hole, ok := queryHoleKeys[key]; ok {
 			key = hole
 		}
 		f.addFilter(key)
-		switch {
-		case key != "advances":
-		case value == advancesNoneValue || value == advancesAnyValue:
-			keyword = true
-		case !slices.Contains(ids, value):
-			ids = append(ids, value)
-		}
 	}
-	f.onePriority = f.route == issueListV1Route && len(ids) == 1 && !keyword
-	f.priorityPage = f.onePriority && ids[0] == "{"+largestPriorityHole+"}"
-	f.priorityList = f.onePriority && onlyPriorityListKeys(keys)
 	return f
 }
 
@@ -139,12 +73,9 @@ func lineForm(l accessLine) listForm {
 	if !slices.Contains(issueListRoutes, f.route) {
 		return listForm{}
 	}
-	keys := strings.Split(l.QueryKeys, ",")
-	for _, key := range keys {
+	for _, key := range strings.Split(l.QueryKeys, ",") {
 		f.addFilter(key)
 	}
-	f.onePriority = f.route == issueListV1Route && l.AdvancesForm == accesslog.AdvancesFormOne
-	f.priorityList = f.onePriority && onlyPriorityListKeys(keys)
 	return f
 }
 
@@ -293,10 +224,7 @@ func readSamples(path string) ([]sample, error) {
 }
 
 type issueListReport struct {
-	Requests     int
-	ClassLines   []int
 	Routes       []issueListRow
-	Classes      []issueListRow
 	Forms        []issueListRow
 	Values       []issueListRow
 	Holds        streamHolds
@@ -326,18 +254,15 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 	var formOrder []string
 	var valueOrder []string
 	valueOffers := map[string]int{}
-	offers, formOffers := map[string]float64{}, map[string]float64{}
+	offers, formOffers := map[string]int{}, map[string]int{}
 	if mix != nil {
 		for _, rt := range mix.Routes {
 			f := templateForm(rt.Template)
 			if f.route == "" {
 				return issueListReport{}, fmt.Errorf("route mix %s: %s reads no route of the issue list, which the issue list's report alone judges: judge it with a mix of its own", mix.Source, rt.Name)
 			}
-			o := float64(offered[rt.Name])
+			o := offered[rt.Name]
 			offers[f.route] += o
-			if f.onePriority {
-				offers[issueListOnePriority] += o
-			}
 			for _, filter := range f.filters {
 				offers[filterRow(filter)] += o
 			}
@@ -361,8 +286,6 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 	}
 	byRow, byForm := map[string][]accessLine{}, map[string][]accessLine{}
 	byValue := map[string][]accessLine{}
-	byClass := make([][]accessLine, len(answerClasses))
-	formClasses := map[string][]int{}
 	for _, l := range lines {
 		f := lineForm(l)
 		if f.route == "" {
@@ -374,10 +297,7 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 		mf, isForm := forms[name]
 		isForm = isForm && tagged
 		if isForm {
-			f.filters, f.onePriority, f.priorityPage, f.priorityList = mf.filters, mf.onePriority, mf.priorityPage, mf.priorityList
-		}
-		l.ToLastByte = f.priorityList
-		if isForm {
+			f.filters = mf.filters
 			byForm[name] = append(byForm[name], l)
 			if len(parts) >= 2 {
 				valueName := name + "/" + parts[1]
@@ -396,55 +316,27 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 		for _, filter := range f.filters {
 			byRow[filterRow(filter)] = append(byRow[filterRow(filter)], l)
 		}
-		if f.route != issueListV1Route {
-			continue
-		}
-		if f.onePriority {
-			byRow[issueListOnePriority] = append(byRow[issueListOnePriority], l)
-		}
-		if f.priorityPage {
-			continue
-		}
-		k := classOf(l.Bytes)
-		byClass[k] = append(byClass[k], l)
-		if isForm {
-			if formClasses[name] == nil {
-				formClasses[name] = make([]int, len(answerClasses))
-			}
-			formClasses[name][k]++
-		}
-	}
-	classOffers := make([]float64, len(answerClasses))
-	for name, counts := range formClasses {
-		for k, n := range counts {
-			classOffers[k] += formOffers[name] * float64(n) / float64(len(byForm[name]))
-		}
 	}
 	known := mix != nil && offered != nil
-	offer := func(n float64) int {
+	offer := func(n int) int {
 		if !known {
 			return -1
 		}
-		return int(math.Round(n))
+		return n
 	}
-	rep := issueListReport{ClassLines: make([]int, len(answerClasses)), Holds: streamHoldsOf(lines)}
-	names := []string{issueListV1Route, issueListOnePriority, issueListV2Route, issueListProjectRoute}
+	rep := issueListReport{Holds: streamHoldsOf(lines)}
+	names := slices.Clone(issueListRoutes)
 	for _, filter := range issueListFilters {
 		names = append(names, filterRow(filter))
 	}
 	for _, name := range names {
 		rep.Routes = append(rep.Routes, issueListRowOf(name, byRow[name], offer(offers[name])))
 	}
-	for k, c := range answerClasses {
-		rep.ClassLines[k] = len(byClass[k])
-		rep.Requests += len(byClass[k])
-		rep.Classes = append(rep.Classes, issueListRowOf(c.name, byClass[k], offer(classOffers[k])))
-	}
 	for _, name := range formOrder {
 		rep.Forms = append(rep.Forms, issueListRowOf(name, byForm[name], offer(formOffers[name])))
 	}
 	for _, name := range valueOrder {
-		row := issueListRowOf(name, byValue[name], offer(float64(valueOffers[name])))
+		row := issueListRowOf(name, byValue[name], offer(valueOffers[name]))
 		row.LastOffset = -1
 		var first, last []int64
 		offsets := map[int64]bool{}
@@ -490,29 +382,10 @@ func (rep *issueListReport) coresFrom(ss []sample, given bool) {
 	rep.Cores = &c
 }
 
-func (rep *issueListReport) sharesOutside() []string {
-	var out []string
-	for k, c := range answerClasses {
-		if c.outside(rep.ClassLines[k], rep.Requests) {
-			out = append(out, c.name)
-		}
-	}
-	return out
-}
-
 func (rep *issueListReport) keepV2Forms(mix *routeMix) error {
 	if !mixNamesAForm(mix) {
 		return errors.New("-v2-forms judges each form of a -mix of the /api/v2 issue list's forms (routes-INFRA-7548-v2-tenfold.txt), and no -mix names a form")
 	}
-	for _, rt := range mix.Routes {
-		if templateForm(rt.Template).route == issueListV1Route {
-			return fmt.Errorf("route mix %s: %s reads %s, whose size classes and list of one priority -v2-forms leaves out: judge the mix without -v2-forms", mix.Source, rt.Name, issueListV1Route)
-		}
-	}
-	rep.Routes = slices.DeleteFunc(rep.Routes, func(r issueListRow) bool {
-		return r.Route == issueListV1Route || r.Route == issueListOnePriority
-	})
-	rep.Classes = nil
 	rep.V2Forms = true
 	return nil
 }
@@ -849,10 +722,8 @@ func (rep *issueListReport) recovery() (bool, string) {
 
 func (rep *issueListReport) judgeRows(head bool) int {
 	failed := 0
-	for _, rows := range [][]issueListRow{rep.Routes, rep.Classes} {
-		for i := range rows {
-			rows[i].judge()
-		}
+	for i := range rep.Routes {
+		rep.Routes[i].judge()
 	}
 	for i := range rep.Forms {
 		r := &rep.Forms[i]
@@ -885,9 +756,9 @@ func (rep *issueListReport) judgeRows(head bool) int {
 
 func (rep *issueListReport) judgedRows() [][]issueListRow {
 	if rep.ValuesRead {
-		return [][]issueListRow{rep.Routes, rep.Classes, rep.Forms}
+		return [][]issueListRow{rep.Routes, rep.Forms}
 	}
-	return [][]issueListRow{rep.Routes, rep.Classes, rep.Forms, rep.Values}
+	return [][]issueListRow{rep.Routes, rep.Forms, rep.Values}
 }
 
 func (rep *issueListReport) rows() int {
@@ -896,23 +767,6 @@ func (rep *issueListReport) rows() int {
 		n += len(rows)
 	}
 	return n
-}
-
-func (rep *issueListReport) writeShares(md *markdown) {
-	md.line("## The size classes of GET /api/v1/issues\n")
-	md.line("Each of the run's %d lines of `GET /api/v1/issues` in the size classes is in the class of its answer's `bytes` (in bytes of 1,000), beside production's share of the route's requests in the 24 hours from 2026-12-02T02:00Z. The classes hold every line of the route but those of the web app's priority page's forms (`?advances={il_largest_priority}`), which the mix drives beside them; a line of no form, as each of production's is, is in its class whatever its `advances_form`, since production's shares were read over every line of the route. A share is within production's when it is off it by at most the smaller of 1 point and a fifth of production's share.\n", rep.Requests)
-	md.header("class", "requests", "share", "production's", "tolerance", "within")
-	for k, c := range answerClasses {
-		share := "-"
-		if rep.Requests > 0 {
-			share = fmt.Sprintf("%.2f%%", 100*float64(rep.ClassLines[k])/float64(rep.Requests))
-		}
-		within := "yes"
-		if c.outside(rep.ClassLines[k], rep.Requests) {
-			within = "NO"
-		}
-		md.row(c.name, strconv.Itoa(rep.ClassLines[k]), share, fmt.Sprintf("%.1f%%", float64(c.share)/100), fmt.Sprintf("±%.2f", float64(c.tolerance())/100), within)
-	}
 }
 
 func writeIssueListRows(md *markdown, title, about string, rows, last []issueListRow, judged, lastJudged, pagers bool) {
@@ -1036,15 +890,6 @@ func (rep *issueListReport) writeV2Forms(md *markdown, t v2FormTitles, judge boo
 func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnown bool) error {
 	var md markdown
 	var verdict error
-	if !rep.V2Forms {
-		rep.writeShares(&md)
-		if outside := rep.sharesOutside(); judge && len(outside) > 0 {
-			md.line("\nFAIL: the run's share of GET /api/v1/issues's requests in %s is off production's by more than its tolerance, so its latency is neither reported nor judged: set the forms' weights so the shares fall within production's, and run it again.", strings.Join(outside, ", "))
-			verdict = fmt.Errorf("the run's shares of GET /api/v1/issues's size classes are outside production's in %s: no latency is judged", strings.Join(outside, ", "))
-			_, err := io.WriteString(w, md.String())
-			return errors.Join(verdict, err)
-		}
-	}
 	failed, lastFailed := 0, 0
 	groupFailed := make([][2]int, len(rep.Groups))
 	var unpaged []string
@@ -1090,8 +935,7 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 				subject: fmt.Sprintf("Each form of group %d", n)}, judge)
 		}
 	} else {
-		writeIssueListRows(&md, "The issue list's routes and filters", "Each route of the issue list; the list of one priority, `GET /api/v1/issues` whose advances filter names one priority id (a form of the mix by its template, any other line by `advances_form=one`); and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, and the list of one priority, alone or with `open`, to its `elapsed_ms` though it streams; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge, false, false)
-		writeIssueListRows(&md, "The size classes", "Each size class of `GET /api/v1/issues` by its lines' `bytes`, judged on the read limits as a route is, each line to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, so a class of streamed answers is judged to its first byte but for the lists of one priority in it; its offered count is each form's offered count spread over the classes of that form's lines.", rep.Classes, nil, judge, false, false)
+		writeIssueListRows(&md, "The issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge, false, false)
 		if len(rep.Forms) > 0 {
 			writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike. A form is reported and fails only when unmeasured or, at the head, on a `499` of a form whose answers streamed.", rep.Forms, nil, judge, false, false)
 		}
@@ -1136,7 +980,7 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 		case rep.V2Forms:
 			md.line("\nPASS: every one of %d rows of the /api/v2 issue list meets the read limits%s (each /api/v2 route, each filter and each form of the mix, a line judged to its first byte where it carries one)", rep.rows(), both)
 		default:
-			md.line("\nPASS: every one of %d rows of the issue list meets the read limits (each route, the list of one priority, each filter and each size class within them, a line judged to its first byte where it carries one, and the list of one priority to its last; each form measured, and at the head a streamed form with no 499), and the run's shares of GET /api/v1/issues's size classes are within production's", rep.rows())
+			md.line("\nPASS: every one of %d rows of the issue list meets the read limits (each route and each filter within them, a line judged to its first byte where it carries one; each form measured, and at the head a streamed form with no 499)", rep.rows())
 		}
 		each, it := "in the window", "in the window"
 		if len(rep.Groups) > 0 {

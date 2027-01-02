@@ -11,9 +11,10 @@
 # dispatch-loadgen-conditional-unvalidated without a retained ETag.
 # Unmeasured priming uses the tag alone.
 
-# dashboard tab (39)
+# dashboard tab (39 reads, 45 requests)
 22 browser person GET /api/v2/issues/{key}?include=approval_gate,blocks,children,comment_count,conversation_nodes,design_gates,open_asks,plan_needs,progress,pull_request,reach
-6 browser person GET /api/v1/issues?project={project}
+6 browser person GET /api/v2/issues?project={project}&limit=200
+6 browser person GET /api/v2/issues?project={project}&limit=200&offset=200
 4 browser person GET /api/v2/me/inbox
 3 browser person GET /api/v2/me/threads?issue={key}&state=unread
 2 browser person GET /api/v2/me/marks?kind=issue&limit=200

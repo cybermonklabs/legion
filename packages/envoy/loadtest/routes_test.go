@@ -24,7 +24,7 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 	mix, err := parseRouteMix("seed", `# comment
 
 5 browser person GET /api/v2/issues/{key}
-1 browser person GET /api/v1/issues?project={project}
+1 browser person GET /api/v2/issues?project={project}
 2 pod agent GET /api/v2/artifacts/{artifact_id}?include=text
 3 cli agent GET /api/v2/references?to={key_ref}`)
 	if err != nil {
@@ -36,7 +36,7 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 		person bool
 	}{
 		"browser GET /api/v2/issues/{key}":                     {"/api/v2/issues/LGA-7", true},
-		"browser GET /api/v1/issues?project={project}":         {"/api/v1/issues?project=LGB", true},
+		"browser GET /api/v2/issues?project={project}":         {"/api/v2/issues?project=LGB", true},
 		"pod GET /api/v2/artifacts/{artifact_id}?include=text": {"/api/v2/artifacts/artifact-1?include=text", false},
 		"cli GET /api/v2/references?to={key_ref}":              {"/api/v2/references?to=dispatch%3A%2F%2FLGA-7", false},
 	}
