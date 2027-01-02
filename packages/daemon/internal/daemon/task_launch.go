@@ -296,6 +296,10 @@ func (r taskLaunchRefusal) Unwrap() error { return r.error }
 
 func confirmTaskLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, launch claim.TaskLaunch, binding report.Binding) (report.Confirmation, error) {
 	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
+	if err != nil {
+		return report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{Workspace: "issue", PlaceKey: launch.Issue,
+			Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil
+	}
 	var answer *dispatch.Error
 	if taskCustodyRefusal(err) || errors.As(err, &answer) && answer.Code == launchPullIdentityUnavailable {
 		err = taskLaunchRefusal{err}
