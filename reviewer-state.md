@@ -97,3 +97,11 @@ Closed: #22171 had landed the same file on main.
 - Sent as smaller: fact_tables_test.go copies v69.0.0 and its barrier write; document_windows_owed_test.go:261 compares with its own fixture; processes_test.go comment on insertEarlierBuildProcess; contracts change notes on FENCE_NOT_CHECKED_CODE.
 - Structure audit at d25a01fdebef: the same one blocking finding (the lock), the smaller ones above, boundaries sound.
 - Next: read the diff from 93f05e81 to the next scratch commit, then the pushed head, its ci, the named test runs and the tester's new record. Nothing of #15987 is in it yet.
+
+## Reader search of the train's group (11:25Z), asked by the architect (dbcc48919ba5c6677444b432258b4b03), answered
+- `python3 -I readers.py <base> <group> <join>`; result for g0102-5 in `readers-5.txt` (a81f3478b34d, fd4236351981, 93f05e817b43).
+- Whole join searched: no program code reads the ten tables. Code hits: row security lists, generated function list, one text in sidebyside/comparison/fields.go:140.
+- Names built from parts: none under packages, dispatch, scripts (migrations left out).
+- 220 removed names, 197,003 added lines of the group: 7 hits; 6 in Go files, none left at the join; 1 in the move map tools/moves/registry/20270102040000-dispatch-block-index-split/table.
+- Migrations 20270102034217 and 20270102034500 only update project_key on existing rows of embedding_window_states.
+- OPEN: run it again on the join with g0102-5b (no final ref at 11:23Z). The verdict must say that the search covers the group's files and name the join.

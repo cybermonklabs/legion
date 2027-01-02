@@ -1,0 +1,42 @@
+TABLES: 523 lines in 77 files of the whole join; the group changed 5881 paths
+   code old packages/envoy/internal/dispatch/sidebyside/comparison/fields.go:140 "search_term_totals.snapshot": "a snapshot of transaction ids (the oldest running, the next to come, those run
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034217_thread_follows_leave_the_key_fill.up.sql:25 if not (started && array['comments', 'going_request_sources', 'going_request_posts', 'search_text_versions', '
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034217_thread_follows_leave_the_key_fill.up.sql:252 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034217_thread_follows_leave_the_key_fill.up.sql:253 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.ow
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034217_thread_follows_leave_the_key_fill.up.sql:256 perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034217_thread_follows_leave_the_key_fill.up.sql:259 if (new.id is distinct from old.id) and (started is null or 'embedding_window_states' = any(started)) then
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034217_thread_follows_leave_the_key_fill.up.sql:260 update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.ow
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034217_thread_follows_leave_the_key_fill.up.sql:263 perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034500_kept_decisions_leave_the_key_fill.up.sql:18 if not (started && array['artifact_versions', 'asks', 'comments', 'check_results', 'definitions', 'going_reque
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034500_kept_decisions_leave_the_key_fill.up.sql:497 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.pa
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034500_kept_decisions_leave_the_key_fill.up.sql:498 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.ow
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034500_kept_decisions_leave_the_key_fill.up.sql:501 perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034500_kept_decisions_leave_the_key_fill.up.sql:504 if (new.id is distinct from old.id) and (started is null or 'embedding_window_states' = any(started)) then
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034500_kept_decisions_leave_the_key_fill.up.sql:505 update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.ow
+   migration GROUP packages/envoy/internal/dispatch/store/migrations/20270102034500_kept_decisions_leave_the_key_fill.up.sql:508 perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.
+   code GROUP packages/envoy/internal/dispatch/store/row_security_classes.go:223 "embedding_window_states":        {Class: RowSecurityLink, NobodyWhen: noneOf(windowOwnerOf("owner_key")), Par
+   code GROUP packages/envoy/internal/dispatch/store/row_security_classes.go:454 "search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text"
+   code GROUP packages/envoy/internal/dispatch/store/row_security_classes.go:455 "search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items"},
+   code GROUP packages/envoy/internal/dispatch/store/row_security_classes.go:456 "search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its wor
+   code GROUP packages/envoy/internal/dispatch/store/row_security_classes.go:521 "server_process_excerpts_owed_by_document": {Class: RowSecurityNone},
+   code GROUP packages/envoy/internal/dispatch/store/row_security_classes.go:522 "server_process_fence_protocols":           {Class: RowSecurityNone, Surface: "content"},
+   code GROUP packages/envoy/internal/dispatch/store/row_security_classes.go:523 "server_process_keyword_spec_vectors":      {Class: RowSecurityNone, Surface: "content"},
+   code GROUP packages/envoy/internal/dispatch/store/row_security_classes.go:524 "server_process_mergeable_barriers":        {Class: RowSecurityNone},
+   code GROUP packages/envoy/internal/dispatch/store/row_security_classes.go:525 "server_process_rank_lock_order":           {Class: RowSecurityNone},
+   code GROUP packages/envoy/internal/dispatch/store/row_security_classes.go:526 "server_process_version_forms":             {Class: RowSecurityNone, Surface: "content"},
+   code old packages/envoy/internal/dispatch/store/row_security_content.go:69 "document_indexed_versions", "document_search", "embedding_issue_sources", "embedding_window_states",
+   code old packages/envoy/internal/dispatch/store/row_security_content.go:79 "search_opened_hits", "search_records", "search_term_queue", "search_term_stats", "search_term_totals",
+   code old packages/envoy/internal/dispatch/store/row_security_content.go:91 "search_items_queue", "search_items_unwritten", "server_process_excerpts_owed_by_document",
+   code old packages/envoy/internal/dispatch/store/row_security_insert_pass.go:39 "check_state_sets", "check_states", "comment_fallback_copies", "document_search", "embedding_window_states", "
+   code old packages/envoy/internal/dispatch/store/row_security_one_plan.go:106 "embedding_window_states_row_security_stamp()",
+   code GROUP packages/envoy/internal/dispatch/store/row_security_policies.go:97 "route_roster_session_projects", "search_term_queue", "search_term_stats", "search_term_totals",
+   code GROUP packages/envoy/internal/dispatch/store/sqlfunctions_generated.go:385 "embedding_window_states_row_security_stamp":    {},
+NAMES: 220 removed names in 197003 added lines of the group, whole repository: 7 hits
+   | packages/envoy/internal/dispatch/processes/excerpt_registration_test.go | MainProcessSigningKey | +		fingerprints(t, processestest.MainProcessSigningKey), store.OwnerLockProtocol, age.Seconds(),
+   | packages/envoy/internal/dispatch/processes/processes.go | KeywordSpecVectors,RankLockOrder,VersionForms | +		store.OwnerLockProtocol, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape, SessionRecording); 
+   | packages/envoy/internal/dispatch/refs/embedding_window_rows.go | documentBlockState | +		          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
+   | packages/envoy/internal/dispatch/refs/embedding_window_rows.go | documentBlockState | +const documentBlockState = `coalesce(v.version::text, '')`
+   | packages/envoy/internal/dispatch/textversions/textversionstest/fleet.go | holdSigningKey | +		[]string{holdSigningKey}, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); e
+   | packages/envoy/internal/dispatch/upkeep/gate_test.go | KeywordSpecVectors | +			store.OwnerLockProtocol, 1, processes.KeywordSpecVectors)
+   | tools/moves/registry/20270102040000-dispatch-block-index-split/table | documentBlockState | +embedding_window_rows.go documentBlockState
+EXCERPT MARKS: readers of a null excerpt_version in files of the group:
