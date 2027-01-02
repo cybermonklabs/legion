@@ -587,11 +587,11 @@ export function codexConversations() {
           const key = request.headers.get("Idempotency-Key") ?? ""
           return Response.json({ outcome: "changed" }, { headers: { "Idempotency-Key": key } })
         }
-        if (pathname.includes("/unsubscribe-requests")) {
+        if (pathname.startsWith(`/api/internal/agents/${session()}/unsubscribe-requests`)) {
           const reported = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(pathname)?.[1]
           if (reported === undefined) {
             const total = unsubscribes.length
-            return Response.json({ items: unsubscribes, total, limit: 200, offset: 0 })
+            return Response.json({ items: unsubscribes, total, next: null })
           }
           unsubscribeReports.push(reported)
           const at = unsubscribes.findIndex(({ event_id }) => event_id === reported)

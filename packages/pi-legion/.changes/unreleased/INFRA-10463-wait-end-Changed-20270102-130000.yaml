@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `legion` tool's `acknowledge_wait` ends an architect's wait for a person with `POST /api/internal/issues/{key}/waits/{id}/end`.
+  It needs a Dispatch with the pull request of the eight acts: an older one leaves the wait open, and the tool tells the architect to try again.
+  A task's report to a Dispatch that has ended the report's address stays saved and is sent again, with the same message as at a Dispatch that does not have the address yet.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-10463

@@ -162,7 +162,7 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
       }),
     ).rejects.toThrow("Unsupported Envoy tool: dispatch_ask")
     const sessionOwn = [
-      "GET /api/v2/agents/ses_mcp/unsubscribe-requests",
+      "GET /api/internal/agents/ses_mcp/unsubscribe-requests",
       "PATCH /api/v2/agents/ses_mcp",
     ]
     expect(dispatchRequests.filter((request) => !sessionOwn.includes(request))).toEqual([])
@@ -264,8 +264,7 @@ test.each([
   {
     what: "its broker token",
     answer: () => new Response("the broker is away", { status: 503 }),
-    reason:
-      "it waits for this session's broker token, and its stderr says what each trade came to",
+    reason: "it waits for this session's broker token, and its stderr says what each trade came to",
   },
   {
     what: "a path that it can use",

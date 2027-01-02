@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "description": "The id that the request's message has on Envoy. The report of the request names it.",
+      "type": "string"
+    },
+    "requested_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "topics": {
+      "description": "The topics whose subscription the program ends.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "event_id",
+    "topics",
+    "requested_at"
+  ],
+  "type": "object"
+}
