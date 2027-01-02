@@ -4,11 +4,12 @@ import type { CodexHost } from "./host-records-codex-host";
 import { freeze, inspect, signal } from "./host-records-codex-process";
 import { shownRows } from "./host-records-codex-rollout";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
-import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
+import { strict as assert } from "node:assert";
+import { arrives, asks, endsUnreadOnNative, gapsOnNative, judged, MAIL_MS, type NativeSession, originOnNative, shows, storesOf, told } from "./host-records-native-checks";
 import { losesItsRecord } from "./host-records-native-lost-record";
 import { quietCardsOnNative } from "./host-records-native-quiet";
 import { losesAProject, movesThereAndBack, writesToARoleOnTheRelay, stopsOnNative } from "./host-records-native-moves";
-import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
+import { LATE_COPY_MS, marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
 import { type Json, Refusal, until } from "./host-records-runtime";
 
 const ENDS_MS = 60_000;
@@ -121,6 +122,47 @@ export const codexLosesItsRecord = (scenarios: CodexScenarios, dir: string): Pro
   const givenByThePod = Bun.randomUUIDv7();
   const before = codexNative(scenarios, dir, givenByThePod);
   return losesItsRecord(before, () => codexNative(scenarios, join(dir, "new-pod"), givenByThePod, before.host));
+};
+const LIST_LOST = /follows no topic any more/gi;
+/**
+ * A pod with a new id resumes the thread of an earlier pod. The record of the new id is empty and Envoy never had a list for it, but the conversation is
+ * no new one, so the agent reads once that its list was lost. At the thread's own first start it reads nothing of that.
+ */
+export const codexResumesUnknownToEnvoy = async (scenarios: CodexScenarios, dir: string): Promise<void> => {
+  const session = codexNative(scenarios, dir, Bun.randomUUIDv7());
+  const { host, relay } = session;
+  const saysListLost = async (): Promise<number> => (await told(session, session.id())).reduce((count, line) => count + [...line.matchAll(LIST_LOST)].length, 0);
+  await session.begin();
+  const first = session.id();
+  const thread = host.thread;
+  await arrives(session, marker("handled-under-the-first-id"));
+  await asks(session);
+  await Bun.sleep(LATE_COPY_MS);
+  const atTheFirstStart = await saysListLost();
+  await session.capture("under-the-first-id");
+  await session.stopInOrder();
+  const second = Bun.randomUUIDv7();
+  Object.assign(host, { podSession: second });
+  if (session.id() !== second || (await session.records(second)).length > 0) throw new Refusal("The second id has a record already");
+  const listBefore = (await (await storesOf(session, second)).list()) ?? null;
+  if (listBefore !== null) throw new Refusal(`Envoy has a list for the second id already: ${listBefore}`);
+  await registersForThePodOf(scenarios.rig.realServices!, { dir: host.dir, id: host.machine }, second);
+  await session.resume();
+  const words = marker("under-the-second-id");
+  await relay.publish(second, words);
+  await asks(session);
+  const shownAfterMs = await shows(session, words, MAIL_MS).catch(() => null);
+  await asks(session);
+  await Bun.sleep(LATE_COPY_MS);
+  const inAll = await saysListLost();
+  await session.capture("final-native");
+  const signs = (await session.records(second)).flatMap(({ kind, payload }) => (kind === "native-session" && "knewList" in payload ? [payload] : []));
+  const found = { first, second, isTheSameThread: host.thread === thread, atTheFirstStart, inAll, isLineRead: session.requests("follows no topic any more") > 0, shownAfterMs, signs, lines: (await told(session, second)).map((line) => line.slice(0, 500)) };
+  judged(session, "resumed-unknown.jsonl", "native-resumed-unknown", found);
+  if (!found.isTheSameThread) throw new Refusal("Codex opened another thread");
+  assert(shownAfterMs !== null, "The resumed thread gets no mail under its new id");
+  assert.equal(atTheFirstStart, 0, "A session that starts for the first time reads that its list was lost");
+  assert.deepEqual([inAll, found.isLineRead], [1, true], `The agent of a resumed thread without a record reads ${inAll} times that its list was lost`);
 };
 export const codexEndsWithUnreadMail = (scenarios: CodexScenarios, dir: string): Promise<void> => endsUnreadOnNative(codexNative(scenarios, dir));
 export const codexOriginOnNative = (scenarios: CodexScenarios, dir: string): Promise<void> => originOnNative(codexNative(scenarios, dir));

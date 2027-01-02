@@ -138,6 +138,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "follows", name: "native-ends-unread", placement: ["local"] },
   { host: "codex", case: "follows", name: "native-origin", placement: ["local"] },
   { host: "codex", case: "follows", name: "native-lost-record", placement: ["local"] },
+  { host: "codex", case: "follows", name: "native-resumed-unknown", placement: ["local"] },
   { host: "codex", case: "follows", name: "native-there-and-back", placement: ["local"] },
   { host: "codex", case: "follows", name: "native-over-back-over", placement: ["local"] },
   { host: "codex", case: "follows", name: "native-writes-to-a-role", placement: ["local"] },
