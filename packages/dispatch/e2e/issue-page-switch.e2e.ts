@@ -5,6 +5,7 @@ import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject } from "./api";
 import { withIssuePage } from "./issue-page-option";
 import { viewTab } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { openRail } from "./rail";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
@@ -39,8 +40,7 @@ async function openSettings(page: Page): Promise<void> {
   const frameWithoutNavigation = onNewPage && navigationControls === 0;
   if (frameWithoutNavigation) {
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    await page.keyboard.press("g");
-    await page.keyboard.press("s");
+    await pressChord(page, "g", "s");
   } else {
     const links = await navigation(page);
     await links.getByRole("link", { exact: true, name: "Settings" }).click();

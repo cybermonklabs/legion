@@ -60,7 +60,7 @@ func senderPredicates(t *testing.T, base []byte) []byte {
 	copied := []byte("package releaseonepin\n")
 	for _, part := range []struct{ first, after string }{
 		{"// OwnerlessCommentSQL is ", "// MentionAbandonedSQL is "},
-		{"// LaterReleasePostSQL is ", "// laterReleaseSendsAloneSQL is "},
+		{"// LaterReleasePostSQL is ", "func laterReleaseSendsAloneSQL("},
 	} {
 		_, rest, begun := bytes.Cut(base, []byte("\n"+part.first))
 		text, _, ended := bytes.Cut(rest, []byte("\n"+part.after))

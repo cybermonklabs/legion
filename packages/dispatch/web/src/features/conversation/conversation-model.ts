@@ -3,7 +3,7 @@ import type {
   CommentWithTrees,
   HandoffSummary,
   IssueAskThreadRow,
-} from "../../api/types";
+} from "@legion/contracts";
 import { sameObjects } from "../../lib/same-objects";
 import { compareTimestamps } from "../../lib/timestamps";
 import { conversationItemId } from "../issue/pins";

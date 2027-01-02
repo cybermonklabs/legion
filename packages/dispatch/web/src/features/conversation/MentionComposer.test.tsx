@@ -1,7 +1,17 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { DispatchWritingBox } from "@legion/contracts";
+import type {
+  Agent,
+  AgentStateRow,
+  AskRead,
+  Comment,
+  DispatchWritingBox,
+  InboxRow,
+  IssueCollaborators,
+  IssueReferenceSummary,
+} from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import type { CommentBodyBlockV2, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import { SegmentedControl } from "@legion/design/ui";
 import {
   type MutationKey,
   onlineManager,
@@ -54,15 +64,6 @@ import {
   requestTimeoutMessage,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
-import type {
-  Agent,
-  AgentStateRow,
-  AskRead,
-  Comment,
-  InboxRow,
-  IssueCollaborators,
-  IssueReferenceSummary,
-} from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import * as panelParts from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
@@ -1915,7 +1916,7 @@ test.each([0, 200])(
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const states = spyOn(api, "listAgentStates").mockRejectedValue(
-      new NetworkError("/api/v1/agents/states", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/agents/states", new TypeError("Failed to fetch"))
     );
     const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
     const { queryClient, view } = renderComposer({ beside: <HostHolds />, mutationKey: hostKey });
@@ -4366,6 +4367,40 @@ test("the kind switch hands the pick to the host and shows why the host refused 
     expect(picks).toEqual(["suggestion", "ask"]);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(pressed("Comment")).toBe("true");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the kind switch is the package's SegmentedControl", () => {
+  const probe = render(
+    <SegmentedControl
+      label="Probe"
+      onChange={() => {}}
+      parts={[
+        { label: "Comment", value: "comment" },
+        { label: "Suggest", value: "suggestion" },
+        { label: "Ask", value: "ask" },
+      ]}
+      size="page"
+      value="comment"
+    />
+  );
+  const look = [probe.getByRole("group"), ...probe.getAllByRole("button")].map(
+    (part) => part.className
+  );
+  probe.unmount();
+  const { view } = renderComposer({
+    anchor: { artifact: "artifact-1", mark_id: "m-1", quote: "brown" },
+    onKindChange: () => undefined,
+  });
+
+  try {
+    const kinds = screen.getByRole("group", { name: "Kind" });
+    expect(
+      [kinds, ...within(kinds).getAllByRole("button")].map((part) => part.className),
+      "the switch and its three parts draw as the package's SegmentedControl"
+    ).toEqual(look);
   } finally {
     view.unmount();
   }

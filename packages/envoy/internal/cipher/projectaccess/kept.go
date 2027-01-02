@@ -141,6 +141,15 @@ func KeptWithin(clk clock.Timeouts, ctx, whole context.Context) context.Context 
 	return context.WithValue(ctx, keptWithinKey{}, keptWithin{whole: whole, clock: clk})
 }
 
+// KeptUntil is the context whose end ends the reads of the kept answers on ctx: KeptWithin's whole, and ctx
+// where its caller named none.
+func KeptUntil(ctx context.Context) context.Context {
+	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
+		return within.whole
+	}
+	return ctx
+}
+
 // keptCallerContext is the context of a read of a kept answer on its caller's time: the whole time of
 // the caller that gave ctx KeptWithin, else a second of real time of its own. keptKind reads a person's
 // kept member kind within it, and keptReadContext gives it where ctx has no KeptWithin.
@@ -277,6 +286,10 @@ func (k *keeping) keepInTurn(ctx context.Context, person, memberKind string, hel
 // The process's stop needs it before the store closes: a write that still waits for its turn would be lost.
 func (c *Client) AwaitKept(ctx context.Context) error {
 	if c == nil || c.kept == nil {
+		return nil
+	}
+	if c.kept.unstored.TryAcquire(maxCached) {
+		c.kept.unstored.Release(maxCached)
 		return nil
 	}
 	if err := c.kept.unstored.Acquire(ctx, maxCached); err != nil {

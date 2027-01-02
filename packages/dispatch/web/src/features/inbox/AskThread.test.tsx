@@ -336,8 +336,13 @@ for (const framed of [false, true]) {
     });
     let served = mentioning([mentionAttempt(reply.id, { state: "pending" })]);
     answerRequests(
-      http.get("/api/v1/agents/known", () =>
-        Response.json({ sessions: [{ session_id: MARLIN.session, title: MARLIN.title }] })
+      http.get("/api/v2/known-sessions", () =>
+        Response.json({
+          items: [{ session_id: MARLIN.session, title: MARLIN.title }],
+          limit: 100,
+          offset: 0,
+          total: 1,
+        })
       )
     );
     const getAsk = spyOn(api, "getAsk").mockImplementation(async () => served);
@@ -407,8 +412,13 @@ for (const framed of [false, true]) {
 
 test("a reply to a question whose mention failed and whose agent answered it offers no Retry", async () => {
   answerRequests(
-    http.get("/api/v1/agents/known", () =>
-      Response.json({ sessions: [{ session_id: MARLIN.session, title: MARLIN.title }] })
+    http.get("/api/v2/known-sessions", () =>
+      Response.json({
+        items: [{ session_id: MARLIN.session, title: MARLIN.title }],
+        limit: 100,
+        offset: 0,
+        total: 1,
+      })
     )
   );
   const answered: AskRead = {

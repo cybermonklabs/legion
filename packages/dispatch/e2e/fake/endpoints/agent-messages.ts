@@ -1,5 +1,6 @@
+import type { Actor } from "@legion/contracts";
+
 import type { Result } from "../../../web/src/api/paths";
-import type { Actor } from "../../../web/src/api/types";
 import { type Endpoint, getEndpoint } from "../endpoint";
 import { tree } from "./threads";
 

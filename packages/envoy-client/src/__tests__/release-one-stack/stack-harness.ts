@@ -737,11 +737,24 @@ export function createStackHarness(lane: Lane) {
     });
     try {
       await holdsPublisher(base.log, "the base");
+      await baseKeyFillEnded(base);
     } catch (error) {
       await base.stop();
       throw error;
     }
     return base;
+  }
+  async function baseKeyFillEnded(base: DispatchStack): Promise<void> {
+    await base.readDatabase((db) => db`update key_fill_control set duty = 1`);
+    await until("the base's key fill to end each step that release 1's migration waits for", () =>
+      base.readDatabase(async (db) => {
+        const [ended] = await db<{ steps: number }[]>`
+          select count(*)::int as steps from key_fills
+          where done_at is not null and table_name in
+            ('artifact_versions', 'artifacts', 'asks', 'answer_agreements', 'decision_keeps')`;
+        return ended?.steps === 5;
+      })
+    );
   }
   const holdsPublisher = (log: string, who: string): Promise<true> =>
     until(`${who} to take the outbox's publisher hold`, () =>
@@ -1040,6 +1053,7 @@ export function createStackHarness(lane: Lane) {
   return {
     start,
     stop,
+    baseKeyFillEnded,
     phase,
     row,
     limitRow,

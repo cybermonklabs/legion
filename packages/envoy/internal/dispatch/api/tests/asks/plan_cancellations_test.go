@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -679,12 +680,12 @@ func TestRestoredTaskKeepsItsCancellationReason(t *testing.T) {
 // half of the stale write: an earlier version answers the newer empty selection unchanged, and the
 // daemon refuses that mismatch with 409 (TestRegisterPlanNamesTheTasksItsVersionAdds).
 func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySelection(t *testing.T) {
-	t.Parallel()
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.ServeRepositoryRead(apitest.DispositionRepo)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.DispositionRepo)
 	doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md",
-		":::plan_task{#work}\nImplement the obsolete guard.\n:::\n")
+		":::plan_task{#work role=\"implementer\"}\nImplement the obsolete guard.\n:::\n")
 	testserver.UploadIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", "No task is left.\n")
 	testserver.AwaitSettled(t, rig.Database, doc.ID)
 	origin := mergewindowtest.NewOrigin(t)

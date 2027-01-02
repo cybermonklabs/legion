@@ -223,7 +223,7 @@ func (r *Reader) closed(ctx context.Context, s stored) (stored, error) {
 }
 
 func (r *Reader) before(ctx context.Context, s stored) (before stored, stands bool, err error) {
-	if s.Entry.WriteBefore == "" {
+	if s.Entry.WriteBefore == "" || s.Origin.Before >= s.Entry.Seq {
 		return stored{}, false, nil
 	}
 	list, err := r.atNumber(ctx, s.Origin.Before)
@@ -246,15 +246,15 @@ func (r *Reader) inRow(ctx context.Context, session, logID string) ([]stored, er
 }
 
 // inLog gives the newest entry that the log or the session's row names. The row of a session of another slice can
-// name an older one, and a search of the log can miss one.
+// name an older one, and a search of the log can miss one. A row that cannot be read hides nothing of the log.
 func (r *Reader) inLog(ctx context.Context, session, logID string) ([]stored, error) {
-	named, err := r.inRow(ctx, session, logID)
-	if err != nil {
-		return nil, err
+	named, unread := r.inRow(ctx, session, logID)
+	if unread != nil && !errors.Is(unread, oldlog.ErrListUnreadable) {
+		return nil, unread
 	}
 	newest, err := r.cfg.Log.Newest(ctx, native.SessionListPrefix+session)
-	if errors.Is(err, nats.ErrMsgNotFound) || err == nil && len(named) > 0 && named[0].Entry.Seq >= newest.Seq {
-		return named, nil
+	if errors.Is(err, nats.ErrMsgNotFound) || err == nil && unread == nil && len(named) > 0 && named[0].Entry.Seq >= newest.Seq {
+		return named, unread
 	}
 	list, err := decoded(newest, err)
 	if err != nil {
@@ -263,25 +263,34 @@ func (r *Reader) inLog(ctx context.Context, session, logID string) ([]stored, er
 	return []stored{{StoredList: list, logID: logID}}, nil
 }
 
-// upTo gives the session's entries down to the one that counts at the place. A record that no try can read comes as the
-// error beside what the log itself holds, so that the session gets its mail and hears that its record is unreadable.
-func (r *Reader) upTo(ctx context.Context, session string, log look.Ancestry, place uint64) (lists []slice.StoredList, err error) {
+// counting gives the entries of the session's record that count in log. Where the record is not compared with the log
+// yet, or names entries of which none counts, as after two new identities in a row, it gives the log's newest one.
+func (r *Reader) counting(ctx context.Context, session string, log look.Ancestry) ([]stored, error) {
 	entries, err := r.recorded(ctx, session)
-	var unread error
-	if errors.Is(err, ErrNotCompared) || errors.Is(err, oldlog.ErrListUnreadable) {
-		if errors.Is(err, oldlog.ErrListUnreadable) {
-			unread = err
-		}
-		entries, err = r.inLog(ctx, session, log.Now.String())
-	}
-	if err != nil {
-		return nil, err
-	}
+	named := len(entries) > 0
 	entries = slices.DeleteFunc(entries, func(s stored) bool {
 		of, _ := look.ParseIdentity(s.logID)
 		through, counts := log.Bound(of)
 		return !counts || s.Entry.Seq > through
 	})
+	if errors.Is(err, ErrNotCompared) || err == nil && named && len(entries) == 0 {
+		return r.inLog(ctx, session, log.Now.String())
+	}
+	return entries, err
+}
+
+// upTo gives the session's entries down to the one that counts at the place. A record that no try can read comes as the
+// error beside what the log itself holds, so that the session gets its mail and hears that its record is unreadable.
+func (r *Reader) upTo(ctx context.Context, session string, log look.Ancestry, place uint64) (lists []slice.StoredList, err error) {
+	entries, err := r.counting(ctx, session, log)
+	var unread error
+	if errors.Is(err, oldlog.ErrListUnreadable) {
+		unread = err
+		entries, err = r.inLog(ctx, session, log.Now.String())
+	}
+	if err != nil {
+		return nil, err
+	}
 	for i := 0; i < len(entries); i++ {
 		if entries[i], err = r.closed(ctx, entries[i]); err != nil {
 			return lists, err
@@ -411,14 +420,8 @@ func (r *Reader) Row(ctx context.Context, session string) (native.FanoutRow, err
 
 // Recorded implements oldlog.Stores. An older entry that cannot be read hides no newer one: a walk that needs it asks
 // the log for it.
-func (r *Reader) Recorded(ctx context.Context, session string) ([]oldlog.Listed, error) {
-	entries, err := r.recorded(ctx, session)
-	if errors.Is(err, ErrNotCompared) {
-		var log look.Ancestry
-		if log, err = r.Ancestry(ctx); err == nil {
-			entries, err = r.inLog(ctx, session, log.Now.String())
-		}
-	}
+func (r *Reader) Recorded(ctx context.Context, session string, log look.Ancestry) ([]oldlog.Listed, error) {
+	entries, err := r.counting(ctx, session, log)
 	if err != nil {
 		return nil, err
 	}
