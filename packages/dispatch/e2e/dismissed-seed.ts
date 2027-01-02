@@ -70,15 +70,6 @@ export function pageIds(answer: MyRepliesResponse): string[] {
 }
 
 export async function countDismissedThreads(login = "alice"): Promise<number> {
-  let counted = 0;
-  let cursor: string | undefined;
-  do {
-    const page = await listMyReplies(
-      { kind: INBOX_THREAD_KINDS, state: "dismissed", ...(cursor === undefined ? {} : { cursor }) },
-      { login }
-    );
-    counted += page.rows?.length ?? 0;
-    cursor = page.next_cursor ?? undefined;
-  } while (cursor !== undefined);
-  return counted;
+  const dismissed = { kind: INBOX_THREAD_KINDS, state: "dismissed" } as const;
+  return (await listMyReplies(dismissed, { login })).rows.length;
 }

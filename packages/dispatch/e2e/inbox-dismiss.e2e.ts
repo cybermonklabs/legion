@@ -94,15 +94,7 @@ function nextDismiss(page: Page): Promise<Request> {
 }
 
 async function dismissedThreads(): Promise<number> {
-  let counted = 0;
-  let cursor: string | undefined;
-  do {
-    const page = await listMyReplies({ cursor, kind: ["reply", "agent"], state: "dismissed" });
-    counted += (page.rows ?? []).length;
-    cursor =
-      page.next_cursor === undefined || page.next_cursor === "" ? undefined : page.next_cursor;
-  } while (cursor !== undefined);
-  return counted;
+  return (await listMyReplies({ kind: ["reply", "agent"], state: "dismissed" })).rows.length;
 }
 
 async function inboxThreads(): Promise<number> {
