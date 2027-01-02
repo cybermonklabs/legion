@@ -58,13 +58,17 @@ func TestTheInboxRowsKeepTheSocketsJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, quiet := range []bool{false, true} {
-		got, err := json.Marshal(abi.Message{ID: fields.ID, At: fields.At, From: fields.From, Topic: fields.Topic, Text: fields.Text, State: fields.State, Quiet: quiet})
+	plain := abi.Message{ID: fields.ID, At: fields.At, From: fields.From, Topic: fields.Topic, Text: fields.Text, State: fields.State}
+	carded := plain
+	carded.Quiet, carded.Urgency, carded.ExpectsReply = true, "high", listenerwire.ExpectsReplyRequired
+	carded.ReplyWith = &abi.ReplyHint{Tool: "envoy_send", Args: []abi.ReplyArg{{Name: "session_id", Value: "sender-1"}}}
+	for _, row := range []abi.Message{plain, carded} {
+		got, err := json.Marshal(row)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if string(got) != string(want) {
-			t.Fatalf("quiet %t: the inbox row is %s; the socket's message is %s", quiet, got, want)
+			t.Fatalf("the inbox row of %+v is %s; the socket's message is %s", row, got, want)
 		}
 	}
 	r := newRig(t, &memStore{}).start()

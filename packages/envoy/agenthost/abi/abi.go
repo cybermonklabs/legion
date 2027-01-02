@@ -108,15 +108,34 @@ func (a *ReplyAddress) UnmarshalJSON(data []byte) error {
 
 // Message is one message for the host and one row of the session's inbox. Its JSON is that of
 // agentsocket.Message. Quiet marks a message that starts no turn of the agent: the host puts it into
-// the turn that runs, or else into the next one. Quiet is not in the JSON.
+// the turn that runs, or else into the next one. Urgency (low, med, high or blocking), ExpectsReply
+// and ReplyWith are the card fields of the envelope: ReplyWith is nil where nobody can be answered.
+// None of Quiet, Urgency, ExpectsReply and ReplyWith is in the JSON.
 type Message struct {
-	ID    string `json:"id"`
-	At    string `json:"at"`
-	From  string `json:"from"`
-	Topic string `json:"topic"`
-	Text  string `json:"text"`
-	State string `json:"state"`
-	Quiet bool   `json:"-"`
+	ID           string                    `json:"id"`
+	At           string                    `json:"at"`
+	From         string                    `json:"from"`
+	Topic        string                    `json:"topic"`
+	Text         string                    `json:"text"`
+	State        string                    `json:"state"`
+	Quiet        bool                      `json:"-"`
+	Urgency      string                    `json:"-"`
+	ExpectsReply listenerwire.ExpectsReply `json:"-"`
+	ReplyWith    *ReplyHint                `json:"-"`
+}
+
+// ReplyHint is the reply_with block of a card: the tool call that answers the message, with its
+// arguments in their order, or else the command that answers it.
+type ReplyHint struct {
+	Tool    string
+	Args    []ReplyArg
+	Command string
+}
+
+// ReplyArg is one named argument of the tool call of a ReplyHint.
+type ReplyArg struct {
+	Name  string
+	Value string
 }
 
 const (

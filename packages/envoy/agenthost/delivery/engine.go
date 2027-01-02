@@ -291,6 +291,7 @@ func (e *Engine) put(d *frame, message abi.Message, writer string) {
 	message.From = firstOf(writer, d.envelope.Source)
 	message.Topic = d.topic
 	message.State = "waiting"
+	message.Urgency, message.ExpectsReply, message.ReplyWith = d.envelope.Urgency, d.envelope.ExpectsReply, replyWith(d.envelope, d.event)
 	d.message = message
 	d.id = identityOf(d.envelope)
 	if !d.id.empty() && e.ledger.has(d.id, e.cfg.Now()) {

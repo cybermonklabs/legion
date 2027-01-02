@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/agenthost/abi"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -203,9 +204,9 @@ func cardText(e listenerwire.Envelope, topic string) string {
 			line("summary", e.PayloadSummary)
 		}
 	} else {
-		what, issue := event.Type, ""
+		what := event.Type
 		if event.IssueKey != nil {
-			what, issue = what+" on "+*event.IssueKey, " --issue "+*event.IssueKey
+			what += " on " + *event.IssueKey
 		}
 		if event.Actor.ID != "" {
 			what += " by " + event.Actor.String()
@@ -213,21 +214,13 @@ func cardText(e listenerwire.Envelope, topic string) string {
 		line("dispatch", what)
 		p := event.Payload
 		body = p.Body
+		reply = dispatchReply(event)
 		switch {
-		case event.Type == "comment.created":
-			reply = "dispatch comment --reply-to " + p.ID + " --body-file <file>"
-			if p.AskID != nil {
-				line("question", p.AskQuestion)
-				reply = "dispatch comment --reply-to-ask " + *p.AskID + " --body-file <file>"
-			}
-		case event.Type == "message.created":
-			reply = "dispatch message" + issue + " --in-reply-to " + p.ID + " --body-file <file>"
-		case strings.HasPrefix(event.Type, "ask.") && p.ID != "":
-			reply = "dispatch comment --reply-to-ask " + p.ID + " --body-file <file>"
-			if event.Type == "ask.answered" && p.Answer != nil {
-				line("question", p.Question)
-				body = strings.Trim(strings.Join(p.Answer.Selected, ", ")+"\n\n"+p.Answer.Text, "\n")
-			}
+		case event.Type == "comment.created" && p.AskID != nil:
+			line("question", p.AskQuestion)
+		case event.Type == "ask.answered" && p.ID != "" && p.Answer != nil:
+			line("question", p.Question)
+			body = strings.Trim(strings.Join(p.Answer.Selected, ", ")+"\n\n"+p.Answer.Text, "\n")
 		}
 		if event.cut() {
 			line("cut", "this is not all of it; read it with: "+event.read())
@@ -240,6 +233,42 @@ func cardText(e listenerwire.Envelope, topic string) string {
 		line("reply_with", reply)
 	}
 	return head.String() + "\n" + body
+}
+
+func dispatchReply(event dispatchEvent) string {
+	p := event.Payload
+	switch {
+	case event.Type == "comment.created" && p.AskID != nil:
+		return "dispatch comment --reply-to-ask " + *p.AskID + " --body-file <file>"
+	case event.Type == "comment.created":
+		return "dispatch comment --reply-to " + p.ID + " --body-file <file>"
+	case event.Type == "message.created":
+		issue := ""
+		if event.IssueKey != nil {
+			issue = " --issue " + *event.IssueKey
+		}
+		return "dispatch message" + issue + " --in-reply-to " + p.ID + " --body-file <file>"
+	case strings.HasPrefix(event.Type, "ask.") && p.ID != "":
+		return "dispatch comment --reply-to-ask " + p.ID + " --body-file <file>"
+	}
+	return ""
+}
+
+func replyWith(e listenerwire.Envelope, event dispatchEvent) *abi.ReplyHint {
+	if e.ExpectsReply == listenerwire.ExpectsReplyNone {
+		return nil
+	}
+	if command := dispatchReply(event); command != "" {
+		return &abi.ReplyHint{Command: command}
+	}
+	if !fromAgent(e) {
+		return nil
+	}
+	args := []abi.ReplyArg{{Name: "session_id", Value: e.SourceSession}}
+	if e.EventID != "" {
+		args = append(args, abi.ReplyArg{Name: "in_reply_to", Value: e.EventID})
+	}
+	return &abi.ReplyHint{Tool: "envoy_send", Args: append(args, abi.ReplyArg{Name: "message", Value: "..."})}
 }
 
 func withoutEmpty(raw json.RawMessage) string {
