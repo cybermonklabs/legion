@@ -14,7 +14,7 @@ import type { AskOrdinal } from "./ask-name";
 import { type HeldRefusal, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { CheckInMark } from "./check-ins/CheckInMark";
 import { CheckInStandingChips } from "./check-ins/CheckInStandingChips";
-import { checkInReportLine } from "./check-ins/report-line";
+import { checkInFromYou, checkInReportLine } from "./check-ins/report-line";
 import { DismissControl } from "./DismissControl";
 import {
   drawnThreadGate,
@@ -120,7 +120,7 @@ export function shortRowMark(
         {checked?.issue === undefined ? null : (
           <CheckInStandingChips
             closed={checked.issue_status === "done"}
-            fromYou={checked.check_in?.from_you ?? false}
+            fromYou={checkInFromYou(checked)}
             issueKey={checked.issue.key}
             threadId={checked.thread_id}
           />

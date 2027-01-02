@@ -11,6 +11,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { InboxAskWrites } from "../InboxAskWrites";
 import { ThreadShortRow } from "../ThreadShortRow";
 import { CheckInStandingSlot } from "./check-in-chart-slots";
+import type { InboxReplyRow } from "./report-line";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -69,7 +70,7 @@ const ANSWERED_BY_A_PERSON = {
     id: "comment-3",
     kind: "reply",
   },
-} satisfies MyReplyThreadRow;
+} satisfies MyReplyThreadRow & InboxReplyRow;
 
 function drawnRow(thread: MyReplyThreadRow, phone: boolean) {
   const never = new Promise<never>(() => {});
