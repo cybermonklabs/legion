@@ -11,3 +11,10 @@ var displayTreeVersionNow = func() *atomic.Int64 {
 }()
 
 func DisplayTreeVersionNow() int { return int(displayTreeVersionNow.Load()) }
+
+// PlantedUnreachable has no caller.
+func PlantedUnreachable() int { return 7 }
+
+const plantedForHooks = 1
+
+const plantedForTests = 2
