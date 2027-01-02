@@ -439,6 +439,10 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			pageQuery = myRepliesDismissedForwardQuery(from)
 		}
 		args := []any{login, read.issue, read.artifact, string(visibility)}
+		restorePlans := func() {}
+		if read.labels.Picked() {
+			restorePlans = store.QueuePlanCacheMode(&first, "force_custom_plan")
+		}
 		if counted {
 			narrowed, countArgs := withLabels(countQuery, slices.Clone(args), read.labels)
 			first.Queue(narrowed, countArgs...).QueryRow(func(row pgx.Row) error {
@@ -455,6 +459,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			replyRows, answered, err = s.ScanMyReplyRows(ctx, rows)
 			return err
 		})
+		restorePlans()
 	}
 	if wantAgent {
 		args := withAfter(myRepliesPageArgs(core.UnreadDirectRepliesArgs(caller.ID, nil), reach, from), after)

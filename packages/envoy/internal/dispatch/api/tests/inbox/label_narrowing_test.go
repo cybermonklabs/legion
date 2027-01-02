@@ -3,17 +3,25 @@
 package inbox_test
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The issues and picks are those of the Inbox page's Labels test (inbox-filter-fields.test.ts), so
@@ -222,20 +230,7 @@ func TestALabelFindsTheOnlyDismissedThreadAndAnswerPastTheFirstUnfilteredPage(t 
 	t.Parallel()
 	history := seedLabeledHistory(t)
 	issue := history.unlabeled
-	apitest.SeedExec(t, history.database, "60 newer threads of the issue that carries no label", `
-		with roots as (
-			insert into comments (issue_key, author, body, created_at)
-			select $1, '{"kind":"user","id":"alice"}', 'Newer root ' || g, now() + make_interval(secs => 2 * g)
-			from generate_series(1, $2::int) g
-			returning id, body, created_at
-		)
-		insert into comments (issue_key, author, body, reply_to, created_at)
-		select $1, '{"kind":"user","id":"bob"}', replace(roots.body, ' root ', ' reply '), roots.id, roots.created_at + interval '1 second'
-		from roots`, issue, labeledPastFirstPage)
-	apitest.SeedExec(t, history.database, "dismiss them after everything else", `
-		update user_threads u set dismissed_at = now() + make_interval(mins => 10) + make_interval(secs => c.n)
-		from (select id, row_number() over (order by created_at) as n from comments where body like 'Newer root %') c
-		where u.login = 'alice' and u.thread_id = c.id`)
+	seedNewerUnlabeledThreads(t, history, labeledPastFirstPage)
 	apitest.SeedExec(t, history.database, "60 newer replies of alice to the ask that carries no label", `
 		insert into comments (issue_key, ask_id, author, body, turn, created_at)
 		select $1, $2::uuid, '{"kind":"user","id":"alice"}', 'Newer reply ' || g, 'human', now() + make_interval(secs => g)
@@ -253,4 +248,131 @@ func TestALabelFindsTheOnlyDismissedThreadAndAnswerPastTheFirstUnfilteredPage(t 
 	if got, total := history.answeredNames(t, "&limit=50&label=NONE"); !slices.Equal(got, []string{"4"}) || total != 1 {
 		t.Errorf("answers under NONE: %v of total %d, want [4] of 1", got, total)
 	}
+}
+
+func seedNewerUnlabeledThreads(t *testing.T, history labeledHistory, count int) {
+	t.Helper()
+	apitest.SeedExec(t, history.database, fmt.Sprintf("%d newer threads of the issue that carries no label", count), `
+		with roots as (
+			insert into comments (issue_key, author, body, created_at)
+			select $1, '{"kind":"user","id":"alice"}', 'Newer root ' || g, now() + make_interval(secs => 2 * g)
+			from generate_series(1, $2::int) g
+			returning id, body, created_at
+		)
+		insert into comments (issue_key, author, body, reply_to, created_at)
+		select $1, '{"kind":"user","id":"bob"}', replace(roots.body, ' root ', ' reply '), roots.id, roots.created_at + interval '1 second'
+		from roots`, history.unlabeled, count)
+	apitest.SeedExec(t, history.database, "dismiss them after everything else", `
+		update user_threads u set dismissed_at = now() + make_interval(mins => 10) + make_interval(secs => c.n)
+		from (select id, row_number() over (order by created_at) as n from comments where body like 'Newer root %') c
+		where u.login = 'alice' and u.thread_id = c.id`)
+}
+
+const labeledPile = 1_000
+
+const labeledPageNarrowing = "and exists (select 1 from issues i where i.key = u.issue_key and "
+
+// TestALabelNoIssueCarriesReadsNoPileOfDismissedThreadsWhereConnectionsPlanForAnyValue reads the
+// dismissed threads under a label that no issue carries, with 1,000 dismissed threads, on a server
+// whose connections plan each statement for any value (plan_cache_mode = force_generic_plan), as a
+// connection comes to after some reads of one statement. That plan walks every dismissed thread to
+// fill a page that none fills. The test runs again, in one transaction on such a connection, each
+// setting the read sent before its page statement and then that statement, with the same values,
+// and counts its buffers: fewer than a tenth of the threads. The control runs the statement without
+// those settings, and must read a buffer or more for each thread.
+func TestALabelNoIssueCarriesReadsNoPileOfDismissedThreadsWhereConnectionsPlanForAnyValue(t *testing.T) {
+	t.Parallel()
+	history := seedLabeledHistory(t)
+	seedNewerUnlabeledThreads(t, history, labeledPile)
+	ctx := context.Background()
+	if err := testdb.ExecSetupMaintenance(ctx, history.database.Pool, "vacuum analyze"); err != nil {
+		t.Fatalf("analyze the seed: %v", err)
+	}
+	trace := &apitest.DismissedScaleTrace{}
+	generic := &store.Store{Pool: storetest.Traced(t, history.database.Pool, trace, map[string]string{"plan_cache_mode": "force_generic_plan"})}
+	generic.FileSearch = history.database.FileSearch
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: generic})
+
+	target := "/api/v2/me/threads?kind=reply&state=dismissed&limit=50" + labelQuery([]string{"nothing carries this"})
+	request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), apitest.DismissedScaleTraced{}, true)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	if page := apitest.DecodeBody[labeledThreads](t, response); len(page.Items) != 0 {
+		t.Fatalf("GET %s answered %d threads, want none", target, len(page.Items))
+	}
+	sent := trace.Take()
+	index := slices.IndexFunc(sent, func(statement apitest.DismissedScaleSent) bool {
+		return strings.Contains(statement.Sql, labeledPageNarrowing)
+	})
+	if index == -1 {
+		t.Fatalf("GET %s sent no statement that narrows a page by label, of %d statements", target, len(sent))
+	}
+	page := sent[index]
+	if page.Err != nil {
+		t.Fatalf("the page statement of GET %s failed: %v", target, page.Err)
+	}
+	var settings []apitest.DismissedScaleSent
+	for _, statement := range sent[:index] {
+		if strings.Contains(statement.Sql, "set_config(") {
+			settings = append(settings, statement)
+		}
+	}
+
+	connection, err := generic.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take a connection of the server that plans for any value: %v", err)
+	}
+	defer connection.Release()
+	read := labeledPageBuffers(t, connection.Conn(), "the page statement after the read's settings", settings, page)
+	alone := labeledPageBuffers(t, connection.Conn(), "the page statement on its own", nil, page)
+	t.Logf("with %d dismissed threads, the page statement read %.0f buffers after the %d settings the read sent before it, and %.0f on its own",
+		labeledPile, read, len(settings), alone)
+	if alone < labeledPile {
+		t.Fatalf("the page statement on its own read %.0f buffers with %d dismissed threads, want %d or more: the control does not walk the pile, so the read proves nothing",
+			alone, labeledPile, labeledPile)
+	}
+	if read >= labeledPile/10 {
+		t.Errorf("the page statement after the read's settings read %.0f buffers with %d dismissed threads, want fewer than %d",
+			read, labeledPile, labeledPile/10)
+	}
+}
+
+func labeledPageBuffers(t *testing.T, connection *pgx.Conn, name string, settings []apitest.DismissedScaleSent, page apitest.DismissedScaleSent) float64 {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin %s: %v", name, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting.Sql, apitest.DismissedScaleArgs(setting.Args)...); err != nil {
+			t.Fatalf("%s: run the setting %q again: %v", name, setting.Sql, err)
+		}
+	}
+	described, err := tx.Prepare(ctx, "labeled_page", page.Sql)
+	if err != nil {
+		t.Fatalf("%s: prepare: %v", name, err)
+	}
+	defer func() {
+		if err := connection.Deallocate(ctx, "labeled_page"); err != nil {
+			t.Errorf("%s: deallocate: %v", name, err)
+		}
+	}()
+	explain := "explain (analyze, buffers, format json) execute labeled_page" +
+		apitest.DismissedScaleLiterals(t, connection, name, described.ParamOIDs, apitest.DismissedScaleArgs(page.Args))
+	var raw []byte
+	if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+		t.Fatalf("%s: explain: %v", name, err)
+	}
+	var plans []struct {
+		Plan apitest.AnalyzedNode `json:"Plan"`
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("%s: read the plan: %d plans, %v", name, len(plans), err)
+	}
+	return plans[0].Plan.SharedHitBlocks + plans[0].Plan.SharedReadBlocks
 }
