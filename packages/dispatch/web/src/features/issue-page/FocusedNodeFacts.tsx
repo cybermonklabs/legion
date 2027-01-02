@@ -48,7 +48,7 @@ import {
 } from "../conversation/delivery";
 import { ResendModes, takesMode } from "../conversation/TargetedMessageCard";
 import { AskRecipients } from "../inbox/AskRecipients";
-import { writePin } from "../issue/pin-write";
+import { togglePinnedItem } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
@@ -387,15 +387,7 @@ function ItemControls({
       onKeyDown={hear}
     >
       <p className={`flex flex-wrap items-center gap-2 ${pressClearance}`} data-focused-controls="">
-        <PageButton
-          onClick={() =>
-            writePin(queryClient, issueKey, (dismissed) => ({
-              id: pinId,
-              op: isPinnedConversation(dismissed, pinId) ? "unpin" : "pin",
-            }))
-          }
-          ref={pinControl}
-        >
+        <PageButton onClick={() => togglePinnedItem(queryClient, issueKey, pinId)} ref={pinControl}>
           {pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
         </PageButton>
         {!isClosed && head && comment !== undefined && !decisionUnread ? (

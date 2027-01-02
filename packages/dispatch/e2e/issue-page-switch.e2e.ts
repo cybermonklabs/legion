@@ -10,7 +10,7 @@ import { openRail } from "./rail";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
-import { asUser, signIn, withAlice } from "./users";
+import { signIn, withAlice } from "./users";
 
 test.use({ conversation: "rule" });
 
@@ -22,7 +22,7 @@ declare global {
 
 const desktop = { height: 900, width: 1440 };
 const project = "CORE";
-const note = "Shows an issue as the new page, which is not finished. Kept in this browser.";
+const note = "Shows an issue as the new page. Turn it off to go back to the old page.";
 
 type Seeded = { readonly key: string; readonly title: string };
 
@@ -111,118 +111,127 @@ function recordTraffic(page: Page, sent: string[], newHeadChunks: string[]): voi
   });
 }
 
-// SLOW(>=2s): five loads of the issue - the first, its Spec address, bob's on this context and in
-test("a reader turns the new issue page on in Settings and off again, by links and with no reload @phone", async ({
-  browser,
-  page,
-}, testInfo) => {
-  const isPhone = testInfo.project.name === "iphone";
-  const issue = await seedIssue();
-  const sent: string[] = [];
-  const newHeadChunks: string[] = [];
-  recordTraffic(page, sent, newHeadChunks);
-  if (!isPhone) await page.setViewportSize(desktop);
+test.describe("a reader who stored nothing", () => {
+  test.use({ issuePage: "nothing stored" });
 
-  await page.goto(`/issues/${issue.key}`);
-  await expectTodaysPage(page);
-  expect(newHeadChunks).toEqual([]);
+  // SLOW(>=2s): six loads of the issue, a reload among them, on two logins and two contexts
+  test("a reader who stored nothing has the new issue page, turns it off in Settings and on again by links with no reload, and a reload keeps today's page @phone", async ({
+    browser,
+    page,
+  }, testInfo) => {
+    const isPhone = testInfo.project.name === "iphone";
+    const issue = await seedIssue();
+    const sent: string[] = [];
+    const newHeadChunks: string[] = [];
+    recordTraffic(page, sent, newHeadChunks);
+    if (!isPhone) await page.setViewportSize(desktop);
 
-  await setMarker(page);
-  await openSettings(page);
-  const preview = page.getByRole("region", { name: "Preview" });
-  const checkbox = preview.getByRole("checkbox", { exact: true, name: "New issue page" });
-  const words = preview.getByText("New issue page", { exact: true });
-  await expect(checkbox).not.toBeChecked();
-  await expect(preview.getByText(note, { exact: true })).toBeVisible();
-  await expect(checkbox).toHaveAccessibleDescription(note);
-  if (isPhone) {
-    const own = page.getByRole("checkbox", { exact: true, name: "New issue page" });
-    const label = await preview.locator("label", { has: own }).boundingBox();
-    expect(label?.height ?? 0).toBeGreaterThanOrEqual(44);
-  }
-  const main = page.getByRole("main");
-  await expect(main.getByText(/^Loading/)).toHaveCount(0);
-  expect(await main.innerText()).not.toMatch(/\b(outline|tabs)\b/i);
-  expect(newHeadChunks).toEqual([]);
+    await page.goto(`/issues/${issue.key}`);
+    await expectNewPageAlone(page, issue, "Dashboard");
+    expect(await storedChoice(page, "alice")).toBeNull();
+    if (isPhone) await assertPageFits(page);
 
-  await words.click();
-  await expect(checkbox).toBeChecked();
-  expect(await storedChoice(page, "alice")).toBe("outline");
-  await openIssue(page, issue.key);
-  await expectNewPageAlone(page, issue, "Dashboard");
-  await expect(page.getByText(EMPTY_STATE_LINES.dashboard, { exact: true })).toBeVisible();
-  expect(await marked(page)).toBe(true);
-  expect(newHeadChunks).not.toEqual([]);
+    await setMarker(page);
+    await openSettings(page);
+    const preview = page.getByRole("region", { name: "Preview" });
+    const checkbox = preview.getByRole("checkbox", { exact: true, name: "New issue page" });
+    const words = preview.getByText("New issue page", { exact: true });
+    await expect(checkbox).toBeChecked();
+    await expect(preview.getByText(note, { exact: true })).toBeVisible();
+    await expect(checkbox).toHaveAccessibleDescription(note);
+    if (isPhone) {
+      const own = page.getByRole("checkbox", { exact: true, name: "New issue page" });
+      const label = await preview.locator("label", { has: own }).boundingBox();
+      expect(label?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
+    const main = page.getByRole("main");
+    await expect(main.getByText(/^Loading/)).toHaveCount(0);
+    expect(await main.innerText()).not.toMatch(/\b(outline|tabs)\b/i);
 
-  await page.goto(`/issues/${issue.key}/spec`);
-  await expectNewPageAlone(page, issue, "Spec");
+    await words.click();
+    await expect(checkbox).not.toBeChecked();
+    expect(await storedChoice(page, "alice")).toBe("tabs");
+    await openIssue(page, issue.key);
+    await expectTodaysPage(page);
+    expect(await marked(page)).toBe(true);
+    if (isPhone) await assertPageFits(page);
 
-  await signIn(page.context(), "bob");
-  await page.goto(`/issues/${issue.key}`);
-  await expectTodaysPage(page);
-  expect(await storedChoice(page, "bob")).toBeNull();
-  const bob = await asUser(browser, "bob");
-  try {
-    const bobPage = await bob.newPage();
-    recordTraffic(bobPage, sent, newHeadChunks);
-    if (!isPhone) await bobPage.setViewportSize(desktop);
-    await bobPage.goto(`/issues/${issue.key}`);
-    await expectTodaysPage(bobPage);
-    if (isPhone) await assertPageFits(bobPage);
-  } finally {
-    await bob.close();
-  }
-  await signIn(page.context(), "alice");
-  await page.goto(`/issues/${issue.key}`);
-  await expect(newPageHeading(page)).toHaveText(issue.title);
+    newHeadChunks.length = 0;
+    await page.reload();
+    await expectTodaysPage(page);
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expectTodaysPage(page);
+    expect(newHeadChunks).toEqual([]);
 
-  await setMarker(page);
-  await openSettings(page);
-  await expect(checkbox).toBeChecked();
-  await words.click();
-  await expect(checkbox).not.toBeChecked();
-  expect(await storedChoice(page, "alice")).toBe("tabs");
-  await openIssue(page, issue.key);
-  await expectTodaysPage(page);
-  expect(await marked(page)).toBe(true);
-  if (isPhone) await assertPageFits(page);
+    await signIn(page.context(), "bob", { issuePage: "nothing stored" });
+    await page.goto(`/issues/${issue.key}`);
+    await expectNewPageAlone(page, issue, "Dashboard");
+    expect(await storedChoice(page, "bob")).toBeNull();
+    const bob = await browser.newContext();
+    try {
+      await signIn(bob, "bob", { issuePage: "nothing stored" });
+      const bobPage = await bob.newPage();
+      recordTraffic(bobPage, sent, newHeadChunks);
+      if (!isPhone) await bobPage.setViewportSize(desktop);
+      await bobPage.goto(`/issues/${issue.key}`);
+      await expectNewPageAlone(bobPage, issue, "Dashboard");
+      if (isPhone) await assertPageFits(bobPage);
+    } finally {
+      await bob.close();
+    }
+    await signIn(page.context(), "alice", { issuePage: "nothing stored" });
+    await page.goto(`/issues/${issue.key}`);
+    await expectTodaysPage(page);
 
-  expect(sent.filter((line) => /outline|issue\.page/.test(line))).toEqual([]);
-});
+    await setMarker(page);
+    await openSettings(page);
+    await expect(checkbox).not.toBeChecked();
+    await words.click();
+    await expect(checkbox).toBeChecked();
+    expect(await storedChoice(page, "alice")).toBe("outline");
+    await openIssue(page, issue.key);
+    await expectNewPageAlone(page, issue, "Dashboard");
+    await expect(page.getByText(EMPTY_STATE_LINES.dashboard, { exact: true })).toBeVisible();
+    expect(await marked(page)).toBe(true);
+    if (isPhone) await assertPageFits(page);
 
-// SLOW(>=2s): two pages of one context each load the issue, and the second draws the other page
-test("a second tab of the same login follows the setting with no reload @phone", async ({
-  context,
-  page,
-}, testInfo) => {
-  const isPhone = testInfo.project.name === "iphone";
-  const issue = await seedIssue();
-  const second = await context.newPage();
-  for (const tab of [page, second]) {
-    if (!isPhone) await tab.setViewportSize(desktop);
-    await tab.goto(`/issues/${issue.key}`);
-    await expectTodaysPage(tab);
-  }
-  await setMarker(second);
+    expect(sent.filter((line) => /outline|issue\.page/.test(line))).toEqual([]);
+  });
 
-  await openSettings(page);
-  const preview = page.getByRole("region", { name: "Preview" });
-  const checkbox = preview.getByRole("checkbox", { exact: true, name: "New issue page" });
-  const words = preview.getByText("New issue page", { exact: true });
-  await words.click();
-  await expect(checkbox).toBeChecked();
-  await expect(newPageHeading(second)).toHaveText(issue.title);
-  expect(await marked(second)).toBe(true);
-  if (isPhone) await assertPageFits(second);
+  // SLOW(>=2s): two pages of one context each load the issue, and the second draws the other page
+  test("a second tab of the same login follows the setting with no reload @phone", async ({
+    context,
+    page,
+  }, testInfo) => {
+    const isPhone = testInfo.project.name === "iphone";
+    const issue = await seedIssue();
+    const second = await context.newPage();
+    for (const tab of [page, second]) {
+      if (!isPhone) await tab.setViewportSize(desktop);
+      await tab.goto(`/issues/${issue.key}`);
+      await expect(newPageHeading(tab)).toHaveText(issue.title);
+    }
+    await setMarker(second);
 
-  await words.click();
-  await expect(checkbox).not.toBeChecked();
-  await expectTodaysPage(second);
-  expect(await marked(second)).toBe(true);
-  if (isPhone) {
-    await assertPageFits(page);
-    await assertPageFits(second);
-  }
+    await openSettings(page);
+    const preview = page.getByRole("region", { name: "Preview" });
+    const checkbox = preview.getByRole("checkbox", { exact: true, name: "New issue page" });
+    const words = preview.getByText("New issue page", { exact: true });
+    await words.click();
+    await expect(checkbox).not.toBeChecked();
+    await expectTodaysPage(second);
+    expect(await marked(second)).toBe(true);
+    if (isPhone) await assertPageFits(second);
+
+    await words.click();
+    await expect(checkbox).toBeChecked();
+    await expect(newPageHeading(second)).toHaveText(issue.title);
+    expect(await marked(second)).toBe(true);
+    if (isPhone) {
+      await assertPageFits(page);
+      await assertPageFits(second);
+    }
+  });
 });
 
 // SLOW(>=2s): two contexts, the fixture's and withAlice's, each load the issue's new page.

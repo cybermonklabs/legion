@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  On the new issue page, the menu of a comment and of a question in the Conversation has Pin, or
+  Unpin once the item is pinned. It pins into the same pinned list as the Pin of the Threads tab.
+time: 2027-01-02T06:43:15Z
+custom:
+  Issue: INFRA-1253

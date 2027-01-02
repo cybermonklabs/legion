@@ -8,6 +8,7 @@ import {
 import { devSignInPath } from "./api";
 import { keepTodaysConversation } from "./conversation-option";
 import type { FakePush, FakePushSubscription } from "./fake-push";
+import { keepTodaysIssuePage } from "./issue-page-option";
 import type { PushRig } from "./push-rig";
 
 const alice = "alice";
@@ -22,6 +23,7 @@ async function signIn(context: BrowserContext, origin: string) {
   });
   expect(response.status(), await response.text()).toBe(302);
   await keepTodaysConversation(context, alice);
+  await keepTodaysIssuePage(context, alice);
 }
 
 async function waitForRegistration(page: Page): Promise<void> {

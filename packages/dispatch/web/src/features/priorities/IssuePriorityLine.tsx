@@ -55,10 +55,12 @@ export function IssuePriorityLine({
   disabled,
   inRow = false,
   issue,
+  max,
 }: {
   disabled: boolean;
   inRow?: boolean;
   issue: Pick<Issue, "advances" | "advances_revision" | "key">;
+  max?: number;
 }): ReactNode {
   const page = usePageWords();
   const inDetails = page !== null && inRow;
@@ -248,22 +250,29 @@ export function IssuePriorityLine({
           {page.PROPERTY_LABELS.advances}
         </span>
       )}
-      {advances.map((entry) => (
-        <span className="flex min-w-0 items-center gap-1" key={entry.id}>
-          <Link
-            className={`dispatch-inline-link min-w-0 [overflow-wrap:anywhere] underline ${pageInkText}`}
-            to={priorityPath(entry.id)}
-            {...page.authorText}
-          >
-            {labelOf(entry.id)}
-          </Link>
-          {entry.inherited ? (
-            <span className={`shrink-0 text-xs ${pageQuietText}`} {...page.pageChrome}>
-              {page.CONTROL_LABELS.advances_inherited}
-            </span>
-          ) : null}
-        </span>
-      ))}
+      <CappedGroup
+        className="contents"
+        label={page.PROPERTY_LABELS.advances.toLowerCase()}
+        max={max}
+        name="advances"
+      >
+        {advances.map((entry) => (
+          <span className="flex min-w-0 items-center gap-1" key={entry.id}>
+            <Link
+              className={`dispatch-inline-link min-w-0 [overflow-wrap:anywhere] underline ${pageInkText}`}
+              to={priorityPath(entry.id)}
+              {...page.authorText}
+            >
+              {labelOf(entry.id)}
+            </Link>
+            {entry.inherited ? (
+              <span className={`shrink-0 text-xs ${pageQuietText}`} {...page.pageChrome}>
+                {page.CONTROL_LABELS.advances_inherited}
+              </span>
+            ) : null}
+          </span>
+        ))}
+      </CappedGroup>
       {picker}
       {refusals}
     </div>

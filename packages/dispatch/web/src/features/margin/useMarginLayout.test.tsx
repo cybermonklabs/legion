@@ -68,8 +68,8 @@ test("with `outline` stored, the tree's address draws the new page too, and its 
   expect(pageAndMargin(TREE, "outline", DETAILS_DRAWER)).toEqual({ ...KEPT, page: "outline" });
 });
 
-test("with nothing stored, today's page keeps the margin, and the tree's address takes it as before", () => {
-  expect([pageAndMargin(PLAIN, null), pageAndMargin(TREE, null)]).toEqual([
+test("with the setting off (`tabs` stored), today's page keeps the margin, and the tree's address takes it as before", () => {
+  expect([pageAndMargin(PLAIN, "tabs"), pageAndMargin(TREE, "tabs")]).toEqual([
     { ...KEPT, page: "tabs" },
     { ...TAKEN, page: "tabs" },
   ]);

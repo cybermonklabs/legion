@@ -78,6 +78,8 @@ import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false
 import { DocumentRuntime } from "../doc/runtime";
 import { COMMIT, check, result, VERIFICATION_SLUG } from "../issue-page/check-fixtures";
 import { artifact, entryOf, personDecision } from "../issue-page/issue-read-fixtures";
+import { NEW_FRAME } from "../issue-page/NewIssueFrame";
+import { NewPageDetailsHost, openNewPageDetails } from "../issue-page/new-page-details-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { treeRowPath } from "../refs/page-routes";
@@ -310,7 +312,8 @@ function renderIssuePage(
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   }),
-  back = false
+  back = false,
+  frame = TODAYS_FRAME
 ) {
   const runtime = fakeDocumentRuntime({ text: seedText });
   const told = new Set<ConnectionCallbacks>();
@@ -334,7 +337,18 @@ function renderIssuePage(
                 <Link to={navigateTo}>Navigate to test route</Link>
               )}
               <Routes>
-                <Route path="/issues/:key/*" element={<IssuePage {...TODAYS_FRAME} />} />
+                <Route
+                  path="/issues/:key/*"
+                  element={
+                    frame === NEW_FRAME ? (
+                      <NewPageDetailsHost>
+                        <IssuePage {...NEW_FRAME} />
+                      </NewPageDetailsHost>
+                    ) : (
+                      <IssuePage {...frame} />
+                    )
+                  }
+                />
               </Routes>
             </MarginProvider>
           </DocumentRuntime.Provider>
@@ -4135,6 +4149,91 @@ test.each([
     );
     try {
       const header = within(await screen.findByTestId("issue-header"));
+      const reason = "This page shows version 3. Open the current version to review it.";
+      for (const name of ["Approve", "Request changes"]) {
+        const button = await header.findByRole("button", { description: reason, name });
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        await user.click(button);
+        expect(button).toHaveFocus();
+      }
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(review).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("link", { name: "Navigate to test route" }));
+      await waitFor(() => expect(header.queryByText(reason)).toBeNull());
+      await user.click(header.getByRole("button", { name: "Approve" }));
+      await waitFor(() => expect(review.mock.calls.map(([, version]) => version)).toEqual(["4"]));
+    } finally {
+      view.unmount();
+      getArtifactVersion.mockRestore();
+      restore();
+    }
+  }
+);
+
+test.each([
+  ["its own", {}],
+  [
+    "a gated step's",
+    { approval_gate: [{ approval: null, artifact_id: "artifact-1", step: "spec" }] },
+  ],
+])(
+  "at an old version of the spec, %s buttons in Review review nothing and say how to review the current one",
+  async (_whose, gate) => {
+    const user = userEvent.setup();
+    const [spec] = issue.artifacts;
+    if (spec === undefined) throw new Error("IssuePage test fixture needs a primary document.");
+    const reviewed = {
+      ...spec,
+      approval: { carries_version: null, latest_version: 4, state: "awaiting" as const },
+    };
+    const approvalAsk = {
+      ...openIssueAsk,
+      artifact_id: reviewed.id,
+      id: "ask-approval",
+      kind: "approval" as const,
+      last_reply: null,
+      question: "Approve the spec?",
+      waiting_on_person: "alice",
+    };
+    const restore = stubIssuePage(
+      { ...issue, artifacts: [reviewed], open_asks: [approvalAsk], ...gate },
+      [approvalAsk]
+    );
+    answerRequests(
+      http.get("/api/v1/asks/:id", () =>
+        Response.json({
+          answers: [],
+          ask: approvalAsk,
+          claimant: null,
+          edits: [],
+          followers: [],
+          replies: [],
+          route: null,
+          route_holder: null,
+          route_status: null,
+          route_status_reason: null,
+        })
+      )
+    );
+    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+      ...documentVersion(3, "Third draft"),
+      markdown: "# Third draft",
+    });
+    const review = answerVersionReviews().mockImplementation(
+      () => Promise.withResolvers<ArtifactReview>().promise
+    );
+    const view = renderIssuePage(
+      "/issues/CORE-1/artifacts/spec?v=3",
+      "/issues/CORE-1/artifacts/spec",
+      undefined,
+      undefined,
+      false,
+      NEW_FRAME
+    );
+    try {
+      await openNewPageDetails(user);
+      const header = within(await screen.findByTestId("issue-review"));
       const reason = "This page shows version 3. Open the current version to review it.";
       for (const name of ["Approve", "Request changes"]) {
         const button = await header.findByRole("button", { description: reason, name });

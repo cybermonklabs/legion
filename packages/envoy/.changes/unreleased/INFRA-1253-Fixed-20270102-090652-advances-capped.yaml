@@ -1,0 +1,5 @@
+kind: Fixed
+body: In Details on the new issue page, a long list of the priorities an issue advances shows its first entries and a +N control that shows the rest, as the other long lists of Details do.
+time: 2027-01-02T09:06:52Z
+custom:
+  Issue: INFRA-1253

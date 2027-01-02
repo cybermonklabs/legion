@@ -3,6 +3,7 @@ import { join, relative, resolve } from "node:path";
 
 import { keepTodaysConversation } from "@legion/dispatch-e2e/conversation-option";
 import type { Harness as E2eHarness, HarnessProcess } from "@legion/dispatch-e2e/harness-start";
+import { keepTodaysIssuePage } from "@legion/dispatch-e2e/issue-page-option";
 import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { SeededWorkspace } from "@legion/dispatch-e2e/workspace";
 import { ownDatabase } from "@legion/test-fixtures/postgres";
@@ -266,6 +267,7 @@ export async function newViewerContext(
     { name: sessionCookieName, url: baseURL, value: cookie.slice(sessionCookieName.length + 1) },
   ]);
   await keepTodaysConversation(context, VIEWER);
+  await keepTodaysIssuePage(context, VIEWER);
   return context;
 }
 

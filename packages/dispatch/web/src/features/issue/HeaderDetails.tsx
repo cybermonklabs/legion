@@ -37,6 +37,8 @@ function useDetails(): Details {
 
 const RowRefusal = createContext<((refusal: string | null) => void) | null>(null);
 
+export const DetailsRefusalReport = RowRefusal.Provider;
+
 export function useDetailsRefusal(words: string | null, ending?: unknown): void {
   const report = useContext(RowRefusal);
   const refusal = ending instanceof SendStoppedError ? null : words;

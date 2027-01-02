@@ -35,6 +35,7 @@ export function IssuePropertyGroups({
   isClosed,
   issue,
   onEditingField,
+  specVersion,
   state,
   writes,
 }: {
@@ -44,6 +45,7 @@ export function IssuePropertyGroups({
   isClosed: boolean;
   issue: IssueDetails;
   onEditingField: (field: IssueField | null) => void;
+  specVersion?: number | undefined;
   state: UserState | undefined;
   writes: IssueHeaderWrites;
 }): ReactNode {
@@ -114,6 +116,7 @@ export function IssuePropertyGroups({
           fold={folds.fold("review")}
           issue={issue}
           reading={reading && folds.isOpen("review")}
+          specVersion={specVersion}
         />
       </div>
       <div className={line}>
