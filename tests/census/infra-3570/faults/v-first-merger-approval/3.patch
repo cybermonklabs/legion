@@ -1,0 +1,16 @@
+Fault: Dispatch grants first merge approval only to a plan with a producer, so a merger of the opening or selected pull never starts
+Expect: starts-once-(at-approval|after-restart|with-current-result): merger starts=0
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index fe7f996e38dd..71d4aa3e88eb 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -84,6 +84,9 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
+ 				if err != nil {
+ 					return err
+ 				}
++				if workflow.Plan != nil && !slices.ContainsFunc(workflow.Plan.Tasks, workflowstore.PlanTask.ProducesWork) {
++					approved = false
++				}
+ 				answer.FirstMergeApproval = &approved
+ 			}
+ 			answer.People, err = readWorkflowPeopleFor(ctx, tx, key, *caller)

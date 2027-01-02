@@ -1,0 +1,16 @@
+Fault: Dispatch counts the pull request that opened the issue as the first design approval, so a link alone starts its merger
+Expect: held-before-approval: .*(merger starts before the first approval|first merge approval true)
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_approval.go b/packages/envoy/internal/dispatch/workflowstore/task_approval.go
+index 39c53765a65b..959a376e511d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_approval.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_approval.go
+@@ -98,6 +98,9 @@ func FirstDesignApprovalStands(ctx context.Context, q store.Queryer, issue strin
+ 	if err != nil {
+ 		return false, err
+ 	}
++	if opening, err := ReadOpeningGitHubReference(ctx, q, issue, nil); err == nil && opening != nil && opening.PullRequest() != nil {
++		return true, nil
++	}
+ 	for _, artifact := range documents {
+ 		if artifact == "" {
+ 			return false, nil

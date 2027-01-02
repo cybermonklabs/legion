@@ -1,0 +1,16 @@
+Fault: Dispatch lets the first design approval stand in for a missing manual check result, so the merger becomes ready without current evidence
+Expect: held-without-current-result: the first approval made the merger ready without
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+index f041586c24a7..8e73cd284cd7 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+@@ -152,6 +152,9 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if approved, err := FirstDesignApprovalStands(ctx, q, issue); err == nil && approved {
++		w.verificationArtifact = ""
++	}
+ 	if w.Plan.TaskForm() {
+ 		if recordInclusions != nil {
+ 			if err := recordInclusions(w); err != nil {

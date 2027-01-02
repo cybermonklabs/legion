@@ -1,0 +1,15 @@
+Fault: Dispatch counts a later unapproved version of a required document as its first design approval
+Expect: held-by-draft-before-approval: .*(merger starts before the first approval|first merge approval true)
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_approval.go b/packages/envoy/internal/dispatch/workflowstore/task_approval.go
+index 39c53765a65b..06912433aeab 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_approval.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_approval.go
+@@ -166,6 +166,7 @@ func sourceApprovedWorkStarted(ctx context.Context, q store.Queryer, issue strin
+ func designEverApproved(ctx context.Context, q store.Queryer, artifact string) (bool, error) {
+ 	var approved bool
+ 	err := q.QueryRow(ctx, `select exists (select 1 from artifact_reviews
+-		where artifact_id = $1::uuid and state = 'approved' and `+docs.DesignReviewAuthoritySQL+`)`, artifact).Scan(&approved)
++		where artifact_id = $1::uuid and state = 'approved' and `+docs.DesignReviewAuthoritySQL+`)
++		or exists (select 1 from artifact_versions where artifact_id = $1::uuid and number > 1)`, artifact).Scan(&approved)
+ 	return approved, err
+ }

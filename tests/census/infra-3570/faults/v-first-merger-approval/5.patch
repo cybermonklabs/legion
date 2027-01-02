@@ -1,0 +1,16 @@
+Fault: Dispatch holds the merger until a required document has a second authorized approval
+Expect: starts-once-(at-approval|after-restart|with-current-result): merger starts=0
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_approval.go b/packages/envoy/internal/dispatch/workflowstore/task_approval.go
+index 39c53765a65b..290303426b34 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_approval.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_approval.go
+@@ -165,7 +165,7 @@ func sourceApprovedWorkStarted(ctx context.Context, q store.Queryer, issue strin
+ 
+ func designEverApproved(ctx context.Context, q store.Queryer, artifact string) (bool, error) {
+ 	var approved bool
+-	err := q.QueryRow(ctx, `select exists (select 1 from artifact_reviews
+-		where artifact_id = $1::uuid and state = 'approved' and `+docs.DesignReviewAuthoritySQL+`)`, artifact).Scan(&approved)
++	err := q.QueryRow(ctx, `select count(*) >= 2 from artifact_reviews
++		where artifact_id = $1::uuid and state = 'approved' and `+docs.DesignReviewAuthoritySQL, artifact).Scan(&approved)
+ 	return approved, err
+ }

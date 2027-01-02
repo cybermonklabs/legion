@@ -323,8 +323,11 @@ func (s *firstApprovalScenario) requireHeld(step string, version int) {
 		}
 		return
 	}
-	if view.FirstMergeApproval == nil || *view.FirstMergeApproval {
-		t.Fatalf("%s: Dispatch answers first merge approval %v for the ready merger, want false", step, view.FirstMergeApproval)
+	if view.FirstMergeApproval == nil {
+		t.Fatalf("%s: Dispatch names no first merge approval for the ready merger", step)
+	}
+	if *view.FirstMergeApproval {
+		t.Fatalf("%s: Dispatch answers first merge approval true for the held merger, want false", step)
 	}
 	if !slot.LaunchReady || slot.Attempt != s.merger.Attempt {
 		t.Fatalf("%s: the held merger %+v is no longer the ready attempt %s", step, slot, s.merger.Attempt)

@@ -1,0 +1,15 @@
+Fault: Dispatch revokes first merge approval when a later unapproved draft of a required document appears
+Expect: (kept-after-later-draft: the later draft revoked the first merge approval|starts-once-after-restart: merger starts=0)
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_approval.go b/packages/envoy/internal/dispatch/workflowstore/task_approval.go
+index 39c53765a65b..0e0801f6a91d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_approval.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_approval.go
+@@ -166,6 +166,7 @@ func sourceApprovedWorkStarted(ctx context.Context, q store.Queryer, issue strin
+ func designEverApproved(ctx context.Context, q store.Queryer, artifact string) (bool, error) {
+ 	var approved bool
+ 	err := q.QueryRow(ctx, `select exists (select 1 from artifact_reviews
+-		where artifact_id = $1::uuid and state = 'approved' and `+docs.DesignReviewAuthoritySQL+`)`, artifact).Scan(&approved)
++		where artifact_id = $1::uuid and state = 'approved' and `+docs.DesignReviewAuthoritySQL+`
++		and version = (select max(number) from artifact_versions where artifact_id = $1::uuid))`, artifact).Scan(&approved)
+ 	return approved, err
+ }
