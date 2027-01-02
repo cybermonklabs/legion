@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "test_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "block",
+    "test_id"
+  ],
+  "type": "object"
+}

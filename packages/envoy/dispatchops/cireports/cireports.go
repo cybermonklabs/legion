@@ -1,7 +1,7 @@
-// Package testreports declares the operation by which the publisher job of a CI run gives Dispatch
+// Package cireports declares the operation by which the publisher job of a CI run gives Dispatch
 // the test report of its run attempt. Package api of internal/dispatch holds the handler
 // (TestReportOperations), and package cireport the statements.
-package testreports
+package cireports
 
 import (
 	"net/http"

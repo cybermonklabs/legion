@@ -29,6 +29,7 @@ paths:
   - packages/envoy/internal/dispatch/cireconcile
   - packages/envoy/internal/dispatch/cireport
   - packages/envoy/internal/dispatch/cireportwire
+  - packages/envoy/dispatchops/cireports
   - packages/envoy/internal/dispatch/evals
   - packages/envoy/internal/dispatch/reposettings
   - packages/envoy/internal/dispatch/specresults

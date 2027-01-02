@@ -20,7 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/dispatchops/testreports"
+	"github.com/sjawhar/envoy/dispatchops/cireports"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -79,7 +79,7 @@ type testReportSource struct {
 // reads the report's identity from the results token's GitHub claims and from Dispatch's own
 // records alone, refuses a report whose words differ from those claims, and stores nothing for any
 // refusal.
-func (s *server) recordTestReport(ctx context.Context, in *testreports.RecordInput) (cireportwire.TestReportReceipt, error) {
+func (s *server) recordTestReport(ctx context.Context, in *cireports.RecordInput) (cireportwire.TestReportReceipt, error) {
 	var none cireportwire.TestReportReceipt
 	admitted, _, err := in.Callers().Admitted()
 	if err != nil {

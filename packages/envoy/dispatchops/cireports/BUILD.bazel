@@ -1,9 +1,9 @@
 load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
-    name = "testreports",
-    srcs = ["testreports.go"],
-    importpath = "github.com/sjawhar/envoy/dispatchops/testreports",
+    name = "cireports",
+    srcs = ["cireports.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchops/cireports",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",

@@ -3,18 +3,18 @@ package api
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/dispatchops/testreports"
+	"github.com/sjawhar/envoy/dispatchops/cireports"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// TestReportOperations binds the operation of a CI run's test report (package testreports) to its
+// TestReportOperations binds the operation of a CI run's test report (package cireports) to its
 // handler, which runs on the server that server answers.
 func TestReportOperations(server func() *core.Server) []routing.Binding {
 	handle := testReportHandlers{server}
 	return []routing.Binding{
-		routing.Bind(testreports.Record, handle.record, routing.Hooks{Project: handle.project}),
+		routing.Bind(cireports.Record, handle.record, routing.Hooks{Project: handle.project}),
 	}
 }
 
@@ -27,10 +27,10 @@ func (h testReportHandlers) project(ctx context.Context, path routing.PathValues
 	return requestkit.Of(s).ProjectOfProject(ctx, s.Deps.Store.Pool, path)
 }
 
-func (h testReportHandlers) record(ctx context.Context, in *testreports.RecordInput) (*testreports.RecordAnswer, error) {
+func (h testReportHandlers) record(ctx context.Context, in *cireports.RecordInput) (*cireports.RecordAnswer, error) {
 	receipt, err := (&server{Server: h.server()}).recordTestReport(ctx, in)
 	if err != nil {
 		return nil, err
 	}
-	return &testreports.RecordAnswer{Body: receipt}, nil
+	return &cireports.RecordAnswer{Body: receipt}, nil
 }

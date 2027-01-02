@@ -14,8 +14,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/humadoc",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchops/cireports",
         "//packages/envoy/dispatchops/priorities",
-        "//packages/envoy/dispatchops/testreports",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/internal/dispatch/app/humaconfig",
