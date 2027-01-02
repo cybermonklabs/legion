@@ -562,3 +562,43 @@ func TestThePlainTreeReadsARequirementWhereItWasMovedWithItsRank(t *testing.T) {
 		t.Errorf("the issue's read gives the moved requirement\n  %s\nand the conversation read\n  %s", got, wanted)
 	}
 }
+
+// TestAHiddenRequirementKeepsNoDeletedCommentForAnotherReader: a deleted comment with a requirement
+// alice keeps for herself under it, and a check every reader sees under that requirement, reads for
+// bob as if the check were hidden too: his issue read has the same bytes and his branch read of the
+// comment is refused the same way. alice reads the deleted comment with her requirement and its
+// check. Production change that fails it: a deleted comment kept for a node below it that the reader
+// sees past a node the reader may not see.
+func TestAHiddenRequirementKeepsNoDeletedCommentForAnotherReader(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	requirement := rig.requirement("alice", comment)
+	check := rig.check("alice", requirement.Address)
+	post, req, chk := addressedNode(comment).ID, addressedNode(requirement.Address).ID, addressedNode(check.Address).ID
+	apitest.SeedExec(t, rig.database, "keep the requirement for alice",
+		`update graph_nodes set visibility = 'author' where kind = 'requirement' and id = $1`, req)
+	apitest.WantStatus(t, "alice deletes the comment", apitest.DispatchRequest(t, rig.handler, http.MethodDelete,
+		"/api/v1/comments/"+post, nil, "alice"), http.StatusOK)
+	_, seen := plainTreeOf(t, rig.handler, rig.issue, nil, "bob")
+	seenBranch := plainBranchStatus(t, rig, post, "bob")
+	apitest.SeedExec(t, rig.database, "keep the check for alice too",
+		`update graph_nodes set visibility = 'author' where kind = 'check' and id = $1`, chk)
+	if _, control := plainTreeOf(t, rig.handler, rig.issue, nil, "bob"); seen != control {
+		t.Errorf("bob's issue read with the check he may see differs from his read with it hidden:\n  seen    %s\n  control %s", seen, control)
+	}
+	if control := plainBranchStatus(t, rig, post, "bob"); seenBranch != control || seenBranch == http.StatusOK {
+		t.Errorf("bob's branch read of the deleted comment answers %d with the check he may see and %d with it hidden, want one refusal", seenBranch, control)
+	}
+	mine, _ := plainTreeOf(t, rig.handler, rig.issue, nil, "alice")
+	want := []string{
+		fmt.Sprintf("check %s settled under requirement %s", chk, req),
+		fmt.Sprintf("requirement %s settled under comment %s", req, post),
+	}
+	if got := specRowsOf(mine.Nodes); !slices.Equal(got, want) {
+		t.Errorf("alice's issue read lists\n  %v\nwant\n  %v", got, want)
+	}
+	if node, found := treeNodeOf(mine.Nodes, graphstore.KindComment, post); !found || node.State != "deleted" {
+		t.Errorf("alice's issue read lists the deleted comment %t as %q, want it deleted", found, node.State)
+	}
+}

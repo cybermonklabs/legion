@@ -171,27 +171,25 @@ var placedIssue = `select exists(select from issues i where i.key=$1 and ` + Vis
 
 var placedOwners = `select p.kind,p.id from unnest($1::text[],$2::text[]) p(kind,id) where ` + visiblePlacement("p.kind", "p.id", "$3", "$4", "$5", "$6::text[]")
 
-var readHeldComments = `with recursive up(kind,id) as (
-	select n.kind,n.id
-	from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
-	`t.to_kind='`+graphstore.KindIssue+`' and t.to_id=$1 and t.kind='`+graphstore.TupleOfIssue+`' and t.from_kind in `+treeSpecKinds) + `) o
-	join graph_nodes n on n.kind=o.from_kind and n.id=o.from_id
-	where o.asserted and ` + treeNodeShown("n", "$2", "$3") + ` and ` + refs.VisibleNode("n.kind", "n.id", "$2") + ` and ` + access.ProjectClause("n.project_key", "$3") + `
+var readHeldComments = `with recursive thread(root,id) as (
+	select c.id::text,c.id from comments c
+	where c.issue_key=$1 and c.deleted_at is not null and ` + refs.VisibleKind("comment", "c.id::text", "$2") + `
 	union
-	select above.kind,above.id from up
+	select th.root,below.id from thread th
 	cross join lateral (
-		select ` + graphstore.PostKindSQL("edge.to_kind") + ` as kind,edge.to_id as id
-		from (` + graphstore.CurrentTupleRead(`t.to_kind,t.to_id`, `t.to_kind,t.to_id,t.asserted`,
-	`t.from_kind=up.kind and t.from_id=up.id and t.kind='part_of' and t.to_kind<>'value' and up.kind in `+treeSpecKinds) + `) edge
-		where edge.asserted
+		select r.id from comments r where r.answers=th.id
 		union all
-		select 'comment',coalesce(c.answers,c.reply_to)::text from comments c
-		where up.kind='comment' and c.id=` + store.CanonicalUUID("up.id") + ` and coalesce(c.answers,c.reply_to) is not null
-	) above
-	where above.kind='comment' or above.kind in ` + treeSpecKinds + `
+		select r.id from comments r where r.answers is null and r.reply_to=th.id
+	) below
+	where ` + refs.VisibleKind("comment", "below.id::text", "$2") + `
 )
-select c.id::text from up join comments c on c.id=` + store.CanonicalUUID("up.id") + `
-where up.kind='comment' and c.issue_key=$1 and c.deleted_at is not null and ` + refs.VisibleKind("comment", "c.id::text", "$2")
+select distinct th.root from thread th
+where exists (
+	select from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
+	`t.to_kind in ('`+graphstore.KindComment+`','`+graphstore.KindMessage+`') and t.to_id=th.id::text and t.kind='part_of' and t.to_kind<>'value' and t.from_kind in `+treeSpecKinds) + `) edge
+	join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
+	where edge.asserted and ` + treeNodeShown("n", "$2", "$3") + ` and ` + refs.VisibleNode("n.kind", "n.id", "$2") + `
+	and ` + access.ProjectClause("n.project_key", "$3") + `)`
 
 func (s *StoreSource) loadHeld(ctx context.Context) error {
 	if s.held != nil {
