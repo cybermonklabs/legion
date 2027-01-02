@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
-import { AFTER_A_KILL_MS, arrives, inTheMailbox, judged, MAIL_MS, type NativeSession, storesOf } from "./host-records-native-checks";
+import { AFTER_A_KILL_MS, arrives, asks, inTheMailbox, judged, MAIL_MS, type NativeSession, note, storesOf } from "./host-records-native-checks";
 import { attemptsOf } from "./host-records-native-moves";
 import { LATE_COPY_MS, marker } from "./host-records-pi-real-native";
 import { Refusal, until } from "./host-records-runtime";
@@ -13,6 +13,7 @@ interface Questions {
 interface Ran {
   readonly command: number;
   readonly question: number;
+  readonly isAnswered: boolean;
   readonly answer: readonly string[];
 }
 
@@ -27,7 +28,9 @@ async function bothRun(session: NativeSession, id: string, mark: string, model: 
     const replies = await relay.repliesTo(question.id);
     return replies.some((reply) => reply.includes(`HOST-RECORDS-SIDE-ANSWER-${side}`)) ? replies : undefined;
   }, MAIL_MS, session.log).catch(async () => relay.repliesTo(question.id));
-  return { command: command!.ran(mark), question: model.asked(side), answer };
+  // A command that the program runs a second time does so later than its first answer.
+  await Bun.sleep(LATE_COPY_MS);
+  return { command: command!.ran(mark), question: model.asked(side), isAnswered: answer.some((reply) => reply.includes(`HOST-RECORDS-SIDE-ANSWER-${side}`)), answer };
 }
 
 /**
@@ -44,16 +47,23 @@ export async function commandsAroundAClear(session: NativeSession, model: Questi
   await arrives(session, marker("handled-first"));
   const [first, justAfter, inTheNewer] = command.marks;
   const before = await bothRun(session, old, first!, model);
+  note(session, "native-commands-before-the-clear", { before });
+  assert.deepEqual([before.command, before.question, before.isAnswered], [1, 1, true], "A command or a side question from Dispatch does not run once");
+  await asks(session);
 
   let clearing = "";
   let following = "";
+  let stoodStillMs = 0;
   const cleared = await terminal.goesBy("the /clear from Dispatch", async () => {
     const goesOn = terminal.silencesTheServer();
+    const from = Date.now();
     try {
       clearing = String((await relay.person(old, "/clear", "steer")).id);
+      await inTheMailbox(stores, "/clear");
       following = String((await relay.post(rig.dispatch, `/api/v1/agents/${old}/messages`, { body: command.text(justAfter!), delivery: "steer" }, true)).id);
       await inTheMailbox(stores, command.text(justAfter!));
     } finally {
+      stoodStillMs = Date.now() - from;
       if (!goesOn()) throw new Refusal("Claude Code replaced the server that stood still");
     }
   });
@@ -62,18 +72,22 @@ export async function commandsAroundAClear(session: NativeSession, model: Questi
   const own = marker("for-the-newer-one");
   await arrives(session, own, AFTER_A_KILL_MS);
   await Bun.sleep(LATE_COPY_MS);
-  const ranJustAfter = command.ran(justAfter!);
   const rowsWithIt = async (id: string): Promise<readonly string[]> => [...(await session.rows(id)), ...((await session.heldLines?.(id)) ?? [])].filter((row) => row.includes(justAfter!)).map((row) => row.slice(0, 700));
   const shown = { inTheOlder: await rowsWithIt(old), inTheNewer: await rowsWithIt(cleared.session) };
-  const told = { clearing: await attemptsOf(session, clearing), following: await attemptsOf(session, following) };
+  const told = {
+    clearing: await attemptsOf(session, clearing),
+    following: await attemptsOf(session, following),
+    outcome: (await relay.commandOutcome(old, following).catch((error: unknown) => `unread: ${String(error).slice(0, 200)}`)) ?? null,
+  };
   const after = await bothRun(session, cleared.session, inTheNewer!, model);
+  const ranJustAfter = command.ran(justAfter!);
+  judged(session, "commands.jsonl", "native-commands-around-a-clear", { old, cleared, stoodStillMs, before, ranJustAfter, shown, told, after });
   await session.capture("final-native");
-  judged(session, "commands.jsonl", "native-commands-around-a-clear", { old, cleared, before, ranJustAfter, shown, told, after });
-  assert.deepEqual([before.command, before.question, before.answer.length > 0], [1, 1, true], "A command or a side question from Dispatch does not run once");
-  if (after.command !== 1) throw new Refusal(`No command runs in the new conversation, so one that does not run there shows nothing: ${JSON.stringify(after)}`);
-  assert.equal(ranJustAfter, 0, "A command that was sent to the older conversation runs after the /clear");
+  if (ranJustAfter > 0 && shown.inTheNewer.length === 0) throw new Refusal(`The command ran in the older conversation, before the /clear took effect: ${JSON.stringify(shown).slice(0, 900)}`);
+  assert.equal(ranJustAfter, 0, "A command that was sent to the older conversation runs in the newer one");
+  assert.deepEqual([after.command, after.question, after.isAnswered], [1, 1, true], "A command or a side question from Dispatch does not run once in the new conversation");
   const words = JSON.stringify([told.following.attempts.map(({ error }) => error ?? null), told.following.replies]);
-  assert(/not run|did not|not known|withdrew|another|cleared/i.test(words), `The person is not told that the command did not run: ${words}`);
+  assert(/before it ran|did not run|not run/i.test(words), `The person is not told that the command did not run: ${words}`);
 }
 
 /** Under `ENVOY_SESSION_ID` the session's id at Envoy is not Claude Code's own. A command and a side question from Dispatch run there too. */
@@ -86,7 +100,7 @@ export async function commandsUnderAnotherId(session: NativeSession, id: string,
     throw new Refusal(`The session does not run under the id of ENVOY_SESSION_ID: ${String(error).slice(0, 900)}`);
   });
   const ran = await bothRun(session, id, command.marks[0]!, model);
-  await session.capture("final-native");
   judged(session, "commands.jsonl", "native-commands-under-another-id", { own: session.id(), id, ran });
-  assert.deepEqual([ran.command, ran.question, ran.answer.length > 0], [1, 1, true], "Under ENVOY_SESSION_ID a command or a side question from Dispatch does not run once");
+  await session.capture("final-native");
+  assert.deepEqual([ran.command, ran.question, ran.isAnswered], [1, 1, true], "Under ENVOY_SESSION_ID a command or a side question from Dispatch does not run once");
 }
