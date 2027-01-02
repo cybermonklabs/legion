@@ -87,7 +87,7 @@ func TestNoBuiltOrRenderedGrantStoresABarrier(t *testing.T) {
 // reviewed grant in its account, publishes the two and gets each PubAck from ENVOY_NOTIFICATIONS,
 // whose count rises; from every other account with no JetStream a client allowed every subject
 // draws the server's no-responders status on each, and the held operator's user of the stream's
-// account its permissions violation, the count unchanged (records).
+// account its permissions violation, the count unchanged.
 func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
 	t.Parallel()
 	step := natslayout.StepFirstHold
@@ -116,33 +116,31 @@ func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
 	}
 	require.Equal(t, map[string]bool{writer.account: true}, writerAccounts, "the family table's writer accounts of catch-up's records")
 
-	t.Run("records", func(t *testing.T) {
-		t.Run("catchup-store", func(t *testing.T) {
-			c := connectStatic(t, r.s.url, writer)
-			for _, record := range records {
-				requireStored(t, c.Conn, notifications, record)
-			}
-		})
-		for _, account := range slices.Sorted(maps.Keys(everything)) {
-			if writerAccounts[account] {
-				continue
-			}
-			t.Run(strings.ToLower(account), func(t *testing.T) {
-				c := static(t, r.s.url, everything[account].name, everything[account].seed)
-				for _, record := range records {
-					requireNotStored(t, c.Conn, notifications, record)
-				}
-			})
+	t.Run("catchup-store", func(t *testing.T) {
+		c := connectStatic(t, r.s.url, writer)
+		for _, record := range records {
+			requireStored(t, c.Conn, notifications, record)
 		}
-		t.Run("held-operator", func(t *testing.T) {
-			c, err := operatorUserIn(t, r.s.url, sides[bus.Stream].account)
-			require.NoError(t, err)
+	})
+	for _, account := range slices.Sorted(maps.Keys(everything)) {
+		if writerAccounts[account] {
+			continue
+		}
+		t.Run(strings.ToLower(account), func(t *testing.T) {
+			c := static(t, r.s.url, everything[account].name, everything[account].seed)
 			for _, record := range records {
-				before := streamMsgs(t, notifications)
-				requireRefusedPublish(t, c, record, "", []byte("not a record"))
-				require.Equal(t, before, streamMsgs(t, notifications), "a refused publish of %s was stored", record)
+				requireNotStored(t, c.Conn, notifications, record)
 			}
 		})
+	}
+	t.Run("held-operator", func(t *testing.T) {
+		c, err := operatorUserIn(t, r.s.url, sides[bus.Stream].account)
+		require.NoError(t, err)
+		for _, record := range records {
+			before := streamMsgs(t, notifications)
+			requireRefusedPublish(t, c, record, "", []byte("not a record"))
+			require.Equal(t, before, streamMsgs(t, notifications), "a refused publish of %s was stored", record)
+		}
 	})
 }
 
