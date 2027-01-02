@@ -22,21 +22,7 @@ import (
 
 var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: apicode.StepNotFound}
 
-const stepRecordText = "attempt its place from 1 among the issue's runs of the same task, step and kind that the caller sees, " + stepMembersText
-
-const stepMembersText = "rating and " +
-	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
-	"variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at " +
-	"when it started and when it ended and the block id of the CI check a fix run fixes, and repo and " +
-	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
-	"where the run holds none"
-
-const hiddenRunText = "A run that an agent of a private project recorded is left out for a caller who cannot see that " +
-	"project, and attempt counts the runs that are left. "
-
-const continuedRunText = "A run of the older form that an import carried on as a taken run keeps its id, task, step, kind, generation and " +
-	"attempt. Once the taken run has ended or is retired, it has that run's end: ended_at, result, report, " +
-	"end_commit, rating and rating_reason, and its agent, session, model, start_commit, repo and pull_request where it names them. "
+const stepRecordText = "attempt its place from 1 among the issue's runs of the same task, step and kind that the caller sees, " + issuekit.StepMembersText
 
 const DependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
 	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
