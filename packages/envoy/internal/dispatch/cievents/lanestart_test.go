@@ -117,7 +117,7 @@ func TestServeRefusesALockedLaneAndReadsCoverageUnderItsOwnLock(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `update schema_migrations
 		set applied_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)
-		where version = 20261228151437`); err != nil {
+		where version = 20270101091000`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions
@@ -170,7 +170,7 @@ func TestServeRefusesACopyFirstReceiptDuringCoverage(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `update schema_migrations
 		set applied_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)
-		where version = 20261228151437`); err != nil {
+		where version = 20270101091000`); err != nil {
 		t.Fatal(err)
 	}
 	const receiptEpoch, created = int64(700), int64(900)

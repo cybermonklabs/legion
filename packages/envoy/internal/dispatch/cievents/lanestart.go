@@ -128,13 +128,22 @@ type laneState struct {
 
 const uncoveredReceipts = `ci_receipt_uncovered where repo = lower(asked.repo) and head_sha = asked.sha`
 
-// receiptsOwedBeforeDeliverySettlement is what ci_receipt_uncovered held of asked before
-// 20270101024001 (its form of 20261224000932): a receipt whose delivery an answer in another copy
-// stream incarnation settled is still owed here. Only the status backfill's paging set reads it
-// (ReadStatusBackfillContexts), so a settled receipt still hides its context from that set, and the
-// backfill pages no further for the context than it did before the settlement.
+// receiptsOwedBeforeDeliverySettlement is what ci_receipt_uncovered holds of asked without the
+// delivery's settlement in another copy stream incarnation (its form of 20270101091002, before
+// 20270102010810): a receipt whose delivery an answer in another incarnation settled is still owed
+// here. Only the status backfill's paging set reads it (ReadStatusBackfillContexts), so a settled
+// receipt still hides its context from that set, and the backfill pages no further for the context
+// than it did before the settlement.
 const receiptsOwedBeforeDeliverySettlement = `ci_receipt_debts d
 	where d.repo = lower(asked.repo) and d.head_sha = asked.sha and d.raw_seq > d.answered_through
+		and (coalesce(d.copy_seq, 1) <> 0 or (d.received_at > now() - interval '72 hours'
+			and d.stream_epoch >= coalesce(
+				(select p.stream_epoch from ci_event_positions p where p.durable = 'dispatch-ci-copies' and p.worker = 0),
+				d.stream_epoch)
+			and not exists (
+				select 1 from ci_event_positions r
+				where r.durable = 'dispatch-ci-receipts' and r.worker = 0
+					and r.applied_receipt_published_at > d.received_at + interval '1 minute')))
 		and not exists (
 			select 1 from applied_deliveries a
 			where a.delivery_id = d.delivery_guid and a.effect = 'ci_' || d.kind
