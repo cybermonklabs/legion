@@ -233,7 +233,7 @@ func (s Store) ClearDoubt(ctx context.Context) (Doubt, error) {
 // rows of tokens and paths go with ends.Store.Sweep.
 func (s Store) Sweep(ctx context.Context) error {
 	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select number from `+s.table("nats_cuts")+`
-		where cause = '`+Cause+`' and finished_at <= clock_timestamp() - interval '1 day' and kind not in ('token', 'path')
+		where cause = '`+Cause+`' and finished_at <= now() - interval '1 day' and kind not in ('token', 'path')
 		order by finished_at limit $1 for update skip locked)
 		delete from `+s.table("nats_cuts")+` held using over where held.number = over.number`)
 	if err != nil {

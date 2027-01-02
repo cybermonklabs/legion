@@ -2,6 +2,7 @@ kind: Added
 body: |-
   The database of the NATS login gets two tables by migration `0009_signin_list`, for the list of ends that a sign-in service signs.
   `signin_list_positions` is for how far the login has applied that list, and `signin_list_ends` is for each record that the list has ended.
+  The table `nats_cuts` gets the index `nats_cuts_swept_by_cause`, by which finished rows of one cause are found for their removal.
   Nothing uses them yet, so no sign-in changes.
 
   A deploy that runs `envoy-broker versions` first cannot go back behind this release.
