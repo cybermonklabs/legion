@@ -1460,7 +1460,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const { by, current, fate, owed, isUnfinished, mayHaveBeenSeen } = await standingOf(entry);
     if (by === "name") return "handled-before";
     if (by === "earlier") return fate === "refused" ? "never" : known(entry);
-    if (postOf(identity) !== undefined && mail.givenAt === undefined)
+    if ((person ?? rendered.lateDelivery) !== undefined && mail.givenAt === undefined)
       entry.running = harness.stillHandling(identity);
     if (entry.running !== undefined) {
       entry.mayHaveBeenSeen = true;

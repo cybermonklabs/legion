@@ -54,7 +54,7 @@ const SENT_KEY = `agent.${RECIPIENT}.${PERSON.id}:${PERSON.target}:${PERSON.mode
 const { dedupeKey: _postKey, ...KEYLESS_POST } = POST;
 const { dedupeKey: _retryKey, ...KEYLESS_RETRY } = RETRY;
 
-export const REPEAT_CASES: readonly RepeatCase[] = [
+const CASES: readonly RepeatCase[] = [
   {
     name: "one event by two routes",
     held: EVENT,
@@ -251,3 +251,21 @@ export const REPEAT_CASES: readonly RepeatCase[] = [
     repeats: false,
   },
 ];
+
+const comesLate = ({ person, ...identity }: HandledIdentity): HandledIdentity => ({
+  ...identity,
+  lateMessage: person,
+});
+
+const LATE_CASES = CASES.filter(({ held }) => held.person !== undefined).flatMap((one) => {
+  const held = comesLate(one.held);
+  if (one.next.person === undefined) return [{ ...one, name: `${one.name}, the post late`, held }];
+  const next = comesLate(one.next);
+  return [
+    { ...one, name: `${one.name}, both late`, held, next },
+    { ...one, name: `${one.name}, the first late`, held },
+    { ...one, name: `${one.name}, the second late`, next },
+  ];
+});
+
+export const REPEAT_CASES: readonly RepeatCase[] = [...CASES, ...LATE_CASES];
