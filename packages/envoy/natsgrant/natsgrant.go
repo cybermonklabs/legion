@@ -180,13 +180,17 @@ func successorsRead(machineID string) []string {
 }
 
 // ListenerHost is Listener's grant for a listener that runs as a host's listener. It hears every
-// notification, and it takes no question about a mailbox's floor and publishes no answer to one: a
-// host listener does not serve that question (cmd/listener, serveHistoricalMailFloor).
+// notification. It takes no question about a mailbox's floor and no feed intake, and publishes no
+// answer to either: a host listener serves neither (cmd/listener, serveHistoricalMailFloor and
+// serveControllerFeedIntake).
 func ListenerHost(machineID string, storeWords []string) Permissions {
 	grant := Listener(machineID, storeWords)
-	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return entry == bus.HistoricalMailFloorReplyPrefix+"*" })
+	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool {
+		return entry == bus.HistoricalMailFloorReplyPrefix+"*" || entry == bus.ControllerFeedIntakeAnswerPrefix+">"
+	})
 	grant.Subscribe = slices.DeleteFunc(grant.Subscribe, func(entry string) bool {
-		return entry == bus.HistoricalMailFloorSubject+" "+bus.HistoricalMailFloorQueue
+		return entry == bus.HistoricalMailFloorSubject+" "+bus.HistoricalMailFloorQueue ||
+			entry == bus.ControllerFeedIntakePrefix+"*.* "+bus.ControllerFeedIntakeQueue
 	})
 	grant.Subscribe = append(grant.Subscribe, bus.NotificationTopicPrefix+">")
 	return built(grant)
