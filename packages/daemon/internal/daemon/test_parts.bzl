@@ -142,6 +142,14 @@ _MARK_LAUNCH = [
     "TestAMarkTheLaunchCouldNotWriteStaysDue",
 ]
 
+_SESSION_LAUNCH_RETIRE = [
+    "TestAnUnstartedLaunchWithASessionIsRetiredInDispatch",
+]
+
+_RELEASE_RETIRED_LAUNCH = [
+    "TestAProjectReleaseOpensTheTaskOfALaunchItRetiredAndDeletesThePod",
+]
+
 # This test runs a scratch Dispatch and a daemon through about forty steps, one after another. In a shard of
 # daemon_test, beside the shard's other tests, it took 64.5 s and 73.1 s in Full CI run 53281334596, over the
 # 60 s that a case may take. So it runs in a part of its own, without those tests beside it. Its case keeps
@@ -162,6 +170,10 @@ _ATTESTATION = {
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
+    "daemon_planner_launch_end_session_test": "TestAPlanWithoutThePlannerEndsThePlannerLaunchThatHadNoSession",
+    "daemon_planner_launch_end_unrecorded_test": "TestAPlanWithoutThePlannerRetiresThePlannerLaunchAnOlderDaemonEndedWithNoObservedTime",
+    "daemon_planner_launch_end_unstarted_test": "TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted",
+    "daemon_planner_launch_end_unstopped_test": "TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenUntilItsProcessEnds",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 
@@ -199,6 +211,8 @@ PART_TESTS = (
     + _POD_UPDATE_ORDERS
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
+    + _SESSION_LAUNCH_RETIRE
+    + _RELEASE_RETIRED_LAUNCH
     + _BLOCKED_SCRATCH_DISPATCH
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
@@ -697,6 +711,40 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_session_launch_retire_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_SESSION_LAUNCH_RETIRE),
+        ],
+        deadline = 60,
+        env = daemon_test_env,
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_release_retired_launch_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_RELEASE_RETIRED_LAUNCH),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres_dispatch"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
     )
 
     go_test_part(

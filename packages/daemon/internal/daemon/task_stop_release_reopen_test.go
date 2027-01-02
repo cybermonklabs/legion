@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -46,6 +47,7 @@ func checkStopReleaseReopens(t *testing.T, restart bool) {
 	}
 	stop := g.stopRelease()
 	g.wantRequests("three reconciles of the stopped issue", []string{stop, stop}, 1)
+	g.wantEnd("three reconciles of the stopped issue", 1)
 	if launch := g.launch(); launch.EndedAt == nil {
 		t.Fatalf("the stop left the task's launch unended: %+v", launch)
 	}
@@ -67,6 +69,7 @@ func checkStopReleaseReopens(t *testing.T, restart bool) {
 		}
 	}
 	g.wantRequests("three reconciles of the resumed, admitted issue", []string{stop, stop}, 1)
+	g.wantEnd("three reconciles of the resumed, admitted issue", 1)
 }
 
 // The task stays closed while the stop's launch has no recorded end, also after the todo resumes the
@@ -89,11 +92,13 @@ func TestAResumedIssuesStoppedTaskReopensOnlyOnceItsLaunchEnded(t *testing.T) {
 		t.Fatalf("an unknown process end was recorded as the launch's end: %+v", launch)
 	}
 	g.wantRequests("the reconciles before the stopped launch's end", []string{stop}, 0)
+	g.wantEnd("the reconciles before the stopped launch's end", 0)
 	g.r.rt.HoldProbe(nil)
 	if err := g.pass(); err != nil {
 		t.Fatalf("reconcile the resumed issue once its stopped launch is gone: %v", err)
 	}
 	g.wantRequests("the reconcile that records the stopped launch's end", []string{stop, stop}, 1)
+	g.wantEnd("the reconcile that records the stopped launch's end", 1)
 }
 
 // Only the release a stop or the close of the issue makes of a held task carries a release name, and a
@@ -264,15 +269,30 @@ func (g *stopReopenRig) wantRequests(after string, closes []string, opens int) {
 	}
 }
 
+func (g *stopReopenRig) wantEnd(after string, count int) {
+	g.t.Helper()
+	launch := g.launch()
+	if len(g.client.executions) != count {
+		g.t.Fatalf("after %s Dispatch got the launch ends %+v, want %d of the launch %+v", after, g.client.executions, count, launch)
+	}
+	for _, sent := range g.client.executions {
+		if launch.ExecutionEndedAt == nil || sent.EndedAt == nil || !sent.EndedAt.Equal(*launch.ExecutionEndedAt) || sent.ScopeEnd != nil ||
+			sent.TeamRun != launch.TeamRun || sent.BindingID != launch.BindingID {
+			g.t.Fatalf("after %s Dispatch got the launch end %+v, want the observed end of the launch %+v", after, sent, launch)
+		}
+	}
+}
+
 type stopReleaseClient struct {
 	taskConfirmationTestClient
-	store    *store.Store
-	attempt  string
-	release  string
-	closedAt *time.Time
-	closes   []string
-	opens    int
-	snapshot *dispatch.WorkflowSnapshot
+	store      *store.Store
+	attempt    string
+	release    string
+	closedAt   *time.Time
+	closes     []string
+	opens      int
+	snapshot   *dispatch.WorkflowSnapshot
+	executions []report.LaunchExecution
 }
 
 func (c *stopReleaseClient) slot() dispatch.WorkflowTaskSlot {
@@ -287,6 +307,14 @@ func (c *stopReleaseClient) WorkflowSnapshot(ctx context.Context, issue string) 
 	snapshot := *c.snapshot
 	snapshot.Tasks = []dispatch.WorkflowTaskSlot{c.slot()}
 	return snapshot, nil
+}
+
+func (c *stopReleaseClient) PutTaskLaunchExecution(_ context.Context, issue, attempt string, number uint64, written report.LaunchExecution) error {
+	if issue != custodyTestIssue || attempt != custodyTestAttempt || number != 1 {
+		return fmt.Errorf("the end of %s attempt %s launch %d names no launch of the release", issue, attempt, number)
+	}
+	c.executions = append(c.executions, written)
+	return nil
 }
 
 func (c *stopReleaseClient) CloseTaskRelease(_ context.Context, issue, task string, input dispatch.TaskReleaseClose) (dispatch.TaskRelease, error) {

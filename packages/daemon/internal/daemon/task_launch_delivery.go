@@ -38,6 +38,7 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 			return err
 		}
 	}
+	retired := w.retireUnrecordedEndsOfDroppedTasks(ctx, snapshot)
 	replaced := func(a dispatch.WorkflowAttempt) bool { return !a.Current && a.Report == nil }
 	var tasks []string
 	for _, slot := range snapshot.Tasks {
@@ -51,12 +52,48 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 		}
 	}
 	if len(tasks) == 0 {
-		return nil
+		return retired
 	}
-	return w.dropTurnsOf(ctx, snapshot, tasks, func(launch store.SavedTaskLaunch) bool {
+	return errors.Join(retired, w.dropTurnsOf(ctx, snapshot, tasks, func(launch store.SavedTaskLaunch) bool {
 		a, found := taskAttemptOf(snapshot, launch.Attempt)
 		return taskLeftPlan(snapshot, launch) || found && replaced(a)
-	})
+	}))
+}
+
+func (w *workflowRuntime) retireUnrecordedEndsOfDroppedTasks(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	for _, slot := range snapshot.Tasks {
+		if !slot.Cancelled || slot.Attempt == "" {
+			continue
+		}
+		a, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || !slices.ContainsFunc(a.Launches, func(held dispatch.WorkflowLaunch) bool {
+			return held.Session == "" && !held.Retired && held.EndedAt == nil && held.ScopeEndedAt == nil
+		}) {
+			continue
+		}
+		launches, err := w.bootStore.TaskLaunches(ctx, snapshot.Issue, slot.Key)
+		if err != nil {
+			return err
+		}
+		for _, launch := range launches {
+			if launch.Attempt != slot.Attempt || launch.TeamRun != slot.TeamRun || isOutsideTaskLaunch(launch) ||
+				launch.EndedAt == nil || launch.Session != "" || launch.ExecutionEndedAt != nil || launch.ScopeEnd != nil ||
+				a.Report != nil && a.Report.Launch == launch.Launch {
+				continue
+			}
+			held, open, err := w.openDispatchTaskLaunch(ctx, launch)
+			if err != nil {
+				return err
+			}
+			if !open || held.Session != "" {
+				continue
+			}
+			if _, err := w.retireTaskLaunchInDispatch(ctx, launch); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (w *workflowRuntime) dropTurnsOf(ctx context.Context, snapshot dispatch.WorkflowSnapshot, tasks []string, left func(store.SavedTaskLaunch) bool) error {

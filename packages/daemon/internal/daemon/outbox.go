@@ -1161,6 +1161,26 @@ func (r *outbox) markNoticeFailsForItself(ctx context.Context, tx pgx.Tx, row re
 const noticeFailsForItselfLine = "outbox notice fails for what it holds: it is retried on its own, " +
 	"and the later notices to its architect do not wait for it until it has something else to send"
 
+func (r *outbox) markDroppedTaskLaunch(ctx context.Context, value record.TaskLaunchExecution) (bool, error) {
+	reader, ok := r.dispatch.(dispatch.WorkflowSnapshotReader)
+	if !ok {
+		return false, nil
+	}
+	snapshot, err := reader.WorkflowSnapshot(ctx, value.SourceIssue)
+	if err != nil {
+		return false, err
+	}
+	a, found := taskAttemptOf(snapshot, value.Attempt)
+	holds := func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Key == a.TaskKey && slot.Attempt == a.ID && !slot.Cancelled
+	}
+	if !found || slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == value.Launch }) ||
+		slices.ContainsFunc(snapshot.Tasks, holds) || snapshot.PlanTask != nil && holds(*snapshot.PlanTask) {
+		return false, nil
+	}
+	return r.supervisor.store.MarkDroppedTaskLaunchUnconfirmed(ctx, value.SourceIssue, value.Attempt, value.Launch, value.Execution.BindingID)
+}
+
 // noticeFailsForItself says whether a notice row's attempt failed for what the row sent, a failure
 // that a later notice to the same architect would not meet: a publish that something on the way to
 // the listener refused as too large, with no reason of the listener's (notify.ErrRequestTooLarge; a
@@ -1381,7 +1401,20 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		if !ok {
 			return errors.New("Dispatch client cannot write task launch execution")
 		}
-		return client.PutTaskLaunchExecution(ctx, value.SourceIssue, value.Attempt, value.Launch, value.Execution)
+		err := client.PutTaskLaunchExecution(ctx, value.SourceIssue, value.Attempt, value.Launch, value.Execution)
+		if !dispatch.ReportMissing(err) {
+			return err
+		}
+		unconfirmed, readErr := r.supervisor.store.TaskLaunchEndedUnconfirmed(ctx, value.SourceIssue, value.Attempt, value.Launch, value.Execution.BindingID)
+		if readErr == nil && !unconfirmed {
+			unconfirmed, readErr = r.markDroppedTaskLaunch(ctx, value)
+		}
+		if readErr != nil || !unconfirmed {
+			return errors.Join(err, readErr)
+		}
+		r.log.Info("outbox: Dispatch refused the confirmation of the ended task launch and stored no launch; its end is settled unsent",
+			"row", row.ID, "issue", value.SourceIssue, "attempt", value.Attempt, "launch", value.Launch)
+		return nil
 	case record.RoleFailure:
 		return r.publishRoleFailure(ctx, row, value)
 	case record.CheckWakeDue:

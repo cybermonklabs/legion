@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"testing"
@@ -11,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -214,6 +217,158 @@ func TestScratchDispatchEndsALaunchThatItConfirmedWithNoSessionAndNoRevision(t *
 	if spawns := len(r.rt.CallsOf("Spawn")); spawns != 2 {
 		t.Fatalf("the task's process started %d times, want once more for launch 3", spawns)
 	}
+}
+
+func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(t *testing.T) {
+	t.Parallel()
+	for name, confirm := range map[string]string{"confirmation refused at a moved readiness": "refused", "confirmation refused for a replaced launch": "replaced",
+		"confirmation after the first send": "later", "confirmation throttled": "throttled", "confirmation throttled, then the plan dropped the task": "dropped",
+		"confirmation throttled, then the plan dropped the task and added it again": "taken back"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, _, last := newRetiredScratchLaunch(t)
+			st := r.w.bootStore
+			next := last.TaskLaunch
+			next.Launch++
+			reserved, err := st.ReserveTaskLaunch(r.ctx, next, last.TeamRun, last.Claim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, slot := r.read()
+			attempt, _ := taskAttemptOf(before, reserved.Attempt)
+			binding, err := taskLaunchBinding(before, attempt, slot, reserved, taskAgentKey(before, attempt))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Pool().Exec(r.ctx, `update task_agent_launches l
+				set process_generation = first.process_generation, process_locator = first.process_locator
+				from task_agent_launches first
+				where l.issue = $1 and l.launch = 2 and first.issue = l.issue and first.attempt = l.attempt and first.launch = 1`, r.issue); err != nil {
+				t.Fatal(err)
+			}
+			held, err := st.ReadTaskLaunch(r.ctx, reserved.TaskLaunch, reserved.TeamRun)
+			if err != nil || held.ProcessLocator == nil {
+				t.Fatalf("read the launch that holds its keyed process: %+v, %v", held, err)
+			}
+			switch confirm {
+			case "refused":
+				moved, sent := binding, slot
+				moved.ReadinessRevision = slot.ReadinessRevision + 1
+				sent.ReadinessRevision = moved.ReadinessRevision
+				_, err := r.w.confirmHeldTaskLaunch(r.ctx, r.client, held, moved)
+				if err == nil {
+					t.Fatal("Dispatch confirmed the launch at a readiness the slot does not hold")
+				}
+				if err := r.w.launchRefused(r.ctx, r.client, r.issue, before.Revision, sent, held, err); err != nil {
+					t.Fatal(err)
+				}
+			case "replaced":
+				client := laterLaunchDispatch{TaskWorkflowClient: r.client, number: held.Launch + 1}
+				_, err := r.w.confirmHeldTaskLaunch(r.ctx, client, held, binding)
+				if err == nil {
+					t.Fatal("the confirmation of a replaced launch passed")
+				}
+				if err := r.w.launchRefused(r.ctx, client, r.issue, before.Revision, slot, held, err); err != nil {
+					t.Fatal(err)
+				}
+			case "throttled", "dropped", "taken back":
+				_, err := r.w.confirmHeldTaskLaunch(r.ctx, throttledConfirm{r.client}, held, binding)
+				if err == nil {
+					t.Fatal("the throttled confirmation passed")
+				}
+				_ = r.w.launchRefused(r.ctx, r.client, r.issue, before.Revision, slot, held, err)
+			}
+			gone := runtime.Observation{Locator: *held.ProcessLocator, Kind: runtime.Gone, At: time.Now()}
+			if err := st.RecordObservedTaskExit(r.ctx, held, gone); err != nil {
+				t.Fatal(err)
+			}
+			row := record.OutboxRow{Kind: record.OutboxKindTaskLaunchExecution}
+			if err := st.Pool().QueryRow(r.ctx, `select id, payload from outbox where kind = $1 and payload->'execution'->>'binding_id' = $2`,
+				string(record.OutboxKindTaskLaunchExecution), held.BindingID).Scan(&row.ID, &row.Payload); err != nil {
+				t.Fatalf("read the queued end of the keyed process: %v", err)
+			}
+			var client dispatch.Client = r.client
+			if confirm == "dropped" || confirm == "taken back" {
+				client = droppedTaskDispatch{HTTPClient: r.client, takenBack: confirm == "taken back"}
+			}
+			runner := &outbox{pool: st.Pool(), records: r.w.records, trees: st, supervisor: r.w.outbox.supervisor, dispatch: client,
+				project: r.w.projectID, dispatchProject: r.w.dispatchProject, now: time.Now, log: r.w.log}
+			ctx := pg.Worker(r.ctx, pg.ClassOutbox)
+			sent := runner.run(ctx, row)
+			if confirm == "refused" || confirm == "replaced" || confirm == "dropped" || confirm == "taken back" {
+				if sent != nil {
+					t.Fatalf("the end of a launch whose confirmation Dispatch refused for good = %v, want it settled unsent", sent)
+				}
+				if _, err := r.w.confirmHeldTaskLaunch(r.ctx, r.client, held, binding); !errors.Is(err, store.ErrTaskCustodyChanged) {
+					t.Fatalf("a later confirmation of the ended launch whose end was settled unsent = %v, want none sent", err)
+				}
+				snapshot, _ := r.read()
+				attempt, _ = taskAttemptOf(snapshot, held.Attempt)
+				if slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == held.Launch }) {
+					t.Fatalf("Dispatch holds launch %d, whose end the outbox settled unsent: %+v", held.Launch, attempt.Launches)
+				}
+				return
+			}
+			if !dispatch.ReportMissing(sent) {
+				t.Fatalf("the end before Dispatch confirmed the launch = %v, want RUN_REPORT_NOT_FOUND and the row kept", sent)
+			}
+			if _, err := r.w.confirmHeldTaskLaunch(r.ctx, r.client, held, binding); err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.run(ctx, row); err != nil {
+				t.Fatalf("the end after Dispatch confirmed the launch = %v, want it delivered", err)
+			}
+			snapshot, _ := r.read()
+			attempt, _ = taskAttemptOf(snapshot, held.Attempt)
+			at := slices.IndexFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == held.Launch })
+			if at < 0 || attempt.Launches[at].EndedAt == nil {
+				t.Fatalf("Dispatch holds launches %+v, want launch %d ended", attempt.Launches, held.Launch)
+			}
+		})
+	}
+}
+
+type throttledConfirm struct{ dispatch.TaskWorkflowClient }
+
+func (throttledConfirm) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
+	return report.Confirmation{}, &dispatch.Error{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED"}
+}
+
+type droppedTaskDispatch struct {
+	*dispatch.HTTPClient
+	takenBack bool
+}
+
+func (c droppedTaskDispatch) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	snapshot, err := c.HTTPClient.WorkflowSnapshot(ctx, issue)
+	snapshot.Tasks = slices.Clone(snapshot.Tasks)
+	for i := range snapshot.Tasks {
+		if c.takenBack {
+			snapshot.Tasks[i].Attempt = ""
+		} else {
+			snapshot.Tasks[i].Cancelled = true
+		}
+	}
+	return snapshot, err
+}
+
+type laterLaunchDispatch struct {
+	dispatch.TaskWorkflowClient
+	number uint64
+}
+
+func (laterLaunchDispatch) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
+	return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
+}
+
+func (c laterLaunchDispatch) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	snapshot, err := c.TaskWorkflowClient.WorkflowSnapshot(ctx, issue)
+	for i, attempt := range snapshot.Attempts {
+		if len(attempt.Launches) != 0 {
+			snapshot.Attempts[i].Launches = append(slices.Clone(attempt.Launches), dispatch.WorkflowLaunch{Number: c.number})
+		}
+	}
+	return snapshot, err
 }
 
 func TestARefusedOutsideLaunchIsNotAskedAgainOnceItsTeamLostItsPlan(t *testing.T) {

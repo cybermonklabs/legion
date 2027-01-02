@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -219,6 +220,7 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 	const cut, other = "review", "test"
 	const cutAttempt, otherAttempt = "0f4c3f0e-8f43-4a8e-9a55-0d6f3b1c2a71", "5b7e2d14-3c6a-4f0b-8e1d-9a2c4b6d8e03"
 	const newAttempt = "c2b1a7de-64f0-4b0e-9f0c-2f6f3f0f9a15"
+	const dropped, droppedAttempt = "lint", "7d3e9a52-1c4b-4e6f-8a0d-5b2c9e4f1a36"
 	const agent, otherAgent = claim.Agent("task-reviewer"), claim.Agent("second-reviewer")
 	for name, tc := range map[string]struct {
 		neverRan    bool
@@ -229,17 +231,19 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 		reported    bool
 		movesTo     claim.Agent
 		owes        bool
+		throttled   bool
 	}{
-		"the plan cancels the task while its next launch waits for a pod":                 {},
-		"the plan cancels the task before its next launch is saved":                       {noNext: true},
-		"the plan cancels the task of an agent that has another one":                      {second: true, owes: true},
-		"the plan cancels the task of an agent that finished another one in that process": {second: true, secondEnded: true},
-		"the plan cancels a task that waits for an agent whose own turn was cut":          {neverRan: true, owes: true},
-		"the task gets a new attempt, and this one has no report":                         {noNext: true, replaced: true},
-		"the task gets a new attempt after the report of this one":                        {noNext: true, replaced: true, reported: true, owes: true},
-		"the task goes to another agent":                                                  {movesTo: otherAgent},
-		"the task goes to another agent, and the agent before has another one":            {second: true, movesTo: otherAgent, owes: true},
-		"the same agent goes on with the task":                                            {movesTo: agent, owes: true},
+		"the plan cancels the task while its next launch waits for a pod":                               {},
+		"the plan cancels the task before its next launch is saved":                                     {noNext: true},
+		"the plan cancels the task of an agent that has another one":                                    {second: true, owes: true},
+		"the plan cancels the task of an agent that finished another one in that process":               {second: true, secondEnded: true},
+		"the plan cancels a task that waits for an agent whose own turn was cut":                        {neverRan: true, owes: true},
+		"the task gets a new attempt, and this one has no report":                                       {noNext: true, replaced: true},
+		"the task gets a new attempt, and Dispatch throttles the retirement of a dropped task's launch": {noNext: true, replaced: true, throttled: true},
+		"the task gets a new attempt after the report of this one":                                      {noNext: true, replaced: true, reported: true, owes: true},
+		"the task goes to another agent":                                                                {movesTo: otherAgent},
+		"the task goes to another agent, and the agent before has another one":                          {second: true, movesTo: otherAgent, owes: true},
+		"the same agent goes on with the task":                                                          {movesTo: agent, owes: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -332,6 +336,14 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 				}
 			}
 
+			if tc.throttled {
+				take(dropped, droppedAttempt)
+				reserve(dropped, droppedAttempt, 1)
+				if _, err := st.Pool().Exec(ctx, `update task_agent_launches set ended_at = now() where issue = $1 and attempt = $2::uuid`,
+					custodyTestIssue, droppedAttempt); err != nil {
+					t.Fatal(err)
+				}
+			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Revision: 6, Status: "in_progress", Open: true, Labeled: true,
 				Tasks: []dispatch.WorkflowTaskSlot{{ID: cut, Key: cut, Role: "reviewer", Attempt: cutAttempt, TeamRun: team, Cancelled: tc.movesTo == "" && !tc.replaced}},
 				Attempts: []dispatch.WorkflowAttempt{{ID: cutAttempt, Task: cut, TaskKey: cut, Current: true, TeamRun: team,
@@ -356,6 +368,13 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 			}
 			work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: "LEGION", projectID: r.project,
 				outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
+			if tc.throttled {
+				snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: dropped, Key: dropped, Role: "reviewer", Attempt: droppedAttempt,
+					TeamRun: team, Cancelled: true})
+				snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: droppedAttempt, Task: dropped, TaskKey: dropped, TeamRun: team,
+					Definition: dispatch.WorkflowTask{ID: dropped, Role: "reviewer"}, Launches: []dispatch.WorkflowLaunch{{Number: 1}}})
+				work.dispatch = throttledRetireDispatch{snapshot: snapshot}
+			}
 			if tc.movesTo == "" {
 				err = work.settleTaskDeliveries(ctx, snapshot)
 			} else {
@@ -365,7 +384,10 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 				}
 				_, err = work.endFormerTaskAgents(ctx, snapshot, cut, worker)
 			}
-			if err != nil {
+			var refusal *dispatch.Error
+			if tc.throttled && (!errors.As(err, &refusal) || refusal.Status != http.StatusTooManyRequests) {
+				t.Fatalf("the settle pass while Dispatch throttles the retirement = %v, want the 429", err)
+			} else if !tc.throttled && err != nil {
 				t.Fatalf("read the task's snapshot: %v", err)
 			}
 			stored, found, err := st.ReadClaim(ctx, token)
@@ -377,4 +399,19 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 			}
 		})
 	}
+}
+
+type throttledRetireDispatch struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	dispatch.RunReports
+	snapshot dispatch.WorkflowSnapshot
+}
+
+func (c throttledRetireDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return c.snapshot, nil
+}
+
+func (throttledRetireDispatch) RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error) {
+	return report.Retirement{}, &dispatch.Error{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED"}
 }

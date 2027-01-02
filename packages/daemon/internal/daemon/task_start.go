@@ -547,7 +547,7 @@ func (s *taskStart) startForMessage(ctx context.Context) error {
 }
 
 func (s *taskStart) refusePlacement(ctx context.Context) error {
-	if owed, moved, err := s.w.taskLaunchOwed(ctx, s.client, s.slot, s.launch); dispatch.Missing(err) || moved || err == nil && !owed {
+	if owed, moved, _, err := s.w.taskLaunchOwed(ctx, s.client, s.slot, s.launch); dispatch.Missing(err) || moved || err == nil && !owed {
 		return nil
 	} else if err != nil {
 		return err
@@ -603,7 +603,7 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 		}
 	}
 	if err == nil {
-		s.confirmed, err = confirmTaskLaunch(ctx, s.client, s.launch.TaskLaunch, s.binding)
+		s.confirmed, err = s.w.confirmHeldTaskLaunch(ctx, s.client, s.launch, s.binding)
 	}
 	if err != nil {
 		return true, s.w.launchRefused(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, s.launch, err)

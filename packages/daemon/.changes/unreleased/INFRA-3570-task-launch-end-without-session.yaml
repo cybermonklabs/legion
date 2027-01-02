@@ -1,0 +1,18 @@
+kind: Fixed
+body: >-
+  Dispatch no longer keeps a task launch open for good when the launch has no session. Before, the
+  daemon sent a launch's end only when the launch had a session. So the default plan's planner,
+  launched and then dropped when a plan without `planner` replaced the default plan, stayed
+  unfinished on the runs page, and Dispatch refused to add the task to the plan again. Now the
+  daemon sends the observed end of the exact process bound to the launch, also when the launch has
+  no session or a missing checkout took the process back. When no process ran for a launch that
+  Dispatch holds, the daemon sends a no-start if the launch has no session, and retires the launch
+  if it has one. When the plan drops a task, the daemon also retires a launch whose end an older
+  daemon kept only locally, and a task release reopens the task without the launches it retired. A
+  keyed start binds its process before Dispatch confirms the launch. When Dispatch refuses that
+  confirmation for good, because the readiness moved, a later launch took its place or the plan
+  dropped the task, the daemon stops sending the process's end, which has no launch in Dispatch to
+  reach, and it sends no later confirmation of that launch.
+time: 2027-01-02T07:30:13Z
+custom:
+    Issue: INFRA-3570
