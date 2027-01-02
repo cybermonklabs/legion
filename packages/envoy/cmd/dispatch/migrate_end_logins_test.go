@@ -35,6 +35,7 @@ func TestMigrateEndsTheEndlessReadOfAListedLoginAlone(t *testing.T) {
 	config := database.Pool.Config().ConnConfig
 	env[store.EndLoginsSetting] = config.User
 	refusal := releaseResult(t, env, 1, store.EndLoginsSetting+": it lists "+config.User, "migrate")
+	t.Logf("SHOWN own login listed, exit 1:\n%s", refusal)
 	if !strings.Contains(refusal, "the run's own login") || applied() {
 		t.Errorf("migrate with its own login listed applied the migration: %t; its output:\n%s", applied(), refusal)
 	}
@@ -59,7 +60,7 @@ func TestMigrateEndsTheEndlessReadOfAListedLoginAlone(t *testing.T) {
 
 	delete(env, store.EndLoginsSetting)
 	env[migrateTestRetryBudgetSetting] = "2s"
-	releaseResult(t, env, 1, "could not obtain lock on relation", "migrate")
+	t.Logf("SHOWN empty list, exit 1:\n%s", releaseResult(t, env, 1, "could not obtain lock on relation", "migrate"))
 	select {
 	case err := <-ended:
 		t.Fatalf("the endless read returned (%v) under an empty list, want it still running", err)
@@ -69,6 +70,7 @@ func TestMigrateEndsTheEndlessReadOfAListedLoginAlone(t *testing.T) {
 	env[store.EndLoginsSetting] = login
 	delete(env, migrateTestRetryBudgetSetting)
 	output := releaseResult(t, env, 0, "migrate: completed release build", "migrate")
+	t.Logf("SHOWN reader's login listed, exit 0:\n%s", output)
 	err := testwait.Receive(t, "the endless read to end", ended)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != pgerrcode.AdminShutdown {
 		t.Errorf("the endless read returned %v, want SQLSTATE %s", err, pgerrcode.AdminShutdown)
