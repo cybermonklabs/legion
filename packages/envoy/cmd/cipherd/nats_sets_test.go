@@ -50,7 +50,7 @@ func programsOnNewServers() []program {
 	for _, account := range storeAccounts() {
 		word := strings.ToLower(account)
 		copied := slices.DeleteFunc(storesOf(account), func(stream string) bool {
-			return !slices.Contains([]string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout"}, stream)
+			return !slices.Contains(slices.Concat(readService, []string{"KV_envoy_role_succession"}, roleMail), stream)
 		})
 		backup := natsgrant.Backup()
 		backup.Publish = slices.DeleteFunc(backup.Publish, func(call string) bool {

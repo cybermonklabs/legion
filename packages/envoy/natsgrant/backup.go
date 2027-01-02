@@ -14,9 +14,13 @@ const BackupInbox = ReplyRoot + "._backup"
 // reads the stream's info, the list of its consumers, and each stored message by its number, from the stream's
 // leader (STREAM.MSG.GET). It holds no call that makes a consumer, and no direct get, which the log and the
 // mailboxes do not answer. It is one grant for every server: where a store does not stand, its entries reach
-// nothing.
+// nothing. Of the role service's stores the leases and the outcomes are left out: a lease from a copy could name a
+// holder that no longer is one, so these two come back empty.
 func Backup() Permissions {
 	streams := []string{bus.Stream, native.MailboxStream, topology.CIEventsStream}
+	for n := range topology.RoleMailStreams {
+		streams = append(streams, n.Name())
+	}
 	for _, bucket := range []string{
 		bus.RoleClaimBucket,
 		bus.InterestBucket,
@@ -28,6 +32,7 @@ func Backup() Permissions {
 		native.TransfersBucket,
 		native.FanoutBucket,
 		topology.SessionRecordsBucket,
+		bus.RoleSuccessionBucket,
 	} {
 		streams = append(streams, kvStream+bucket)
 	}

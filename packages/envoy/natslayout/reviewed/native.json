@@ -1256,6 +1256,30 @@
       "answers": "one"
     },
     {
+      "from": "MAILBOXES",
+      "to": "READER_MAILBOXES",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "READER_MAILBOXES",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "READER_MAILBOXES",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "READER_MAILBOXES",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
       "from": "ROLELEASES",
       "to": "READER_ROLELEASES",
       "subject": "$JS.API.INFO",
@@ -1338,6 +1362,12 @@
       "to": "READER_ROLESUCCESSION",
       "subject": "$JS.API.CONSUMER.INFO.*.*",
       "answers": "read"
+    },
+    {
+      "from": "ROLESUCCESSION",
+      "to": "READER_ROLESUCCESSION",
+      "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession",
+      "answers": "one"
     },
     { "from": "STORE", "to": "READER_STORE", "subject": "$JS.API.INFO", "answers": "read" },
     { "from": "STORE", "to": "READER_STORE", "subject": "$JS.API.STREAM.NAMES", "answers": "read" },

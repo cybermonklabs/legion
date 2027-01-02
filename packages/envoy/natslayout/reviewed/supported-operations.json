@@ -2623,6 +2623,86 @@
   {
     "kind": "backup",
     "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_3",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
     "subject": "$JS.API.STREAM.INFO.KV_envoy_roles",
     "crosses": true
   },
@@ -2786,6 +2866,26 @@
     "kind": "backup",
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_role_succession",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession",
     "crosses": true,
     "steps": ["first-hold"]
   },
