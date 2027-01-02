@@ -392,31 +392,145 @@ function startTurnMark(): unknown {
 function marksAtSubscriptionAndReady() {
   publishEnvoyPluginInterface("pi-envoy stand-in");
   const marks: { readonly step: string; readonly mark: unknown }[] = [];
+  const readied = Promise.withResolvers<void>();
   const run = daemonLaunchedController({
     subscribe: async () => {
       marks.push({ step: "subscribe", mark: startTurnMark() });
     },
     ready: () => {
       marks.push({ step: "ready", mark: startTurnMark() });
+      readied.resolve();
       return new Response(null, { status: 204 });
     },
   });
-  return { run, marks };
+  return { run, marks, readied: readied.promise };
 }
 
 const HOLDS_CARDS = { session: CONTROLLER_SESSION, sentAt: undefined };
 
 test("beside the launcher, a daemon-launched controller holds Envoy cards back while its claim runs and lets them go before it reports ready", async () => {
-  const { run, marks } = marksAtSubscriptionAndReady();
+  const { run, marks, readied } = marksAtSubscriptionAndReady();
   process.env[LAUNCHER_SOCKET_VARIABLE] = "/run/legion-launcher/agent.sock";
   try {
     await run.controller.handleSessionStart(run.context);
+    await settled("the controller's claims/ready", readied);
 
     expect(marks).toEqual([
       { step: "subscribe", mark: HOLDS_CARDS },
       { step: "ready", mark: undefined },
     ]);
     expect(startTurnMark()).toBeUndefined();
+    expect(run.exits).toEqual([]);
+  } finally {
+    run.stopSink();
+  }
+});
+
+function envoyAgentBesideTheLauncher() {
+  process.env[LAUNCHER_SOCKET_VARIABLE] = "/run/legion-launcher/agent.sock";
+  const conversation = Promise.withResolvers<void>();
+  let open = false;
+  const inTheConversation = async (): Promise<void> => {
+    await Promise.race([conversation.promise, turn()]);
+    if (!open) throw new Error("the agent has no conversation yet");
+  };
+  return {
+    takeRole: inTheConversation,
+    subscribe: inTheConversation,
+    openConversation: () => {
+      open = true;
+      conversation.resolve();
+    },
+  };
+}
+
+test("beside the launcher, a daemon-launched controller's session start ends before its Envoy claim, which waits for the conversation that Oh My Pi opens after session start", async () => {
+  const envoyAgent = envoyAgentBesideTheLauncher();
+  const readied = Promise.withResolvers<void>();
+  const run = daemonLaunchedController({
+    claims: [envoyAgent.takeRole],
+    subscribe: envoyAgent.subscribe,
+    ready: () => {
+      readied.resolve();
+      return new Response(null, { status: 204 });
+    },
+  });
+  try {
+    await run.controller.handleSessionStart(run.context);
+
+    expect(run.exits).toEqual([]);
+    expect(run.posted).not.toContain("/legion/v1/claims/ready");
+
+    envoyAgent.openConversation();
+    await settled("the controller's claims/ready", readied.promise);
+
+    expect(run.claims).toEqual(["legion-legion-controller"]);
+    expect(run.subscriptions).toEqual(["notifications.legion.legion.controller"]);
+    expect(run.exits).toEqual([]);
+    expect(run.lines.filter(({ level }) => level === "error")).toEqual([]);
+  } finally {
+    run.stopSink();
+  }
+});
+
+test("beside the launcher, a daemon-launched controller whose Envoy claim fails after its session start ended exits, saying why", async () => {
+  process.env[LAUNCHER_SOCKET_VARIABLE] = "/run/legion-launcher/agent.sock";
+  const run = daemonLaunchedController({
+    claims: [
+      async () => {
+        throw new Error("Envoy role legion-legion-controller is held by live session ses_other");
+      },
+    ],
+  });
+  try {
+    await run.controller.handleSessionStart(run.context);
+    await settled("the controller's exit", run.exited);
+
+    expect(run.exits).toEqual([1]);
+    expect(run.lines.filter(({ level }) => level === "error")).toHaveLength(1);
+  } finally {
+    run.stopSink();
+  }
+});
+
+test("beside the launcher, a daemon-launched controller that Oh My Pi reopens leaves the claim of its session_switch, which comes before its first session start, to that session start", async () => {
+  const envoyAgent = envoyAgentBesideTheLauncher();
+  const readied = Promise.withResolvers<void>();
+  const run = daemonLaunchedController({
+    claims: [envoyAgent.takeRole],
+    subscribe: envoyAgent.subscribe,
+    ready: () => {
+      readied.resolve();
+      return new Response(null, { status: 204 });
+    },
+  });
+  try {
+    await run.controller.reclaimAfterSessionChange(run.context);
+
+    expect(run.posted).toEqual([]);
+    expect(run.exits).toEqual([]);
+
+    await run.controller.handleSessionStart(run.context);
+    envoyAgent.openConversation();
+    await settled("the controller's claims/ready", readied.promise);
+
+    expect(run.claims).toEqual(["legion-legion-controller"]);
+    expect(run.subscriptions).toEqual(["notifications.legion.legion.controller"]);
+    expect(run.exits).toEqual([]);
+    expect(run.lines.filter(({ level }) => level === "error")).toEqual([]);
+  } finally {
+    run.stopSink();
+  }
+});
+
+test("control: with no launcher, a daemon-launched controller's session_switch before its first session start still claims", async () => {
+  delete process.env[LAUNCHER_SOCKET_VARIABLE];
+  const run = daemonLaunchedController({});
+  try {
+    await run.controller.reclaimAfterSessionChange(run.context);
+
+    expect(run.claims).toEqual(["legion-legion-controller"]);
+    expect(run.posted).toContain("/legion/v1/claims/ready");
     expect(run.exits).toEqual([]);
   } finally {
     run.stopSink();
