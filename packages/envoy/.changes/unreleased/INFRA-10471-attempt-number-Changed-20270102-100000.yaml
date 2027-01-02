@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The number at the end of a result's `attempt_id` counts the attempts recorded on the same issue: a
+  new one gets the greatest number of its request and check on that issue, plus one. So one request that
+  records a check on two issues gives each a first attempt, and an `attempt_id` is unique together with
+  the issue of its result. The attempt ids already stored stay as they are.
+time: 2027-01-02T10:00:00Z
+custom:
+  Issue: INFRA-10471

@@ -597,7 +597,8 @@ Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/is
   removing only the check's `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
   A result can name the request its attempt answered (`dispatch result --request-id step/<id>` or
-  `delivery/<id>`); Dispatch then numbers the attempt under that request and check
+  `delivery/<id>`); Dispatch then numbers the attempt under that request and check, among the
+  results recorded on the same issue
   (`attempt_id`, `<request id>/<check issue>/<check block id>/<n>`). A result recorded with
   `--no-ran` says the check did not run: its verdict is fail and it carries `ran: false`.
   `result.recorded` carries each of these where the result has it.
