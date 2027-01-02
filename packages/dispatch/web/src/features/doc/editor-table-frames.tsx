@@ -2,6 +2,7 @@ import type { TableFrameOptions } from "@legion/proof-editor";
 import type { TableFrameHost } from "@legion/proof-editor/table-frame-dom";
 import {
   type ComponentProps,
+  type ComponentType,
   lazy,
   type ReactNode,
   Suspense,
@@ -17,7 +18,7 @@ import { needsTableControls, tablePress } from "../refs/markdown-table-press";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 
 type UnboundFrames = Omit<ComponentProps<typeof MarkdownTableFrames>, "engine">;
-let controlsCode: Promise<{ readonly default: (props: UnboundFrames) => ReactNode }> | undefined;
+let controlsCode: Promise<{ readonly default: ComponentType<UnboundFrames> }> | undefined;
 
 export function loadEditorTableFrames() {
   controlsCode ??= importWhenOnline(async () => {

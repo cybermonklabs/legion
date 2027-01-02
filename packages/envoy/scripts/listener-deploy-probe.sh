@@ -229,8 +229,8 @@ record() {
 
 post_dispatch() {
   local ts="$1" code state attempt_error
-  code="$(request "$dispatch_url" "" POST "/api/v1/issues/${dispatch_issue}/messages" "$dispatch_header" \
-    "{\"body\":\"listener deploy probe ${ts}\",\"target\":\"session:${dispatch_session}\",\"delivery\":\"${dispatch_mode}\",\"actor\":{\"kind\":\"session\",\"id\":\"listener-deploy-probe\"}}")"
+  code="$(request "$dispatch_url" "" POST "/api/v1/issues/${dispatch_issue}/comments" "$dispatch_header" \
+    "{\"body\":\"listener deploy probe ${ts}\",\"mentions\":[{\"target\":\"session:${dispatch_session}\"}],\"delivery\":\"${dispatch_mode}\",\"actor\":{\"kind\":\"session\",\"id\":\"listener-deploy-probe\"}}")"
   if [[ "$code" != 201 ]]; then
     attempt_error="$(field error)"
     printf 'http_%s%s' "$code" "${attempt_error:+:${attempt_error}}"

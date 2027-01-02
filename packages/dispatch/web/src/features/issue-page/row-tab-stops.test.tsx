@@ -4,11 +4,12 @@ import { act, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { displayTree } from "../../__tests__/display-trees";
 import { enterPresses, ONCE } from "../../__tests__/held-enter";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import type { RowFocus } from "../../components/scroll-box-names";
+import { KEPT_SCROLLER, type RowFocus } from "../../components/scroll-box-names";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
@@ -260,9 +261,14 @@ const WIDE_BLOCKS = [
   `| ${Array.from({ length: 16 }, (_unused, at) => `value${at + 1}`).join(" | ")} |`,
 ].join("\n");
 
+const CODE_BLOCK = "[data-node-words] pre";
+const TABLE_SCROLL_BOX = "[data-node-words] [data-markdown-table-scroll]";
+
 async function drawWideBlocks(tabStops: boolean) {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
+  const sizes = installResizeObserver();
+  const restore = overflowing(`${CODE_BLOCK}, ${TABLE_SCROLL_BOX}`);
   const view = draw(
     <ReferenceNamesProvider>
       <div data-node-words="">
@@ -272,19 +278,29 @@ async function drawWideBlocks(tabStops: boolean) {
   );
   const close = () => {
     view.unmount();
+    sizes.restore();
+    restore();
     sheet.remove();
   };
   try {
-    const blocks = () => {
-      const pre = view.container.querySelector<HTMLElement>("[data-node-words] pre");
-      const table = view.container.querySelector<HTMLElement>("[data-node-words] table");
-      if (pre === null || table === null) throw new Error("the words draw no code block or table");
-      return [pre, table];
-    };
     await waitFor(() => {
-      expect(blocks().map((block) => getComputedStyle(block).overflowX)).toEqual(["auto", "auto"]);
+      expect(view.container.querySelector(CODE_BLOCK)).not.toBeNull();
     });
-    return { blocks, close };
+    await codeHighlightsSettled(view.container);
+    const pre = view.container.querySelector(CODE_BLOCK);
+    const scrollBox = view.container.querySelector(TABLE_SCROLL_BOX);
+    const table = scrollBox?.querySelector("table");
+    if (pre === null || scrollBox === null || table == null)
+      throw new Error("the words draw no code block or framed table");
+    sizes.resize(scrollBox);
+    expect([pre, scrollBox].map((block) => getComputedStyle(block).overflowX)).toEqual([
+      "auto",
+      "auto",
+    ]);
+    expect(table.hasAttribute("tabindex")).toBe(false);
+    expect(table.hasAttribute("aria-label")).toBe(false);
+    expect(view.container.querySelectorAll(`[${KEPT_SCROLLER}]`)).toHaveLength(0);
+    return { pre, scrollBox, close };
   } catch (error) {
     close();
     throw error;
@@ -292,22 +308,22 @@ async function drawWideBlocks(tabStops: boolean) {
 }
 
 test("RowText out of the tab order takes its wide code block and table out of it", async () => {
-  const { blocks, close } = await drawWideBlocks(false);
+  const { pre, scrollBox, close } = await drawWideBlocks(false);
   try {
-    await waitFor(() => {
-      expect(blocks().map(outOfTabOrder)).toEqual([true, true]);
-    });
+    expect([pre, scrollBox].map(outOfTabOrder)).toEqual([true, true]);
+    expect(scrollBox.hasAttribute("aria-label")).toBe(false);
   } finally {
     close();
   }
 });
 
 test("RowText with tabStops leaves its wide code block and table in the tab order, for the keyboard's scroll", async () => {
-  const { blocks, close } = await drawWideBlocks(true);
+  const { pre, scrollBox, close } = await drawWideBlocks(true);
   try {
-    await waitFor(() => {
-      expect(blocks().map((block) => block.hasAttribute("tabindex"))).toEqual([false, false]);
-    });
+    expect(pre.hasAttribute("tabindex")).toBe(false);
+    expect(scrollBox.getAttribute("tabindex")).toBe("0");
+    expect(scrollBox.getAttribute("role")).toBe("region");
+    expect(scrollBox.getAttribute("aria-label")).toBe(SCROLLER_LABELS.table);
   } finally {
     close();
   }

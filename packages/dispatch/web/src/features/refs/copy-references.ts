@@ -88,22 +88,21 @@ export function registerBodyReferences(
   });
 }
 
-function copyReferences(event: ClipboardEvent): void {
-  const { clipboardData: data, currentTarget: document, target } = event;
+function copyReferences(this: Document, event: ClipboardEvent): void {
+  const { clipboardData: data, target } = event;
   if (
-    !(document instanceof Document) ||
     event.defaultPrevented ||
     data === null ||
     (target instanceof Element && target.closest("input, textarea") !== null)
   ) {
     return;
   }
-  const selection = document.getSelection();
+  const selection = this.getSelection();
   if (selection === null || selection.rangeCount !== 1 || selection.isCollapsed) {
     return;
   }
   const range = selection.getRangeAt(0);
-  tableCopies.get(document)?.(event, range);
+  tableCopies.get(this)?.(event, range);
   if (!(target instanceof HTMLElement && target.isContentEditable)) {
     writeSelectedReferences(event, range);
   }

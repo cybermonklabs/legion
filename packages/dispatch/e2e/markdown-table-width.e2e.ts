@@ -1,35 +1,37 @@
-/** @stack real Pointer edits in a document table save to the artifact, and stored Markdown
- *  tables keep their columns and scroll behavior across the pages that draw them. */
-import { readFileSync } from "node:fs";
+/** @stack real Pointer edits save to documents, tables sent from writing boxes are stored and
+ *  drawn where readers open them, and stored tables keep their column widths and scroll behavior. */
 import {
   createComment,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createProject,
   getArtifactText,
   listComments,
   seedAskWithQuestion,
 } from "./api";
+import { withPeer } from "./document-pages";
 import { documentEditor, openSpec } from "./editor";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { expectPinnedFaces, pinFontFaces } from "./layout-check";
+import { COMMENT_TABLE_HEADERS, seedWideComment } from "./markdown-table-fixtures";
+import { expectLayout, expectPixels, readTable, WIDTH_TOLERANCE } from "./markdown-table-layout";
 import {
-  expectLayout,
-  expectPixels,
-  readTable,
-  type TableLayout,
-  type TableReading,
-  WIDTH_TOLERANCE,
-} from "./markdown-table-layout";
+  keepReading,
+  LONG_PROSE,
+  markdownTable,
+  readWideTable,
+  SHORT_TABLE,
+  WIDE_TABLES,
+} from "./markdown-table-width-fixtures";
 import { engineTables } from "./read-back";
 import { isPhone } from "./reading-pane";
 import {
   conversationTurn,
   expandedComment,
   expectIssueReference,
+  type NamedIssue,
   referenceSession,
 } from "./reference-surfaces";
 import { settledValue } from "./settled";
@@ -41,16 +43,6 @@ import { seedWritingBoxes } from "./writing-boxes";
 const DESKTOP = { height: 900, width: 1652 };
 const WIDE = { height: 900, width: 1440 };
 const POST_TABLE = "div.dispatch-markdown table";
-
-function markdownTable(
-  headings: readonly string[],
-  rows: readonly (readonly string[])[],
-  aligns: Readonly<Record<number, string>> = {}
-): string {
-  return [headings, headings.map((_, column) => aligns[column] ?? "---"), ...rows]
-    .map((cells) => `|${cells.join("|")}|`)
-    .join("\n");
-}
 
 // SLOW(>=2s): opens a live spec, edits it through the browser, and waits for the saved text.
 // If this test fails because it is brittle, delete it.
@@ -178,7 +170,7 @@ const WIDE_TABLE = [
   `| ${WIDE_HEADINGS.map((_, index) => `short ${index}`).join(" | ")} |`,
 ].join("\n");
 
-const WIDE_PLACES = ["document", "ask", "comment", "message"] as const;
+const WIDE_PLACES = ["document", "ask", "comment"] as const;
 
 async function openTableComment(page: Page, id: string): Promise<Locator> {
   if (!isPhone(page)) return expandedComment(page, id);
@@ -203,14 +195,10 @@ async function openWideTable(page: Page, place: (typeof WIDE_PLACES)[number]): P
     const ask = await seedAskWithQuestion(issue.key, { question: `Which?\n\n${WIDE_TABLE}` });
     await page.goto(`/issues/${issue.key}/asks/${ask.id}`);
     scope = page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
-  } else if (place === "comment") {
+  } else {
     const comment = await createComment(issue.key, { body: WIDE_TABLE });
     await page.goto(`/issues/${issue.key}/conversation`);
     scope = await openTableComment(page, comment.id);
-  } else {
-    const message = await createMessage(issue.key, { body: WIDE_TABLE });
-    await page.goto(`/issues/${issue.key}/conversation`);
-    scope = conversationTurn(page, "message", message.id);
   }
   const selector = place === "document" ? "table" : POST_TABLE;
   const table = scope.locator(selector).filter({ hasText: "Heading12" }).first();
@@ -331,9 +319,6 @@ test("the wide-table reading names a table that spills onto the page and a table
 
 const SHORT_TOKEN = "read".repeat(10);
 const LONG_TOKEN = "read".repeat(33);
-const LONG_PROSE =
-  "Check the cache before opening the gate for traffic. ".repeat(8).trim() +
-  " Then read the logs now again today slowly.";
 const LONG_NAME =
   "Release verification worksheet for the warehouse team with separate instructions for receiving parcels, checking storage capacity and confirming each afternoon shipment";
 const AGENT = asSession(referenceSession);
@@ -371,75 +356,7 @@ const lookTable = markdownTable(
   { 10: ":---:", 11: "---:" }
 );
 
-interface WideTable {
-  readonly name: string;
-  readonly headings: readonly string[];
-  readonly markdown: string;
-  readonly layout: TableLayout;
-  readonly expectShape?: (where: string, reading: TableReading) => void;
-}
-
-const COMMENT_HEADINGS = ["Workstream", "What actually changed, and its limit"];
-const SHORT_HEADINGS = ["One", "Two", "Three"];
-const TWELVE_HEADINGS = Array.from({ length: 12 }, (_, column) => `Column ${column + 1}`);
-const FITTING_HEADINGS = ["Check", "Who holds it", "What the check found"];
 const REFERENCE_HEADINGS = ["Step", "Note"];
-const SHORT_TABLE = markdownTable(SHORT_HEADINGS, [["a", "b", "c"]]);
-
-const WIDE_TABLES: readonly WideTable[] = [
-  {
-    expectShape(where, { columns }) {
-      const [names, words] = columns;
-      if (names === undefined || words === undefined) throw new Error(`${where}: two columns`);
-      expect(words.content, `${where}: the paragraph column is wider than 24em`).toBeGreaterThan(
-        words.em24
-      );
-      for (const [at, lines] of words.lines.slice(1).entries()) {
-        expect(lines, `${where}: row ${at + 1}'s paragraph wraps`).toBeGreaterThan(1);
-      }
-      for (const [at, lines] of names.lines.entries()) {
-        expect(lines, `${where}: row ${at}'s name is on one line`).toBe(1);
-      }
-      expectPixels(
-        names.content,
-        Math.max(...names.oneLines.slice(1)),
-        `${where}: the name column is as wide as its widest name`,
-        WIDTH_TOLERANCE
-      );
-    },
-    headings: COMMENT_HEADINGS,
-    layout: "frame",
-    markdown: readFileSync(new URL("./fixtures/long-text-table.md", import.meta.url), "utf8"),
-    name: "a",
-  },
-  {
-    expectShape(where, { columns, frame, tableWidth }) {
-      expect(tableWidth, `${where}: the table is narrower than its frame`).toBeLessThan(frame);
-      for (const { heading, lines } of columns) {
-        expect(lines, `${where}: no cell of ${heading} wraps`).toEqual(lines.map(() => 1));
-      }
-    },
-    headings: SHORT_HEADINGS,
-    layout: "one line",
-    markdown: SHORT_TABLE,
-    name: "b",
-  },
-  {
-    headings: TWELVE_HEADINGS,
-    layout: "scroll",
-    markdown: markdownTable(TWELVE_HEADINGS, [TWELVE_HEADINGS.map(() => LONG_PROSE)]),
-    name: "c",
-  },
-  {
-    headings: FITTING_HEADINGS,
-    layout: "frame",
-    markdown: markdownTable(FITTING_HEADINGS, [
-      ["Cache", "The release team holds it", LONG_PROSE],
-      ["Gate", "The gate keepers hold it", LONG_PROSE],
-    ]),
-    name: "d",
-  },
-];
 
 async function seedSpecAndComment() {
   await createProject({ key: "CORE", name: "Core" });
@@ -476,42 +393,62 @@ async function seedWideThreads() {
   );
 }
 
-async function keepReading(
-  where: string,
-  reading: TableReading,
-  testInfo: TestInfo
-): Promise<void> {
-  const columns = reading.columns.map((column) => ({
-    content: column.content,
-    em24: column.em24,
-    heading: column.heading,
-    lines: Math.max(...column.lines),
-    narrowest: Math.max(...column.narrowests),
-    oneLine: Math.max(...column.oneLines),
-  }));
-  const summary = { ...reading, columns };
-  console.log(`TABLE ${where} ${JSON.stringify(summary)}`);
-  await testInfo.attach(`${where}.json`, {
-    body: JSON.stringify(summary, null, 2),
-    contentType: "application/json",
-  });
-}
-
-async function readWideTable(
+async function expectSeededWidths(
   where: string,
   table: Locator,
-  wide: WideTable,
+  references: readonly NamedIssue[],
   testInfo: TestInfo
 ): Promise<void> {
-  await expect(table, `${where}: one table`).toHaveCount(1);
-  await expect(table.locator("th"), `${where}: the table's headings`).toHaveText(wide.headings);
+  const tag = COMMENT_TABLE_HEADERS.indexOf("Tag");
+  const token = COMMENT_TABLE_HEADERS.indexOf("Token");
+  const rows = table.locator("tr:visible:has(> td)");
+  await expect(table, `${where}: one stored table`).toHaveCount(1);
+  await expect(table.locator("th"), `${where}: the seeded headings`).toHaveText(
+    COMMENT_TABLE_HEADERS
+  );
+  await expect(rows, `${where}: all 30 body rows`).toHaveCount(30);
+  await expect(rows.first().locator("td").nth(tag)).toHaveText("yes");
+  await expect(rows.first().locator("td").nth(token)).toHaveText(LONG_TOKEN);
+  for (const reference of references) {
+    const address = `dispatch://${reference.key}`;
+    await expectIssueReference(
+      rows.locator(`a[data-dispatch-ref="${address}"], a[data-dispatch-href="${address}"]`).first(),
+      reference
+    );
+  }
+
   const reading = await readTable(where, table);
   await keepReading(where, reading, testInfo);
-  expect(expectLayout(where, reading), `${where}: the table's layout`).toBe(wide.layout);
-  wide.expectShape?.(where, reading);
-  await test.step(`${where}: the page does not scroll sideways`, () =>
-    assertPageFits(table.page()));
+  expect(expectLayout(where, reading), `${where}: the table's layout`).toBe("scroll");
+  expect(reading.columns[tag]?.lines.slice(1), `${where}: each short word stays whole`).toEqual(
+    Array.from({ length: 30 }, () => 1)
+  );
+  expect(
+    reading.columns[token]?.lines[1],
+    `${where}: the 132-character token wraps`
+  ).toBeGreaterThan(1);
+  await assertPageFits(table.page());
 }
+
+// SLOW(>=2s): opens a stored spec and comment and measures all 30 rows in each.
+test("the seeded 12-column table keeps its minimum widths and scrolls @phone @webkit @firefox", async ({
+  page,
+}, testInfo) => {
+  if (!isPhone(page)) await page.setViewportSize(DESKTOP);
+  const { comment, issue, references } = await seedWideComment({ includeSpec: true });
+
+  await openSpec(page, issue.key, COMMENT_TABLE_HEADERS[0]);
+  await expectSeededWidths(
+    "seeded spec",
+    documentEditor(page).locator("table"),
+    references,
+    testInfo
+  );
+
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const turn = await openTableComment(page, comment.id);
+  await expectSeededWidths("seeded comment", turn.locator(POST_TABLE), references, testInfo);
+});
 
 // SLOW(>=2s): stores four tables, opens the live editor, and measures each table.
 test("a Markdown table with long text takes the width of the spec page @webkit @firefox", async ({
@@ -608,16 +545,260 @@ test("a Markdown table with long text takes the width of the Conversation tab @w
   }
 });
 
+// SLOW(>=2s): opens the same 51-row table in a spec and a comment and changes the shown page.
+test("a table uses its widest cell on every page @webkit @firefox", async ({ page }) => {
+  const markdown = markdownTable(
+    ["Note", "Rank"],
+    [...Array.from({ length: 50 }, () => ["ok", "A"]), [LONG_PROSE, "Z"]]
+  );
+  await page.setViewportSize(DESKTOP);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `Intro.\n\n${markdown}\n`,
+    title: "Paged table widths",
+  });
+  const comment = await createComment(issue.key, { body: markdown }, { login: "bob" });
+  await pinFontFaces(page);
+
+  for (const where of ["spec", "comment"] as const) {
+    await test.step(where, async () => {
+      let table: Locator;
+      if (where === "spec") {
+        await openSpec(page, issue.key, "Intro.");
+        table = documentEditor(page).locator("table");
+      } else {
+        await page.goto(`/issues/${issue.key}/conversation`);
+        table = (await openTableComment(page, comment.id)).locator(POST_TABLE);
+      }
+      await expectPinnedFaces(page);
+      const frame = table.locator("xpath=ancestor::*[@data-markdown-table-frame][1]");
+      const pager = frame.locator("[data-markdown-table-pager]");
+      const shown = table.locator("tr:visible > td:first-child");
+      const heading = table.getByRole("columnheader", { name: /^Note\b/ });
+      const width = () =>
+        settledValue(`${where} Note width`, () =>
+          heading.evaluate((cell) => cell.getBoundingClientRect().width)
+        );
+
+      await expect(pager.getByText("Page 1 of 2", { exact: true })).toBeVisible();
+      await expect(shown).toHaveCount(50);
+      await expect(shown.last()).toHaveText("ok");
+      await expect
+        .configure({ soft: true })
+        .poll(
+          () =>
+            table.evaluate((element) =>
+              Math.abs(
+                element.getBoundingClientRect().width - (element.parentElement?.clientWidth ?? 0)
+              )
+            ),
+          { message: `${where} page one fills the scroller` }
+        )
+        .toBeLessThanOrEqual(WIDTH_TOLERANCE);
+      const first = await width();
+
+      await pager.getByRole("button", { name: /Next/ }).click();
+      await expect(shown).toHaveText([LONG_PROSE]);
+      const second = await width();
+      const { cap, room, tableWidth } = await shown.first().evaluate((cell) => ({
+        cap: 24 * Number.parseFloat(getComputedStyle(cell.querySelector("p") ?? cell).fontSize),
+        room: cell.closest("[data-markdown-table-scroll]")?.clientWidth ?? 0,
+        tableWidth: cell.closest("table")?.getBoundingClientRect().width ?? 0,
+      }));
+      expect(second, `${where} page two grows the long column past its text cap`).toBeGreaterThan(
+        cap
+      );
+      expectPixels(tableWidth, room, `${where} page two fills the scroller`);
+      expect
+        .soft(Math.abs(first - second), `${where} page one width ${first}, page two ${second}`)
+        .toBeLessThanOrEqual(WIDTH_TOLERANCE);
+
+      await table.getByRole("button", { name: "Sort by Rank", exact: true }).click();
+      await expect(shown).toHaveCount(50);
+      await expect(shown.last()).toHaveText("ok");
+      const sorted = await width();
+      expect
+        .soft(Math.abs(sorted - second), `${where} sorted page one ${sorted}, page two ${second}`)
+        .toBeLessThanOrEqual(WIDTH_TOLERANCE);
+    });
+  }
+});
+
+// SLOW(>=2s): a second browser saves two edits to a paged comment.
+test("a paged comment keeps its natural widths through repaint @webkit @firefox", async ({
+  browser,
+  page,
+}, info) => {
+  const headings = ["Note", "Rank"];
+  const medium = "A medium line of several words";
+  const shortened = "This edited text is still the widest cell";
+  const body = (count: number, first: string, last: string) => {
+    const rows = Array.from({ length: count }, () => ["ok", "A"]);
+    rows[0] = [first, "A"];
+    if (count > 51) rows[50] = [medium, "A"];
+    rows[count - 1] = [last, "Z"];
+    return markdownTable(headings, rows);
+  };
+  await page.setViewportSize(DESKTOP);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Paged comment repaint" });
+  const reference = await createComment(issue.key, {
+    body: markdownTable(headings, [
+      ["now", "A"],
+      [medium, "A"],
+      [shortened, "Z"],
+    ]),
+  });
+  const url = `/issues/${issue.key}/conversation`;
+  const note = (table: Locator) => table.getByRole("columnheader", { name: /^Note\b/ });
+  const width = (cell: Locator) =>
+    cell.evaluate((element) => element.getBoundingClientRect().width);
+  await pinFontFaces(page);
+  await page.goto(url);
+  await expectPinnedFaces(page);
+  const referenceTable = (await openTableComment(page, reference.id)).locator(POST_TABLE);
+  expect(
+    expectLayout("shortened reference", await readTable("shortened reference", referenceTable))
+  ).toBe("one line");
+  const shortenedWidth = await width(note(referenceTable));
+  for (const count of [51, 500]) {
+    await test.step(`${count} rows`, async () => {
+      const comment = await createComment(
+        issue.key,
+        { body: body(count, "ok", LONG_PROSE) },
+        { login: "bob" }
+      );
+      await page.reload();
+      const table = (await openTableComment(page, comment.id)).locator(POST_TABLE);
+      const first = table.locator("tr:visible > td:first-child").first();
+      const heading = note(table);
+      await expect.poll(() => width(heading)).toBeGreaterThan(700);
+      const start = await width(heading);
+      await withPeer(browser, async (peer) => {
+        await peer.goto(url);
+        const card = await openTableComment(peer, comment.id);
+        const edit = async (label: string, last: string, expected: number) => {
+          await card.getByRole("button", { name: "Edit", exact: true }).click();
+          await card
+            .getByRole("textbox", { name: "Edit comment", exact: true })
+            .fill(body(count, label, last));
+          const old = await table.elementHandle();
+          const monitor = await old.evaluateHandle((original) => {
+            const root = original.closest(".dispatch-markdown");
+            const samples: { width: number; hint: string; hidden: boolean }[] = [];
+            let id: number;
+            function sample() {
+              const current = root?.querySelector("table");
+              const header = current?.querySelector("th");
+              const lastRow = current?.querySelector(
+                "[data-markdown-table-content] > tr:last-child"
+              );
+              if (current !== original && header != null && lastRow != null) {
+                samples.push({
+                  width: header.getBoundingClientRect().width,
+                  hint: header.style.getPropertyValue("--proof-column-line"),
+                  hidden: getComputedStyle(lastRow).display === "none",
+                });
+              }
+              id = requestAnimationFrame(sample);
+            }
+            id = requestAnimationFrame(sample);
+            return {
+              stop() {
+                cancelAnimationFrame(id);
+                return { detached: !original.isConnected, samples };
+              },
+            };
+          });
+          let trace: {
+            detached: boolean;
+            samples: { width: number; hint: string; hidden: boolean }[];
+          };
+          let settled: number;
+          try {
+            const saved = peer.waitForResponse(
+              (response) =>
+                response.request().method() === "PUT" &&
+                response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
+            );
+            await card.getByRole("button", { name: "Save", exact: true }).click();
+            expect((await saved).ok()).toBe(true);
+            await expect(first).toHaveText(label);
+            await expect
+              .poll(async () => Math.abs((await width(heading)) - expected))
+              .toBeLessThanOrEqual(WIDTH_TOLERANCE);
+            await nextFrames(page);
+            settled = await width(heading);
+          } finally {
+            trace = await monitor.evaluate((reading) => reading.stop());
+            await monitor.dispose();
+            await old.dispose();
+          }
+          const { detached, samples } = trace;
+          const reading = { start, expected, settled, ...trace };
+          console.log(
+            `PAGED REPAINT ${info.project.name} ${count} ${label} ${JSON.stringify(reading)}`
+          );
+          await info.attach(`paged-${count}-${label}`, {
+            body: JSON.stringify(reading),
+            contentType: "application/json",
+          });
+          expect(detached).toBe(true);
+          expect(samples.length).toBeGreaterThan(1);
+          expect(samples.every(({ hidden }) => hidden)).toBe(true);
+          expectPixels(settled, expected, `${count} rows after ${label}`, WIDTH_TOLERANCE);
+          expectPixels(samples[0].width, start, "first replacement frame", WIDTH_TOLERANCE);
+          expectPixels(
+            samples[samples.length - 1].width,
+            expected,
+            "last replacement frame",
+            WIDTH_TOLERANCE
+          );
+          const deviations = samples.map(({ width }) =>
+            Math.min(Math.abs(width - start), Math.abs(width - expected))
+          );
+          expect.soft(Math.max(...deviations)).toBeLessThanOrEqual(WIDTH_TOLERANCE);
+        };
+        await edit("yes", LONG_PROSE, start);
+        if (count === 500) {
+          expect(shortenedWidth).toBeLessThan(start - 300);
+          await edit("now", shortened, shortenedWidth);
+        }
+      });
+    });
+  }
+});
+
 // SLOW(>=2s): stores four Inbox threads and measures them in the reading pane.
 test("a Markdown table with long text takes the width of the Inbox's reading pane @webkit @firefox", async ({
   page,
 }, testInfo) => {
-  await page.setViewportSize(DESKTOP);
+  await page.setViewportSize(WIDE);
   const threads = await seedWideThreads();
 
   await pinFontFaces(page);
   await page.goto("/");
   await expectPinnedFaces(page);
+  const first = threads[0];
+  if (first === undefined) throw new Error("no first Inbox thread");
+  await selectRow(page, replyRowId(first.root));
+  const divider = page.getByRole("separator", { name: "Resize the list" });
+  await expect(divider).toBeVisible();
+  const listWidth = async () =>
+    Number.parseFloat((await divider.getAttribute("aria-valuenow")) ?? "");
+  const originalListWidth = await listWidth();
+  expect(originalListWidth).toBeGreaterThan(0);
+  const originalPaneWidth = (await inboxPane(page).boundingBox())?.width;
+  if (originalPaneWidth === undefined) throw new Error("no visible Inbox pane");
+  await divider.press("ArrowLeft");
+  await expect.poll(listWidth).toBeLessThan(originalListWidth);
+  const narrowerListWidth = await listWidth();
+  await divider.press("ArrowLeft");
+  await expect.poll(listWidth).toBeLessThan(narrowerListWidth);
+  await expect
+    .poll(async () => (await inboxPane(page).boundingBox())?.width)
+    .toBeGreaterThan(originalPaneWidth);
   for (const [at, wide] of WIDE_TABLES.entries()) {
     const thread = threads[at];
     if (thread === undefined) throw new Error(`no thread holds table (${wide.name})`);
