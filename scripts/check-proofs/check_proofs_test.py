@@ -202,6 +202,8 @@ class DriverTest(ProofFixture):
         self.assertEqual([case["end"] for case in receipt["cases"]], ["pass", "cached"])
         self.assertIsNone(receipt["faults"][0]["first_failing_line"])
 
+
+class GuardedBaselineTest(ProofFixture):
     def test_guarded_baseline_runs_the_whole_target_and_keeps_the_fault_filter(self):
         self.proof()
         self.output("base", "FAILED", PASS + FILTER_REJECTION + AFTER_CHECK, 3)
@@ -236,6 +238,8 @@ class DriverTest(ProofFixture):
                 self.output("whole", "PASSED", log, planted=planted)
                 self.verify(reason, "absent")
 
+
+class DriverVerdictTest(ProofFixture):
     def test_unmapped(self):
         self.verify("UNMAPPED", "absent")
 
@@ -276,6 +280,8 @@ class DriverTest(ProofFixture):
         self.assertIn("TestProof has no assertion of its own", receipt["detail"])
         self.assertIsNone(receipt["faults"][0]["first_failing_line"])
 
+
+class ReceiptTest(ProofFixture):
     def test_control_on_parent_names_the_failed_subtest_without_its_assertion(self):
         self.proof()
         assertion = "unregistered assertion text"
@@ -338,6 +344,8 @@ class DriverTest(ProofFixture):
             self.assertNotIn(raw, path.read_text())
         self.assertNotIn(raw, self.stderr)
 
+
+class DriverInputTest(ProofFixture):
     def test_not_runnable_here(self):
         self.proof(runner="none")
         self.verify("NOT_RUNNABLE_HERE", "absent")
@@ -368,6 +376,8 @@ class DriverTest(ProofFixture):
         self.assertIn("--test_env=LEGION_GO_SHARD_FILTER=^TestProof$/^limit,_busy$|^TestProof$/^retry$",
                       receipt["commands"][1]["argv"])
 
+
+class PlannerTest(ProofFixture):
     def test_plan_names_complete_and_rows_jobs_and_omits_unmarked_checks(self):
         self.proof()
         self.map(self.row(), self.row("control"), check="rows-candidate")
@@ -440,6 +450,8 @@ class DriverTest(ProofFixture):
         unlisted = self.invoke("plan", "--event", "pull_request", "--branch", "fix/unlisted")
         self.assertEqual(json.loads(unlisted.stdout)["include"], [])
 
+
+class ProbeTest(ProofFixture):
     def test_packed_jobs_group_exact_cases_of_one_target_across_maps(self):
         self.map(self.row(subtests="-"), check="example")
         self.map(self.row(test="TestSecond", subtests="-"), check="another")
@@ -476,7 +488,7 @@ class DriverTest(ProofFixture):
         self.assertEqual([target["reason"] for target in receipt["red_targets"]], ["CACHED_RESULT"])
 
 
-class ParserTest(ProofFixture):
+class ParserFixture(ProofFixture):
     def observe(self, log="", *, xml="", finished=3, go=True, run=1, attempt=1):
         files = []
         for name, contents in (("test.log", log), ("test.xml", xml)):
@@ -492,6 +504,8 @@ class ParserTest(ProofFixture):
         ])))
         return read_attempts(events, target, go, 3)
 
+
+class ParserTest(ParserFixture):
     def test_go_assertion_preserves_whitespace_before_the_first_word(self):
         observed = self.observe(FAIL.replace("expected both", "\vexpected both"))
         self.assertIsNone(expected_cases(observed, ["TestProof"], control=True, expect=re.compile("expected both")))
@@ -578,6 +592,8 @@ class ParserTest(ProofFixture):
                 observed = self.observe(log, finished=finished)
                 self.assertEqual(expected_cases(observed, ["TestProof"], control=False), reason)
 
+
+class GoAssertionTest(ParserFixture):
     def test_control_crash_after_assertion_does_not_qualify(self):
         for crash in ("panic: unexpected crash\n", "fatal error: unexpected fault\n",
                       "signal: killed\n", "panic: test timed out after 1s\n"):
@@ -658,6 +674,8 @@ class ParserTest(ProofFixture):
                 self.assertEqual(expected_cases(observed, [case], control=True, expect=expect), reason)
                 self.assertIsNone(expect_match(observed.cases[case][1], expect))
 
+
+class BunReportTest(ParserFixture):
     def test_bun_uses_junit_and_matches_full_case_name(self):
         self.proof(test="review > completes")
         base = '<testsuite name="review"><testcase classname="src/review.test.ts" name="completes"/></testsuite>'
@@ -706,6 +724,8 @@ class ParserTest(ProofFixture):
                 observed = self.observe(xml=xml.format(finding), go=False)
                 self.assertEqual(expected_cases(observed, ["review > completes"], control=True), "CONTROL_CRASH")
 
+
+class BunAssertionTest(ParserFixture):
     def test_bun_untyped_failure_needs_a_matcher_header_on_its_first_nonblank_line(self):
         name = "review.test.ts > completes"
         report = ('<testsuites name="bun test"><testsuite name="review.test.ts" file="review.test.ts">'
@@ -770,28 +790,6 @@ class ParserTest(ProofFixture):
                '</testcase></testsuite>')
         self.output("fault", "FAILED", "", 3, xml=xml)
         self.verify("CONTROL_CRASH")
-
-
-def sharded_cases(test_class):
-    cases = list(unittest.defaultTestLoader.loadTestsFromTestCase(test_class))
-    index = int(os.environ.get("TEST_SHARD_INDEX", 0))
-    count = int(os.environ.get("TEST_TOTAL_SHARDS", 1))
-    if not 0 <= index < count:
-        raise ValueError(f"Invalid shard {index + 1}/{count}")
-    selected = cases[index::count]
-    if not selected:
-        raise ValueError(f"No {test_class.__name__} cases for shard {index + 1}/{count}")
-    if shard_file := os.environ.get("TEST_SHARD_STATUS_FILE"):
-        Path(shard_file).touch()
-    return unittest.TestSuite(selected)
-
-
-def driver_tests():
-    return sharded_cases(DriverTest)
-
-
-def parser_tests():
-    return sharded_cases(ParserTest)
 
 
 if __name__ == "__main__":
