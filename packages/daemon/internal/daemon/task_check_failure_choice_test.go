@@ -570,6 +570,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	}
 	var replacement *idleRigController
 	if tc.lost {
+		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession}, []int{1})
 		if status, body := sessions.listener.freeClaims(genericSession.session); status != http.StatusNoContent {
 			t.Fatalf("free the generic role held by the first receiver: %d %s", status, body)
 		}
