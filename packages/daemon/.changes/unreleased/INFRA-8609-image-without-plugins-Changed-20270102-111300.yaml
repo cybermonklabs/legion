@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  A daemon whose `acp_roles` names every role it starts now accepts a worker image that holds none of the
+  plugins pi-legion, pi-envoy and claude-envoy. Before, each daemon refused such an image at its start,
+  although no agent of such a daemon needs a plugin. `legion probe-image` takes `--plugin-root` and
+  `--envoy-plugin-root` together or not at all. With neither, it checks the plugins that the image holds as
+  before. In an image that holds none, it looks for the skills and task agents that the role prompts name in
+  the files of the roles (`--role-files`, by default `/opt/legion/role-files`), and refuses a daemon of
+  another API contract than its own. A daemon with a role outside `acp_roles` refuses such an image as
+  before.
+
+  The worker image now also holds, for each role, the task agents of Oh My Pi and the skills that came only
+  from the plugins, such as `using-dispatch` and `envoy`.
+time: 2027-01-02T11:13:00Z

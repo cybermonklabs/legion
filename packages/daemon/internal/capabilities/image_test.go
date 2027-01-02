@@ -332,9 +332,8 @@ func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T)
 		setup func(s *stubs)
 		want  string
 	}{
-		"no root given": {func(s *stubs) { s.claude = "" }, "no claude-envoy root was given to check"},
-		"no pin given":  {func(s *stubs) { s.pin = "" }, "no Claude Code pin was given to check"},
-		"npm off PATH":  {func(s *stubs) { s.remove("npm") }, "npm is not on PATH"},
+		"no pin given": {func(s *stubs) { s.pin = "" }, "no Claude Code pin was given to check"},
+		"npm off PATH": {func(s *stubs) { s.remove("npm") }, "npm is not on PATH"},
 		"no channel server": {func(s *stubs) {
 			os.Remove(filepath.Join(s.claude, "dist", "envoy-channel.js"))
 		}, "holds no dist/envoy-channel.js"},
@@ -364,6 +363,18 @@ func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T)
 				t.Errorf("CheckImage = %v, want it to name claude-code", err)
 			}
 		})
+	}
+}
+
+func TestAnImageWithoutTheClaudePluginHasClaudeCodeFromItsPin(t *testing.T) {
+	s := newStubs(t)
+	s.claude = ""
+
+	states, err := CheckImage(context.Background(), s.image())
+
+	got := byName(states)[ClaudeCode]
+	if err != nil || got.Status != StatusPresent || !strings.HasPrefix(got.Detail, s.pin+" pins @anthropic-ai/claude-code ") {
+		t.Errorf("claude-code state = %+v, %v; want present on the pin %s", got, err, s.pin)
 	}
 }
 

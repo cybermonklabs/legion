@@ -60,7 +60,9 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newClaudeBridgeCommand(stdout, stderr),
 		newCodexBridgeCommand(stdout, stderr),
 		newModelTokenCommand(stdout, own),
-		newProbeImageCommand(stdout, own, sandbox.VWSDBinary, launcher.AgentPreloadModule),
+		newProbeImageCommand(stdout, own, imageFiles{
+			legion: launcher.PiLegionRoot, envoy: imageEnvoyRoot, vwsd: sandbox.VWSDBinary, agentPreload: launcher.AgentPreloadModule,
+		}),
 		newWorkspaceInitCommand(stdout, own, ws),
 		newReviewReadCommand(stdout, ws),
 		newCIHistoryCommand(stdout, own),

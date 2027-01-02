@@ -74,6 +74,8 @@ func registryHasNoImage(w *corev1.ContainerStateWaiting, events []corev1.Event) 
 
 var digestHex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// ImageProbe is the daemon's check of a worker image. WithoutPlugins allows an image that holds none of the
+// Legion and Envoy plugins: no role of this daemon needs them to start.
 type ImageProbe struct {
 	Contract           int
 	Budget             time.Duration
@@ -84,6 +86,7 @@ type ImageProbe struct {
 	Retry              bootprobe.Retry
 	RoleReferences     promptrefs.Names
 	RequireResumeInCWD bool
+	WithoutPlugins     bool
 	Resources          corev1.ResourceRequirements
 	image              string
 	blockWork          bool
@@ -1111,7 +1114,11 @@ func (r *Runtime) probeOperatorEnv() []corev1.EnvVar {
 func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) probeSandbox {
 	labels := map[string]string{labelProject: r.project, labelProbe: "image"}
 	providers, providersMounts := r.providers()
-	command := []string{r.tools.Legion, "probe-image", "--daemon-api-version", strconv.Itoa(p.Contract), "--plugin-root", legionPlugin, "--envoy-plugin-root", envoyPlugin, "--pod-safety"}
+	command := []string{r.tools.Legion, "probe-image", "--daemon-api-version", strconv.Itoa(p.Contract)}
+	if !p.WithoutPlugins {
+		command = append(command, "--plugin-root", legionPlugin, "--envoy-plugin-root", envoyPlugin)
+	}
+	command = append(command, "--pod-safety")
 	if p.CommandBudget > 0 {
 		command = append(command, "--probe-budget", p.CommandBudget.String())
 	}

@@ -82,6 +82,8 @@ agents:available-slowly) sleep 2; echo LEGION_OMP_AGENTS=available >&2; exit 0 ;
 agents:missing-then-hang) echo LEGION_OMP_AGENTS=missing >&2; held; exit 0 ;;
 load:yes) printf '%b' "$legion$with_envoy" >&2; exit 0 ;;
 load:no) echo LEGION_PLUGIN_LOADED=no >&2; exit 0 ;;
+load:no-agents) echo LEGION_PLUGIN_LOADED=no >&2; echo "LEGION_PROMPT_AGENTS_MISSING=$LEGION_PROMPT_AGENTS" >&2; exit 0 ;;
+load:silent) exit 0 ;;
 load:elsewhere) printf '%b' "LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=$(url "$dir/elsewhere/pi-legion/dist/legion.js")\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n$with_envoy" >&2; exit 0 ;;
 load:no-envoy) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=none\n" >&2; exit 0 ;;
 load:envoy-mismatch) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=2\nLEGION_ENVOY_LOADED_FROM=$(url "$envoy/dist/envoy.js")?mtime=1\n" >&2; exit 0 ;;

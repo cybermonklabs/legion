@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -36,9 +37,13 @@ import (
 )
 
 const (
+	imageEnvoyRoot     = "/opt/legion/pi-envoy"
 	imageClaudeRoot    = "/opt/legion/claude-envoy"
 	imageClaudeCodePin = "/opt/legion/claude-code"
+	imageRoleFiles     = "/opt/legion/role-files"
 )
+
+type imageFiles struct{ legion, envoy, vwsd, agentPreload string }
 
 var digits = regexp.MustCompile(`^[0-9]+$`)
 
@@ -89,19 +94,20 @@ func virtualSessionRefusal(mark bootprobe.OmpFlagState) error {
 	return fmt.Errorf("--virtual-workspace: this image's Oh My Pi takes no --session-id (omp-session-id=%s), with which the worker shim names each fresh session of a virtual-mode pod", mark)
 }
 
-func newProbeImageCommand(stdout, stderr io.Writer, vwsdPath, agentPreload string) *cobra.Command {
+func newProbeImageCommand(stdout, stderr io.Writer, image imageFiles) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:    "probe-image --plugin-root <dir> --envoy-plugin-root <dir>",
+		Use:    "probe-image [--plugin-root <dir> --envoy-plugin-root <dir>]",
 		Short:  "run the worker image's checks: the image build's launch probes, or the daemon's boot run (LEGION_IMAGE_PROBE_RUN=boot)",
 		Hidden: true,
 	}
 	flags := cmd.Flags()
-	f := &probeImageFlags{vwsdPath: vwsdPath, agentPreload: agentPreload}
+	f := &probeImageFlags{image: image}
 	flags.StringVar(&f.omp, "omp", "", "the OMP executable to probe (default: $LEGION_OMP_PATH)")
 	flags.StringVar(&f.contract, "daemon-api-version", strconv.Itoa(api.DaemonAPIVersion()),
-		"the daemon API contract the image's pi-legion must declare (the daemon's probe Sandbox passes its own)")
-	flags.StringVar(&f.pluginRoot, "plugin-root", "", "the Legion plugin directory a pod loads as an explicit extension, which the load probe loads the same way (required)")
-	flags.StringVar(&f.envoyPluginRoot, "envoy-plugin-root", "", "the Envoy plugin directory a pod loads as its other explicit extension, which the load probe loads the same way (required)")
+		"the daemon API contract the image's pi-legion must declare, and this legion itself in an image without plugins (the daemon's probe Sandbox passes its own)")
+	flags.StringVar(&f.pluginRoot, "plugin-root", "", "the Legion plugin directory a pod loads as an explicit extension, which the load probe loads the same way (with neither this flag nor --envoy-plugin-root, the plugins the image holds are checked; an image that holds none is checked with --role-files)")
+	flags.StringVar(&f.envoyPluginRoot, "envoy-plugin-root", "", "the Envoy plugin directory a pod loads as its other explicit extension, which the load probe loads the same way (goes with --plugin-root)")
+	flags.StringVar(&f.roleFiles, "role-files", imageRoleFiles, "the directory of the skills and task agents that each role gets, <role>/omp/skills and <role>/omp/agents, which the launch probe looks in when the image holds no plugins")
 	flags.StringVar(&f.claudeRoot, "claude-root", imageClaudeRoot, "the claude-envoy package root a worker on the `claude` backend loads, which the image build's Claude lane and the `claude-code` row check")
 	flags.StringVar(&f.claudeCodePin, "claude-code-pin", imageClaudeCodePin, "the directory of the package.json and package-lock.json a pod installs Claude Code from at launch, which the image build's Claude lane and the `claude-code` row check")
 	flags.BoolVar(&f.podSafety, "pod-safety", false, "run the probes on a pod's baseline (internal/podsafety), as a pod's shim starts Oh My Pi")
@@ -120,11 +126,30 @@ func newProbeImageCommand(stdout, stderr io.Writer, vwsdPath, agentPreload strin
 
 type probeImageFlags struct {
 	omp, contract, pluginRoot, envoyPluginRoot, claudeRoot, claudeCodePin, providerEnvDir string
-	roleReferences, roleNamespaces, testPostgres                                          string
-	vwsdPath, agentPreload                                                                string
+	roleFiles, roleReferences, roleNamespaces, testPostgres                               string
+	image                                                                                 imageFiles
 	podSafety, skipAgentModels, skipBrowser, virtualWorkspace                             bool
 	probeBudget                                                                           time.Duration
 	roleOverlays                                                                          roleConfigFilesFlag
+}
+
+type probeRoots struct{ legion, envoy, claude, roleFiles string }
+
+func (f *probeImageFlags) roots(contract int) (probeRoots, error) {
+	if f.pluginRoot != "" {
+		return probeRoots{legion: f.pluginRoot, envoy: f.envoyPluginRoot, claude: f.claudeRoot}, nil
+	}
+	for _, plugin := range [...]string{f.image.legion, f.image.envoy, f.claudeRoot} {
+		if _, err := os.Stat(plugin); err == nil {
+			return probeRoots{legion: f.image.legion, envoy: f.image.envoy, claude: f.claudeRoot}, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return probeRoots{}, fmt.Errorf("look for the plugins of the worker image: %w", err)
+		}
+	}
+	if own := api.DaemonAPIVersion(); contract != own {
+		return probeRoots{}, fmt.Errorf("the worker image holds no plugins, and its legion speaks daemon API contract %d; this daemon requires %d: build the worker image from this daemon's commit", own, contract)
+	}
+	return probeRoots{roleFiles: f.roleFiles}, nil
 }
 
 func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdout, stderr io.Writer) int {
@@ -132,16 +157,16 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintf(stderr, "legion probe-image: unexpected argument %q\n", args[0])
 		return 2
 	}
-	if f.pluginRoot == "" {
-		fmt.Fprintln(stderr, "legion probe-image: --plugin-root is required: the Legion plugin directory a pod loads as an explicit extension, which the load probe loads the same way")
-		return 2
-	}
-	if f.envoyPluginRoot == "" {
-		fmt.Fprintln(stderr, "legion probe-image: --envoy-plugin-root is required: the Envoy plugin directory a pod loads as its other explicit extension, which the load probe loads the same way")
+	if (f.pluginRoot == "") != (f.envoyPluginRoot == "") {
+		fmt.Fprintln(stderr, "legion probe-image: --plugin-root and --envoy-plugin-root go together: the Legion and Envoy plugin directories a pod loads as explicit extensions, which the load probe loads the same way; leave out both for the plugins the image holds, or for an image that holds none")
 		return 2
 	}
 	if f.claudeRoot == "" || f.claudeCodePin == "" {
 		fmt.Fprintln(stderr, "legion probe-image: --claude-root and --claude-code-pin each name a directory: the claude-envoy plugin and the Claude Code pin a worker on the `claude` backend needs, which the image build's Claude lane and the `claude-code` row check")
+		return 2
+	}
+	if f.roleFiles == "" {
+		fmt.Fprintln(stderr, "legion probe-image: --role-files names a directory: the skills and task agents that each role gets")
 		return 2
 	}
 	bootRun := false
@@ -167,7 +192,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	if f.roleNamespaces != "" {
 		self, err := os.Executable()
 		if err == nil {
-			err = errors.Join(launcher.CheckRoleNamespaces(f.roleNamespaces, self, "version"), launcher.CheckAgentPreload(f.agentPreload))
+			err = errors.Join(launcher.CheckRoleNamespaces(f.roleNamespaces, self, "version"), launcher.CheckAgentPreload(f.image.agentPreload))
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
@@ -205,6 +230,11 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintf(stderr, "legion probe-image: --daemon-api-version must be a positive integer (got %q)\n", f.contract)
 		return 1
 	}
+	roots, err := f.roots(expected)
+	if err != nil {
+		fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
+		return 1
+	}
 	workDir, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
@@ -240,8 +270,8 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	}
 	var noVerdict []string
 	err = daemon.ProbeImage(ctx, daemon.ImageProbe{
-		Omp: invocation, Contract: expected, Env: env, WorkDir: workDir, PluginRoot: f.pluginRoot, EnvoyPluginRoot: f.envoyPluginRoot,
-		ClaudeRoot: f.claudeRoot, ClaudeCodePin: f.claudeCodePin,
+		Omp: invocation, Contract: expected, Env: env, WorkDir: workDir, PluginRoot: roots.legion, EnvoyPluginRoot: roots.envoy,
+		RoleFiles: roots.roleFiles, ClaudeRoot: roots.claude, ClaudeCodePin: f.claudeCodePin,
 		RoleReferences: references, SkipAgentModels: f.skipAgentModels, BootRun: bootRun,
 		Log: slog.New(slog.NewTextHandler(stderr, redact.HandlerOptions(&slog.HandlerOptions{Level: slog.LevelWarn}))),
 	})
@@ -261,7 +291,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			err = checkVirtualWorkingCopy(ctx, jj.runner(workspace.CommandTimeout, tools), workDir)
 		}
 		if err == nil {
-			err = checkVwsd(ctx, f.vwsdPath)
+			err = checkVwsd(ctx, f.image.vwsd)
 		}
 		switch {
 		case err != nil && ctx.Err() != nil:
@@ -277,7 +307,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		Launch:        invocation,
 		Env:           environ,
 		WorkDir:       workDir,
-		ClaudeRoot:    f.claudeRoot,
+		ClaudeRoot:    roots.claude,
 		ClaudeCodePin: f.claudeCodePin,
 		SkipBrowser:   f.skipBrowser,
 	}

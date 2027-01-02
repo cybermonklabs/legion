@@ -861,6 +861,33 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 	}
 }
 
+func TestTheImageProbeAsksForThePluginsWhileARoleNeedsThem(t *testing.T) {
+	t.Parallel()
+	withController := append(slices.Clone(claim.Roles), claim.RoleController)
+	for _, tc := range []struct {
+		name     string
+		launch   config.ControllerLaunch
+		acpRoles []claim.Role
+		want     bool
+	}{
+		{"no role in acp_roles", config.ControllerLaunchOperator, nil, false},
+		{"every role but one", config.ControllerLaunchOperator, claim.Roles[1:], false},
+		{"every role, and a person starts the controller", config.ControllerLaunchOperator, claim.Roles, true},
+		{"every role but the controller that the daemon starts", config.ControllerLaunchDaemon, claim.Roles, false},
+		{"every role and the controller", config.ControllerLaunchDaemon, withController, true},
+	} {
+		cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+		cfg.ControllerLaunch, cfg.ACPRoles = tc.launch, tc.acpRoles
+		probe, err := imageProbe(cfg, promptrefs.New())
+		if err != nil {
+			t.Fatalf("imageProbe with %s: %v", tc.name, err)
+		}
+		if probe.WithoutPlugins != tc.want {
+			t.Errorf("imageProbe with %s allows an image without plugins: %t, want %t", tc.name, probe.WithoutPlugins, tc.want)
+		}
+	}
+}
+
 func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
 	t.Parallel()
 	contracts := sandboxContracts()

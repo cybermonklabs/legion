@@ -32,6 +32,10 @@ It carries:
   — the Envoy plugin first, with extension discovery on.
   In a start over the Agent Client Protocol, the launcher leaves out each extension, plugin directory and tool server whose file under `/opt/legion` the image does not hold, and its log names them (`withoutMissingPlugins`, `packages/daemon/internal/launcher/agentrun.go`).
   Neither is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
+
+- what each role starts with, at `/opt/legion/role-files/<role>/<program>`, which the image's `role-files` stage makes (`scripts/stage-role-files.sh`):
+  the role's skills for Oh My Pi (`omp`), Claude Code (`claude`) and Codex (`codex`), and its task agents for the first two.
+  At an agent's start, `/opt/legion/bin/activate-role` links the files of its role to where its program reads them.
   A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion`;
 
 - `not-dumpable.ts` at `/opt/legion/bin`, the module that the launcher of a microVM pod preloads into the agent (`AgentPreloadModule`, `packages/daemon/internal/launcher/sessionpeer.go`).
@@ -471,6 +475,10 @@ USER=legion
 
 Copy `LEGION_LEAK_CHECK_TAG` from the distribution image's configuration and install the matching Gitleaks binary at `PUBLIC_LEAK_CHECK_GITLEAKS`.
 `legion probe-image` reads `LEGION_OMP_PATH` from the probe container's environment.
+It checks the plugins that `--plugin-root` and `--envoy-plugin-root` name.
+With neither flag, it checks the plugins at their paths in the image if the image holds pi-legion, pi-envoy or claude-envoy.
+If the image holds none of the three, it looks in the role files for the skills and task agents that the role prompts name, and refuses a daemon whose API contract is not its own.
+The probe of a daemon leaves out both flags only when `acp_roles` names every role that the daemon starts, so any other daemon refuses an image without plugins.
 
 The `legion-dist-inventory` artifact on the release run lists every packaged file and link in `dist-files.txt`.
 The distribution does not carry cloud SDKs, build toolchains, browsers, CodeGraph, or a home directory.

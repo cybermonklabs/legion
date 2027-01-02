@@ -141,7 +141,6 @@ COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
 COPY scripts/codex-skill-transform.ts scripts/codex-skill-transform.ts
-RUN bun build --target=bun scripts/codex-skill-transform.ts --outfile /out/codex-skill-transform.js
 RUN bun packages/contracts/scripts/gen-api.ts
 
 ARG PI_ENVOY_VERSION
@@ -182,6 +181,14 @@ RUN set -eu; \
         test -f "/out/claude-envoy/legion/roles/$role/$plugin/.claude-plugin/plugin.json"; \
       done; \
     done
+
+# What each role of the image starts with: its skills for each program and its task agents.
+FROM plugin AS role-files
+WORKDIR /repo
+COPY scripts/install-role-files.sh scripts/role-agents.ts scripts/stage-role-files.sh scripts/
+RUN set -eu; \
+    scripts/stage-role-files.sh /out/role-files; \
+    chmod -R go-w /out/role-files
 
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools-base
 # hadolint ignore=DL3008
@@ -1256,17 +1263,13 @@ COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
 COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
 COPY --from=plugin /out/codex-envoy /opt/legion/codex-envoy
 COPY --from=codex /out/codex /opt/legion/codex
-# Role files: stage each role's skills per host into /opt/legion/role-files/<role>/<host>/skills/
-# and role text into /opt/legion/roles/. Each role's directory is isolated — no cross-role union.
-# Community skills come from the pi-legion build output (bundled superpowers and compound-engineering).
-# At launch, the selected role's staged skills are linked to the host's discovery directory, and for
-# Claude Code its task agents beside them.
-# This has no dependency on pi-legion extensions, only its bundled community packages.
+# At an agent's start, activate-role links the files of its role to where its program reads them.
+COPY --from=role-files /out/role-files /opt/legion/role-files
+COPY --chmod=0755 scripts/activate-role.sh /opt/legion/bin/activate-role
 USER root
 RUN --mount=type=bind,source=.legion/roles,target=/tmp/role-text-src \
     set -eu; \
     install -d -m 0755 -o root -g root /opt/legion/roles; \
-    install -d -m 0755 -o 1000 -g 1000 /opt/legion/role-files; \
     for role in architect planner implementer tester reviewer merger; do \
       src="/tmp/role-text-src/$role.md"; \
       test -f "$src" || { echo "role text missing: $src" >&2; exit 1; }; \
@@ -1274,29 +1277,6 @@ RUN --mount=type=bind,source=.legion/roles,target=/tmp/role-text-src \
     done; \
     echo "role-files: installed role text for 6 roles"
 USER 1000:1000
-COPY --chmod=0755 scripts/install-role-files.sh /opt/legion/bin/install-role-files
-COPY --from=plugin --chmod=0644 /out/codex-skill-transform.js /opt/legion/bin/codex-skill-transform.js
-COPY --chmod=0755 scripts/activate-role.sh /opt/legion/bin/activate-role
-RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp/role-skills.json \
-    set -eu; \
-    sp=/opt/legion/pi-legion/node_modules/superpowers/skills; \
-    ce=/opt/legion/pi-legion/node_modules/compound-engineering/skills; \
-    for role in architect planner implementer tester reviewer merger controller; do \
-      for host in omp claude codex; do \
-        dest="/opt/legion/role-files/$role/$host/skills"; \
-        install-role-files \
-          --role "$role" --host "$host" \
-          --target-dir "$dest" \
-          --skill-table /tmp/role-skills.json \
-          --skills-source /opt/legion/pi-legion/dist/skills \
-          --roles-source /nonexistent \
-          --community-root "superpowers=$sp" \
-          --community-root "compound-engineering=$ce"; \
-      done; \
-      cp -R "/opt/legion/claude-envoy/legion/roles/$role/agents" "/opt/legion/role-files/$role/claude/agents"; \
-      test -s "/opt/legion/role-files/$role/claude/agents/fresh-reader.md"; \
-    done; \
-    echo "role-files: staged skills for 7 roles x 3 hosts"
 COPY --from=go /out/legion /opt/legion/bin/legion
 COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
@@ -1373,8 +1353,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql; do \
       owner="$(stat -c '%u:%g %a' "$file")"; echo "$file: $owner"; test "$owner" = "0:0 644"; \
     done; \
-    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-dispatch /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions /opt/legion/bin/not-dumpable.ts \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
-    echo "plugin, gh extension and preload files not root's alone: ${plugins:-none}"; test -z "$plugins"; test -r /opt/legion/bin/not-dumpable.ts; \
+    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-dispatch /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/role-files /opt/legion/gh-extensions /opt/legion/bin/not-dumpable.ts \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    echo "plugin, role, gh extension and preload files not root's alone: ${plugins:-none}"; test -z "$plugins"; test -r /opt/legion/bin/not-dumpable.ts; \
     kubectl="$(command -v kubectl)"; test "$kubectl" = /usr/local/bin/kubectl; \
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
     setid="$(find /usr/lib/openssh /usr/bin/ssh-agent -perm /6000)"; echo "set-id bits: ${setid:-none}"; test -z "$setid"; \
@@ -1452,6 +1432,13 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$(printf '%s\n' "$daemon_contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
     legion probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
     agent-secrets --help >/dev/null; \
+    role_home="$(mktemp -d)"; \
+    for host in omp claude codex; do \
+      activate-role --role tester --host "$host" --target "$role_home/$host/skills"; \
+      test -s "$role_home/$host/skills/using-dispatch/SKILL.md"; \
+      [ "$host" = codex ] || test -s "$role_home/$host/agents/fresh-reader.md"; \
+    done; \
+    rm -rf "$role_home"; \
     /opt/legion/bin/envoy-agent -h 2>/dev/null; \
     envoy --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \

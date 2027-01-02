@@ -56,6 +56,7 @@ case "$*" in
   if [ -n "${LEGION_PROMPT_SKILLS:-}" ]; then echo LEGION_PROMPT_SKILLS=resolved >&2; fi ;;
 "models --no-extensions --extension "*" --json")
   if [ -n "${LEGION_TEST_AGENTS_MISSING:-}" ]; then echo LEGION_OMP_AGENTS=missing >&2; else echo LEGION_OMP_AGENTS=available >&2; fi ;;
+"models --extension "*" --json") printf 'LEGION_PLUGIN_LOADED=no\nLEGION_PROMPT_AGENTS=resolved\nLEGION_AGENT_MODELS=resolved\nLEGION_PROMPT_SKILLS=resolved\n' >&2 ;;
 "setup python --check --json")
   if [ -n "${LEGION_TEST_NO_PYTHON:-}" ] || ! command -v python3 >/dev/null 2>&1; then
     echo '{"available": false, "usingManagedEnv": false, "managedEnvPath": ""}'; exit 1
@@ -218,7 +219,7 @@ func TestProbeImageRefusesAnImageWithoutTheModuleItsAgentsPreload(t *testing.T) 
 	}
 	for _, module := range []string{held, filepath.Join(dir, "missing.ts")} {
 		var stdout, stderr bytes.Buffer
-		cmd := newProbeImageCommand(&stdout, &stderr, "", module)
+		cmd := newProbeImageCommand(&stdout, &stderr, imageFiles{agentPreload: module})
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		code := clicmd.Execute(t.Context(), cmd, []string{"--plugin-root", dir, "--envoy-plugin-root", dir, "--role-namespaces", notADirectory})
 		if named := strings.Contains(stderr.String(), module); code != 1 || named == (module == held) {
@@ -853,16 +854,75 @@ func TestProbeImageRefusesRoleReferencesItCannotDecode(t *testing.T) {
 	}
 }
 
-func TestProbeImageRefusesWithoutAPluginRoot(t *testing.T) {
+//nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
+func TestProbeImageWithNoPluginRootChecksWhatTheImageHolds(t *testing.T) {
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
+	gone := filepath.Join(t.TempDir(), "gone")
+	staged := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(staged, "implementer", "omp", "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	both, neither := imageFiles{legion: img.legion, envoy: img.envoy}, imageFiles{legion: gone, envoy: gone}
+	for _, testCase := range []struct {
+		name   string
+		files  imageFiles
+		claude string
+		args   []string
+		launch string
+		want   string
+	}{
+		{"no plugins", neither, gone, nil, "models", ""},
+		{"no plugins, and the daemon asks for them", neither, gone, []string{"--plugin-root", gone, "--envoy-plugin-root", gone}, "", "pi-legion manifest at " + gone + "/package.json could not be read"},
+		{"no plugins, and a daemon of another contract", neither, gone, []string{"--daemon-api-version", "1"}, "", "its legion speaks daemon API contract " + thisBinarysContract + "; this daemon requires 1"},
+		{"no plugins and no role files", neither, gone, []string{"--role-files", gone}, "", "the worker image holds no plugin, and " + gone + " holds no <role>/omp"},
+		{"both plugins", both, img.claude, nil, "models --extension " + img.envoy + " --extension " + img.legion, ""},
+		{"both plugins, and a daemon of another contract", both, img.claude, []string{"--daemon-api-version", "1"}, "", "speaks daemon API contract " + thisBinarysContract + "; this daemon requires 1"},
+		{"the Envoy plugin alone", imageFiles{legion: gone, envoy: img.envoy}, gone, nil, "", "pi-legion manifest at " + gone + "/package.json could not be read"},
+		{"the claude-envoy plugin alone", neither, img.claude, nil, "", "pi-legion manifest at " + gone + "/package.json could not be read"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			calls := filepath.Join(t.TempDir(), "calls")
+			t.Setenv("LEGION_TEST_CALLS", calls)
+			var stdout, stderr bytes.Buffer
+			cmd := newProbeImageCommand(&stdout, &stderr, testCase.files)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+
+			code := clicmd.Execute(t.Context(), cmd, append([]string{"--claude-root", testCase.claude, "--claude-code-pin", img.pin, "--role-files", staged}, testCase.args...))
+
+			if testCase.want != "" {
+				if code != 1 || strings.Contains(stdout.String(), bootprobe.OKPrefix) || !strings.Contains(stderr.String(), testCase.want) {
+					t.Fatalf("probe-image = %d, stdout %q, stderr %q; want exit 1 saying %q", code, stdout.String(), stderr.String(), testCase.want)
+				}
+				return
+			}
+			if code != 0 || !strings.HasSuffix(stdout.String(), okLineOf(omp, "probed")) {
+				t.Fatalf("probe-image = %d, stdout %q, stderr %q; want exit 0 and the OK line", code, stdout.String(), stderr.String())
+			}
+			ran, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(strings.Split(string(ran), "\n"), func(call string) bool {
+				probe, ok := strings.CutPrefix(call, testCase.launch+" --extension ")
+				return ok && !strings.Contains(probe, " --extension ")
+			}) {
+				t.Errorf("Oh My Pi ran\n%s\nwant %q with the probe as its last extension", ran, testCase.launch)
+			}
+		})
+	}
+}
+
+func TestProbeImageRefusesOnePluginRootAlone(t *testing.T) {
+	omp := imageOmp(t)
+	img := inImage(t, thisBinarysContract, omp)
+	const want = "legion probe-image: --plugin-root and --envoy-plugin-root go together"
 	for _, testCase := range []struct {
 		name string
 		args []string
-		want string
 	}{
-		{"no roots", nil, "legion probe-image: --plugin-root is required"},
-		{"no Envoy plugin root", []string{"--plugin-root", img.legion}, "legion probe-image: --envoy-plugin-root is required"},
+		{"no Envoy plugin root", []string{"--plugin-root", img.legion}},
+		{"no Legion plugin root", []string{"--envoy-plugin-root", img.envoy}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			seen := filepath.Join(t.TempDir(), "seen")
@@ -870,8 +930,8 @@ func TestProbeImageRefusesWithoutAPluginRoot(t *testing.T) {
 
 			code, stdout, stderr := probeImage(testCase.args...)
 
-			if code != 2 || stdout != "" || !strings.Contains(stderr, testCase.want) {
-				t.Fatalf("probe-image %v = %d %q %q, want exit 2 saying %q", testCase.args, code, stdout, stderr, testCase.want)
+			if code != 2 || stdout != "" || !strings.Contains(stderr, want) {
+				t.Fatalf("probe-image %v = %d %q %q, want exit 2 saying %q", testCase.args, code, stdout, stderr, want)
 			}
 			if _, err := os.Stat(seen); !os.IsNotExist(err) {
 				t.Errorf("Oh My Pi ran before the refusal (%v)", err)

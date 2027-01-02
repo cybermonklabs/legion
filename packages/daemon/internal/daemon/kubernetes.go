@@ -234,6 +234,7 @@ func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImagePr
 		Contract: api.DaemonAPIVersion(), Budget: budget, Retry: imageProbeRetry,
 		RoleReferences:     references,
 		RequireResumeInCWD: slices.Contains(cfg.Backends(), runtime.BackendOmp),
+		WithoutPlugins:     !slices.ContainsFunc(cfg.StartedRoles(), func(role claim.Role) bool { return !cfg.ACPRole(role) }),
 		Resources:          resources,
 	}, nil
 }

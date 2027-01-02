@@ -35,13 +35,18 @@ func (c Config) BackendForIssue(issue string, role claim.Role) runtime.Backend {
 	return c.BackendFor(role)
 }
 
-func (c Config) Backends() []runtime.Backend {
+// StartedRoles returns the roles whose agents this daemon starts.
+func (c Config) StartedRoles() []claim.Role {
 	roles := slices.Clone(claim.Roles)
 	if c.ControllerLaunch == ControllerLaunchDaemon {
 		roles = append(roles, claim.RoleController)
 	}
+	return roles
+}
+
+func (c Config) Backends() []runtime.Backend {
 	var backends []runtime.Backend
-	for _, role := range roles {
+	for _, role := range c.StartedRoles() {
 		if backend := c.BackendFor(role); !slices.Contains(backends, backend) {
 			backends = append(backends, backend)
 		}

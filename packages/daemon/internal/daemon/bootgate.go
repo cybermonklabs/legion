@@ -58,6 +58,7 @@ const (
 	envoyPackage             = runtime.PiEnvoyPackage
 	legacyPackage            = runtime.PluginScope + "/pi-legion-envoy"
 	maxProbeStderr           = 2048
+	promptRootsVariable      = "LEGION_PROMPT_ROOTS"
 	sessionStorageVariable   = "OMP_SESSION_STORAGE"
 	sessionStorageProbeValue = "legion-launch-probe"
 )
@@ -74,6 +75,7 @@ type pluginGate struct {
 	contract        int
 	pluginRoot      string
 	envoyPluginRoot string
+	roleFiles       string
 	claudeRoot      string
 	claudeCodePin   string
 	roleReferences  promptrefs.Names
@@ -132,6 +134,9 @@ func (g pluginGate) label() string {
 func (g pluginGate) verify(ctx context.Context) error {
 	if g.pane != nil {
 		return g.verifyAsThePaneUser(ctx)
+	}
+	if g.roleFiles != "" {
+		return g.verifyRoleFiles(ctx)
 	}
 	lane, err := g.lane()
 	if err != nil {
@@ -241,6 +246,8 @@ type pluginLane struct {
 
 const discoveryFlags = `--extension "$1"`
 
+const rebuildImage = "build the worker image from this daemon's commit"
+
 func (g pluginGate) lane() (pluginLane, error) {
 	if g.pluginRoot != "" {
 		root, err := filepath.Abs(g.pluginRoot)
@@ -257,7 +264,7 @@ func (g pluginGate) lane() (pluginLane, error) {
 			described:   "loading the plugins from " + envoyRoot + " and " + root + " with discovery on, as a pod does",
 			flags:       `--extension "$1" --extension "$2" --extension "$3"`,
 			roots:       []string{envoyRoot, root},
-			exports:     []string{`LEGION_PROMPT_ROOTS="$1:$2"`},
+			exports:     []string{promptRootsVariable + `="$1:$2"`},
 			envoyRoot:   envoyRoot,
 			notLoaded: func(version string) error {
 				return fmt.Errorf("pi-legion %s at %s did not load with %s as one of Oh My Pi's two explicit extensions, discovery on, as a pod loads it: the plugin root holds no plugin Oh My Pi can load; build the worker image from this daemon's commit",
@@ -620,34 +627,42 @@ func (g pluginGate) verifySessionStorage(ctx context.Context) error {
 }
 
 func (g pluginGate) verifyClaude(ctx context.Context) error {
-	if g.claudeRoot == "" {
+	if g.claudeCodePin == "" {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	root, err := filepath.Abs(g.claudeRoot)
-	if err != nil {
-		return fmt.Errorf("%s: resolve the claude-envoy root %s: %w", g.label(), g.claudeRoot, err)
+	if g.claudeRoot != "" {
+		if err := g.verifyClaudePlugin(); err != nil {
+			return err
+		}
 	}
 	pin, err := filepath.Abs(g.claudeCodePin)
 	if err != nil {
 		return fmt.Errorf("%s: resolve the Claude Code pin %s: %w", g.label(), g.claudeCodePin, err)
 	}
-	rebuild := "build the worker image from this daemon's commit"
+	version, err := capabilities.ReadClaudeCodePin(pin)
+	if err != nil {
+		return fmt.Errorf("%w: a pod on the `claude` backend installs Claude Code from that pin at launch and verifies what it installed against it, so none could start; %s", err, rebuildImage)
+	}
+	g.log.Info("boot gate: the Claude Code pin is one a pod can install and verify", "pin", pin, "claudeCodeVersion", version)
+	return nil
+}
+
+func (g pluginGate) verifyClaudePlugin() error {
+	root, err := filepath.Abs(g.claudeRoot)
+	if err != nil {
+		return fmt.Errorf("%s: resolve the claude-envoy root %s: %w", g.label(), g.claudeRoot, err)
+	}
 	if err := capabilities.CheckClaudePlugin(root); err != nil {
-		return fmt.Errorf("%w; %s", err, rebuild)
+		return fmt.Errorf("%w; %s", err, rebuildImage)
 	}
 	manifest := filepath.Join(root, "package.json")
 	if _, err := readDeclaredContract(manifest, "claude-envoy", g.contract, "Build the worker image from this daemon's commit."); err != nil {
 		return err
 	}
-	version, err := capabilities.ReadClaudeCodePin(pin)
-	if err != nil {
-		return fmt.Errorf("%w: a pod on the `claude` backend installs Claude Code from that pin at launch and verifies what it installed against it, so none could start; %s", err, rebuild)
-	}
-	g.log.Info("boot gate: the claude-envoy root speaks this daemon's contract and the Claude Code pin is one a pod can install and verify",
-		"root", root, "manifest", manifest, "daemonApiVersion", g.contract, "pin", pin, "claudeCodeVersion", version)
+	g.log.Info("boot gate: the claude-envoy root speaks this daemon's contract", "root", root, "manifest", manifest, "daemonApiVersion", g.contract)
 	return nil
 }
 
@@ -741,6 +756,9 @@ func (g pluginGate) budget(ctx context.Context) (context.Context, context.Cancel
 	return context.WithTimeout(ctx, g.timeout)
 }
 
+// ImageProbe is the check of a worker image. An image that holds the Legion and Envoy plugins is checked with
+// PluginRoot and EnvoyPluginRoot. An image that holds none is checked with RoleFiles, the directory of the
+// skills and task agents that each role gets.
 type ImageProbe struct {
 	Omp             string
 	Contract        int
@@ -749,6 +767,7 @@ type ImageProbe struct {
 	Log             *slog.Logger
 	PluginRoot      string
 	EnvoyPluginRoot string
+	RoleFiles       string
 	ClaudeRoot      string
 	ClaudeCodePin   string
 	RoleReferences  promptrefs.Names
@@ -760,22 +779,25 @@ type ImageProbe struct {
 const defaultProbeTimeout = 300 * time.Second
 
 func ProbeImage(ctx context.Context, p ImageProbe) error {
-	if p.PluginRoot == "" {
+	switch {
+	case p.RoleFiles != "":
+		if p.PluginRoot != "" || p.EnvoyPluginRoot != "" || p.ClaudeRoot != "" {
+			return errors.New("image probe: ImageProbe.RoleFiles checks an image without plugins, and ImageProbe.PluginRoot, EnvoyPluginRoot or ClaudeRoot names one")
+		}
+	case p.PluginRoot == "":
 		return errors.New("image probe: ImageProbe.PluginRoot is required: the Legion plugin directory a pod loads as an explicit extension")
-	}
-	if p.EnvoyPluginRoot == "" {
+	case p.EnvoyPluginRoot == "":
 		return errors.New("image probe: ImageProbe.EnvoyPluginRoot is required: the Envoy plugin directory a pod loads as its other explicit extension")
+	case (p.ClaudeRoot == "") != (p.ClaudeCodePin == ""):
+		return errors.New("image probe: ImageProbe.ClaudeRoot and ImageProbe.ClaudeCodePin go together: the Claude lane checks the claude-envoy plugin and the Claude Code pin a worker on the `claude` backend needs both of")
 	}
 	if p.RoleReferences.Zero() {
 		return errors.New("image probe: ImageProbe.RoleReferences is required: the references of the role prompts a pod is handed")
 	}
-	if (p.ClaudeRoot == "") != (p.ClaudeCodePin == "") {
-		return errors.New("image probe: ImageProbe.ClaudeRoot and ImageProbe.ClaudeCodePin go together: the Claude lane checks the claude-envoy plugin and the Claude Code pin a worker on the `claude` backend needs both of")
-	}
 	g := pluginGate{
 		env: p.Env, workDir: p.WorkDir, probeTempDir: p.probeTempDir, invocation: p.Omp, timeout: defaultProbeTimeout,
 		retry: bootprobe.Image, contract: p.Contract,
-		pluginRoot: p.PluginRoot, envoyPluginRoot: p.EnvoyPluginRoot, claudeRoot: p.ClaudeRoot, claudeCodePin: p.ClaudeCodePin,
+		pluginRoot: p.PluginRoot, envoyPluginRoot: p.EnvoyPluginRoot, roleFiles: p.RoleFiles, claudeRoot: p.ClaudeRoot, claudeCodePin: p.ClaudeCodePin,
 		roleReferences: p.RoleReferences, skipAgentModels: p.SkipAgentModels,
 		log: p.Log,
 	}

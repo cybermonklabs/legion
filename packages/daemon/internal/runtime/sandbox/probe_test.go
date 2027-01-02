@@ -1880,13 +1880,16 @@ func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing
 
 func TestTheProbeRunsAsAWorkerRuns(t *testing.T) {
 	t.Parallel()
+	plugins := []string{"--plugin-root", legionPlugin, "--envoy-plugin-root", envoyPlugin}
 	for _, testCase := range []struct {
-		name string
-		keys map[string]string
-		want []string
+		name    string
+		keys    map[string]string
+		plugins []string
+		want    []string
 	}{
-		{"no provider keys", nil, []string{"--provider-env-dir", ProvidersDir, "--role-references", testRoleReferencesJSON, "--role-namespaces", RoleProbeDir}},
-		{"provider keys", map[string]string{"ANTHROPIC_API_KEY": "anthropic"}, []string{"--provider-env-dir", ProvidersDir, "--role-references", testRoleReferencesJSON, "--role-namespaces", RoleProbeDir}},
+		{"no provider keys", nil, plugins, []string{"--provider-env-dir", ProvidersDir, "--role-references", testRoleReferencesJSON, "--role-namespaces", RoleProbeDir}},
+		{"provider keys", map[string]string{"ANTHROPIC_API_KEY": "anthropic"}, plugins, []string{"--provider-env-dir", ProvidersDir, "--role-references", testRoleReferencesJSON, "--role-namespaces", RoleProbeDir}},
+		{"an image without plugins allowed", nil, nil, []string{"--provider-env-dir", ProvidersDir, "--role-references", testRoleReferencesJSON, "--role-namespaces", RoleProbeDir}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			opts := goldenOptions()
@@ -1895,12 +1898,11 @@ func TestTheProbeRunsAsAWorkerRuns(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			command := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate.Spec.Containers[0].Command
-			base := []string{opts.Tools.Legion, "probe-image", "--daemon-api-version", "3", "--plugin-root", legionPlugin, "--envoy-plugin-root", envoyPlugin, "--pod-safety"}
-			if want := append(base, testCase.want...); !slices.Equal(command, want) {
+			pod := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences, WithoutPlugins: testCase.plugins == nil}, time.Now()).Spec.PodTemplate.Spec
+			base := []string{opts.Tools.Legion, "probe-image", "--daemon-api-version", "3"}
+			if command, want := pod.Containers[0].Command, slices.Concat(base, testCase.plugins, []string{"--pod-safety"}, testCase.want); !slices.Equal(command, want) {
 				t.Errorf("the probe's command = %q, want %q", command, want)
 			}
-			pod := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate.Spec
 			if mount := mountHolding(pod.Containers[0], RoleProbeDir); mount == nil || mount.MountPath != RoleProbeDir || mount.Name != roleProbeVolume {
 				t.Errorf("the probe's %s is on mount %+v, want the %s volume's own", RoleProbeDir, mount, roleProbeVolume)
 			}
