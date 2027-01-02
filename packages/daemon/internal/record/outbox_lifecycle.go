@@ -189,8 +189,8 @@ func waitingFinalizedDeliveryCheckRead(ctx context.Context, tx pgx.Tx, issue str
 	}
 	var waiting bool
 	if err := tx.QueryRow(ctx, `select exists(select from outbox where kind = $1 and issue = $2
-		and lower(payload->>'repository') = lower($3)
-		and payload->>'pullRequest' = $4::int::text and payload->>'mergeCommit' = $5
+		and lower(coalesce(payload->>'repository', '')) = lower($3)
+		and coalesce(payload->>'pullRequest', '0') = $4::int::text and coalesce(payload->>'mergeCommit', '') = $5
 		and payload->>'onlyWithResult' = 'true' and (lease_until is null or lease_until <= $6) and id > $7)`,
 		string(request.OutboxKind()), issue, request.Repository, request.PullRequest, request.MergeCommit, at, after).Scan(&waiting); err != nil {
 		return false, fmt.Errorf("read whether verification of %s#%d at %s is already queued for %s: %w",

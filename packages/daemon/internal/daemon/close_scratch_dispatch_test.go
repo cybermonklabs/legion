@@ -494,9 +494,8 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	await("retained-production-restart")
 	applyResult(recordResult(second, "pass", priorRepairBuild))
 	await("original-deliveries-complete")
-	finalized := func(pull int, merge string) intake.IssueHint {
+	storeFinalized := func(payload map[string]any) intake.IssueHint {
 		t.Helper()
-		setMergeVisible(true, pull)
 		conn, err := pgx.Connect(ctx, board.database)
 		if err != nil {
 			t.Fatal(err)
@@ -507,14 +506,17 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 			update issues set last_seq = last_seq + 1 where key = $1 returning last_seq
 		)
 		insert into events (issue_key, seq, type, actor, payload, notify)
-		select $1, last_seq, $2, '{"kind":"system","id":"pull-request-finalized"}',
-			jsonb_build_object('repository', $3::text, 'number', $4::int, 'merge', $5::text,
-				'base', 'main', 'state', 'merged', 'protected', true), false from next
-		returning id, seq`, issue, hint.Kind, repo, pull, merge).Scan(&hint.Event, &hint.Revision)
+		select $1, last_seq, $2, '{"kind":"system","id":"pull-request-finalized"}', $3, false from next
+		returning id, seq`, issue, hint.Kind, payload).Scan(&hint.Event, &hint.Revision)
 		if err != nil {
-			t.Fatalf("store the finalization of %s#%d: %v", repo, pull, err)
+			t.Fatalf("store the finalization %v: %v", payload, err)
 		}
 		return hint
+	}
+	finalized := func(pull int, merge string) intake.IssueHint {
+		t.Helper()
+		setMergeVisible(true, pull)
+		return storeFinalized(map[string]any{"repository": repo, "number": pull, "merge": merge, "base": "main", "state": "merged", "protected": true})
 	}
 	applyFinalized := func(hint intake.IssueHint) {
 		t.Helper()
@@ -937,6 +939,18 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	recordResult(second, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1064)))
 	applyResult(recordResult(first, "fail", github.commitOnMain(fmt.Sprintf("%040x", 1065))))
 	await("a-different-list-after-restoration", reason(43, laterMerge, first))
+
+	recordResult(first, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1066)))
+	recordResult(second, "fail", github.commitOnMain(fmt.Sprintf("%040x", 1067)))
+	unnamed := storeFinalized(map[string]any{})
+	applyFinalized(unnamed)
+	applyFinalized(unnamed)
+	if leased, waiting, _ := finalizedReads(); leased != 0 || waiting != 1 {
+		t.Errorf("a finalization without its pull request, applied twice, left %d leased and %d waiting reads, want one waiting", leased, waiting)
+	}
+	await("finalization-without-its-pull-request", reason(43, laterMerge, second))
+	applyFinalized(unnamed)
+	await("replayed-finalization-without-its-pull-request")
 	if state, err := client.ReadCloseState(ctx, issue); err != nil || state.State != "open" || state.Request != nil {
 		t.Fatalf("the architect's notices must arrive before a close request: %+v, %v", state, err)
 	}

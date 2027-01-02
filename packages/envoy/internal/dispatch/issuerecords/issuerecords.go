@@ -2,6 +2,7 @@ package issuerecords
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -115,6 +117,9 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 		if visible.resultSources, err = readResultSources(ctx, tx, issues); err != nil {
 			return counts, err
 		}
+		if visible.pullRequests, err = readVisiblePullRequests(ctx, tx, visible.keys, issues); err != nil {
+			return counts, err
+		}
 	}
 
 	posts, err := eventPosts(ctx, tx, issues)
@@ -155,6 +160,12 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 		if !visible.every() {
 			if contracts.IsDispatchChildEvent(line.Type) && !visible.seesChild(line.Type, line.Payload) {
 				continue
+			}
+			if slices.Contains(pullRequestEventTypes, line.Type) && !visible.seesPullRequest(line.Payload) {
+				if !contracts.DispatchPullRequestEvent(line.Type) {
+					continue
+				}
+				line.Payload = json.RawMessage(`{}`)
 			}
 			if line.Payload, err = visible.redact(line.Project, line.Type, line.Payload); err != nil {
 				return counts, fmt.Errorf("leave the hidden projects out of event %d: %w", line.ID, err)
@@ -256,6 +267,7 @@ type visibleProjects struct {
 	keys, hidden   []string
 	hiddenSessions map[string]bool
 	resultSources  map[string]contracts.DispatchCheckResultSource
+	pullRequests   map[delivery.PullRequestKey]bool
 }
 
 func readVisibleProjects(ctx context.Context, q store.Queryer, read []string) (visibleProjects, error) {
@@ -309,6 +321,16 @@ func (v visibleProjects) seesChild(eventType string, stored json.RawMessage) boo
 	child, _ := model.SecondIssue(model.Event{Type: eventType, Payload: payload})
 	project, named := contracts.IssueProject(child)
 	return named && v.sees(project)
+}
+
+func (v visibleProjects) seesPullRequest(stored json.RawMessage) bool {
+	var pull struct {
+		Repo       string `json:"repo"`
+		Repository string `json:"repository"`
+		Number     int    `json:"number"`
+	}
+	err := json.Unmarshal(stored, &pull)
+	return err == nil && v.pullRequests[delivery.PullRequestKey{Repo: cmp.Or(pull.Repo, pull.Repository), Number: pull.Number}]
 }
 
 func (v visibleProjects) redact(project, eventType string, payload json.RawMessage) (json.RawMessage, error) {
@@ -493,6 +515,39 @@ func readResultSources(ctx context.Context, q store.Queryer, issues []string) (m
 		return nil, fmt.Errorf("read where the results of the issues' checks were recorded: %w", err)
 	}
 	return sources, nil
+}
+
+var pullRequestEventTypes = []string{
+	model.IssueDeployed.Type(), model.IssuePullRequestAttributionChanged.Type(), model.IssuePullRequestClosed.Type(),
+	model.PullRequestFinalized.Type(), model.WorkflowTaskGitHubReadinessChanged.Type(),
+}
+
+const pullRequestsPerRead = 500
+
+func readVisiblePullRequests(ctx context.Context, q store.Queryer, projects, issues []string) (map[delivery.PullRequestKey]bool, error) {
+	rows, err := q.Query(ctx, `
+		select distinct coalesce(nullif(payload->>'repo', ''), payload->>'repository', '') as repo, (payload->>'number')::integer as number
+		from events
+		where issue_key = any($1) and type = any($2) and jsonb_typeof(payload->'number') = 'number'
+		order by repo, number`, issues, pullRequestEventTypes)
+	if err != nil {
+		return nil, fmt.Errorf("read the pull requests that the issues' events name: %w", err)
+	}
+	pulls, err := pgx.CollectRows(rows, pgx.RowToStructByPos[delivery.PullRequestKey])
+	if err != nil {
+		return nil, fmt.Errorf("read the pull requests that the issues' events name: %w", err)
+	}
+	visible := make(map[delivery.PullRequestKey]bool, len(pulls))
+	for some := range slices.Chunk(pulls, pullRequestsPerRead) {
+		uses, err := delivery.ReadPullRequestItemUses(ctx, q, some, projects, false, true)
+		if err != nil {
+			return nil, fmt.Errorf("read which pull requests the records may name: %w", err)
+		}
+		for index, use := range uses {
+			visible[some[index]] = !use.Hidden && !use.UnobservedKind
+		}
+	}
+	return visible, nil
 }
 
 func eventPosts(ctx context.Context, q store.Queryer, issues []string) (map[refs.ItemKind][]string, error) {

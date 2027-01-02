@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -236,7 +237,7 @@ func recordOwnMessages(t *testing.T, private ...string) ownMessages {
 		names.session, hiddenAgentTitle, names.project)
 	recorded := storeRecordedEvents(t, rig, names, actor)
 	for _, event := range maps.Clone(recorded) {
-		if strings.HasPrefix(event.kind, "project.") {
+		if strings.HasPrefix(event.kind, "project.") || event.kind == model.GroupRecordedEventType {
 			event.recording += " on the project"
 			recorded[event.storeOnProject(t, rig, apitest.BrokerTestProject)] = event
 		}
@@ -638,6 +639,92 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 			t.Errorf("the listener gives the whole message and not the shorter one for %v, want %v", lost, want)
 		}
 	})
+}
+
+// TestAGroupOfTheMergeBotIsToldOnAProjectsSubjectWhereItsReadersSeeEveryProject holds the group of a project that is the only private
+// one: its readers see every project. requireNothingHiddenIn holds that no subject has the group while another project is private.
+func TestAGroupOfTheMergeBotIsToldOnAProjectsSubjectWhereItsReadersSeeEveryProject(t *testing.T) {
+	t.Parallel()
+	messages := recordOwnMessages(t, apitest.BrokerTestProject)
+	said, groups := messages.sent(t), 0
+	for _, id := range messages.ids() {
+		if messages.recorded[id].kind != model.GroupRecordedEventType {
+			continue
+		}
+		groups++
+		if _, sent := said[id]; !sent {
+			t.Errorf("%s: no message on its own subject", messages.recorded[id].recording)
+		}
+	}
+	if groups == 0 {
+		t.Fatal("no group of the merge bot is recorded")
+	}
+}
+
+// TestAGroupOfTheMergeBotIsToldWhereItsReadersSeeEachPullRequestInIt: a group is on the subject of a public project while another
+// project is private if no pull request that it names is hidden, in whichever place of the event it stands.
+func TestAGroupOfTheMergeBotIsToldWhereItsReadersSeeEachPullRequestInIt(t *testing.T) {
+	t.Parallel()
+	const unlinked, unknown = 903, 904
+	f := routedrives.NewSightFixture(t)
+	seen, hidden := plantPullRequests(t, f)
+	plantPullRequest(t, f, unlinked, nil)
+	member := func(number, lower int) []model.GroupRecordedMember {
+		return []model.GroupRecordedMember{{Number: number, Lower: lower}}
+	}
+	wait := func(number, behind int) []model.GroupRecordedWait {
+		return []model.GroupRecordedWait{{Number: number, Behind: behind}}
+	}
+	groups := []struct {
+		name    string
+		repo    string
+		members []model.GroupRecordedMember
+		waits   []model.GroupRecordedWait
+		told    bool
+	}{
+		{"visible pull requests", namedRepository, member(seen, unlinked), wait(unlinked, seen), true},
+		{"no pull request", namedRepository, nil, nil, true},
+		{"a hidden member", namedRepository, append(member(seen, 0), member(hidden, 0)...), nil, false},
+		{"a hidden layer under a member", namedRepository, member(seen, hidden), nil, false},
+		{"a hidden one that waits", namedRepository, member(seen, 0), wait(hidden, seen), false},
+		{"a hidden one that another waits for", namedRepository, member(seen, 0), wait(seen, hidden), false},
+		{"one that Dispatch has no record of, in a repository that no hidden issue links to", "acme/open", member(unknown, 0), nil, true},
+		{"one that Dispatch has no record of, in a repository that a hidden issue links to", namedRepository, member(unknown, 0), nil, false},
+	}
+	events := make([]plantedEvent, len(groups))
+	for index, group := range groups {
+		payload := map[string]any{"repo": group.repo, "group": uuid.NewString(), "judgement": index + 1, "pass_at": "2026-12-07T09:00:00Z",
+			"mode": "print", "members": group.members, "waits": group.waits}
+		events[index] = plantedEvent{name: group.name, project: f.Seen.Key, kind: model.GroupRecordedEventType, payload: payload}
+	}
+	plantEvents(t, f, events)
+	ids := make([]int64, len(events))
+	for index, event := range events {
+		ids[index] = event.id
+	}
+
+	publisher := &apitest.RecordingOutboxPublisher{}
+	testserver.RunOutboxBeside(t, f.Rig.Deps, publisher)
+	testwait.Until(t, "the outbox to be through with each group", func() (string, bool) {
+		var through int
+		if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select count(*) from event_delivery where id = any($1) and published_at is not null`, ids).
+			Scan(&through); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%d of %d", through, len(ids)), through == len(ids)
+	})
+	publisher.Mu.Lock()
+	defer publisher.Mu.Unlock()
+	for index, group := range groups {
+		told := slices.ContainsFunc(publisher.Items, func(item contracts.Envelope) bool {
+			var event struct{ ID int64 }
+			return item.Topic == contracts.DispatchProjectSubject(f.Seen.Key, model.GroupRecordedEventType) &&
+				json.Unmarshal([]byte(item.Payload), &event) == nil && event.ID == ids[index]
+		})
+		if told != group.told {
+			t.Errorf("a group with %s is on its project's subject: %t, want %t", group.name, told, group.told)
+		}
+	}
 }
 
 func TestAMessageOnItsOwnSubjectIsWholeWhileEveryProjectIsPublic(t *testing.T) {

@@ -29,6 +29,12 @@ func IsDispatchResultEvent(kind string) bool {
 	return kind == "result.recorded" || kind == "result.retracted"
 }
 
+// DispatchPullRequestEvent reports whether an event is about one pull request and names it in its payload alone. A reader who may not
+// see that pull request gets the event with the payload {}, so it still tells that something of the issue changed.
+func DispatchPullRequestEvent(kind string) bool {
+	return kind == "pull_request.finalized" || kind == "workflow.task.github_readiness.changed"
+}
+
 // DispatchReceiptEventTypes names the events that tell what became of one delivery. The payload of each names the delivery's target and
 // the session that it reached.
 func DispatchReceiptEventTypes() []string {

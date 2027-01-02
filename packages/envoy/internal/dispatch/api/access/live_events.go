@@ -397,7 +397,7 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 	}
 	hides, unasked := d.server.HiddenAgents(d.ctx, viewer, placed)
 	if err := errors.Join(unread, unasked); err != nil {
-		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results, answered messages or cited items, or give each run of a step the attempt 1, since it could not be read which of them the reader sees",
+		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results, answered messages, cited items or pull requests, or give each run of a step the attempt 1, since it could not be read which of them the reader sees",
 			append([]any{"sub", d.sub}, apirefusal.LogFields(err)...)...)
 	}
 	names.hides, names.EventNames, names.seesUnknownReplySource = hides, readable, d.server.EventSeesUnknownReplySource(d.ctx, viewer)
@@ -410,7 +410,7 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent) (model.Viewer, error) {
 	caller, _ := model.SocketReader(d.ctx)
 	related := func(event events.RelayedEvent) bool {
-		return contracts.ProjectableDispatchRelationships(event.Event.Type).Needed()
+		return contracts.ProjectableDispatchRelationships(event.Event.Type).Needed() || contracts.DispatchPullRequestEvent(event.Event.Type)
 	}
 	if caller.Credential == nil || d.viewer.All || !slices.ContainsFunc(page, related) {
 		return d.viewer, nil

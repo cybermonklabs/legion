@@ -22,7 +22,7 @@ var (
 
 	pullRequestEventTypes = []string{"issue.deployed", "issue.pull_request_attribution_changed", "issue.pull_request_closed"}
 
-	laterEventTypes = []string{"pull_request.finalized", "workflow.task.github_readiness.changed"}
+	emptiedEventTypes = []string{"pull_request.finalized", "workflow.task.github_readiness.changed"}
 
 	lendingPullRequests = "jsonb_path_query_array(t.payload, '$.lending[*].lower') || jsonb_path_query_array(t.payload, '$.lending[*].lender')"
 )
@@ -40,7 +40,7 @@ func configureRepositoryEvents(classes RowSecurityList) {
 	events.Targets = append(slices.Clone(events.Targets), pullRequest, lent)
 	events.SourceRule, events.Repository = true, eventRepository
 	events.SourceRuleFor = eventOfType(append([]string{"merge_window.stack_lending_changed"}, pullRequestEventTypes...)...)
-	judged := strings.Replace(events.EveryProjectWhen, QuoteLiterals(judgedEventTypes), QuoteLiterals(slices.Concat(judgedEventTypes, laterEventTypes)), 1)
+	judged := strings.Replace(events.EveryProjectWhen, QuoteLiterals(judgedEventTypes), QuoteLiterals(slices.Concat(judgedEventTypes, emptiedEventTypes)), 1)
 	events.EveryProjectWhen = "(" + judged + ") or " + groupRecorded + " or " + events.SourceRuleFor + " and " + eventRepository + " is null"
 	events.PullRequests = "case when " + eventOfType(pullRequestEventTypes...) + " then jsonb_build_array(t.payload -> 'number') when " +
 		lendingChanged + " then " + lendingPullRequests + " else '[]'::jsonb end"

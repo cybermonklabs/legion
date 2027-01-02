@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -344,6 +345,18 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 		`insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor) values
 			('`+openResult+`', 'OPEN-1', 'OPEN-2', '`+verification+`', 'b-unit', 3, '', 'tester', '`+testedCommit+`', 'pass', '{"kind":"session","id":"s-1"}'),
 			('`+shutResult+`', 'SHUT-1', 'OPEN-2', '`+verification+`', 'b-unit', 3, '', 'reviewer', '`+testedCommit+`', 'pass', '{"kind":"session","id":"s-9"}')`)
+	const ownPull, sharedPull = 51, 52
+	for _, number := range []int{ownPull, sharedPull} {
+		if _, err := database.Pool.Exec(t.Context(), `insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
+			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+			values ('acme/widgets', $1, 'Work', 'https://github.com/acme/widgets/pull/' || $1::integer, 'octocat', 'OPEN-2',
+				'{}', '{}', '{OPEN-2}', '{}', '{}', '{}', '{}', 'acme/widgets')`, number); err != nil {
+			t.Fatalf("store the pull request %d: %v", number, err)
+		}
+	}
+	storetest.StoreWholeRead(t, database.Pool, "acme/widgets", ownPull, sharedPull)
+	seed(t, database, `insert into issue_external_links (issue_key, url, kind) values ('SHUT-1', 'https://github.com/acme/widgets/pull/52', 'url')`)
 	stateAsWritten := func(roles []string, results ...string) string {
 		payload, err := json.Marshal(model.CheckStateChangedEventPayload{
 			Issue: "OPEN-2", CheckArtifactID: new(verification), Repo: "acme/widgets", Head: testedCommit, PullRequests: []int{42},
@@ -359,12 +372,13 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 		alice    = `{"kind":"user","id":"alice"}`
 		dispatch = `{"kind":"system","id":"dispatch"}`
 	)
-	cases := []struct {
+	type record struct {
 		name, eventType, stored string
 		whole, hidden           string
 		leftOut                 bool
 		actor, hiddenActor      string
-	}{
+	}
+	cases := []record{
 		{
 			name: "an issue that a hidden issue closed", eventType: "issue.closed",
 			stored: `{"key":"OPEN-2","status":"done","reason":"private words","cause":{"kind":"status","issue":"SHUT-1"}}`,
@@ -543,6 +557,24 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 			stored: `{"id":"` + standingComment + `","body":"See it.","deliveries":[{"target":"role:night-watch","state":"failed","error":"SHUT-1 has no tester","resolve_error":"SHUT-1 has ended"},{"target":"role:day-watch","state":"sent","error":null,"resolve_error":null}]}`,
 			hidden: `{"id":"` + standingComment + `","body":"See it.","deliveries":[{"target":"role:night-watch","state":"failed","error":"the delivery failed","resolve_error":"the delivery failed"},{"target":"role:day-watch","state":"sent","error":null,"resolve_error":null}]}`,
 		},
+	}
+	for _, kind := range []struct {
+		eventType, member string
+		emptied           bool
+	}{
+		{"pull_request.finalized", "repository", true},
+		{"workflow.task.github_readiness.changed", "repository", true},
+		{"issue.pull_request_attribution_changed", "repo", false},
+		{"issue.pull_request_closed", "repo", false},
+		{"issue.deployed", "repo", false},
+	} {
+		named := func(number int) string { return fmt.Sprintf(`{%q:"acme/widgets","number":%d}`, kind.member, number) }
+		own := record{name: "a pull request of a visible issue alone", eventType: kind.eventType, stored: named(ownPull)}
+		shared := record{name: "a pull request that a hidden issue links too", eventType: kind.eventType, stored: named(sharedPull), leftOut: !kind.emptied}
+		if kind.emptied {
+			shared.hidden = `{}`
+		}
+		cases = append(cases, own, shared)
 	}
 	const firstSeq = 3
 	wholeEvents, hiddenEvents := 7, 6

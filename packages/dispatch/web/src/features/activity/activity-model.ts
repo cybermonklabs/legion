@@ -439,6 +439,7 @@ function describe(
       return pullRequestCloseLine(event.payload, "closed");
     case "pull_request.finalized": {
       const { repository, number, state, base } = event.payload;
+      if (repository === undefined) return "recorded that a pull request merged or closed";
       return `recorded that pull request ${repository}#${number} ${state === "merged" ? `merged into ${base}` : "closed without merging"}`;
     }
     case "role.undelivered": {
@@ -453,7 +454,9 @@ function describe(
     case "workflow.task.changed":
       return `updated task ${event.payload.task}`;
     case "workflow.task.github_readiness.changed":
-      return `recorded a GitHub readiness change for ${event.payload.repository}#${event.payload.number}`;
+      return event.payload.repository === undefined
+        ? "recorded a GitHub readiness change"
+        : `recorded a GitHub readiness change for ${event.payload.repository}#${event.payload.number}`;
     case "workflow.wait.acknowledged":
       return "acknowledged a workflow wait";
     case "workflow.wait.declared":
