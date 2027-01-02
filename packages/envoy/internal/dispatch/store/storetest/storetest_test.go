@@ -21,6 +21,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	go func() { _, _, _ = publicNamesIn("select 1") }()
 	os.Exit(Main(m))
 }
 
