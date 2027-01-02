@@ -253,7 +253,8 @@ async function listen(server) {
 // The Kubernetes API's Job and pod endpoints for one namespace. Only a Bearer token in tokens is accepted (403
 // otherwise). Each created Job gets one Running pod with IP podIP (labels as the Job controller sets them);
 // setPodIP(name, ip) and setPodPhase(name, phase) change that pod. onCreate(job) runs for each Job created;
-// setStatus(name, status) changes what GET returns.
+// setStatus(name, status) changes what GET returns. holdCreates() holds each Job create request, before the Job
+// exists, until the function it returns is called.
 export async function fakeKube({
   namespace = "engineering",
   tokens = ["kube-token"],
@@ -266,6 +267,8 @@ export async function fakeKube({
   const prefix = `/apis/batch/v1/namespaces/${namespace}/jobs`;
   const podPath = `/api/v1/namespaces/${namespace}/pods`;
   let uid = 0;
+  let held = null; // while a test holds creation: the promise each Job create waits for
+  const releases = [];
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
     const auth = req.headers.authorization || "";
@@ -278,6 +281,7 @@ export async function fakeKube({
     if (!tokens.some((t) => auth === `Bearer ${t}`))
       return send(403, { kind: "Status", code: 403, reason: "Forbidden" });
     if (req.method === "POST" && url.pathname === prefix) {
+      if (held) await held;
       const job = JSON.parse(body.toString("utf8"));
       if (jobs.has(job.metadata.name))
         return send(409, { kind: "Status", code: 409, reason: "AlreadyExists" });
@@ -339,7 +343,23 @@ export async function fakeKube({
       const pod = pods.get(name);
       if (pod) pod.status.phase = phase;
     },
-    close: () => new Promise((resolve) => server.close(resolve)),
+    holdCreates: () => {
+      let release;
+      const hold = new Promise((resolve) => {
+        release = resolve;
+      });
+      held = hold;
+      releases.push(release);
+      return () => {
+        if (held === hold) held = null;
+        release();
+      };
+    },
+    close: () => {
+      held = null;
+      for (const release of releases) release();
+      return new Promise((resolve) => server.close(resolve));
+    },
   };
 }
 

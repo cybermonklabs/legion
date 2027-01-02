@@ -421,16 +421,18 @@ export function createService(settings, deps = {}) {
     }
   }
 
+  // A build holds its slot from here in state "creating"; it becomes "job" (polled by watchJobs, and answered on the
+  // build endpoints) only once the API created its Job, so a poll while the create is pending fails nothing.
   async function startBuild(prep) {
     const { info, commit } = prep;
     const id = info.repositoryId;
     const name = jobName(id, commit, settings.instance);
     const token = crypto.randomBytes(32).toString("base64url");
-    const build = { name, prep, tokenHash: tokenHash(token), state: "job", startedAt: now() };
+    const build = { name, prep, tokenHash: tokenHash(token), state: "creating", startedAt: now() };
     builds.set(name, build);
-    prep.state = "job";
+    prep.state = "creating";
     prep.job = name;
-    if (!settings.jobImage) throw new Error("CODEGRAPH_QUERY_JOB_IMAGE is not set");
+    if (!settings.jobImage) throw new Error("CODEGRAPH_QUERY_IMAGE is not set");
     const manifest = jobManifest({
       name,
       namespace: settings.namespace,
@@ -454,6 +456,9 @@ export function createService(settings, deps = {}) {
       created = await kube.createJob(manifest);
       if (created !== "created") throw new Error("an earlier Job of this commit is still there");
     }
+    if (builds.get(name) !== build) return; // failed meanwhile: its Job is polled no more
+    build.state = "job";
+    prep.state = "job";
     log({ event: "build", repositoryId: id, commit, job: name, state: "job-created" });
   }
 
@@ -951,29 +956,30 @@ export function createService(settings, deps = {}) {
       send(res, 403, REFUSED_BUILD);
       return null;
     };
-    const token = bearer(req);
-    const given = Buffer.from(token ? tokenHash(token) : "", "utf8");
-    const want = Buffer.from(build.tokenHash, "utf8");
-    if (given.length !== want.length || !crypto.timingSafeEqual(given, want))
-      return refuse("wrong-token");
-    let ips;
-    try {
-      ips = await kube.jobPodIPs(name);
-    } catch {
+    const busy = (state, reason) => {
       log({
         event: "build",
         repositoryId: build.prep.info.repositoryId,
         commit: build.prep.commit,
         job: name,
-        state: "pods-unread",
+        state,
       });
       req.resume();
-      send(res, 503, {
-        state: "busy",
-        reason: "the build's pod cannot be checked now",
-        retryAfterSeconds: 5,
-      });
+      send(res, 503, { state: "busy", reason, retryAfterSeconds: 5 });
       return null;
+    };
+    const token = bearer(req);
+    const given = Buffer.from(token ? tokenHash(token) : "", "utf8");
+    const want = Buffer.from(build.tokenHash, "utf8");
+    if (given.length !== want.length || !crypto.timingSafeEqual(given, want))
+      return refuse("wrong-token");
+    // The create request has not answered yet: the build Job retries a 5xx answer.
+    if (build.state === "creating") return busy("creating", "the build's Job is not created yet");
+    let ips;
+    try {
+      ips = await kube.jobPodIPs(name);
+    } catch {
+      return busy("pods-unread", "the build's pod cannot be checked now");
     }
     if (!ips.map((ip) => ip.toLowerCase()).includes(remoteIp(req))) return refuse("wrong-source");
     return build;
