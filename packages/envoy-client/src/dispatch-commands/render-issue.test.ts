@@ -134,7 +134,7 @@ describe("the check-in line of dispatch read --issue", () => {
     );
     const { check_in: answered } = WITH_THE_FILTER.issue_read.body;
 
-    expect(requests).toEqual(["/api/v2/issues/ANS-1?include=check_in"]);
+    expect(requests).toEqual(["/api/v2/issues/ANS-1?include=check_in&exclude=artifacts"]);
     expect(checkInLines(summaryWith(read))).toEqual([
       `Check-in: dispatch://ANS-1/comment/${answered.thread_id} · ${answered.session_id} · every 2 h · active · next due ${answered.next_due_at}`,
     ]);

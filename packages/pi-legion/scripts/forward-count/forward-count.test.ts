@@ -244,10 +244,10 @@ describe("collect and resolve with local readers", () => {
   function routes(request: Request): Response | undefined {
     const url = new URL(request.url);
     switch (url.pathname) {
-      case "/api/v1/issues":
+      case "/api/v2/issues":
         if (url.searchParams.get("project") === "BLIND")
           return Response.json({ code: "FORBIDDEN", error: "records refused" }, { status: 403 });
-        return Response.json([{ key: ISSUE }]);
+        return Response.json({ items: [{ key: ISSUE }], total: 1, limit: 200, offset: 0 });
       case `/api/v2/issues/${ISSUE}/step-tasks`:
         return Response.json({ items: tasks, total: tasks.length, limit: 200, offset: 0 });
       case `/api/v1/issues/${ISSUE}/events`:
@@ -260,7 +260,7 @@ describe("collect and resolve with local readers", () => {
             body: `Legion moved this issue from ${from} back to implementing at the ${record.role}'s request: ${reason}`,
           }))
         );
-      case `/api/v1/issues/${ISSUE}/coverage`:
+      case `/api/v2/issues/${ISSUE}/coverage`:
         return Response.json({ requirements: [] });
       case `/api/v1/issues/${ISSUE}/results`:
         return Response.json({
@@ -424,7 +424,8 @@ async function collected(tasksOfRead: (read: number) => readonly object[]) {
     hostname: "127.0.0.1",
     fetch(request) {
       const { pathname, search, searchParams } = new URL(request.url);
-      if (pathname === "/api/v1/issues") return Response.json([{ key: "DEMO-1" }]);
+      if (pathname === "/api/v2/issues")
+        return Response.json({ items: [{ key: "DEMO-1" }], total: 1, limit: 200, offset: 0 });
       if (pathname === "/api/v1/issues/DEMO-1/events") return Response.json([]);
       if (pathname === "/api/v2/issues/DEMO-1/step-tasks") {
         const tasks = tasksOfRead(stepReads.length);

@@ -91,10 +91,12 @@ test("a redirect is refused once without sending a request to its destination", 
       }
     );
     const refusal = await dispatch.issues().catch((error: unknown) => error);
-    expect(requests).toEqual(["/api/v1/issues"]);
+    expect(requests).toEqual(["/api/v2/issues"]);
     expect(waits).toEqual([]);
     expect(refusal).toEqual(
-      new Error("GET /api/v1/issues answered 302; redirects are not followed")
+      new Error(
+        "GET /api/v2/issues?sort=created&limit=200&offset=0 answered 302; redirects are not followed"
+      )
     );
   } finally {
     server.stop(true);
