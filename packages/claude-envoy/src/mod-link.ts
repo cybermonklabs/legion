@@ -35,6 +35,7 @@ import {
   type ModRowAttribution,
   type ModRowAttributionAnswer,
   resolveModSocketPath,
+  SESSION_LEFT,
 } from "../hooks/mod-protocol"
 import {
   createModSeat,
@@ -622,7 +623,13 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
         pending.delete(result.id)
         clearTimeout(waiting.timer)
         if (result.ok) waiting.settle.resolve(result.value)
-        else waiting.settle.reject(new Error(`the mod could not ${waiting.call}: ${result.error}`))
+        else {
+          const isLeft = result.error === SESSION_LEFT
+          const reason = isLeft
+            ? SESSION_LEFT
+            : `the mod could not ${waiting.call}: ${result.error}`
+          waiting.settle.reject(new Error(reason))
+        }
       }
       answerJson(response, 200, { ok: true } satisfies ModAckBody)
       return

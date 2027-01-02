@@ -269,7 +269,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       const prepared = await link.request(
         "composer.prepare",
         { token, deadline, recovery },
-        { timeoutMs: remaining() },
+        { sessionId: claudeSession(), timeoutMs: remaining() },
       )
       if (prepared.deny !== undefined) throw new Error(prepared.deny)
       sent = await pane.key(
@@ -304,7 +304,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       const output = await link.request(
         "composer.run",
         { token },
-        { timeoutMs: COMMAND_TIMEOUT_MS },
+        { sessionId: claudeSession(), timeoutMs: COMMAND_TIMEOUT_MS },
       )
       return { kind: "command", output }
     } catch (error) {
@@ -981,13 +981,17 @@ export function modSession(options: ModSessionOptions): ModSession {
       return result.text
     },
     async setModel(model) {
-      return await link.request("config.set", { key: MODEL_CONFIG_KEY, value: model })
+      return await link.request(
+        "config.set",
+        { key: MODEL_CONFIG_KEY, value: model },
+        { sessionId: claudeSession() },
+      )
     },
     async listConfig(timeoutMs) {
       return await link.request("config.list", undefined, { timeoutMs })
     },
     async setEffort(effort) {
-      const result = await link.request("set-effort", { effort })
+      const result = await link.request("set-effort", { effort }, { sessionId: claudeSession() })
       return result.effort
     },
   }
