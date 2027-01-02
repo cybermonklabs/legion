@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -243,7 +244,7 @@ func refusalFreeNameBesideAToken(t *testing.T, tour *testserver.RouteTour, reque
 	return request
 }
 
-func uploadToTheIssueInTheQuery(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, _, pattern string) *httptest.ResponseRecorder {
+func uploadToTheIssueInTheQuery(t *testing.T, rig *locksteps.StoreWriterRig, fixture everyKindFixture, _, pattern string) *httptest.ResponseRecorder {
 	t.Helper()
 	return v2CreateCalls["POST "+pattern].postCall.Send(t, rig.Handler, pattern+"?issue="+fixture.issue)
 }
