@@ -121,7 +121,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			r.log.Info("actor runtime: a role hello is refused: it is not of the activation its actor's owner record holds",
 				"actor", actor.Name, "role", hello.Role, "activation", hello.ActivationUID, "recordedActivation", recorded.Activation)
 			return nil, shimwire.LauncherHelloAck{}, refuseRecorded
-		case !r.awaitAdopted(ctx, link):
+		case link.AdoptedIssue != owner.Key && !r.awaitAdopted(ctx, link):
 			return nil, shimwire.LauncherHelloAck{}, refuseUnadopted
 		}
 		return r.launchers.Accept(token, issue, owner.CreatedAt, hello), ack, ""
