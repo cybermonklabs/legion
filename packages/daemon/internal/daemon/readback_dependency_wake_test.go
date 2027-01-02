@@ -37,7 +37,7 @@ import (
 
 const (
 	earlierDependencyDispatchEnv    = "LEGION_TEST_EARLIER_DEPENDENCY_DISPATCH"
-	earlierDependencyDispatchCommit = "29e8cbd9200cae3cd7b268c204d13721ed58a09c"
+	earlierDependencyDispatchCommit = "b0cd4c21b5d68e3905fc7c7c0b75d28862ea0e2d"
 	refusedIssueNotificationLine    = "intake: refused an invalid issue notification"
 )
 
@@ -56,7 +56,7 @@ func earlierDependencyPublisher(t *testing.T) dependencyPublisher {
 	t.Helper()
 	relative := os.Getenv(earlierDependencyDispatchEnv)
 	if relative == "" {
-		t.Fatalf("%s names no build of the earlier Dispatch publisher, commit %s (release legion-envoy-v62.7.0): the Bazel part "+
+		t.Fatalf("%s names no build of the earlier Dispatch publisher, commit %s (release legion-envoy-v62.6.0): the Bazel part "+
 			"holds //packages/envoy/scripts:dispatch_dependency_wake_earlier_release and names its runfiles path there, "+
 			"and outside Bazel it names the directory that packages/envoy/scripts/build-dispatch-build.sh --commit %s wrote",
 			earlierDependencyDispatchEnv, earlierDependencyDispatchCommit, earlierDependencyDispatchCommit)
@@ -74,7 +74,7 @@ func earlierDependencyPublisher(t *testing.T) dependencyPublisher {
 		t.Fatalf("read the commit of the earlier Dispatch publisher's build %s: %v", dir, err)
 	}
 	if commit := strings.TrimSpace(string(raw)); commit != earlierDependencyDispatchCommit {
-		t.Fatalf("the earlier Dispatch publisher's build %s is commit %q, want %s, the last release whose dependency notice has no sequence",
+		t.Fatalf("the earlier Dispatch publisher's build %s is commit %q, want %s, release legion-envoy-v62.6.0, whose dependency notice has no sequence",
 			dir, commit, earlierDependencyDispatchCommit)
 	}
 	binary, err := testbuild.Runfile(dir, "envoy-dispatch")
@@ -231,7 +231,7 @@ func newDependencyWakeRig(t *testing.T, publisher dependencyPublisher) *dependen
 	r.cfg = workflowConfigOn(t, natsURL, func(*testing.T, string) string { return r.recorder.url })
 	r.cfg.AdmissionCap = 16
 	r.cfg.ControllerWakeInterval = time.Hour
-	r.cfg.Gates.Design = config.DesignGateOff.Steps()
+	r.cfg.Gates.Design = config.DesignGateRootIssues.Steps()
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -241,19 +241,6 @@ func newDependencyWakeRig(t *testing.T, publisher dependencyPublisher) *dependen
 		dispatchCall(t, r.board.base, http.MethodPatch, "/api/v2/projects/"+project, map[string]string{"default_repository": "acme/widgets"}, nil)
 	}
 	r.reader = dispatch.New(r.board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, r.cfg.Project, nil))
-	r.source = createUnhandedIssue(t, r.board.base, r.cfg.Project, "The source the waiting task needs")
-	r.waiting = createBlockersIssue(t, r.board.base, r.cfg.Project, "The task that waits on the source", "", []string{r.source})
-	r.foreign = createBlockersIssue(t, r.board.base, r.other, "Another project's task that waits on the source", "", []string{r.source})
-	planning := dispatch.WorkflowTask{ID: "planner", Role: "planner", Type: "planning", Agent: "planner", Needs: []string{}, Merges: new(false)}
-	for issue, project := range map[string]string{r.waiting: r.cfg.Project, r.foreign: r.other} {
-		client := dispatch.New(r.board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
-		if _, err := client.PutTaskPlan(t.Context(), issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
-			Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{planning},
-		}); err != nil {
-			t.Fatalf("select the planning plan of %s on %s: %v", issue, publisher.name, err)
-		}
-		setDispatchStatus(t, r.board.base, issue, "todo")
-	}
 	r.rt = fake.NewRuntime()
 	r.rt.InPod = true
 	o := fakeRuntime(r.rt, &built{})
@@ -268,6 +255,27 @@ func newDependencyWakeRig(t *testing.T, publisher dependencyPublisher) *dependen
 		t.Fatalf("open the notification stream: %v", err)
 	}
 	r.stream = stream
+	r.source = createUnhandedIssue(t, r.board.base, r.cfg.Project, "The source the waiting task needs")
+	r.waiting = createBlockersIssue(t, r.board.base, r.cfg.Project, "The task that waits on the source", "", []string{r.source})
+	r.foreign = createBlockersIssue(t, r.board.base, r.other, "Another project's task that waits on the source", "", []string{r.source})
+	planning := dispatch.WorkflowTask{ID: "planner", Role: "planner", Type: "planning", Agent: "planner", Needs: []string{}, Merges: new(false)}
+	for issue, project := range map[string]string{r.waiting: r.cfg.Project, r.foreign: r.other} {
+		client := dispatch.New(r.board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+		if _, err := client.PutTaskPlan(t.Context(), issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{planning},
+		}); err != nil {
+			t.Fatalf("select the planning plan of %s on %s: %v", issue, publisher.name, err)
+		}
+	}
+	testwait.Eventually(t, publisher.name+" to read the configured design gate of "+r.waiting, func() bool {
+		view, err := r.reader.WorkflowSnapshot(t.Context(), r.waiting)
+		if err != nil {
+			t.Fatalf("read the design approval of %s: %v", r.waiting, err)
+		}
+		return view.Approval.Required && !view.Approval.Approved
+	})
+	setDispatchStatus(t, r.board.base, r.waiting, "todo")
+	setDispatchStatus(t, r.board.base, r.foreign, "todo")
 	return r
 }
 
@@ -377,9 +385,15 @@ func (r *dependencyWakeRig) releaseTheWaitingTask() acceptedDependencyReload {
 	mark := r.lastSeq()
 	done := time.Now()
 	setDispatchStatus(t, r.board.base, r.source, "done")
-	testwait.Eventually(t, "the daemon to launch the planner of "+r.waiting+" once "+r.source+" is done", func() bool {
+	if !testwait.Holds(max(time.Second, testwait.Remaining(t)-3*time.Second), 20*time.Millisecond, func() bool {
 		return slices.Contains(r.launches(r.waiting), claim.RolePlanner)
-	})
+	}) {
+		view, err := r.reader.WorkflowSnapshot(t.Context(), r.waiting)
+		t.Fatalf("%s: the daemon did not launch the planner of %s once %s was done; the valid notice starts the waiting task. "+
+			"Launches %v; notices %v; hints %+v; recoveries %v; workflow %+v (%v); Dispatch requests:\n%s",
+			r.publisher.name, r.waiting, r.source, r.launches(r.waiting), r.notices(dependencySubject(r.cfg.Project, r.waiting), mark),
+			r.trace.hintsOf(r.waiting, done), r.trace.gapsSince(done), view, err, describeRequests(r.recorder.since(done)))
+	}
 	notices := testwait.Until(t, r.publisher.name+" to publish a dependency notice for "+r.waiting, func() ([]dependencyNotice, bool) {
 		found := r.notices(dependencySubject(r.cfg.Project, r.waiting), mark)
 		return found, len(found) != 0
@@ -455,8 +469,9 @@ func (r *dependencyWakeRig) releaseTheWaitingTask() acceptedDependencyReload {
 	if waits, blocked := blockedOn(state, r.waiting); blocked {
 		t.Fatalf("%s: %s is admitted and still listed blocked by %v\nstate %s", r.publisher.name, r.waiting, waits, body)
 	}
-	if got := r.launches(r.waiting); !slices.Equal(got, []claim.Role{claim.RolePlanner}) {
-		t.Fatalf("%s: the valid notice started %v on %s, want its one planner", r.publisher.name, got, r.waiting)
+	workers := slices.DeleteFunc(r.launches(r.waiting), func(role claim.Role) bool { return role == claim.RoleArchitect })
+	if !slices.Equal(workers, []claim.Role{claim.RolePlanner}) {
+		t.Fatalf("%s: the valid notice started the workers %v on %s, want its one planner", r.publisher.name, workers, r.waiting)
 	}
 	awaitDispatchStatus(t, r.board.base, r.waiting, "in_progress")
 

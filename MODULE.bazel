@@ -715,7 +715,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_dependency_wake_earlier_source",
-    commit = "29e8cbd9200cae3cd7b268c204d13721ed58a09c",
+    commit = "b0cd4c21b5d68e3905fc7c7c0b75d28862ea0e2d",
 )
 use_repo(
     dispatch_release_sources,
