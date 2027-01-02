@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, mock, spyOn, test } from "bun:test";
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { ISSUE_TITLE_MAX, type IssueSummary } from "@legion/contracts";
+import type { PrioritiesV2, Priority, PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -27,11 +28,10 @@ import {
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
-import type { IssueSummary, PrioritiesV2, Priority, PriorityRow } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { PrioritiesPage } from "./PrioritiesPage";

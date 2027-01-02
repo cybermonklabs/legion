@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch serves a comment with no issue and no document, which is a direct post, under each
+  route's own rules, and no longer refuses every request of one with 403 `THREAD_FORBIDDEN`. A repeat
+  under its key of a write that made one is answered from the post, and no longer 503
+  `RECOVERY_UNREADABLE`. Dispatch's delivery senders send, settle and renew the attempts of these posts.
+  A direct post for a session running now, by `connected_only` or as a typed `/model` or `/effort`,
+  that nobody tried within 24 hours of its write ends `failed` and is not sent.
+time: 2026-12-27T22:45:00Z
+custom:
+  Issue: INFRA-9373
