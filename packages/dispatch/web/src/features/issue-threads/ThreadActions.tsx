@@ -66,7 +66,10 @@ const RETRY_NAMES: Record<CommentAction, string> = {
   resolve: "Retry resolving the thread",
 };
 
-function usePin(issueKey: string, pinId: string | undefined): readonly [boolean, () => void] {
+export function usePin(
+  issueKey: string,
+  pinId: string | undefined
+): readonly [boolean, () => void] {
   const queryClient = useQueryClient();
   const dismissed = stateForIssue(useQuery(userStateQuery()).data, issueKey).dismissed;
   const pinned = pinId !== undefined && isPinnedConversation(dismissed ?? [], pinId);
@@ -94,33 +97,17 @@ export function ConversationPin({
   id,
   issueKey,
   kind,
-  onMenuPress,
 }: {
   readonly id: string;
   readonly issueKey: string;
   readonly kind: ConversationPinKind;
-  readonly onMenuPress?: (() => void) | undefined;
 }): ReactNode {
   const [pinned, togglePin] = usePin(issueKey, conversationItemId(kind, id));
   const readHeld = useCardReadHold();
   const toggle = () => {
     if (!readHeld()) togglePin();
   };
-  if (onMenuPress === undefined) return <CardPin onPin={toggle} pinned={pinned} />;
-  return (
-    // biome-ignore lint/plugin/native-control: a row of the card head's More menu, drawn as its other rows are; the design MenuItem stands only in the design Menu
-    <button
-      className="rounded-md px-2 py-1 text-left hover:underline"
-      onClick={() => {
-        toggle();
-        onMenuPress();
-      }}
-      role="menuitem"
-      type="button"
-    >
-      {pinned ? "Unpin" : "Pin"}
-    </button>
-  );
+  return <CardPin onPin={toggle} pinned={pinned} />;
 }
 
 interface Refusal {
@@ -157,7 +144,7 @@ function RefusedAct({
   };
   return (
     <span
-      // biome-ignore lint/plugin/literal-style: a refused act's note lies over the first words of its turn, so nothing moves with it, except under a suggestion, whose words it must leave uncovered; z-10 keeps it over the first words and under the head's notes (z-20) and its More menu (z-30)
+      // biome-ignore lint/plugin/literal-style: a refused act's note lies over the first words of its turn, so nothing moves with it, except under a suggestion, whose words it must leave uncovered; z-10 keeps it over the first words and under the head's notes (z-20)
       className={`flex flex-wrap items-center gap-x-2 rounded-md border px-2 py-1 ${underSuggestion ? "mt-2 w-fit" : "absolute top-full right-0 z-10 w-max max-w-64 md:max-w-96"} ${pageHairBorder} ${pagePaperBg}`}
       data-inbox-turn-refusal=""
       ref={controlLeft}

@@ -449,30 +449,6 @@ test("Pin on a handoff or an ask pins that item on the issue", async () => {
   ]);
 });
 
-test("Pin in the head's More menu pins the question, shuts the menu and then reads Unpin", async () => {
-  const user = userEvent.setup();
-  spyOn(api, "getMyState").mockResolvedValue({});
-  const put = spyOn(api, "putIssueState").mockImplementation(async (_key, state) => ({
-    dismissed: state.dismissed ?? null,
-    last_read_seq: 0,
-    pinned: false,
-    seq: state.seq ?? 0,
-  }));
-  const shut = jest.fn();
-  render(
-    <QueryClientProvider client={seeded(ROOT)}>
-      <div role="menu">
-        <ConversationPin id="ask-1" issueKey={ISSUE} kind="ask" onMenuPress={shut} />
-      </div>
-    </QueryClientProvider>
-  );
-  await user.click(screen.getByRole("menuitem", { name: "Pin" }));
-  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-  expect(put.mock.calls[0]?.[1].dismissed).toEqual(["pinned_items:ask:ask-1"]);
-  expect(shut).toHaveBeenCalledTimes(1);
-  expect(await screen.findByRole("menuitem", { name: "Unpin" })).toBeInTheDocument();
-});
-
 function PaneWithActions({ thread }: { readonly thread: MyReplyThreadRow }): ReactNode {
   const actions = useThreadActions(ISSUE, thread);
   return <ThreadPane thread={thread} turnActions={actions} withinIssue={ISSUE} />;
