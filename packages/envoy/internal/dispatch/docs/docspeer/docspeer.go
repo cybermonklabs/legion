@@ -114,6 +114,7 @@ func DialContext(ctx context.Context, url string, header http.Header, artifactID
 		}
 		return nil, fmt.Errorf("connect a peer to document %s: %w", artifactID, err)
 	}
+	doc.SetFormatCleanup(false)
 	answers, awareness, auth, ended := make(chan [][]byte, 16), make(chan []AwarenessEntry, 64), make(chan AuthReply, 4), make(chan struct{})
 	peer := &Peer{
 		Doc: doc, Answers: answers, Awareness: awareness, AuthReplies: auth, Ended: ended, UpgradeHeader: response.Header,
