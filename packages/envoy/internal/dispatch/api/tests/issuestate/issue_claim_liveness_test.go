@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -654,7 +655,7 @@ func TestARefusedClaimDoesNotTellWhetherAHiddenHolderRuns(t *testing.T) {
 	sessions := &apitest.NativeSessions{}
 	listener := httptest.NewServer(http.NotFoundHandler())
 	testcleanup.Add(t, listener.Close)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, EnvoyDirectory: testserver.NativeDirectory(sessions),
 	}), nil)
 	apitest.SeedExec(t, f.Rig.Database, "give the claim to the hidden session", `

@@ -4,7 +4,7 @@ import type {
   ArtifactReview,
   Ask,
   Comment,
-  CreateAgentMessageInput,
+  CommentWithTrees,
   CreateCommentInput,
   InboxDismissRequest,
   InboxDismissResponse,
@@ -13,7 +13,6 @@ import type {
   InboxTypedDismissRequest,
   InboxTypedReadRequest,
   Issue,
-  Message,
   UpdateIssueInput,
   UserAgentState,
   UserAgentStateInput,
@@ -22,6 +21,7 @@ import type {
 import type {
   CommentBodyInput,
   CommentBodyV2,
+  DirectPostInput,
   MarkV2,
   PatchPriorityInput,
   Priority,
@@ -274,10 +274,10 @@ export const answerCommentBodies = () =>
     "/api/v2/comments/*/body"
   );
 
-export const answerAgentMessages = () =>
+export const answerDirectPosts = () =>
   answerRoute<
-    (session: string, input: CreateAgentMessageInput, bounds: WriteBounds) => Promise<Message>
-  >("POST", "/api/v1/agents/*/messages");
+    (session: string, input: DirectPostInput, bounds: WriteBounds) => Promise<CommentWithTrees>
+  >("POST", "/api/v2/agents/*/comments");
 
 export function resetRouteAnswers(): void {
   routes.length = 0;
