@@ -3,6 +3,7 @@ package enroll
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -316,10 +317,14 @@ func TestNoRightEscapesAnEnd(t *testing.T) {
 			ended := make(chan error, 1)
 			ctx := testwait.Context(t)
 			go func() {
-				_, err := r.svc.EndService(ctx, w.end)
+				err := context.DeadlineExceeded
+				for errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+					_, err = r.svc.EndService(ctx, w.end)
+				}
 				ended <- err
 			}()
 			awaitBehind(t, pool, holder, 2, "the end", ended)
+			require.Equal(t, 1, r.count(t, `select count(*) from service_ends`), "a write that is under way keeps the end from being stored")
 			require.NoError(t, holder.Rollback(t.Context()))
 			require.NoError(t, testwait.Receive(t, "the write that came before the end", wrote))
 			require.NoError(t, testwait.Receive(t, "the end that came after the write", ended))
@@ -331,6 +336,9 @@ func TestNoRightEscapesAnEnd(t *testing.T) {
 		each(t, func(t *testing.T, r endRig, w rightWriter, write func(ctx context.Context, r endRig) error) {
 			pool, ending := r.svc.Store.Pool, beginOn(t, r.svc.Store.Pool)
 			wrote := start(t, r.on(t, storetest.RepeatableReadByDefault(t, r.svc.Store)), w, write, func() {
+				if err := serviceends.LockEnd(context.Background(), ending, w.end.Kind, w.end.Record); err != nil {
+					t.Errorf("take the lock of the end: %v", err)
+				}
 				if _, err := serviceends.StoreEnd(context.Background(), ending, w.end); err != nil {
 					t.Errorf("end the pod or the account: %v", err)
 				}
@@ -677,6 +685,61 @@ func TestWhatAnEndEnds(t *testing.T) {
 		require.Zero(t, r.count(t, liveRuntimes), "a session goes on while somebody holds the login that it came from")
 		require.NoError(t, holder.Rollback(t.Context()))
 		require.Equal(t, 1, r.end(t, accountEnd()).Logins)
+	})
+	t.Run("an account's session that begins while the end is being stored", func(t *testing.T) {
+		t.Parallel()
+		r := newEndRig(t)
+		pool, ctx := r.svc.Store.Pool, testwait.Context(t)
+		login := r.machine(t)
+		_, err := pool.Exec(ctx, `insert into service_ends (kind, record, ended_at, reason, ended_by) values ('service', $1, now() - interval '2 hours', 'an older end', 'operator@example.com')`, machineAccountEmail)
+		require.NoError(t, err)
+		storing := beginOn(t, pool)
+		_, err = storing.Exec(ctx, `select from service_ends for update`)
+		require.NoError(t, err)
+		ended := make(chan error, 1)
+		go func() {
+			_, err := r.svc.EndService(ctx, accountEnd())
+			ended <- err
+		}()
+		awaitBehind(t, pool, storing, 1, "the end", ended)
+		session := r.session(t, login, "box")
+		busy := beginOn(t, pool)
+		_, err = busy.Exec(ctx, `select from enrollments where id = $1 for share`, session.ID)
+		require.NoError(t, err)
+		require.NoError(t, storing.Rollback(ctx))
+		require.ErrorIs(t, testwait.Receive(t, "the end", ended), context.DeadlineExceeded)
+		require.False(t, r.isLive(t, session), "a session that was let in goes on after the end")
+	})
+	t.Run("an enrollment that was let in and takes over a password", func(t *testing.T) {
+		t.Parallel()
+		r := newEndRig(t)
+		pool, ctx := r.svc.Store.Pool, testwait.Context(t)
+		login := r.machine(t)
+		first, next := r.session(t, login, "box"), uuid.New()
+		grant := r.grantWithAPassword(t, first)
+		letIn := beginOn(t, pool)
+		require.NoError(t, serviceends.Admit(ctx, letIn, serviceends.Origin{Account: machineAccountEmail, Issued: time.Now().Add(-time.Minute)}))
+		_, err := letIn.Exec(ctx, `insert into enrollments select (jsonb_populate_record(e, jsonb_build_object('id', $2::uuid, 'runtime_id', 'next-box', 'thumbprint', 'tp-next-box'))).*
+			from enrollments e where e.id = $1`, first.ID, next)
+		require.NoError(t, err)
+		_, _, err = moveHeld(ctx, letIn, first.ID, next, "the next enrollment of the session", false, first.SessionID)
+		require.NoError(t, err)
+		_, err = letIn.Exec(ctx, `lock table enrollments in share row exclusive mode`)
+		require.NoError(t, err)
+		busy := beginOn(t, pool)
+		_, err = busy.Exec(ctx, `select from launcher_credentials where id = $1 for share`, login.ID)
+		require.NoError(t, err)
+		ended := make(chan error, 1)
+		go func() {
+			_, err := r.svc.EndService(ctx, accountEnd())
+			ended <- err
+		}()
+		awaitBehind(t, pool, letIn, 1, "the end, which has read the enrollments", ended)
+		require.NoError(t, letIn.Commit(ctx))
+		require.ErrorIs(t, testwait.Receive(t, "the end", ended), context.DeadlineExceeded)
+		require.Equal(t, next, grantHolder(t, r.svc, grant))
+		require.Zero(t, r.count(t, `select count(*) from airlock_placeholders`), "the password that it took over still opens the grant")
+		require.Zero(t, r.count(t, liveRuntimes), "an enrollment goes on while somebody holds the login that it came from")
 	})
 	t.Run("an account with more sessions than one transaction ends", func(t *testing.T) {
 		t.Parallel()

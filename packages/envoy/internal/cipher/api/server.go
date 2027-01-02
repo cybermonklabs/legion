@@ -504,7 +504,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
-		return s.operatorCaller(w, r)
+		return s.operatorCaller(w, r, route)
 	case authSessionMove:
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false

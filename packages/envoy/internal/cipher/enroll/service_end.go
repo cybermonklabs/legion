@@ -1,6 +1,7 @@
 package enroll
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -163,19 +164,17 @@ const endingLimit = 2 * time.Second
 // logins enrolled end as if their leases had run out, so that the same session, enrolled under a newer login,
 // gets back what it held. Both lose the airlock passwords of their live grants.
 //
-// The end itself commits first, so that nothing the rest waits for, and no number of logins and sessions, takes
-// it back. The rest follows in several transactions, within endingLimit, and cutOff comes first: what follows it can
-// wait for whoever holds a grant, and nobody may ever send the same end again. Each batch begins with cutOff once
-// more, and waits for the enrollments that the first one passed over. No request of their own holds them for long,
-// since Lookup refuses each new one. The logins come last: each route refuses them and their tokens from the first
-// commit on, while an open call through the airlock goes by its enrollment, which then waits for nobody who holds a
-// login. An error leaves done what they did, and the same end again goes on from there.
+// The end itself is stored first, and waits for nothing that the ended one can hold. From then on each new request
+// of it is refused, so what follows, in several transactions and within endingLimit, waits at most for requests that
+// were let in before. The enrollments that stand there already end first, and wait for no lock of the end, so that
+// one such request keeps none of the others alive. Then LockEnd waits for all of these requests, and what they have
+// written ends the same way: a new enrollment can have taken over grants with their airlock passwords. The logins
+// come last. Each route refuses them and their tokens from the first commit on, while an open call through the
+// airlock goes by its enrollment, which then waits for nobody who holds a login. An error leaves done what was done,
+// and the same end again goes on from there.
 func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, error) {
-	var at time.Time
-	if err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
-		at, err = serviceends.StoreEnd(ctx, tx, end)
-		return err
-	}); err != nil {
+	at, err := s.storeEnd(ctx, end)
+	if err != nil {
 		return Ended{}, fmt.Errorf("enroll: store the end of a %s: %w", end.Kind, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, endingLimit)
@@ -185,8 +184,62 @@ func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, e
 	if err != nil {
 		return Ended{}, fmt.Errorf("enroll: find the enrollments of an ended %s: %w", end.Kind, err)
 	}
+	if done.Enrollments, err = s.cutOffAndEnd(ctx, end, ids); err != nil {
+		return Ended{}, err
+	}
+	if err := s.inTx(ctx, func(tx pgx.Tx) error { return serviceends.LockEnd(ctx, tx, end.Kind, end.Record) }); err != nil {
+		return Ended{}, fmt.Errorf("enroll: wait for what an ended %s was writing: %w", end.Kind, err)
+	}
+	late, err := s.endedEnrollments(ctx, end, at)
+	if err != nil {
+		return Ended{}, fmt.Errorf("enroll: find the last enrollments of an ended %s: %w", end.Kind, err)
+	}
+	ended, err := s.cutOffAndEnd(ctx, end, slices.DeleteFunc(late, func(id uuid.UUID) bool {
+		_, had := slices.BinarySearchFunc(ids, id, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+		return had
+	}))
+	if err != nil {
+		return Ended{}, err
+	}
+	done.Enrollments += ended
+	if err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		done.Logins, err = s.endLogins(ctx, tx, end, at)
+		return err
+	}); err != nil {
+		return Ended{}, fmt.Errorf("enroll: retire the logins of an ended %s: %w", end.Kind, err)
+	}
+	if end.Kind == serviceends.KindAccount {
+		if done.PanesThatGoOn, err = oauthstore.LivePanes(ctx, s.Store.Pool, s.Subjects.MachinePrincipal(end.Record)); err != nil {
+			return Ended{}, fmt.Errorf("enroll: read the panes of an ended account: %w", err)
+		}
+	}
+	return done, nil
+}
+
+// storeEnd stores end over the connection beside the pool, since requests of the ended one can hold all of the
+// pool's. It stores an account's end a second time at once: a session's time is the start of its transaction, which
+// can lie between the clock's reading for an end and that end's commit, and lies before the second one's.
+func (s *Service) storeEnd(ctx context.Context, end serviceends.End) (time.Time, error) {
+	aside, err := s.Store.Aside()
+	if err != nil {
+		return time.Time{}, err
+	}
+	at, err := serviceends.StoreEnd(ctx, aside, end)
+	if err != nil || end.Kind != serviceends.KindAccount {
+		return at, err
+	}
+	return serviceends.StoreEnd(ctx, aside, end)
+}
+
+// cutOffAndEnd ends the enrollments of ids, and answers how many that were. cutOff comes first for all of them: what
+// follows it can wait for whoever holds a grant, and nobody may ever send the same end again. Each batch begins with
+// cutOff once more, and waits for the enrollments that the first one passed over.
+func (s *Service) cutOffAndEnd(ctx context.Context, end serviceends.End, ids []uuid.UUID) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
 	if err := s.cutOff(ctx, ids, skipLocked); err != nil {
-		return Ended{}, fmt.Errorf("enroll: cut off the enrollments of an ended %s: %w", end.Kind, err)
+		return 0, fmt.Errorf("enroll: cut off the enrollments of an ended %s: %w", end.Kind, err)
 	}
 	var batches errgroup.Group
 	batches.SetLimit(int(max(1, min(endedAtATime, s.Store.Pool.Config().MaxConns/2))))
@@ -204,21 +257,9 @@ func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, e
 		})
 	}
 	if err := batches.Wait(); err != nil {
-		return Ended{}, fmt.Errorf("enroll: end the enrollments of an ended %s: %w", end.Kind, err)
+		return 0, fmt.Errorf("enroll: end the enrollments of an ended %s: %w", end.Kind, err)
 	}
-	done.Enrollments = int(enrollments.Load())
-	if err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
-		done.Logins, err = s.endLogins(ctx, tx, end, at)
-		return err
-	}); err != nil {
-		return Ended{}, fmt.Errorf("enroll: retire the logins of an ended %s: %w", end.Kind, err)
-	}
-	if end.Kind == serviceends.KindAccount {
-		if done.PanesThatGoOn, err = oauthstore.LivePanes(ctx, s.Store.Pool, s.Subjects.MachinePrincipal(end.Record)); err != nil {
-			return Ended{}, fmt.Errorf("enroll: read the panes of an ended account: %w", err)
-		}
-	}
-	return done, nil
+	return int(enrollments.Load()), nil
 }
 
 func (s *Service) inTx(ctx context.Context, act func(tx pgx.Tx) error) error {
@@ -287,10 +328,10 @@ func (s *Service) endedLogins(ctx context.Context, tx pgx.Tx, end serviceends.En
 			union all select credential_id from oauth_access_tokens where active)`)
 }
 
-// endedEnrollments answers the enrollments that end takes, in the order of their ids. Nothing adds one to them
-// once the end is stored, and no later reading may take the place of this one: a machine that logs in again gets
-// its old login's row, with a time after the end, and its sessions from before would be left out. The dormant
-// sessions of an account are among them, for their airlock passwords.
+// endedEnrollments answers the enrollments that end takes, in the order of their ids. Only a reading after LockEnd
+// finds the last of them, and it doesn't take the place of an earlier one: a machine that logs in again gets its old
+// login's row, with a time after the end, and its sessions from before would be left out. The dormant sessions of an
+// account are among them, for their airlock passwords.
 func (s *Service) endedEnrollments(ctx context.Context, end serviceends.End, at time.Time) ([]uuid.UUID, error) {
 	if end.Kind == serviceends.KindPod {
 		rows, err := s.Store.Pool.Query(ctx, `select id from enrollments where kind = 'pod' and runtime_id = $1

@@ -29,6 +29,9 @@ func storeEnd(ctx context.Context, tx pgx.Tx, origin serviceends.Origin) error {
 	if origin.Pod == "" {
 		end.Kind, end.Record = serviceends.KindAccount, origin.Account
 	}
+	if err := serviceends.LockEnd(ctx, tx, end.Kind, end.Record); err != nil {
+		return err
+	}
 	_, err := serviceends.StoreEnd(ctx, tx, end)
 	return err
 }

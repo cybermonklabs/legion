@@ -5,10 +5,11 @@
 // A pod ends for ever, since Kubernetes goes on giving it new tokens. An account ends for the tokens that
 // Google issued by then. No row is ever deleted, and no process keeps an end in its memory.
 //
-// An end and each write that gives a right meet at an advisory lock on the pod or the account, since an end
-// has no row to lock before it is stored. The writer's transaction begins with Admit, the one that
-// stores the end with StoreEnd, and the one that retires its logins with LockEnd. Each takes that lock before
-// each lock on a row, so that none waits for another in a circle.
+// An end is stored first, and waits for no write that gives a right: the one that ends can keep such a write open.
+// After that the two meet at an advisory lock on the pod or the account. The writer's transaction begins with Admit,
+// which shares the lock and refuses each writer that comes after the end. LockEnd takes it alone, so whoever has it
+// finds all that the writers from before the end have written. Each takes that lock before each lock on a row, so
+// that none waits for another in a circle.
 package serviceends
 
 import (
@@ -92,6 +93,7 @@ func (s Store) Ended(ctx context.Context, origins ...Origin) ([]bool, error) {
 
 type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 func ended(ctx context.Context, db querier, origins []Origin) ([]bool, error) {
@@ -115,8 +117,8 @@ func ended(ctx context.Context, db querier, origins []Origin) ([]bool, error) {
 func lockKey(kind, record string) string { return "service-end " + kind + " " + record }
 
 // Admit lets tx write a right that comes from each of the origins, or answers ErrEnded. It is the first act of
-// tx, and takes all of tx's origins in one call: until tx ends, no end of one of them can be stored. tx is READ
-// COMMITTED by name, because at another level it would not see an end that was stored while it waited.
+// tx, and takes all of tx's origins in one call: until tx ends, LockEnd waits for it. tx is READ COMMITTED by name,
+// because at another level it would not see an end that was stored while it waited.
 func Admit(ctx context.Context, tx pgx.Tx, origins ...Origin) error {
 	var keys []string
 	for _, origin := range origins {
@@ -145,8 +147,8 @@ func Admit(ctx context.Context, tx pgx.Tx, origins ...Origin) error {
 	return nil
 }
 
-// LockEnd takes the lock of an end in tx, as its first act: until tx ends, no right of its pod or account is
-// written.
+// LockEnd takes the lock of an end in tx, as its first act, once each right of its pod or account that is being
+// written has been written or given up. Until tx ends, no other right of them is.
 func LockEnd(ctx context.Context, tx pgx.Tx, kind, record string) error {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey(kind, record)); err != nil {
 		return fmt.Errorf("serviceends: lock the end of a %s: %w", kind, err)
@@ -154,20 +156,17 @@ func LockEnd(ctx context.Context, tx pgx.Tx, kind, record string) error {
 	return nil
 }
 
-// StoreEnd stores end in tx, once each right of its pod or account that is being written has been written or
-// given up, and answers the time from which it counts, by the database's clock. It is the first act of tx. A
-// pod keeps its first end and an account its last, each with its reason and its operator.
-func StoreEnd(ctx context.Context, tx pgx.Tx, end End) (at time.Time, err error) {
-	if err := LockEnd(ctx, tx, end.Kind, end.Record); err != nil {
-		return time.Time{}, err
-	}
-	err = tx.QueryRow(ctx, `insert into service_ends as stored (kind, record, ended_at, reason, ended_by)
+// StoreEnd stores end, and answers the time from which it counts, by the database's clock. It waits for no right
+// that is being written, and LockEnd after it does. A pod keeps its first end and an account its last, each with its
+// reason and its operator.
+func StoreEnd(ctx context.Context, db querier, end End) (at time.Time, err error) {
+	err = db.QueryRow(ctx, `insert into service_ends as stored (kind, record, ended_at, reason, ended_by)
 		values ($1, $2, clock_timestamp(), $3, $4)
 		on conflict (kind, record) do update set ended_at = excluded.ended_at, reason = excluded.reason, ended_by = excluded.ended_by
 			where stored.kind = '`+KindAccount+`' and excluded.ended_at > stored.ended_at
 		returning ended_at`, end.Kind, end.Record, end.Reason, end.By).Scan(&at)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `select ended_at from service_ends where kind = $1 and record = $2`, end.Kind, end.Record).Scan(&at)
+		err = db.QueryRow(ctx, `select ended_at from service_ends where kind = $1 and record = $2`, end.Kind, end.Record).Scan(&at)
 	}
 	if err != nil {
 		return time.Time{}, fmt.Errorf("serviceends: store the end of a %s: %w", end.Kind, err)
