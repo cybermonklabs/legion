@@ -48,44 +48,42 @@ import (
 )
 
 type workflowRuntime struct {
-	pool                 *store.Pool
-	records              record.Store
-	architectStarts      sync.Map
-	admissionWaits       sync.Map
-	stopReleases         sync.Map
-	engine               *workflow.Engine
-	virtualWorkspaceOf   func(runtime.Locator) (bool, error)
-	admission            *admit.Admission
-	handlers             []intake.Handler
-	dispatch             dispatch.Client
-	taskIssues           *taskIssueQueue
-	taskReady            chan struct{}
-	completeReport       api.ReportCompleter
-	runner               *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
-	startFailures        *startFailureQueue
-	alerts               *alertline.Route
-	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error)
-	requestClose         func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
-	closeState           func(context.Context, string) (dispatch.CloseState, error)
-	controllerP0         bool
-	recordStore          *record.Postgres
-	stateRun             string
-	selectedClaims       *selectedClaimPublication
-	bootSchemaVersion    int64
-	issueLocks           *issuelock.Locks
-	gatedSteps           []record.DesignStep
-	bootRecord           int64
-	bootStore            *store.Store
-	tokens               appauth.Tokens
-	apps                 appauth.Source
-	forget               appauth.Forgetter
-	grants               *credential.Grants
-	projectID            string
-	dispatchProject      string
-	agentRuns            *taskwayRuns
-	agentProgramRole     func(claim.Role) bool
-	// controllerReady hands the ready of the controller's agent program to the keeper of the controller
-	// (controllerKeeper.ready), which the API's boot sets, as its plugin's ready goes to it (claimReadyHook).
+	pool                                                    *store.Pool
+	records                                                 record.Store
+	architectStarts                                         sync.Map
+	admissionWaits                                          sync.Map
+	stopReleases                                            sync.Map
+	engine                                                  *workflow.Engine
+	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
+	admission                                               *admit.Admission
+	handlers                                                []intake.Handler
+	dispatch                                                dispatch.Client
+	taskIssues                                              *taskIssueQueue
+	taskReady                                               chan struct{}
+	completeReport                                          api.ReportCompleter
+	runner                                                  *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
+	startFailures                                           *startFailureQueue
+	alerts                                                  *alertline.Route
+	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error)
+	requestClose                                            func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
+	closeState                                              func(context.Context, string) (dispatch.CloseState, error)
+	controllerP0                                            bool
+	recordStore                                             *record.Postgres
+	stateRun                                                string
+	selectedClaims                                          *selectedClaimPublication
+	bootSchemaVersion                                       int64
+	issueLocks                                              *issuelock.Locks
+	gatedSteps                                              []record.DesignStep
+	bootRecord                                              int64
+	bootStore                                               *store.Store
+	tokens                                                  appauth.Tokens
+	apps                                                    appauth.Source
+	forget                                                  appauth.Forgetter
+	grants                                                  *credential.Grants
+	projectID                                               string
+	dispatchProject                                         string
+	agentRuns                                               *taskwayRuns
+	agentProgramRole                                        func(claim.Role) bool
 	controllerReady                                         controllerReadiness
 	custodyRefusals                                         taskCustodyRefusals
 	taskEnds                                                *taskEnds

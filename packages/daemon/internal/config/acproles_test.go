@@ -53,32 +53,6 @@ func TestACPRolesTakesEachRoleWhoseTextsNameOnlyCommands(t *testing.T) {
 	}
 }
 
-// Under the actor runtime acp_roles may name the controller, whose program reads no task: its launcher then runs the
-// program, and closes and opens the controller's turn admission for a quiet suspend. Outside the actor runtime, or
-// with the controller on a backend other than Claude Code, the file is refused.
-//
-// Control (run first): the reader refuses the controller under runtime.actors as no issue role, and the case fails.
-func TestACPRolesNamesTheControllerOnlyInItsActor(t *testing.T) {
-	const claudeController = "worker_backends: {controller: claude}\n"
-	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+claudeController+"acp_roles: [controller]\n"), noEnv)
-	if err != nil {
-		t.Fatalf("under runtime.actors, acp_roles: [controller] = %v, want the file loaded", err)
-	}
-	if !cfg.ACPRole(claim.RoleController) || cfg.ACPRole(claim.RoleImplementer) {
-		t.Errorf("ACPRole(controller) = %t and ACPRole(implementer) = %t, want the controller alone", cfg.ACPRole(claim.RoleController),
-			cfg.ACPRole(claim.RoleImplementer))
-	}
-	for name, tc := range map[string]struct{ file, want string }{
-		"under tmux":                      {minimalFile + claudeController + "acp_roles: [controller]\n", "runtime.actors"},
-		"under Kubernetes":                {kubernetesFile + claudeController + "acp_roles: [controller]\n", "runtime.actors"},
-		"with the controller on Oh My Pi": {actorsFile(t, "", "") + "acp_roles: [controller]\n", "worker_backends.controller"},
-	} {
-		if _, err := LoadForValidation(writeConfigFile(t, tc.file), noEnv); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s, acp_roles: [controller] = %v, want a refusal naming %s", name, err, tc.want)
-		}
-	}
-}
-
 func TestACPRolesTakesAModelKeyFromACommand(t *testing.T) {
 	const command = "cat /etc/model-key"
 	for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {

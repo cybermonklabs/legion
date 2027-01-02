@@ -295,10 +295,7 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		if frame.Agent, err = s.agentOrder(claude); err != nil {
 			return shimwire.LauncherStart{}, err
 		}
-		frame.Env = s.env
-		if spec.Role != claim.RoleController {
-			frame.Env = append(frame.Env, shimwire.WarmCodegraphEnv+"=1")
-		}
+		frame.Env = append(s.env, shimwire.WarmCodegraphEnv+"=1")
 		return s.finished(frame)
 	}
 	frame.Env = append(s.env, transport.CAFileEnv+"="+in.StreamCAFile)
@@ -369,9 +366,9 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 		return spec, fmt.Errorf("the broker key directory %q is not a clean absolute path", in.AgentSecretsKeyDir)
 	case spec.AgentProgram != "" && runtime.Of(spec.Backend) != runtime.BackendClaude:
 		return spec, fmt.Errorf("its agent program %q runs Claude Code behind its adapter, and its backend is %q", spec.AgentProgram, spec.Backend)
-	case spec.AgentProgram != "" && !claim.ByCommand(spec.Role) && spec.Role != claim.RoleController:
-		return spec, fmt.Errorf("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s, and the %s's",
-			spec.Role, runtime.JoinRoles(claim.RolesByCommand), claim.RoleController)
+	case spec.AgentProgram != "" && !claim.ByCommand(spec.Role):
+		return spec, fmt.Errorf("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s",
+			spec.Role, runtime.JoinRoles(claim.RolesByCommand))
 	}
 	if err := transport.ValidateAddress(in.Connect); err != nil {
 		return spec, fmt.Errorf("its worker stream %q is not one the worker shim dials: %w", in.Connect, err)
@@ -653,10 +650,6 @@ func (s *start) codexArgv() ([]string, error) {
 func (s *start) agentOrder(c claudeStart) (*shimwire.LauncherAgentOrder, error) {
 	spec := s.spec
 	directory := s.in.Workspace
-	if spec.Role == claim.RoleController {
-		// The controller has no workspace of its own: it runs where its actor's adoption puts it, the tree root.
-		directory = rolestart.TreeRoot
-	}
 	if task := spec.TaskWorktree; task != nil {
 		dir, err := workspace.TaskDir(s.in.Workspace, task.Name)
 		if err != nil {

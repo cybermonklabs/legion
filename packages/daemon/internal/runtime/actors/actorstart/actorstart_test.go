@@ -290,41 +290,6 @@ func TestAnActorsAgentProgramStartsAsAPodsDoes(t *testing.T) {
 	}
 }
 
-// The controller's agent program starts in its actor as an issue role's does, with no task, in the tree root that
-// the actor's adoption gives the controller, and with no CodeGraph index to warm there. Its launcher then runs the
-// program, so it can close and open the controller's turn admission for a quiet suspend. An issue role whose text
-// names no command stays refused.
-//
-// Control (run first): the start refuses the controller's program, or orders it in no directory, and the case fails.
-func TestTheControllersAgentProgramStartsInTheTreeRootWithNoTask(t *testing.T) {
-	t.Parallel()
-	spec := controllerSpec(t)
-	spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
-	frame, err := actorstart.Frame(input(t, spec))
-	if err != nil {
-		t.Fatalf("Frame of the controller's program = %v, want its start", err)
-	}
-	switch order := frame.Agent; {
-	case order == nil:
-		t.Fatal("the controller's program has no agent order")
-	case order.Directory != rolestart.TreeRoot || order.Issue != "" || order.Role != string(claim.RoleController):
-		t.Errorf("the order runs the %s of issue %q in %q, want the controller with no issue in %s", order.Role, order.Issue,
-			order.Directory, rolestart.TreeRoot)
-	}
-	if err := frame.Validate(); err != nil {
-		t.Errorf("the controller's start is not one a launcher takes: %v", err)
-	}
-	if hasVariable(frame.Env, shimwire.WarmCodegraphEnv) {
-		t.Errorf("the start names %s=%s: the tree root holds no workspace to index", shimwire.WarmCodegraphEnv,
-			shimwire.EnvValue(frame.Env, shimwire.WarmCodegraphEnv))
-	}
-	architect := issueSpec(t, claim.RoleArchitect, runtime.BackendClaude)
-	architect.AgentProgram = shimwire.AgentProgramClaudeCode
-	if _, err := actorstart.Frame(input(t, architect)); err == nil || !strings.Contains(err.Error(), "reads no task of its own") {
-		t.Errorf("Frame of the architect's program = %v, want it refused", err)
-	}
-}
-
 // Every Oh My Pi role in an actor, the controller too, gets Oh My Pi's worker settings as its first
 // overlay, before the operator's and the role's own, so that those files win over them; and, where
 // the actor's launcher writes nested files, the rules of package omprules as an extension. A Claude
