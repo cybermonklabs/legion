@@ -61,12 +61,15 @@ interface HtmlReading {
 
 const htmlReadings = new WeakMap<MarkdownNode, HtmlReading>();
 
-const commentOnOneLine = /^<!--.*-->.*$/;
 const endedComment: HtmlReading = {
   interruptsWords: true,
   endsTable: true,
   leavesOpen: "nothing",
 };
+
+function commentOnOneLine(html: string): boolean {
+  return html.startsWith("<!--") && html.includes("-->", 4) && !/[\r\n]/.test(html);
+}
 
 function readBlocks(markdown: string) {
   return fromMarkdown(markdown, { extensions: [strictHtmlFlowSyntax] }).children;
@@ -93,7 +96,7 @@ function readHtml(block: MarkdownNode): HtmlReading | undefined {
   const html = inlines
     .map(({ type, value }) => (type === "break" ? "\\\n" : String(value ?? "w")))
     .join("");
-  const reading = commentOnOneLine.test(html) ? endedComment : askReader(html);
+  const reading = commentOnOneLine(html) ? endedComment : askReader(html);
   htmlReadings.set(block, reading);
   return reading;
 }
