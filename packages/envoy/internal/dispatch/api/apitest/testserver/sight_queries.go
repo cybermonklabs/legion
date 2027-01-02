@@ -309,6 +309,8 @@ func (f *SightFixture) optionNeeds(option string, of apitest.ProjectFixture) []s
 	switch option {
 	case "person=in", "person=none":
 		return []string{"order=activity"}
+	case "include=text,blocks,task_identities":
+		return []string{"version=1"}
 	case "comparisons=none":
 		return []string{"results=standing"}
 	case "include_issue_open=1":

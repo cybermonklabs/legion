@@ -101,6 +101,21 @@ func newPubSub(t testing.TB, hook Hook, maxStreams uint32, interceptors ...grpc.
 	return f
 }
 
+// PubSubAckCount returns the emulator's completed acknowledgments for a delivery.
+func (f *Fixture) PubSubAckCount(t testing.TB, deliveryID string) int {
+	t.Helper()
+	if f.pubsub == nil {
+		t.Fatal("PubSubAckCount requires a Pub/Sub fixture")
+	}
+	count := 0
+	for _, message := range f.pubsub.Messages() {
+		if message.Attributes["id"] == deliveryID {
+			count += message.Acks
+		}
+	}
+	return count
+}
+
 // RequirePubSubSubscriptionCreationDenied checks that a client cannot create a subscription on a provisioned topic.
 func (f *Fixture) RequirePubSubSubscriptionCreationDenied(t testing.TB, ctx context.Context, topic string) {
 	t.Helper()

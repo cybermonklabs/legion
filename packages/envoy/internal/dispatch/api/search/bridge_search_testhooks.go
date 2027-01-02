@@ -32,9 +32,15 @@ const SearchIndexStepBusyLineForTest = searchIndexStepBusyLine
 
 const SearchIndexStepCutLineForTest = searchIndexStepCutLine
 
+const SearchIndexStepEndedLineForTest = searchIndexStepEndedLine
+
 const SearchIndexStepFailedLineForTest = searchIndexStepFailedLine
 
+const SearchIndexStepGaveWayLineForTest = searchIndexStepGaveWayLine
+
 const SearchIndexStepLineForTest = searchIndexStepLine
+
+const SearchIndexStepLookLineForTest = searchIndexStepLookLine
 
 const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 
@@ -118,11 +124,7 @@ type SearchOpenedHitForTest = searchOpenedHit
 
 type SearchPipelineInputsForTest = searchPipelineInputs
 
-var SearchPipelineVersionForTest = SearchPipelineVersion
-
 const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
-
-var SweepSearchRecordsForTest = SweepSearchRecords
 
 const SearchDegradedMetricForTest = searchDegradedMetric
 
@@ -130,16 +132,8 @@ var VersionWordsLoopForTest = versionWordsLoop
 
 type SearchRecordReadForTest = searchRecordRead
 
-var (
-	RegisterSearchDegradedForTest = RegisterSearchDegraded
-
-	SearchPipelineInputsOfForTest = SearchPipelineInputsOf
-)
-
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-const SearchTermModeFullForTest = SearchTermModeFull
 
 const SearchTermModeStepForTest = searchTermModeStep
 
@@ -152,3 +146,5 @@ const SearchTermModeStepForTest = searchTermModeStep
 var RunSearchCountsOnForTest = runSearchCountsOn
 
 var RunKeyFillOnForTest = runKeyFillOn
+
+var SearchRecordSeenSQLForTest = searchRecordSeenSQL
