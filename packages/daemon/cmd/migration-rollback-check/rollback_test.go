@@ -2448,6 +2448,15 @@ func goSubtestNames(t *testing.T, raw ...string) []string {
 	return names
 }
 
+func catalogOf(entries ...string) []column {
+	var catalog []column
+	for _, entry := range entries {
+		table, name, _ := strings.Cut(entry, ".")
+		catalog = append(catalog, column{relation: relation{schema: "public", table: table}, name: name})
+	}
+	return catalog
+}
+
 // TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun runs replaySchemas over the replayStandIn
 // test binary. On the candidate-migrated schema the replay leaves out each subtest that names, as
 // <table>.<column>, a column that the candidate migrations add, when no subtest of that name ran on the
@@ -2468,10 +2477,14 @@ func goSubtestNames(t *testing.T, raw ...string) []string {
 // It runs each subtest whose name is a left-out name followed by a number, whether go test or t.Run
 // gave it that number, when no column the candidate adds has that numbered name, and the subtest for a
 // column whose name holds /, for which the replay makes no skip of its own. It runs the subtest of a
-// column that a migration adds if not exists when the untouched test template already has that column,
-// or, for CREATE TABLE IF NOT EXISTS, a relation of that column's table's name, also an index or
-// another relation with no column, and refuses as UNKNOWN when the untouched run read the columns of
-// no template. Each expected subtest name comes from go test. It runs no old catalog assertion.
+// column that a migration adds if not exists when the untouched test template already has that column
+// in the same schema and table, or, for CREATE TABLE IF NOT EXISTS, a relation of that table's schema
+// and name, also an index or another relation with no column. It leaves that subtest out when only
+// another schema has the table, or when the table's name is a relation's name, a dot and more, and it
+// leaves out a column whose name ends in a dot when a relation's name is the column's table's name, a
+// dot and the column's name without that dot. It refuses as UNKNOWN when the untouched run read the
+// columns of no template. Each expected subtest name comes from go test. It runs no old catalog
+// assertion.
 func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	t.Parallel()
 	module := t.TempDir()
@@ -2507,7 +2520,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	for _, tc := range []struct {
 		name                         string
 		untouched, migrated, refused []string
-		catalog                      []string
+		catalog                      []column
 		lines                        []string
 		migration                    string
 		added                        []string
@@ -2530,13 +2543,13 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 			untouched: fields("claims.deaths"), migrated: fields("claims.deaths"), refused: fields("claims.deaths"), added: []string{"claims.deaths"},
 			wantFailed: []int{0}},
 		{name: "a column that a migration adds if not exists, which the untouched schema already has, whose subtest runs on the candidate-migrated schema alone",
-			untouched: fields("claims.deaths"), catalog: fields("claims.deaths claims.tree_left"), migrated: fields("claims.deaths claims.tree_left"),
+			untouched: fields("claims.deaths"), catalog: catalogOf("claims.deaths", "claims.tree_left"), migrated: fields("claims.deaths claims.tree_left"),
 			migration: ifNotExists, wantUnknown: []int{1}},
 		{name: "a column that a migration adds if not exists, which the untouched schema lacks",
 			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.tree_left"),
 			migration: ifNotExists, wantNotRun: []string{"claims.tree_left"}},
 		{name: "a column of a CREATE TABLE IF NOT EXISTS of a table the untouched schema has, whose subtest runs on the candidate-migrated schema alone, beside a column that ADD COLUMN IF NOT EXISTS adds",
-			untouched: fields("claims.deaths"), catalog: fields("claims. claims.deaths pending_task_deliveries. pending_task_deliveries.claim_token"),
+			untouched: fields("claims.deaths"), catalog: catalogOf("claims.", "claims.deaths", "pending_task_deliveries.", "pending_task_deliveries.claim_token"),
 			migrated:    fields("claims.deaths pending_task_deliveries.probe_ine_ghost pending_task_deliveries.probe_ine_new"),
 			migration:   "create table if not exists pending_task_deliveries (claim_token text primary key, probe_ine_ghost integer);\nalter table pending_task_deliveries add column if not exists probe_ine_new integer;",
 			wantUnknown: []int{1}, wantNotRun: []string{"pending_task_deliveries.probe_ine_new"}},
@@ -2544,10 +2557,19 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 			untouched: fields("claims.deaths"), migrated: fields("claims.deaths goal_notes.due_at"),
 			migration: "create table if not exists goal_notes (id bigint primary key, due_at integer);", wantNotRun: []string{"goal_notes.due_at", "goal_notes.id"}},
 		{name: "a column of a CREATE TABLE IF NOT EXISTS whose table's name is an index of the untouched schema, whose subtest runs on the candidate-migrated schema alone",
-			untouched: fields("claims.deaths"), catalog: fields("claims. claims.deaths claims_tree."), migrated: fields("claims.deaths claims_tree.probe"),
+			untouched: fields("claims.deaths"), catalog: catalogOf("claims.", "claims.deaths", "claims_tree."), migrated: fields("claims.deaths claims_tree.probe"),
 			migration: "create table if not exists claims_tree (probe integer);", wantUnknown: []int{1}},
+		{name: "a column of a CREATE TABLE IF NOT EXISTS of a new table whose name is a table's name, a dot and more",
+			untouched: fields("claims.deaths"), catalog: catalogOf("claims.", "claims.deaths"), migrated: fields("claims.deaths claims.tree.probe"),
+			migration: "create table if not exists \"claims.tree\" (probe integer);", wantNotRun: []string{"claims.tree.probe"}},
+		{name: "a column whose name ends in a dot that ADD COLUMN adds, when an index's name is its table's name, a dot and the rest of its name",
+			untouched: fields("claims.deaths"), catalog: append(catalogOf("claims.", "claims.deaths"), column{relation: relation{schema: "public", table: "claims.tree"}}), migrated: fields("claims.deaths claims.tree."),
+			migration: "alter table claims add column \"tree.\" integer;", wantNotRun: []string{"claims.tree."}},
+		{name: "a column of a CREATE TABLE IF NOT EXISTS of a table that only another schema has",
+			untouched: fields("claims.deaths"), catalog: append(catalogOf("claims.", "claims.deaths"), column{relation: relation{schema: "other", table: "goal_notes"}}, column{relation: relation{schema: "other", table: "goal_notes"}, name: "due_at"}),
+			migrated: fields("claims.deaths goal_notes.due_at"), migration: "create table if not exists goal_notes (due_at integer);", wantNotRun: []string{"goal_notes.due_at"}},
 		{name: "a column the candidate adds when the untouched run read no template's columns",
-			untouched: fields("claims.deaths"), catalog: []string{}, migrated: fields("claims.deaths claims.tree_left"),
+			untouched: fields("claims.deaths"), catalog: []column{}, migrated: fields("claims.deaths claims.tree_left"),
 			added: []string{"claims.tree_left"}, wantRefused: []string{noCatalog}, wantNotRun: []string{"claims.tree_left"}},
 		{name: "no column the candidate adds", untouched: fields("claims.deaths"), migrated: fields("claims.deaths")},
 		{name: "subtests whose names extend or resemble a column the candidate adds",
@@ -2626,12 +2648,13 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				files := map[string][]string{"columns.untouched": nil, "columns.candidate-migrated": nil, "refused.untouched": nil, "refused.candidate-migrated": nil, "catalog.untouched": nil, "lines.untouched": nil}
+				files := map[string][]string{"columns.untouched": nil, "columns.candidate-migrated": nil, "refused.untouched": nil, "refused.candidate-migrated": nil, "lines.untouched": nil}
+				var catalog []column
 				if filepath.Base(pkg) == "store" {
 					files["columns.untouched"], files["columns.candidate-migrated"], files["refused.candidate-migrated"] = tc.untouched, tc.migrated, tc.refused
-					files["catalog.untouched"], files["lines.untouched"] = tc.catalog, tc.lines
+					files["lines.untouched"], catalog = tc.lines, tc.catalog
 					if tc.catalog == nil {
-						files["catalog.untouched"] = tc.untouched
+						catalog = catalogOf(tc.untouched...)
 					}
 				}
 				for name, columns := range files {
@@ -2643,12 +2666,19 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				var catalogFile strings.Builder
+				for _, entry := range catalog {
+					fmt.Fprintln(&catalogFile, replayCatalogLine(entry))
+				}
+				if err := os.WriteFile(filepath.Join(dir, "catalog.untouched"), []byte(catalogFile.String()), 0o600); err != nil {
+					t.Fatal(err)
+				}
 				if err := testexec.WriteFile(filepath.Join(buildDir, filepath.Base(pkg)+".test"), binary, 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
 			var out strings.Builder
-			added, ifTableNew := tc.added, []string(nil)
+			added, ifTableNew := catalogOf(tc.added...), []column(nil)
 			if tc.migration != "" {
 				added, ifTableNew = addedColumns(tc.migration)
 			}
@@ -2754,24 +2784,28 @@ func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T)
 	}
 }
 
-// TestAddedColumnsNamesEachTableColumnANewMigrationAdds reads the columns that a migration adds, as
-// the names that an old test gives its subtests: <table>.<column>, whatever schema the statement names.
-// It gives the columns of a CREATE TABLE IF NOT EXISTS apart.
+// TestAddedColumnsNamesEachTableColumnANewMigrationAdds reads the columns that a migration adds, each
+// with its table and the schema that the statement names, public when it names none. It gives the
+// columns of a CREATE TABLE IF NOT EXISTS apart.
 func TestAddedColumnsNamesEachTableColumnANewMigrationAdds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, sql string
-		want      []string
+		want      []column
 	}{
 		{"#19287's migration, two columns in one statement",
 			"alter table claims\n  add column architect_exit_streak integer not null default 0,\n  add column architect_exit_step text not null default '';\n",
-			[]string{"claims.architect_exit_streak", "claims.architect_exit_step"}},
+			catalogOf("claims.architect_exit_streak", "claims.architect_exit_step")},
 		{"two statements", "alter table claims add column operator_tree boolean;\nalter table claims add column tree_left boolean;\n",
-			[]string{"claims.operator_tree", "claims.tree_left"}},
+			catalogOf("claims.operator_tree", "claims.tree_left")},
 		{"a schema-qualified table and IF NOT EXISTS", "alter table if exists public.claims add column if not exists tree_left boolean;",
-			[]string{"claims.tree_left"}},
+			catalogOf("claims.tree_left")},
+		{"a table of another schema", "alter table other.claims add column tree_left boolean;",
+			[]column{{relation: relation{schema: "other", table: "claims"}, name: "tree_left"}}},
+		{"a table whose name holds a dot and a column whose name ends in one", "alter table \"claims.tree\" add column \"left.\" boolean;",
+			[]column{{relation: relation{schema: "public", table: "claims.tree"}, name: "left."}}},
 		{"a new table's columns and not its constraints", "create table public.goal_notes (id bigint primary key, body text not null, unique (id, body));",
-			[]string{"goal_notes.id", "goal_notes.body"}},
+			catalogOf("goal_notes.id", "goal_notes.body")},
 		{"an attribute of a composite type", "alter type claim_state add attribute reason text;", nil},
 		{"statements that add no column",
 			"alter table claims drop column deaths;\nalter table claims rename column step to stage;\nalter table claims alter column deaths set default 0;\ncreate index claims_deaths on claims (deaths);\n",
@@ -2779,12 +2813,12 @@ func TestAddedColumnsNamesEachTableColumnANewMigrationAdds(t *testing.T) {
 		{"SQL the parser refuses", "alter table claims add column (;", nil},
 	} {
 		if got, _ := addedColumns(tc.sql); !slices.Equal(got, tc.want) {
-			t.Errorf("%s: addedColumns = %q, want %q", tc.name, got, tc.want)
+			t.Errorf("%s: addedColumns = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 	sql := "create table if not exists public.goal_notes (id bigint primary key, body text not null);\ncreate table runs (id bigint);\nalter table goal_notes add column if not exists note text;\n"
-	if columns, ifTableNew := addedColumns(sql); !slices.Equal(columns, []string{"runs.id", "goal_notes.note"}) || !slices.Equal(ifTableNew, []string{"goal_notes.id", "goal_notes.body"}) {
-		t.Errorf("addedColumns(%q) = %q, %q, want [runs.id goal_notes.note], [goal_notes.id goal_notes.body]", sql, columns, ifTableNew)
+	if columns, ifTableNew := addedColumns(sql); !slices.Equal(columns, catalogOf("runs.id", "goal_notes.note")) || !slices.Equal(ifTableNew, catalogOf("goal_notes.id", "goal_notes.body")) {
+		t.Errorf("addedColumns(%q) = %v, %v, want [public.runs.id public.goal_notes.note], [public.goal_notes.id public.goal_notes.body]", sql, columns, ifTableNew)
 	}
 }
 
@@ -2836,25 +2870,29 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 }
 
 // TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames reads the file that the applier
-// appends the columns and relations of each untouched test template to. Each line must be one
-// <table>.<column> or <relation>., quoted as a Go string; a quoted name with no '.', any other
-// content, a last line without its newline, or a missing file stops the replay.
+// appends the columns and relations of each untouched test template to. Each line must be a schema and
+// a relation, or a schema, a table and a column, each quoted as a Go string and split by one space; any
+// other content, an empty name, a last line without its newline, or a missing file stops the replay.
 func TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	for _, tc := range []struct {
 		name, contents string
-		want           []string
+		want           []column
 		wantError      bool
 	}{
-		{name: "no column", contents: ""},
-		{name: "quoted columns", contents: "\"claims.deaths\"\n\"claims.launch failures\"\n\"claims.line\\nbreak\"\n\"claims.deaths\"\n",
-			want: []string{"claims.deaths", "claims.launch failures", "claims.line\nbreak"}},
-		{name: "a column without its newline", contents: "\"claims.deaths\"\n\"claims.tree_left\"", wantError: true},
-		{name: "a relation", contents: "\"claims_tree.\"\n", want: []string{"claims_tree."}},
-		{name: "a quoted name with no dot", contents: "\"claims.deaths\"\n\"claims_tree\"\n", wantError: true},
-		{name: "a column that is not quoted", contents: "\"claims.deaths\"\nclaims.tree_left\n", wantError: true},
-		{name: "a column in back quotes", contents: "`claims.tree_left`\n", wantError: true},
+		{name: "no entry", contents: ""},
+		{name: "quoted relations and columns", contents: "\"public\" \"claims\"\n\"public\" \"claims\" \"deaths\"\n\"public\" \"claims\" \"launch failures\"\n\"public\" \"claims\" \"line\\nbreak\"\n\"other\" \"claims.tree\"\n\"other\" \"claims.tree\" \"left.\"\n\"public\" \"claims\" \"deaths\"\n",
+			want: append(catalogOf("claims.", "claims.deaths", "claims.launch failures", "claims.line\nbreak"), column{relation: relation{schema: "other", table: "claims.tree"}}, column{relation: relation{schema: "other", table: "claims.tree"}, name: "left."})},
+		{name: "an entry without its newline", contents: "\"public\" \"claims\" \"deaths\"\n\"public\" \"claims\" \"tree_left\"", wantError: true},
+		{name: "one quoted name", contents: "\"public\" \"claims\"\n\"claims_tree\"\n", wantError: true},
+		{name: "four quoted names", contents: "\"public\" \"claims\" \"deaths\" \"more\"\n", wantError: true},
+		{name: "an empty quoted name", contents: "\"public\" \"claims\" \"\"\n", wantError: true},
+		{name: "two spaces between names", contents: "\"public\"  \"claims\"\n", wantError: true},
+		{name: "a space after the last name", contents: "\"public\" \"claims\" \n", wantError: true},
+		{name: "a name that is not quoted", contents: "\"public\" claims\n", wantError: true},
+		{name: "a name in back quotes", contents: "\"public\" `claims`\n", wantError: true},
+		{name: "a relation in one quoted string", contents: "\"claims_tree.\"\n", wantError: true},
 		{name: "an empty line", contents: "\n", wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2862,25 +2900,27 @@ func TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames(t *testing
 			if err := os.WriteFile(path, []byte(tc.contents), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			columns := map[string]bool{}
-			err := readReplayColumns(path, columns)
+			catalog := map[column]bool{}
+			err := readReplayColumns(path, catalog)
 			if tc.wantError {
 				if err == nil {
-					t.Errorf("readReplayColumns(%q) = nil with %v, want an error", tc.contents, columns)
+					t.Errorf("readReplayColumns(%q) = nil with %v, want an error", tc.contents, catalog)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := slices.Sorted(maps.Keys(columns))
-			want := slices.Sorted(slices.Values(tc.want))
-			if !slices.Equal(got, want) {
-				t.Errorf("columns = %q, want %q", got, want)
+			want := map[column]bool{}
+			for _, entry := range tc.want {
+				want[entry] = true
+			}
+			if !maps.Equal(catalog, want) {
+				t.Errorf("catalog = %v, want %v", catalog, want)
 			}
 		})
 	}
-	if err := readReplayColumns(filepath.Join(dir, "missing"), map[string]bool{}); err == nil {
+	if err := readReplayColumns(filepath.Join(dir, "missing"), map[column]bool{}); err == nil {
 		t.Error("readReplayColumns read a file that does not exist")
 	}
 }
@@ -2888,8 +2928,8 @@ func TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames(t *testing
 // TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation runs the checker's main() as a process with
 // --read-columns, as the template hook runs it, on a PostgreSQL database that holds a table with a
 // live and a dropped column, a table with no column, a table in another schema, a view, an index and
-// a sequence. The file gets each live column of each table as a quoted <table>.<column> line, each
-// relation of any kind as a quoted <relation>. line, and nothing else.
+// a sequence. The file gets each live column of each table as its quoted schema, table and column,
+// each relation of any kind as its quoted schema and name, and nothing else.
 func TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
@@ -2932,7 +2972,7 @@ func TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation(t *testing.T) {
 	}
 	got := strings.Split(strings.TrimSuffix(string(contents), "\n"), "\n")
 	slices.Sort(got)
-	want := []string{`"empty."`, `"kept."`, `"kept.id"`, `"kept.note"`, `"kept_ids."`, `"kept_mark."`, `"kept_note."`, `"kept_pkey."`, `"remote."`, `"remote.value"`}
+	want := []string{`"public" "empty"`, `"public" "kept"`, `"public" "kept" "id"`, `"public" "kept" "note"`, `"public" "kept_ids"`, `"public" "kept_mark"`, `"public" "kept_note"`, `"public" "kept_pkey"`, `"other" "remote"`, `"other" "remote" "value"`}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("migration-rollback-check --read-columns wrote %q, want %q", got, want)

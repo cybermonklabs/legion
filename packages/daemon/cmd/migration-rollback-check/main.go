@@ -126,7 +126,7 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	var loaded []migration
 	var targets []columnChange
 	var indexes []indexCheck
-	var added, ifTableNew []string
+	var added, ifTableNew []column
 	var problems []error
 	var accepted strings.Builder
 	var lasting string
