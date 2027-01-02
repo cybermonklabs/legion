@@ -400,41 +400,65 @@ func checkRestartedOverlappingTaskCopy(t *testing.T, processes runtime.Runtime, 
 		Repository: repo, DefaultBranch: "main", TaskWorktree: &runtime.TaskWorktree{Name: name, Revision: revision},
 		Prompt: runtime.PromptParts{RolePromptPaths: []string{filepath.Join(layout.Root, "overlap-prompt")}},
 	}
-	started := filepath.Join(layout.Root, string(token)+".started")
-	spawn := func() runtime.Locator {
+	startedPath := func() string { return filepath.Join(layout.Root, string(spec.Claim)+".started") }
+	spawn := func(dir, head, a, b string) runtime.Locator {
 		t.Helper()
 		loc, err := processes.Spawn(ctx, spec)
 		if err != nil {
 			t.Fatal(err)
 		}
 		testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "worker to read its recovered checkout", func() bool {
-			data, _ := os.ReadFile(started)
+			data, _ := os.ReadFile(startedPath())
 			return strings.Count(string(data), "\n") == 4
 		})
-		got, err := os.ReadFile(started)
-		want := strings.Join([]string{copy.Dir, parent, "unrecorded tracked file", "unrecorded added file", ""}, "\n")
+		got, err := os.ReadFile(startedPath())
+		want := strings.Join([]string{dir, head, a, b, ""}, "\n")
 		if err != nil || string(got) != want {
 			t.Errorf("generation %d in pane %s read %q (%v), want %q", spec.Generation, loc.Tmux.Pane, got, err, want)
 		}
 		t.Logf("generation %d process %s read %q", spec.Generation, loc.Incarnation, got)
 		return loc
 	}
-	first := spawn()
+	first := spawn(copy.Dir, parent, "unrecorded tracked file", "unrecorded added file")
 	if got := reopen(); got.Dir != copy.Dir {
 		t.Fatalf("reopen moved %q to %q", copy.Dir, got.Dir)
 	}
 	if err := processes.Stop(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(started); err != nil {
+	if err := os.Remove(startedPath()); err != nil {
 		t.Fatal(err)
 	}
+	const newContents = "only in the new assignment"
+	next := layout.Push(layout.Commit("main", map[string]string{"a.txt": newContents + "\n"}, "new assignment"), "overlap-assignment")
+	layout.Do(layout.Clone, "git", "fetch", "--quiet", "origin")
+	if next == revision || next == parent {
+		t.Fatal("the later assignment did not name a different Git commit")
+	}
 	spec.Generation++
-	second := spawn()
+	spec.TaskWorktree.Revision = next
+	second := spawn(copy.Dir, parent, "unrecorded tracked file", "unrecorded added file")
 	if second.Incarnation == first.Incarnation {
 		t.Fatal("the restarted worker reused the first process")
 	}
 	if err := processes.Stop(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	spec.Claim, err = claim.AgentToken(project, custodyTestIssue, agent+"-fresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Generation = 1
+	spec.TaskWorktree.Name = workspace.NativeTaskWorktree(custodyTestIssue, custodyTestIssue+"/"+agent+"-fresh")
+	freshCopy, err := workspace.TaskLocation(issue, spec.TaskWorktree.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freshCopy.Dir == copy.Dir {
+		t.Fatal("the named fresh control reused the existing worktree")
+	}
+	fresh := spawn(freshCopy.Dir, next, newContents, "<absent>")
+	if err := processes.Stop(ctx, fresh); err != nil {
 		t.Fatal(err)
 	}
 }

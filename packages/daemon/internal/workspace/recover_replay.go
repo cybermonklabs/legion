@@ -160,53 +160,66 @@ func replayDisplacements(root *os.Root, replay string) ([]fs.DirEntry, error) {
 	return entries, errors.Join(err, dir.Close())
 }
 
-func replayArchiveNeedsNotice(root *os.Root, replay string, includeUnchanged bool) (bool, error) {
+type replayArchiveState uint8
+
+const (
+	archiveEmpty replayArchiveState = iota
+	archiveUnchanged
+	archiveDifferent
+	archiveUnverified
+)
+
+func inspectReplayArchive(root *os.Root, replay string) (replayArchiveState, error) {
 	entries, err := replayDisplacements(root, replay)
 	if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
-		return true, nil
+		return archiveUnverified, nil
 	}
-	if err != nil || len(entries) == 0 {
-		return false, err
+	if err != nil {
+		return archiveUnverified, err
 	}
-	if includeUnchanged {
-		return true, nil
+	if len(entries) == 0 {
+		return archiveEmpty, nil
 	}
 	staged, err := readStagedReplay(root, replay)
 	if err != nil || !staged.Atomic {
-		return true, nil
+		return archiveUnverified, nil
 	}
 	for _, entry := range entries {
 		index, err := strconv.Atoi(entry.Name())
 		if err != nil || index < 0 || index >= len(staged.Files) || strconv.Itoa(index) != entry.Name() {
-			return true, nil
+			return archiveUnverified, nil
 		}
 		file := staged.Files[index]
 		archived := filepath.Join(replay, "removed", entry.Name())
 		if entry.IsDir() && !file.Remove && replayIsDir(file.Preimage) {
 			child, err := openReplayDirectory(filepath.Join(root.Name(), archived))
 			if err != nil {
-				return false, err
+				return archiveUnverified, err
 			}
 			names, err := child.Readdirnames(1)
 			if err != nil && !errors.Is(err, io.EOF) {
-				return false, errors.Join(err, child.Close())
+				return archiveUnverified, errors.Join(err, child.Close())
 			}
 			if err := child.Close(); err != nil {
-				return false, err
+				return archiveUnverified, err
 			}
 			if len(names) == 0 {
 				continue
 			}
+			return archiveDifferent, nil
 		}
 		if entry.IsDir() || file.MovedPreimage == "" || entry.Type().IsRegular() && file.Digest == "" {
-			return true, nil
+			return archiveUnverified, nil
 		}
 		matches, err := replayMovedPreimageMatches(root, archived, file)
-		if err != nil || !matches {
-			return true, err
+		if err != nil {
+			return archiveUnverified, err
+		}
+		if !matches {
+			return archiveDifferent, nil
 		}
 	}
-	return false, nil
+	return archiveUnchanged, nil
 }
 
 func (copy staleWorkspace) replayPaths(before, kept string, paths []string) ([]string, error) {

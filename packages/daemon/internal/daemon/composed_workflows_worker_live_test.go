@@ -103,6 +103,7 @@ type composedWorkerReportInput struct {
 type composedCheckoutEdit struct {
 	Path, Contents string
 	Commit         bool
+	PushBranch     string
 }
 
 type composedWorkerReviewInput struct {
@@ -134,6 +135,7 @@ type composedWorkerRuntime struct {
 	processes     map[composedProcessKey]*composedProcess
 	launches      []*composedLaunch
 	taskCopiesPod *tasksPod
+	openTaskCopy  func(runtime.SpawnSpec) string
 	podLaunch     sync.Mutex
 }
 
@@ -171,6 +173,8 @@ type composedChild struct {
 func newComposedWorkerRuntime(rt *fake.Runtime) *composedWorkerRuntime {
 	return &composedWorkerRuntime{Runtime: rt, processes: make(map[composedProcessKey]*composedProcess)}
 }
+
+func (r *composedWorkerRuntime) SupportsTaskWorktrees() bool { return r.openTaskCopy != nil }
 
 func composedProcessOf(loc runtime.Locator) composedProcessKey {
 	return composedProcessKey{claim: loc.Claim, runtime: string(loc.Runtime), incarnation: loc.Incarnation}
@@ -511,7 +515,9 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	}
 	command := exec.Command(binary, "-test.run=^TestComposedWorkflowWorkerProcess$")
 	command.Dir = role.home
-	if worktree {
+	if open := f.workerRuntimes[r].openTaskCopy; worktree && open != nil {
+		command.Dir = open(launch)
+	} else if worktree {
 		if launch.Repository.String() != composedSourceRepo {
 			f.t.Fatalf("launch %s/%s did not request the source repository: got %s",
 				bound.Task, bound.Attempt, launch.Repository)
@@ -655,12 +661,17 @@ func (f *composedOutside) report(w composedWorker, facts report.Facts, other ...
 
 func (w composedWorker) editCheckout(t *testing.T, path, contents string, commit bool) string {
 	t.Helper()
-	if err := w.input.Encode(composedWorkerReportInput{Edit: &composedCheckoutEdit{Path: path, Contents: contents, Commit: commit}}); err != nil {
+	return w.changeCheckout(t, composedCheckoutEdit{Path: path, Contents: contents, Commit: commit})
+}
+
+func (w composedWorker) changeCheckout(t *testing.T, edit composedCheckoutEdit) string {
+	t.Helper()
+	if err := w.input.Encode(composedWorkerReportInput{Edit: &edit}); err != nil {
 		t.Fatal(err)
 	}
 	head := w.read(t).Checkout
 	if head == "" {
-		t.Fatalf("worker %s did not report its checkout after editing %s", w.start.Session, path)
+		t.Fatalf("worker %s did not report its checkout after editing %s", w.start.Session, edit.Path)
 	}
 	return head
 }
@@ -827,6 +838,11 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 				return err
 			}
 			if _, err := git("-c", "user.name=Worker", "-c", "user.email=worker@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "Keep local work", "--", edit.Path); err != nil {
+				return err
+			}
+		}
+		if edit.PushBranch != "" {
+			if _, err := git("push", "--quiet", "origin", "HEAD:refs/heads/"+edit.PushBranch); err != nil {
 				return err
 			}
 		}

@@ -26,13 +26,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const returnLifecycleCheck = "return-proof"
@@ -52,6 +54,11 @@ type returnLifecycle struct {
 }
 
 func newReturnLifecycle(t *testing.T, name string, checks bool, noticeRecorder ...*noticeListener) *returnLifecycle {
+	t.Helper()
+	return newConfiguredReturnLifecycle(t, name, checks, nil, noticeRecorder...)
+}
+
+func newConfiguredReturnLifecycle(t *testing.T, name string, checks bool, configure func(*returnLifecycle), noticeRecorder ...*noticeListener) *returnLifecycle {
 	t.Helper()
 	github := new(swapPullGitHub)
 	f := newComposedOutsideWithGitHub(t, "return-"+name, github.serve)
@@ -74,6 +81,9 @@ The selected revision passes the independent test.
 	f.home.tune = func(o *overrides) {
 		tune(o)
 		o.bootSupervisor = r.supervisor.Store
+	}
+	if configure != nil {
+		configure(r)
 	}
 	f.workerRuntimes[f.home].ScriptPodRepository(f.home.architectToken(r.issue), composedSourceRepo)
 	f.home.boot()
@@ -555,8 +565,18 @@ func (r *returnLifecycle) waitForCorrectedPull(pull composedPull) {
 func (r *returnLifecycle) correctPull(pull composedPull, round int) composedPull {
 	t := r.t
 	t.Helper()
+	head := r.gitHome.Commit(t, pull.branch, map[string]string{"change.txt": fmt.Sprintf("Implementation correction %d\n", round)}, fmt.Sprintf("Correct round %d", round))
+	return r.observeCorrectedPull(pull, head)
+}
+
+func (r *returnLifecycle) observeCorrectedPull(pull composedPull, revision string) composedPull {
+	t := r.t
+	t.Helper()
 	previous := pull.head
-	pull.head = r.gitHome.Commit(t, pull.branch, map[string]string{"change.txt": fmt.Sprintf("Implementation correction %d\n", round)}, fmt.Sprintf("Correct round %d", round))
+	pull.head = revision
+	if head := r.gitHome.Head(t, pull.branch); head != revision {
+		t.Fatalf("the source branch %s has %s, want the observed correction %s", pull.branch, head, revision)
+	}
 	if commits, err := r.gitHome.PullCommits(previous, pull.head); err != nil || len(commits) != 1 || commits[0]["sha"] != pull.head {
 		t.Fatalf("the correction did not move the original branch %s by one commit: %s..%s, %+v (%v)", pull.branch, previous, pull.head, commits, err)
 	}
@@ -716,8 +736,44 @@ func testReturnFailedReview(t *testing.T) {
 	r.finish(r.starts, r.reports)
 }
 
+func provisionReturnTaskCopies(r *returnLifecycle) {
+	t := r.t
+	t.Helper()
+	issue, err := workspace.Location(r.home.cfg.StateDir, ghrepo.MustParse(composedSourceRepo), r.issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue.DefaultBranch = "main"
+	for _, parent := range []string{filepath.Dir(issue.Clone), filepath.Dir(issue.Dir)} {
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := fixturegit.Isolated(t, t.TempDir())
+	jj := fixturegit.CompiledJJ(t)
+	git.Run(filepath.Dir(issue.Clone), jj, "git", "clone", "--colocate", r.gitHome.Dir(), issue.Clone)
+	git.Run(issue.Clone, jj, "config", "set", "--repo", "git.abandon-unreachable-commits", "false")
+	git.Run(issue.Clone, jj, "workspace", "add", issue.Dir, "--name", filepath.Base(issue.Dir), "-r", "main", "--sparse-patterns", "empty")
+	git.Run(issue.Dir, jj, "sparse", "reset")
+	runner := workspace.NewRunnerIn(procgroup.NoReaper, git.Env, workspace.CommandTimeout,
+		map[string]string{"git": fixturegit.CompiledGit(t), "jj": jj})
+	r.workerRuntimes[r.home].openTaskCopy = func(spec runtime.SpawnSpec) string {
+		t.Helper()
+		if spec.TaskWorktree == nil || spec.Repository != issue.Repo || spec.Issue != r.issue {
+			t.Fatalf("the worker launch did not name its assigned worktree: %+v", spec.TaskWorktree)
+		}
+		git.Run(issue.Clone, "git", "fetch", "--quiet", "origin")
+		copy, err := workspace.ProvisionTaskAt(t.Context(), runner, issue, spec.TaskWorktree.Name, spec.TaskWorktree.Revision,
+			func(line string) { t.Log(line) }, nil, workspace.ReviewOrigin{})
+		if err != nil {
+			t.Fatalf("open the actual worktree of %s at %s: %v", spec.TaskWorktree.Name, spec.TaskWorktree.Revision, err)
+		}
+		return copy.Dir
+	}
+}
+
 func testReturnParallelCopyReplacement(t *testing.T) {
-	r := newReturnLifecycle(t, "parallel-copy-replacement", false)
+	r := newConfiguredReturnLifecycle(t, "parallel-copy-replacement", false, provisionReturnTaskCopies)
 	pullA := r.openPull()
 	pullB := r.openDeliveryPull(r.listener, r.issue, claim.TaskBranch(r.issue, "b"), "main")
 	if pullA.head == pullB.head {
@@ -785,7 +841,14 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 		Facts: report.Facts{Summary: "Request another revision of A only", Verdict: "fail", Commit: pullA.head, Body: `{}`}})
 	r.requireDecision(failure, "fail", 0)
 	returned := r.firstReturn("a", a, failure, 1)
-	nextPull := r.correctPull(pullA, 1)
+	const correctionFile, correction = "change.txt", "A addressed the review\n"
+	advanced := returned.changeCheckout(t, composedCheckoutEdit{
+		Path: correctionFile, Contents: correction, Commit: true, PushBranch: pullA.branch,
+	})
+	if dir := cwd(returned); dir != dirA || git.Run(dir, "git", "rev-parse", "HEAD") != advanced {
+		t.Fatalf("A did not advance its own checkout %s to %s before replacement: %s", dirA, advanced, dir)
+	}
+	nextPull := r.observeCorrectedPull(pullA, advanced)
 	const progressB, progressed = "other-work.txt", "B kept writing while A was replaced\n"
 	if got := b.editCheckout(t, progressB, progressed, false); got != localB {
 		t.Fatalf("B wrote at %s, want its unpublished %s", got, localB)
@@ -839,8 +902,11 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 		t.Fatalf("replacement placement names %s and its physical checkout has %s, want the changed assignment %s", got.Revision, replacement.start.Checkout, nextPull.head)
 	}
 	dirReplacement := cwd(replacement)
-	if dirReplacement == dirA || dirReplacement == dirB {
-		t.Fatalf("replacement launched in an existing worker's checkout %q", dirReplacement)
+	if dirReplacement != dirA || dirReplacement == dirB {
+		t.Fatalf("replacement must reopen A's copy %q, not B's %q or a new one: %q", dirA, dirB, dirReplacement)
+	}
+	if body, err := os.ReadFile(filepath.Join(dirReplacement, correctionFile)); err != nil || string(body) != correction {
+		t.Fatalf("A's replacement did not open the file written by its predecessor: %q (%v)", body, err)
 	}
 	replacementLoc := locator(replacement)
 	if live := m.View().Claim; live.Generation != replacement.start.Generation || live.Locator == nil ||

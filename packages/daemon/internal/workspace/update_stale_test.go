@@ -1543,6 +1543,21 @@ func TestReplayCleanupKeepsWritesThroughTheDisplacedFile(t *testing.T) {
 	if notices, err := RecoveryNotices(copy.ws.Dir, issue); err != nil || len(notices) != 0 {
 		t.Errorf("before the late write the ordinary replay reports %q (%v)", notices, err)
 	}
+	if notices, err := RecoveryPromptNotices(copy.ws.Dir, issue); err != nil || len(notices) != 1 ||
+		!strings.Contains(notices[0], filepath.Dir(archived)) || !strings.Contains(notices[0], "No difference was observed") {
+		t.Errorf("an unchanged archive needs a usable prompt path without a claim of changed contents: %q (%v)", notices, err)
+	}
+	extra := filepath.Join(filepath.Dir(archived), "unindexed")
+	if err := os.WriteFile(extra, []byte("unverifiable entry\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if notices, err := RecoveryNotices(copy.ws.Dir, issue); err != nil || len(notices) != 1 ||
+		!strings.Contains(notices[0], filepath.Dir(archived)) || !strings.Contains(notices[0], "could not verify") {
+		t.Errorf("an unverifiable archive needs a usable path without a claim of changed contents: %q (%v)", notices, err)
+	}
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
 	const late = "the editor wrote after cleanup through its open file\n"
 	if _, err := writer.WriteAt([]byte(late), 0); err != nil {
 		t.Fatal(err)
@@ -1556,7 +1571,8 @@ func TestReplayCleanupKeepsWritesThroughTheDisplacedFile(t *testing.T) {
 	if got, err := os.ReadFile(live); err != nil || string(got) != replayed {
 		t.Errorf("the live file after the write to the original = %q (%v), want %q", got, err, replayed)
 	}
-	if notices, err := RecoveryNotices(copy.ws.Dir, issue); err != nil || len(notices) != 1 || !strings.Contains(notices[0], filepath.Dir(archived)) {
+	if notices, err := RecoveryNotices(copy.ws.Dir, issue); err != nil || len(notices) != 1 ||
+		!strings.Contains(notices[0], filepath.Dir(archived)) || !strings.Contains(notices[0], "differs from the recorded contents") {
 		t.Errorf("the next role cannot locate the late write in %s: %q (%v)", archived, notices, err)
 	}
 }

@@ -789,7 +789,7 @@ func workspaceRecoveryNotice(dir, issue, commit string) string {
 	return fmt.Sprintf("%s: Jujutsu saved edits from working copy %s in commit %s. The edits are not on disk. Run `jj diff -r %s` in that copy to see them.", issue, dir, commit, commit)
 }
 
-// RecoveryNotices reports saved commits and archives with changes observed on disk.
+// RecoveryNotices reports saved commits and archives that differ or could not be verified.
 func RecoveryNotices(dir, issue string) ([]string, error) {
 	return recoveryNotices(dir, issue, false)
 }
@@ -832,15 +832,24 @@ func recoveryNotices(dir, issue string, includeUnchangedArchives bool) ([]string
 		if !strings.HasPrefix(replay+"\n", body) {
 			return notices, errors.Join(err, fmt.Errorf("the file archive record in %s disagrees with its journal name %s", dir, replay))
 		}
-		needed, readErr := replayArchiveNeedsNotice(root, filepath.Join(".jj", replay), includeUnchangedArchives)
-		if readErr != nil {
-			return notices, errors.Join(err, readErr)
-		}
-		if !needed {
+		state, readErr := inspectReplayArchive(root, filepath.Join(".jj", replay))
+		err = errors.Join(err, readErr)
+		var observation string
+		switch state {
+		case archiveEmpty:
 			continue
+		case archiveUnchanged:
+			if !includeUnchangedArchives {
+				continue
+			}
+			observation = "No difference was observed when the archive was checked; an editor can still write through an open file."
+		case archiveDifferent:
+			observation = "The archive differs from the recorded contents."
+		case archiveUnverified:
+			observation = "Workspace recovery could not verify the archive's contents."
 		}
 		journal := filepath.Join(jj.Name(), replay)
-		notices = append(notices, fmt.Sprintf("%s: Workspace recovery retained an archive at %q. Its presence does not mean a new write was found. See replay.json in the journal for the original paths.", issue, filepath.Join(journal, "removed")))
+		notices = append(notices, fmt.Sprintf("%s: Workspace recovery retained an archive at %q. %s See replay.json in the journal for the original paths.", issue, filepath.Join(journal, "removed"), observation))
 	}
 	return notices, err
 }
