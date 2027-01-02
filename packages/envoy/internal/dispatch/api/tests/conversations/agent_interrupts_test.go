@@ -1145,6 +1145,59 @@ func TestAStopThatTheSessionPerformedRecordsItsWithdrawalsHoweverLongItWaitsForA
 	})
 }
 
+// TestAStopWithAnUnknownResultIsSentOnceWhicheverWaitIsRefused: the session has been asked to stop and may have done it, so
+// the caller gets that answer and no "try again", and the same key gives it again without a second Stop.
+func TestAStopWithAnUnknownResultIsSentOnceWhicheverWaitIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		answer agentstream.Frame
+		err    error
+		cause  string
+	}{
+		"an answer that comes too late":  {nil, agentstream.ErrNoAnswer, "timeout"},
+		"an answer that nobody can read": {agentstream.Frame(`{}`), nil, "unreadable answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var sent []string
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: apitest.InterruptSource{
+				Source: agentstream.NewMemory(), Answer: func(_, _ context.Context, _, turn string) (agentstream.Frame, error) {
+					sent = append(sent, turn)
+					return row.answer, row.err
+				},
+			}})
+			var turn, key string
+			stop := func() *http.Request {
+				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turn}, "alice")
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return request
+			}
+			apitest.RefuseEachWait(t, handler, func(nth int) *http.Request {
+				turn, key = fmt.Sprintf("turn-%d", nth), uuid.NewString()
+				return stop()
+			}, func(what string, refused int, response *httptest.ResponseRecorder) {
+				if !slices.Contains(sent, turn) {
+					apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
+					return
+				}
+				if want := apicode.AgentNoAnswer; response.Code != want.Status() || !strings.Contains(response.Body.String(), want.Name()) {
+					t.Errorf("%s, after the session was asked: %d %s, want %d %s", what, response.Code, response.Body, want.Status(), want.Name())
+					return
+				}
+				expectStopCause(t, response, row.cause)
+				repeat := httptest.NewRecorder()
+				handler.ServeHTTP(repeat, stop())
+				if repeat.Code != response.Code || repeat.Body.String() != response.Body.String() {
+					t.Errorf("%s, sent again with its key: %d %s, want %d %s", what, repeat.Code, repeat.Body, response.Code, response.Body)
+				}
+				if asked := len(slices.DeleteFunc(slices.Clone(sent), func(one string) bool { return one != turn })); asked != 1 {
+					t.Errorf("%s: the session was asked to stop %d times, want once", what, asked)
+				}
+			})
+		})
+	}
+}
+
 // A Stop's press time is read from the database's clock, and here that read is held, as a slow
 // database would hold it. The session is still asked. An answer that withdraws nothing reaches the
 // caller while the read is held. An answer that withdraws a message waits for the read, which ends

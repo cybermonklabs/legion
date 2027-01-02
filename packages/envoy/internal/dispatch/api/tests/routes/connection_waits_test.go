@@ -108,8 +108,9 @@ func TestARefusalGoesOutBeforeItsKeyIsFreedThoughTheServerStops(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var rig *testserver.KeyedRig
+			var release func()
 			rig = boundedWritingRig(t, testserver.TestServerOptions{}, func(_ int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
-				storetest.HoldConnections(t, rig.Database.Pool, 0)
+				release = storetest.HoldConnections(t, rig.Database.Pool, 0)
 				if stops {
 					rig.Server.Detached.Stop()
 				}
@@ -125,6 +126,8 @@ func TestARefusalGoesOutBeforeItsKeyIsFreedThoughTheServerStops(t *testing.T) {
 				t.Fatalf("the refused write got no answer while the release of its key waits for a connection: %v", err)
 			}
 			apitest.RequireTryAgain(t, "the refused write", response, apicode.DatabaseBusy)
+			release()
+			apitest.AwaitFreedKeys(t, rig.Database, "the key of the refused write to be free")
 		})
 	}
 }
