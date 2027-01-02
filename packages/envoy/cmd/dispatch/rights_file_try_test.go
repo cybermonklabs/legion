@@ -1231,7 +1231,6 @@ const (
 20261230065220
 20261230073259
 20261230073300
-20261230080000
 20261230090303
 20261230094000
 20261230101500
@@ -1245,10 +1244,6 @@ const (
 20261230170058
 20261230170100
 20261230183000
-20261231114028
-20261231124500
-20261231191500
-20261231202300
 20261231234500`
 	fileRights  = `-- rights.sql, version 2: the access rights on functions that a restore without them lost, from the 41 migration files with such statements that January's copy (server 93d02b75b0ad) counts as applied, in their order.
 -- psql -X -U dispatch -d dispatch -f rights.sql   (without ON_ERROR_STOP: a function that is gone gives 42883 and is passed over)
