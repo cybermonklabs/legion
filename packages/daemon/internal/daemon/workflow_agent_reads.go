@@ -82,9 +82,12 @@ const totalsReplyBound = 250 * time.Millisecond
 
 var errTotalsReplyBound = errors.New("the read of an agent's calls had no answer within its reply bound")
 
-func replyBoundCuts(v supervise.ClaimView) bool {
-	return v.State == supervise.StateWorking && !v.Stopping && len(v.OwedStops) == 0 &&
-		v.PodReplacement.Operation == "" && !v.ProcessGone && v.ProcessEnded.Generation != v.Generation
+func replyBoundCuts(v supervise.ClaimView, pods runtime.PodEndIntent) bool {
+	if v.State != supervise.StateWorking || v.Stopping || len(v.OwedStops) > 0 || v.PodReplacement.Operation != "" ||
+		v.ProcessGone || v.ProcessEnded.Generation == v.Generation {
+		return false
+	}
+	return pods == nil || v.Locator == nil || v.Locator.Sandbox == nil || !pods.MeansToEndPod(v.Locator.Sandbox.PodUID)
 }
 
 func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
@@ -95,6 +98,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 	sup := r.supervisor
 	clock := w.readClock()
 	started := clock.Now()
+	pods, _ := sup.deps.Runtime.(runtime.PodEndIntent)
 	type launchRead struct {
 		token      claim.Token
 		generation uint64
@@ -138,7 +142,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 				launch.totals, launch.err = launch.conn.ModelTotals(bounded, func() context.Context {
 					reply, cancelReply := context.WithCancelCause(bounded)
 					replyBound := clock.AfterFunc(totalsReplyBound, func() {
-						if replyBoundCuts(launch.machine.View()) {
+						if replyBoundCuts(launch.machine.View(), pods) {
 							cancelReply(errTotalsReplyBound)
 						}
 					})

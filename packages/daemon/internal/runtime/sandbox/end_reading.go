@@ -207,6 +207,19 @@ func (r *Runtime) meanToEndStoredPodOf(s *sandbox, act string) bool {
 	return true
 }
 
+var _ runtime.PodEndIntent = (*Runtime)(nil)
+
+// MeansToEndPod reports whether the runtime recorded, and has not yet read, an act of the daemon's that ends the pod with this UID.
+func (r *Runtime) MeansToEndPod(uid string) bool {
+	if uid == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	intended, ok := r.intendedEnds[uid]
+	return ok && !intended.expired(r.now())
+}
+
 func (r *Runtime) takeIntendedEnd(uid string) (string, bool) {
 	intended, ok := r.intendedEnds[uid]
 	delete(r.intendedEnds, uid)

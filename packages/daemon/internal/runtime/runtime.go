@@ -263,6 +263,11 @@ type PaneUserHelloChecker interface {
 	CheckPaneUserHello(token claim.Token) error
 }
 
+// PodEndIntent is a runtime that records an act of the daemon's that ends a pod before the act.
+type PodEndIntent interface {
+	MeansToEndPod(uid string) bool
+}
+
 type LaunchConfirmer interface {
 	ConfirmLaunch(ctx context.Context, loc Locator) error
 }

@@ -778,20 +778,30 @@ func TestAReadStopsWaitingForAnAgentsAnswerAtItsReplyBound(t *testing.T) {
 func TestOnlyALiveAgentInATurnThatIsNotBeingStoppedHasItsReadCutAtTheReplyBound(t *testing.T) {
 	t.Parallel()
 	working := func(change func(*supervise.ClaimView)) supervise.ClaimView {
-		v := supervise.ClaimView{Claim: supervise.Claim{Token: totalsPlanner, Generation: 2, State: supervise.StateWorking}}
+		v := supervise.ClaimView{Claim: supervise.Claim{Token: totalsPlanner, Generation: 2, State: supervise.StateWorking,
+			Locator: &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: totalsPlanner, Incarnation: "4242:2",
+				Sandbox: &runtime.SandboxLocator{PodUID: "pod-1"}}}}
 		if change != nil {
 			change(&v)
 		}
 		return v
 	}
+	ending := endingPods{"pod-1": true}
 	for _, row := range []struct {
 		name string
 		view supervise.ClaimView
+		pods runtime.PodEndIntent
 		cuts bool
 	}{
 		{name: "in a turn", view: working(nil), cuts: true},
+		{name: "in a turn, with a runtime that ends no pod", view: working(nil), pods: endingPods{}, cuts: true},
+		{name: "in a turn, while another pod is ended", view: working(nil), pods: endingPods{"pod-2": true}, cuts: true},
+		{name: "in a turn in a tmux pane", view: working(func(v *supervise.ClaimView) {
+			v.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: totalsPlanner, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+		}), pods: ending, cuts: true},
 		{name: "compacting", view: working(func(v *supervise.ClaimView) { v.Compacting = true }), cuts: true},
 		{name: "an earlier process ended", view: working(func(v *supervise.ClaimView) { v.ProcessEnded = supervise.EndedProcess{Generation: 1} }), cuts: true},
+		{name: "its pod is being ended", view: working(nil), pods: ending},
 		{name: "its process is being stopped", view: working(func(v *supervise.ClaimView) { v.Stopping = true })},
 		{name: "a stop is owed", view: working(func(v *supervise.ClaimView) { v.OwedStops = []supervise.PauseStop{{Pause: 1}} })},
 		{name: "its pod is being replaced", view: working(func(v *supervise.ClaimView) {
@@ -803,11 +813,15 @@ func TestOnlyALiveAgentInATurnThatIsNotBeingStoppedHasItsReadCutAtTheReplyBound(
 		{name: "idle", view: working(func(v *supervise.ClaimView) { v.State = supervise.StateIdle })},
 		{name: "suspended", view: working(func(v *supervise.ClaimView) { v.State = supervise.StateSuspended })},
 	} {
-		if got := replyBoundCuts(row.view); got != row.cuts {
+		if got := replyBoundCuts(row.view, row.pods); got != row.cuts {
 			t.Errorf("an agent %s: the reply bound cuts its read %t, want %t", row.name, got, row.cuts)
 		}
 	}
 }
+
+type endingPods map[string]bool
+
+func (p endingPods) MeansToEndPod(uid string) bool { return p[uid] }
 
 const totalsPlanner = claim.Token("planner")
 
