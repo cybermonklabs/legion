@@ -493,17 +493,17 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		_, err = rig.Database.Pool.Exec(t.Context(), `
 			insert into request_keys (login, idempotency_key, request_digest, method, path)
 			select key_owner, request_key, request_digest, $2, $3
-			from workflow_run_report_refusals where request_key = $1
+			from workflow_run_report_answers where request_key = $1 and receipt_id is null
 		`, refusedKey, claimed.method, claimed.path)
-		if !issues.IsReportRefusalKeyForTest(err) {
+		if !issues.IsReportAnswerKeyForTest(err) {
 			t.Fatalf("the report-only trigger did not refuse a new ordinary claim for the kept key on %s %s: %v", claimed.method, claimed.path, err)
 		}
 		_, err = rig.Database.Pool.Exec(t.Context(), `
 			insert into request_keys (login, idempotency_key, request_digest, method, path)
 			select key_owner, request_key, request_digest, $2, $3
-			from workflow_run_report_acceptances where request_key = $1
+			from workflow_run_report_answers where request_key = $1 and receipt_id is not null
 		`, ordinaryKey, claimed.method, claimed.path)
-		if !issues.IsReportAcceptanceKeyForTest(err) {
+		if !issues.IsReportAnswerKeyForTest(err) {
 			t.Fatalf("the report-only trigger allowed a new ordinary claim for the accepted key on %s %s: %v", claimed.method, claimed.path, err)
 		}
 	}
@@ -1398,7 +1398,7 @@ func TestRunReportRejectsNewDecisionBlocksAndReplaysStoredSummary(t *testing.T) 
 	accepted := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept an ordinary summary", submit("Ready for review"), http.StatusOK))
 	// Model a receipt committed by a build that accepted an ask block in its summary. That build kept
 	// no acceptance, so a retry is answered from the receipt itself.
-	apitest.SeedExec(t, rig.Database, "forget the acceptance", `delete from workflow_run_report_acceptances where receipt_id = $1`, accepted.ID)
+	apitest.SeedExec(t, rig.Database, "forget the acceptance", `delete from workflow_run_report_answers where receipt_id = $1`, accepted.ID)
 	tag, err := rig.Database.Pool.Exec(t.Context(), `update workflow_run_reports set summary = $2 where id = $1`,
 		accepted.ID, apitest.TheDecisionBlock)
 	if err != nil || tag.RowsAffected() != 1 {

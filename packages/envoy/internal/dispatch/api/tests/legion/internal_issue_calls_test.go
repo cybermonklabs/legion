@@ -72,7 +72,7 @@ func (callers issueCallers) requireWrittenOnce(t *testing.T, what, first, other 
 	wrote := apitest.WantStatus(t, what, callers.tour.Serve(at(first)), http.StatusOK)
 	repeat := apitest.WantStatus(t, "the repeat of "+what+" at the other address", callers.tour.Serve(at(other)), http.StatusOK)
 	again := apitest.WantStatus(t, "the repeat of "+what, callers.tour.Serve(at(first)), http.StatusOK)
-	if stored, sent := withoutRecipients(t, repeat), withoutRecipients(t, wrote); stored != sent {
+	if stored, sent := apitest.WithoutRecipients(t, repeat), apitest.WithoutRecipients(t, wrote); stored != sent {
 		t.Errorf("the repeat of %s answered %s at %s, want what the write answered at %s: %s", what, stored, other, first, sent)
 	}
 	if repeat.Body.String() != again.Body.String() {
@@ -88,17 +88,6 @@ func callerOfALimitedMember(t *testing.T, tour *testserver.RouteTour, session, p
 	answer.Person, answer.Session, answer.Projects = person, session, listed
 	tour.BrokerSays(caller.Token, answer)
 	return caller
-}
-
-func withoutRecipients(t *testing.T, response *httptest.ResponseRecorder) string {
-	t.Helper()
-	fields := apitest.DecodeBody[map[string]any](t, response)
-	delete(fields, "write_recipients")
-	encoded, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatalf("encode the answer without its recipients: %v", err)
-	}
-	return string(encoded)
 }
 
 func missingIssueBeside(issue string) string { return core.LegionProjectOfForTest(issue) + "-9999" }
@@ -155,9 +144,6 @@ func TestTheLaunchIsConfirmedTheSameAtBothItsAddresses(t *testing.T) {
 	at := func(attempt string) string { return "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind }
 	absent := uuid.NewString()
 	callers.requireSame(t,
-		issueTarget{rig.Issue.Key, at(first), at(first), []addressedRequest{
-			{"the issue's daemon, and its repeat", http.StatusOK, "", confirm(callers.daemon, first, "session-one")},
-		}},
 		issueTarget{rig.Issue.Key, at(absent), at(absent), []addressedRequest{
 			{"the daemon, of a run that does not exist", http.StatusNotFound, apicode.RunReportMissing.Name(), confirm(callers.daemon, second, "session-two")},
 		}},
@@ -165,9 +151,9 @@ func TestTheLaunchIsConfirmedTheSameAtBothItsAddresses(t *testing.T) {
 			{"the daemon, of an issue that does not exist", http.StatusForbidden, apicode.ProjectScope.Name(), confirm(callers.daemon, second, "session-two")},
 		}},
 	)
-	requireSameAnswers(t, rig.Serve, "/api/internal/issues/"+rig.Issue.Key+at(second), "/api/v2/issues/"+rig.Issue.Key+at(second), []addressedRequest{
-		{"the launch at the internal address first", http.StatusOK, "", confirm(callers.daemon, second, "session-two")},
-	})
+	public, internal := "/api/v2/issues/"+rig.Issue.Key, "/api/internal/issues/"+rig.Issue.Key
+	callers.requireWrittenOnce(t, "the launch at the public address", public+at(first), internal+at(first), confirm(callers.daemon, first, "session-one"))
+	callers.requireWrittenOnce(t, "the launch at the internal address", internal+at(second), public+at(second), confirm(callers.daemon, second, "session-two"))
 }
 
 func TestTheMapOfAMissingIssueIsRefusedTheSameAtBothItsAddresses(t *testing.T) {
@@ -351,7 +337,7 @@ func TestAnAgentFailureIsRecordedTheSameAtBothItsAddresses(t *testing.T) {
 	for _, written := range []struct{ role, first, other string }{{"tester", public, internal}, {"reviewer", internal, public}} {
 		recorded := apitest.WantStatus(t, "the failure at "+written.first, tour.Serve(record(callers.daemon, written.role, "")(written.first)), http.StatusCreated)
 		held := apitest.WantStatus(t, "the same failure at "+written.other, tour.Serve(record(callers.daemon, written.role, "")(written.other)), http.StatusOK)
-		if stored, sent := withoutRecipients(t, held), withoutRecipients(t, recorded); stored != sent {
+		if stored, sent := apitest.WithoutRecipients(t, held), apitest.WithoutRecipients(t, recorded); stored != sent {
 			t.Errorf("the repeat at %s answered %s, want the event of the first write: %s", written.other, stored, sent)
 		}
 	}
@@ -573,7 +559,7 @@ func TestARepeatThatFindsItsReportRunningKeepsTheRefusalThatFollows(t *testing.T
 			readsItsKey := &apitest.HoldConversationStatement{Prefix: "\n\t\t\twith released as (\n\t\t\t\tdelete from request_keys"}
 			f := reportOn(t, testserver.NewTaskWorkflowRigTracing(t, readsItsKey))
 			submit, reports := f.unfoundedCorrection(t)
-			answered, release := f.serveHeld(t, "a_hold", "workflow_run_report_refusals", submit(order.first+reports))
+			answered, release := f.serveHeld(t, "a_hold", "workflow_run_report_answers", submit(order.first+reports))
 			var refused *httptest.ResponseRecorder
 			endTheFirst := func() {
 				release()

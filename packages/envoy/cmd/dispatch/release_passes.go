@@ -70,12 +70,6 @@ var releasePasses = [...]releasePass{
 		},
 	},
 	{
-		Name: readiness.PassWorkflowTaskAttemptKeysFill,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			return env.Database.FillWorkflowTaskAttemptKeys(ctx)
-		},
-	},
-	{
 		Name: readiness.PassPersonNodesFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			ended, err := readiness.PassEnded(ctx, env.Database.Pool, readiness.PassPersonNodesFill)

@@ -361,6 +361,25 @@ func TestIssueTimelineDatesRecordedTaskPass(t *testing.T) {
 		string(work.DoneAt) == "null" || !slices.Equal(work.DoneAt, work.Runs[0].EndedAt) {
 		t.Fatalf("want the task dated by its recorded pass, got done_at=%s, run=%+v", work.DoneAt, work.Runs[0])
 	}
+
+	ended := apitest.DatabaseClock(t, rig.Database).Add(-time.Hour)
+	for _, fields := range []map[string]any{
+		{"task": "work", "step": 1, "kind": "step", "role": "implementer", "generation": 1, "session": "session-widget-implementer", "started_at": ended.Add(-time.Hour)},
+		{"ended_at": ended, "result": "passed"},
+	} {
+		apitest.WantStatus(t, "write the step record of the run", rig.Call(t, http.MethodPut, "/steps/"+attempt, rig.Daemon, fields), http.StatusOK)
+	}
+	requireStepEnd := func() {
+		t.Helper()
+		work := timelineTaskByKey(t, timelineAnswer(t, rig.RouteTour, rig.Issue.Key, "alice"), "work")
+		if at := timelineCompletionClock(t, work); len(work.Runs) != 1 || !slices.Equal(work.DoneAt, work.Runs[0].EndedAt) || at == nil || !at.Equal(ended) {
+			t.Fatalf("the task is done at %s, want %s, the end that the step record gives its one run: %+v", work.DoneAt, ended, work.Runs)
+		}
+	}
+	requireStepEnd()
+	apitest.SeedExec(t, rig.Database, "leave the start of the attempt without an end", `update workflow_run_launches set ended_at = null where run_id = $1::uuid`, attempt)
+	apitest.SeedExec(t, rig.Database, "leave the report without the time of its acceptance", `update events set payload = payload - 'receipt' where type = $1`, report.Event)
+	requireStepEnd()
 }
 
 func TestIssueTimelineAttributesDocumentVersionsWithinTheRun(t *testing.T) {

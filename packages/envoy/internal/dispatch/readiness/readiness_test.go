@@ -43,10 +43,6 @@ var readinessCases = []struct {
 	{name: "moved post writers receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'moved-post-writers-copy'`, missing: "pass moved-post-writers-copy"},
 	{name: "moved post writers receipt absent and the row left open by the pass", change: noWriters + `; insert into key_fills (table_name) values ('moved_post_writers') on conflict (table_name) do update set done_at = null`},
 	{name: "workflow step order fill incomplete", change: `update workflow_step_fill set done = false`, missing: "pass workflow-step-order-fill"},
-	{name: "workflow task attempt keys fill incomplete", change: `update workflow_task_attempt_keys_fill set done = false`, missing: attemptKeysPass},
-	{name: "workflow task attempt keys insert trigger disabled", change: `alter table workflow_task_attempts disable trigger workflow_task_attempt_keys_insert`, missing: attemptKeysPass},
-	{name: "workflow task attempt keys update trigger origin only", change: `alter table workflow_task_attempts enable trigger workflow_task_attempt_keys_update`, missing: attemptKeysPass},
-	{name: "workflow task attempt keys delete trigger replica only", change: `alter table workflow_task_attempts enable replica trigger workflow_task_attempt_keys_delete`, missing: attemptKeysPass},
 	{name: "person nodes receipt absent", change: noNodes, missing: "pass person-nodes-fill"},
 	{name: "person nodes receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'person-nodes-fill'`, missing: "pass person-nodes-fill"},
 	{name: "parent status repair receipt absent", change: noRepair, missing: "pass parent-status-repair"},
@@ -162,9 +158,6 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 		}
 	}
 	if err := database.FillWorkflowStepOrder(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.FillWorkflowTaskAttemptKeys(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return database, build
