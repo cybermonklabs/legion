@@ -137,7 +137,8 @@ func TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff(t *testing.T) {
 		fake.Advance(searchkit.MeaningVectorPrewarmEveryForTest)
 	}
 	fake.AwaitArmedAt(t, "the prewarm's wait after its first pass", start.Add(3*searchkit.MeaningVectorPrewarmEveryForTest))
-	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), w.database.Pool, []string{"VFIL"})
+	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), w.database.Pool)
+	indexes = slices.DeleteFunc(indexes, func(index store.MeaningVectorIndex) bool { return index.Project != "VFIL" })
 	if err != nil || len(indexes) == 0 {
 		t.Fatalf("VFIL's graphs read %v (error %v), want its partition's graphs", indexes, err)
 	}
@@ -321,7 +322,7 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 	}
 	allRecorded := func(t *testing.T) bool {
 		t.Helper()
-		indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, nil)
+		indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -416,7 +417,7 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 
 	t.Run("a pass cut off inside a graph", func(t *testing.T) {
 		forget(t)
-		indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, nil)
+		indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool)
 		if err != nil || len(indexes) == 0 {
 			t.Fatalf("the graphs read %v (error %v)", indexes, err)
 		}

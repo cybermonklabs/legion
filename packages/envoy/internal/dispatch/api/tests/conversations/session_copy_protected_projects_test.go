@@ -32,6 +32,8 @@ func storeKeys(t *testing.T, database *store.Store, update, id string) {
 	}
 }
 
+const answeredWords = "Done behind the quay."
+
 // answerOnACredential has agent s2 answer the post on a token that names one project, and gives the answer's id.
 func answerOnACredential(t *testing.T, rig *testserver.BrokerTokenRig, post, project string) string {
 	t.Helper()
@@ -40,7 +42,7 @@ func answerOnACredential(t *testing.T, rig *testserver.BrokerTokenRig, post, pro
 	token.Session, token.Projects = "s2", []string{project}
 	rig.Broker.Says("a-token-of-one-project", token)
 	answered := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/comments/"+post+"/direct-replies", "a-token-of-one-project",
-		map[string]any{"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1, "body": "Done."}))
+		map[string]any{"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1, "body": answeredWords}))
 	return apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "answer the direct post", answered, http.StatusCreated)).ID
 }
 
@@ -86,6 +88,50 @@ func TestAnAnswerLeavesInNoCopyAndItsEventNamesItsCredentialsProject(t *testing.
 			}
 			if !slices.Equal(named, want) {
 				t.Errorf("the answer's event names the hidden projects %q, want %q", named, want)
+			}
+		})
+	}
+}
+
+// TestAReplysEventNamesAHiddenProjectWhereItRepeatsTheAnswer: an agent answers on a credential of a hidden project, and a person
+// of no project replies. The reply's event repeats words of the answer only where the reply quotes a block of it. Then the
+// reply takes the answer's projects, and its event takes them from the reply.
+func TestAReplysEventNamesAHiddenProjectWhereItRepeatsTheAnswer(t *testing.T) {
+	t.Parallel()
+	for name, reply := range map[string]struct {
+		input   map[string]any
+		repeats bool
+		want    []string
+	}{
+		"a reply that quotes a block": {map[string]any{"in_reply_to_block": "b1"}, true, []string{"OTHER"}},
+		"a reply that quotes nothing": {map[string]any{}, false, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			listener := apitest.StoppedAndLive(t)
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Url, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
+			apitest.SeedExec(t, rig.Database, "the project", `insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`)
+			asked := requireCreatedMessage(t, apitest.PostAgentMessage(t, rig.Handler, "s2", map[string]any{"body": "Where is it?", "delivery": "steer"}, "alice")).ID
+			testserver.RelayOutOfItsRetries(t, rig.Database, asked)
+			testserver.AwaitIntentsSettled(t, rig.Database, asked)
+			reply.input["body"], reply.input["delivery"], reply.input["in_reply_to"] = "Thank you.", "steer", answerOnACredential(t, rig, asked, "OTHER")
+			apitest.SeedExec(t, rig.Database, "the agent lost its place", `update agent_sessions set project_key = null, placed_by_broker = false where id = 's2'`)
+			replied := requireCreatedMessage(t, apitest.PostAgentMessage(t, rig.Handler, "s2", reply.input, "alice")).ID
+			apitest.SeedExec(t, rig.Database, "hide the project", `update projects set visibility = 'private', owner = 'alice' where key = 'OTHER'`)
+
+			var payload string
+			var named []string
+			var undecided bool
+			if err := rig.Database.Pool.QueryRow(t.Context(), `with `+access.HiddenProjectsCTE+` select e.payload::text, `+
+				access.ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys")+`
+				from events e where e.type in ('comment.created', 'comment.answered') and e.payload ->> 'id' = $1`, replied).Scan(&payload, &named, &undecided); err != nil {
+				t.Fatal(err)
+			}
+			if repeats := strings.Contains(payload, answeredWords); repeats != reply.repeats {
+				t.Errorf("the reply's event repeats the answer's words: %t, want %t: %s", repeats, reply.repeats, payload)
+			}
+			if !slices.Equal(named, reply.want) {
+				t.Errorf("the reply's event names the hidden projects %q, want %q", named, reply.want)
 			}
 		})
 	}

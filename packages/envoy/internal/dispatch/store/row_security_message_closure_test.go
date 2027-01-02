@@ -54,11 +54,11 @@ func seedPostClosure(t *testing.T, database *Store, reverse bool) {
 
 func postClosureRefreshSQL(t *testing.T, classes RowSecurityList) string {
 	t.Helper()
-	targets, err := classes.targetRowsFrom("comments", true, nil)
+	targets, err := classes.targetRowsFrom("comments", true, inPlace{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	owners, err := classes.ownerGuardRowsFrom("comments", true, nil)
+	owners, err := classes.ownerGuardRowsFrom("comments", true, inPlace{})
 	if err != nil {
 		t.Fatal(err)
 	}

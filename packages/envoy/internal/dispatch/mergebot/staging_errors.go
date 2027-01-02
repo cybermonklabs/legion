@@ -36,6 +36,9 @@ func stagingStallReason(s Staging, now time.Time) string {
 			return "the staging push did not finish within its 30-minute send budget"
 		}
 	}
+	if s.Tester != TesterBuild && !push.SentAt.IsZero() && push.Run == 0 && now.Sub(push.SentAt) >= StagingStallAfter {
+		return "the staging push's run was not found within 30 minutes of its send"
+	}
 	if !push.CompletedAt.IsZero() && now.Sub(push.CompletedAt) >= StagingStallAfter {
 		return "the completed staging run had no verdict within 30 minutes of its completion observation"
 	}

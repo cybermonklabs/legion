@@ -3,7 +3,6 @@ import type {
   CreateArtifactInput,
   IssueComponentsInput,
   IssueComponentsMode,
-  IssueDetails,
   IssuePriority,
   Sleep,
   WhoamiResponse,
@@ -20,6 +19,8 @@ import {
   type DispatchRunWait,
   type DispatchWriteRetry,
   type DocumentArtifact,
+  type IssuePart,
+  type IssueWith,
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
 import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
@@ -71,9 +72,31 @@ export interface ExecuteDispatchToolInput {
   readonly dryRun?: boolean;
 }
 
-export interface DispatchToolResult {
+export interface DispatchText {
   readonly text: string;
-  readonly stored?: string;
+  readonly stored?: { readonly start: number; readonly end: number };
+}
+
+export function textWithStored(before: string, stored: string, after = ""): DispatchText {
+  return {
+    text: `${before}${stored}${after}`,
+    stored: { start: before.length, end: before.length + stored.length },
+  };
+}
+
+export function withLineAbove<T extends DispatchText>(line: string, result: T): T {
+  const above = `${line}\n`;
+  const { stored, text } = result;
+  if (stored === undefined) return { ...result, text: `${above}${text}` };
+  const { start, end } = stored;
+  return {
+    ...result,
+    text: `${above}${text}`,
+    stored: { start: start + above.length, end: end + above.length },
+  };
+}
+
+export interface DispatchToolResult extends DispatchText {
   readonly details: Record<string, unknown>;
   readonly body?: Uint8Array;
   readonly images?: readonly ToolImage[];
@@ -101,9 +124,9 @@ export type DryRunVerdict =
   | { readonly kind: "refused"; readonly refusal: Error }
   | { readonly kind: "passed"; readonly warning?: string };
 
-export interface ResolvedArtifact {
+export interface ResolvedArtifact<Part extends IssuePart = never> {
   readonly owner: Owner;
-  readonly issue?: IssueDetails;
+  readonly issue?: IssueWith<"artifacts" | Part>;
   readonly artifact: DocumentArtifact;
   readonly retired?: true;
 }
@@ -236,7 +259,11 @@ export interface CommandContext extends SessionContext {
   readonly actor: Actor;
   readonly owner: Owner | null;
   documentOwner(): Owner;
-  resolveDocument(owner: Owner, reference: string | undefined): Promise<ResolvedArtifact>;
+  resolveDocument<Part extends IssuePart = never>(
+    owner: Owner,
+    reference: string | undefined,
+    parts?: readonly Part[]
+  ): Promise<ResolvedArtifact<Part>>;
   issue(): string;
   postWithPictures(
     text: string,

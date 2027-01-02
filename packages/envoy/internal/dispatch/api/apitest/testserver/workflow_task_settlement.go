@@ -127,6 +127,36 @@ func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *strin
 	return events
 }
 
+// TakeLegacyCIFix reads and takes failed work using the request shape of an older daemon.
+func (f TaskSettlementFixture) TakeLegacyCIFix(t *testing.T, task, source string) string {
+	t.Helper()
+	legacy := func(method, path string, body any) *httptest.ResponseRecorder {
+		req := f.RequestFor(t, method, path, f.Daemon, body)
+		req.Header.Del(report.TaskReturnModeHeader)
+		return f.Serve(req)
+	}
+	view := apitest.DecodeBody[report.IssueWorkflowSnapshot](t, apitest.WantStatus(t, "read legacy Take readiness",
+		legacy(http.MethodGet, "/workflow", nil), http.StatusOK))
+	for _, slot := range view.Tasks {
+		if slot.ID != task {
+			continue
+		}
+		if !slot.Ready || slot.Attempt != source {
+			t.Fatalf("legacy workflow offers %+v, want failed %s ready for Take", slot, source)
+		}
+		body := report.TaskTake{TeamRun: f.Team, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
+			DependencyInputs: slot.DependencyInputs}
+		grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take the CI fix as an older daemon",
+			legacy(http.MethodPost, "/tasks/"+task+"/take", body), http.StatusOK))
+		if grant.Task != slot.Key || grant.TeamRun != f.Team || grant.Attempt == "" || grant.Attempt == source {
+			t.Fatalf("legacy Take returned %+v, want a replacement for %s in team %s", grant, source, f.Team)
+		}
+		return grant.Attempt
+	}
+	t.Fatalf("the legacy workflow has no task %q", task)
+	return ""
+}
+
 func (f TaskSettlementFixture) ScopeMarks(t *testing.T) []string {
 	t.Helper()
 	var marks []string

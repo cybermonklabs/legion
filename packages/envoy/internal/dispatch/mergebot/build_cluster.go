@@ -141,16 +141,10 @@ type BuildManager interface {
 	Workload(ctx context.Context, jobUID string) (BuildWorkload, bool, error)
 }
 
-// BuildObject is one stored object at one generation.
-type BuildObject struct {
-	Data       []byte
-	Generation int64
-}
-
 // BuildBucket reads the run's objects. A generation of 0 reads the newest generation. A read of
 // an object larger than limit bytes downloads nothing and returns ErrBuildObjectTooLarge.
 type BuildBucket interface {
-	Read(ctx context.Context, object string, generation, limit int64) (BuildObject, bool, error)
+	Read(ctx context.Context, object string, generation, limit int64) ([]byte, bool, error)
 }
 
 // ErrBuildObjectTooLarge is an object larger than the read's limit.

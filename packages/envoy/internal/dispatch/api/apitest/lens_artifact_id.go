@@ -22,7 +22,7 @@ func MovePartOf(t *testing.T, database *store.Store, issue, kind, id, toKind, to
 		t.Fatalf("the node %s %s stands on %v (%v), want one parent to move it from", kind, id, place, err)
 	}
 	moved := graphstore.Tuple{
-		FromKind: kind, FromID: id, Kind: graphstore.TuplePartOf, ToKind: place[0].ToKind, ToID: place[0].ToID,
+		FromKind: kind, FromID: id, Kind: graphstore.LinkPartOf, ToKind: place[0].ToKind, ToID: place[0].ToID,
 		At: time.Now().UTC(), Who: model.BrowserActor("alice"), SourceEvent: graphstore.NoEvent,
 	}
 	placed := moved

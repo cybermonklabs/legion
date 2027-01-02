@@ -1,4 +1,14 @@
 import { beforeAll, expect, type Mock, mock, spyOn, test } from "bun:test";
+import type {
+  Actor,
+  CheckBlock,
+  Decision,
+  DecisionLink,
+  IssueCheckResults,
+  IssueCoverage,
+  IssueDecisions,
+  IssueDetails,
+} from "@legion/contracts";
 import { shortDay } from "@legion/design/forms";
 import { EditorState, EditorView, Schema } from "@legion/proof-editor/testing";
 import {
@@ -26,16 +36,6 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
-import type {
-  Actor,
-  CheckBlock,
-  Decision,
-  DecisionLink,
-  IssueCheckResults,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-} from "../../../api/types";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";

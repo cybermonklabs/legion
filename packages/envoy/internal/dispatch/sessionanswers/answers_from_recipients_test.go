@@ -94,9 +94,12 @@ func (f *answersFixture) writeEvent(e recipientsEvent) {
 		refused = f.encode(e.refused)
 	}
 	f.exec(`
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at, published_at,
-		                    published_destinations, refused_destinations)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		with written as (
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at, published_destinations, refused_destinations) select id, $9::timestamptz, $10::text[], $11::jsonb from written
 	`, e.owner.issueKey, e.owner.artifactID, seq, e.eventType, f.encode(e.actor), f.encode(e.payload), e.actor.Kind == "user",
 		e.at, e.publishedAt, destinations, refused)
 }

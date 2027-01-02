@@ -60,6 +60,7 @@ type directSendReceiptReader interface {
 }
 
 type acceptReceipt struct {
+	saved      bool
 	token      string
 	receivedAt time.Time
 	eventID    string
@@ -80,7 +81,7 @@ const acceptDirectComment = `coalesce((
 	select c.issue_key is null and c.artifact_id is null and c.broadcast_id is null and head.broadcast_id is null
 	       and (select array_agg(m.target) from comment_mentions m where m.comment_id = c.id) = array['session:' || $3::text]
 	       and (select array_agg(m.target) from comment_mentions m where m.comment_id = head.id) = array['session:' || $3::text]
-	from comments c join comments head on head.id = coalesce(c.reply_to, c.id)
+	from comments c join comments head on head.id = case when c.reply_to is null then c.id else c.reply_to end
 	where c.id = $1
 ), false)`
 
@@ -134,7 +135,7 @@ func (s *Server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 	}
 	s.takeCommentDeliveryLocked(w, r, commentTake{
 		actor: actor, comment: comment, target: target, number: number, storedAt: storedAt, elapsedMs: elapsedMs, missing: missing,
-	}, acceptReceipt{token: input.FirstHandling})
+	}, acceptReceipt{saved: input.State == "saved", token: input.FirstHandling})
 }
 
 func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Request, take commentTake, receipt acceptReceipt) {
@@ -243,6 +244,7 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	stale := func() {
 		core.WriteError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
 	}
+	fresh = fresh || receipt.saved
 	if !fresh {
 		if attempt.ConnectedOnly || isSessionSwitchComment(comment, attempt.Delivery) {
 			stale()
@@ -329,7 +331,7 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	}
 	committed := s.Deps.Events.CommitReturned()
 	accesslog.NoteDeliveryAccept(ctx, comment.ID, take.storedAt, take.elapsedMs)
-	if s.DeliveryAcceptLatency != nil && accepted.AcceptedAt != nil {
+	if s.DeliveryAcceptLatency != nil && accepted.AcceptedAt != nil && !receipt.saved {
 		if elapsed := accepted.AcceptedAt.Sub(accepted.CreatedAt); elapsed >= 0 {
 			s.DeliveryAcceptLatency.Observe(elapsed.Seconds())
 		}

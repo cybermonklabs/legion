@@ -538,8 +538,8 @@ func TestSearchRerankKeepsTheFusedOrderWhenTheCallersDeadlineEnds(t *testing.T) 
 		fallback, outcome string
 	}{
 		{"no end", "", nil, []string{"THREE-1", "TWO-1", "ONE-1"}, "", "reranked"},
-		{"the caller's deadline", "deadline", nil, fused, core.SearchOutcomeTimedOutForTest, core.SearchOutcomeTimedOutForTest},
-		{"the caller gone", "cancel", context.Canceled, nil, "", searchkit.SearchOutcomeCanceledForTest},
+		{"the caller's deadline", "deadline", nil, fused, core.SearchOutcomeTimedOut, core.SearchOutcomeTimedOut},
+		{"the caller gone", "cancel", context.Canceled, nil, "", core.SearchOutcomeCanceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -603,12 +603,12 @@ func TestAFailedRerankLogsItsReasonAndNoText(t *testing.T) {
 		order                       []int
 		failure                     error
 	}{
-		{"a refusal", echo, searchkit.SearchOutcomeFailedForTest, "reason=http http_status=401", http.StatusUnauthorized, nil, nil},
-		{"a failure that names a word", planted, searchkit.SearchOutcomeFailedForTest, "reason=http http_status=500", http.StatusInternalServerError, nil, nil},
-		{"an answer of another shape", echo, searchkit.SearchOutcomeFailedForTest, "reason=decode", http.StatusOK, nil, nil},
-		{"no answer in time", "", core.SearchOutcomeTimedOutForTest, "reason=timed_out", 0, nil, nil},
-		{"an order that is not the page's", "", searchkit.SearchOutcomeFailedForTest, "reason=bad_order", 0, []int{0, 0}, nil},
-		{"an error that holds the service's words", "", searchkit.SearchOutcomeFailedForTest, "reason=failed", 0, nil,
+		{"a refusal", echo, core.SearchOutcomeFailed, "reason=http http_status=401", http.StatusUnauthorized, nil, nil},
+		{"a failure that names a word", planted, core.SearchOutcomeFailed, "reason=http http_status=500", http.StatusInternalServerError, nil, nil},
+		{"an answer of another shape", echo, core.SearchOutcomeFailed, "reason=decode", http.StatusOK, nil, nil},
+		{"no answer in time", "", core.SearchOutcomeTimedOut, "reason=timed_out", 0, nil, nil},
+		{"an order that is not the page's", "", core.SearchOutcomeFailed, "reason=bad_order", 0, []int{0, 0}, nil},
+		{"an error that holds the service's words", "", core.SearchOutcomeFailed, "reason=failed", 0, nil,
 			fmt.Errorf("rerank: the service answered %s", planted)},
 		{"an answer", `{"results":[{"index":1},{"index":0}]}`, "", "", http.StatusOK, nil, nil},
 	} {
@@ -639,7 +639,7 @@ func TestAFailedRerankLogsItsReasonAndNoText(t *testing.T) {
 				t.Fatal(err)
 			}
 			ranker := core.SearchReranking{Client: client, Timeout: time.Minute}
-			if tc.outcome == core.SearchOutcomeTimedOutForTest {
+			if tc.outcome == core.SearchOutcomeTimedOut {
 				ranker.Timeout = 200 * time.Millisecond
 			}
 			if tc.order != nil || tc.failure != nil {
@@ -690,7 +690,7 @@ func TestTheRerankStatementReadsEachHitsTextOnce(t *testing.T) {
 	if !held {
 		t.Fatal("no kind document")
 	}
-	for listsName, lists := range map[string]searchkit.SearchKeywordListsForTest{"a list for each kind": kindLists, "the one list": oneList} {
+	for listsName, lists := range map[string]searchkit.SearchKeywordLists{"a list for each kind": kindLists, "the one list": oneList} {
 		for _, kinds := range []searchkit.SearchKinds{0, documents} {
 			off := searchkit.SearchParametersStatementsForTest(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Kinds: kinds, Lists: lists}))
 			on := searchkit.SearchParametersStatementsForTest(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Kinds: kinds, Lists: lists, Rerank: true}))

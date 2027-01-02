@@ -24,6 +24,7 @@ import { newSendKey } from "../../lib/send-key";
 import { loadDraftParties, loadedDraftPartyReader } from "../refs/draft-party-reader";
 import { partyReferenceCandidates } from "../refs/party-references";
 import {
+  type Attempt,
   keyExpired,
   retriesUnderItsKey,
   SendExpiredError,
@@ -454,7 +455,7 @@ export function editAttempt(
   edit: GuardedEdit,
   request: WriteRequest,
   sent: Pick<SentRequest, "draft" | "trimsBody">
-): (bounds: WriteBounds) => Promise<unknown> {
+): Attempt<unknown> {
   return (bounds) =>
     edit.save(edit.id, async () => {
       try {
@@ -533,10 +534,7 @@ export function keptMessageRequest(sent: SentRequest): WriteRequest | undefined 
   });
 }
 
-export function sendAttempt(
-  sent: SentRequest,
-  carried: WriteMethod | null
-): (bounds: WriteBounds) => Promise<unknown> {
+export function sendAttempt(sent: SentRequest, carried: WriteMethod | null): Attempt<unknown> {
   const { edit, messageSource, owner } = sent;
   if (edit !== undefined) {
     if (edit.olderBuild === true) {

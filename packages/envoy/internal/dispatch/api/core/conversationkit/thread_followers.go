@@ -2,9 +2,7 @@ package conversationkit
 
 import (
 	"context"
-
 	"fmt"
-
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -30,7 +28,7 @@ func (state threadFollowState) LeaveStands() bool {
 		(state.lastWritten == nil || !state.lastWritten.After(state.since))
 }
 
-const threadFollowStateQuery = `
+var threadFollowStateQuery = `
 	with recursive thread as (
 		select id, 0 as depth from comments where id = $1
 		union
@@ -47,7 +45,7 @@ const threadFollowStateQuery = `
 	)
 	select f.follows, f.since, (select at from written)
 	from (select 1) one
-	left join comment_thread_follows f on f.comment_id = $1 and f.session_id = $2
+	left join lateral (` + recipients.ThreadFollows("$1::uuid::text") + `) f on f.session_id = $2
 `
 
 func ReadThreadFollowState(ctx context.Context, q core.Queryer, root, sessionID string) (threadFollowState, error) {
@@ -62,4 +60,29 @@ func ReadThreadFollowState(ctx context.Context, q core.Queryer, root, sessionID 
 		state.recorded, state.follows, state.since = true, *follows, *since
 	}
 	return state, nil
+}
+
+func ThreadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, askID string, err error) {
+	var rootID, ask *string
+	if err := q.QueryRow(ctx, `
+		with recursive up as (
+			select id, reply_to, ask_id, 0 as depth from comments where id = $1
+			union
+			select c.id, c.reply_to, c.ask_id, u.depth + 1
+			from up u
+			join comments c on c.id = u.reply_to
+			where u.depth < $2
+		)
+		select (select id::text from up where reply_to is null order by depth limit 1),
+		       (select ask_id::text from up where ask_id is not null order by depth limit 1)
+	`, commentID, recipients.MaxDepth).Scan(&rootID, &ask); err != nil {
+		return "", "", fmt.Errorf("find the thread of comment %s: %w", commentID, err)
+	}
+	if ask != nil {
+		return "", *ask, nil
+	}
+	if rootID == nil {
+		return "", "", nil
+	}
+	return *rootID, "", nil
 }

@@ -1,6 +1,6 @@
 import { type CorpusWrites, guardCorpus } from "./corpus-guard";
 import { resetDatabase } from "./reset";
-import type { SeededReadMarks } from "./review-routes";
+import type { SeededReadMarks } from "./review-kit";
 import { expect, type Page, test } from "./test";
 
 /** Each row of the block it is called in finds the database as the row before it left it. */

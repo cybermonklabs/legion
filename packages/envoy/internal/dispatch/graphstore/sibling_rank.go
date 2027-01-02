@@ -246,5 +246,5 @@ func nextTimePlace(place string) (next string, more bool) {
 
 // RankTuple is the rank value tuple that stands kind/id at the place key among its siblings.
 func RankTuple(kind, id, key string, who model.Actor, at time.Time, event int64) Tuple {
-	return Tuple{FromKind: kind, FromID: id, Kind: AttributePlace, ToKind: KindValue, ToID: key, At: at, Who: who, SourceEvent: event, Asserted: true}
+	return Tuple{FromKind: kind, FromID: id, Attribute: AttributePlace, ToKind: KindValue, ToID: key, At: at, Who: who, SourceEvent: event, Asserted: true}
 }

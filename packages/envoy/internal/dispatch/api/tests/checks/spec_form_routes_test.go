@@ -585,7 +585,7 @@ func reserveIssueForAuthor(t *testing.T, database *store.Store, key string) {
 	}
 	defer tx.Rollback(ctx)
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: "issue", ID: key, Supertag: "issue", State: graphstore.StateLive,
+		Type: graphstore.TypeIssue, ID: key, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: author, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("write the reserved issue %s: %v", key, err)

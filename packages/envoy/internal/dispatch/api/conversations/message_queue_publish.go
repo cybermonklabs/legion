@@ -35,7 +35,7 @@ type QueuedSend struct {
 func (s *Server) QueueForUnknownSession(
 	ctx context.Context, send QueuedSend, key string, wanted contracts.ExpectsReply, failure string, limit time.Time,
 ) (SendOutcome, error) {
-	frame, err := s.agentFrame(ctx, send.frame, "", send.project, send.anyPrivate, send.protected)
+	frame, err := s.agentFrame(ctx, send.frame, "", send.project, send.anyPrivate, send.protected.For(send.sessionID))
 	if err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}

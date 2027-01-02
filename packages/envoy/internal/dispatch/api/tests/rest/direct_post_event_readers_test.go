@@ -27,7 +27,7 @@ type directPostReader struct {
 	name    string
 	read    func(t *testing.T, path string) *httptest.ResponseRecorder
 	socket  func(t *testing.T) http.Header
-	given   bool
+	limited bool
 	outside bool
 	sees    bool
 }
@@ -39,7 +39,8 @@ type directPostReader struct {
 // holds the four events of such a message, so each caller's reads show both.
 //
 // The event log refuses a restricted member alone, 403 RESTRICTED_MEMBER (sightUntilPrivate;
-// testdata/access_cases.tsv, row 7). It and the live socket give a conversation's events to the callers
+// testdata/access_cases.tsv, row 7). The live socket opens for that member and gives the events of their
+// project, and none of these. The two surfaces give a conversation's events to the callers
 // that may read its posts (access.DirectEventClause): once S worked in the private project, not to the
 // person who cannot read that project, to another session of alice or to the credential with no session.
 // Another person's session, whose token holds no person scope, is given none of them on either
@@ -48,8 +49,8 @@ type directPostReader struct {
 // Production changes that fail it: an event log or a live socket that leaves a direct post's events
 // out, or that takes the text of the post that an answer quotes out of comment.answered, for a
 // caller that sees the conversation's session; one that gives them to a caller that does
-// not; one that gives them to another person's session; and a surface that answers the restricted
-// member.
+// not; one that gives them to another person's session; a live socket that gives them to the
+// restricted member; and an event log that answers that member.
 func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -57,10 +58,10 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 	server := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, server.Close)
 	socketURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/live?web_build=dev"
-	testserver.SeedMember(t, rig.Database, (*api.ServerDepsForTest(rig.Served)), apitest.AccessRestricted, string(model.MemberRestricted), "")
+	testserver.SeedMember(t, rig.Database, (*api.ServerDepsForTest(rig.Served)), apitest.AccessRestricted, string(model.MemberRestricted), "REL")
 
-	browser := func(name, login string, given bool) directPostReader {
-		return directPostReader{name: name, given: given,
+	browser := func(name, login string) directPostReader {
+		return directPostReader{name: name,
 			read: func(t *testing.T, path string) *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
 			},
@@ -68,7 +69,7 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 		}
 	}
 	bearer := func(name, token string) directPostReader {
-		return directPostReader{name: name, given: true,
+		return directPostReader{name: name,
 			read: func(t *testing.T, path string) *httptest.ResponseRecorder {
 				return rig.AsSession(t, token, http.MethodGet, path, nil)
 			},
@@ -82,19 +83,21 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 	bobs.Session, bobs.Person = "s-of-bob", "bob"
 	rig.Broker.Says(bobsToken, bobs)
 	sToken := rig.SessionToken(apitest.DirectSession, false)
-	alice, session := browser("the person who wrote the post", "alice", true), bearer("the session of the conversation", sToken)
+	alice, session := browser("the person who wrote the post", "alice"), bearer("the session of the conversation", sToken)
 	alice.sees, session.sees = true, true
-	bob := browser("a person who cannot read the private project", "bob", true)
+	bob := browser("a person who cannot read the private project", "bob")
+	limited := browser("a restricted member", apitest.AccessRestricted)
+	limited.limited = true
 	outsider := bearer("another person's session", bobsToken)
 	outsider.outside = true
 	readers := []directPostReader{
 		alice,
 		bob,
-		browser("a restricted member", apitest.AccessRestricted, false),
+		limited,
 		session,
 		bearer("another session of the same person", rig.SessionToken(apitest.StrangerSession, false)),
 		outsider,
-		{name: "a credential with no session", given: true,
+		{name: "a credential with no session",
 			read: func(t *testing.T, path string) *httptest.ResponseRecorder {
 				return apitest.BearerRequest(t, rig.Handler, http.MethodGet, path, nil)
 			},
@@ -116,18 +119,8 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 			}
 			sockets := map[string]*testserver.SocketClient{}
 			for _, reader := range readers {
-				if reader.given {
-					sockets[reader.name] = testserver.OpenLiveSocketAt(t, gws.DefaultDialer, socketURL, reader.socket(t)).ServedBy(rig.Database).Read()
-					testserver.SubscribeEvents(t, sockets[reader.name], "events", nil)
-					continue
-				}
-				conn, response, err := apitest.DialLive(t, gws.DefaultDialer, socketURL, reader.socket(t))
-				if err == nil {
-					_ = conn.Close()
-				}
-				if err == nil || response == nil || response.StatusCode != http.StatusForbidden {
-					t.Errorf("%s opened the live socket (%v), want the upgrade refused 403", reader.name, err)
-				}
+				sockets[reader.name] = testserver.OpenLiveSocketAt(t, gws.DefaultDialer, socketURL, reader.socket(t)).ServedBy(rig.Database).Read()
+				testserver.SubscribeEvents(t, sockets[reader.name], "events", nil)
 			}
 			since := apitest.EventHead(t, rig.Database)
 
@@ -196,10 +189,10 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 
 			for _, reader := range readers {
 				t.Run(reader.name, func(t *testing.T) {
-					hidden := reader.outside || private && !reader.sees
+					hidden := reader.limited || reader.outside || private && !reader.sees
 					for _, log := range []string{"/api/v1/events/log", "/api/v2/events"} {
 						path := fmt.Sprintf("%s?after=%d", log, since)
-						if !reader.given {
+						if reader.limited {
 							apitest.RequireDirectRefusal(t, "GET "+log, reader.read(t, path), http.StatusForbidden, "RESTRICTED_MEMBER", text)
 							continue
 						}
@@ -213,13 +206,9 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 						}, func(page []apitest.FeedEvent) bool { return slices.ContainsFunc(page, isMarker) },
 							func(page []apitest.FeedEvent) string { return fmt.Sprintf("%d events", len(page)) }))
 					}
-					client, open := sockets[reader.name]
-					if !open {
-						return
-					}
 					var fed []apitest.FeedEvent
 					for !slices.ContainsFunc(fed, isMarker) {
-						_, event := testserver.NextEvent(t, client, "events")
+						_, event := testserver.NextEvent(t, sockets[reader.name], "events")
 						fed = append(fed, event)
 					}
 					requireGiven(t, "the live socket", hidden, fed)
