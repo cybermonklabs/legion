@@ -24,7 +24,7 @@ import { messageFor } from "../errors";
 import { decisionBlockLines, declinedAskLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
-import { leftOutAt, leftOutWords } from "./as-of";
+import { leftOutAt, leftOutWords, printsJson } from "./as-of";
 import {
   askOnceWithin,
   asObject,
@@ -33,6 +33,7 @@ import {
   DRY_RUN_DEADLINE_MS,
   type DryRunContext,
   type DryRunVerdict,
+  defined,
   numberArg,
   optionalBoolean,
   optionalNumber,
@@ -584,9 +585,19 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
     (ownerArguments.ref?.kind === "spec" || ownerArguments.ref?.kind === "artifact"
       ? ownerArguments.ref.id
       : undefined);
-  const resolved = await resolveDocument(documentOwner(), artifactReference, [
-    "conversation_nodes",
-  ]);
+  const owner = documentOwner();
+  const resolved = await resolveDocument(owner, artifactReference, ["conversation_nodes"]).catch(
+    (error: unknown) => {
+      if (
+        owner.kind !== "issue" ||
+        !dispatchAnswered(error, 400) ||
+        error.code !== "INVALID_QUERY"
+      ) {
+        throw error;
+      }
+      return resolveDocument(owner, artifactReference);
+    }
+  );
   await refuseOpenDecisionBlocks(client, resolved, {
     call: `dispatch ${commandName(input.tool)}`,
     ...APPROVAL_REQUEST_OPEN_BLOCKS,
@@ -596,11 +607,16 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
     .requestApproval(resolved.artifact.id, {
       actor,
       summary: stringArg(args, "summary"),
+      ...defined("asked_of", optionalString(args, "asked_of")),
       ...(includeVerification ? { include_verification: true } : {}),
     })
     .catch((error: unknown) => Promise.reject(refusalWithCode(error)));
+  const json = printsJson(args);
+  const jsonText = json ? JSON.stringify(result, null, 2) : undefined;
   const gaps = result.coverage ?? [];
-  const blocksAdvised = resolved.issue?.conversation_nodes !== true;
+  const issue = resolved.issue;
+  const blocksAdvised =
+    issue === undefined || !("conversation_nodes" in issue) || issue.conversation_nodes !== true;
   const coverageLines = result.coverage_unread
     ? [
         `Coverage of ${resolved.artifact.name}: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. ${blocksAdvised ? "Read the coverage again with dispatch read --issue, and mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts." : "Read the coverage again with dispatch read --issue."}`,
@@ -618,10 +634,12 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
   if (result.ask === null) {
     return withWriteRecipients(
       {
-        text: [
-          `${resolved.artifact.name} (document id ${resolved.artifact.id}) is already approved at version ${result.version} by ${result.approval.by?.id ?? "unknown"}; no new request was opened. A change outside the ask blocks after approval makes it stale, so request again only for such a version, once the human has agreed to every point in it, with a --summary naming what changed since version ${result.version}. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when, and the approval carries across it. The version carries the approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
-          ...trailing,
-        ].join("\n"),
+        text:
+          jsonText ??
+          [
+            `${resolved.artifact.name} (document id ${resolved.artifact.id}) is already approved at version ${result.version} by ${result.approval.by?.id ?? "unknown"}; no new request was opened. A change outside the ask blocks after approval makes it stale, so request again only for such a version, once the human has agreed to every point in it, with a --summary naming what changed since version ${result.version}. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when, and the approval carries across it. The version carries the approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
+            ...trailing,
+          ].join("\n"),
         details: {
           ...(resolved.owner.kind === "project"
             ? documentResultDetails(resolved.artifact)
@@ -630,7 +648,8 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
           version: result.version,
         },
       },
-      result
+      result,
+      { json }
     );
   }
   const details = await followedAskDetails(client, result.ask, resolved.artifact);
@@ -640,13 +659,21 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
   const waitsOn = waitsOnPerson(result.ask);
   return withWriteRecipients(
     {
-      text: [
-        `${outcome}${waitsOn === undefined ? "" : ` It waits on ${waitsOn}.`} The human's Inbox asks: ${JSON.stringify(result.ask.question)}. The answer arrives as artifact.approved or artifact.changes_requested. An edit before the answer moves this request to the new version and leaves it waiting on you, and a change outside the ask blocks after approval makes the approval stale: either way, request again for the new version once the human has agreed to every point in it, which hands this request back or opens a new one, with a --summary naming what changed since the earlier approval. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when: an approval carries across it, and this request stays with whoever holds its turn. The version carries an approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
-        ...trailing,
-      ].join("\n"),
-      details: { ...details, artifact: resolved.artifact.id, version: result.version },
+      text:
+        jsonText ??
+        [
+          `${outcome}${waitsOn === undefined ? "" : ` It waits on ${waitsOn}.`} The human's Inbox asks: ${JSON.stringify(result.ask.question)}. The answer arrives as artifact.approved or artifact.changes_requested. An edit before the answer moves this request to the new version and leaves it waiting on you, and a change outside the ask blocks after approval makes the approval stale: either way, request again for the new version once the human has agreed to every point in it, which hands this request back or opens a new one, with a --summary naming what changed since the earlier approval. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when: an approval carries across it, and this request stays with whoever holds its turn. The version carries an approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
+          ...trailing,
+        ].join("\n"),
+      details: {
+        ...details,
+        artifact: resolved.artifact.id,
+        version: result.version,
+        ...defined("waiting_on_person", waitsOn),
+      },
     },
-    result
+    result,
+    { json }
   );
 }
 

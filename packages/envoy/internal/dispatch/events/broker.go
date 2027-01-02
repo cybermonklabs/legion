@@ -294,12 +294,12 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			from (select ` + store.IssueUnmetBlockersOf("$1") + ` as unmet offset 0) stood)`
 		storedUnmet = `payload->'unmet_blockers'`
 	}
-	args = append(args, e.Actor.CausedBy)
+	args = append(args, e.ApprovalRecipient, e.Actor.CausedBy)
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, caused_by)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, approval_recipient, caused_by)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				string_to_array(nullif($`+strconv.Itoa(len(args))+`::text, ''), ','))
+				nullif($`+strconv.Itoa(len(args)-1)+`::text, ''), string_to_array(nullif($`+strconv.Itoa(len(args))+`::text, ''), ','))
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
 		)`+b.deliverySQL(`$8::boolean`)+moveEventOwner(e, "appended")+`

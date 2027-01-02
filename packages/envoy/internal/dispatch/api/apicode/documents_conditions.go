@@ -64,6 +64,9 @@ var (
 	// ApprovalWaitsOnPerson is a renewed approval request that would rewrite the card of a request
 	// that waits on its person.
 	ApprovalWaitsOnPerson = Condition{"approval request rewritten while it waits on its person"}
+
+	ApprovalHasAnotherRecipient = Condition{"approval request already open for a different recipient"}
+	ApprovalRecipientInJSON     = Condition{"approval request puts asked_of in the JSON body"}
 	// ApproverReadsNoProject is an approval request that would wait on a person who does not read the
 	// document's project.
 	ApproverReadsNoProject = Condition{"approver does not read the project"}

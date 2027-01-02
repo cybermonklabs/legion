@@ -913,13 +913,22 @@ func FormUploadInput(body documentkit.JsonArtifactUpload, file *routing.UploadFi
 }
 
 func (s *Server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Request) {
+	decoded, _ := core.DecodedV2(r)
+	for member := range decoded.Members {
+		if strings.EqualFold(member, "asked_of") {
+			s.WriteHandlerError(w, r, core.StandsInTheBody("asked_of", "query"))
+			return
+		}
+	}
 	document, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	written := apiasks.Of(s.Server).AskRoutes().NewWritten(r)
-	status, answer, answered := (&Server{Server: s.Server}).RequestApproval(w, r, core.V2Body[ApprovalRequestInput](r), &document, written.ReadBack)
+	input := core.V2Body[ApprovalRequestInput](r)
+	askedOf := core.V2Query[approvalRequestQuery](r).AskedOf
+	status, answer, answered := s.RequestApproval(w, r, input, askedOf, &document, written.ReadBack)
 	if !answered {
 		return
 	}

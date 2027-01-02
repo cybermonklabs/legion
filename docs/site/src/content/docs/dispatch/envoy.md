@@ -757,6 +757,11 @@ the field existed, or during a rollout by a pod of an older build, omit `scope_a
 an ask belonging to no document; subscribers treat it as optional, and the delivery card holds it
 back as bookkeeping alongside `thread_logins` and `references_changed`.
 
+When Dispatch opens a document approval request, it saves the recipient at that time on the event.
+An event feed shows that recipient in `waiting_on_person` if its reader can see that person in the project.
+Older events can omit it. Bus copies omit this field because a reader can receive a copy after the recipient changes.
+The event payload still holds `asked_of` when the request named a recipient explicitly.
+
 ### A message that can come twice
 
 After a crash, a program can be unable to tell whether its agent had read a message.

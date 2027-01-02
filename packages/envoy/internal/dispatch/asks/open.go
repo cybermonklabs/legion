@@ -25,12 +25,13 @@ type New struct {
 	// Spec is the issue's spec, or "".
 	Spec string
 
-	Author         model.Actor
-	Kind, Question string
-	Options        []model.AskOption
-	Multiple       bool
-	Urgency        string
-	AskedOf        *string
+	Author            model.Actor
+	Kind, Question    string
+	Options           []model.AskOption
+	Multiple          bool
+	Urgency           string
+	AskedOf           *string
+	ApprovalRecipient string
 
 	// Anchor is the text that the ask quotes, as its document holds it now. AnchorBefore is that
 	// anchor before the caller wrote the version that the ask names, and may be nil.
@@ -201,6 +202,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 	opened := handOut(u, ask, model.AskOpened, ask.Author, payload, Event{
 		logins: events.ThreadLoginsOf(ask.ID), stamps: true, facts: []*graphstore.Uncaused{&node, &following},
 	})
+	opened.Event.ApprovalRecipient = new.ApprovalRecipient
 	if moved {
 		opened.Next = u.handRefresh(ask, scope, refresh, ask.Author)
 	}

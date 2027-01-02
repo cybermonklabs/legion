@@ -2,6 +2,7 @@ package documents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -237,18 +239,29 @@ type approvalRequestResponse struct {
 }
 
 func (s *Server) requestArtifactApproval(w http.ResponseWriter, r *http.Request) {
-	var input ApprovalRequestInput
+	if r.URL.Query().Has("asked_of") {
+		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "send asked_of in the query of POST /api/v2/artifacts/{id}/approval-requests"))
+		return
+	}
+	var input struct {
+		ApprovalRequestInput
+		AskedOf json.RawMessage `json:"asked_of"`
+	}
 	if !s.DecodeOptionalJSON(w, r, &input) {
 		return
 	}
-	if status, answer, ok := s.RequestApproval(w, r, input, nil, nil); ok {
+	if input.AskedOf != nil {
+		s.WriteHandlerError(w, r, core.StandsInTheBody("asked_of", "query of POST /api/v2/artifacts/{id}/approval-requests"))
+		return
+	}
+	if status, answer, ok := s.RequestApproval(w, r, input.ApprovalRequestInput, nil, nil, nil); ok {
 		routing.WriteJSON(w, status, answer)
 	}
 }
 
 // RequestApproval asks a person to approve the document that r names. document is its row where the
 // caller has read it already, or nil.
-func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input ApprovalRequestInput, document *model.Artifact, readBack asking.ReadBack) (
+func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input ApprovalRequestInput, askedOf *string, document *model.Artifact, readBack asking.ReadBack) (
 	status int, answer approvalRequestResponse, answered bool,
 ) {
 	if !core.DecodedWriteSchema(r) {
@@ -258,7 +271,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			answered bool
 		}
 		made := core.UnderDecodedWriteSchema(s.Server, w, r, func(w http.ResponseWriter, r *http.Request) reply {
-			status, answer, answered := s.RequestApproval(w, r, input, document, readBack)
+			status, answer, answered := s.RequestApproval(w, r, input, askedOf, document, readBack)
 			return reply{status, answer, answered}
 		})
 		return made.status, made.answer, made.answered
@@ -288,15 +301,33 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 	coverage := s.approvalCoverage(r.Context(), pool, actor, *document)
 
 	var held requestedDocuments
-	var waitingOnPerson string
 	var formSummary *core.SpecFormSummary
 	requesting, err := conversationkit.Of(s.Server).AskUses().RequestApproval(r.Context(), asking.ApprovalRequest{
 		Summary: summary,
 		Hold: func(ctx context.Context, tx pgx.Tx) (_ asking.Requested, err error) {
 			held, err = s.holdRequestedDocuments(ctx, tx, r, input.IncludeVerification, summary)
-			return held.Requested, err
+			if err != nil {
+				return asking.Requested{}, err
+			}
+			if askedOf != nil {
+				login, err := issuekit.AllowedProjectLogin(ctx, tx, *askedOf, func() (string, error) {
+					return s.AskReads().In(tx).OwnerProject(ctx, held.Owner.IssueKey, held.Owner.ArtifactID)
+				})
+				if err != nil {
+					return asking.Requested{}, err
+				}
+				if err := refuseUnreadApprover(ctx, tx, held, nil, login, askedOf); err != nil {
+					return asking.Requested{}, err
+				}
+				held.AskedOf = &login
+			}
+			return held.Requested, nil
 		},
-		Judge: func(ctx context.Context, tx pgx.Tx, open *asks.Ask, documents []model.AskApprovalDocument) (string, error) {
+		Judge: func(ctx context.Context, tx pgx.Tx, open *asks.Ask, documents []model.AskApprovalDocument, person string) (string, error) {
+			if open != nil && held.AskedOf != nil && *held.AskedOf != person {
+				return "", core.Errorf(apicode.AskNotOpen,
+					"the approval request is open for a different recipient. A person with access can hand it on with PATCH /api/v2/asks/%s and asked_of", open.ID)
+			}
 			var err error
 			formSummary, err = docs.UnderWriteSchema(ctx, func() (*core.SpecFormSummary, error) {
 				form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, conversationkit.TermsUnheld(), documents, specform.ActRequest)
@@ -308,18 +339,13 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			if err != nil {
 				return "", err
 			}
-			if open == nil {
-				on := core.OwnerForArtifact(held.artifact)
-				if waitingOnPerson, err = asks.WaitsOn(ctx, tx, asks.Ask{IssueKey: on.IssueKey, ArtifactID: on.ArtifactID}); err != nil {
+			if held.AskedOf == nil {
+				if err := refuseUnreadApprover(ctx, tx, held, open, person, nil); err != nil {
 					return "", err
 				}
-				return "", refuseUnreadApprover(ctx, tx, held, nil, waitingOnPerson)
 			}
-			if waitingOnPerson, err = asks.WaitsOn(ctx, tx, *open); err != nil {
-				return "", err
-			}
-			if err := refuseUnreadApprover(ctx, tx, held, open, waitingOnPerson); err != nil {
-				return "", err
+			if open == nil {
+				return "", nil
 			}
 			facts, err := asks.FactsUnchecked(ctx, tx, open.ID)
 			return facts.Turn, err
@@ -343,7 +369,6 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 		return http.StatusOK, answer, true
 	}
 	ask := *requesting.Ask
-	ask.WaitingOnPerson = waitingOnPerson
 	s.PublishAt(r.Context(), requesting.CommittedAt, requesting.Events...)
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), ask.ID, ask.Question)
 	status = http.StatusOK
@@ -355,13 +380,16 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 	return status, answer, true
 }
 
-func refuseUnreadApprover(ctx context.Context, tx pgx.Tx, held requestedDocuments, open *asks.Ask, person string) error {
+func refuseUnreadApprover(ctx context.Context, tx pgx.Tx, held requestedDocuments, open *asks.Ask, person string, named *string) error {
 	if held.everyoneReads || person == "" {
 		return nil
 	}
 	err := asks.RefuseUnread(ctx, tx, asks.Ask{IssueKey: held.Owner.IssueKey, ArtifactID: held.Owner.ArtifactID, AskedOf: &person})
 	if !errors.As(err, new(asks.Unread)) {
 		return err
+	}
+	if named != nil {
+		return issuekit.MayNotBeAsked(ctx, named, person)
 	}
 	who := strconv.Quote(person) + ", whom the approval request would wait on,"
 	if _, restricted := core.RestrictedPersonViewer(ctx); restricted {

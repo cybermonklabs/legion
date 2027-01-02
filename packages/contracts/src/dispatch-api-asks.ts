@@ -337,6 +337,17 @@ export const WrittenAskEventPayloadSchema = /* @__PURE__ */ lazySchema(
 
 export type AskEventPayload = z.output<typeof WrittenAskEventPayloadSchema>;
 
+const askOpenedRecipientFields = /* @__PURE__ */ lazySchema("askOpenedRecipientFields", () => ({
+  waiting_on_person: z.string().optional(),
+}));
+
+export const WrittenAskOpenedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenAskOpenedEventPayloadSchema",
+  () => z.strictObject({ ...askEventPayloadFields, ...askOpenedRecipientFields }).readonly()
+);
+
+export type AskOpenedEventPayload = z.output<typeof WrittenAskOpenedEventPayloadSchema>;
+
 export const AskAnsweredEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "AskAnsweredEventPayloadSchema",
   () =>
@@ -488,6 +499,11 @@ export const AskEventPayloadSchema = /* @__PURE__ */ lazySchema("AskEventPayload
       edited_by: z.never().optional(),
     })
   )
+);
+
+export const AskOpenedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "AskOpenedEventPayloadSchema",
+  () => z.intersection(AskEventPayloadSchema, z.object(askOpenedRecipientFields))
 );
 
 export const AskEditEventPayloadSchema = /* @__PURE__ */ lazySchema(

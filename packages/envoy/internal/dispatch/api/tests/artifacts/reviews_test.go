@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -55,6 +56,308 @@ func requestedVersions(t *testing.T, handler http.Handler, issueKey, askID strin
 		stated = append(stated, line)
 	}
 	return stated
+}
+
+func TestApprovalRequestNamesThePersonItReaches(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewInteractionHandler(t, nil)
+	const project, assignee, recipient = "TEST", "alice", "bob"
+	const version = 1
+	apitest.CreateTestProject(t, handler, project)
+
+	t.Run("v2", func(t *testing.T) {
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
+			"project": project, "title": "Named approval", "spec": "Review the rollout.", "assignee": assignee,
+		}, assignee)
+		apitest.RequireTaken(t, "create the assigned issue", created, http.StatusCreated)
+		issue := apitest.DecodeBody[struct {
+			Key        string `json:"key"`
+			ArtifactID string `json:"primary_artifact_id"`
+		}](t, created)
+
+		path := "/api/v2/artifacts/" + issue.ArtifactID + "/approval-requests?asked_of=" + recipient
+		body := map[string]any{"actor": apitest.SessionActor(), "summary": "Review the rollout."}
+		requested := apitest.SessionRequest(t, handler, http.MethodPost, path, body)
+		if requested.Code != http.StatusCreated {
+			cards, openings := approvalOpenWrites(t, database, issue.Key)
+			t.Fatalf("request approval for %s: status=%d body=%s, want 201. Stored approval cards=%d, ask.opened events=%d",
+				recipient, requested.Code, requested.Body.String(), cards, openings)
+		}
+		type approvalCard struct {
+			ID              string `json:"id"`
+			AskedOf         string `json:"asked_of"`
+			WaitingOnPerson string `json:"waiting_on_person"`
+			Approval        struct {
+				ArtifactID       string `json:"artifact_id"`
+				RequestedVersion int    `json:"requested_version"`
+			} `json:"approval"`
+		}
+		answer := apitest.DecodeBody[struct {
+			Ask     approvalCard `json:"ask"`
+			Version int          `json:"version"`
+		}](t, requested)
+		if answer.Ask.ID == "" {
+			t.Fatalf("the response names no approval card: %s", requested.Body)
+		}
+		if answer.Ask.WaitingOnPerson != recipient || answer.Ask.AskedOf != recipient || answer.Version != version {
+			t.Errorf("approval response waits on %q with asked_of %q at version %d, want %q for both recipient fields at version %d",
+				answer.Ask.WaitingOnPerson, answer.Ask.AskedOf, answer.Version, recipient, version)
+		}
+
+		askedOf, by, at := apitest.AskedOfColumns(t, database, answer.Ask.ID)
+		if askedOf == nil || *askedOf != recipient || by != nil || at != nil {
+			t.Errorf("stored approval recipient = %v with hand-on attribution %v at %v, want %q without hand-on attribution",
+				askedOf, by, at, recipient)
+		}
+		event := apitest.NewestEventPayload[approvalCard](t, database, "ask.opened", issue.Key)
+		if event.ID != answer.Ask.ID || event.WaitingOnPerson != "" || event.AskedOf != recipient ||
+			event.Approval.ArtifactID != issue.ArtifactID || event.Approval.RequestedVersion != version {
+			t.Errorf("unprojected ask.opened payload = %+v, want ask %s with the selected override at version %d and no waiting_on_person member",
+				event, answer.Ask.ID, version)
+		}
+		requireStoredApprovalRecipient(t, database, issue.Key, answer.Ask.ID, recipient)
+		requireApprovalAssignee(t, database, issue.Key, assignee)
+		requireApprovalInbox(t, handler, assignee, answer.Ask.ID, 0)
+		requireApprovalInbox(t, handler, recipient, answer.Ask.ID, 1)
+	})
+}
+
+func requireStoredApprovalRecipient(t *testing.T, database *store.Store, issue, askID, want string) {
+	t.Helper()
+	var got string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select approval_recipient from events where issue_key = $1 and type = 'ask.opened' and payload->>'id' = $2
+	`, issue, askID).Scan(&got); err != nil {
+		t.Fatalf("read the recorded approval recipient: %v", err)
+	}
+	if got != want {
+		t.Errorf("stored opening recipient is %q, want %q", got, want)
+	}
+}
+
+func requireApprovalAssignee(t *testing.T, database *store.Store, issue, want string) {
+	t.Helper()
+	var got string
+	if err := database.Pool.QueryRow(t.Context(), `select assignee from issues where key = $1`, issue).Scan(&got); err != nil {
+		t.Fatalf("read issue assignee: %v", err)
+	}
+	if got != want {
+		t.Errorf("issue assignee is %q, want %q", got, want)
+	}
+}
+
+func requireApprovalInbox(t *testing.T, handler http.Handler, person, askID string, want int) {
+	t.Helper()
+	inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?waiting_on=me", nil, person)
+	apitest.RequireTaken(t, "read the Inbox of "+person, inbox, http.StatusOK)
+	count := 0
+	for _, item := range apitest.DecodeBody[apiinbox.MeInboxForTest](t, inbox).Items {
+		if item.Ask != nil && item.Ask.ID == askID {
+			count++
+		}
+	}
+	if count != want {
+		t.Errorf("Inbox of %q holds %d entries for approval %s, want %d", person, count, askID, want)
+	}
+}
+
+func approvalOpenWrites(t *testing.T, database *store.Store, issue string) (cards, openings int) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from asks where issue_key = $1 and kind = 'approval'),
+		       (select count(*) from events where issue_key = $1 and type = 'ask.opened')
+	`, issue).Scan(&cards, &openings); err != nil {
+		t.Fatalf("read the approval writes for %s: %v", issue, err)
+	}
+	return cards, openings
+}
+
+func TestApprovalRequestWithNoRecipientUsesTheAssignmentDefaults(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewInteractionHandler(t, nil)
+	apitest.CreateTestProject(t, handler, "TEST")
+	apitest.PutDefaultAssignee(t, handler, "TEST", "bob")
+
+	for _, scenario := range []struct {
+		title, apiVersion, recipient, other string
+		assigned                            map[string]any
+	}{
+		{title: "issue assignee", apiVersion: "v1", recipient: "alice", other: "bob", assigned: map[string]any{"assignee": "alice"}},
+		{title: "project default", apiVersion: "v2", recipient: "bob", other: "alice", assigned: map[string]any{"unassigned": true}},
+	} {
+		fields := scenario.assigned
+		fields["title"], fields["project"], fields["spec"] = scenario.title, "TEST", "Review the rollout."
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", fields, "alice")
+		apitest.RequireTaken(t, "create the issue for "+scenario.title, created, http.StatusCreated)
+		issue := apitest.DecodeBody[struct {
+			Key        string `json:"key"`
+			ArtifactID string `json:"primary_artifact_id"`
+		}](t, created)
+		opened := apitest.SessionRequest(t, handler, http.MethodPost,
+			"/api/"+scenario.apiVersion+"/artifacts/"+issue.ArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+		apitest.RequireTaken(t, "request approval for the "+scenario.title, opened, http.StatusCreated)
+		reply := apitest.DecodeBody[struct {
+			Ask     model.Ask `json:"ask"`
+			Version int       `json:"version"`
+		}](t, opened)
+		event := apitest.NewestEventPayload[model.Ask](t, database, "ask.opened", issue.Key)
+		if reply.Ask.ID == "" || event.ID != reply.Ask.ID || reply.Ask.WaitingOnPerson != scenario.recipient ||
+			event.WaitingOnPerson != "" || reply.Ask.AskedOf != nil || event.AskedOf != nil {
+			t.Fatalf("approval for the %s = %+v, unprojected event = %+v, want the same card with no explicit override and no waiting_on_person in the unprojected payload",
+				scenario.title, reply, event)
+		}
+		requireStoredApprovalRecipient(t, database, issue.Key, reply.Ask.ID, scenario.recipient)
+		if reply.Version != 1 || event.Approval == nil || event.Approval.ArtifactID != issue.ArtifactID || event.Approval.RequestedVersion != 1 {
+			t.Fatalf("approval for the %s = %+v, event approval = %+v, want %s at version 1",
+				scenario.title, reply, event.Approval, issue.ArtifactID)
+		}
+		requireApprovalInbox(t, handler, scenario.recipient, reply.Ask.ID, 1)
+		requireApprovalInbox(t, handler, scenario.other, reply.Ask.ID, 0)
+	}
+}
+
+func TestApprovalRequestRefusesAnUnavailableRecipientWithoutOpeningACard(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, _ := testserver.NewInteractionServer(t, nil)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Private release", "Review the rollout.")
+	testserver.MakeProjectPrivateFor(t, database, deps, "TEST", "alice")
+	eventCount := func() int64 {
+		return apitest.CountRows(t, database, `select count(*) from events where issue_key = $1 or artifact_id = $2`, issue.Key, issue.PrimaryArtifactID)
+	}
+	before := eventCount()
+	if before == 0 {
+		t.Fatal("the fixture issue and document have no events")
+	}
+
+	for _, wrong := range []struct {
+		name, version, query, code string
+		body                       map[string]string
+	}{
+		{name: "v2 JSON selector", version: "v2", body: map[string]string{"asked_of": "alice"}, code: "INVALID_BODY"},
+		{name: "v2 empty", version: "v2", query: "?asked_of=", code: "INVALID_QUERY"},
+		{name: "v2 repeated", version: "v2", query: "?asked_of=alice&asked_of=bob", code: "INVALID_QUERY"},
+		{name: "v2 whitespace", version: "v2", query: "?asked_of=%20", code: "ASSIGNEE_NOT_ALLOWED"},
+		{name: "v2 unknown", version: "v2", query: "?asked_of=unknown", code: "ASSIGNEE_NOT_ALLOWED"},
+		{name: "v2 unreadable", version: "v2", query: "?asked_of=bob", code: "ASSIGNEE_NOT_ALLOWED"},
+		{name: "v1 JSON selector", version: "v1", body: map[string]string{"asked_of": "alice"}, code: "INVALID_BODY"},
+		{name: "v1 query selector", version: "v1", query: "?asked_of=alice", code: "INVALID_QUERY"},
+	} {
+		t.Run(wrong.name, func(t *testing.T) {
+			path := "/api/" + wrong.version + "/artifacts/" + issue.PrimaryArtifactID + "/approval-requests" + wrong.query
+			var body any
+			if wrong.body != nil {
+				body = wrong.body
+			}
+			refused := apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice")
+			if refused.Code != http.StatusBadRequest || apitest.ResponseCode(t, refused) != wrong.code {
+				t.Errorf("request approval: status=%d body=%s, want 400 %s", refused.Code, refused.Body, wrong.code)
+			}
+			if cards, openings := approvalOpenWrites(t, database, issue.Key); cards != 0 || openings != 0 {
+				t.Errorf("refused request left %d cards and %d ask.opened events, want zero", cards, openings)
+			}
+			if after := eventCount(); after != before {
+				t.Errorf("refused request changed the issue and document event count from %d to %d", before, after)
+			}
+		})
+	}
+	control := apitest.DispatchRequest(t, handler, http.MethodPost,
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests?asked_of=alice", nil, "alice")
+	apitest.RequireTaken(t, "request approval for a person who reads the project", control, http.StatusCreated)
+	if cards, openings := approvalOpenWrites(t, database, issue.Key); cards != 1 || openings != 1 {
+		t.Errorf("accepted request left %d cards and %d ask.opened events, want one of each", cards, openings)
+	}
+	if after := eventCount(); after <= before {
+		t.Errorf("accepted request left %d events, want more than %d", after, before)
+	}
+}
+
+func TestApprovalRequestKeepsTheOpenRecipientUntilAnAuthorizedHandOn(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewInteractionHandler(t, nil)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Repeat approval", "Review the rollout.")
+	const issuer, assignee, first, next = "bob", "alice", "bob", "alice"
+	apitest.AssignIssue(t, handler, issue.Key, assignee)
+	path := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/approval-requests"
+	body := map[string]string{"summary": "Review the rollout."}
+	const requestKey = "02412abc-f9e5-4a8e-84be-9dba21597838"
+
+	create := apitest.KeyedRequest(t, handler, http.MethodPost, path+"?asked_of="+first, body, issuer, requestKey)
+	apitest.RequireTaken(t, "open a request for Bob", create, http.StatusCreated)
+	type approvalAnswer struct {
+		Ask     *model.Ask `json:"ask"`
+		Version int        `json:"version"`
+	}
+	opened := apitest.DecodeBody[approvalAnswer](t, create)
+	if opened.Ask == nil || opened.Ask.ID == "" || opened.Ask.Author.ID != issuer || opened.Ask.WaitingOnPerson != first || opened.Version != 1 {
+		t.Fatalf("first approval request = %+v, want an open ask from %s for %s at version 1", opened, issuer, first)
+	}
+	askID := opened.Ask.ID
+	requireUnchanged := func(query, recipient string) {
+		t.Helper()
+		again := apitest.DispatchRequest(t, handler, http.MethodPost, path+query, body, issuer)
+		apitest.RequireTaken(t, "repeat the request", again, http.StatusOK)
+		reply := apitest.DecodeBody[approvalAnswer](t, again)
+		if reply.Ask == nil || reply.Ask.ID != askID || reply.Ask.Author.ID != issuer ||
+			reply.Ask.Author.Kind != opened.Ask.Author.Kind || reply.Ask.WaitingOnPerson != recipient ||
+			reply.Ask.Approval == nil || reply.Ask.Approval.RequestedVersion != 1 || reply.Version != 1 {
+			t.Fatalf("repeat = %+v, want ask %s from %s for %s at version 1", reply, askID, issuer, recipient)
+		}
+		requireApprovalAssignee(t, database, issue.Key, assignee)
+	}
+	apitest.RequireAnswerAgain(t, "replay the named request", create,
+		apitest.KeyedRequest(t, handler, http.MethodPost, path+"?asked_of="+first, body, issuer, requestKey))
+	reused := apitest.KeyedRequest(t, handler, http.MethodPost, path+"?asked_of="+next, body, issuer, requestKey)
+	apitest.RequireRefused(t, reused, http.StatusUnprocessableEntity, "KEY_REUSED")
+	requireUnchanged("", first)
+	requireUnchanged("?asked_of=BoB", first)
+	requireApprovalInbox(t, handler, first, askID, 1)
+	requireApprovalInbox(t, handler, next, askID, 0)
+
+	conflict := apitest.DispatchRequest(t, handler, http.MethodPost, path+"?asked_of="+next, body, issuer)
+	apitest.RequireRefused(t, conflict, http.StatusConflict, "ASK_NOT_OPEN")
+	transfer := "/api/v2/asks/" + askID
+	move := map[string]any{"asked_of": next}
+	agent := apitest.SessionRequest(t, handler, http.MethodPatch, transfer, move)
+	apitest.RequireRefused(t, agent, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+	requireUnchanged("", first)
+	requireApprovalInbox(t, handler, first, askID, 1)
+	requireApprovalInbox(t, handler, next, askID, 0)
+	if events := apitest.AskEventPayloads(t, database, issue.Key); len(events["ask.opened"]) != 1 || len(events["ask.asked_of"]) != 0 {
+		t.Fatalf("approval changes before hand-on: events=%v, want one opening and no transfer", events)
+	}
+
+	human := apitest.DispatchRequest(t, handler, http.MethodPatch, transfer, move, next)
+	apitest.RequireTaken(t, "hand the card on as a person", human, http.StatusOK)
+	requireUnchanged("", next)
+	requireApprovalInbox(t, handler, first, askID, 0)
+	requireApprovalInbox(t, handler, next, askID, 1)
+	if events := apitest.AskEventPayloads(t, database, issue.Key); len(events["ask.opened"]) != 1 || len(events["ask.asked_of"]) != 1 {
+		t.Fatalf("approval changes after hand-on: events=%v, want one opening and one transfer", events)
+	}
+	reviewPath := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1/reviews"
+	review := map[string]any{"state": "approved", "reason": "I reviewed the rollout."}
+	denied := apitest.SessionRequest(t, handler, http.MethodPost, reviewPath, review)
+	apitest.RequireRefused(t, denied, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+	if reviews := apitest.ListReviews(t, handler, issue.PrimaryArtifactID); len(reviews) != 0 {
+		t.Fatalf("reviews after the denied request = %+v, want none", reviews)
+	}
+	reviewed := apitest.DispatchRequest(t, handler, http.MethodPost, reviewPath, review, next)
+	apitest.RequireTaken(t, "approve the requested version as the person", reviewed, http.StatusCreated)
+	if approval := apitest.ReadApproval(t, handler, issue.PrimaryArtifactID).Approval; approval == nil ||
+		approval.Version == nil || *approval.Version != 1 || approval.State != "approved" ||
+		approval.By == nil || approval.By.ID != next {
+		t.Fatalf("approval after hand-on = %+v, want version 1 approved by %s", approval, next)
+	}
+	requireApprovalInbox(t, handler, first, askID, 0)
+	requireApprovalInbox(t, handler, next, askID, 0)
+	satisfied := apitest.DispatchRequest(t, handler, http.MethodPost, path+"?asked_of="+first, body, issuer)
+	apitest.RequireTaken(t, "request a version already approved", satisfied, http.StatusOK)
+	if reply := apitest.DecodeBody[approvalAnswer](t, satisfied); reply.Ask != nil || reply.Version != 1 {
+		t.Fatalf("approval request for an approved version = %+v, want version 1 with no ask", reply)
+	}
+	if cards, openings := approvalOpenWrites(t, database, issue.Key); cards != 1 || openings != 1 {
+		t.Errorf("the approved version has %d cards and %d opening events, want the original only", cards, openings)
+	}
 }
 
 func TestApprovalRequestOpensAnAskWhoseAnswerPinsAReviewToTheDocumentVersion(t *testing.T) {

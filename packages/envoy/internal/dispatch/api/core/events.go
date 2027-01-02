@@ -35,7 +35,9 @@ const (
 	MaxEventReplay = 1000
 )
 
-const eventColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
+const eventColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at,
+	case when e.approval_recipient is null then e.payload
+		else e.payload || jsonb_build_object('waiting_on_person', e.approval_recipient) end as payload`
 
 const eventFrom = `
 	from events e
@@ -368,9 +370,9 @@ func (s *Server) ReadEventPage(ctx context.Context, who model.Actor, kind eventR
 }
 
 // ReadEventRowsFor reads the rows of query, a statement of EventSelect, on the request pool, as viewer. Each event comes as the log
-// holds it, with what every page adds to an event, and its thread_logins names to a limited member only the people that a list of events
-// names to them. Its caller still cuts the rest for its reader. Three facts are read as the tables' owner: which event opened an ask, how
-// many things refer to the ask, and whether the post of an event was edited or deleted.
+// holds it, with what every page adds to an event. Its person fields are filtered for a limited member. Its caller still cuts the
+// rest for its reader. Three facts are read as the tables' owner: which event opened an ask, how many things refer to the ask, and
+// whether the post of an event was edited or deleted.
 func (s *Server) ReadEventRowsFor(ctx context.Context, viewer model.Viewer, query string, arguments ...any) ([]model.Event, error) {
 	reading := store.WithViewer(WithHeldViewer(ctx, *model.ServerViewer), StoreViewerOf(viewer))
 	var read []model.Event
@@ -383,7 +385,7 @@ func (s *Server) ReadEventRowsFor(ctx context.Context, viewer model.Viewer, quer
 	}); err != nil {
 		return nil, err
 	}
-	return read, s.filterEventThreadLogins(WithHeldViewer(ctx, viewer), read)
+	return read, s.filterEventNamedPeople(WithHeldViewer(ctx, viewer), read)
 }
 
 func (s *Server) readEventPage(ctx context.Context, reads eventReads, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
@@ -404,7 +406,7 @@ func (s *Server) fillEventPage(ctx context.Context, reads eventReads, who model.
 	if err := reads.attachPostMarks(ctx, events); err != nil {
 		return err
 	}
-	if err := s.filterEventThreadLogins(ctx, events); err != nil {
+	if err := s.filterEventNamedPeople(ctx, events); err != nil {
 		return err
 	}
 	if viewer, held := ViewerFrom(ctx); held {

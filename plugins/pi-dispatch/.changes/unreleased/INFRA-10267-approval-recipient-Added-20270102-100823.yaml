@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch request-approval --asked-of <email>` sends a new document approval card to the named person.
+  The command prints the actual recipient and accepts `--json` for the response.
+time: 2027-01-02T10:08:23Z
+custom:
+  Issue: INFRA-10267

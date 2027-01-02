@@ -805,6 +805,10 @@ const SCOPED_QUERY = [
     fields: exclusions(["dry_run", "the flag that compares a question and opens none"]),
   },
   {
+    match: routes([["POST", "/api/v2/artifacts/{id}/approval-requests"]]),
+    fields: exclusions(["asked_of", "approval recipient routing"]),
+  },
+  {
     match: routes([
       ["POST", "/api/v1/agents/{session_id}/stream/_test/publish"],
       ["POST", "/api/v2/_test/agents/{session_id}/stream/publish"],

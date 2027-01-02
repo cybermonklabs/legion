@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A new document approval request can name its recipient without changing the issue's assignee.
+  Send `asked_of` in the v2 query. Older v2 servers refuse that parameter before opening a card.
+  This release refuses a selector on the v1 route with HTTP 400. Earlier v1 servers can ignore it and send the card to the assignee or project default.
+  The approval opening records its recipient separately from the event payload. Authorized event feeds show it as `waiting_on_person`.
+  Use the existing ask hand-on to transfer an open card.
+time: 2027-01-02T10:08:23Z
+custom:
+  Issue: INFRA-10267

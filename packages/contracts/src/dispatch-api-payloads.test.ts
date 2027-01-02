@@ -8,6 +8,7 @@ import {
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  AskOpenedEventPayloadSchema,
   AskSchema,
   CheckStateChangedEventPayloadSchema,
   CommentEventPayloadSchema,
@@ -19,6 +20,7 @@ import {
   WrittenAskEditEventPayloadSchema,
   WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
+  WrittenAskOpenedEventPayloadSchema,
   WrittenCommentDeliverySchema,
   WrittenCommentEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
@@ -149,7 +151,7 @@ describe("an ask event reads the same with and without the document of its quest
 
   test("written ask events refuse reader-specific question documents", () => {
     for (const { schema, payload } of [
-      { schema: WrittenAskEventPayloadSchema, payload: opened },
+      { schema: WrittenAskOpenedEventPayloadSchema, payload: opened },
       { schema: AskAnsweredEventPayloadSchema, payload: answered },
       { schema: WrittenAskEditEventPayloadSchema, payload: edited },
     ]) {
@@ -159,7 +161,7 @@ describe("an ask event reads the same with and without the document of its quest
   });
 
   const readers = [
-    { name: "ask.opened's bus reading", schema: AskEventPayloadSchema, payload: opened },
+    { name: "ask.opened's bus reading", schema: AskOpenedEventPayloadSchema, payload: opened },
     {
       name: "ask.answered's written schema",
       schema: AskAnsweredEventPayloadSchema,
@@ -236,8 +238,12 @@ describe("ask.opened and comment.created keep under, and read a payload without 
     artifact_name: "",
   };
   const readers = [
-    { name: "ask.opened's written schema", schema: WrittenAskEventPayloadSchema, payload: opened },
-    { name: "ask.opened's bus reading", schema: AskEventPayloadSchema, payload: opened },
+    {
+      name: "ask.opened's written schema",
+      schema: WrittenAskOpenedEventPayloadSchema,
+      payload: opened,
+    },
+    { name: "ask.opened's bus reading", schema: AskOpenedEventPayloadSchema, payload: opened },
     {
       name: "comment.created's written schema",
       schema: WrittenCommentEventPayloadSchema,
@@ -256,6 +262,36 @@ describe("ask.opened and comment.created keep under, and read a payload without 
       expect(unplaced.data).not.toHaveProperty("under");
       expect(reader.schema.safeParse({ ...reader.payload, under: 7 }).success).toBe(false);
     });
+  }
+});
+
+test("both ask.opened codecs keep the approval recipient and accept its omission", () => {
+  const opened = {
+    id: "ask-42",
+    issue_key: "DSP-1",
+    artifact_id: null,
+    author: { kind: "session", id: "session-asker" },
+    kind: "approval",
+    question: "Approve the rollout?",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    multiple: false,
+    urgency: "high",
+    anchor: null,
+    state: "open",
+    answer: null,
+    opened_event_id: 42,
+    created_at: "2026-11-29T09:00:00Z",
+    asked_of: "reviewer@example.test",
+    asked_of_by: null,
+    asked_of_at: null,
+    edited_at: null,
+    approval: { artifact_id: "artifact-42", name: "spec.md", version: 3, requested_version: 3 },
+  };
+  const projected = { ...opened, waiting_on_person: "reviewer@example.test" };
+  expect(WrittenAskEventPayloadSchema.safeParse(projected).success).toBe(false);
+  for (const schema of [WrittenAskOpenedEventPayloadSchema, AskOpenedEventPayloadSchema]) {
+    expect(schema.parse(projected)).toHaveProperty("waiting_on_person", "reviewer@example.test");
+    expect(schema.parse(opened)).not.toHaveProperty("waiting_on_person");
   }
 });
 
