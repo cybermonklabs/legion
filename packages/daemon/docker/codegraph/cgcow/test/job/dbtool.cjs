@@ -1,6 +1,6 @@
 'use strict';
 const { createHash } = require('node:crypto');
-const { readFileSync } = require('node:fs');
+const { closeSync, fstatSync, openSync, readFileSync, readSync } = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
 
 const TIME_COLUMNS = {
@@ -24,9 +24,9 @@ function encode(value) {
   throw new Error(`unexpected value type ${typeof value}`);
 }
 
-function dumpTable(db, name, sql) {
+function dumpTable(db, name, sql, keepTime) {
   const info = db.prepare(`PRAGMA table_info(${quote(name)})`).all();
-  const dropped = TIME_COLUMNS[name] || [];
+  const dropped = keepTime ? [] : TIME_COLUMNS[name] || [];
   const kept = info.map((column) => column.name).filter((column) => !dropped.includes(column));
   const withoutRowid = /WITHOUT\s+ROWID/i.test(sql || '');
   const keys = info.filter((column) => column.pk > 0).sort((a, b) => a.pk - b.pk).map((column) => quote(column.name));
@@ -47,14 +47,14 @@ function dumpTable(db, name, sql) {
   return { rows, ordered: ordered.digest('hex'), content: content.toString(16).padStart(64, '0'), dropped };
 }
 
-function dump(path) {
+function dump(path, keepTime) {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     const integrity = db.prepare('PRAGMA integrity_check').all().map((row) => Object.values(row)[0]);
     const tables = {};
     for (const { name, sql } of db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'table' ORDER BY name").all()) {
       if (/^CREATE VIRTUAL TABLE/i.test(sql || '')) continue;
-      tables[name] = dumpTable(db, name, sql);
+      tables[name] = dumpTable(db, name, sql, keepTime);
     }
     return { integrity, tables };
   } finally {
@@ -94,6 +94,62 @@ function counts(path) {
   }
 }
 
+function target(basePath, dbPath, namesFile) {
+  const names = JSON.parse(readFileSync(namesFile, 'utf8'))
+    .map((name, index) => [index, Buffer.from(name, 'utf8')])
+    .filter(([, bytes]) => bytes.length >= 4);
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  let pageSize;
+  let pages;
+  try {
+    pageSize = Number(Object.values(db.prepare('PRAGMA page_size').get())[0]);
+    pages = db.prepare("SELECT pageno FROM dbstat WHERE name = 'nodes' AND pagetype = 'leaf' ORDER BY pageno").all()
+      .map((row) => Number(row.pageno));
+  } finally {
+    db.close();
+  }
+  const baseFd = openSync(basePath, 'r');
+  const dbFd = openSync(dbPath, 'r');
+  try {
+    const baseSize = fstatSync(baseFd).size;
+    const before = Buffer.alloc(pageSize);
+    const after = Buffer.alloc(pageSize);
+    let changed = 0;
+    let candidates = 0;
+    let best = null;
+    for (const pageno of pages) {
+      const offset = (pageno - 1) * pageSize;
+      readSync(dbFd, after, 0, pageSize, offset);
+      const inBase = offset + pageSize <= baseSize;
+      if (inBase && readSync(baseFd, before, 0, pageSize, offset) === pageSize && before.equals(after)) continue;
+      changed += 1;
+      const hits = names.filter(([, bytes]) => after.includes(bytes)).map(([index]) => index);
+      if (!hits.length) continue;
+      candidates += 1;
+      const better = !best || (inBase && !best.inBase) || (inBase === best.inBase && hits.length > best.hits.length);
+      if (better) best = { pageno, hits, inBase };
+    }
+    return {
+      page_size: pageSize, nodes_leaf_pages: pages.length, changed_leaf_pages: changed, candidate_pages: candidates,
+      pageno: best ? best.pageno : null, in_base: best ? best.inBase : null, hits: best ? best.hits : [],
+    };
+  } finally {
+    closeSync(baseFd);
+    closeSync(dbFd);
+  }
+}
+
+function recover(path) {
+  const db = new DatabaseSync(path);
+  try {
+    const mode = Object.values(db.prepare('PRAGMA journal_mode').get())[0];
+    const rows = Number(Object.values(db.prepare('SELECT count(*) FROM sqlite_schema').get())[0]);
+    return { journal_mode: mode, schema_rows: rows };
+  } finally {
+    db.close();
+  }
+}
+
 function withLoader(so, callback) {
   const db = new DatabaseSync(':memory:', { allowExtension: true });
   try {
@@ -117,7 +173,11 @@ function main(argv) {
   const [command, ...args] = argv;
   let out;
   if (command === 'dump') {
-    out = dump(args[0]);
+    out = dump(args[0], args[1] === 'keep-time');
+  } else if (command === 'target') {
+    out = target(args[0], args[1], args[2]);
+  } else if (command === 'recover') {
+    out = recover(args[0]);
   } else if (command === 'names') {
     out = names(args[0], args[1], args[2]);
   } else if (command === 'counts') {

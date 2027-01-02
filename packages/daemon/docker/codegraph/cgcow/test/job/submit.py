@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Run equality.py in a build Job on the MultiKueue manager and collect its CGEQ lines.
+"""Run equality.py in build Jobs on the MultiKueue manager and collect their CGEQ lines.
 
   submit.py stage   --run RUN [--commit REV]       pack the harness and the layer's source, upload it create-only
   submit.py bundle  --run RUN --repo-dir DIR ...   build the private source bundle in the run's private directory
-  submit.py launch  --run RUN --repo NAME          render, server dry run, create; feed a private bundle; follow the log
+  submit.py launch  --run RUN --repo NAME --arm A  render, server dry run, create; feed a private bundle; follow the log
   submit.py report  --run RUN                      print the CGEQ summary of each launched Job
-  submit.py cleanup --run RUN                      delete the run's Jobs and staged objects, by exact name, and check them gone
+  submit.py cleanup --run RUN                      delete the run's Jobs and objects, by exact name, and check them gone
+
+The pod prints CGEQ_END when it is done and waits for an empty acknowledgement object before it exits, because
+MultiKueue deletes the worker's copy of a finished Job and its log with it.
 
 State and logs go to $CGEQ_STATE/<run> (mode 0700). The manager is the current context of KUBECONFIG unless --context
 names one. Every Job carries theorem.dev/omp-session from OMP_SESSION_ID. The deployment comes from the environment:
@@ -29,13 +32,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 LAYER = HERE.parent.parent
 REPO_ROOT = LAYER.parents[4]
-HARNESS_FILES = ['test/job/equality.py', 'test/job/dbtool.cjs', 'cgcow.c', 'build.sh', 'preload.cjs',
+HARNESS_FILES = ['test/job/equality.py', 'test/job/dbtool.cjs', 'test/shadow_replay.py', 'cgcow.c', 'build.sh', 'preload.cjs',
                  'vendor/sqlite3.h', 'vendor/sqlite3ext.h']
 REPOSITORIES = {
     'legion': {'remote': 'https://github.com/cybermonklabs/legion', 'private': False},
     'agent-infra': {'private': True},
 }
-VARIANTS = {'prod': '', 'drop': '-DCGCOW_FAULT_DROP_PAGE', 'wbase': '-DCGCOW_FAULT_WRITE_BASE'}
+VARIANTS = {'prod': '', 'wbase': '-DCGCOW_FAULT_WRITE_BASE', 'dropblock': '-DCGCOW_FAULT_DROP_BLOCK',
+            'copybase': '-DCGCOW_FAULT_COPY_BASE', 'hooks': '-DCGCOW_TEST_HOOKS',
+            'skipmap': '-DCGCOW_TEST_HOOKS -DCGCOW_FAULT_SKIP_MAP_SYNC'}
+ARMS = {'equality': 'prod,wbase,dropblock,copybase', 'crash': 'prod,hooks,skipmap'}
 
 
 def setting(name):
@@ -142,12 +148,14 @@ def bundle(args):
         raise SystemExit(f'{clone} exists; remove it first')
     sh('git', 'clone', '-q', '--shared', '--no-checkout', args.repo_dir, str(clone))
     refs = json.loads(sh(sys.executable, str(HERE / 'equality.py'), 'refs', '--repo', str(clone), '--base', args.base,
-                         '--one', args.one, '--many', args.many).stdout)
+                         '--one', args.one, '--many', args.many, '--hour', args.hour).stdout)
     path = private / 'source.bundle'
-    sh('git', '-C', str(clone), 'bundle', 'create', str(path), 'cgeq-base', 'cgeq-one', 'cgeq-many')
+    if path.exists():
+        path.unlink()
+    sh('git', '-C', str(clone), 'bundle', 'create', str(path), 'cgeq-base', 'cgeq-one', 'cgeq-many', 'cgeq-hour')
     sh('rm', '-rf', '--', str(clone))
     state.setdefault('bundles', {})[args.name] = {'path': str(path), 'sha256': sha256_file(path), 'bytes': path.stat().st_size,
-                                                  'trees': refs['trees'], 'source': {k: refs[k] for k in ('base', 'one', 'many')},
+                                                  'trees': refs['trees'], 'source': {k: refs[k] for k in ('base', 'one', 'many', 'hour')},
                                                   'git_changed': refs['git_changed']}
     save(args.run, state)
     print(json.dumps({k: v for k, v in state['bundles'][args.name].items() if k != 'path'}, indent=1))
@@ -158,10 +166,12 @@ def render(args, state, repo):
     prefix = setting('CGEQ_PREFIX')
     harness = state['harness']
     layer = f'/scratch/w/h/{harness["layer_dir"]}'
+    variants = args.variants or ARMS[args.arm]
     builds = '\n'.join(f'sh {layer}/build.sh /scratch/w/so/{v} {flag}'.rstrip() for v, flag in VARIANTS.items()
-                       if v in args.variants.split(','))
-    common = (f'--name {repo} --work /scratch/w/run --so-root /scratch/w/so --variants {args.variants} --jobs {args.jobs} '
-              f'--sample-other {args.sample_other}' + (' --baseline' if args.baseline else ''))
+                       if v in variants.split(','))
+    common = (f'--name {repo} --work /scratch/w/run --so-root /scratch/w/so --variants {variants} --arms {args.arm} '
+              f'--sets {args.sets} --crash-slots {args.crash_slots} --jobs {args.jobs} --sample-other {args.sample_other}'
+              + (' --baseline' if args.baseline else ''))
     if REPOSITORIES[repo]['private']:
         info = state['bundles'][repo]
         source = (f'python3 -u {layer}/test/job/equality.py receive --object "gs://{bucket}/{prefix}/{args.run}/$POD_UID/source.p7m" '
@@ -171,8 +181,19 @@ def render(args, state, repo):
     else:
         s = args.shas
         source = (f'python3 -u {layer}/test/job/equality.py job {common} --remote {REPOSITORIES[repo]["remote"]} '
-                  f'--base {s["base"]} --one {s["one"]} --many {s["many"]}')
+                  f'--base {s["base"]} --one {s["one"]} --many {s["many"]} --hour {s["hour"]}')
     script = f"""set -euo pipefail
+ack="gs://{bucket}/{prefix}/{args.run}/$POD_UID/ack"
+finish() {{
+  rc=$?
+  echo "CGEQ_END $rc"
+  for _ in $(seq 90); do
+    if gcloud storage objects describe "$ack" >/dev/null 2>&1; then break; fi
+    sleep 10
+  done
+  exit "$rc"
+}}
+trap finish EXIT
 mkdir -p "$HOME" "$TMPDIR" /scratch/w/so
 cd /scratch/w
 gcloud storage cp -q 'gs://{bucket}/{harness['name']}#{harness['generation']}' harness.tgz
@@ -188,7 +209,8 @@ sha256sum so/*/cgcow.so | sed 's,^,SO ,'
     deadline = args.deadline
     job = {
         'apiVersion': 'batch/v1', 'kind': 'Job',
-        'metadata': {'generateName': f'cgcow-eq-{repo}-', 'namespace': setting('CGEQ_NAMESPACE'), 'labels': labels,
+        'metadata': {'generateName': f'cgcow-{"eq" if args.arm == "equality" else args.arm}-{repo}-',
+                     'namespace': setting('CGEQ_NAMESPACE'), 'labels': labels,
                      'annotations': {'theorem.dev/omp-session-title': title}},
         'spec': {
             'backoffLimit': 2, 'podReplacementPolicy': 'Failed', 'ttlSecondsAfterFinished': 7200,
@@ -283,10 +305,10 @@ def feed(args, state, job_name, record):
 def launch(args):
     state = load(args.run)
     if args.repo == 'legion':
-        args.shas = {'base': args.base, 'one': args.one, 'many': args.many}
+        args.shas = {'base': args.base, 'one': args.one, 'many': args.many, 'hour': args.hour}
     job = render(args, state, args.repo)
     out = state_dir(args.run)
-    path = out / f'job-{args.repo}-{int(time.time())}.json'
+    path = out / f'job-{args.arm}-{args.repo}-{int(time.time())}.json'
     path.write_text(json.dumps(job, indent=1))
     ctx = manager(args)
     dry = kubectl(ctx, '-n', setting('CGEQ_NAMESPACE'), 'create', '--dry-run=server', '-f', str(path), '-o', 'jsonpath={.spec.managedBy}', check=False)
@@ -297,7 +319,7 @@ def launch(args):
         return
     created = kubectl(ctx, '-n', setting('CGEQ_NAMESPACE'), 'create', '-f', str(path), '-o', 'jsonpath={.metadata.name} {.metadata.uid}')
     job_name, job_uid = created.stdout.split()
-    record = {'name': job_name, 'uid': job_uid, 'repo': args.repo, 'manifest': str(path),
+    record = {'name': job_name, 'uid': job_uid, 'repo': args.repo, 'arm': args.arm, 'manifest': str(path),
               'created': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
     state.setdefault('jobs', []).append(record)
     save(args.run, state)
@@ -320,15 +342,34 @@ def follow(args, state, record):
                 seen_pods[pod['metadata']['name']] = text
         if seen_pods:
             logs.write_text(''.join(f'=== {name}\n{text}' for name, text in seen_pods.items()))
+        for pod in pods or []:
+            if 'CGEQ_END ' in seen_pods.get(pod['metadata']['name'], ''):
+                acknowledge(args, state, record, pod['metadata']['uid'])
         job = json.loads(kubectl(ctx, '-n', setting('CGEQ_NAMESPACE'), 'get', 'job', record['name'], '-o', 'json', check=False).stdout or '{}')
         done = [c['type'] for c in job.get('status', {}).get('conditions', []) if c.get('status') == 'True' and c['type'] in ('Complete', 'Failed')]
         if done:
             record['condition'] = done[0]
             record['ended'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+            for entry in record.get('acks', {}).values():
+                if not entry.get('deleted'):
+                    entry['deleted'] = delete_object(entry['name'], entry['generation'])
             save(args.run, state)
             print(f'{record["name"]}: {done[0]}', flush=True)
             return
         time.sleep(30)
+
+
+def acknowledge(args, state, record, uid):
+    """Let a pod that printed CGEQ_END exit: its log is saved, so create the empty object it waits for."""
+    acks = record.setdefault('acks', {})
+    if uid in acks:
+        return
+    empty = state_dir(args.run) / 'ack.empty'
+    empty.write_bytes(b'')
+    name = f'{setting("CGEQ_PREFIX")}/{args.run}/{uid}/ack'
+    acks[uid] = {'name': name, 'generation': upload(empty, name)}
+    save(args.run, state)
+    print(f'acknowledged {uid}', flush=True)
 
 
 def report(args):
@@ -343,17 +384,20 @@ def report(args):
             for event in events:
                 print(json.dumps(event, sort_keys=True))
             continue
-        print(f'== {record["name"]} ({record["repo"]}) {record.get("condition", "running")}')
+        print(f'== {record["name"]} ({record["repo"]}, {record.get("arm", "equality")}) {record.get("condition", "running")}')
         for event in events:
             if event['ev'] == 'base':
                 print(f'base: init {event.get("init_wall_s")} s, peak RSS {event.get("init_maxrss_kib")} KiB, '
                       f'{event.get("size", {}).get("alloc")} bytes allocated, counts {json.dumps(event.get("counts"))}, '
                       f'sha256 {event.get("sha256")}')
             elif event['ev'] == 'tree':
-                line = table_row(event)
-                print(line)
-            elif event['ev'] in ('verdict', 'summary', 'error'):
-                print(json.dumps({k: v for k, v in event.items() if k != 'at'}, sort_keys=True))
+                print(table_row(event))
+            elif event['ev'] == 'crash':
+                keys = ('variant', 'kind', 'point', 'slot', 'sync', 'killed', 'hook_fired', 'events', 'commits', 'next_available',
+                        'outcome', 'refusal', 'integrity_ok', 'tables_differ_last', 'base_unchanged')
+                print('crash ' + json.dumps({k: event[k] for k in keys if k in event}, sort_keys=True))
+            elif event['ev'] in ('verdict', 'crash_verdict', 'target', 'summary', 'error'):
+                print(json.dumps({k: v for k, v in event.items() if k not in ('at', 'table_digests')}, sort_keys=True))
 
 
 def table_row(event):
@@ -386,7 +430,7 @@ def cleanup(args):
             kubectl(ctx, '-n', setting('CGEQ_NAMESPACE'), 'delete', 'job', record['name'], '--wait=false')
         gone = kubectl(ctx, '-n', setting('CGEQ_NAMESPACE'), 'get', 'job', record['name'], check=False)
         record['deleted'] = gone.returncode != 0 or got.stdout.strip() != record['uid']
-        for entry in record.get('fed', {}).values():
+        for entry in [*record.get('fed', {}).values(), *record.get('acks', {}).values()]:
             if not entry.get('deleted'):
                 entry['deleted'] = delete_object(entry['name'], entry['generation'])
         print(f'{record["name"]}: deleted={record["deleted"]}')
@@ -411,13 +455,18 @@ def main():
     p.add_argument('--base', required=True)
     p.add_argument('--one', required=True)
     p.add_argument('--many', required=True)
+    p.add_argument('--hour', required=True)
     p = sub.add_parser('launch')
     p.add_argument('--run', required=True)
     p.add_argument('--repo', required=True, choices=sorted(REPOSITORIES))
+    p.add_argument('--arm', required=True, choices=sorted(ARMS))
     p.add_argument('--base')
     p.add_argument('--one')
     p.add_argument('--many')
-    p.add_argument('--variants', default='drop,wbase,prod')
+    p.add_argument('--hour')
+    p.add_argument('--variants', help='comma list of builds; default by arm: ' + json.dumps(ARMS))
+    p.add_argument('--sets', default='one,many,hour')
+    p.add_argument('--crash-slots', type=int, default=4)
     p.add_argument('--baseline', action='store_true')
     p.add_argument('--jobs', type=int, default=8)
     p.add_argument('--sample-other', type=int, default=200)
