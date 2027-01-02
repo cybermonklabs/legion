@@ -12,9 +12,9 @@
 set local lock_timeout = '3s';
 alter table public.merge_window_reconcile_attempts
   -- squawk-ignore adding-field-with-default
-  add column complete_read_failures integer not null default 0,
+  add column complete_read_failures bigint not null default 0,
   -- squawk-ignore adding-field-with-default
-  add column complete_read_wait integer not null default 0;
+  add column complete_read_wait bigint not null default 0;
 
 do $$
 begin

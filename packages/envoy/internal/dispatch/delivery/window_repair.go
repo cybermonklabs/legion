@@ -281,7 +281,7 @@ func (r *WindowReconcile) paceCompleteReads(ctx context.Context, full string, re
 	defer cancel()
 	_, err := duty.ExecFenced(ctx, r.pool, `update merge_window_reconcile_attempts
 		set complete_read_failures = complete_read_failures + 1,
-			complete_read_wait = least(1 << least(complete_read_failures, 10), $2)
+			complete_read_wait = least(1 << least(complete_read_failures, 10)::int, $2)
 		where repo = $1`, full, windowColdReadPeriods)
 	return errors.Join(readErr, err)
 }
