@@ -690,26 +690,6 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/features/dashboard/DashboardTab.tsx": {
-    "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/dashboard/WaitingList.tsx": {
-    "react-hooks/refs": {
-      "count": 6
-    }
-  },
-  "packages/dispatch/web/src/features/dashboard/reply-focus.tsx": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/dashboard/useDashboardNames.ts": {
-    "react-hooks/refs": {
-      "count": 2
-    }
-  },
   "packages/dispatch/web/src/features/decision-card/stored-reading.ts": {
     "@typescript-eslint/switch-exhaustiveness-check": {
       "count": 3

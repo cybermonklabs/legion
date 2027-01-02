@@ -265,7 +265,7 @@ export function WaitingList({
 }): ReactNode {
   const [editing, setEditing] = useState<EditedReply>();
   const { drawn: kept, holdThroughPress } = useHeldThroughPress(editing);
-  const committed = useRef<readonly WaitingItem[]>([]);
+  const [placed, setPlaced] = useState<readonly WaitingItem[]>([]);
   const focusedRow = useRef<HTMLLIElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const canKeep = (reply: EditedReply) =>
@@ -282,24 +282,24 @@ export function WaitingList({
   const ordinaryIndex = shown.findIndex((item) => itemKey(item) === heldKey);
   if (held !== undefined && heldKey !== undefined) {
     const matches = (item: WaitingItem) => itemKey(item) === heldKey;
-    const previousIndex = committed.current.findIndex(matches);
-    const later = new Set(committed.current.slice(previousIndex + 1).map(itemKey));
+    const previousIndex = placed.findIndex(matches);
+    const later = new Set(placed.slice(previousIndex + 1).map(itemKey));
     const live = items?.find(matches);
-    const reply = live ?? committed.current[previousIndex] ?? held.item;
+    const reply = live ?? placed[previousIndex] ?? held.item;
     if (ordinaryIndex !== -1) shown.splice(ordinaryIndex, 1);
     else if (live !== undefined) shown.pop();
     const firstLater = shown.findIndex((item) => later.has(itemKey(item)));
     const limit = firstLater === -1 ? shown.length : firstLater;
     shown.splice(ordinaryIndex === -1 ? limit : Math.min(ordinaryIndex, limit), 0, reply);
   }
+  if (shown.length !== placed.length || shown.some((item, index) => item !== placed[index])) {
+    setPlaced(shown);
+  }
   const { control, list } = useFirstNewRow<HTMLOListElement>({
     onShow: onMore,
     rows: shown.map(itemKey),
     stays: (rows) => lastRowOf(rows) ?? heading.current,
     stopOf: ownStopOf,
-  });
-  useLayoutEffect(() => {
-    committed.current = shown;
   });
   const holdRowsThrough = useEffectEvent(holdThroughPress);
   useLayoutEffect(() => {
