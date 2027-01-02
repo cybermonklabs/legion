@@ -500,7 +500,7 @@ func (s *Server) shapeMessageThreads(ctx context.Context, rows messageThreadRows
 	for index, root := range rows.roots {
 		root.Deliveries = rows.deliveries[root.ID]
 		reads[index].Message.Message = root
-		reads[index].Message.Shape(reader)
+		shapeMessage(&reads[index].Message, reader)
 		reads[index].Replies = ShapedMessages(rows.replies[root.ID], reader)
 	}
 	reader.Resolve()
@@ -809,7 +809,7 @@ func (result *agentConversationMessage) shapeFor(message model.Message, sendRequ
 	if sendRequestKey != nil && ownsSendRequestKey(who, message.Author) {
 		result.SendRequestKey = sendRequestKey
 	}
-	result.ShapedMessage.Shape(reader)
+	shapeMessage(&result.ShapedMessage, reader)
 }
 
 func (s *Server) RecoveredMessage(ctx context.Context, who model.Actor, point core.MessageRecovery) (model.Message, error) {

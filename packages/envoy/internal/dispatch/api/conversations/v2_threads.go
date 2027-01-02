@@ -31,8 +31,7 @@ import (
 var (
 	CommentMissingRefusal = apicode.Refusal{Condition: apicode.CommentMissing, Code: apicode.CommentNotFound}
 
-	deliveryMissingRefusal  = apicode.Refusal{Condition: apicode.DeliveryMissing, Code: apicode.DeliveryNotFound}
-	broadcastMissingRefusal = apicode.Refusal{Condition: apicode.BroadcastMissing, Code: apicode.BroadcastNotFound}
+	deliveryMissingRefusal = apicode.Refusal{Condition: apicode.DeliveryMissing, Code: apicode.DeliveryNotFound}
 )
 
 var (
@@ -174,10 +173,6 @@ type agentMessageV2 struct {
 	agentConversationMessage
 	Replies []agentConversationMessage `json:"replies"`
 	Unread  bool                       `json:"unread"`
-}
-
-type broadcastsV2Query struct {
-	core.PageQuery `dispatch:"private"`
 }
 
 type createBroadcastV2Input struct {
@@ -787,24 +782,6 @@ func (s *Server) createAgentMessageV2(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 	s.sendAgentMessage(w, r, actor, core.V2Body[CreateAgentMessageInput](r), recovery)
-}
-
-func (s *Server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.ActingPerson(w, r); !ok {
-		return
-	}
-	query := core.V2Query[broadcastsV2Query](r).PageQuery
-	total, err := s.countBroadcasts(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("count the broadcasts: %w", err))
-		return
-	}
-	summaries, err := s.broadcastSummaries(r.Context(), texttrees.Wanted(r), query.Limit, query.Offset)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, core.NewPage(summaries, total, query))
 }
 
 func (s *Server) createBroadcastV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.BroadcastRecovery]) {

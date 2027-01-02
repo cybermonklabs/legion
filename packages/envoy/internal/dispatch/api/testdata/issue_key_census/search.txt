@@ -1,8 +1,8 @@
-search.RelatedRequest exclude_issue issue
-search.RelatedRequest exclude_issues[] issue
-search.RelatedRequest keywords_only none
-search.RelatedRequest text none
-search.RelatedRequest title none
+relatedsearches.RelatedCheckInput exclude_issue issue
+relatedsearches.RelatedCheckInput exclude_issues[] issue
+relatedsearches.RelatedCheckInput keywords_only none
+relatedsearches.RelatedCheckInput text none
+relatedsearches.RelatedCheckInput title none
 search.searchOpenedHitInput id issue
 search.searchOpenedHitInput kind none
 search.searchOpenedHitInput rank none

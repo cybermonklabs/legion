@@ -57,6 +57,9 @@ func (TextScope) JSONSchemaBytes() ([]byte, error) {
 	return []byte(`{"type":["string","null"]}`), nil
 }
 
+// InlineJSONSchema has the schema stated where the member stands, and no component made of it.
+func (TextScope) InlineJSONSchema() {}
+
 // NamedDocument is the question_document member of a read shape that carries the text of a
 // comment, an ask or a message: the id of the document a `#id` in that text resolves against for
 // the reader of the read (TextScope), JSON null where it resolves against none for that reader.

@@ -9,11 +9,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchops/relatedsearches"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -23,7 +23,7 @@ import (
 func TestTheRelatedCheckReachesItsNearestIssueAtItsOneProjectDepth(t *testing.T) {
 	t.Parallel()
 	const project = "HOME"
-	query := (search.RelatedRequest{Title: walkTwinCheckTitle, Text: walkTwinCheckText}).CheckText()
+	query := (relatedsearches.RelatedCheckInput{Title: walkTwinCheckTitle, Text: walkTwinCheckText}).CheckText()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Embedder: embedder, MeaningVectorArms: true, MeaningVectorExactWindows: 1,

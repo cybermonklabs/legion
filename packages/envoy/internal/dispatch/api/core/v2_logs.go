@@ -102,12 +102,19 @@ func (s *Server) HighestEventID(ctx context.Context) func() (int64, error) {
 }
 
 func LogOrder(r *http.Request, sort routing.QuerySort, field string, positions logPositions) routing.QuerySort {
+	named := false
 	if decoded, ok := DecodedV2(r); ok {
-		if _, named := decoded.Values["sort"]; named {
-			return sort
-		}
+		_, named = decoded.Values["sort"]
 	}
+	return LogOrderOf(sort, named, field, positions)
+}
+
+// LogOrderOf is LogOrder for an operation. named says that the request names sort, whose default the
+// input holds where it does not.
+func LogOrderOf(sort routing.QuerySort, named bool, field string, positions logPositions) routing.QuerySort {
 	switch {
+	case named:
+		return sort
 	case positions.After != nil:
 		return routing.QuerySort{Field: field}
 	case positions.Before != nil:

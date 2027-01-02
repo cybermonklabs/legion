@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -76,7 +75,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(conversations.ReplyRead{}):            "MessageReplyResult",
 	reflect.TypeOf(checkkit.CheckResultInput{}):          "RecordCheckResultInput",
 	reflect.TypeOf(checkkit.CarryCheckResultInput{}):     "CarryCheckResultInput",
-	reflect.TypeOf(search.RelatedRequest{}):              "RelatedCheckInput",
 	reflect.TypeOf(graphkit.DefinitionRead{}):            "Definition",
 	reflect.TypeOf(reviewer.Definition{}):                "DefinitionMeaning",
 

@@ -17,6 +17,7 @@ go_library(
         "issue_tree_history.go",
         "issues.go",
         "item_blocks.go",
+        "messages.go",
         "my_answers.go",
         "my_replies.go",
         "priorities.go",
