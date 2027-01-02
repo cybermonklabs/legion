@@ -81,7 +81,7 @@ export function ThreadRow({
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
             {checkIn === undefined ? (
               <span className={`font-medium ${pageMutedText}`} data-thread-kind="" {...pageChrome}>
-                <KindWords text={text} />
+                {text.kind}
               </span>
             ) : (
               <span
@@ -124,16 +124,5 @@ export function ThreadRow({
         </span>
       </Link>
     </li>
-  );
-}
-
-export function KindWords({ text }: { readonly text: RowText }): ReactNode {
-  return text.agent === undefined ? (
-    text.kind
-  ) : (
-    <>
-      {`${THREADS_WORDS.kinds.message_to} `}
-      <span {...authorText}>{text.agent}</span>
-    </>
   );
 }

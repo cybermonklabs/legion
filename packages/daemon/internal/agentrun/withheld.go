@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 )
 
+const planMode = "plan"
+
 func commandIn(blocks []acp.ContentBlock) string {
 	if len(blocks) == 0 || blocks[0].Text == nil {
 		return ""
@@ -35,8 +37,46 @@ func (r *runner) refuse(m acphub.Message, reason string) *acp.RequestError {
 	return acp.NewInvalidRequest(map[string]string{"reason": reason})
 }
 
+func (r *runner) withoutPlan(options []acp.SessionConfigOption) []acp.SessionConfigOption {
+	offered := slices.Clone(options)
+	for i, option := range options {
+		if option.Select == nil || option.Select.Id != r.program.PlanSetting() {
+			continue
+		}
+		setting := *option.Select
+		if all := setting.Options.Ungrouped; all != nil {
+			setting.Options.Ungrouped = new(withoutPlanIn(*all))
+		}
+		if all := setting.Options.Grouped; all != nil {
+			groups := slices.Clone(*all)
+			for k := range groups {
+				groups[k].Options = withoutPlanIn(groups[k].Options)
+			}
+			setting.Options.Grouped = &groups
+		}
+		offered[i].Select = &setting
+	}
+	return offered
+}
+
+func withoutPlanIn[Options ~[]acp.SessionConfigSelectOption](options Options) Options {
+	return slices.DeleteFunc(slices.Clone(options), func(option acp.SessionConfigSelectOption) bool { return option.Value == planMode })
+}
+
+func withoutPlanMode(modes []acp.SessionMode) []acp.SessionMode {
+	return slices.DeleteFunc(slices.Clone(modes), func(mode acp.SessionMode) bool { return mode.Id == planMode })
+}
+
 func (r *runner) offered(update acpclient.Update) json.RawMessage {
-	if update.Typed == nil || update.Typed.Update.AvailableCommandsUpdate == nil {
+	switch {
+	case update.Typed == nil:
+		return update.Raw
+	case update.Typed.Update.ConfigOptionUpdate != nil:
+		sent, settings := *update.Typed, *update.Typed.Update.ConfigOptionUpdate
+		settings.ConfigOptions = r.withoutPlan(settings.ConfigOptions)
+		sent.Update.ConfigOptionUpdate = &settings
+		return r.encoded(sent)
+	case update.Typed.Update.AvailableCommandsUpdate == nil:
 		return update.Raw
 	}
 	sent, commands := *update.Typed, *update.Typed.Update.AvailableCommandsUpdate
@@ -57,9 +97,13 @@ func (r *runner) offered(update acpclient.Update) json.RawMessage {
 		return held[strings.ToLower(command.Name)] != ""
 	})
 	sent.Update.AvailableCommandsUpdate = &commands
+	return r.encoded(sent)
+}
+
+func (r *runner) encoded(sent acp.SessionNotification) json.RawMessage {
 	raw, err := json.Marshal(sent)
 	if err != nil {
-		r.log.Error("the clients do not get the program's commands", "error", err)
+		r.log.Error("the clients do not get an update of the program", "error", err)
 		return nil
 	}
 	return raw
