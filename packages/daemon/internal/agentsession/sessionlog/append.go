@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -156,6 +157,9 @@ func stepEvent(through door, ev event.Event) (event.Event, string, bool) {
 	default:
 		return ev, "", false
 	}
+	if ev.OutputPreview != nil {
+		return ev, "", false
+	}
 	if err := admit(through, ev); err != nil {
 		return ev, "", false
 	}
@@ -167,8 +171,8 @@ func stepEvent(through door, ev event.Event) (event.Event, string, bool) {
 	if ev.Kind == event.KindModelReply {
 		return ev, "", true
 	}
-	callID, err := appendCallID(through, ev)
-	return ev, callID, err == nil
+	callID, uncertain, err := appendCallID(through, ev)
+	return ev, callID, err == nil && !uncertain
 }
 
 func (l *PG) appendStep(ctx context.Context, sid uuid.UUID, epoch *int64, ev event.Event, callID string) (int64, bool, error) {
@@ -434,7 +438,9 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 		return seq, false, nil
 	case event.KindCheckpoint:
 		var b struct {
-			CoversToSeq int64 `json:"covers_to_seq"`
+			Method      event.Method            `json:"method"`
+			CoversToSeq int64                   `json:"covers_to_seq"`
+			Definition  *event.WindowDefinition `json:"definition"`
 		}
 		if err := json.Unmarshal(ev.Body, &b); err != nil {
 			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
@@ -442,9 +448,32 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 		if b.CoversToSeq < 0 || b.CoversToSeq > h.seq {
 			return 0, false, fmt.Errorf("%w: checkpoint covers seq %d of a log at seq %d", ErrWriter, b.CoversToSeq, h.seq)
 		}
+		if b.Definition != nil {
+			rev := b.Definition
+			if !strings.HasPrefix(rev.Origin, "/") || rev.Digest == "" {
+				return 0, false, fmt.Errorf("%w: invalid deployment window definition", ErrWriter)
+			}
+			// The lease door already holds the fenced row lock. A checkpoint cannot replace
+			// a client-supplied or child-pinned body, even if the driver requests it.
+			tag, err := tx.Exec(ctx, pg.Write(`update sessions
+				set definition_origin = $2, definition_digest = $3
+				where id = $1 and agent_digest = ''
+				and definition_origin not like 'embedded:%'
+				and exists (select 1 from agent_definitions where digest = $3)`,
+				h.sid, rev.Origin, rev.Digest))
+			if err != nil {
+				return 0, false, err
+			}
+			if tag.RowsAffected() != 1 {
+				return 0, false, fmt.Errorf("%w: replacement window needs stored deployment bytes and an unpinned session", ErrWriter)
+			}
+		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
-			h.checkpointSeq, h.compactPending = seq, false
+			h.checkpointSeq = seq
+			if b.Method != event.MethodOpen {
+				h.compactPending = false
+			}
 		}
 		return seq, false, err
 	case event.KindCancelApplied:
@@ -511,13 +540,21 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 		return 0, false, forbidden(h.sid, actor, relation, action)
 	}
 	var b struct {
-		DeliveryID string              `json:"delivery_id"`
-		Wake       bool                `json:"wake"`
-		Source     event.Source        `json:"source"`
-		Workspace  *event.WorkspaceRef `json:"workspace"`
+		DeliveryID     string              `json:"delivery_id"`
+		Wake           bool                `json:"wake"`
+		Source         event.Source        `json:"source"`
+		Workspace      *event.WorkspaceRef `json:"workspace"`
+		InheritedHooks json.RawMessage     `json:"inherited_hooks"`
 	}
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+	}
+	if len(b.InheritedHooks) != 0 {
+		if !opts.ParentTask || ev.Kind != event.KindInput || ev.Author != event.AuthorDriver ||
+			b.Source != event.SourceParent || actor.Via != "" || len(h.ancestors) == 0 ||
+			actor != event.SessionActor(h.ancestors[len(h.ancestors)-1]) {
+			return 0, false, fmt.Errorf("%w: inherited_hooks requires the driver's immediate parent task", ErrWriter)
+		}
 	}
 	if b.DeliveryID == "" {
 		return 0, false, fmt.Errorf("%w: %s needs a delivery id", ErrWriter, ev.Kind)
@@ -534,6 +571,9 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	}
 	if opts.RequireRunnable && h.quarantineReason != "" {
 		return 0, false, &Quarantined{Reason: h.quarantineReason}
+	}
+	if len(b.InheritedHooks) != 0 && h.seq != 0 {
+		return 0, false, fmt.Errorf("%w: inherited_hooks must be in the child's first event", ErrWriter)
 	}
 	if h.state == StateEnded {
 		return 0, false, ErrEnded
@@ -628,33 +668,61 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	return seq, false, nil
 }
 
-func appendCallID(through door, ev event.Event) (string, error) {
+func appendCallID(through door, ev event.Event) (string, bool, error) {
 	var b struct {
 		Turn   int                `json:"turn"`
 		CallID string             `json:"call_id"`
 		Status event.ResultStatus `json:"status"`
 	}
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrWriter, err)
+		return "", false, fmt.Errorf("%w: %w", ErrWriter, err)
 	}
 	if b.CallID == "" {
-		return "", fmt.Errorf("%w: %s names no call", ErrWriter, ev.Kind)
+		return "", false, fmt.Errorf("%w: %s names no call", ErrWriter, ev.Kind)
 	}
 	if ev.Kind == event.KindToolPlanned && b.Turn <= 0 {
-		return "", fmt.Errorf("%w: call %s names turn %d", ErrWriter, b.CallID, b.Turn)
+		return "", false, fmt.Errorf("%w: call %s names turn %d", ErrWriter, b.CallID, b.Turn)
 	}
-	if ev.Kind == event.KindToolResult && !resultStatus(through, b.Status) {
-		return "", fmt.Errorf("%w: status %q from %s", ErrWriter, b.Status, ev.Author)
+	uncertain := through == executorDoor && ev.Kind == event.KindToolResult && b.Status == event.StatusMayHaveRun
+	if ev.Kind == event.KindToolResult && !resultStatus(through, b.Status) && !uncertain {
+		return "", false, fmt.Errorf("%w: status %q from %s", ErrWriter, b.Status, ev.Author)
 	}
-	return b.CallID, nil
+	return b.CallID, uncertain, nil
 }
 
 func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev event.Event) (int64, bool, error) {
-	callID, err := appendCallID(through, ev)
+	callID, uncertain, err := appendCallID(through, ev)
 	if err != nil {
 		return 0, false, err
 	}
 	next := h.seq + 1
+	if uncertain {
+		// Ordinary executor results take the single-statement path. Only a started,
+		// executor-placed MCP call may append an uncertain result without the lease.
+		var authorized bool
+		if err := tx.QueryRow(ctx, pg.Read(`select
+			exists (select 1 from events where session_id = $1 and call_id = $2 and kind = 'tool_planned'
+				and body ->> 'placement' = 'executor' and starts_with(body ->> 'name', 'mcp__'))
+			and exists (select 1 from events where session_id = $1 and call_id = $2 and kind = 'tool_started')`,
+			h.sid, callID)).Scan(&authorized); err != nil {
+			return 0, false, err
+		}
+		if !authorized {
+			return 0, false, fmt.Errorf("%w: executor uncertainty requires a started MCP call", ErrWriter)
+		}
+	}
+	if p := ev.OutputPreview; p != nil {
+		result, err := event.Decode[event.ToolResult](ev.Body)
+		if err != nil || result.OutputRef == nil {
+			return 0, false, fmt.Errorf("%w: invalid tool result preview", ErrWriter)
+		}
+		result.Result = event.TextResult(fmt.Sprintf("%s\n[%d characters omitted; read them with the history tool, event %d, call %s, chunks %d to %d]\n%s",
+			p.Head, p.Omitted, h.seq+1, result.CallID, result.OutputRef.From, result.OutputRef.To, p.Tail), result.Result.IsError)
+		ev.Body, err = event.Encode(result)
+		if err != nil {
+			return 0, false, err
+		}
+	}
 	var seq int64
 	err = tx.QueryRow(ctx, pg.Write(`select public.agentsession_append_event($1, $2, $3, $4, $5, $6, $7, $8, null)`,
 		h.sid, next, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, callID)).Scan(&seq)

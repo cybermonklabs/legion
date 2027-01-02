@@ -1,14 +1,13 @@
-diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
 --- a/packages/daemon/internal/agentsession/driver/effects.go
 +++ b/packages/daemon/internal/agentsession/driver/effects.go
-@@ -259,6 +259,10 @@ func (s *session) toolEnv() map[string]string {
- var errDriverToolCancelled = errors.New("the turn cancelled the driver tool before it started")
- 
+@@ -310,6 +310,10 @@
+ // the fenced tool_started, once the call's own checks passed. A start with no result tells the next
+ // driver the call may have run and must not be sent again.
  func (s *session) runDriverTool(plan event.ToolPlanned) error {
 +	if plan.Name == tools.Task {
-+		_, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.base, Depth: s.depth}, func() error { return nil }, plan.CallID, plan.Name, plan.Args)
++		_, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.base, Depth: s.depth, MCPAliases: s.mcpAliases()}, func() error { return nil }, plan.CallID, plan.Name, plan.Args)
 +		return err
 +	}
- 	var outcome tools.DriverResult
- 	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.base); problem != nil {
- 		outcome = tools.DriverResult{CallToolResult: event.TextResult(problem.Error(), true), Refused: true}
+ 	start := func() error {
+ 		started, err := s.startDriverTool(plan)
+ 		if err == nil && !started {

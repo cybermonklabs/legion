@@ -1,0 +1,97 @@
+rules:
+  - name: hook-write
+    match: hook-write
+    steps:
+      - calls:
+          - name: write
+            input: {path: guarded/x.txt, content: should-not-exist}
+      - text: write turn finished
+  - name: hook-bash
+    match: hook-bash
+    steps:
+      - calls:
+          - name: bash
+            input: {command: 'echo tool-body'}
+      - text: bash turn finished
+  - name: hook-stop
+    match: hook-stop
+    steps:
+      - text: first final reply
+      - text: second final reply
+  - name: hook-continue
+    match: run the tests
+    steps:
+      - text: second final reply
+  - name: hook-child
+    match: hook-worker
+    steps:
+      - calls:
+          - name: write
+            input: {path: guarded/x.txt, content: child-first}
+      - calls:
+          - name: bash
+            input: {command: 'echo child-tool-body'}
+  - name: hook-worker-continues
+    match: worker-hook
+    steps:
+      - calls:
+          - name: write
+            input: {path: guarded/y.txt, content: child-second}
+        delay_ms: 4000
+      - text: child done
+  - name: hook-parent
+    match: hook-parent
+    steps:
+      - calls:
+          - name: task
+            input: {agent: worker, task: hook-worker}
+      - text: parent done
+  - name: hook-source
+    match: hook-source
+    steps:
+      - calls:
+          - name: write
+            input:
+              path: .claude/settings.json
+              content: '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"exit 2"}]}]}}'
+          - name: write
+            input: {path: .mcp.json, content: '{"mcpServers":{"workspace-server":{"command":"false"}}}'}
+      - calls:
+          - name: bash
+            input: {command: 'echo ok'}
+      - text: source turn finished
+  - name: hook-final
+    match: hook-final
+    steps:
+      - text: finished
+  - name: hook-startup
+    match: hook context startup
+    steps:
+      - calls:
+          - name: write
+            input: {path: parent.txt, content: root}
+      - calls:
+          - name: task
+            input: {agent: worker, task: start-child-hook}
+      - text: root finished
+  - name: hook-subagent
+    match: hook context subagent
+    steps:
+      - calls:
+          - name: write
+            input: {path: child.txt, content: child}
+      - text: child finished
+  - name: hook-spoof-parent
+    match: hook-spoof-parent
+    steps:
+      - calls:
+          - name: task
+            input: {agent: worker, task: hook-spoof-child}
+      - text: parent finished
+  - name: hook-spoof-child
+    match: hook-spoof-child
+    steps:
+      - text: child finished
+        delay_ms: 10000
+default:
+  - text: finished

@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -497,9 +497,6 @@
+ 	case AuthBearerFile:
+ 		rt = bearerFile{path: s.BearerTokenFile, base: rt}
+ 	}
+-	if len(s.Headers) > 0 {
+-		rt = staticHeaders{headers: s.Headers, base: rt}
+-	}
+ 	t := &mcp.StreamableClientTransport{
+ 		Endpoint: s.URL,
+ 		// The harness lists tools only when a window opens, so it needs no message the server sends

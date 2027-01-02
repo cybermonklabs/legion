@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/result.go
++++ b/packages/daemon/internal/agentsession/mcpclient/result.go
+@@ -367,7 +367,7 @@
+ 		for _, b := range p[:n] {
+ 			a.sseByte(b)
+ 		}
+-	} else {
++	} else if len(a.buf)+n <= maxFrame {
+ 		// As the SDK reads a JSON body: whole, with no bound.
+ 		a.buf = append(a.buf, p[:n]...)
+ 	}

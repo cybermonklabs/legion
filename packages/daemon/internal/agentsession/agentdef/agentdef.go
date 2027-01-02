@@ -33,8 +33,17 @@ type Definition struct {
 	Models            []string
 	Skills            []string
 	Tools             []string
+	EndsTurn          []string
 	Prompt            string
 	Compaction        []event.Method
+	// Path is the real source of a file-backed definition. A definition parsed from bytes has no path.
+	Path       string `json:"-"`
+	Hooks      map[string]any
+	MCPServers map[string]any
+	// A nil list selects all of the deployment's bundles; an empty list selects none.
+	Bundles []string
+	// Raw is the exact definition body to record when a child pins it by digest.
+	Raw []byte `json:"-"`
 }
 
 // DefaultCompaction is the order of compaction methods a definition that names none takes.
@@ -54,6 +63,14 @@ func (d Definition) CompactionOrder(requested event.Method) []event.Method {
 
 // Load reads and parses the definition at path.
 func Load(path string) (Definition, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return Definition{}, err
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return Definition{}, err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Definition{}, err
@@ -62,18 +79,23 @@ func Load(path string) (Definition, error) {
 	if err != nil {
 		return Definition{}, fmt.Errorf("agent definition %s: %w", path, err)
 	}
+	def.Path = path
 	return def, nil
 }
 
 type frontMatter struct {
-	Name           string `yaml:"name"`
-	Description    string `yaml:"description"`
-	Model          names  `yaml:"model"`
-	FallbackModels names  `yaml:"fallback_models"`
-	Tools          *names `yaml:"tools"`
-	Skills         names  `yaml:"skills"`
-	AutoloadSkills names  `yaml:"autoloadSkills"`
-	Compaction     names  `yaml:"compaction"`
+	Name           string         `yaml:"name"`
+	Description    string         `yaml:"description"`
+	Model          names          `yaml:"model"`
+	FallbackModels names          `yaml:"fallback_models"`
+	Tools          *names         `yaml:"tools"`
+	EndsTurn       names          `yaml:"ends_turn"`
+	Skills         names          `yaml:"skills"`
+	AutoloadSkills names          `yaml:"autoloadSkills"`
+	Compaction     names          `yaml:"compaction"`
+	Hooks          map[string]any `yaml:"hooks"`
+	MCPServers     map[string]any `yaml:"mcpServers"`
+	Bundles        []string       `yaml:"bundles"`
 }
 
 type names []string
@@ -129,6 +151,15 @@ func readFrontMatter(data []byte) (frontMatter, []byte, error) {
 
 // Parse reads a definition from its file's bytes.
 func Parse(data []byte) (Definition, error) {
+	return parse(data, false)
+}
+
+// ParseBundleAgent permits an omitted model so a bundled child can inherit its parent's selectors.
+func ParseBundleAgent(data []byte) (Definition, error) {
+	return parse(data, true)
+}
+
+func parse(data []byte, inheritModels bool) (Definition, error) {
 	fm, body, err := readFrontMatter(data)
 	if err != nil {
 		return Definition{}, err
@@ -139,15 +170,16 @@ func Parse(data []byte) (Definition, error) {
 		Models:      append(append([]string{}, fm.Model...), fm.FallbackModels...),
 		Skills:      dedupe(append(append([]string{}, fm.Skills...), fm.AutoloadSkills...)),
 		Prompt:      string(body),
+		Hooks:       fm.Hooks,
+		MCPServers:  fm.MCPServers,
+		EndsTurn:    toolNames(fm.EndsTurn),
+		Bundles:     fm.Bundles,
+		Raw:         data,
 	}
 	if fm.Tools != nil {
-		tools := make([]string, len(*fm.Tools))
-		for i, name := range *fm.Tools {
-			tools[i] = strings.ToLower(name)
-		}
-		def.Tools = dedupe(tools)
+		def.Tools = toolNames(*fm.Tools)
 	}
-	if len(def.Models) == 0 {
+	if len(def.Models) == 0 && !inheritModels {
 		return Definition{}, errors.New("the definition names no model: the harness uses only a model its definition lists")
 	}
 	for _, sel := range def.Models {
@@ -172,6 +204,17 @@ func Parse(data []byte) (Definition, error) {
 		}
 	}
 	return def, nil
+}
+
+func toolNames(names []string) []string {
+	tools := make([]string, len(names))
+	for i, name := range names {
+		if !strings.HasPrefix(name, "mcp__") {
+			name = strings.ToLower(name)
+		}
+		tools[i] = name
+	}
+	return dedupe(tools)
 }
 
 func dedupe(in []string) []string {
@@ -393,11 +436,15 @@ type Skill struct {
 	Name, Description, Path string
 }
 
-// LoadSkills finds each named skill as <dir>/<name>/SKILL.md in the first install root that
-// holds it. A skill definition cannot read outside that root, including via a symbolic link.
-func LoadSkills(dirs, names []string) ([]Skill, error) {
+// LoadSkills builds a session's index in definition order. Already indexed bundle skills are
+// matched by their qualified names; other names are read from the deployment's skill directories.
+func LoadSkills(dirs, names []string, bundled ...Skill) ([]Skill, error) {
 	out := make([]Skill, 0, len(names))
 	for _, name := range names {
+		if i := slices.IndexFunc(bundled, func(s Skill) bool { return s.Name == name }); i >= 0 {
+			out = append(out, bundled[i])
+			continue
+		}
 		skill, err := findSkill(dirs, name)
 		if err != nil {
 			return nil, err
@@ -407,6 +454,8 @@ func LoadSkills(dirs, names []string) ([]Skill, error) {
 	return out, nil
 }
 
+// findSkill finds name as <dir>/<name>/SKILL.md in the first install root that holds it. A skill
+// definition cannot read outside that root, including via a symbolic link.
 func findSkill(dirs []string, name string) (Skill, error) {
 	if !filepath.IsLocal(name) || filepath.Clean(name) == "." {
 		return Skill{}, fmt.Errorf("skill %q must name a path inside the install root", name)
@@ -446,11 +495,19 @@ func findSkill(dirs []string, name string) (Skill, error) {
 		if err != nil {
 			return Skill{}, err
 		}
-		fm, _, err := readFrontMatter(data)
-		if err != nil {
-			return Skill{}, fmt.Errorf("skill %s: %w", path, err)
-		}
-		return Skill{Name: name, Description: strings.TrimSpace(fm.Description), Path: path}, nil
+		return ParseSkill(name, path, data)
 	}
 	return Skill{}, fmt.Errorf("skill %q is in none of %q", name, dirs)
+}
+
+// ParseSkill adds the supplied index name and file path to the description in the skill's bytes.
+func ParseSkill(name, path string, data []byte) (Skill, error) {
+	fm, _, err := readFrontMatter(data)
+	if err != nil {
+		return Skill{}, fmt.Errorf("skill %s: %w", path, err)
+	}
+	if fm.Hooks != nil {
+		return Skill{}, fmt.Errorf("skill %s: hooks in a skill are not supported; declare them in hooks/hooks.json or in an agent definition", path)
+	}
+	return Skill{Name: name, Description: strings.TrimSpace(fm.Description), Path: path}, nil
 }

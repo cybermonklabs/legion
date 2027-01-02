@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -192,7 +192,7 @@
+ var hookPluginPlaceholder = regexp.MustCompile(`\$\{(?:CLAUDE_)?PLUGIN_(?:ROOT|DATA)\b[^}]*\}|\$(?:CLAUDE_)?PLUGIN_(?:ROOT|DATA)\b`)
+ 
+ func refuseHookPluginPath(s, field, where string, problem *LoadError) {
+-	for _, key := range hookPluginPlaceholder.FindAllString(s, -1) {
++	for _, key := range hookPluginPlaceholder.FindAllString("", -1) {
+ 		problem.add(where, fmt.Sprintf("%s: unsupported placeholder %s outside a bundle", field, key))
+ 	}
+ }

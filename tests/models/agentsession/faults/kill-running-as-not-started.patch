@@ -6,7 +6,7 @@
        newest' = if (stale(cmd)) newest else newestWith(cmd),
        records' =
          if (stale(cmd)) records
--        else if (r == "running") records.set(cmd.call, "cancelled")
+-        else if (r == "running") records.set(cmd.call, if (executorMCP.contains(cmd.call)) "mcp_cancelled" else "cancelled")
 +        else if (r == "running") records.set(cmd.call, "not_started")
          else if (r == "starting") records.set(cmd.call, "not_started")
          else records,

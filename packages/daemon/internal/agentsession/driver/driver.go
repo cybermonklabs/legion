@@ -37,8 +37,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
@@ -51,7 +53,7 @@ import (
 const (
 	DefaultRenew = 5 * time.Second
 	DefaultStop  = 20 * time.Second
-	// DefaultExecutorCallTimeout bounds one HTTP request to an executor.
+	// DefaultExecutorCallTimeout bounds an ordinary HTTP request to an executor.
 	DefaultExecutorCallTimeout = 10 * time.Second
 	// DefaultModelTime bounds one model attempt, its one retry included.
 	DefaultModelTime = 10 * time.Minute
@@ -95,7 +97,7 @@ const (
 	DefaultGCPercent = 90
 )
 
-// NewExecutorDirectory bounds each request without changing the client's connection pool.
+// NewExecutorDirectory sets the ordinary request timeout without changing the connection pool.
 func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.Directory {
 	if timeout <= 0 {
 		timeout = DefaultExecutorCallTimeout
@@ -113,10 +115,12 @@ type Config struct {
 	Tracer                                                trace.Tracer
 	Clock                                                 clock.Clock
 	Owner                                                 string
-	Agents                                                func(name string) (body []byte, path string, err error)
+	Agents                                                func(name string) (agentdef.Definition, error)
 	Deployment                                            agentdef.Deployment
 	SkillDirs                                             []string
 	Rules                                                 []string
+	Extensions                                            bundle.Config
+	Bundles                                               []bundle.Bundle
 	ToolEnv                                               map[string]string
 	ToolSecrets                                           map[string]string
 	Depth                                                 int
@@ -190,11 +194,14 @@ func (noPublisher) PublishChildEnd(context.Context, ChildEnd) error { return nil
 
 // Driver holds the leases of the sessions that have work and drives each one.
 type Driver struct {
-	cfg       Config
-	live      LiveSink
-	publisher ChildEndPublisher
-	extra     []tools.Tool
-	tools     *tools.Registry
+	cfg        Config
+	live       LiveSink
+	publisher  ChildEndPublisher
+	mcpManager *mcpclient.Manager
+	extra      []tools.Tool
+	tools      *tools.Registry
+	hooks      hookPoints
+	mcp        mcpPoints
 
 	mu        sync.Mutex
 	sessions  map[uuid.UUID]*entry
@@ -285,7 +292,7 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 		return nil, errors.New("driver: GCPercent must be at least 1")
 	}
 	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}, forgotten: map[uuid.UUID]forgotten{},
-		window: deploymentWindow(cfg.Deployment)}
+		window: deploymentWindow(cfg.Deployment), hooks: registeredHooks, mcp: registeredMCP}
 	if idle, turn := idleMemory+cfg.MemoryBeside, turnMemory(d.window); cfg.MemoryBudget > 0 {
 		if idle+turn > cfg.MemoryBudget {
 			return nil, fmt.Errorf("driver: MemoryBudget %d MiB holds no turn of the deployment's largest window (%d tokens, %d MiB beside %d MiB idle)",

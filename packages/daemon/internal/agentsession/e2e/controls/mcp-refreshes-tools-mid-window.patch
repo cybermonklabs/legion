@@ -1,0 +1,21 @@
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -112,11 +112,16 @@
+ 		return req
+ 	}
+ 	firstRoute := s.routes[0]
+-	firstReq, err := s.window.Build(current, reqctx.RouteTarget(firstRoute))
++	window := s.window
++	if window.Checkpoint != nil && len(s.extensionServers) != 0 {
++		cp, head := *window.Checkpoint, s.newWindowHead()
++		cp.WindowHead = &head
++		window.Checkpoint = &cp
++	}
++	firstReq, err := window.Build(current, reqctx.RouteTarget(firstRoute))
+ 	if err != nil {
+ 		return s.failReply(e, event.CodeProviderError, fmt.Errorf("build the request: %w", err))
+ 	}
+-	window := s.window
+ 	firstReq = configure(firstReq, firstRoute)
+ 	ctx, cancel := context.WithCancel(s.ctx())
+ 	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}

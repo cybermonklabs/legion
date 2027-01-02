@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/agentsession/driver/hooks.go
++++ b/packages/daemon/internal/agentsession/driver/hooks.go
+@@ -373,5 +373,5 @@
+ 	for _, h := range matched {
+-		if d, ok := s.hookHistory.facts[p.key(h)]; ok {
++		if d, ok := s.hookHistory.facts[p.key(h)]; ok && p.kind != hooks.PreToolUse {
+ 			decisions = append(decisions, d.decision)
+ 			continue
+ 		}

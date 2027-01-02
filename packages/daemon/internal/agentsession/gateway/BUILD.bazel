@@ -13,6 +13,7 @@ go_library(
         "image_gif.go",
         "image_png.go",
         "legion.go",
+        "mcpservers.go",
         "stream.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/gateway",
@@ -20,7 +21,9 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/bundle",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",

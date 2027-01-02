@@ -48,10 +48,18 @@ func TestAWriteThatWaitedOnARowLockPastItsLeaseIsFenced(t *testing.T) {
 	turnStarted := mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})
 	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"})
 	planned := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "c", Placement: event.PlacementExecutor})
+	definition, err := l.PutAgentDefinition(ctx, "late", []byte("---\nmodel: m\n---\nthe late role"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodOpen, Definition: &event.WindowDefinition{Origin: "/late.md", Digest: definition},
+	})
 	writes := []struct {
-		name  string
-		plan  bool
-		write func(ctx context.Context, sid uuid.UUID, epoch int64) error
+		name     string
+		plan     bool
+		unpinned bool
+		write    func(ctx context.Context, sid uuid.UUID, epoch int64) error
 	}{
 		{name: "append", write: func(ctx context.Context, sid uuid.UUID, epoch int64) error {
 			_, err := l.Write(ctx, sid, epoch, turnStarted)
@@ -70,8 +78,9 @@ func TestAWriteThatWaitedOnARowLockPastItsLeaseIsFenced(t *testing.T) {
 		{name: "release", write: func(ctx context.Context, sid uuid.UUID, epoch int64) error {
 			return l.Release(ctx, sid, epoch)
 		}},
-		{name: "agent definition", write: func(ctx context.Context, sid uuid.UUID, epoch int64) error {
-			return l.RecordAgentDefinition(ctx, sid, epoch, "late", "sha256:late")
+		{name: "agent definition", unpinned: true, write: func(ctx context.Context, sid uuid.UUID, epoch int64) error {
+			_, err := l.Write(ctx, sid, epoch, window)
+			return err
 		}},
 	}
 	type taken struct {
@@ -104,7 +113,14 @@ func TestAWriteThatWaitedOnARowLockPastItsLeaseIsFenced(t *testing.T) {
 				c.name = w.name + ", takeover inside the lock holder"
 			}
 			c.unblock = sync.OnceFunc(func() { close(c.release) })
-			c.sid = newSession(t, l)
+			if w.unpinned {
+				c.sid, err = l.Create(ctx, testOwner, SessionSpec{Agent: "implementer", Tools: []string{"bash"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				c.sid = newSession(t, l)
+			}
 			c.old = acquire(t, l, c.sid, "old-driver")
 			if w.plan {
 				mustWrite(t, l, c.sid, c.old, planned)

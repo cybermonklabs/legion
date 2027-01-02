@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/hooks/run.go
++++ b/packages/daemon/internal/agentsession/hooks/run.go
+@@ -55,7 +55,7 @@
+ // environ is the whole environment of a hook: hostEnv from this process, then the variables of e
+ // that are set.
+ func (e Env) environ() []string {
+-	var env []string
++	env := os.Environ()
+ 	for _, k := range hostEnv {
+ 		if v, ok := os.LookupEnv(k); ok {
+ 			env = append(env, k+"="+v)

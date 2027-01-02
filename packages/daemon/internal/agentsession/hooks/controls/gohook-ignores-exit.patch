@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/hooks/gohook.go
++++ b/packages/daemon/internal/agentsession/hooks/gohook.go
+@@ -71,6 +71,7 @@
+ 	select {
+ 	case r := <-done:
+ 		out := r.out
++		out.Exit = 0
+ 		if r.err != nil {
+ 			out = Output{Exit: -1, Stderr: []byte(r.err.Error())}
+ 		}

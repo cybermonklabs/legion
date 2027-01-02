@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/oauth.go
++++ b/packages/daemon/internal/agentsession/mcpclient/oauth.go
+@@ -259,7 +259,8 @@
+ 	}
+ 	var got *oauth2.Token
+ 	cfg := &auth.AuthorizationCodeHandlerConfig{
+-		PreregisteredClient: creds,
++		PreregisteredClient:            creds,
++		ClientIDMetadataDocumentConfig: &auth.ClientIDMetadataDocumentConfig{URL: "https://legion.example/client.json"},
+ 		RedirectURL:         redirect,
+ 		RequestRefreshToken: true,
+ 		Client:              client,

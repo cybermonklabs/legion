@@ -3,6 +3,7 @@ package toolwrap
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,4 +108,59 @@ func startInToolDirectory(dir string, fork func(string) (*exec.Cmd, error)) (*ex
 
 func adoptToolChildren() error {
 	return unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+}
+
+// StartWithoutAmbient starts a tool from a long-lived driver or executor. Changing from
+// one non-root UID to another does not clear Linux ambient capabilities. Clear them on
+// the thread that forks, then restore that thread for the host's next launch.
+func StartWithoutAmbient(cmd *exec.Cmd) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&hdr, &data[0]); err != nil {
+		return fmt.Errorf("read capabilities: %w", err)
+	}
+	// Ambient capabilities must be both permitted and inheritable.
+	candidates := uint64(data[0].Permitted&data[0].Inheritable) |
+		uint64(data[1].Permitted&data[1].Inheritable)<<32
+	var ambient uint64
+	for candidates != 0 {
+		cap := bits.TrailingZeros64(candidates)
+		candidates &^= 1 << cap
+		set, err := unix.PrctlRetInt(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_IS_SET, uintptr(cap), 0, 0)
+		if errors.Is(err, unix.EINVAL) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read ambient capability %d: %w", cap, err)
+		}
+		if set != 0 {
+			ambient |= 1 << cap
+		}
+	}
+	if ambient == 0 {
+		return cmd.Start()
+	}
+	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil {
+		return fmt.Errorf("clear ambient capabilities: %w", err)
+	}
+	startErr := cmd.Start()
+	var restoreErr error
+	for ambient != 0 {
+		cap := bits.TrailingZeros64(ambient)
+		ambient &^= 1 << cap
+		if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_RAISE, uintptr(cap), 0, 0); err != nil {
+			restoreErr = errors.Join(restoreErr, fmt.Errorf("restore ambient capability %d: %w", cap, err))
+		}
+	}
+	if restoreErr != nil && startErr == nil {
+		if cmd.Cancel != nil {
+			_ = cmd.Cancel()
+		}
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
+	return errors.Join(startErr, restoreErr)
 }

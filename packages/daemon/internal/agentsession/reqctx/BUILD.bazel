@@ -4,6 +4,7 @@ go_library(
     name = "reqctx",
     srcs = [
         "compact.go",
+        "hooktext.go",
         "projection.go",
         "recovery.go",
         "reqctx.go",
@@ -14,6 +15,7 @@ go_library(
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/filetool",
+        "//packages/daemon/internal/agentsession/hooks",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/core/agentsession",
         "//packages/envoy/agentloop",

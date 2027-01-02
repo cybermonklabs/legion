@@ -32,12 +32,12 @@
 // the checkpoint records (an empty one is a new session: it then feeds Opened with the session's
 // parent from the head row), feeds
 // every event after the checkpoint's covers_to_seq and discards their effects, since each was
-// carried out by an earlier holder or is still owed. The events it feeds are the log's: each log
-// kind as the event of the same name, compact_requested as ContextFull{Method}, and
-// compaction_failed as CompactFailed (HistoryRefused when it names a refused reply, the record of
-// a failed repair of a refused history), except one whose reason is nothing_to_compact (the record
-// of a CompactSkipped), which it does not feed. The driver's own events with no log record are not
-// fed: LeaseLost, LimitReached, and ContextFull from a full window. A limit and a failed compaction
+// carried out by an earlier holder or is still owed. The driver translates log events to core
+// events; a compaction_failed that names a refused reply (the record of a failed repair of a
+// refused history) becomes HistoryRefused. An opening checkpoint does not clear an owed
+// compaction. A logged nothing_to_compact answers a skipped request without stopping the turn;
+// the driver does not feed it as a fault. The driver's own events with no log record are not fed:
+// LeaseLost, LimitReached, and ContextFull from a full window. A limit and a failed compaction
 // each write cancel_applied with their code, and a cancel_applied or turn_ended of the current turn
 // is followed whatever the turn's phase and whether a cancel stands, so a replay stops and ends
 // such a turn as its holder did. It then reconciles the unfinished calls with

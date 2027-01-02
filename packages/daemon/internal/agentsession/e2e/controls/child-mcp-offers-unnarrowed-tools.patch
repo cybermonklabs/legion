@@ -1,0 +1,22 @@
+--- a/packages/daemon/internal/agentsession/driver/mcp.go
++++ b/packages/daemon/internal/agentsession/driver/mcp.go
+@@ -81,10 +81,6 @@
+ 	var remote []mcpclient.ServerSpec
+ 	out := make([]mcpclient.ServerTools, 0, len(s.extensionServers))
+ 	for _, spec := range s.extensionServers {
+-		// A narrowed child may not even connect to a server it cannot call.
+-		if s.head.Spec.Parent != nil && !mcpServerSelected(s.bound, spec.Name) {
+-			continue
+-		}
+ 		if s.serverPlacement(spec) == event.PlacementExecutor {
+ 			remote = append(remote, spec)
+ 			continue
+@@ -149,7 +145,7 @@
+ 				status.Omitted = append(status.Omitted, fmt.Sprintf("%s: name longer than %d characters", t.Name, mcpclient.MaxModelName))
+ 			case builtin || counts[name] > 1:
+ 				status.Omitted = append(status.Omitted, fmt.Sprintf("%s: model name %s collides", t.Name, name))
+-			case tools.MCPAllowed(defined, srv.Server, name) && tools.MCPAllowed(s.bound, srv.Server, name):
++			case tools.MCPAllowed(defined, srv.Server, name):
+ 				dynamic = append(dynamic, event.ToolSpec{Name: name, Description: t.Description, Schema: t.InputSchema, MCP: &event.MCPTool{Server: srv.Server, Tool: t.Name, Placement: status.Placement, Source: source.Source.Kind + ":" + source.Source.Name}})
+ 			}
+ 		}

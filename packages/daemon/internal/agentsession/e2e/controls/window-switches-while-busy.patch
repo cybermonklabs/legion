@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -480,9 +480,6 @@
+ 	}
+ 	// Compaction itself can happen with work in flight. Changing authority must
+ 	// wait for a window with no reply or tool result that could still need a hook.
+-	if s.model != nil || slices.ContainsFunc(s.state.Calls, func(c core.Call) bool { return c.Status != core.Done }) {
+-		return s
+-	}
+ 	def, err := s.definition()
+ 	if err != nil {
+ 		s.warnDefinitionReload(err)

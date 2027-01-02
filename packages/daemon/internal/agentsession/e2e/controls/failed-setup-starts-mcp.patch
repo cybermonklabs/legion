@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -783,7 +783,7 @@
+ 	}
+ 	declared := s.d.tools.Allowed(defined, s.bound)
+ 	head := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(declared))
+-	if s.extensionErr == nil && (s.setupErr == nil || (s.definitionLoaded && s.head.DefinitionDigest != "")) && mcpHead != nil {
++	if s.definitionLoaded && s.extensionErr == nil && mcpHead != nil {
+ 		head = mcpHead(s, head, s.def.Tools)
+ 	}
+ 	head.Compaction = s.def.Compaction

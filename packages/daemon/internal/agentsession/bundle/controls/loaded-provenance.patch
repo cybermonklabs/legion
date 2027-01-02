@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/bundle/resolve.go
++++ b/packages/daemon/internal/agentsession/bundle/resolve.go
+@@ -169,6 +169,8 @@
+ // Loaded sources may have been replaced by the time a session starts. Compare the
+ // recorded real path rather than looking up the file as it exists now.
+ func outsideWorkspace(source, realWorkspace string) error {
++	source, err := realPath(source)
++	if err != nil { return err }
+ 	rel, err := filepath.Rel(realWorkspace, source)
+ 	if err != nil {
+ 		return err

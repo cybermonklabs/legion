@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/mcp.go
++++ b/packages/daemon/internal/agentsession/driver/mcp.go
+@@ -75,7 +75,7 @@
+ 		if s.head.Spec.Parent != nil && !mcpServerSelected(s.bound, spec.Name) {
+ 			continue
+ 		}
+-		if s.serverPlacement(spec) == event.PlacementExecutor {
++		if s.serverPlacement(spec) == event.PlacementExecutor || spec.Type == mcpclient.TypeHTTP {
+ 			remote = append(remote, spec)
+ 			continue
+ 		}

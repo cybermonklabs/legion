@@ -25,3 +25,8 @@ func adoptToolChildren() error                         { return nil }
 func finishToolGroup(_ *Record, _ time.Duration) error { return nil }
 func StopExitedGroup(_ *Record, _ time.Duration) error { return errors.ErrUnsupported }
 func groupMembers(_, _ int) ([]ProcessRef, error)      { return nil, errors.ErrUnsupported }
+
+// StartWithoutAmbient starts the command; Linux ambient capabilities do not exist here.
+func StartWithoutAmbient(cmd *exec.Cmd) error {
+	return cmd.Start()
+}

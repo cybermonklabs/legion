@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/report"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
@@ -578,11 +579,15 @@ func TestInterruptedWitnessTLCRequiresResultFromItsOwnEntry(t *testing.T) {
 func TestCISamplePartRequiresCompletedShareAndAssignedWitness(t *testing.T) {
 	for _, tc := range []struct {
 		name, output, required string
+		code                   int
+		wantCounterexample     bool
 		want                   int
 	}{
-		{"optional miss", "picked was observed in 2 trace(s) out of 50 explored\nmissed was observed in 0 trace(s) out of 50 explored\n", "picked", 0},
-		{"required miss", "picked was observed in 2 trace(s) out of 50 explored\nmissed was observed in 0 trace(s) out of 50 explored\n", "missed", 1},
-		{"short share", "picked was observed in 2 trace(s) out of 49 explored\nmissed was observed in 0 trace(s) out of 49 explored\n", "picked", 1},
+		{name: "optional miss", output: "[warning] No violation found, but no trace reached missed\npicked was observed in 2 trace(s) out of 50 explored\nmissed was observed in 0 trace(s) out of 50 explored\n", required: "picked"},
+		{name: "required miss", output: "[warning] No violation found, but no trace reached missed\npicked was observed in 2 trace(s) out of 50 explored\nmissed was observed in 0 trace(s) out of 50 explored\n", required: "missed", want: 1},
+		{name: "short share", output: "picked was observed in 2 trace(s) out of 49 explored\nmissed was observed in 0 trace(s) out of 49 explored\n", required: "picked", want: 1},
+		{name: "unreported count", output: simOK, required: "picked", want: 1},
+		{name: "invariant violation", output: "[violation] Found an issue (3ms).\n  ❌ safe\n", required: "picked", code: 1, wantCounterexample: true, want: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m := searchFixture(t)
@@ -598,11 +603,16 @@ func TestCISamplePartRequiresCompletedShareAndAssignedWitness(t *testing.T) {
 						t.Errorf("checker missing %q: %v", arg, c.Args)
 					}
 				}
-				return checker.Output{Text: "[warning] No violation found, but no trace reached missed\n" + tc.output}
+				return checker.Output{Text: tc.output, Code: tc.code}
 			}
 			s.model(t.Context(), selection.Model{Model: *m, Stages: []string{"simulate"}, Leg: part}, nil)
 			if status := s.results.ExitCode(); status != tc.want {
 				t.Fatalf("part status=%d, want %d: %v", status, tc.want, s.results.Rows)
+			}
+			if tc.wantCounterexample && !slices.ContainsFunc(s.results.Rows, func(row report.Row) bool {
+				return row.Property == "safe" && row.Verdict.Counterexample && row.Seed == part.Seed
+			}) {
+				t.Fatalf("part hid the invariant counterexample: %+v", s.results.Rows)
 			}
 		})
 	}

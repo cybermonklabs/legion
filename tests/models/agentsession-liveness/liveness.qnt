@@ -29,7 +29,7 @@ module liveness {
       },
       all {
         P::running != 0,
-        any { P::driverStep, P::executorStep, P::expireOrphan },
+        any { P::driverStep, P::executorStep, P::mcpServerStep, P::expireOrphan },
       },
     },
     keepSupervision,
@@ -71,14 +71,16 @@ module liveness {
     P::startCancelled, P::results, P::statuses, P::unreachableSettled, P::maxEpoch,
     P::unfenced, P::checkpointed, P::coveredReplies, P::coveredResults, P::crashes,
     P::reconciledAt, P::starts, P::startedAfterOutcome, P::startedAfterNewer, P::startedAfterCancel,
-    P::dupSeen, failures, reason,
+    P::dupSeen, P::hooked, P::mcp, P::executorMCP, P::mcpDropped, P::hookPending, P::hookFacts,
+    P::mcpSends, P::mcpApplied, P::earlyUse, P::earlySend, failures, reason,
   )
   // At the finite lease bound, a healthy session still has a driver. Production lease epochs do
   // not stop at two. This excludes outages that outlast every available driver, not tool losses.
   temporal stableLastLease = always(
     (P::running != 0 and failures == 0 and P::leaseEpoch == 2) implies P::leaseLive
   )
-  // Progress includes available driver work, process exit and settling unreachable tools.
+  // Progress includes available driver work, process exit, settling unreachable tools and the MCP
+  // server's step: it answers a sent request, or the per-call deadline ends it.
   // A continuously enabled orphan-gate close or retry of a known bad session also cannot starve.
   temporal fair = weakFair(advance, vars) and weakFair(toolwrapCloses, vars)
     and weakFair(retryResume, vars) and stableLastLease

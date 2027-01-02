@@ -74,10 +74,6 @@ func (l *PG) AgentDefinition(ctx context.Context, digest string) (string, []byte
 	return name, body, nil
 }
 
-func (l *PG) RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoch int64, origin, digest string) error {
-	return l.fencedUpdate(ctx, "record agent definition for", sid, epoch, `definition_origin = $3, definition_digest = $4`, origin, digest)
-}
-
 // ExecutorLease is measured by Postgres. A process renews it several times within this window.
 const ExecutorLease = 30 * time.Second
 
@@ -85,11 +81,11 @@ const ExecutorLease = 30 * time.Second
 func (l *PG) RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error) {
 	var incarnation uuid.UUID
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		return tx.QueryRow(ctx, pg.Write(`insert into executors (id, url, token, incarnation, expires_at)
-			values ($1, $2, $3, gen_random_uuid(), clock_timestamp() + $4 * interval '1 second')
+		return tx.QueryRow(ctx, pg.Write(`insert into executors (id, url, token, incarnation, expires_at, workdir)
+			values ($1, $2, $3, gen_random_uuid(), clock_timestamp() + $4 * interval '1 second', $5)
 			on conflict (id) do update set url = $2, token = $3, incarnation = gen_random_uuid(),
-				expires_at = clock_timestamp() + $4 * interval '1 second'
-			returning incarnation`, e.ID, e.URL, e.Token, ExecutorLease.Seconds())).Scan(&incarnation)
+				expires_at = clock_timestamp() + $4 * interval '1 second', workdir = $5
+			returning incarnation`, e.ID, e.URL, e.Token, ExecutorLease.Seconds(), e.Workdir)).Scan(&incarnation)
 	})
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("sessionlog: register executor %s: %w", e.ID, err)
@@ -122,9 +118,9 @@ func (l *PG) reapExecutors(ctx context.Context) error {
 func (l *PG) ResolveExecutor(ctx context.Context, id string) (Executor, error) {
 	e := Executor{ID: id}
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		err := tx.QueryRow(ctx, pg.Read(`select url, token, incarnation from executors
+		err := tx.QueryRow(ctx, pg.Read(`select url, token, incarnation, workdir from executors
 			where id = $1 and expires_at > clock_timestamp()`, id)).
-			Scan(&e.URL, &e.Token, &e.Incarnation)
+			Scan(&e.URL, &e.Token, &e.Incarnation, &e.Workdir)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoExecutor
 		}
@@ -134,6 +130,22 @@ func (l *PG) ResolveExecutor(ctx context.Context, id string) (Executor, error) {
 		return Executor{}, fmt.Errorf("sessionlog: resolve executor %s: %w", id, err)
 	}
 	return e, nil
+}
+
+// ExecutorWorkdir is readable by the gateway's role, unlike ResolveExecutor's bearer token.
+func (l *PG) ExecutorWorkdir(ctx context.Context, id string) (string, error) {
+	var dir string
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		err := tx.QueryRow(ctx, pg.Read(`select workdir from executors where id = $1 and workdir <> ''`, id)).Scan(&dir)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNoExecutor
+		}
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("sessionlog: resolve workdir of executor %s: %w", id, err)
+	}
+	return dir, nil
 }
 
 // ExecutorIncarnations reads a single registry snapshot of the requested IDs without their tokens.

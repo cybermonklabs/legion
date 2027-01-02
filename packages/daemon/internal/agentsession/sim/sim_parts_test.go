@@ -50,3 +50,5 @@ func TestSimulationSweep5(t *testing.T) { testSimulationSweep(t) }
 func TestSimulationSweep6(t *testing.T) { testSimulationSweep(t) }
 func TestSimulationSweep7(t *testing.T) { testSimulationSweep(t) }
 func TestSimulationSweep8(t *testing.T) { testSimulationSweep(t) }
+
+func TestSimulationExtensions(t *testing.T) { replayExtensions(t) }

@@ -8,9 +8,12 @@ go_library(
         "children.go",
         "driver.go",
         "effects.go",
+        "extensions.go",
         "facts.go",
+        "hooks.go",
         "incarnation.go",
         "lease.go",
+        "mcp.go",
         "memory.go",
         "model.go",
         "panic.go",
@@ -22,8 +25,11 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/bundle",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
@@ -32,6 +38,9 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/clock",
         "@com_github_google_uuid//:uuid",
+        "@io_opentelemetry_go_otel//:otel",
+        "@io_opentelemetry_go_otel//propagation",
+        "@io_opentelemetry_go_otel_sdk//trace",
         "@io_opentelemetry_go_otel_trace//:trace",
     ],
 )
@@ -172,6 +181,7 @@ go_test(
     name = "driver_test",
     size = "small",  # keep
     srcs = [
+        "bundle_models_test.go",
         "callids_test.go",
         "cancel_scope_test.go",
         "compaction_parts_test.go",
@@ -179,6 +189,7 @@ go_test(
         "compaction_test.go",
         "crash_test.go",
         "driver_test.go",
+        "extensions_test.go",
         "history_test.go",
         "memory_test.go",
         "quarantine_test.go",
@@ -206,9 +217,12 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/bundle",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/filetool",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
@@ -326,9 +340,34 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_simulation_driver_sends_before_start",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":driver",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/driver-sends-before-start.patch",
+)
+
+# keep
+go_control_test(
     name = "control_simulation_rerun_in_doubt",
     size = "small",
     driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
     library = ":driver",
     patch = "//packages/daemon/internal/agentsession/sim:controls/rerun-in-doubt.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_resend_mcp_call",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":driver",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/resend-mcp-call.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_resend_mcp_call_executor",
+    additional_libraries = ["//packages/daemon/internal/agentsession/executor"],
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":driver",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/resend-mcp-call-executor.patch",
 )

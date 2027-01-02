@@ -43,14 +43,23 @@ func runHarness(t *testing.T, files []File, env ...string) {
 }
 
 func TestToolIdentity(t *testing.T) {
-	leaves := []string{
+	runExecutorCredential(t, []string{
 		"the_tool_user",
 		"control:_the_executor's_own_user",
 		"file_tools_use_the_tool_identity",
 		"a_held_child_refuses_capabilities/exec",
 		"a_held_child_refuses_capabilities/file",
-	}
+	})
+}
+
+func TestHookCredential(t *testing.T) {
+	runExecutorCredential(t, []string{"the_hook_reads_the_credential_the_tool_cannot"},
+		"LEGION_TEST_HOOK_CREDENTIAL_FILE_READABLE="+os.Getenv("LEGION_TEST_HOOK_CREDENTIAL_FILE_READABLE"))
+}
+
+func runExecutorCredential(t *testing.T, leaves []string, env ...string) {
+	t.Helper()
 	Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), leaves, []File{{
 		Source: os.Getenv("LEGION_TEST_TOOLWRAP"), GuestPath: "/legion-toolwrap", Env: "LEGION_TEST_TOOLWRAP", Mode: 0o755,
-	}}, postgres+"="+os.Getenv(postgres))
+	}}, append(env, postgres+"="+os.Getenv(postgres))...)
 }

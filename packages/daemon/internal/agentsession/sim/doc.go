@@ -3,8 +3,8 @@
 // driver, with fake tools, a fake model and fake clocks, checked against the agent-session model
 // of tests/models/agentsession.
 //
-// TestSimulation/quint replays runs Quint generates from the model. The model's choices are played
-// as they come: its clients' sends through the real gateway over ACP, its drivers' decisions through
+// TestSimulation/quint replays the core process schedules Quint generates. The choices are
+// played as they come: clients' sends through the real gateway over ACP, drivers' decisions through
 // the drivers' own interfaces (the log's Acquire, Load, Write and Renew; the executor's Run, Kill and
 // Reconcile), its executor's steps by the real executor, and its crashes and lease losses on those
 // parts. After every step the log, the lease row, the executor's records, the clients'
@@ -14,6 +14,12 @@
 // driver is deterministic, so this replay does not check the order in which the driver carries out
 // the core's effects: the saved, sweep and random schedules do, and so does the Lean comparison of
 // the core (internal/core/agentsession/leancopy).
+//
+// TestSimulation/extensions replays scripted extension traces through the real driver. The Go
+// hook, fenced starts, and local MCP server let the replay compare the ordered tool decisions
+// with the model before and after execution, cancellation, response loss and lease takeover.
+// Driver and executor starts also have separate recovery checks: only an unfinished executor
+// start is sent to Reconcile. The driver-side resend control observes requests at the server.
 //
 // TestSimulation/saved, /sweep and /random run two real drivers on one session, each with a fake
 // clock the schedule moves at the pace of real time and a lease Postgres judges by its own clock,
@@ -25,10 +31,10 @@
 // rules the driver must keep, and to the rules each model step keeps (checkTrace). The saved
 // schedules each name the situation they must reach. With -update they write what the drivers fed
 // the core to internal/core/agentsession/leancopy/testdata/schedules, which the Lean comparison runs.
-// Bazel runs the four groups in disjoint sim_quint_*, sim_saved_*, sim_sweep_* and
-// sim_random_* targets. Each target selects a distinct top-level test in sim_parts_test.go.
-// The Quint targets share one generated sample; every trace in that sample is replayed once.
-// Native Go's TestSimulation runs all four groups unless the caller selects a part.
+// Bazel runs core traces, saved schedules, the sweep, and random schedules in disjoint
+// sim_quint_*, sim_saved_*, sim_sweep_* and sim_random_* targets. The Quint targets share
+// one generated archive; every sampled trace is replayed once. Each sim_extension_* target
+// runs one scripted witness. Native Go's TestSimulation runs all five groups unless filtered.
 //
 // Each fake tool appends its token to a journal outside the harness, so a test counts real runs.
 //
@@ -37,8 +43,8 @@
 // Each patch in controls/ breaks one rule in the harness's own code, and the subtest that must
 // catch it fails with it applied. controls/run.sh <name> applies the patch to private copies with
 // go test -overlay, runs that subtest, and passes only when it fails naming the rule, with nothing
-// skipped. It needs LEGION_TEST_PG_DSN and, for Quint controls, the pinned Quint
-// on PATH or the Bazel trace archive at LEGION_TEST_SIM_TRACES. A go_control_test
-// beside each mutated package checks in the build graph that its patch still
-// applies and compiles.
+// skipped. It needs LEGION_TEST_PG_DSN. The core replay controls also need the pinned Quint
+// on PATH or the Bazel trace archive at LEGION_TEST_SIM_TRACES. The extension controls need
+// the pinned Quint on PATH to replay their scripted witnesses. The control's Bazel compile
+// target applies the patch and compiles each mutated package.
 package sim

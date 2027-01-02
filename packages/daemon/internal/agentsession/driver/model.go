@@ -49,6 +49,9 @@ func (s *session) callModel(e core.CallModel) error {
 	if s.setupErr != nil {
 		return s.failReply(e, event.CodeProviderError, s.setupErr)
 	}
+	if s.extensionErr != nil {
+		return s.failReply(e, event.CodeProviderError, s.extensionErr)
+	}
 	if err := s.repairRefusedHistory(); err != nil {
 		return err
 	}
@@ -70,6 +73,17 @@ func (s *session) callModel(e core.CallModel) error {
 	}
 	if s.setupErr != nil {
 		return s.failReply(e, event.CodeProviderError, s.setupErr)
+	}
+	if s.extensionErr != nil {
+		return s.failReply(e, event.CodeProviderError, s.extensionErr)
+	}
+	if s.d.hooks.beforeModel != nil {
+		if err := s.d.hooks.beforeModel(s, e); err != nil {
+			return err
+		}
+		if !s.stillCalling(e) {
+			return nil
+		}
 	}
 	requestSeq := s.fed
 	var current event.WindowHead
@@ -349,7 +363,7 @@ func (s *session) compactionCanShrink() bool {
 	}
 	at := s.compactionSize()
 	sizing := s.imageEstimate()
-	head := s.newWindowHead()
+	head := s.sizingWindowHead()
 	base, before := s.compactionSizes(&head, e.CoversTo, sizing)
 	shake := s.shakeOptions(sizing)
 	for _, method := range s.def.CompactionOrder(event.Method(e.Method)) {
@@ -429,6 +443,7 @@ type compaction struct {
 	options  compactionOptions
 	order    []event.Method
 	head     event.WindowHead
+	next     *session
 	best     candidate
 	have     bool
 	attempts []event.Attempt
@@ -457,8 +472,9 @@ func (s *session) compactWithOptions(e core.Compact, options compactionOptions) 
 	if err := s.lease.unmark(s.ctx()); err != nil {
 		return err
 	}
-	c := &compaction{e: e, options: options, order: s.def.CompactionOrder(event.Method(e.Method)), head: s.newWindowHead(),
-		attempts: []event.Attempt{}}
+	next := s.replacementWindow()
+	c := &compaction{e: e, options: options, order: s.def.CompactionOrder(event.Method(e.Method)), head: next.newWindowHead(),
+		next: next, attempts: []event.Attempt{}}
 	at := s.compactionSize()
 	sizing := s.imageEstimate()
 	base, before := s.compactionSizes(&c.head, e.CoversTo, sizing)
@@ -573,7 +589,7 @@ func (s *session) compactFinished(r modelResult) error {
 		if ev, err = event.New(event.KindCheckpoint, event.AuthorDriver, cp); err != nil {
 			return err
 		}
-		return s.writeEvent(ev)
+		return s.commitWindow(ev, c.next, false)
 	}
 	order := c.order
 	if order == nil {

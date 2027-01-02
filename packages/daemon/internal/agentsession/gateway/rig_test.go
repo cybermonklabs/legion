@@ -55,7 +55,7 @@ func (b *logBuffer) String() string {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	return newRigWith(t, Options{Agent: "default", Executor: "local", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, nil)
+	return newRigWith(t, Options{Agent: "default", Executor: "local", LocalWorkdir: "/work", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, nil)
 }
 
 func newRigWith(t *testing.T, opts Options, cfg sessionlog.Config, wrap func(r *rig, log Log) Log) *rig {

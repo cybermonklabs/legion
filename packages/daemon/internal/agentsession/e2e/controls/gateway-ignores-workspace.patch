@@ -1,0 +1,15 @@
+--- a/packages/daemon/internal/agentsession/gateway/conn.go
++++ b/packages/daemon/internal/agentsession/gateway/conn.go
+@@ -425,10 +425,10 @@
+ 			return nil, err
+ 		}
+ 	}
+-	if !filepath.IsAbs(dir) || !filepath.IsAbs(requested.Dir) || filepath.Clean(requested.Dir) != dir {
++	if !filepath.IsAbs(dir) {
+ 		return nil, invalidParams("workspace directory %q does not match executor %q's workdir", requested.Dir, id)
+ 	}
+-	return &event.WorkspaceRef{ExecutorID: id, Dir: dir}, nil
++	return &event.WorkspaceRef{ExecutorID: id, Dir: requested.Dir}, nil
+ }
+ 
+ // LoadSession replays the session to the client from its newest checkpoint, never its whole
