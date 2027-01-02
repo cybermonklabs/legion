@@ -359,9 +359,10 @@ lines_not_in() { grep -Fvx -f "$1" "$2" || [ "$?" = 1 ]; }
 
 # Keep merged lists of whole names in the form that the checked launchers use.
 skip_union() {
-  names='' joined='' listed=1
+  names='' joined='' listed=1 merged=''
   for pattern do
     [ -n "$pattern" ] || continue
+    if [ -n "$joined" ]; then merged=1; fi
     joined=${joined:+$joined|}$pattern
     case $pattern in
       '^('*')$') list=${pattern#'^('} list=${list%')$'} ;;
@@ -374,7 +375,9 @@ skip_union() {
       *) names=${names:+$names|}$list ;;
     esac
   done
-  if [ "$listed" = 1 ]; then
+  if [ -z "$merged" ]; then
+    printf '%s\n' "$joined"
+  elif [ "$listed" = 1 ]; then
     printf '^(%s)$\n' "$names"
   else
     case $joined in

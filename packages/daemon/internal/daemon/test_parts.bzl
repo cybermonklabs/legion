@@ -614,15 +614,11 @@ def daemon_test_parts(daemon_test_env):
         ["//bazel/go:wrapper.sh"],
         "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_plugin_pack_test.tsv",
     )
+    plugin_pack_args = ["-test.paniconexit0", "-test.run", anchored(_PLUGIN_PACK)]
     with_tools_test(
         name = "daemon_plugin_pack_test",
         size = "medium",
-        args = [
-            "$(rootpath :rig_binary)",
-            "-test.paniconexit0",
-            "-test.run",
-            anchored(_PLUGIN_PACK),
-        ],
+        args = ["$(rootpath :rig_binary)"] + plugin_pack_args,
         data = plugin_pack_caps.data + native.glob(["testdata/**"]) + [
             ":daemon_plugin_releases",
             ":rig_binary",
@@ -630,8 +626,8 @@ def daemon_test_parts(daemon_test_env):
         deadline = 120,
         env = {
             "GO_TEST_RUN_FROM_BAZEL": "1",
+            "LEGION_GO_TARGET_ARG_COUNT": str(len(plugin_pack_args)),
             "LEGION_TEST_PLUGIN_RELEASES": "$(rlocationpath :daemon_plugin_releases)",
-            "LEGION_GO_TARGET_ARG_COUNT": "3",
         } | plugin_pack_caps.env,
         services = [],
         tags = ["go-case-cap", "x86_64"] + part_of("daemon_test"),
@@ -676,15 +672,11 @@ def daemon_test_parts(daemon_test_env):
         ["//bazel/go:wrapper.sh"],
         "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_step_models_chain_test.tsv",
     )
+    step_models_args = ["-test.run", anchored(_STEP_MODELS_CHAIN), "-test.v"]
     with_tools_test(
         name = "daemon_step_models_chain_test",
         size = "medium",
-        args = [
-            "$(rootpath :rig_binary)",
-            "-test.run",
-            anchored(_STEP_MODELS_CHAIN),
-            "-test.v",
-        ],
+        args = ["$(rootpath :rig_binary)"] + step_models_args,
         data = caps.data + native.glob(["testdata/**"]) + PLUGIN_SOURCES + [
             ":daemon_step_models_chain_plugins",
             ":rig_binary",
@@ -696,7 +688,7 @@ def daemon_test_parts(daemon_test_env):
         deadline = 120,
         env = {
             "GO_TEST_RUN_FROM_BAZEL": "1",
-            "LEGION_GO_TARGET_ARG_COUNT": "3",
+            "LEGION_GO_TARGET_ARG_COUNT": str(len(step_models_args)),
             "LEGION_TEST_BUILD_BAZEL": "1",
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
             "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",

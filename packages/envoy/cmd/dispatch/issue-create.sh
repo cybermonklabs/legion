@@ -71,8 +71,9 @@ esac
 cd "$root/packages/envoy/cmd/dispatch"
 log=$TEST_TMPDIR/issue-create.log
 status=0
-LEGION_GO_TARGET_ARG_COUNT=5 "$TEST_SRCDIR/_main/bazel/go/wrapper.sh" "$TEST_SRCDIR/${ISSUE_CREATE_DRIVER:?}" \
-  "$2" -test.run "^$1\$" -test.timeout 12m "${@:3}" >"$log" 2>&1 || status=$?
+own_args=("$2" -test.run "^$1\$" -test.timeout 12m)
+LEGION_GO_TARGET_ARG_COUNT=${#own_args[@]} "$TEST_SRCDIR/_main/bazel/go/wrapper.sh" "$TEST_SRCDIR/${ISSUE_CREATE_DRIVER:?}" \
+  "${own_args[@]}" "${@:3}" >"$log" 2>&1 || status=$?
 print_log "$log"
 [ "$status" = 0 ] || exit "$status"
 go_tests_passed "$log" "$1"
