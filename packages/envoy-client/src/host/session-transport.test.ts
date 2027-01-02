@@ -3,7 +3,7 @@ import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import { ENVOY_PRESENCE_PROTOCOL } from "@legion/contracts/envoy-native";
 import { rightsTo } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
-import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, NATIVE_SERVERS, pathToken } from "../../test/native/path-token";
 import { StandInLibrary } from "../../test/native/stand-in-library";
 import { messageFor } from "../errors";
 import type { HostWord, RoleName } from "../native/host";
@@ -152,7 +152,7 @@ class Desk {
       sessionId: world.binding.sessionId,
       process: "process-1",
       capabilities,
-      servers: PATH_SERVERS,
+      servers: NATIVE_SERVERS,
       deliveryModes: { kind: "known", takes: [] },
       harness: this.process.harness,
       told: new Set(),

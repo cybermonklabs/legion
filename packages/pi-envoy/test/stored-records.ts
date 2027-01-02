@@ -1,5 +1,4 @@
 import { readFile } from "node:fs/promises";
-import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
 import {
   type HostRecord,
   type HostRecordKind,
@@ -74,7 +73,7 @@ export const removalsIn = (entries: readonly unknown[]): readonly HostRecordPayl
 const savedIn = (entries: readonly unknown[]) =>
   savedFollows({ records: recordsIn(entries).map((record) => ({ raw: "", record })) });
 
-export const followsIn = (entries: readonly unknown[]): LedgerState | undefined =>
+export const followsIn = (entries: readonly unknown[]): ReturnType<typeof savedFollows>["state"] =>
   savedIn(entries).state;
 
 export const lastAskIn = (entries: readonly unknown[], topic: string): number | undefined =>

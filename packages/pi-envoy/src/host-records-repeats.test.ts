@@ -36,7 +36,7 @@ import {
   typedRows,
   useRecordedRows,
 } from "../test/recorded-rows";
-import { completionsIn } from "../test/stored-records";
+import { completionsIn, followsIn } from "../test/stored-records";
 
 useRecordedRows();
 
@@ -51,7 +51,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
       journal.leaveBranch();
       const host = await bootRecordedHost("earlier-build", journal);
 
-      const inbox = host.relay(1, raw);
+      const inbox = host.give(1, raw);
       await settlement(host, inbox);
       expect(host.settled(inbox)).toEqual(["done"]);
       expect(host.shown("words earlier-build")).toEqual([]);
@@ -74,9 +74,9 @@ describe("a handled message stays handled while its conversation lasts", () => {
             : []
         );
         const parent = await bootRecordedHost(`${label}-parent`, parentJournal);
-        await settlement(parent, parent.relay(1, sessionMail(`parent record ${label}`)));
+        await settlement(parent, parent.give(1, sessionMail(`parent record ${label}`)));
         if (place === "copied from this build") {
-          await settlement(parent, parent.relay(2, raw));
+          await settlement(parent, parent.give(2, raw));
         }
         const copied = JSON.parse(
           JSON.stringify(parentJournal.reopened().rows).replaceAll(RECORDED_SESSION, "ses_parent")
@@ -93,9 +93,9 @@ describe("a handled message stays handled while its conversation lasts", () => {
         }
         const journal = new ConfirmedJournal(copied);
         const host = await bootRecordedHost(`${label}-fork`, journal);
-        await settlement(host, host.relay(3, sessionMail(`own fork mail ${label}`)));
+        await settlement(host, host.give(3, sessionMail(`own fork mail ${label}`)));
         expect(host.shown(`words own fork mail ${label}`)).toHaveLength(1);
-        const inbox = host.relay(4, raw, { delivered: 2 });
+        const inbox = host.give(4, raw, { givenAgain: true });
         await settlement(host, inbox);
         expect(host.settled(inbox)).toEqual(["done"]);
         expect(host.shown(`words fork-card-${place.length}`)).toEqual([]);
@@ -104,7 +104,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         const kept = journal.reopened();
         await host.kill();
         const back = await bootRecordedHost(`${label}-back`, kept);
-        const again = back.relay(4, raw, { delivered: 3 });
+        const again = back.give(4, raw, { givenAgain: true });
         await settlement(back, again);
         expect(back.settled(again)).toEqual(["done"]);
         expect(back.shown(`words fork-card-${place.length}`)).toEqual([]);
@@ -119,7 +119,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
       const journal = new ConfirmedJournal();
       const killed = await bootRecordedHost("unrecorded-killed", journal);
       journal.hold((row) => row.type === "custom" && !beginsRecords(row));
-      killed.relay(1, raw);
+      killed.give(1, raw);
       await until(
         "the card in the conversation",
         rowProbe(() => killed.shown("words unrecorded").length > 0)
@@ -134,7 +134,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
 
       setSystemTime(new Date(Date.now() + 73 * HOUR));
       const restarted = await bootRecordedHost("unrecorded-restarted", kept);
-      const inbox = restarted.relay(9, raw);
+      const inbox = restarted.give(9, raw);
       await settlement(restarted, inbox);
       expect(restarted.settled(inbox)).toEqual(["done"]);
       expect(restarted.shown("words unrecorded")).toEqual([]);
@@ -158,7 +158,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         }),
       ];
       for (const [index, raw] of mail.entries()) {
-        const inbox = host.relay(index + 1, raw);
+        const inbox = host.give(index + 1, raw);
         await settlement(host, inbox);
         expect(host.settled(inbox)).toEqual(["done"]);
       }
@@ -187,14 +187,14 @@ describe("a handled message stays handled while its conversation lasts", () => {
       const again = personMail({ event: "dispatch-send-again", issuedAt: Date.now() - HOUR });
 
       const taken = await bootRecordedHost("attempt-taken", new ConfirmedJournal([attempt, turn]));
-      const repeated = taken.relay(1, again);
+      const repeated = taken.give(1, again);
       await settlement(taken, repeated);
       expect(taken.settled(repeated)).toEqual(["done"]);
       expect(taken.shown("Where is the dashboard?")).toEqual([]);
       expect(taken.typed).toEqual([]);
 
       const unseen = await bootRecordedHost("attempt-alone", new ConfirmedJournal([attempt]));
-      const first = unseen.relay(1, again);
+      const first = unseen.give(1, again);
       await settlement(unseen, first);
       expect(unseen.settled(first)).toEqual(["done"]);
       expect(unseen.shown("Where is the dashboard?")).toEqual([]);
@@ -205,7 +205,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
       const dispatch = new RecordedDispatch(unseen.dispatch);
       await unseen.kill();
       const back = await bootRecordedHost("attempt-alone-back", kept, { dispatch });
-      const redelivered = back.relay(1, again, { delivered: 2 });
+      const redelivered = back.give(1, again, { givenAgain: true });
       await settlement(back, redelivered);
       expect(back.settled(redelivered)).toEqual(["done"]);
       expect(back.typed).toEqual([]);
@@ -242,12 +242,12 @@ describe("a handled message stays handled while its conversation lasts", () => {
         ),
       ];
       const host = await bootRecordedHost("older-id-as-comment", new ConfirmedJournal(older));
-      const repeated = host.relay(1, issueComment(RECORDED_MESSAGE));
+      const repeated = host.give(1, issueComment(RECORDED_MESSAGE));
       await settlement(host, repeated);
       expect(host.settled(repeated)).toEqual(["done"]);
       expect(host.shown("Where is the dashboard?")).toEqual([]);
 
-      const other = host.relay(2, issueComment("55555555-5555-4555-8555-555555555555"));
+      const other = host.give(2, issueComment("55555555-5555-4555-8555-555555555555"));
       await settlement(host, other);
       expect(host.shown("Where is the dashboard?")).toHaveLength(1);
     })
@@ -260,7 +260,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
       const journal = new ConfirmedJournal();
       const killed = await bootRecordedHost("post-killed", journal);
       journal.hold((row) => row.type === "custom" && names(row, '"kind":"completion"'));
-      killed.relay(1, raw);
+      killed.give(1, raw);
       await until(
         "the completion to wait for the store",
         rowProbe(() => journal.waiting().length > 0)
@@ -272,7 +272,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
       await killed.kill();
 
       const restarted = await bootRecordedHost("post-restarted", kept, { dispatch });
-      const inbox = restarted.relay(1, raw, { delivered: 2 });
+      const inbox = restarted.give(1, raw, { givenAgain: true });
       await settlement(restarted, inbox);
       expect(restarted.settled(inbox)).toEqual(["done"]);
       expect(restarted.shown("Where is the dashboard?")).toEqual([]);
@@ -291,11 +291,11 @@ describe("a handled message stays handled while its conversation lasts", () => {
       inRow(async () => {
         const journal = new ConfirmedJournal();
         const host = await bootRecordedHost(`retry-${hours}`, journal);
-        await settlement(host, host.relay(1, personMail()));
+        await settlement(host, host.give(1, personMail()));
         expect(typedRows(journal)).toHaveLength(1);
 
         setSystemTime(new Date(Date.now() + hours * HOUR));
-        const retry = host.relay(2, personMail({ attempt: 2 }));
+        const retry = host.give(2, personMail({ attempt: 2 }));
         await settlement(host, retry);
         expect(host.settled(retry)).toEqual(["done"]);
         expect(typedRows(journal)).toHaveLength(rows);
@@ -334,7 +334,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
           const journal = journalOfEarlierBuild();
           const label = `told-${mode}`;
           const host = await bootRecordedHost(label, journal);
-          const retry = host.relay(1, retryAs(mode));
+          const retry = host.give(1, retryAs(mode));
           await settlement(host, retry);
           expect(host.settled(retry)).toEqual(["done"]);
           expect(host.dispatch.replies).toEqual([TOLD]);
@@ -344,7 +344,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
           const dispatch = new RecordedDispatch(host.dispatch);
           await host.kill();
           const back = await bootRecordedHost(`${label}-back`, kept, { dispatch });
-          const again = back.relay(1, retryAs(mode), { delivered: 2 });
+          const again = back.give(1, retryAs(mode), { givenAgain: true });
           await settlement(back, again);
           expect(back.settled(again)).toEqual(["done"]);
           expect(dispatch.replies).toEqual([]);
@@ -366,7 +366,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         const host = await bootRecordedHost("told-no-line", journal);
         host.dispatch.oncePerMessage = true;
         host.dispatch.storesAccepted(personMail());
-        const retry = host.relay(1, retryAs("aside"));
+        const retry = host.give(1, retryAs("aside"));
         await settlement(host, retry);
         expect(host.settled(retry)).toEqual(["done"]);
         expect(host.shown(WORDS)).toHaveLength(1);
@@ -406,7 +406,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
           const label = `stopped-before-${body.length}-${refusal?.status}`;
           const host = await bootRecordedHost(label, journal, { cwd, dispatch });
           for (const [index, raw] of mails.entries()) {
-            const inbox = host.relay(index + 1, raw);
+            const inbox = host.give(index + 1, raw);
             await settlement(host, inbox);
             expect(host.settled(inbox)).toEqual(["done"]);
           }
@@ -423,7 +423,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         const journal = journalOfEarlierBuild();
         const host = await bootRecordedHost("told-killed", journal);
         journal.hold((row) => row.type === "custom" && names(row, '"kind":"completion"'));
-        host.relay(1, retryAs("aside"));
+        host.give(1, retryAs("aside"));
         await until(
           "the Retry's record to wait for the store",
           rowProbe(() => journal.waiting().length > 0)
@@ -434,7 +434,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         await host.kill();
 
         const back = await bootRecordedHost("told-killed-back", kept, { dispatch });
-        const again = back.relay(1, retryAs("aside"), { delivered: 2 });
+        const again = back.give(1, retryAs("aside"), { givenAgain: true });
         await settlement(back, again);
         expect(back.settled(again)).toEqual(["done"]);
         expect(dispatch.replies).toEqual([TOLD]);
@@ -451,8 +451,8 @@ describe("a handled message stays handled while its conversation lasts", () => {
         await inRow(async () => {
           const host = await bootRecordedHost(`told-${status}`, journalOfEarlierBuild());
           host.dispatch.refusesReplies = { status, code };
-          const retry = host.relay(1, retryAs("aside"));
-          const later = host.relay(2, sessionMail("later"));
+          const retry = host.give(1, retryAs("aside"));
+          const later = host.give(2, sessionMail("later"));
           await settlement(host, later);
           expect(host.shown("words later")).toHaveLength(1);
           await until(
@@ -470,105 +470,6 @@ describe("a handled message stays handled while its conversation lasts", () => {
         })()
     );
   });
-
-  test(
-    "a gap the listener names is told once, and confirmed only after its notice is recorded",
-    inRow(async () => {
-      const gap = { stream_id: RECORDED_STREAM, sequence: 7 };
-      const notice = "no longer holds some messages";
-      const confirmed = (host: Awaited<ReturnType<typeof bootRecordedHost>>) =>
-        host.registrations.flatMap(({ confirmedGap }) =>
-          confirmedGap === undefined ? [] : [confirmedGap]
-        );
-      const journal = new ConfirmedJournal();
-      const host = await bootRecordedHost("gap", journal);
-      journal.hold((row) => row.type === "custom" && !beginsRecords(row));
-      const inbox = host.relay(8, sessionMail("after gap"), { gap });
-      await until(
-        "the gap's notice",
-        rowProbe(() => host.shown(notice).length > 0)
-      );
-      await settle();
-      expect(confirmed(host)).toEqual([]);
-
-      journal.release();
-      await until(
-        "the gap's confirmation",
-        rowProbe(() => confirmed(host).length > 0)
-      );
-      expect(confirmed(host)[0]).toEqual(gap);
-      await settlement(host, inbox);
-      const kept = journal.reopened();
-      await host.kill();
-
-      const restarted = await bootRecordedHost("gap-restarted", kept);
-      restarted.relay(9, sessionMail("after restart"), { gap });
-      await until(
-        "the gap's confirmation after the restart",
-        rowProbe(() => confirmed(restarted).length > 0)
-      );
-      expect(restarted.shown(notice)).toEqual([]);
-      expect(kept.cards(notice)).toHaveLength(1);
-    })
-  );
-
-  test(
-    "a gap's notice that stands in the conversation is not told again after a kill before its record",
-    inRow(async () => {
-      const gap = { stream_id: RECORDED_STREAM, sequence: 7 };
-      const notice = "no longer holds some messages";
-      const journal = new ConfirmedJournal();
-      const host = await bootRecordedHost("gap-killed", journal);
-      journal.hold((row) => row.type === "custom" && names(row, "gap:["));
-      host.relay(8, sessionMail("after gap"), { gap });
-      await until(
-        "the notice's record to wait for the store",
-        rowProbe(() => journal.waiting().length > 0)
-      );
-      expect(host.shown(notice)).toHaveLength(1);
-      const kept = journal.reopened();
-      await host.kill();
-
-      const next = await bootRecordedHost("gap-killed-next", kept);
-      next.relay(8, sessionMail("after gap"), { gap, delivered: 2 });
-      await until(
-        "the gap's confirmation after the kill",
-        rowProbe(() => next.registrations.some((row) => row.confirmedGap !== undefined))
-      );
-      expect(next.shown(notice)).toEqual([]);
-      expect(kept.cards(notice)).toHaveLength(1);
-    })
-  );
-
-  test(
-    "an Oh My Pi that cannot say when a line is saved tells one loss once, also when the listener names it again after a restart",
-    inRow(async () => {
-      const notice = "no longer holds some messages";
-      const loss = (sequence: number) => ({ gap: { stream_id: RECORDED_STREAM, sequence } });
-      const journal = new ConfirmedJournal();
-      const first = await bootRecordedHost("gap-untold-saves", journal, { tellsSaves: false });
-      await settlement(first, first.relay(8, sessionMail("after gap"), loss(7)));
-      await until(
-        "the notice of the loss",
-        rowProbe(() => first.shown(notice).length > 0)
-      );
-      await settle();
-      const kept = journal.reopened("all");
-      await first.kill();
-
-      const second = await bootRecordedHost("gap-told-again", kept, { tellsSaves: false });
-      await settlement(second, second.relay(9, sessionMail("told again"), loss(7)));
-      await settle();
-      expect(second.shown(notice)).toEqual([]);
-
-      await settlement(second, second.relay(11, sessionMail("another loss"), loss(10)));
-      await until(
-        "the notice of the other loss",
-        rowProbe(() => second.shown(notice).length > 0)
-      );
-      expect(second.shown(notice)).toHaveLength(1);
-    })
-  );
 
   test(
     "what a session handled on an Oh My Pi that cannot say when a line is saved stays handled once it starts on one that can",
@@ -593,7 +494,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         personMail({ event: "dispatch-command", body: "!echo run >> runs" }),
       ];
       for (const [index, raw] of mail.entries()) {
-        const inbox = older.relay(index + 1, raw);
+        const inbox = older.give(index + 1, raw);
         await settlement(older, inbox);
         expect(older.settled(inbox)).toEqual(["done"]);
       }
@@ -607,9 +508,9 @@ describe("a handled message stays handled while its conversation lasts", () => {
 
       setSystemTime(new Date(Date.now() + 73 * HOUR));
       const confirming = await bootRecordedHost("confirming-after", kept, { cwd, dispatch });
-      expect(confirming.registrations.at(-1)?.topics).toContain(topic);
+      expect(followsIn(confirming.journal().rows)?.topics).toContain(topic);
       for (const [index, raw] of [earliest, ...mail].entries()) {
-        const inbox = confirming.relay(index + 11, raw);
+        const inbox = confirming.give(index + 11, raw);
         await settlement(confirming, inbox);
         expect(confirming.settled(inbox)).toEqual(["done"]);
       }
@@ -620,7 +521,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
       expect(readFileSync(runs, "utf8")).toBe("run\n");
       expect(dispatch.replies).toHaveLength(answers);
 
-      const next = confirming.relay(21, sessionMail("after-the-upgrade"));
+      const next = confirming.give(21, sessionMail("after-the-upgrade"));
       await settlement(confirming, next);
       expect(confirming.settled(next)).toEqual(["done"]);
       expect(kept.cards("words after-the-upgrade")).toHaveLength(1);
@@ -655,14 +556,14 @@ describe("a handled message stays handled while its conversation lasts", () => {
           return Promise.withResolvers<{ readonly replyText: string }>().promise;
         },
       });
-      killed.relay(1, raw);
+      killed.give(1, raw);
       await asked.promise;
       await settle();
       const kept = journal.reopened("all");
       await killed.kill();
 
       const restarted = await bootRecordedHost("side-question-restarted", kept);
-      const inbox = restarted.relay(1, raw, { delivered: 2, storedAt: Date.now() - 60_000 });
+      const inbox = restarted.give(1, raw, { givenAgain: true, storedAt: Date.now() - 60_000 });
       await settlement(restarted, inbox);
       expect(restarted.settled(inbox)).toEqual(["done"]);
       expect(restarted.shown("Which branch is this?")).toHaveLength(1);
@@ -681,7 +582,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         },
       });
       journal.hold((row) => names(row, '"kind":"hand-over"'));
-      host.relay(1, personMail({ mode: "btw", body: "Which branch is this?" }));
+      host.give(1, personMail({ mode: "btw", body: "Which branch is this?" }));
       await until(
         "the hand-over to wait for its save",
         rowProbe(() => journal.waiting().length > 0)
@@ -721,7 +622,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         const label = `side-question-cut-off-${once.asked}`;
         const killed = await bootCounted(label, journal);
         if (once.asked === 0) journal.hold((row) => names(row, '"kind":"hand-over"'));
-        killed.host.relay(1, raw);
+        killed.host.give(1, raw);
         await until(
           "the hand-over to wait for its save, or the question to be asked",
           rowProbe(() => journal.waiting().length > 0 || killed.asked() > 0)
@@ -732,7 +633,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         journal.leave();
 
         const { host: restarted, asked } = await bootCounted(`${label}-again`, kept);
-        const inbox = restarted.relay(1, raw, { delivered: 2 });
+        const inbox = restarted.give(1, raw, { givenAgain: true });
         await settlement(restarted, inbox);
         expect(restarted.settled(inbox)).toEqual(["done"]);
         const cards = restarted.shown(words);
@@ -760,7 +661,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
           runEphemeralTurn: async () => ({ replyText: "main" }),
         });
         journal.hold((row) => names(row, "answered-side-question"));
-        killed.relay(1, raw);
+        killed.give(1, raw);
         await first.asked;
         if (reached === "answered") {
           await until(
@@ -774,13 +675,13 @@ describe("a handled message stays handled while its conversation lasts", () => {
         const dispatch = new RecordedDispatch(first.dispatch);
         const restarted = await bootRecordedHost(`btw-restarted-${reached}`, kept, { dispatch });
         dispatch.silent = true;
-        const waiting = restarted.relay(1, raw, { delivered: 2 });
+        const waiting = restarted.give(1, raw, { givenAgain: true });
         await settlement(restarted, waiting);
         expect(restarted.settled(waiting)).toEqual(["nak"]);
         expect(restarted.shown(words)).toEqual([]);
 
         dispatch.silent = false;
-        const inbox = restarted.relay(1, raw, { delivered: 3 });
+        const inbox = restarted.give(1, raw, { givenAgain: true });
         await settlement(restarted, inbox);
         expect(restarted.settled(inbox)).toEqual(["done"]);
         expect(restarted.shown(words)).toHaveLength(cards);
@@ -798,7 +699,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
       dispatch.refusesReads = { status: 404, code: "NOT_FOUND" };
       const host = await bootRecordedHost("btw-read-refused", new ConfirmedJournal(), { dispatch });
       const raw = personMail({ mode: "btw", body: "Which branch is this?" });
-      const inbox = host.relay(1, raw, { delivered: 2 });
+      const inbox = host.give(1, raw, { givenAgain: true });
       await settlement(host, inbox);
       expect(host.settled(inbox)).toEqual(["done"]);
       expect(host.shown("Which branch is this?")).toHaveLength(1);
@@ -813,7 +714,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
       const host = await bootRecordedHost("btw-read-silent", new ConfirmedJournal(), { dispatch });
       const raw = personMail({ mode: "btw", body: "Which branch is this?" });
       for (const delivered of [2, 3, 4, 5, 6]) {
-        const inbox = host.relay(1, raw, { delivered });
+        const inbox = host.give(1, raw, { givenAgain: delivered > 1 });
         await settlement(host, inbox);
         expect(host.settled(inbox)).toEqual(["nak"]);
       }
@@ -821,7 +722,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
 
       dispatch.silent = false;
       for (const delivered of [7, 8]) {
-        const inbox = host.relay(1, raw, { delivered });
+        const inbox = host.give(1, raw, { givenAgain: delivered > 1 });
         await settlement(host, inbox);
         expect(host.settled(inbox)).toEqual(["done"]);
       }
@@ -871,7 +772,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         const journal = new ConfirmedJournal();
         const host = await bootRecordedHost(label, journal, options);
         const storedAt = Date.now();
-        const inbox = host.relay(1, raw, { storedAt });
+        const inbox = host.give(1, raw, { storedAt });
         await settlement(host, inbox);
         expect(host.settled(inbox)).toEqual(["done"]);
         journal.append("message", {
@@ -881,7 +782,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         const first = await effects(journal);
         expect(first).toMatchObject(once);
 
-        const again = host.relay(1, raw, { delivered: 2, storedAt });
+        const again = host.give(1, raw, { givenAgain: true, storedAt });
         await settlement(host, again);
         expect(host.settled(again)).toEqual(["done"]);
         expect(await effects(journal)).toEqual(first);
@@ -889,7 +790,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         const kept = journal.reopened();
         await host.kill();
         const restarted = await bootRecordedHost(`${label}-again`, kept, options);
-        const last = restarted.relay(1, raw, { delivered: 3, storedAt });
+        const last = restarted.give(1, raw, { givenAgain: true, storedAt });
         await settlement(restarted, last);
         expect(restarted.settled(last)).toEqual(["done"]);
         expect(await effects(kept)).toEqual(first);

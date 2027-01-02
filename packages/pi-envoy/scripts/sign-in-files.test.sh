@@ -43,17 +43,6 @@ STANDIN
   env -u DISPATCH_AUTH_HEADER DISPATCH_SMOKE_ISSUE=CORE-1 ENVOY_URL=http://listener.example.test bash "$here/smoke-btw.sh"
 }
 
-registration_stall() {
-  {
-    printf 'set -euo pipefail\ntoken_file=%q\n' "$watch/given/token"
-    echo 'arm=list envoy_url=http://listener.example.test curl_connect_timeout=1 curl_max_time=1'
-    echo 'listener_gets=0 listener_deletes=0'
-    sed -n '/^scratch="$(mktemp/,/^fi$/p; /^list_sessions() {$/,/^}$/p; /^delete_session() {$/,/^}$/p' "$here/smoke-registration-stall.sh"
-    echo 'list_sessions; delete_session s1; [ "$http_code" = 200 ]'
-  } >"$watch/requests.sh"
-  bash "$watch/requests.sh"
-}
-
 prepare() {
   echo '[]' >"$watch/given/sessions"
   stand_in curl <<'STANDIN'
@@ -81,5 +70,4 @@ STANDIN
 }
 
 for answer in 200 401 TERM; do count watched_run btw "$answer" folder btw; done
-for answer in 200 401; do count watched_run registration_stall "$answer" none registration_stall; done
 summary "no smoke keeps a sign-in in a saved folder"

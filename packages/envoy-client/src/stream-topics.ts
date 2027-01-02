@@ -4,9 +4,7 @@ import {
   legacyTwin,
   normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
-  uncapturedTopicWarning,
 } from "@legion/contracts";
-import type { Interest } from "./transport";
 
 export const EXCEPTION_TOPIC_PREFIX = "notifications.envoy.exceptions.";
 

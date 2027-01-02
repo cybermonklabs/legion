@@ -91,19 +91,3 @@ and `tar` for `--base-rev`.
 | 1 | `SMOKE ROLE TAKEOVER FAIL:` the rows that did not hold are listed, each with the check that failed and what it saw. |
 | 2 | Refused: a prerequisite is missing, the configuration is invalid, or a client or service did not start. |
 | 129, 130, 143 | Interrupted by SIGHUP, SIGINT or SIGTERM; cleanup still ran. |
-
-## smoke-registration-stall.sh
-
-Manual live smoke for the registration-stall fix (dispatch://INFRA-246): a real headless `omp`
-pane against a real Envoy listener, watched through the live registry.
-
-```bash
-# against a deployment
-ENVOY_URL=<listener> ENVOY_TOKEN_FILE=<0600 file> \
-  bash packages/pi-envoy/scripts/smoke-registration-stall.sh --arm recover
-# against a listener this run starts itself
-bash packages/pi-envoy/scripts/smoke-registration-stall.sh --arm recover --local-stack
-```
-
-Exit 0 is `SMOKE <arm> PASS:`, 1 is `SMOKE <arm> FAIL:` naming the observation
-that failed, and 2 is a refusal.

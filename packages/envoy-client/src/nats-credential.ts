@@ -809,10 +809,6 @@ const FOLLOW_RECONNECT_MS = 8_000;
 
 export const FOLLOW_DEADLINE_MS = TRADE_DEADLINE_MS + FOLLOW_RECONNECT_MS;
 
-function seconds(ms: number): number {
-  return Math.round(ms / 100) / 10;
-}
-
 function owedReconnect(
   credential: Pick<BrokerNatsCredential, "tokenGeneration">,
   isWanted: () => boolean,
@@ -821,11 +817,3 @@ function owedReconnect(
   const generation = credential.tokenGeneration();
   return () => isWanted() && (credential.tokenGeneration() === generation || isLeftByRenewal());
 }
-
-interface Switches {
-  newest: number;
-  reconnecting: number;
-}
-
-const switchesOf = new WeakMap<object, Switches>();
-

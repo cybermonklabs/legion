@@ -1,9 +1,4 @@
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { lazySchema } from "@legion/contracts/lazy-schema";
-import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
-import { hasErrnoCode } from "@legion/envoy-client/errors";
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import { z } from "zod";
 
@@ -17,20 +12,6 @@ const address = /* @__PURE__ */ lazySchema("address", () =>
     host_records: z.literal(true).optional(),
   })
 );
-const markedReceipt = /* @__PURE__ */ lazySchema("markedReceipt", () =>
-  address.extend({
-    command_outcome: z.enum(["not_sent", "refused"]).optional(),
-    state: z.enum([
-      "refuse",
-      "spent",
-      "answered",
-      "shell-launching",
-      "shell-started",
-      "shell-refused",
-      "shell-too-late",
-    ]),
-  })
-);
 const receipt = /* @__PURE__ */ lazySchema("receipt", () =>
   z.union([
     address.extend({
@@ -39,7 +20,18 @@ const receipt = /* @__PURE__ */ lazySchema("receipt", () =>
       mode: z.enum(["aside", "steer"]),
       confirmed_at_ms: z.number().int().nonnegative(),
     }),
-    markedReceipt,
+    address.extend({
+      command_outcome: z.enum(["not_sent", "refused"]).optional(),
+      state: z.enum([
+        "refuse",
+        "spent",
+        "answered",
+        "shell-launching",
+        "shell-started",
+        "shell-refused",
+        "shell-too-late",
+      ]),
+    }),
   ])
 );
 export type CommandAddress = z.infer<typeof address>;
@@ -60,16 +52,3 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
   }
   return receipts;
 }
-
-const lateReceipt = /* @__PURE__ */ lazySchema("lateReceipt", () =>
-  markedReceipt.extend({
-    state: z.enum(["refuse", "spent", "answered", "shell-too-late"]),
-  })
-);
-
-function lateReceiptFile(env: NodeJS.ProcessEnv, address: CommandAddress): string {
-  const key = handledAttemptKey(address.message_id, address.attempt);
-  const name = createHash("sha256").update(key).digest("hex");
-  return join(sessionDirectory(env, address.session_id), "late-command-receipts", name);
-}
-

@@ -484,7 +484,6 @@ describe("a trade this machine's settings stop before anything is sent", () => {
     const key = `Q${randomBytes(6).toString("hex").toUpperCase().slice(0, 9)}`;
     const person = pasted();
     const ada = await box(BROKER, ISSUER, [await signedIn("ada@example.com")]);
-    const odd = await box(BROKER, ISSUER, [await signedIn(person)]);
     const both = await box(BROKER, ISSUER, [
       await signedIn("ada@example.com"),
       await signedIn(person),

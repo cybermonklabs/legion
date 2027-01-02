@@ -176,7 +176,7 @@ test(
     kept.append("custom", { customType: HOST_RECORD_ENTRY, data: { records: [position] } });
 
     const host = await bootRecordedHost("position-damaged", kept);
-    const inbox = host.relay(6, sessionMail("after"));
+    const inbox = host.give(6, sessionMail("after"));
     await until(
       "the host to settle the frame",
       rowProbe(() => host.settled(inbox).length > 0)

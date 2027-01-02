@@ -39,7 +39,7 @@ interface HeldMail {
   readonly raw: () => string;
   readonly words: string | undefined;
   readonly part: string;
-  readonly delivered?: number;
+  readonly givenAgain?: boolean;
 }
 
 test(
@@ -47,7 +47,7 @@ test(
   inRow(async () => {
     const journal = new ConfirmedJournal();
     const host = await bootRecordedHost("words-once", journal);
-    await settlement(host, host.relay(1, sessionMail("addressed")));
+    await settlement(host, host.give(1, sessionMail("addressed")));
     expect(completionsIn(journal.rows)).toHaveLength(1);
     const holding = journal.rows.filter((row) => JSON.stringify(row).includes("words addressed"));
     expect(holding.map(({ type }) => type)).toEqual(["custom_message"]);
@@ -62,7 +62,7 @@ describe("a delivery is answered after what it did is saved", () => {
       const host = await bootRecordedHost("addressed-entry", journal);
       journal.hold((row) => row.type === "custom_message");
 
-      const inbox = host.relay(1, sessionMail("addressed"));
+      const inbox = host.give(1, sessionMail("addressed"));
       await until(
         "the card's row",
         rowProbe(() => journal.cards("words addressed").length > 0)
@@ -92,7 +92,7 @@ describe("a delivery is answered after what it did is saved", () => {
       const host = await bootRecordedHost("turn-refused", journal);
       journal.fail(new Error("the journal's store did not answer"));
 
-      const inbox = host.relay(1, personMail());
+      const inbox = host.give(1, personMail());
       await until(
         "the step to be asked for again, or the turn itself",
         rowProbe(() => journal.refusals() > 1 || host.typed.length > 0)
@@ -119,7 +119,7 @@ describe("a delivery is answered after what it did is saved", () => {
         if (operation === "append") journal.fail(new Error("the journal's store did not answer"));
         else journal.failReads(() => journal.cards("words older host").length > 0);
 
-        const inbox = host.relay(1, sessionMail("older host"));
+        const inbox = host.give(1, sessionMail("older host"));
         await until(
           "the step to be asked for again, or an answer",
           rowProbe(() => journal.refusals() > 1 || host.settled(inbox).length > 0)
@@ -142,12 +142,12 @@ describe("a delivery is answered after what it did is saved", () => {
       const host = await bootRecordedHost("held-next", journal);
       journal.failReads(() => journal.cards("words held first").length > 0);
 
-      const first = host.relay(1, sessionMail("held first"));
+      const first = host.give(1, sessionMail("held first"));
       await until(
         "the first card's row to be read again",
         rowProbe(() => journal.refusals() > 1)
       );
-      const second = host.relay(2, sessionMail("held second"));
+      const second = host.give(2, sessionMail("held second"));
       const before = journal.refusals();
       await until(
         "three more refusals",
@@ -174,7 +174,7 @@ describe("a delivery is answered after what it did is saved", () => {
 
       await onPassClock(async (clock) => {
         journal.fail(new Error("EIO: the session store does not answer"));
-        const inboxes = [1, 2, 3].map((seq) => host.relay(seq, sessionMail(`outage-${seq}`)));
+        const inboxes = [1, 2, 3].map((seq) => host.give(seq, sessionMail(`outage-${seq}`)));
         await clock.steps(5 * 60_000, 5_000);
 
         for (const inbox of inboxes) {
@@ -218,7 +218,7 @@ describe("a delivery is answered after what it did is saved", () => {
       raw: () => personMail({ mode: "btw" }),
       words: WORDS,
       part: `/messages/${RECORDED_MESSAGE}`,
-      delivered: 2,
+      givenAgain: true,
     },
   };
   const bootCounted = async (label: string) => {
@@ -255,14 +255,14 @@ describe("a delivery is answered after what it did is saved", () => {
             new Error("the journal's store did not answer"),
             () => host.shown("words first").length > 0
           );
-          const first = host.relay(1, sessionMail("first"));
+          const first = host.give(1, sessionMail("first"));
           await clock.steppingUntil(
             "the first message's record to be refused",
             () => journal.refusals() > 1,
             MINUTE,
             100
           );
-          const second = host.relay(2, raw());
+          const second = host.give(2, raw());
           await clock.steps(MINUTE, 1_000);
           expect(reached(words)).toBe(0);
           expect(host.dispatch.accepts).toEqual([]);
@@ -284,17 +284,17 @@ describe("a delivery is answered after what it did is saved", () => {
 
   test.each(Object.entries(AT_DISPATCH))(
     "%s that waits for Dispatch when an outage begins, comes once, after the store answers",
-    async (kind, { raw, words, part, delivered }) =>
+    async (kind, { raw, words, part, givenAgain }) =>
       await inRow(async () => {
         const label = `outage-${kind.length}`;
         const { host, journal, reached } = await bootCounted(label);
         const held = holdRequest(host.dispatch, part);
 
         await onPassClock(async (clock) => {
-          const first = host.relay(1, raw(), { delivered: delivered ?? 1 });
+          const first = host.give(1, raw(), { ...(givenAgain === true && { givenAgain }) });
           await clock.wait("the message to wait for Dispatch", held.isAsked);
           journal.fail(new Error("the journal's store did not answer"));
-          const next = host.relay(
+          const next = host.give(
             2,
             personMail({
               message: "55555555-5555-4555-8555-555555555555",
@@ -332,10 +332,10 @@ describe("a delivery is answered after what it did is saved", () => {
       const { host, journal, reached } = await bootCounted("command-outage-late");
       const held = holdRequest(host.dispatch, "/accept");
       await onPassClock(async (clock) => {
-        const first = host.relay(1, MAIL["a person's command"].raw());
+        const first = host.give(1, MAIL["a person's command"].raw());
         await clock.wait("the command to wait for Dispatch", held.isAsked);
         journal.fail(new Error("the journal's store did not answer"));
-        const next = host.relay(
+        const next = host.give(
           2,
           personMail({
             message: "55555555-5555-4555-8555-555555555555",
@@ -381,7 +381,7 @@ describe("a delivery is answered after what it did is saved", () => {
 
       await onPassClock(async (clock) => {
         journal.fail(new Error("EIO: the session store does not answer"));
-        const inbox = host.relay(1, sessionMail("held"));
+        const inbox = host.give(1, sessionMail("held"));
         await clock.steps(MINUTE, 1_000);
         expect(host.shown("Envoy inbound")).toEqual([]);
 
@@ -414,7 +414,7 @@ describe("a delivery is answered after what it did is saved", () => {
 
       await onPassClock(async (clock) => {
         journal.fail(new Error("EIO: the session store does not answer"));
-        host.relay(1, personMail());
+        host.give(1, personMail());
         await clock.steps(5 * MINUTE, 5_000);
         expect(host.shown("Envoy inbound")).toEqual([]);
 
@@ -430,14 +430,14 @@ describe("a delivery is answered after what it did is saved", () => {
     inRow(async () => {
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("outage-taken", journal);
-      await settlement(host, host.relay(1, sessionMail("before")));
+      await settlement(host, host.give(1, sessionMail("before")));
 
       await onPassClock(async (clock) => {
         journal.fail(
           new Error("EIO: the session store does not answer"),
           (row) => row.type === "custom_message"
         );
-        const inbox = host.relay(2, sessionMail("taken"));
+        const inbox = host.give(2, sessionMail("taken"));
         await clock.steps(5 * MINUTE, 5_000);
         expect(host.shown("words taken")).toHaveLength(1);
         expect(host.settled(inbox)).toEqual([]);
@@ -465,7 +465,7 @@ describe("a delivery is answered after what it did is saved", () => {
       inRow(async () => {
         const before = new ConfirmedJournal();
         const earlier = await bootRecordedHost(`outage-before-${label}`, before);
-        await settlement(earlier, earlier.relay(1, sessionMail("earlier")));
+        await settlement(earlier, earlier.give(1, sessionMail("earlier")));
         await earlier.kill();
 
         const journal = before.reopened();
@@ -495,7 +495,7 @@ describe("a delivery is answered after what it did is saved", () => {
           isDown = false;
           await beats(15);
           expect(host.shown("Envoy inbound restored")).toHaveLength(1);
-          const inbox = host.relay(2, sessionMail("after"));
+          const inbox = host.give(2, sessionMail("after"));
           await clock.wait("the message's answer", () => host.settled(inbox).length > 0);
           expect(host.settled(inbox)).toEqual(["done"]);
           expect(host.shown("words after")).toHaveLength(1);
@@ -508,7 +508,7 @@ describe("a delivery is answered after what it did is saved", () => {
     inRow(async () => {
       const before = new ConfirmedJournal();
       const earlier = await bootRecordedHost("outage-minute-before", before);
-      await settlement(earlier, earlier.relay(1, sessionMail("earlier")));
+      await settlement(earlier, earlier.give(1, sessionMail("earlier")));
       await earlier.kill();
 
       const journal = before.reopened();
@@ -547,7 +547,7 @@ describe("a delivery is answered after what it did is saved", () => {
       const host = await bootRecordedHost("closed-binding", left);
       left.hold((row) => row.type === "custom_message");
       const raw = sessionMail("bound");
-      const inbox = host.relay(1, raw);
+      const inbox = host.give(1, raw);
       await until(
         "the card's row",
         rowProbe(() => left.cards("words bound").length > 0)
@@ -561,7 +561,7 @@ describe("a delivery is answered after what it did is saved", () => {
 
       const resumed = left.reopened();
       await host.switchTo(resumed, "resume");
-      const again = host.relay(1, raw, { delivered: 2 });
+      const again = host.give(1, raw, { givenAgain: true });
       await settlement(host, again);
       expect(host.settled(again)).toEqual(["done"]);
       expect(resumed.cards("words bound")).toHaveLength(1);
@@ -578,7 +578,7 @@ describe("a session that ends while its store takes a card's line", () => {
     const host = await bootRecordedHost(label, journal);
     journal.hold((row) => row.type === "custom_message");
     const raw = sessionMail("held card");
-    const inbox = host.relay(1, raw);
+    const inbox = host.give(1, raw);
     await until(
       "the store to take the card's line",
       rowProbe(() => journal.waiting().length > 0)
@@ -594,7 +594,7 @@ describe("a session that ends while its store takes a card's line", () => {
     async (saved, rows, shown) =>
       await inRow(async () => {
         const { host, inbox, journal, raw } = await heldCard(`card-switch-${rows}`);
-        const other = host.relay(2, sessionMail("other card"));
+        const other = host.give(2, sessionMail("other card"));
         await until(
           "the other card's note to wait for its save",
           rowProbe(() => journal.rows.some((row) => names(row, "evt-other card")))
@@ -605,7 +605,7 @@ describe("a session that ends while its store takes a card's line", () => {
         expect([inbox, other].map(host.settled)).toEqual([["nak"], ["nak"]]);
 
         await host.switchTo(journal.reopened(rows), "resume");
-        const again = host.relay(1, raw, { delivered: 2 });
+        const again = host.give(1, raw, { givenAgain: true });
         await settlement(host, again);
         expect(host.settled(again)).toEqual(["done"]);
         expect(host.shown(CARD)).toHaveLength(shown);
@@ -618,16 +618,14 @@ describe("a session that ends while its store takes a card's line", () => {
     inRow(async () => {
       const asked = Promise.withResolvers<void>();
       const reply = Promise.withResolvers<{ readonly replyText: string }>();
-      const leaving = Promise.withResolvers<void>();
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("side-question-shutdown", journal, {
-        leaving: leaving.promise,
         runEphemeralTurn: () => {
           asked.resolve();
           return reply.promise;
         },
       });
-      host.relay(1, personMail({ mode: "btw", body: "Which branch is this?" }));
+      host.give(1, personMail({ mode: "btw", body: "Which branch is this?" }));
       await asked.promise;
       const ended = host.shutDown();
       await settle();
@@ -636,7 +634,6 @@ describe("a session that ends while its store takes a card's line", () => {
         "Dispatch to have the answer",
         rowProbe(() => host.dispatch.replies.length > 0)
       );
-      leaving.resolve();
       await ended;
       expect(recorded(journal)).toBe("answered-side-question");
     })
@@ -652,7 +649,7 @@ describe("a session that ends while its store takes a card's line", () => {
       expect(host.settled(inbox)).not.toContain("done");
 
       const restarted = await bootRecordedHost("card-shutdown-next", journal.reopened());
-      const again = restarted.relay(1, raw, { delivered: 2 });
+      const again = restarted.give(1, raw, { givenAgain: true });
       await settlement(restarted, again);
       expect(restarted.settled(again)).toEqual(["done"]);
       expect(restarted.shown(CARD)).toHaveLength(1);
@@ -676,12 +673,12 @@ describe("the first card of a journal", () => {
         const first = new ConfirmedJournal();
         const host = await bootRecordedHost("first-card", first);
         if (start !== "a new session with no turn yet") {
-          const held = host.relay(1, sessionMail("before"));
+          const held = host.give(1, sessionMail("before"));
           await settlement(host, held);
           const rows = start === "a fork" ? first.reopened().rows : [];
           await host.switchTo(new ConfirmedJournal(rows, "ses_first_card"), "new");
         }
-        const inbox = host.relay(2, sessionMail("first"));
+        const inbox = host.give(2, sessionMail("first"));
         await settlement(host, inbox);
 
         expect(host.settled(inbox)).toEqual(["done"]);
@@ -699,7 +696,7 @@ describe("the first card of a journal", () => {
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("first-entry-held", journal);
       journal.hold(beginsRecords);
-      const inboxes = [1, 2].map((seq) => host.relay(seq, sessionMail(`held-${seq}`)));
+      const inboxes = [1, 2].map((seq) => host.give(seq, sessionMail(`held-${seq}`)));
       await until(
         "the entry to wait for its store",
         rowProbe(() => journal.waiting().length > 0)

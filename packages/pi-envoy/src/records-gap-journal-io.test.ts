@@ -32,7 +32,6 @@ interface JournalRow {
 }
 
 function journalEntry(
-  binding: Binding,
   record: HostRecord,
   parentId: string | null = null
 ): JournalRow {
@@ -149,7 +148,7 @@ test("gap fields survive a filesystem round-trip through JSONL write, disk read 
     now
   );
 
-  const file = await writeJournal("gap-round-trip", [journalEntry(binding, record)]);
+  const file = await writeJournal("gap-round-trip", [journalEntry(record)]);
 
   const entries = await readJournalEntries(file);
   expect(entries).toHaveLength(1);
@@ -189,7 +188,7 @@ test("absent gap fields read from JSONL are undefined in the recovered position"
     now
   );
 
-  const file = await writeJournal("plain-round-trip", [journalEntry(binding, record)]);
+  const file = await writeJournal("plain-round-trip", [journalEntry(record)]);
 
   const entries = await readJournalEntries(file);
   const records = entries.flatMap(
@@ -306,8 +305,8 @@ test("later relay-position without gap updates the position after a gap record i
     now
   );
 
-  const row1 = journalEntry(binding, gapRecord);
-  const row2 = journalEntry(binding, laterRecord, row1.id);
+  const row1 = journalEntry(gapRecord);
+  const row2 = journalEntry(laterRecord, row1.id);
   const file = await writeJournal("later-position", [row1, row2]);
 
   const entries = await readJournalEntries(file);
@@ -333,7 +332,6 @@ async function positionAfterLoss(consumer: string) {
   const session = randomUUID();
   const binding: Binding = { sessionId: session, journalId: session };
   const first = journalEntry(
-    binding,
     hostRecord(
       binding,
       "relay-position",
@@ -350,7 +348,6 @@ async function positionAfterLoss(consumer: string) {
     )
   );
   const next = journalEntry(
-    binding,
     hostRecord(
       binding,
       "relay-position",

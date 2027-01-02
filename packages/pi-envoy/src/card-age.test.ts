@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
-import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger";
+import { envoyNoticeText } from "@legion/envoy-client/envoy-notice";
 import { ServerClock } from "@legion/envoy-client/server-clock";
 import type { HostModel } from "@legion/pi-shared/pi-types";
 import { recordEntry } from "../test/stored-records";
@@ -39,17 +39,12 @@ function failureNotice(eventID: string, options: { btw?: boolean }): Record<stri
   return {
     role: "custom",
     customType: "envoy-message",
-    content: envoyNoticeText(
-      failureNoticeFields({
-        eventId: eventID,
-        sender: "ses_sender",
-        summary: "unread card",
-        publishedAt: new Date(SENT).toISOString(),
-        error: "host refused card",
-        readWith: "envoy_inbox",
-        envelope: { event_id: eventID, source: "agent" },
-      })
-    ),
+    content: envoyNoticeText({
+      notice: "message not shown",
+      event_id: eventID,
+      published_at: new Date(SENT).toISOString(),
+      error: "host refused card",
+    }),
     display: true,
     details: {
       event_id: eventID,

@@ -1,63 +1,15 @@
 import { expect, test } from "bun:test";
-import { legacyAgentSubject, ROLE_TOPIC_PREFIX, uncapturedTopicWarning } from "@legion/contracts";
+import { legacyAgentSubject, ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { NO_NATIVE_SERVER } from "../src/envoy-settings";
 import type { FollowTool, SubscribeAnswer, UnsubscribeAnswer } from "../src/host/follow-answers";
-import { projectRefusal } from "./subscribe-answer";
 
 const TOPIC = "notifications.team.deploys";
 const WIDE = `${TOPIC}.>`;
 const OTHER = "notifications.team.reviews";
 const ROLE = "release-captain";
 const ROLE_TOPIC = `${ROLE_TOPIC_PREFIX}${ROLE}`;
-const REASON = "topic_not_in_project";
-const DOWN = "the listener takes no registration";
 
 export const FOLLOWED_BEFORE_THE_STOP = TOPIC;
-export const NO_NATS_SERVER = "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)";
-
-interface Fault {
-  readonly refuses?: string;
-  readonly warnsOf?: string;
-  readonly isDown?: true;
-}
-
-export class FollowListener {
-  #fault: Fault = {};
-  #requests = 0;
-  readonly #leaving = Promise.withResolvers<void>();
-  #released: Promise<void> | undefined;
-
-  meet(fault: Fault): void {
-    this.#fault = fault;
-  }
-
-  requests(): number {
-    return this.#requests;
-  }
-
-  failure(subscribed: readonly string[] = []): Response | undefined {
-    this.#requests += 1;
-    const { isDown, refuses } = this.#fault;
-    if (isDown) return Response.json({ error: DOWN }, { status: 400 });
-    if (refuses === undefined || !subscribed.includes(refuses)) return undefined;
-    return Response.json(projectRefusal([refuses], REASON), { status: 403 });
-  }
-
-  warnings(session: string): { readonly warnings?: readonly string[] } {
-    const { warnsOf } = this.#fault;
-    return warnsOf === undefined ? {} : { warnings: [uncapturedTopicWarning(warnsOf, session)] };
-  }
-
-  holdLeaving(): { readonly began: Promise<void>; readonly release: () => void } {
-    const held = Promise.withResolvers<void>();
-    this.#released = held.promise;
-    return { began: this.#leaving.promise, release: held.resolve };
-  }
-
-  async leave(): Promise<void> {
-    this.#leaving.resolve();
-    await this.#released;
-  }
-}
 
 type FollowToolEnd = { readonly answer: unknown } | { readonly refusal: string };
 
@@ -70,9 +22,7 @@ export interface FollowHost {
 
 type FollowState = "messages on" | "messages off" | "stopping";
 
-export type FollowHosts = Readonly<
-  Record<FollowState, (listener: FollowListener) => Promise<FollowHost>>
->;
+export type FollowHosts = Readonly<Record<FollowState, () => Promise<FollowHost>>>;
 
 type StepEnd =
   | { readonly answer: SubscribeAnswer | UnsubscribeAnswer }
@@ -81,7 +31,6 @@ type StepEnd =
 interface Step {
   readonly tool: FollowTool;
   readonly topics?: readonly string[];
-  readonly fault?: Fault;
   readonly end: StepEnd;
   readonly listed?: readonly string[];
 }
@@ -90,7 +39,7 @@ interface FollowCase {
   readonly name: string;
   readonly state: FollowState;
   readonly role?: string;
-  steps(names: { readonly inbox: string; readonly session: string }): readonly Step[];
+  steps(names: { readonly inbox: string }): readonly Step[];
 }
 
 const subscribed = (answer: Partial<SubscribeAnswer>): StepEnd => ({
@@ -110,78 +59,21 @@ const CASES: readonly FollowCase[] = [
         tool: "envoy_subscribe",
         topics: [OTHER, WIDE, inbox],
         end: subscribed({ added: [OTHER], already: [TOPIC, WIDE, inbox] }),
-        listed: [inbox, TOPIC, WIDE, OTHER],
+        listed: [TOPIC, WIDE, OTHER],
       },
       {
         tool: "envoy_unsubscribe",
         topics: [WIDE, inbox],
         end: unsubscribed({ removed: [TOPIC, WIDE], kept: [inbox] }),
-        listed: [inbox, OTHER],
+        listed: [OTHER],
       },
       { tool: "envoy_unsubscribe", topics: [WIDE], end: unsubscribed({}) },
       {
         tool: "envoy_unsubscribe",
         end: unsubscribed({ removed: [OTHER], kept: [inbox] }),
-        listed: [inbox],
+        listed: [],
       },
     ],
-  },
-  {
-    name: "each topic that the listener refuses, with its reason",
-    state: "messages on",
-    steps: () => {
-      const refused = [{ topic: OTHER, reason: REASON }];
-      return [
-        {
-          tool: "envoy_subscribe",
-          topics: [OTHER, TOPIC],
-          fault: { refuses: OTHER },
-          end: subscribed({ added: [TOPIC], refused }),
-        },
-        { tool: "envoy_subscribe", topics: [OTHER], end: subscribed({ added: [OTHER] }) },
-        {
-          tool: "envoy_subscribe",
-          topics: [OTHER, TOPIC],
-          fault: { refuses: OTHER },
-          end: subscribed({ already: [TOPIC], refused }),
-        },
-        { tool: "envoy_unsubscribe", topics: [OTHER], end: unsubscribed({}) },
-      ];
-    },
-  },
-  {
-    name: "a warning, and a registration that fails and stays saved",
-    state: "messages on",
-    steps: ({ inbox, session }) => {
-      const failed = { registration_error: expect.stringContaining(DOWN) as unknown as string };
-      return [
-        {
-          tool: "envoy_subscribe",
-          topics: [TOPIC],
-          fault: { warnsOf: TOPIC },
-          end: subscribed({ added: [TOPIC], warnings: [uncapturedTopicWarning(TOPIC, session)] }),
-        },
-        {
-          tool: "envoy_subscribe",
-          topics: [OTHER],
-          fault: { isDown: true },
-          end: subscribed({ added: [OTHER], ...failed }),
-        },
-        {
-          tool: "envoy_subscribe",
-          topics: [OTHER],
-          end: subscribed({ already: [OTHER] }),
-          listed: [inbox, TOPIC, OTHER],
-        },
-        {
-          tool: "envoy_unsubscribe",
-          topics: [OTHER],
-          fault: { isDown: true },
-          end: unsubscribed({ removed: [OTHER], ...failed }),
-        },
-        { tool: "envoy_unsubscribe", topics: [OTHER], end: unsubscribed({}) },
-      ];
-    },
   },
   {
     name: "a held role's own topic stays",
@@ -204,7 +96,7 @@ const CASES: readonly FollowCase[] = [
       {
         tool: "envoy_subscribe",
         topics: [TOPIC],
-        end: { refusal: `inbound messages are off for this session: ${NO_NATS_SERVER}` },
+        end: { refusal: `inbound messages are off for this session: ${NO_NATIVE_SERVER}` },
       },
       { tool: "envoy_unsubscribe", topics: [TOPIC], end: unsubscribed({}) },
       { tool: "envoy_unsubscribe", end: unsubscribed({ kept: [inbox] }) },
@@ -238,25 +130,19 @@ export function followAnswersConformance(
     "both subscription tools answer %s",
     async (_, { state, role, steps }) =>
       await inRow(async () => {
-        const listener = new FollowListener();
-        const host = await hosts[state](listener);
+        const host = await hosts[state]();
         try {
           if (role !== undefined) {
             expect(await host.call("envoy_role_set", { role })).toHaveProperty("answer");
           }
-          const { session } = host;
-          for (const step of steps({ inbox: legacyAgentSubject(session), session })) {
-            const { tool, topics, fault = {}, end } = step;
-            const [listed, requests] = [host.listed(), listener.requests()];
-            listener.meet(fault);
+          for (const step of steps({ inbox: legacyAgentSubject(host.session) })) {
+            const { tool, topics, end } = step;
+            const listed = host.listed();
             expect(await host.call(tool, topics === undefined ? {} : { topics })).toEqual(end);
-            listener.meet({});
             if (step.listed !== undefined) {
               expect(inOrder(host.listed())).toEqual(inOrder(step.listed));
             }
-            if (!("refusal" in end)) continue;
-            expect(host.listed()).toEqual(listed);
-            expect(listener.requests()).toBe(requests);
+            if ("refusal" in end) expect(host.listed()).toEqual(listed);
           }
         } finally {
           await host.close();

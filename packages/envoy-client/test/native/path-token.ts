@@ -1,6 +1,7 @@
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import type { NativePathCapabilities } from "../../src/host/transport-path";
+import type { NatsServers } from "../../src/nats-connection";
 import type { NatsToken } from "../../src/nats-credential";
 import { rightsTo, SESSION } from "./hub-bench";
 
@@ -11,14 +12,13 @@ export const NATIVE_CAPABLE: NativePathCapabilities = {
   confirmsDurableWrites: true,
   removalRequestsAndReports: true,
   library: { roleMail: true, sessionMailR7ToR11: true },
-  listenerSocket: false,
   takesBackQueued: true,
 };
 
-export const PATH_SERVERS = {
-  relay: { urls: ["nats://relay.example.com:4222"], setting: "ENVOY_NATS_URL" },
-  native: { urls: ["nats://native.example.com:4222"], setting: "ENVOY_NATIVE_NATS_URL" },
-} satisfies PathServers;
+export const NATIVE_SERVERS: NatsServers = {
+  urls: ["nats://native.example.com:4222"],
+  setting: "ENVOY_NATIVE_NATS_URL",
+};
 
 const TLS_HANDSHAKE = 0x16;
 

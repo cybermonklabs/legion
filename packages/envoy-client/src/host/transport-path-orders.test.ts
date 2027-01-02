@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { SESSION } from "../../test/native/hub-bench";
-import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, NATIVE_SERVERS, pathToken } from "../../test/native/path-token";
 import { randomFrom } from "../../test/native/random";
 import { hasErrnoCode } from "../errors";
 import {
@@ -9,11 +9,7 @@ import {
   brokerNatsCredential,
   type NatsToken,
 } from "../nats-credential";
-import {
-  createTransportPath,
-  type TransportFactoryInput,
-  type TransportPath,
-} from "./transport-path";
+import { createTransportPath, type TransportFactoryInput } from "./transport-path";
 
 const ORDERS = 1_200;
 const EVENTS = 24;
@@ -25,7 +21,6 @@ interface SignIn {
 }
 
 interface Transport {
-  readonly path: TransportPath;
   readonly input: TransportFactoryInput<object>;
   readonly signIns: SignIn[];
 }
@@ -38,7 +33,6 @@ async function brokenRules(seed: number): Promise<string[]> {
   const broken: string[] = [];
   const waiting = new Set<(answer: NatsToken) => void>();
   const stood = new Set<string>();
-  const started: TransportPath[] = [];
   let mints = 0;
   let held: NatsToken | undefined;
   let running: Transport | undefined;
@@ -91,11 +85,10 @@ async function brokenRules(seed: number): Promise<string[]> {
     isUp = false;
     transport.input.connection(false);
   };
-  const start = async (path: TransportPath, input: TransportFactoryInput<object>) => {
-    if (running !== undefined) broken.push(`${path} started while ${running.path} still ran`);
-    const transport: Transport = { path, input, signIns: [] };
+  const start = async (input: TransportFactoryInput<object>) => {
+    if (running !== undefined) broken.push("a library started while another still ran");
+    const transport: Transport = { input, signIns: [] };
     running = transport;
-    started.push(path);
     signIn(transport);
     return {
       close: async () => {
@@ -110,7 +103,7 @@ async function brokenRules(seed: number): Promise<string[]> {
   const controller = createTransportPath({
     context: {},
     capabilities: NATIVE_CAPABLE,
-    servers: PATH_SERVERS,
+    servers: NATIVE_SERVERS,
     firstConnectionStands: false,
     deliveryModes: { kind: "pending" },
     broker: {
@@ -131,8 +124,7 @@ async function brokenRules(seed: number): Promise<string[]> {
       },
       admitted: () => {},
     },
-    startRelay: (input) => start("relay", input),
-    startNative: (input) => start("native", input),
+    startNative: start,
     tell: () => {},
     onError: () => {},
     random,
@@ -141,11 +133,10 @@ async function brokenRules(seed: number): Promise<string[]> {
 
   const event = (): void => {
     const transport = running;
-    const samePath = transport?.path === "native" ? "native" : "legacy";
     const kinds: (() => void)[][] = [
       [
-        () => answer(samePath),
-        () => answer(samePath),
+        () => answer("native"),
+        () => answer("native"),
         () => answer(pick(["legacy", "native", ""]) ?? ""),
         () => answer("", "try_again"),
       ],
@@ -183,30 +174,25 @@ async function brokenRules(seed: number): Promise<string[]> {
     if (transport !== undefined && made !== undefined) stand(transport, made);
   };
   if (running !== undefined) drop(running);
-  const lastPath = pick(["legacy", "native"]) ?? "legacy";
-  const last = answer(lastPath);
+  const isNative = random() < 0.5;
+  const last = answer(isNative ? "native" : "legacy");
   await turn();
   const left = running;
   const redials = left?.signIns.find((made) => made.state === "down");
   if (redials !== undefined) show(redials);
   else if (left !== undefined) signIn(left);
-  else if (lastPath === "legacy" || controller.status().kind !== "waiting-modes") {
+  else if (!isNative || controller.status().kind !== "waiting-modes") {
     jest.advanceTimersByTime(30_000);
   }
   await turn();
   standOn(last);
-  const starts = started.length;
   await learnsModes();
   await turn();
-  if (lastPath === "legacy" && started.length !== starts) {
-    broken.push("the modes moved the session off the path of the newest answer");
-  }
   standOn(last);
   const { kind } = controller.status();
-  const path = running?.path;
-  if (kind !== "connected" || path !== (lastPath === "native" ? "native" : "relay")) {
-    broken.push(`the newest answer said ${lastPath}, and the session is ${kind} on ${path}`);
-  }
+  const expected = isNative ? "connected, running" : "unavailable, stopped";
+  const ended = `${kind}, ${running === undefined ? "stopped" : "running"}`;
+  if (ended !== expected) broken.push(`the newest answer asks for ${expected}, and got ${ended}`);
   await controller.close();
   await starting;
   return broken;

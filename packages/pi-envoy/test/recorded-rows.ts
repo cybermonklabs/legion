@@ -2,6 +2,7 @@ import { beforeEach, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { AGENT_STREAM_INTERRUPT_ANSWER_MS } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { type HostRecord, projectRecords } from "@legion/envoy-client/host/records";
 import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
@@ -10,7 +11,6 @@ import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { until } from "@legion/test-fixtures/wait";
 import { FOLLOW_SAVE_WAIT_MS } from "../src/follow-saves";
-import { STOP_SAVE_WAIT_MS } from "../src/unwritten-frames";
 import {
   bootRecordedHost,
   ConfirmedJournal,
@@ -23,7 +23,7 @@ import {
 } from "./confirmed-host";
 import { rowProbe, useExtensionHarness } from "./extension-harness";
 
-const HELD_LIMITS = [STOP_SAVE_WAIT_MS, FOLLOW_SAVE_WAIT_MS];
+const STOP_SAVE_WAIT_MS = AGENT_STREAM_INTERRUPT_ANSWER_MS - 1_000;
 
 let passHeld: (limitMs: number) => number;
 
@@ -162,7 +162,7 @@ export interface StoppedHost {
   readonly dispatch: RecordedDispatch;
   journal(): ConfirmedJournal;
   queued(id: string): boolean;
-  relay(sequence: number, raw: string, frame?: { readonly delivered?: number }): string;
+  give(sequence: number, raw: string, message?: { readonly givenAgain?: boolean }): string;
   settled(inbox: string): readonly string[];
   shown(text: string): readonly unknown[];
   stopAnswers(): readonly unknown[];
@@ -191,7 +191,7 @@ export async function bringTo(
 ) {
   const picture =
     place === "queued by Oh My Pi" ? undefined : holdRequest(host.dispatch, "/artifacts/");
-  const inbox = host.relay(sequence, raw);
+  const inbox = host.give(sequence, raw);
   await until(
     `the message to be ${place}`,
     rowProbe(() => (picture === undefined ? host.queued(id) : picture.isAsked()))
@@ -277,7 +277,7 @@ export type RecordedTestHost = Awaited<ReturnType<typeof bootRecordedHost>>;
 const ANOTHER = "55555555-5555-4555-8555-555555555555";
 
 export async function queueAnotherFirst(host: RecordedTestHost): Promise<void> {
-  host.relay(9, personMail({ message: ANOTHER, event: "dispatch-another", body: "First this." }));
+  host.give(9, personMail({ message: ANOTHER, event: "dispatch-another", body: "First this." }));
   await until(
     "Oh My Pi to queue the other message",
     rowProbe(() => host.queued(ANOTHER))
@@ -293,12 +293,13 @@ export async function giveCardAtStep(host: RecordedTestHost): Promise<void> {
   expect(host.queued(RECORDED_MESSAGE)).toBe(true);
 }
 
-export function useRecordedRows(): void {
+export function useRecordedRows({ holdsStops = false } = {}): void {
   useExtensionHarness();
   restoreEnvironment(["ENVOY_ROLE_TOPICS"]);
   beforeEach(() => {
     const arm = globalThis.setTimeout;
-    const held = new Map(HELD_LIMITS.map((limitMs) => [limitMs, [] as (() => void)[]]));
+    const limits = [FOLLOW_SAVE_WAIT_MS, ...(holdsStops ? [STOP_SAVE_WAIT_MS] : [])];
+    const held = new Map(limits.map((limitMs) => [limitMs, [] as (() => void)[]]));
     passHeld = (limitMs) => {
       const waits = held.get(limitMs)?.splice(0) ?? [];
       for (const pass of waits) pass();

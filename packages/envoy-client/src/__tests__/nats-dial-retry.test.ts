@@ -10,7 +10,6 @@ import {
   type NatsDialHooks,
   type NatsDialPlan,
   natsConnectionOptions,
-  natsDialBudget,
 } from "../nats-connection";
 import {
   type BrokerNatsCredential,
@@ -300,16 +299,6 @@ describe("connectNats", () => {
     jest.advanceTimersByTime(1);
     await turnsUntil("the second dial's end at its bound", () => ended !== undefined);
     expect(ended?.error?.message).toBe("the NATS dial did not complete within 1000 ms");
-  });
-});
-
-describe("natsDialBudget", () => {
-  // If this test fails because it is brittle, delete it.
-  test("gives a pass's dial what the pass has left after the rest of it, at most the plan's budget, and none when nothing is left", () => {
-    expect(natsDialBudget(90_000, 20_250, NATS_DIAL_PLAN)).toBe(25_000);
-    expect(natsDialBudget(30_000, 20_250, NATS_DIAL_PLAN)).toBe(9_750);
-    expect(natsDialBudget(7_500, 20_250, NATS_DIAL_PLAN)).toBe(0);
-    expect(natsDialBudget(Number.POSITIVE_INFINITY, 20_250, NATS_DIAL_PLAN)).toBe(25_000);
   });
 });
 

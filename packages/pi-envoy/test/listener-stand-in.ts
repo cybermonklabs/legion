@@ -1,12 +1,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { BUS_UNANSWERED_PREFIX } from "@legion/contracts";
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
-import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { randomUUID } from "node:crypto";
+import {
+  agentStreamControlSubject,
+  BUS_UNANSWERED_PREFIX,
+  legacyAgentSubject,
+} from "@legion/contracts";
+import type { HostWord } from "@legion/envoy-client/host/session-transport";
 import { subjectsOverlap } from "@legion/envoy-client/stream-topics";
 import { callOf } from "@legion/envoy-client/test/fake-dispatch";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { leastAnswerFor } from "@legion/envoy-client/test/route-answers";
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
+import type { StandInLibrary } from "@legion/envoy-client/test/stand-in-library";
 import {
   type ConnectionOptions,
   errors,
@@ -18,37 +22,10 @@ import { fromEndedRow, rowCheck } from "./row-scope";
 
 export * from "./row-scope";
 
-type MessageHeaders = { readonly get: (name: string) => string };
-
-type Subscription = {
-  readonly unsubscribe: () => void;
-  readonly [Symbol.asyncIterator]: () => AsyncIterator<{
-    readonly subject: string;
-    readonly data: Uint8Array;
-    readonly reply: string;
-    readonly headers?: MessageHeaders;
-  }>;
-};
-
 export type SubscriptionControls = {
-  readonly push: (data: string, reply?: string, headers?: Readonly<Record<string, string>>) => void;
-  readonly end: () => void;
-  readonly fail: (error: Error) => void;
+  readonly push: (data: string, reply?: string, firstAt?: number) => void;
   readonly active: () => boolean;
 };
-
-const openSubscriptions = new Map<string, SubscriptionControls>();
-
-let relaySeq = 0;
-
-const registeredTopics = new Set<string>();
-
-function relayCarries(subject: string): boolean {
-  for (const topic of registeredTopics) {
-    if (subjectsOverlap(topic, subject)) return true;
-  }
-  return false;
-}
 
 let installedFetch: typeof globalThis.fetch = globalThis.fetch;
 export const originalFetch: typeof globalThis.fetch = installedFetch;
@@ -72,15 +49,6 @@ const recordingFetch = (async (input, init) => {
       `a row's fetch handed its request on through globalThis.fetch ${MOST_NESTED_FETCHES} times: globalThis.fetch is this harness's recording wrapper, which calls the row's fetch again, so take the fetch to hand on to from rowFetch()`
     );
   }
-  try {
-    if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
-      const body = JSON.parse(init?.body?.toString() ?? "{}") as {
-        readonly topics?: readonly string[];
-      };
-      registeredTopics.clear();
-      for (const topic of body.topics ?? []) registeredTopics.add(topic);
-    }
-  } catch {}
   return fetchDepth.run(depth, () => keyedFetch(input, init));
 }) as typeof globalThis.fetch;
 export const rowFetch = (): typeof globalThis.fetch => installedFetch;
@@ -93,60 +61,54 @@ Object.defineProperty(globalThis, "fetch", {
   },
 });
 
-function relayControls(subject: string): SubscriptionControls | undefined {
-  if (!relayCarries(subject)) return undefined;
-  const AGENT_PREFIX = "notifications.agent.";
-  let live: SubscriptionControls | undefined;
-  let closed: SubscriptionControls | undefined;
-  const own = subject.startsWith(AGENT_PREFIX)
-    ? openSubscriptions.get(deliverSubject(subject.slice(AGENT_PREFIX.length)))
-    : undefined;
-  for (const [on, controls] of openSubscriptions) {
-    if (!on.startsWith("notifications.envoy.deliver.")) continue;
-    if (controls.active()) live ??= controls;
-    else closed = controls;
+export function publish(subject: string, data: Uint8Array): void {
+  natsState.published.push({ subject, data });
+  natsState.onPublish?.(subject);
+}
+
+export const settlementOf = (word: HostWord): "done" | "nak" =>
+  word === "handled" || word === "handled-before" ? "done" : "nak";
+
+function carries(library: StandInLibrary, subject: string): boolean {
+  const { session } = library.options;
+  if ([legacyAgentSubject(session), agentStreamControlSubject(session)].includes(subject)) {
+    return true;
   }
-  const relay = own ?? live ?? closed;
-  if (relay === undefined) return undefined;
+  return [...library.followed()].some((topic) => subjectsOverlap(topic, subject));
+}
+
+function libraryControls(subject: string): SubscriptionControls | undefined {
+  const library = natsState.libraries.findLast(
+    (each) => !each.isClosed && carries(each, subject)
+  );
+  if (library === undefined) return undefined;
   return {
-    push: (data, reply, headers) => {
-      relaySeq += 1;
-      relay.push(data, reply === undefined || reply === "" ? `_INBOX.relay.${relaySeq}` : reply, {
-        [RelayHeader.subject]: subject,
-        [RelayHeader.streamSeq]: String(relaySeq),
-        [RelayHeader.streamID]: TEST_STREAM_ID,
-        [RelayHeader.delivered]: "1",
-        [RelayHeader.storedAt]: new Date().toISOString(),
-        ...headers,
+    push: (data, reply = "", firstAt = Date.now()) => {
+      if (subject === agentStreamControlSubject(library.options.session)) {
+        const answer = (body: Uint8Array): boolean => {
+          if (!library.isClosed && library.isConnected) publish(reply, body);
+          return !library.isClosed && library.isConnected;
+        };
+        library.order(new TextEncoder().encode(data), reply === "" ? undefined : answer);
+        return;
+      }
+      const mail = { origin_subject: subject, first_at: firstAt };
+      void library.give(randomUUID(), data, { mail }).then((word) => {
+        if (reply !== "") publish(reply, new TextEncoder().encode(settlementOf(word)));
       });
     },
-    end: relay.end,
-    fail: relay.fail,
-    active: relay.active,
+    active: () => !library.isClosed,
   };
 }
 
 export const natsState = {
-  subscriptions: new Map<string, Subscription>(),
+  libraries: [] as StandInLibrary[],
   controls: {
-    get: (subject: string): SubscriptionControls | undefined =>
-      openSubscriptions.get(subject) ?? relayControls(subject),
-    has: (subject: string): boolean => openSubscriptions.has(subject) || relayCarries(subject),
-    set: (subject: string, controls: SubscriptionControls): void => {
-      openSubscriptions.set(subject, controls);
-    },
-    clear: (): void => openSubscriptions.clear(),
-    keys: (): IterableIterator<string> => openSubscriptions.keys(),
-    open: (): string[] =>
-      [...openSubscriptions]
-        .filter(([, controls]) => controls.active())
-        .map(([subject]) => subject)
-        .sort(),
+    get: libraryControls,
+    has: (subject: string): boolean => libraryControls(subject) !== undefined,
   },
-  controlsByTopic: new Map<string, SubscriptionControls[]>(),
   published: [] as { readonly subject: string; readonly data: Uint8Array | undefined }[],
   onPublish: undefined as ((subject: string) => void) | undefined,
-  failSubscribes: 0,
   connectedNames: [] as string[],
   connects: [] as { readonly servers: readonly string[]; readonly authenticated: boolean }[],
   presented: [] as string[],
@@ -162,13 +124,7 @@ export const natsState = {
   connectionsClosed: false,
   realConnect: false,
   heldConnect: undefined as Promise<void> | undefined,
-  drainHangs: false,
-  drainStarted: false,
   statusReaders: [] as ((status: Status) => void)[],
-  flushes: [] as string[][],
-  heldFlush: undefined as Promise<void> | undefined,
-  failFlushOnSubject: undefined as string | undefined,
-  failFlushClosesConnection: false,
 };
 
 export function pushNatsStatus(type: "reconnect" | "disconnect"): void {
@@ -223,11 +179,6 @@ export const natsStandInConnect = async (options: {
       natsState.closedNames.push(name);
       ended.resolve(natsState.closeError);
     },
-    drain: async () => {
-      if (!sameRow()) return;
-      natsState.drainStarted = true;
-      if (natsState.drainHangs) await Promise.withResolvers<never>().promise;
-    },
     reconnect: async () => {
       if (!sameRow()) return;
       natsState.timeline.push("reconnect");
@@ -260,102 +211,6 @@ export const natsStandInConnect = async (options: {
         }),
       };
     },
-    flush: async () => {
-      if (!sameRow()) return;
-      natsState.flushes.push([...natsState.subscriptions.keys()]);
-      if (natsState.heldFlush !== undefined) {
-        await natsState.heldFlush;
-        if (!sameRow()) return;
-      }
-      const failing = natsState.failFlushOnSubject;
-      if (failing !== undefined && natsState.controls.has(failing)) {
-        natsState.failFlushOnSubject = undefined;
-        if (natsState.failFlushClosesConnection) closed = true;
-        throw new Error(`FLUSH_FAILED ${failing}`);
-      }
-    },
-    stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: natsState.published.length }),
-    publish: (subject: string, data?: Uint8Array) => {
-      if (!sameRow()) return;
-      natsState.published.push({ subject, data });
-      natsState.onPublish?.(subject);
-    },
-    subscribe: (topic: string) => {
-      if (!sameRow()) return endedRowSubscription();
-      natsState.timeline.push(`subscribe ${topic}`);
-      if (natsState.failSubscribes > 0) {
-        natsState.failSubscribes -= 1;
-        throw new Error("SUBSCRIBE_FAILED");
-      }
-      let active = true;
-      const queue: {
-        readonly subject: string;
-        readonly data: Uint8Array;
-        readonly reply: string;
-        readonly headers?: MessageHeaders;
-      }[] = [];
-      let wake: (() => void) | undefined;
-      let ended = false;
-      let failure: Error | undefined;
-      const notify = () => {
-        wake?.();
-        wake = undefined;
-      };
-      const controls = {
-        push: (data: string, reply = "", headers?: Readonly<Record<string, string>>) => {
-          queue.push({
-            subject: topic,
-            data: new TextEncoder().encode(data),
-            reply,
-            ...(headers === undefined
-              ? {}
-              : { headers: { get: (name: string) => headers[name] ?? "" } }),
-          });
-          notify();
-        },
-        end: () => {
-          ended = true;
-          notify();
-        },
-        fail: (error: Error) => {
-          failure = error;
-          notify();
-        },
-        active: () => active,
-      };
-      natsState.controls.set(topic, controls);
-      const controlsForTopic = natsState.controlsByTopic.get(topic);
-      if (controlsForTopic === undefined) natsState.controlsByTopic.set(topic, [controls]);
-      else controlsForTopic.push(controls);
-      const subscription: Subscription = {
-        unsubscribe: () => {
-          active = false;
-          notify();
-        },
-        [Symbol.asyncIterator]: () => ({
-          next: async (): Promise<
-            IteratorResult<{
-              readonly subject: string;
-              readonly data: Uint8Array;
-              readonly reply: string;
-              readonly headers?: MessageHeaders;
-            }>
-          > => {
-            for (;;) {
-              if (failure) throw failure;
-              if (!active || ended) return { done: true, value: undefined };
-              const item = queue.shift();
-              if (item) return { done: false, value: item };
-              const pending = Promise.withResolvers<void>();
-              wake = pending.resolve;
-              await pending.promise;
-            }
-          },
-        }),
-      };
-      natsState.subscriptions.set(topic, subscription);
-      return subscription;
-    },
   };
   if (!late) natsState.connections.push(made);
   return made;
@@ -365,21 +220,6 @@ export const natsStandIn = (options?: ConnectionOptions): Promise<NatsConnection
   natsStandInConnect(
     options as Parameters<typeof natsStandInConnect>[0]
   ) as unknown as Promise<NatsConnection>;
-
-function endedRowSubscription(): Subscription {
-  const unsubscribed = Promise.withResolvers<void>();
-  return {
-    unsubscribe: () => unsubscribed.resolve(),
-    [Symbol.asyncIterator]: () => ({
-      next: async () => {
-        await unsubscribed.promise;
-        return { done: true, value: undefined };
-      },
-    }),
-  };
-}
-
-export const TEST_STREAM_ID = "stream-test";
 
 export function response(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -438,28 +278,7 @@ export function responseWithRegistration(
       status: written.status,
     });
   }
-  if (path !== "/v1/interests/subscribe") return noCheckIns(url) ?? response(fallback);
-  const body = JSON.parse(init?.body?.toString() ?? "{}") as {
-    readonly session_id: string;
-    readonly dir: string;
-    readonly topics: readonly string[];
-  };
-  return response({
-    session_id: body.session_id,
-    machine_id: "test",
-    dir: body.dir,
-    topics: body.topics,
-    delivery: consumerDelivery(body.session_id, { streamID: TEST_STREAM_ID }),
-  });
-}
-
-export function claimGranted(session: string, role: string): Response {
-  return response({
-    session_id: session,
-    machine_id: "test",
-    dir: "/tmp/envoy-omp-test",
-    topics: [`notifications.role.${role}`],
-  });
+  return noCheckIns(url) ?? response(fallback);
 }
 
 export function resetNatsStandIn(): void {
@@ -472,22 +291,11 @@ export function resetNatsStandIn(): void {
   natsState.heldConnect = undefined;
   natsState.published.length = 0;
   natsState.onPublish = undefined;
-  natsState.subscriptions.clear();
-  natsState.controls.clear();
-  registeredTopics.clear();
-  relaySeq = 0;
-  natsState.controlsByTopic.clear();
+  natsState.libraries.length = 0;
   natsState.failConnects = 0;
   natsState.failError = () => new errors.ConnectionError("connection refused");
   natsState.closeError = undefined;
   natsState.connectionsClosed = false;
-  natsState.failSubscribes = 0;
   natsState.realConnect = false;
-  natsState.drainHangs = false;
-  natsState.drainStarted = false;
   natsState.statusReaders.length = 0;
-  natsState.heldFlush = undefined;
-  natsState.flushes.length = 0;
-  natsState.failFlushOnSubject = undefined;
-  natsState.failFlushClosesConnection = false;
 }

@@ -2,7 +2,7 @@ import type { NativePath, TokenPathRequest } from "@legion/envoy-client/host/ses
 import type { DeliveryModes } from "@legion/envoy-client/host/transport-path"
 import { systemClock } from "@legion/envoy-client/native/clock"
 import type { NatsToken } from "@legion/envoy-client/nats-credential"
-import { PATH_SERVERS, pathToken } from "@legion/envoy-client/test/path-token"
+import { NATIVE_SERVERS, pathToken } from "@legion/envoy-client/test/path-token"
 import type { RoleAnswer } from "@legion/envoy-client/test/stand-in-library"
 import type { ChannelConnection } from "../src/channel-topics"
 import type { NativeSessionOptions } from "../src/native-channel"
@@ -18,7 +18,7 @@ export class StandInEnvoy {
   roleAnswer: RoleAnswer | undefined = { kind: "held" }
   modes: DeliveryModes = { kind: "known", takes: ["aside", "btw", "steer"] }
   stream: ChannelConnection = NO_CONNECTION
-  servers: PathServers = PATH_SERVERS
+  servers: PathServers = NATIVE_SERVERS
   dial: ReturnType<typeof nativeDial> | undefined
   #path: "native" | "legacy"
   #held: NatsToken | undefined

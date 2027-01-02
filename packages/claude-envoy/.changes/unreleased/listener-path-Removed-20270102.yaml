@@ -1,0 +1,14 @@
+kind: Removed
+body: |-
+  The Claude Code and Codex plugins no longer receive through the listener, and
+  `ENVOY_INBOUND=listener` turns receiving off. Session mail, follows and roles go over Envoy's native path
+  alone, which needs `ENVOY_NATIVE_NATS_URL` and the secrets broker. Without them the session starts
+  with receiving off and says why. A Legion pane and a Legion Codex start with receiving off too, and
+  name the program `envoy-agent`, which receives for them.
+  A session whose token names the old path gets no messages: it says so once, names
+  `envoy-admin session move <session> --to native`, and starts to receive by itself once the session
+  is moved. `envoy_send`, `envoy_publish` and the lookups still go through the listener's HTTP API.
+  Records that an older version saved are still read.
+time: 2027-01-02T07:10:00Z
+custom:
+  Issue: INFRA-8593

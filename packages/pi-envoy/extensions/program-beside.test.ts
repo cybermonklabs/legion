@@ -25,7 +25,6 @@ import {
   rowFetch,
   standInFetch,
 } from "../test/listener-stand-in";
-import { useNativePath } from "../test/native-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
 import type { SessionContext } from "../test/stand-in-host";
 
@@ -148,8 +147,6 @@ describe("beside Envoy's own program", () => {
   );
 
   describe("where the listener can name the native path", () => {
-    useNativePath();
-
     test(
       "the session asks for no path and opens none",
       inRow(async () => {

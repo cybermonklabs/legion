@@ -428,7 +428,6 @@ _RETENTION_PROBES = {
 }
 
 _PROGRAM_TESTS = [
-    "tests/fallback-server.test.ts",
     "tests/stop-open-asks-hook.test.ts",
 ]
 

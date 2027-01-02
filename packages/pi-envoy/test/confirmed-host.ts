@@ -7,13 +7,8 @@ import {
   agentStreamFramesSubject,
   isAgentStreamTurnFrame,
   parseAgentStreamInterruptAnswer,
-  uncapturedTopicWarning,
 } from "@legion/contracts";
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { recordsOutage } from "@legion/envoy-client/host/records-outage";
-import { RelayHeader } from "@legion/envoy-client/relay-frame";
-import type { FollowListener } from "@legion/envoy-client/test/follow-answers-conformance";
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { PiApi } from "@legion/pi-shared/pi-types";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -21,12 +16,21 @@ import type { EnvoyModule } from "./envoy-module";
 import {
   createPi,
   plainIntervals,
+  rowEnvoy,
   rowSessionShutdown,
   sessionContext,
   settle,
 } from "./extension-harness";
-import { natsState, response, rowCheck, standInFetch, stillOn } from "./listener-stand-in";
-import type { StandInEnvoy } from "./stand-in-envoy";
+import {
+  natsState,
+  publish,
+  response,
+  rowCheck,
+  settlementOf,
+  standInFetch,
+  stillOn,
+} from "./listener-stand-in";
+import { StandInEnvoy } from "./stand-in-envoy";
 import type { SessionContext } from "./stand-in-host";
 
 export const RECORDED_SESSION = "ses_recorded";
@@ -292,12 +296,7 @@ export function personMail(mail: PersonMail = {}): string {
 }
 
 interface ListenerRequest {
-  readonly delivery?: { readonly confirmed_gap?: unknown };
-  readonly dir?: string;
-  readonly role?: string;
-  readonly session_id?: string;
   readonly topic?: string;
-  readonly topics?: readonly string[];
 }
 
 export interface RecordedHostOptions {
@@ -306,28 +305,22 @@ export interface RecordedHostOptions {
   readonly tellsSaves?: boolean;
   readonly cwd?: string;
   readonly dispatch?: RecordedDispatch;
-  readonly followedAtListener?: readonly string[];
-  readonly leaving?: Promise<void>;
   readonly meets?: (
     path: string,
     request: ListenerRequest
   ) => Promise<Response | undefined> | undefined;
   readonly mode?: "rpc";
-  readonly native?: StandInEnvoy;
+  readonly native?: StandInEnvoy | "released";
   readonly pendingWork?: () => {
     readonly turnRunning: boolean;
     readonly backgroundJobs: number;
     readonly earliestWakeup: string | null;
   };
-  readonly refusesRegistrations?: () => boolean;
-  readonly listener?: FollowListener;
   readonly roleHolder?: string;
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
   readonly sendUserInput?: PiApi["sendUserInput"];
   readonly serverAheadMs?: number;
   readonly sessionDirectory?: string;
-  readonly subagentDirect?: boolean;
-  readonly uncaptured?: readonly string[];
 }
 
 export async function useTool(
@@ -362,6 +355,8 @@ export async function bootSubagent(label: string, sessionDirectory: string) {
 
 export const NO_HOLDER = "no holder for role reviewer";
 
+type SwitchReason = "new" | "resume" | "fork";
+
 interface QueuedInput {
   readonly kind: "card" | "typed";
   readonly tag: string | undefined;
@@ -380,15 +375,7 @@ export async function bootRecordedHost(
   const tellsSaves = options.tellsSaves !== false;
   const { sessionDirectory = "/sessions" } = options;
   const dispatch = options.dispatch ?? new RecordedDispatch();
-  const listed = new Map([[first.sessionId, new Set(options.followedAtListener)]]);
-  const registrations: {
-    readonly session: string;
-    readonly topics: readonly string[];
-    readonly confirmedGap: unknown;
-  }[] = [];
-  const releases: string[] = [];
   const publishedTo: string[] = [];
-  const leftAtListener: (readonly string[])[] = [];
   const answerCall: Parameters<typeof standInFetch>[0] = async (input, init) => {
     const url = new URL(input.toString());
     const answered = dispatch.answer(url, init);
@@ -399,61 +386,24 @@ export async function bootRecordedHost(
       const refusal = await met;
       if (refusal !== undefined) return refusal;
     }
-    if (init?.method === "DELETE") {
-      await options.leaving;
-      await options.listener?.leave();
-    }
-    const id = body.session_id ?? decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
-    const row = { session_id: id, machine_id: "test", dir: body.dir ?? "/tmp" };
-    if (url.pathname === "/v1/interests/subscribe") {
-      if (options.refusesRegistrations?.() === true) {
-        return Response.json({ error: "the listener takes no registration" }, { status: 400 });
-      }
-      const topics = body.topics ?? [];
-      const failure = options.listener?.failure(topics);
-      if (failure !== undefined) return failure;
-      registrations.push({ session: id, topics, confirmedGap: body.delivery?.confirmed_gap });
-      const kept = listed.get(id) ?? new Set<string>();
-      listed.set(id, kept);
-      for (const topic of topics) kept.add(topic);
-      return response({
-        ...row,
-        topics,
-        delivery: consumerDelivery(id, { streamID: RECORDED_STREAM }),
-        ...(options.subagentDirect && { subagent_direct: true }),
-        warnings: [
-          ...(options.listener?.warnings(id).warnings ?? []),
-          ...topics
-            .filter((topic) => options.uncaptured?.includes(topic))
-            .map((topic) => uncapturedTopicWarning(topic, id)),
-        ],
-      });
-    }
-    if (url.pathname === "/v1/interests/unsubscribe") {
-      const failure = options.listener?.failure();
-      if (failure !== undefined) return failure;
-      for (const topic of body.topics ?? []) listed.get(id)?.delete(topic);
-      releases.push(...(body.topics ?? []));
-      leftAtListener.push([...(listed.get(id) ?? [])]);
-      return response({});
-    }
-    if (url.pathname.startsWith("/v1/interests/")) {
-      return response({ ...row, topics: [...(listed.get(id) ?? [])] });
+    if (url.pathname.startsWith("/v1/registry/")) {
+      const id = decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
+      return response({ session_id: id, machine_id: "test", dir: "/tmp", topics: [] });
     }
     if (url.pathname === "/v1/messages/publish") {
       if (body.topic !== undefined) publishedTo.push(body.topic);
       return Response.json({ error: NO_HOLDER, reason: "unclaimed" }, { status: 404 });
     }
     const holder = options.roleHolder;
-    if (url.pathname === "/v1/roles/set") {
-      return holder === undefined
-        ? response({ ...row, topics: [`notifications.role.${body.role}`] })
-        : Response.json({ error: "held", role: body.role, holder }, { status: 409 });
-    }
     if (url.pathname.startsWith("/v1/roles/")) {
       return holder === undefined
         ? Response.json({ error: "no live holder" }, { status: 404 })
-        : response({ role: id, holder, last_seen: Date.now(), state: "live" });
+        : response({
+            role: decodeURIComponent(url.pathname.split("/").at(-1) ?? ""),
+            holder,
+            last_seen: Date.now(),
+            state: "live",
+          });
     }
     return response({});
   };
@@ -472,8 +422,13 @@ export async function bootRecordedHost(
   stillOn(ownRow, "starting the session on its journal");
   const fixture = createPi();
   let journal = first;
-  const { native } = options;
-  if (native !== undefined) native.session = first.sessionId;
+  const isReleased = options.native === "released";
+  if (isReleased) rowEnvoy.current = undefined;
+  const native =
+    options.native instanceof StandInEnvoy
+      ? options.native
+      : (rowEnvoy.current ?? new StandInEnvoy());
+  native.session = first.sessionId;
   let aborts = 0;
   let busy = false;
   let inboxes = 0;
@@ -547,12 +502,12 @@ export async function bootRecordedHost(
     queued.length = 0;
     endRun();
     journal = next;
-    if (native !== undefined) native.session = next.sessionId;
+    native.session = next.sessionId;
   };
   const emit = async (name: string, event: unknown = {}): Promise<void> => {
     await fixture.handlers.get(name)?.(event, context);
   };
-  const finishSwitch = async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
+  const finishSwitch = async (next: ConfirmedJournal, reason: SwitchReason): Promise<void> => {
     if (journal !== next) moveTo(next);
     await emit("session_switch", { reason });
     await settle();
@@ -612,22 +567,19 @@ export async function bootRecordedHost(
       sendMessage,
       sendUserInput: options.sendUserInput ?? sendUserInput,
     } as unknown as PiApi,
-    native?.nativePath
+    isReleased ? undefined : native.nativePath
   );
   const stop = rowSessionShutdown(fixture, context);
   await emit("session_start");
   await settle();
 
-  const published = (subject: string): string[] => [
-    ...natsState.published
+  const published = (subject: string): string[] =>
+    natsState.published
       .filter((packet) => packet.subject === subject)
-      .map((packet) => new TextDecoder().decode(packet.data)),
-    ...(native?.sent(subject) ?? []),
-  ];
+      .map((packet) => new TextDecoder().decode(packet.data));
   const control = (): { readonly push: (data: string, inbox?: string) => void } => {
-    if (native?.isInUse() === true) return { push: (data, inbox) => native.order(data, inbox) };
     const subscribed = natsState.controls.get(agentStreamControlSubject(journal.sessionId));
-    if (subscribed === undefined) throw new Error("the live view was never subscribed");
+    if (subscribed === undefined) throw new Error("no library takes the live view's orders");
     return subscribed;
   };
   const leaveQueue = (tag: string): void => {
@@ -657,51 +609,42 @@ export async function bootRecordedHost(
 
   return {
     dispatch,
-    registrations,
-    releases,
-    leftAtListener,
+    envoy: native,
     typed,
     aborts: () => aborts,
     journal: () => journal,
     shown,
     shownBesideWakes: () =>
       shown("").filter(({ content }) => !content.includes("arrived with no turn to read")),
-    listed: (topic: string) => listed.get(journal.sessionId)?.has(topic) === true,
-    listedTopics: (): readonly string[] => [...(listed.get(journal.sessionId) ?? [])],
+    listed: (topic: string) => native.library.followed().has(topic),
+    listedTopics: (): readonly string[] => [...native.library.followed()],
     queued: (tag: string) => queued.some((input) => input.tag === tag),
     queuedCards: () => queued.filter(({ kind }) => kind === "card").length,
     replies: published,
     settled: (inbox: string) =>
       published(inbox).filter((reply) => reply === "done" || reply === "nak"),
-    relay: (
+    give: (
       sequence: number,
       raw: string,
-      frame: {
-        readonly delivered?: number;
-        readonly gap?: { readonly stream_id: string; readonly sequence: number };
+      message: {
+        readonly givenAgain?: boolean;
         readonly storedAt?: number;
-        readonly stream?: string;
         readonly subject?: string;
       } = {}
     ): string => {
-      stillOn(ownRow, `relaying stored message ${sequence}`);
+      stillOn(ownRow, `giving stored message ${sequence}`);
       dispatch.stores(raw);
-      const relayed = natsState.controls.get(deliverSubject(journal.sessionId));
-      if (relayed === undefined) throw new Error("the relay subject was never subscribed");
       inboxes += 1;
       const inbox = `_INBOX.recorded.${label}.${inboxes}`;
-      relayed.push(raw, inbox, {
-        [RelayHeader.subject]: frame.subject ?? `notifications.agent.${journal.sessionId}`,
-        [RelayHeader.streamSeq]: String(sequence),
-        [RelayHeader.streamID]: frame.stream ?? RECORDED_STREAM,
-        [RelayHeader.delivered]: String(frame.delivered ?? 1),
-        [RelayHeader.storedAt]: new Date(frame.storedAt ?? Date.now()).toISOString(),
-        ...(frame.gap !== undefined && {
-          [RelayHeader.gap]: "true",
-          [RelayHeader.gapStreamID]: frame.gap.stream_id,
-          [RelayHeader.gapStreamSeq]: String(frame.gap.sequence),
-        }),
+      const answered = native.library.give(`message-${sequence}`, raw, {
+        ...(message.givenAgain === true && { givenAgain: true }),
+        mail: {
+          log_seq: BigInt(sequence),
+          first_at: message.storedAt ?? Date.now(),
+          ...(message.subject !== undefined && { origin_subject: message.subject }),
+        },
       });
+      void answered.then((word) => publish(inbox, new TextEncoder().encode(settlementOf(word))));
       return inbox;
     },
     startTurn: async (
@@ -789,8 +732,8 @@ export async function bootRecordedHost(
     takeRole: (role: string) => useTool(fixture, context, "envoy_role_set", { role }),
     moveTo,
     finishSwitch,
-    switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
-      if (native !== undefined) await emit("session_before_switch", { reason });
+    switchTo: async (next: ConfirmedJournal, reason: SwitchReason): Promise<void> => {
+      await emit("session_before_switch", { reason });
       await finishSwitch(next, reason);
     },
     beat: async (): Promise<void> => {

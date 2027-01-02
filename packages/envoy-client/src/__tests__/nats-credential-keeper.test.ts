@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
-import { DEVICE_LOGIN_FILE_NAMED } from "@legion/cipher-client/device-login-file";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import { projectedToken } from "@legion/cipher-client/projected-token";
 import { BrokerTokenClient } from "@legion/cipher-client/token-client";

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { agentSubject } from "@legion/contracts";
 import type { CanonicalScope } from "@legion/contracts/envoy-native";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -11,10 +12,9 @@ import { connect } from "@nats-io/transport-node";
 import { REVIEWER, rightsTo, SESSION } from "../../test/native/hub-bench";
 import { StandInRoleService } from "../../test/native/hub-service";
 import { NatsCluster } from "../../test/native/nats-cluster";
-import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, NATIVE_SERVERS, pathToken } from "../../test/native/path-token";
 import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import { useNatsServerDirectory } from "../../test/nats-server";
-import { deliverSubject } from "../consumer-delivery";
 import { brokerSignIn } from "../native/broker-sign-in";
 import { type NativeClock, systemClock } from "../native/clock";
 import { MailLinks } from "../native/mail-links";
@@ -23,7 +23,7 @@ import type { NatsToken } from "../nats-credential";
 import { createTransportPath } from "./transport-path";
 
 const FALLBACK = "fallback";
-const OTHERS_MAIL = deliverSubject("ses_someone_else");
+const OTHERS_MAIL = agentSubject("ACME", "ses_someone_else");
 const holder = nkeys.createUser();
 const AUTHORIZATION = `authorization { users: [
 { nkey: "${holder.getPublicKey()}", permissions: { subscribe: { deny: ["${OTHERS_MAIL}"] } } }
@@ -87,7 +87,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
     const controller = createTransportPath({
       context: {},
       capabilities: NATIVE_CAPABLE,
-      servers: PATH_SERVERS,
+      servers: NATIVE_SERVERS,
       firstConnectionStands: true,
       deliveryModes: { kind: "known", takes: [] },
       broker: {
@@ -97,9 +97,6 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
           if (held === token) held = undefined;
         },
         admitted: () => {},
-      },
-      startRelay: async () => {
-        throw new Error("no answer selects the relay");
       },
       startNative: async ({ tokens, connection: report }) => {
         const links = new MailLinks({
@@ -150,7 +147,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
       await connection?.reconnect();
       await until("two redials", () => dials >= 3 || shown.length > 1);
       expect(shown).toEqual(["token-1"]);
-      expect(controller.status()).toEqual({ kind: "connecting", path: "native" });
+      expect(controller.status()).toEqual({ kind: "connecting" });
       expect(toldUp).toBe(1);
 
       connection?.subscribe(OTHERS_MAIL, {
@@ -213,7 +210,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
     const controller = createTransportPath({
       context: {},
       capabilities: NATIVE_CAPABLE,
-      servers: PATH_SERVERS,
+      servers: NATIVE_SERVERS,
       firstConnectionStands: true,
       deliveryModes: { kind: "known", takes: [] },
       broker: {
@@ -227,11 +224,6 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
           if (held?.token.accessToken === token.accessToken) held = undefined;
         },
         admitted: () => {},
-      },
-      startRelay: async ({ connection: report }) => {
-        report(true);
-        told.push("relay");
-        return { close: async () => {}, sendFrame: () => true, onOrder: () => {} };
       },
       startNative: async ({ tokens, connection: report }) => {
         const links = new MailLinks({
@@ -432,15 +424,14 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
     }
   });
 
-  test("an answer that names the relay after the drop shows no token on native again", async () => {
+  test("an answer that names the old path after the drop shows no token again", async () => {
     const session = await admittedSession(pathToken("token-2", "legacy"));
     const { controller, shown, told } = session;
     try {
       await session.drops();
-      await until("the session to be told what follows the drop", () => told.length >= 4);
-      expect(told).toEqual(["down", "up", "down", "relay"]);
+      await until("the library to be closed", () => controller.status().kind === "unavailable");
+      expect(told.filter((word) => word === "up")).toHaveLength(1);
       expect(shown).toEqual(["token-1"]);
-      expect(controller.status()).toEqual({ kind: "connected", path: "relay" });
     } finally {
       await session.close();
     }

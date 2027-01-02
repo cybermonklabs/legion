@@ -65,18 +65,18 @@ describe("a person's shell command runs at most once", () => {
         const one = holdRequest(dispatch, "first-shot");
         const two = holdRequest(dispatch, "second-shot");
         const relay = (sequence: number, mail: PersonMail): string => {
-          const inbox = host.relay(sequence, personMail({ post: true, body: said, ...mail }));
+          const inbox = host.give(sequence, personMail({ post: true, body: said, ...mail }));
           dispatch.stores(personMail({ post: true, body: RUNLINE }));
           return inbox;
         };
-        host.relay(1, pictured("first-shot"));
+        host.give(1, pictured("first-shot"));
         await until("the first picture to be asked for", rowProbe(one.isAsked));
         const first = relay(2, {});
         await until(
           "the command to wait behind it",
           rowProbe(() => commandWaits(host.journal()))
         );
-        host.relay(3, pictured("second-shot"));
+        host.give(3, pictured("second-shot"));
         const reads = dispatch.reads.length;
         const copy = relay(4, { event: "corrected", editedAt: new Date().toISOString() });
         await until(
@@ -102,7 +102,7 @@ describe("a person's shell command runs at most once", () => {
       const cwd = workDirectory();
       const raw = personMail({ post: true, body: COMMAND });
       const host = await bootRecordedHost("command-elsewhere", new ConfirmedJournal(), { cwd });
-      host.relay(1, raw);
+      host.give(1, raw);
       await until(
         "the command to run",
         rowProbe(() => runsIn(cwd) === "run\n")
@@ -116,7 +116,7 @@ describe("a person's shell command runs at most once", () => {
       const payload = JSON.parse(mail.payload);
       payload.delivery.target = "session:ses_elsewhere";
       dispatch.stores = () => undefined;
-      const copy = back.relay(
+      const copy = back.give(
         2,
         JSON.stringify({
           ...mail,
@@ -150,7 +150,7 @@ describe("a person's shell command runs at most once", () => {
       const host = await bootRecordedHost("command-before", new ConfirmedJournal(history), { cwd });
 
       const mail = personMail({ body: "!touch ran", issuedAt: Date.now() - HOUR });
-      const inbox = host.relay(1, mail);
+      const inbox = host.give(1, mail);
       await settlement(host, inbox);
       expect(existsSync(join(cwd, "ran"))).toBe(false);
       expect(host.settled(inbox)).toEqual(["done"]);
@@ -187,7 +187,7 @@ describe("a person's shell command runs at most once", () => {
         { cwd }
       );
 
-      const inbox = host.relay(1, personMail({ body, issuedAt }), { delivered: 2 });
+      const inbox = host.give(1, personMail({ body, issuedAt }), { givenAgain: true });
       await settlement(host, inbox);
       expect(existsSync(join(cwd, "ran"))).toBe(false);
       expect(host.settled(inbox)).toEqual(["done"]);
@@ -229,7 +229,7 @@ describe("a person's shell command runs at most once", () => {
           }
         );
 
-        const inbox = host.relay(1, personMail({ body, issuedAt }), { delivered: 2 });
+        const inbox = host.give(1, personMail({ body, issuedAt }), { givenAgain: true });
         await settlement(host, inbox);
         expect(existsSync(join(cwd, "ran"))).toBe(false);
         expect(host.settled(inbox)).toEqual(["done"]);
@@ -250,7 +250,7 @@ describe("a person's shell command runs at most once", () => {
       journal.hold((row) => row.type === "custom" && names(row, RECORDED_MESSAGE));
 
       const body = "!touch ran; while [ ! -f go ]; do sleep 0.01; done";
-      const inbox = host.relay(1, personMail({ body }));
+      const inbox = host.give(1, personMail({ body }));
       let withheld = 0;
       for (;;) {
         await until(
@@ -291,7 +291,7 @@ describe("a person's shell command runs at most once", () => {
         const journal = new ConfirmedJournal();
         const label = `command-killed-${body.length}`;
         const first = await bootRecordedHost(label, journal, { cwd });
-        first.relay(1, raw);
+        first.give(1, raw);
         first.dispatch.stores(edited);
         await until(
           "the command to run",
@@ -302,7 +302,7 @@ describe("a person's shell command runs at most once", () => {
         journal.leave();
 
         const restarted = await bootRecordedHost(`${label}-again`, kept, { cwd, dispatch });
-        const inbox = restarted.relay(1, raw, { delivered: 2 });
+        const inbox = restarted.give(1, raw, { givenAgain: true });
         dispatch.stores(edited);
         await settlement(restarted, inbox);
         expect(readFileSync(runs, "utf8")).toBe("run\n");
@@ -319,7 +319,7 @@ describe("a person's shell command runs at most once", () => {
       const edited = personMail({ body: COMMAND });
       const journal = new ConfirmedJournal();
       const first = await bootRecordedHost("command-word-refused", journal, { cwd });
-      first.relay(1, raw);
+      first.give(1, raw);
       first.dispatch.stores(edited);
       await until(
         "the command to run",
@@ -334,7 +334,7 @@ describe("a person's shell command runs at most once", () => {
         dispatch,
       });
       dispatch.refusesReplies = { status: 403, code: "REPLY_FORBIDDEN" };
-      const inbox = restarted.relay(1, raw, { delivered: 2 });
+      const inbox = restarted.give(1, raw, { givenAgain: true });
       dispatch.stores(edited);
       await settlement(restarted, inbox);
       expect(restarted.settled(inbox)).toEqual(["done"]);
@@ -352,15 +352,15 @@ describe("a person's shell command runs at most once", () => {
       const body = "!echo run >> runs";
       const host = await bootRecordedHost("command-corrected", new ConfirmedJournal(), { cwd });
       host.dispatch.oncePerMessage = true;
-      const first = host.relay(1, personMail());
+      const first = host.give(1, personMail());
       host.dispatch.stores(personMail({ body }));
       await settlement(host, first);
       expect(ran()).toBe("run\n");
 
       const edited = { body, editedAt: new Date().toISOString() };
-      const copy = host.relay(2, personMail({ ...edited, event: "dispatch-send-corrected" }));
+      const copy = host.give(2, personMail({ ...edited, event: "dispatch-send-corrected" }));
       await settlement(host, copy);
-      const retry = host.relay(3, personMail({ ...edited, attempt: 2 }));
+      const retry = host.give(3, personMail({ ...edited, attempt: 2 }));
       await settlement(host, retry);
       expect(ran()).toBe("run\n");
       expect([copy, retry].map((inbox) => host.settled(inbox))).toEqual([["done"], ["done"]]);
@@ -370,7 +370,7 @@ describe("a person's shell command runs at most once", () => {
 
       const words = "Where is the log of that run?";
       const editedAt = new Date(Date.now() + 1_000).toISOString();
-      const text = host.relay(4, personMail({ body: words, editedAt, attempt: 3 }));
+      const text = host.give(4, personMail({ body: words, editedAt, attempt: 3 }));
       await settlement(host, text);
       expect(host.shown(words)).toHaveLength(1);
       expect(ran()).toBe("run\n");
@@ -392,7 +392,7 @@ describe("a person's shell command runs at most once", () => {
         const journal = new ConfirmedJournal();
         const first = await bootRecordedHost(label, journal, { cwd });
         first.dispatch.oncePerMessage = true;
-        first.relay(1, personMail({ body: COMMAND }));
+        first.give(1, personMail({ body: COMMAND }));
         await until(
           "the command to run",
           rowProbe(() => ran() === "run\n")
@@ -402,7 +402,7 @@ describe("a person's shell command runs at most once", () => {
         journal.leave();
 
         const restarted = await bootRecordedHost(`${label}-again`, kept, { cwd, dispatch });
-        const inbox = restarted.relay(
+        const inbox = restarted.give(
           2,
           personMail({ body: COMMAND, attempt, mode, event: "dispatch-send-again" })
         );
@@ -461,9 +461,9 @@ describe("a person's shell command runs at most once", () => {
         const raw = personMail({ body });
         const host = await bootRecordedHost(label, new ConfirmedJournal(), { cwd });
         const picture = holdRequest(host.dispatch, "first-shot");
-        host.relay(1, pictured("first-shot"));
+        host.give(1, pictured("first-shot"));
         await until("the picture to be asked for", rowProbe(picture.isAsked));
-        host.relay(2, raw);
+        host.give(2, raw);
         await until(
           "the command to wait behind it",
           rowProbe(() => commandWaits(host.journal()))
@@ -474,7 +474,7 @@ describe("a person's shell command runs at most once", () => {
         passTime(age);
 
         const back = await bootRecordedHost(`${label}-back`, kept, { cwd, dispatch });
-        const again = back.relay(2, raw, { delivered: 2 });
+        const again = back.give(2, raw, { givenAgain: true });
         await settlement(back, again);
         expect(back.settled(again)).toEqual(["done"]);
         expectOneEnd(back, cwd, body, age === IN_TIME);
@@ -526,7 +526,7 @@ describe("a person's shell command runs at most once", () => {
         const silent = new Error("the journal's store did not answer");
         if (delay === 0) {
           journal.fail(silent, (row) => JSON.stringify(row).includes(record));
-          const inbox = host.relay(1, personMail({ body }));
+          const inbox = host.give(1, personMail({ body }));
           await until(
             "the record to wait for the store",
             rowProbe(() => journal.refusals() > 0)
@@ -538,7 +538,7 @@ describe("a person's shell command runs at most once", () => {
         } else {
           journal.hold((row) => JSON.stringify(row).includes(record));
           await onPassClock(async (clock) => {
-            const inbox = host.relay(1, personMail({ body }));
+            const inbox = host.give(1, personMail({ body }));
             await clock.wait("the unanswered save", () => journal.waiting().length > 0);
             if (delay === "hung") {
               await clock.steps(silence, 250);
@@ -572,15 +572,15 @@ describe("a person's shell command runs at most once", () => {
         const journal = new ConfirmedJournal();
         const host = await bootRecordedHost(`command-behind-silent-${kind}`, journal, { cwd });
         const picture = holdRequest(host.dispatch, "first-shot");
-        host.relay(1, pictured("first-shot"));
+        host.give(1, pictured("first-shot"));
         await until("the picture to be asked for", rowProbe(picture.isAsked));
-        const inbox = host.relay(2, personMail({ body }));
+        const inbox = host.give(2, personMail({ body }));
         await until(
           "the command to wait behind it",
           rowProbe(() => commandWaits(journal))
         );
         journal.failReads(() => true);
-        host.relay(3, sessionMail("later"));
+        host.give(3, sessionMail("later"));
         await until(
           "the store to be asked",
           rowProbe(() => journal.refusals() > 0)
@@ -602,9 +602,9 @@ describe("a person's shell command runs at most once", () => {
         const journal = new ConfirmedJournal();
         const host = await bootRecordedHost(`command-behind-${kind}`, journal, { cwd });
         const picture = holdRequest(host.dispatch, "first-shot");
-        host.relay(1, pictured("first-shot"));
+        host.give(1, pictured("first-shot"));
         await until("the picture to be asked for", rowProbe(picture.isAsked));
-        const inbox = host.relay(2, personMail({ body }));
+        const inbox = host.give(2, personMail({ body }));
         await until(
           "the command to wait behind it",
           rowProbe(() => commandWaits(host.journal()))
@@ -615,7 +615,7 @@ describe("a person's shell command runs at most once", () => {
           if (!unavailable) recovered = true;
           return unavailable;
         });
-        host.relay(3, sessionMail("later"));
+        host.give(3, sessionMail("later"));
         await until(
           "the store to be asked",
           rowProbe(() => journal.refusals() > 0)
@@ -640,7 +640,7 @@ describe("a person's shell command runs at most once", () => {
       const cwd = workDirectory();
       const host = await bootRecordedHost("command-behind-turn", new ConfirmedJournal(), { cwd });
       await host.startTurn();
-      const inbox = host.relay(1, personMail({ body }));
+      const inbox = host.give(1, personMail({ body }));
       await until(
         "Oh My Pi to queue the command",
         rowProbe(() => host.queued(RECORDED_MESSAGE))
@@ -679,7 +679,7 @@ describe("a person's shell command runs at most once", () => {
           dispatch: first.dispatch,
         });
         journal.hold((row) => unsaved !== undefined && names(row, unsaved));
-        killed.relay(1, raw);
+        killed.give(1, raw);
         await first.asked;
         if (unsaved !== undefined) {
           await until(
@@ -711,7 +711,7 @@ describe("a person's shell command runs at most once", () => {
             : 0;
         };
         dispatch.silent = true;
-        const waiting = restarted.relay(1, raw, { delivered: 2 });
+        const waiting = restarted.give(1, raw, { givenAgain: true });
         await settlement(restarted, waiting);
         expect(restarted.settled(waiting)).toEqual(["nak"]);
         expect(ran()).toBe(0);
@@ -719,7 +719,7 @@ describe("a person's shell command runs at most once", () => {
 
         dispatch.silent = false;
         for (const delivered of [3, 4]) {
-          const inbox = restarted.relay(1, raw, { delivered });
+          const inbox = restarted.give(1, raw, { givenAgain: delivered > 1 });
           await settlement(restarted, inbox);
           expect(restarted.settled(inbox)).toEqual(["done"]);
           expect(ran()).toBe(runs);
@@ -731,7 +731,7 @@ describe("a person's shell command runs at most once", () => {
               cwd,
               dispatch: nextDispatch,
             });
-            const copy = back.relay(1, raw, { delivered: 4 });
+            const copy = back.give(1, raw, { givenAgain: true });
             await settlement(back, copy);
             expect(back.settled(copy)).toEqual(["done"]);
             expect(back.shown(body)).toEqual([]);
@@ -769,7 +769,7 @@ describe("a person's shell command runs at most once", () => {
         const journal = new ConfirmedJournal();
         const killed = await bootRecordedHost(label, journal, { cwd, dispatch: first.dispatch });
         const before = journal.reopened();
-        killed.relay(1, raw);
+        killed.give(1, raw);
         await first.asked;
         const kept = runs === 1 ? journal.reopened() : before;
         const dispatch = new RecordedDispatch(first.dispatch);
@@ -777,7 +777,7 @@ describe("a person's shell command runs at most once", () => {
 
         const back = await bootRecordedHost(`${label}-back`, kept, { cwd, dispatch });
         for (const delivered of [2, 3]) {
-          const inbox = back.relay(1, raw, { delivered });
+          const inbox = back.give(1, raw, { givenAgain: delivered > 1 });
           await settlement(back, inbox);
           expect(back.settled(inbox)).toEqual(["done"]);
         }
@@ -802,7 +802,7 @@ describe("a person's shell command runs at most once", () => {
       const journal = new ConfirmedJournal();
       const killed = await bootRecordedHost("slash-started", journal);
       journal.hold((row) => names(row, '"completion"'));
-      killed.relay(1, raw);
+      killed.give(1, raw);
       await until(
         "the command to reach Oh My Pi",
         rowProbe(() => killed.typed.length > 0)
@@ -812,7 +812,7 @@ describe("a person's shell command runs at most once", () => {
       journal.leave();
 
       const restarted = await bootRecordedHost("slash-started-again", kept, { dispatch });
-      const inbox = restarted.relay(1, raw, { delivered: 2 });
+      const inbox = restarted.give(1, raw, { givenAgain: true });
       await settlement(restarted, inbox);
       expect(restarted.settled(inbox)).toEqual(["done"]);
       expect(restarted.typed).toEqual([]);
@@ -831,7 +831,7 @@ describe("a person's shell command runs at most once", () => {
         const raw = personMail({ body });
         const journal = new ConfirmedJournal();
         const first = await bootRecordedHost(`marked-${kind}`, journal, { cwd });
-        const inbox = first.relay(1, raw);
+        const inbox = first.give(1, raw);
         await settlement(first, inbox);
         expect(first.settled(inbox)).toEqual(["done"]);
         const kept = journal.reopened();
@@ -846,7 +846,7 @@ describe("a person's shell command runs at most once", () => {
 
         const dispatch = new RecordedDispatch(first.dispatch);
         const restarted = await bootRecordedHost(`marked-${kind}-again`, kept, { cwd, dispatch });
-        const again = restarted.relay(1, raw, { delivered: 2 });
+        const again = restarted.give(1, raw, { givenAgain: true });
         await settlement(restarted, again);
         expect(restarted.settled(again)).toEqual(["done"]);
         expect(dispatch.replies).toEqual([]);
@@ -866,7 +866,7 @@ describe("a person's shell command runs at most once", () => {
       const host = await bootRecordedHost("command-refused", journal, { cwd });
       journal.fail(new Error("the journal's store did not answer"), isCommandReceipt);
 
-      const inbox = host.relay(1, personMail({ body: "!echo run >> runs" }));
+      const inbox = host.give(1, personMail({ body: "!echo run >> runs" }));
       await until(
         "the step to be asked for again, or the command's end",
         rowProbe(() => journal.refusals() > 1 || host.settled(inbox).length > 0)
@@ -892,7 +892,7 @@ describe("a person's shell command runs at most once", () => {
       const host = await bootRecordedHost("command-left", journal, { cwd });
       journal.fail(new Error("the journal's store did not answer"), isCommandReceipt);
 
-      const inbox = host.relay(1, personMail({ body: "!echo run >> runs" }));
+      const inbox = host.give(1, personMail({ body: "!echo run >> runs" }));
       await until(
         "the step to be asked for again, or the command's end",
         rowProbe(() => journal.refusals() > 1 || host.settled(inbox).length > 0)
@@ -932,7 +932,7 @@ describe("a person's shell command runs at most once", () => {
           if (isClosed) asked += 1;
           await save();
         };
-        const inbox = host.relay(1, raw());
+        const inbox = host.give(1, raw());
         await until(
           "the store to be asked again",
           rowProbe(() => asked > 1)

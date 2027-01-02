@@ -691,6 +691,7 @@ export function createRemovals(
       host.followed.endedBy(named).filter((topic) => !isNewer(topic)),
       { named, askedAt }
     );
+    const isFollowedSince = (topic: string): boolean => host.turns.isFollowedAgain(topic, turn);
     let ended: readonly string[] = [];
     let claimed: Removal;
     try {

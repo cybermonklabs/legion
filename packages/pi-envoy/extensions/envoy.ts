@@ -182,9 +182,7 @@ import { systemClock } from "@legion/envoy-client/native/clock";
 import {
   clientBuild,
   clientConnectionName,
-  type NatsDialHooks,
   type NatsServers,
-  type NatsDialPlan,
 } from "@legion/envoy-client/nats-connection";
 import {
   type RegistrationLane,

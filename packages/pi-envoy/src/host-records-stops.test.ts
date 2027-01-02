@@ -54,7 +54,7 @@ import {
 } from "../test/recorded-rows";
 import { attemptsIn, withdrawnIn } from "../test/stored-records";
 
-useRecordedRows();
+useRecordedRows({ holdsStops: true });
 
 const workDirectory = temporaryDirectories("host-records-");
 
@@ -78,13 +78,13 @@ async function onlyRetryShows(host: StoppedHost, inbox: string, raw: string): Pr
   await settlement(host, inbox);
   expect(host.settled(inbox)).toEqual(["done"]);
   expect(recorded(journal)).toBe("stop-not-known");
-  const again = host.relay(1, raw, { delivered: 2 });
+  const again = host.give(1, raw, { givenAgain: true });
   await settlement(host, again);
   expect(host.settled(again)).toEqual(["done"]);
   expect(typedRows(journal)).toEqual([]);
   expect(host.shown(WORDS)).toEqual([]);
 
-  const retry = host.relay(20, personMail({ attempt: 2 }));
+  const retry = host.give(20, personMail({ attempt: 2 }));
   await settlement(host, retry);
   expect(host.settled(retry)).toEqual(["done"]);
   expect(typedRows(journal)).toHaveLength(1);
@@ -106,7 +106,7 @@ function refusingTakes() {
 }
 
 async function queueCard(host: RecordedTestHost, raw = personMail()): Promise<string> {
-  const inbox = host.relay(1, raw);
+  const inbox = host.give(1, raw);
   await until(
     "Oh My Pi to queue the card",
     rowProbe(() => host.queuedCards() > 0)
@@ -147,7 +147,7 @@ describe("a Stop meets a person's message that waits as a card", () => {
       expect(recorded(journal)).toBe("stop-not-known");
 
       const back = await comeBack("the process is killed", host, "stop-card-back");
-      const again = back.relay(1, raw, { delivered: 2 });
+      const again = back.give(1, raw, { givenAgain: true });
       await settlement(back, again);
       expect(back.settled(again)).toEqual(["done"]);
       expect(back.shown(WORDS)).toEqual([]);
@@ -203,7 +203,7 @@ describe("a Stop meets a person's message that waits as a card", () => {
       await host.kill();
 
       const back = await bootRecordedHost("stop-card-killed-back", kept, options);
-      const again = back.relay(1, raw, { delivered: 2 });
+      const again = back.give(1, raw, { givenAgain: true });
       await until(
         "the notice to be sent again",
         rowProbe(() => sent === 2)
@@ -286,7 +286,7 @@ describe("a Stop says only what it knows", () => {
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("stop-withdrawn", journal);
       await host.startTurn();
-      const inbox = host.relay(1, raw);
+      const inbox = host.give(1, raw);
       await until(
         "the host to queue the message",
         rowProbe(() => host.queued(RECORDED_MESSAGE))
@@ -315,7 +315,7 @@ describe("a Stop says only what it knows", () => {
       await host.kill();
 
       const restarted = await bootRecordedHost("stop-restarted", kept, { dispatch });
-      const again = restarted.relay(1, raw, { delivered: 2 });
+      const again = restarted.give(1, raw, { givenAgain: true });
       await settlement(restarted, again);
       expect(restarted.settled(again)).toEqual(["done"]);
       expect(restarted.typed).toEqual([]);
@@ -428,7 +428,7 @@ describe("a Stop says only what it knows", () => {
       const host = await bootRecordedHost("stop-unreadable", journal);
       await host.startTurn();
       journal.failReads(() => true);
-      const inbox = host.relay(1, raw);
+      const inbox = host.give(1, raw);
       await until(
         "the message to wait for the records",
         rowProbe(() => journal.refusals() > 0)
@@ -452,7 +452,7 @@ describe("a Stop says only what it knows", () => {
       const host = await bootRecordedHost("stop-readable-in-time", journal);
       await host.startTurn();
       journal.failReads(() => true);
-      const inbox = host.relay(1, personMail());
+      const inbox = host.give(1, personMail());
       await until(
         "the message to wait for the records",
         rowProbe(() => journal.refusals() > 0)
@@ -483,7 +483,7 @@ describe("a Stop says only what it knows", () => {
       const host = await bootRecordedHost("stop-attempt-unsaved", journal);
       await host.startTurn();
       journal.hold((row) => row.type === "custom");
-      const inbox = host.relay(1, raw);
+      const inbox = host.give(1, raw);
       await until(
         "the message to wait for the record of its attempt",
         rowProbe(() => attemptsIn(journal.waiting()).length > 0)
@@ -508,9 +508,9 @@ describe("a Stop says only what it knows", () => {
       const host = await bootRecordedHost("stop-unreadable-many", journal);
       await host.startTurn();
       journal.failReads(() => true);
-      const mail = host.relay(1, sessionMail("in front"));
-      const first = host.relay(2, personMail());
-      const second = host.relay(3, personMail({ message: later, event: "dispatch-later" }));
+      const mail = host.give(1, sessionMail("in front"));
+      const first = host.give(2, personMail());
+      const second = host.give(3, personMail({ message: later, event: "dispatch-later" }));
       await until(
         "the first frame to wait for the records",
         rowProbe(() => journal.refusals() > 0)
@@ -567,7 +567,7 @@ describe("a Stop says only what it knows", () => {
         const isCorrected = corrected.body !== undefined;
         if (isCorrected) silence();
         const editedAt = new Date().toISOString();
-        const retry = host.relay(
+        const retry = host.give(
           2,
           personMail({ ...mail, ...corrected, ...(isCorrected && { editedAt }), attempt: 2 })
         );
@@ -621,7 +621,7 @@ describe("a Stop says only what it knows", () => {
         await host.startTurn();
         const queued = "queued by Oh My Pi";
         const { inbox } = await bringTo(queued, host, 1, personMail(), RECORDED_MESSAGE);
-        const later = host.relay(2, personMail({ attempt: 2 }));
+        const later = host.give(2, personMail({ attempt: 2 }));
         await settle();
         if (end !== NOT_SAVED) host.loseQueued(RECORDED_MESSAGE);
         else {
@@ -673,7 +673,7 @@ describe("a Stop says only what it knows", () => {
         expect(withdrawn()).toEqual([]);
 
         const back = await comeBack(way, host, `${label}-back`);
-        const again = back.relay(1, raw, { delivered: 2 });
+        const again = back.give(1, raw, { givenAgain: true });
         await settlement(back, again);
         expect(back.settled(again)).toEqual(["done"]);
         expect(reached(back)).toBe(0);
@@ -711,7 +711,7 @@ describe("a Stop says only what it knows", () => {
           held?.letGo();
         };
         const raw = personMail({ attempt: 2, mode: "aside" });
-        const retry = host.relay(2, raw);
+        const retry = host.give(2, raw);
         await until(
           "Dispatch to be asked for the Retry",
           rowProbe(() => (lost ?? held)?.isAsked() === true)
@@ -740,7 +740,7 @@ describe("a Stop says only what it knows", () => {
 
         dispatch.silent = false;
         const comesAgain = isBack || end === UNANSWERED;
-        const last = comesAgain ? at.relay(2, raw, { delivered: 2 }) : retry;
+        const last = comesAgain ? at.give(2, raw, { givenAgain: true }) : retry;
         await settlement(at, last);
         expect(at.settled(last)).toEqual(["done"]);
         expect(reached(at)).toBe(shows);
@@ -778,7 +778,7 @@ describe("a Stop says only what it knows", () => {
         rowProbe(() => journal.waiting().length > 0)
       );
       const issuedAt = Date.now() + MINUTE;
-      const retry = host.relay(2, personMail({ attempt: 2, mode: "aside", issuedAt }));
+      const retry = host.give(2, personMail({ attempt: 2, mode: "aside", issuedAt }));
       await settle();
       journal.release();
       await until(
@@ -822,7 +822,7 @@ describe("a Stop says only what it knows", () => {
         if (card === "given at a step") await queueAnotherFirst(host);
         const queued = "queued by Oh My Pi";
         const { inbox } = await bringTo(queued, host, 1, personMail(), RECORDED_MESSAGE);
-        const later = host.relay(2, personMail(mail));
+        const later = host.give(2, personMail(mail));
         if (card === "given at a step") await giveCardAtStep(host);
         if (card === "still queued") {
           await until(
@@ -866,7 +866,7 @@ describe("a Stop says only what it knows", () => {
       await host.startTurn();
       await queueAnotherFirst(host);
       await bringTo("queued by Oh My Pi", host, 1, first, RECORDED_MESSAGE);
-      const retry = host.relay(2, personMail({ attempt: 2, mode: "aside" }));
+      const retry = host.give(2, personMail({ attempt: 2, mode: "aside" }));
       await giveCardAtStep(host);
       await settlement(host, retry);
 
@@ -874,7 +874,7 @@ describe("a Stop says only what it knows", () => {
       await back.startTurn();
       const reading = Promise.withResolvers<void>();
       back.dispatch.readsWaitFor = reading.promise;
-      const again = back.relay(1, first, { delivered: 2 });
+      const again = back.give(1, first, { givenAgain: true });
       await until(
         "Dispatch to be read for the message",
         rowProbe(() => back.dispatch.reads.length > 0)
@@ -900,7 +900,7 @@ describe("a Stop says only what it knows", () => {
       dispatch.oncePerMessage = false;
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("stop-seen-first", journal, { dispatch });
-      await settlement(host, host.relay(1, personMail()));
+      await settlement(host, host.give(1, personMail()));
       expect(typedRows(journal)).toHaveLength(1);
       await host.startTurn();
       const retry = personMail({ attempt: 2, mode: "aside" });
@@ -926,11 +926,11 @@ describe("a Stop says only what it knows", () => {
       const raw = personMail();
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("stop-already-shown", journal);
-      const shown = host.relay(1, raw);
+      const shown = host.give(1, raw);
       await settlement(host, shown);
       await host.startTurn();
       journal.failReads(() => true);
-      const again = host.relay(1, raw, { delivered: 2 });
+      const again = host.give(1, raw, { givenAgain: true });
       await until(
         "the message to wait for the records",
         rowProbe(() => journal.refusals() > 0)
@@ -966,7 +966,7 @@ describe("a Stop says only what it knows", () => {
         const host = await bootRecordedHost(`stop-command-${when}`, journal, { cwd, dispatch });
         await host.startTurn();
         journal.failReads(() => when === "before" || dispatch.accepts.length > 0);
-        const inbox = host.relay(1, personMail({ body }));
+        const inbox = host.give(1, personMail({ body }));
         await until(
           "the command to wait for the records",
           rowProbe(() => journal.refusals() > 0)
@@ -987,7 +987,7 @@ describe("a Stop says only what it knows", () => {
         expect(recorded(journal)).toBe(outcome);
         expect(existsSync(runs)).toBe(false);
 
-        const retry = host.relay(2, personMail({ attempt: 2, body }));
+        const retry = host.give(2, personMail({ attempt: 2, body }));
         await settlement(host, retry);
         expect(host.settled(retry)).toEqual(["done"]);
         expect(readFileSync(runs, "utf8")).toBe("run\n");
@@ -1012,11 +1012,11 @@ describe("a Stop says only what it knows", () => {
         envoyPluginInterface().roleClaim.controllerProcess = place === CHECKED;
         const held = holdRequest(dispatch, isRead ? RECORDED_MESSAGE : "first-shot");
         if (!isRead) {
-          host.relay(1, pictured("first-shot"));
+          host.give(1, pictured("first-shot"));
           await until("the picture to be asked for", rowProbe(held.isAsked));
         }
         const raw = personMail({ body: place === FOUND_LATE ? WORDS : RUNLINE });
-        const inbox = host.relay(2, place === READ ? cutShort(raw) : raw);
+        const inbox = host.give(2, place === READ ? cutShort(raw) : raw);
         dispatch.stores(personMail({ body: RUNLINE }));
         await until(
           "the command to wait",
@@ -1036,13 +1036,13 @@ describe("a Stop says only what it knows", () => {
         expect(host.settled(inbox)).toEqual(["done"]);
         expect(recorded(journal)).toBe("withdrawn");
         const editedAt = new Date().toISOString();
-        const copy = host.relay(8, personMail({ body: RUNLINE, editedAt, event: "corrected" }));
+        const copy = host.give(8, personMail({ body: RUNLINE, editedAt, event: "corrected" }));
         await settlement(host, copy);
         expect(host.settled(copy)).toEqual(["done"]);
         expect(runsIn(cwd)).toBe("");
         expect(dispatch.replies).toEqual([]);
 
-        const retry = host.relay(9, personMail({ attempt: 2, body: RUNLINE }));
+        const retry = host.give(9, personMail({ attempt: 2, body: RUNLINE }));
         await settlement(host, retry);
         expect(host.settled(retry)).toEqual(["done"]);
         expect(runsIn(cwd)).toBe("run\n");
@@ -1063,7 +1063,7 @@ describe("a Stop says only what it knows", () => {
         const host = await bootRecordedHost(label, new ConfirmedJournal(), { cwd, dispatch });
         await host.startTurn();
         const held = holdRequest(dispatch, "/accept");
-        const inbox = host.relay(1, raw);
+        const inbox = host.give(1, raw);
         await until("Dispatch to be asked for the command", rowProbe(held.isAsked));
 
         const withdrawn = await host.pressStop();
@@ -1083,13 +1083,13 @@ describe("a Stop says only what it knows", () => {
           );
           expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
         }
-        const last = isKilled ? at.relay(1, raw, { delivered: 2 }) : inbox;
+        const last = isKilled ? at.give(1, raw, { givenAgain: true }) : inbox;
         await settlement(at, last);
         expect(at.settled(last)).toEqual(["done"]);
         expect(runsIn(cwd)).toBe("");
         expect(at.dispatch.replies.map(({ body: { attempt } }) => attempt)).toEqual([...told]);
 
-        const retry = at.relay(9, personMail({ attempt: 2, body: RUNLINE }));
+        const retry = at.give(9, personMail({ attempt: 2, body: RUNLINE }));
         await settlement(at, retry);
         expect(runsIn(cwd)).toBe("run\n");
       })()
@@ -1104,7 +1104,7 @@ describe("a Stop says only what it knows", () => {
       const host = await bootRecordedHost("stop-command-starting", journal, { cwd });
       await host.startTurn();
       journal.hold((row) => names(row, '"state":"started"'));
-      const inbox = host.relay(1, raw);
+      const inbox = host.give(1, raw);
       await until(
         "the start of the command to be on its way to the store",
         rowProbe(() => journal.waiting().length > 0)
@@ -1144,7 +1144,7 @@ describe("a Stop says only what it knows", () => {
       ]) {
         const dispatch = new RecordedDispatch(host.dispatch);
         const back = await bootRecordedHost(`stop-command-${label}`, left, { cwd, dispatch });
-        const again = back.relay(1, raw, { delivered: 2 });
+        const again = back.give(1, raw, { givenAgain: true });
         await settlement(back, again);
         expect(back.settled(again)).toEqual(["done"]);
         expect(runsIn(cwd)).toBe("");
@@ -1155,7 +1155,7 @@ describe("a Stop says only what it knows", () => {
         expect(dispatch.replies.map(({ body }) => body)).toEqual([
           expect.objectContaining({ attempt: 1, ...told }),
         ]);
-        const retry = back.relay(2, personMail({ attempt: 2, body: RUNLINE }));
+        const retry = back.give(2, personMail({ attempt: 2, body: RUNLINE }));
         await settlement(back, retry);
         expect(back.settled(retry)).toEqual(["done"]);
         expect(runsIn(cwd)).toBe(runs);
@@ -1172,7 +1172,7 @@ describe("a Stop says only what it knows", () => {
       const body = "!echo run >> runs; while [ ! -f go ]; do sleep 0.01; done";
       const host = await bootRecordedHost("stop-command-running", new ConfirmedJournal(), { cwd });
       await host.startTurn();
-      const inbox = host.relay(1, personMail({ body }));
+      const inbox = host.give(1, personMail({ body }));
       await until(
         "the command to run",
         rowProbe(() => existsSync(runs) && readFileSync(runs, "utf8") === "run\n")
@@ -1200,13 +1200,13 @@ describe("a Stop says only what it knows", () => {
         const host = await bootRecordedHost(`stop-command-copy-${mode}`, new ConfirmedJournal(), {
           cwd,
         });
-        const inbox = host.relay(1, personMail({ body }));
+        const inbox = host.give(1, personMail({ body }));
         await until(
           "the command to run",
           rowProbe(() => existsSync(runs) && readFileSync(runs, "utf8") === "run\n")
         );
         await host.startTurn();
-        const copy = host.relay(2, personMail({ body, mode, event: "dispatch-send-again" }));
+        const copy = host.give(2, personMail({ body, mode, event: "dispatch-send-again" }));
         await host.beat();
 
         const withdrawn = await host.pressStop();
@@ -1243,11 +1243,11 @@ describe("a Stop says only what it knows", () => {
         const accept = loseAccept(dispatch, 1);
         const label = `stop-asked-copy-${kind.length}`;
         const host = await bootRecordedHost(label, new ConfirmedJournal(), { cwd, dispatch });
-        const first = host.relay(1, personMail(mail));
+        const first = host.give(1, personMail(mail));
         await until("Dispatch to be asked for the message", rowProbe(accept.isAsked));
         await host.startTurn();
         const again = { ...mail, mode: "aside", event: "dispatch-send-again" } as const;
-        const copy = host.relay(2, personMail(again));
+        const copy = host.give(2, personMail(again));
         await host.beat();
 
         const withdrawn = await host.pressStop();
@@ -1287,7 +1287,7 @@ describe("a Stop says only what it knows", () => {
       const queued = "queued by Oh My Pi";
       const { inbox } = await bringTo(queued, host, 1, personMail(), RECORDED_MESSAGE);
       const editedAt = new Date().toISOString();
-      const retry = host.relay(2, personMail({ body, editedAt, attempt: 2 }));
+      const retry = host.give(2, personMail({ body, editedAt, attempt: 2 }));
       await until("Dispatch to be asked for the Retry", rowProbe(accept.isAsked));
 
       const withdrawn = await host.pressStop();
@@ -1321,7 +1321,7 @@ describe("a Stop says only what it knows", () => {
       const host = await bootRecordedHost("stop-retry-accepted", journal, { dispatch });
       await host.startTurn();
       journal.hold((row) => attemptsIn([row]).length > 0);
-      const inbox = host.relay(1, personMail());
+      const inbox = host.give(1, personMail());
       await until(
         "the message to wait for its save",
         rowProbe(() => journal.waiting().length > 0)
@@ -1337,7 +1337,7 @@ describe("a Stop says only what it knows", () => {
       );
       dispatch.takesStop(withdrawn());
 
-      const back = host.relay(2, retry);
+      const back = host.give(2, retry);
       await settlement(host, back);
       expect(host.settled(back)).toEqual(["done"]);
       expect(dispatch.accepts).toEqual([`${RECORDED_MESSAGE}#2`]);
@@ -1370,13 +1370,13 @@ describe("a Stop says only what it knows", () => {
       dispatch.takesStop(withdrawn());
 
       dispatch.silent = true;
-      const unanswered = host.relay(2, retry);
+      const unanswered = host.give(2, retry);
       await settlement(host, unanswered);
       expect(host.settled(unanswered)).toEqual(["nak"]);
       expect(host.shown("")).toEqual([]);
 
       dispatch.silent = false;
-      const back = host.relay(2, retry, { delivered: 2 });
+      const back = host.give(2, retry, { givenAgain: true });
       await settlement(host, back);
       expect(host.settled(back)).toEqual(["done"]);
       expect(host.shown("")).toEqual([]);
@@ -1412,9 +1412,9 @@ describe("a Stop says only what it knows", () => {
         const after = sent("after", MINUTE);
 
         dispatch.silent = true;
-        const heldBack = host.relay(1, before);
+        const heldBack = host.give(1, before);
         await settlement(host, heldBack);
-        const shown = host.relay(2, after);
+        const shown = host.give(2, after);
         await settlement(host, shown);
         expect([heldBack, shown].map(host.settled)).toEqual([["nak"], ["done"]]);
         expect(["before", "after"].map((words) => host.shown(words).length)).toEqual([0, 1]);
@@ -1428,7 +1428,7 @@ describe("a Stop says only what it knows", () => {
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("stop-not-known", journal);
       await host.startTurn();
-      const inbox = host.relay(1, raw);
+      const inbox = host.give(1, raw);
       await until(
         "the host to queue the message",
         rowProbe(() => host.queued(RECORDED_MESSAGE))
@@ -1447,13 +1447,13 @@ describe("a Stop says only what it knows", () => {
         `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
       ]);
 
-      const again = host.relay(1, raw, { delivered: 2 });
+      const again = host.give(1, raw, { givenAgain: true });
       await settlement(host, again);
       expect(host.settled(again)).toEqual(["done"]);
       expect(typedRows(journal)).toEqual([]);
       expect(host.shown("Where is the dashboard?")).toEqual([]);
 
-      const retry = host.relay(2, personMail({ attempt: 2 }));
+      const retry = host.give(2, personMail({ attempt: 2 }));
       await settlement(host, retry);
       expect(host.settled(retry)).toEqual(["done"]);
       expect(typedRows(journal)).toHaveLength(1);

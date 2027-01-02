@@ -58,7 +58,7 @@ describe("a card whose hand-over is saved first", () => {
       const began = clock.now();
       const numbers = Array.from({ length: 10 }, (_, index) => index + 1);
       const inboxes = numbers.map((number) =>
-        host.relay(number, sessionMail(`burst-${String(number).padStart(2, "0")}`))
+        host.give(number, sessionMail(`burst-${String(number).padStart(2, "0")}`))
       );
       while (host.queuedCards() < numbers.length && clock.now() - began < 2_000) {
         await clock.advance(SLOW_SAVE_MS);
@@ -101,7 +101,7 @@ describe("a card whose hand-over is saved first", () => {
         let release: () => void;
         let pictureAsked: () => boolean = () => false;
         if (stage === "the note saves") {
-          await settlement(host, host.relay(1, personMail()));
+          await settlement(host, host.give(1, personMail()));
           expect(host.typed.map(({ text }) => text)).toEqual([WORDS]);
           expect(
             completionsIn(journal.rows).some(
@@ -117,7 +117,7 @@ describe("a card whose hand-over is saved first", () => {
           raw = personMail({ body: pictured });
           if (handedBefore) {
             await host.startTurn();
-            host.relay(1, raw);
+            host.give(1, raw);
             await until(
               "the typed message to wait",
               rowProbe(() => host.queued(RECORDED_MESSAGE))
@@ -136,7 +136,7 @@ describe("a card whose hand-over is saved first", () => {
           release = picture.letGo;
           pictureAsked = picture.isAsked;
         }
-        const retry = host.relay(2, raw, { delivered: 2 });
+        const retry = host.give(2, raw, { givenAgain: true });
         await until(
           "the picture or hand-over save to wait",
           rowProbe(() =>
@@ -168,7 +168,7 @@ describe("a card whose hand-over is saved first", () => {
         const nextDispatch = new RecordedDispatch(host.dispatch);
         await host.kill();
         const back = await bootRecordedHost("stop-at-note-back", kept, { dispatch: nextDispatch });
-        const again = back.relay(2, raw, { delivered: 3 });
+        const again = back.give(2, raw, { givenAgain: true });
         await settlement(back, again);
         expect(back.settled(again)).toEqual(["done"]);
         expect(back.shown(WORDS)).toEqual([]);
@@ -187,7 +187,7 @@ describe("a card whose hand-over is saved first", () => {
               ]
             : []
         );
-        const next = back.relay(3, personMail({ attempt: attempt + 1 }), { delivered: 1 });
+        const next = back.give(3, personMail({ attempt: attempt + 1 }), {});
         await settlement(back, next);
         expect(back.settled(next)).toEqual(["done"]);
         expect(back.typed.length + back.shown(WORDS).length).toBe(retryCopies);
@@ -234,7 +234,7 @@ describe("a card whose hand-over is saved first", () => {
         const host = await bootRecordedHost("killed-at-picture", journal, { dispatch });
         const raw = personMail({ body, mode: take === "late side question" ? "btw" : "steer" });
         if (take !== "taken") journal.hold((row) => row.type === "custom_message");
-        host.relay(1, raw, { delivered: take === "late side question" ? 2 : 1 });
+        host.give(1, raw, { givenAgain: take === "late side question" });
         await until(
           "the picture or card save to wait",
           rowProbe(() => (take === "taken" ? isAsked : journal.waiting().length > 0))
@@ -252,8 +252,8 @@ describe("a card whose hand-over is saved first", () => {
           dispatch: new RecordedDispatch(dispatch),
         });
         const again = isRetry
-          ? back.relay(2, personMail({ attempt: 2, mode: "aside" }))
-          : back.relay(1, raw, { delivered: 3 });
+          ? back.give(2, personMail({ attempt: 2, mode: "aside" }))
+          : back.give(1, raw, { givenAgain: true });
         await settlement(back, again);
         expect(back.settled(again)).toEqual(["done"]);
         expect(back.typed).toEqual([]);
@@ -269,10 +269,10 @@ describe("a card whose hand-over is saved first", () => {
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("note-written", journal);
       const shown = sessionMail("shown before");
-      await settlement(host, host.relay(1, shown));
+      await settlement(host, host.give(1, shown));
       journal.hold((row) => row.type === "custom_message");
       const unsaved = sessionMail("not saved");
-      host.relay(2, unsaved);
+      host.give(2, unsaved);
       await until(
         "the store to take the card's line",
         rowProbe(() => journal.waiting().length > 0)
@@ -289,8 +289,8 @@ describe("a card whose hand-over is saved first", () => {
       expect(older.rows.filter(isHandOver)).toEqual([]);
       const back = await bootRecordedHost("note-unknown", older);
       const inboxes = [
-        back.relay(1, shown, { delivered: 2 }),
-        back.relay(2, unsaved, { delivered: 2 }),
+        back.give(1, shown, { givenAgain: true }),
+        back.give(2, unsaved, { givenAgain: true }),
       ];
       for (const inbox of inboxes) await settlement(back, inbox);
       expect(inboxes.map(back.settled)).toEqual([["done"], ["done"]]);
@@ -321,7 +321,7 @@ for (const refusal of ["failed", "stale"] as const) {
       }
       const first = await bootRecordedHost(`shell-card-${refusal}`, journal, { dispatch });
       journal.hold((row) => JSON.stringify(row).includes('"kind":"completion"'));
-      first.relay(1, raw, { delivered: 2 });
+      first.give(1, raw, { givenAgain: true });
       await until(
         "the saved card before completion",
         rowProbe(() => journal.waiting().length > 0)
@@ -330,7 +330,7 @@ for (const refusal of ["failed", "stale"] as const) {
       expect(kept.cards("!echo not-run")).toHaveLength(1);
       await first.kill();
       const back = await bootRecordedHost(`shell-card-back-${refusal}`, kept, { dispatch });
-      const inbox = back.relay(1, raw, { delivered: 3 });
+      const inbox = back.give(1, raw, { givenAgain: true });
       await settlement(back, inbox);
       expect(kept.cards("!echo not-run")).toHaveLength(1);
       expect(back.shown("!echo not-run")).toEqual([]);
@@ -343,49 +343,13 @@ test(
   "a session that replaces a deleted one is put on the disk before its first message counts as saved",
   inRow(async () => {
     const host = await bootRecordedHost("after-delete", new ConfirmedJournal());
-    await settlement(host, host.relay(1, sessionMail("before the delete")));
+    await settlement(host, host.give(1, sessionMail("before the delete")));
     const next = new ConfirmedJournal([], "ses_after_delete");
     await host.switchTo(next, "new");
 
-    const inbox = host.relay(2, sessionMail("after the delete"));
+    const inbox = host.give(2, sessionMail("after the delete"));
     await settlement(host, inbox);
     expect(host.settled(inbox)).toEqual(["done"]);
     expect(next.reopened().cards("words after the delete")).toHaveLength(1);
   })
 );
-
-describe("a notice of lost mail", () => {
-  test.each(["the session is left and opened again", "the process is killed"] as const)(
-    "that still waits in Oh My Pi's queue when %s is told on the return, once",
-    async (end) =>
-      await inRow(async () => {
-        const gap = { stream_id: RECORDED_STREAM, sequence: 7 };
-        const journal = new ConfirmedJournal();
-        const host = await bootRecordedHost(`loss-${end.length}`, journal);
-        await host.startTurn();
-        host.relay(8, sessionMail("after the loss"), { gap });
-        await settle();
-        expect(host.shown(LOSS)).toEqual([]);
-
-        const isKilled = end === "the process is killed";
-        const kept = journal.reopened();
-        if (isKilled) await host.kill();
-        else await host.switchTo(new ConfirmedJournal([], "ses_after_new"), "new");
-        expect(host.shown(LOSS)).toEqual([]);
-        expect(host.registrations.map(({ confirmedGap }) => confirmedGap)).not.toContainEqual(gap);
-
-        const back = isKilled ? await bootRecordedHost(`loss-back-${end.length}`, kept) : host;
-        if (!isKilled) await host.switchTo(kept, "resume");
-        for (const sequence of [9, 10]) {
-          await settlement(back, back.relay(sequence, sessionMail(`back-${sequence}`), { gap }));
-        }
-        await until(
-          "the loss to be confirmed",
-          rowProbe(() => back.registrations.some((row) => row.confirmedGap !== undefined))
-        );
-        expect(back.shown(LOSS)).toHaveLength(1);
-        expect(kept.cards(LOSS)).toHaveLength(1);
-        expect(completionsIn(kept.reopened().rows).length).toBeGreaterThan(0);
-      })()
-  );
-});

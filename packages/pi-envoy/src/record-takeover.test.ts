@@ -429,10 +429,7 @@ test("a fork of a conversation begun on this build inherits its latest follows a
   ]);
   expect(view.attempts.size).toBe(0);
   expect(await decision(first, post(1))).toBe("handled");
-  const own = frameIdentity("ses_new_fork", renderInbound(mail, "ses_new_fork"), {
-    streamID: "fork-stream",
-    streamSeq: 1,
-  });
+  const own = frameIdentity("ses_new_fork", renderInbound(mail, "ses_new_fork"));
   const shown: string[] = [];
   const content = renderInbound(mail, "ses_new_fork").content;
   await fork.deliver({

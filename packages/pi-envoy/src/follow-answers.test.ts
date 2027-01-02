@@ -1,7 +1,6 @@
 import {
   FOLLOWED_BEFORE_THE_STOP,
   type FollowHost,
-  type FollowListener,
   followAnswersConformance,
 } from "@legion/envoy-client/test/follow-answers-conformance";
 import { bootRecordedHost, ConfirmedJournal, RECORDED_SESSION } from "../test/confirmed-host";
@@ -12,18 +11,16 @@ useRecordedRows();
 
 let boots = 0;
 
-async function boot(listener: FollowListener) {
+async function boot() {
   boots += 1;
-  const running = await bootRecordedHost(`follow-answers-${boots}`, new ConfirmedJournal(), {
-    listener,
-  });
+  const running = await bootRecordedHost(`follow-answers-${boots}`, new ConfirmedJournal());
   const host: FollowHost = {
     session: RECORDED_SESSION,
     call: async (tool, args) => {
       const { content, details, isError } = await running.callTool(tool, args);
       return isError ? { refusal: content[0]?.text ?? "" } : { answer: details };
     },
-    listed: running.listedTopics,
+    listed: () => (running.envoy.libraries.length === 0 ? [] : running.listedTopics()),
     close: async () => {
       await running.kill();
     },
@@ -33,21 +30,21 @@ async function boot(listener: FollowListener) {
 
 followAnswersConformance(
   {
-    "messages on": async (listener) => (await boot(listener)).host,
-    "messages off": async (listener) => {
-      delete process.env.ENVOY_NATS_URL;
-      return (await boot(listener)).host;
+    "messages on": async () => (await boot()).host,
+    "messages off": async () => {
+      delete process.env.ENVOY_NATIVE_NATS_URL;
+      return (await boot()).host;
     },
-    stopping: async (listener) => {
-      const { running, host } = await boot(listener);
+    stopping: async () => {
+      const { running, host } = await boot();
       await running.follow(FOLLOWED_BEFORE_THE_STOP);
-      const { began, release } = listener.holdLeaving();
+      const ended = Promise.withResolvers<void>();
+      running.envoy.library.endsAfter = ended.promise;
       const stopped = running.shutDown();
-      await began;
       return {
         ...host,
         close: async () => {
-          release();
+          ended.resolve();
           await stopped;
         },
       };

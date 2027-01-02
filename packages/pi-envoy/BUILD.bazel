@@ -138,22 +138,17 @@ bun_output(
 )
 
 _HARNESS_TESTS = [
-    "extensions/harness-explore.test.ts",
     "extensions/harness-rows.test.ts",
 ]
 
 _LIFECYCLE_TESTS = [
-    "extensions/envoy-relay-socket.test.ts",
     "extensions/stopping-gates.test.ts",
-    "extensions/stopping-registration.test.ts",
     "extensions/stopping-session.test.ts",
     "src/skills-guard.test.ts",
 ]
 
 _REGISTRATION_TESTS = [
-    "extensions/consumer-delivery-outage.test.ts",
     "extensions/heartbeat-registration.test.ts",
-    "extensions/registration-retry.test.ts",
 ]
 
 bun_test(
@@ -203,7 +198,6 @@ bun_test(
             for part in _HOST_RECORDS
         ] + [
             _ENVOY,
-            "extensions/role-topics.test.ts",
             "scripts/prepack.test.ts",
         ],
     ),
@@ -416,17 +410,6 @@ bun_test(
     tools = ["envoy_stack"],
 )
 
-bun_test(
-    name = "bun_test_role_topics",
-    size = "small",
-    srcs = ["extensions/role-topics.test.ts"],
-    bun_args = _TIMEOUT,
-    data = _STACK_DATA,
-    env = _STACK_ENV,
-    script = None,
-    tools = ["envoy_stack"],
-)
-
 [bun_script_test(
     name = "smoke_role_takeover_" + group,
     size = "small",
@@ -478,7 +461,6 @@ tool_harness_test(
     src = "scripts/sign-in-files.test.sh",
     data = [
         "scripts/smoke-btw.sh",
-        "scripts/smoke-registration-stall.sh",
         "//bazel/sh:sign-in-watch.sh",
         "//bazel/sh:test-lib.sh",
         "//scripts/e2e/lib:operator-dispatch.sh",

@@ -3,8 +3,7 @@ import type { BrokerToken } from "@legion/cipher-client/token-client";
 import { TradeRetryingError } from "@legion/cipher-client/token-errors";
 import { decodeSignInAuthority } from "@legion/contracts/envoy-native";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
-import type { PathServers } from "../envoy-settings";
+import { NATIVE_CAPABLE, NATIVE_SERVERS, pathToken } from "../../test/native/path-token";
 import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
 import {
   createTransportPath,
@@ -52,8 +51,6 @@ function rig(
   options: {
     readonly pending?: boolean;
     readonly capabilities?: NativePathCapabilities;
-    readonly servers?: PathServers;
-    readonly noBroker?: boolean;
   } = {}
 ) {
   const answers: (NatsToken | Error)[] = [];
@@ -74,20 +71,18 @@ function rig(
   let admissions = 0;
   const context = { session: "ses_current", roles: ["builder"] };
   const connections: {
-    path: "relay" | "native";
     input: TransportFactoryInput<typeof context>;
     frames: number[][];
     order(value: number): unknown;
     closes: number;
   }[] = [];
-  const start = async (path: "relay" | "native", input: TransportFactoryInput<typeof context>) => {
+  const start = async (input: TransportFactoryInput<typeof context>) => {
     expect(input.context).toBe(context);
-    events.push(`start ${path}`);
+    events.push("start");
     await startGate;
     if (startError !== undefined) throw startError;
     let takeOrder: ((order: Uint8Array) => void) | undefined;
     const row = {
-      path,
       input,
       frames: [] as number[][],
       order: (value: number) => takeOrder?.(Uint8Array.of(value)),
@@ -97,10 +92,10 @@ function rig(
     const connection: TransportConnection = {
       close: async () => {
         row.closes++;
-        events.push(`close ${path}`);
+        events.push("close");
         await closeGate;
         if (closeError !== undefined) throw closeError;
-        events.push(`closed ${path}`);
+        events.push("closed");
       },
       sendFrame: (frame) => {
         row.frames.push([...frame]);
@@ -137,14 +132,13 @@ function rig(
   const controller = createTransportPath({
     context,
     capabilities: options.capabilities ?? NATIVE_CAPABLE,
-    servers: options.servers ?? PATH_SERVERS,
+    servers: NATIVE_SERVERS,
     firstConnectionStands: false,
     deliveryModes: options.pending
       ? { kind: "pending" }
       : { kind: "known", takes: ["aside", "steer"] },
-    ...(options.noBroker ? {} : { broker }),
-    startRelay: (input) => start("relay", input),
-    startNative: (input) => start("native", input),
+    broker,
+    startNative: start,
     tell: (notice) => notices.push(notice),
     onError: (error) => errors.push(error),
     random: () => 0,
@@ -220,36 +214,27 @@ function rig(
 }
 
 test.each([
-  ["", "", null, "relay"],
-  ["legacy", "", null, "relay"],
-  ["native", "", authority, "native"],
-  ["native", "program_too_old", authority, "native"],
-  ["", "try_again", authority, undefined],
-  ["native", "", null, undefined],
-  ["future", "", authority, undefined],
+  ["", "", null, false],
+  ["legacy", "", null, false],
+  ["legacy", "", authority, false],
+  ["native", "", authority, true],
+  ["native", "program_too_old", authority, true],
+  ["", "try_again", authority, false],
+  ["native", "", null, false],
+  ["future", "", authority, false],
 ] as const)(
-  "an initial answer %s / %s starts only its selectable path",
-  async (path, problem, rights, expected) => {
+  "an initial answer %s / %s starts the library only where it names the native path and its rights",
+  async (path, problem, rights, starts) => {
     const host = rig();
     host.answers.push(token(path, problem, rights));
     await host.controller.start();
-    expect(host.connections.map(({ path }) => path)).toEqual(
-      expected === undefined ? [] : [expected]
-    );
-    expect(host.notices).toHaveLength(expected === undefined ? 1 : 0);
+    expect(host.connections).toHaveLength(starts ? 1 : 0);
+    expect(host.notices).toHaveLength(starts ? 0 : 1);
     await host.close();
   }
 );
 
-test("the relay receives pathless renewals, but native holds them until the trade ends", async () => {
-  const relay = rig();
-  relay.answers.push(token(""));
-  await relay.controller.start();
-  const renewal = token("");
-  expect(await relay.trade(0, renewal).work).toBe(renewal);
-  expect(relay.tokens.held("ses_current")).toBe(renewal);
-  await relay.close();
-
+test("a pathless renewal is held back until its trade ends", async () => {
   const native = rig();
   native.answers.push(token("native"));
   await native.controller.start();
@@ -273,12 +258,12 @@ test("the relay receives pathless renewals, but native holds them until the trad
   await native.close();
 });
 
-test.each(["relay", "native"] as const)(
-  "incomplete answers never reach an up %s, but close it while down",
-  async (path) => {
+test(
+  "incomplete answers never reach a connection that is up, but close one that is down",
+  async () => {
     jest.useFakeTimers();
     const host = rig();
-    host.answers.push(token(path === "relay" ? "legacy" : "native"));
+    host.answers.push(token("native"));
     await host.controller.start();
     const blocked = host.trade(0, token("", "try_again"));
     await turn();
@@ -296,84 +281,50 @@ test.each(["relay", "native"] as const)(
   }
 );
 
-test("a selectable change closes the old path before starting the other without awaiting its trade", async () => {
-  const host = rig();
-  host.answers.push(token("legacy"));
-  await host.controller.start();
-  const gate = Promise.withResolvers<void>();
-  host.closeGate = gate.promise;
-  const change = host.trade(0, token("native"));
-  await turn();
-  expect(host.events).toEqual(["start relay", "close relay"]);
-  expect(host.controller.sendFrame(Uint8Array.of(1))).toBe(false);
-  gate.resolve();
-  await turn();
-  expect(host.events).toEqual(["start relay", "close relay", "closed relay", "start native"]);
-  await expect(change.work).rejects.toThrow();
-  await host.close();
-});
-
-test("an answer that lands while the old path closes decides which path starts", async () => {
+test("a token for the old path closes the library at once, starts nothing, and says once what to do", async () => {
   jest.useFakeTimers();
-  const host = rig({ pending: true });
-  host.answers.push(token("legacy"));
-  await host.controller.start();
-  const blocked = host.trade(0, token("native"));
-  await turn();
-  const asked = Promise.withResolvers<void>();
-  host.tradeGate = asked.promise;
-  await pass(30_000);
-  const closing = Promise.withResolvers<void>();
-  host.closeGate = closing.promise;
-  const switched = host.controller.setDeliveryModes({ kind: "known", takes: ["steer"] });
-  await turn();
-  expect(host.events).toEqual(["start relay", "close relay"]);
-  host.answers.push(token("legacy"));
-  asked.resolve();
-  await turn();
-  closing.resolve();
-  await switched;
-  await turn();
-  expect(host.events).toEqual(["start relay", "close relay", "closed relay", "start relay"]);
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
-  await expect(blocked.work).rejects.toThrow();
-  await host.close();
-});
-
-test("modes that turn pending again hold no native start back", async () => {
   const host = rig();
-  host.answers.push(token("legacy"));
+  host.answers.push(token("native"));
   await host.controller.start();
-  const closing = Promise.withResolvers<void>();
-  host.closeGate = closing.promise;
-  const changed = host.trade(0, token("native"));
+  const moved = host.trade(0, token("legacy"));
   await turn();
-  await host.controller.setDeliveryModes({ kind: "pending" });
-  closing.resolve();
-  await turn();
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
-  expect(host.connections[1]?.input.takes()).toEqual(["aside", "steer"]);
-  await expect(changed.work).rejects.toThrow();
+  await expect(moved.work).rejects.toThrow();
+  expect(host.events).toEqual(["start", "close", "closed"]);
+  expect(host.controller.sendFrame(Uint8Array.of(1))).toBe(false);
+  expect(host.controller.status().kind).toBe("unavailable");
+  host.answers.push(...Array.from({ length: 4 }, () => token("legacy")));
+  await pass(120_000);
+  expect(host.events).toEqual(["start", "close", "closed"]);
+  expect(host.notices).toEqual([
+    {
+      kind: "unavailable",
+      text:
+        "Receiving is off: this session stands on Envoy's old path, through the listener, which this version cannot read. " +
+        "Have the session moved to the native path (`envoy-admin session move ses_current --to native`), " +
+        "or install the older version of this plugin. Sending still works. The session asks again by itself.",
+    },
+  ]);
+  host.answers.splice(0, host.answers.length, token("native"));
+  await pass(30_000);
+  expect(host.controller.status()).toEqual({ kind: "connected" });
+  expect(host.told).toEqual(["unavailable"]);
   await host.close();
 });
 
-test("pending modes keep relay, and current native presence reads changes without a restart", async () => {
+test("pending modes hold the start back, and the library reads later modes without a restart", async () => {
   const host = rig({ pending: true });
-  host.answers.push(token("legacy"));
+  host.answers.push(token("native"));
   await host.controller.start();
-  const blocked = host.trade(0, token("native"));
-  await turn();
-  expect(host.connections[0]?.closes).toBe(0);
+  expect(host.connections).toEqual([]);
   await host.controller.setDeliveryModes({ kind: "known", takes: ["aside", "btw", "steer"] });
-  expect(host.connections.map(({ path }) => path)).toEqual(["relay", "native"]);
-  const native = host.connections[1];
+  expect(host.connections).toHaveLength(1);
+  const [native] = host.connections;
   expect(native?.input.takes()).toEqual(["aside", "btw", "steer"]);
   await host.controller.setDeliveryModes({ kind: "pending" });
   expect(native?.input.takes()).toEqual(["aside", "btw", "steer"]);
   await host.controller.setDeliveryModes({ kind: "known", takes: ["steer"] });
   expect(native?.input.takes()).toEqual(["steer"]);
   expect(native?.closes).toBe(0);
-  await expect(blocked.work).rejects.toThrow();
   await host.close();
 });
 
@@ -389,7 +340,7 @@ test("a same-path drop retains the factory object and a trade failure leaves it 
   await expect(host.trade(0, new Error("broker away")).work).rejects.toThrow("broker away");
   expect(host.connections).toHaveLength(1);
   expect(first?.closes).toBe(0);
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  expect(host.controller.status()).toEqual({ kind: "connected" });
   await host.close();
 });
 
@@ -401,34 +352,22 @@ test("a second token that the server refuses leaves the standing connection up",
   expect(await host.trade(0, second).work).toBe(second);
   host.tokens.drop(second);
   expect(host.held).toBeUndefined();
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  expect(host.controller.status()).toEqual({ kind: "connected" });
   expect(host.controller.sendFrame(Uint8Array.of(1))).toBe(true);
   const renewal = host.trade(0, token(""));
   await turn();
-  expect(host.events).toEqual(["start native"]);
+  expect(host.events).toEqual(["start"]);
   await host.close();
   await expect(renewal.work).rejects.toThrow();
 });
 
-test("native switches to relay for a pathless answer only after its connection drops", async () => {
+test("a close failure starts nothing, and the session close tries it again", async () => {
+  jest.useFakeTimers();
   const host = rig();
   host.answers.push(token("native"));
   await host.controller.start();
-  host.connections[0]?.input.connection(false);
-  const changed = host.trade(0, token("", "", null));
-  await turn();
-  expect(host.connections.map(({ path }) => path)).toEqual(["native", "relay"]);
-  await expect(changed.work).rejects.toThrow();
-  await host.close();
-});
-
-test("a close failure cannot overlap paths and session close can retry", async () => {
-  jest.useFakeTimers();
-  const host = rig();
-  host.answers.push(token("legacy"));
-  await host.controller.start();
   host.closeError = new Error("close refused");
-  const changed = host.trade(0, token("native"));
+  const changed = host.trade(0, token("legacy"));
   await turn();
   expect(host.connections).toHaveLength(1);
   expect(host.controller.status().kind).toBe("close-failed");
@@ -442,27 +381,19 @@ test("a close failure cannot overlap paths and session close can retry", async (
 
 test("a failed close is tried again after a short wait, with the answer in hand", async () => {
   jest.useFakeTimers();
-  const host = rig({ pending: true });
-  host.answers.push(token("legacy"));
+  const host = rig();
+  host.answers.push(token("native"));
   await host.controller.start();
-  const native = token("native");
-  const blocked = host.trade(0, native);
-  await turn();
   host.closeError = new Error("close refused");
-  await host.controller.setDeliveryModes({ kind: "known", takes: ["steer"] });
-  expect(host.controller.status()).toEqual({ kind: "close-failed", path: "relay" });
+  const moved = host.trade(0, token("legacy"));
+  await turn();
+  expect(host.controller.status()).toEqual({ kind: "close-failed" });
   host.closeError = undefined;
   await pass(2_000);
-  expect(host.events).toEqual([
-    "start relay",
-    "close relay",
-    "close relay",
-    "closed relay",
-    "start native",
-  ]);
+  expect(host.events).toEqual(["start", "close", "close", "closed"]);
+  expect(host.controller.status().kind).toBe("unavailable");
   expect(host.mints).toBe(2);
-  expect(host.held).toBe(native);
-  await expect(blocked.work).rejects.toThrow();
+  await expect(moved.work).rejects.toThrow();
   await host.close();
 });
 
@@ -476,26 +407,26 @@ test("a connection that refuses to give its orders is closed before the next sta
   host.closeError = closeRefused;
   await host.controller.start();
   await turn();
-  expect(host.events).toEqual(["start native", "close native"]);
+  expect(host.events).toEqual(["start", "close"]);
   expect(host.errors).toEqual([ordersRefused, closeRefused]);
   host.orderError = undefined;
   host.closeError = undefined;
   await pass(2_000);
   expect(host.events).toEqual([
-    "start native",
-    "close native",
-    "close native",
-    "closed native",
-    "start native",
+    "start",
+    "close",
+    "close",
+    "closed",
+    "start",
   ]);
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  expect(host.controller.status()).toEqual({ kind: "connected" });
   await host.close();
 });
 
 test("first dial failures back off, and an immediate up/down never creates another factory", async () => {
   jest.useFakeTimers();
   const host = rig();
-  host.answers.push(token("legacy"));
+  host.answers.push(token("native"));
   host.startError = new Error("dial failed");
   await host.controller.start();
   expect(host.events).toHaveLength(1);
@@ -516,7 +447,7 @@ test("first dial failures back off, and an immediate up/down never creates anoth
   await host.close();
 });
 
-test.each(["trade", "factory", "modes", "close"] as const)(
+test.each(["trade", "factory", "modes"] as const)(
   "two minutes with no transport after a %s failure are told once, and so is their end",
   async (failure) => {
     jest.useFakeTimers({ now: Date.parse("2026-12-29T12:00:00Z") });
@@ -528,12 +459,6 @@ test.each(["trade", "factory", "modes", "close"] as const)(
     }
     if (failure === "factory") host.startError = new Error("library unavailable");
     await host.controller.start();
-    let blocked: { readonly work: Promise<NatsToken>; readonly end: () => void } | undefined;
-    if (failure === "close") {
-      host.closeError = new Error("close unavailable");
-      blocked = host.trade(0, token("legacy"));
-      await turn();
-    }
     await pass(119_000);
     expect(host.told).toEqual([]);
     await pass(1_000);
@@ -541,7 +466,6 @@ test.each(["trade", "factory", "modes", "close"] as const)(
     expect(host.notices[0]?.text).toContain("since 2026-12-29T12:00:00Z.");
     if (failure === "trade") host.answers.push(token("native"));
     host.startError = undefined;
-    host.closeError = undefined;
     if (failure === "modes") {
       await host.controller.setDeliveryModes({ kind: "known", takes: ["steer"] });
     }
@@ -550,7 +474,6 @@ test.each(["trade", "factory", "modes", "close"] as const)(
     expect(host.told).toEqual(["silent", "recovered"]);
     await host.close();
     expect(host.told).toEqual(["silent", "recovered"]);
-    if (blocked !== undefined) await expect(blocked.work).rejects.toThrow();
   }
 );
 
@@ -565,18 +488,13 @@ test("closing the session during a told silence tells nothing more", async () =>
   expect(host.told).toEqual(["silent"]);
 });
 
-test.each([
-  ["native", "has stood"],
-  ["native", "has not stood yet"],
-  ["relay", "has stood"],
-  ["relay", "has not stood yet"],
-] as const)(
-  "three minutes without a connection tell nothing while a %s that %s runs",
-  async (path, stood) => {
+test.each(["has stood", "has not stood yet"] as const)(
+  "three minutes without a connection tell nothing while a library that %s runs",
+  async (stood) => {
     jest.useFakeTimers();
     const host = rig();
     host.standsAtOnce = stood === "has stood";
-    host.answers.push(token(path === "relay" ? "legacy" : "native"));
+    host.answers.push(token("native"));
     await host.controller.start();
     host.connections[0]?.input.connection(false);
     await expect(host.trade(0, new Error("broker away")).work).rejects.toThrow("broker away");
@@ -584,29 +502,6 @@ test.each([
     expect(host.told).toEqual([]);
     expect(host.connections.map(({ closes }) => closes)).toEqual([0]);
     host.connections[0]?.input.connection(true);
-    expect(host.told).toEqual([]);
-    await host.close();
-  }
-);
-
-test.each([
-  ["with a broker", false],
-  ["without a broker", true],
-] as const)(
-  "a relay %s whose first start fails for three minutes tells nothing",
-  async (_name, noBroker) => {
-    jest.useFakeTimers();
-    const host = rig({ noBroker });
-    host.startError = new Error("dial failed");
-    host.answers.push(token("legacy"));
-    await host.controller.start();
-    await pass(180_000);
-    expect(host.events.length).toBeGreaterThan(1);
-    expect(host.connections).toEqual([]);
-    expect(host.told).toEqual([]);
-    host.startError = undefined;
-    await pass(20_000);
-    expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
     expect(host.told).toEqual([]);
     await host.close();
   }
@@ -673,9 +568,9 @@ test.each([
     await pass(180_000);
     expect(host.told).toEqual(["unknown"]);
     expect(host.notices[0]?.text).toContain(missing);
-    host.answers.splice(0, host.answers.length, token("legacy"));
+    host.answers.splice(0, host.answers.length, token("native"));
     await pass(30_000);
-    expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
+    expect(host.controller.status()).toEqual({ kind: "connected" });
     expect(host.told).toEqual(["unknown"]);
     await host.close();
   }
@@ -701,9 +596,10 @@ test("each form of an unusable answer is told once, with no reason that the brok
   await host.close();
 });
 
-test("stale live-view callbacks cannot reach the next path", async () => {
+test("stale live-view callbacks cannot reach the next library", async () => {
+  jest.useFakeTimers();
   const host = rig();
-  host.answers.push(token("legacy"));
+  host.answers.push(token("native"));
   await host.controller.start();
   const orders: number[][] = [];
   host.controller.onOrder((order) => {
@@ -713,15 +609,17 @@ test("stale live-view callbacks cannot reach the next path", async () => {
   host.connections[0]?.order(11);
   host.connections[0]?.input.connection(false);
   host.connections[0]?.input.connection(true);
-  const changed = host.trade(0, token("native"));
+  const changed = host.trade(0, token("legacy"));
   await turn();
+  host.answers.push(token("native"));
+  await pass(30_000);
   host.connections[0]?.order(99);
   host.connections[0]?.input.connection(false);
   host.connections[1]?.order(12);
   host.controller.sendFrame(Uint8Array.of(2));
   expect(orders).toEqual([[11], [12]]);
   expect(host.connections.map(({ frames }) => frames)).toEqual([[[1]], [[2]]]);
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  expect(host.controller.status()).toEqual({ kind: "connected" });
   expect(host.admissions).toBe(1);
   await expect(changed.work).rejects.toThrow();
   await host.close();
@@ -747,8 +645,6 @@ test("replacement requests keep only the newest sixteen unanswered predecessors 
   ];
   const replaces = (firstConnectionStands: boolean) =>
     tokenPathRequest({
-      capabilities: NATIVE_CAPABLE,
-      servers: PATH_SERVERS,
       firstConnectionStands,
       replaced,
     }).replaces;
@@ -773,103 +669,29 @@ test("replacement requests keep only the newest sixteen unanswered predecessors 
   expect(replaces(true)).toBeUndefined();
 });
 
+test("a token request names the native path alone", () => {
+  expect(tokenPathRequest({ firstConnectionStands: false, replaced: [] })).toEqual({
+    paths: ["native"],
+  });
+});
+
 test.each([
   ["records", { durableRecords: false }],
   ["durable writes", { confirmsDurableWrites: false }],
   ["R6", { removalRequestsAndReports: false }],
   ["role mail", { library: { roleMail: false, sessionMailR7ToR11: true } }],
   ["session mail", { library: { roleMail: true, sessionMailR7ToR11: false } }],
-  ["listener socket", { listenerSocket: true }],
   ["a take-back of queued input", { takesBackQueued: false }],
-] as const)(
-  "a build missing %s advertises relay alone and cannot start native",
-  async (_name, missing) => {
-    const available = { ...NATIVE_CAPABLE, ...missing };
-    expect(
-      tokenPathRequest({
-        capabilities: available,
-        servers: PATH_SERVERS,
-        firstConnectionStands: false,
-        replaced: [],
-      }).paths
-    ).toEqual(["legacy"]);
-    jest.useFakeTimers();
-    const host = rig({ capabilities: available });
-    host.answers.push(...Array.from({ length: 6 }, () => token("native")));
-    await host.controller.start();
-    expect(host.controller.status().kind).toBe("unavailable");
-    expect(host.connections).toEqual([]);
-    await pass(150_000);
-    expect(host.told).toEqual(["unavailable"]);
-    await host.close();
-  }
-);
-
-test("a host without a server for the native path names only the relay, and a native answer starts no path and is told once", async () => {
-  const servers = { ...PATH_SERVERS, native: undefined };
-  const { paths } = tokenPathRequest({
-    capabilities: NATIVE_CAPABLE,
-    servers,
-    firstConnectionStands: false,
-    replaced: [],
-  });
-  expect(paths).toEqual(["legacy"]);
+] as const)("a build missing %s asks for no token, starts nothing and says so once", async (_, missing) => {
   jest.useFakeTimers();
-  const host = rig({ servers });
-  host.answers.push(...Array.from({ length: 6 }, () => token("native")));
+  const host = rig({ capabilities: { ...NATIVE_CAPABLE, ...missing } });
+  host.answers.push(token("native"));
   await host.controller.start();
   expect(host.controller.status().kind).toBe("unavailable");
   await pass(150_000);
   expect(host.connections).toEqual([]);
+  expect(host.requests).toBe(0);
   expect(host.told).toEqual(["unavailable"]);
-  await host.close();
-});
-
-test("a host without a server for the native path asks again by itself, and opens the relay once an answer names it", async () => {
-  jest.useFakeTimers();
-  const host = rig({ servers: { ...PATH_SERVERS, native: undefined } });
-  host.answers.push(token("native"), token("native"), token("legacy"));
-  await host.controller.start();
-  expect([host.mints, host.connections]).toEqual([1, []]);
-  await pass(600_000);
-  expect(host.mints).toBe(3);
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
-  expect(host.connections.map(({ path, input }) => [path, input.servers])).toEqual([
-    ["relay", PATH_SERVERS.relay],
-  ]);
-  expect(host.told).toEqual(["unavailable"]);
-  await host.close();
-});
-
-test("each path opens with the servers of its own list", async () => {
-  const host = rig();
-  host.answers.push(token("native"));
-  await host.controller.start();
-  const moved = host.trade(0, token("legacy"));
-  await expect(moved.work).rejects.toThrow();
-  await turn();
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
-  expect(host.connections.map(({ path, input }) => [path, input.servers])).toEqual([
-    ["native", PATH_SERVERS.native],
-    ["relay", PATH_SERVERS.relay],
-  ]);
-  await host.close();
-});
-
-test("a host that takes queued messages back can use the native path", async () => {
-  const available: NativePathCapabilities = { ...NATIVE_CAPABLE, takesBackQueued: true };
-  expect(
-    tokenPathRequest({
-      capabilities: available,
-      servers: PATH_SERVERS,
-      firstConnectionStands: false,
-      replaced: [],
-    }).paths
-  ).toEqual(["legacy", "native"]);
-  const host = rig({ capabilities: available });
-  host.answers.push(token("native"));
-  await host.controller.start();
-  expect(host.connections.map(({ path }) => path)).toEqual(["native"]);
   await host.close();
 });
 
@@ -879,7 +701,7 @@ test("a session without a path names the trade that failed, and nothing before o
   const controller = createTransportPath({
     context: undefined,
     capabilities: NATIVE_CAPABLE,
-    servers: PATH_SERVERS,
+    servers: NATIVE_SERVERS,
     firstConnectionStands: false,
     deliveryModes: { kind: "known", takes: [] },
     broker: {
@@ -889,7 +711,6 @@ test("a session without a path names the trade that failed, and nothing before o
       admitted: () => undefined,
       whyNone: () => failure,
     },
-    startRelay: () => Promise.reject(new Error("no path was chosen")),
     startNative: () => Promise.reject(new Error("no path was chosen")),
     tell: () => undefined,
     onError: () => undefined,
@@ -904,15 +725,6 @@ test("a session without a path names the trade that failed, and nothing before o
   await Promise.all([starting, closing]);
 });
 
-test("a session without a broker starts only the relay and trades nothing", async () => {
-  const host = rig({ noBroker: true, pending: true });
-  await host.controller.start();
-  expect(host.connections.map(({ path }) => path)).toEqual(["relay"]);
-  expect(host.connections[0]?.input.tokens).toBeUndefined();
-  expect(host.admissions).toBe(0);
-  await host.close();
-});
-
 test("closing during an unfinished start closes that connection and starts nothing else", async () => {
   const host = rig();
   const opening = Promise.withResolvers<void>();
@@ -925,7 +737,7 @@ test("closing during an unfinished start closes that connection and starts nothi
   await started;
   await closed;
   expect(host.controller.status()).toEqual({ kind: "closed" });
-  expect(host.events).toEqual(["start native", "close native", "closed native"]);
+  expect(host.events).toEqual(["start", "close", "closed"]);
   expect(host.admissions).toBe(0);
 });
 
@@ -935,10 +747,10 @@ test("a recovered connection allows the same reason to be told for a later outag
   host.answers.push(token("", "try_again"));
   await host.controller.start();
   expect(host.notices.map(({ kind }) => kind)).toEqual(["unknown"]);
-  host.answers.push(token("legacy"));
+  host.answers.push(token("native"));
   jest.advanceTimersByTime(30_000);
   await turn();
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
+  expect(host.controller.status()).toEqual({ kind: "connected" });
   host.connections[0]?.input.connection(false);
   const blocked = host.trade(0, token("", "try_again"));
   await turn();
@@ -974,55 +786,21 @@ test("a redial discards a held incomplete answer and clears its retry after a fr
   await host.close();
 });
 
-test("a stale connection cannot drop the current path's held token", async () => {
-  const host = rig();
-  host.answers.push(token("legacy"));
-  await host.controller.start();
-  const previous = host.tokens;
-  const next = token("native");
-  const changed = host.trade(0, next);
-  await turn();
-  await expect(changed.work).rejects.toThrow();
-  previous.drop(next);
-  expect(host.tokens.held("ses_current")).toBe(next);
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
-  await host.close();
-});
-
-test("a new path answer can choose relay while initial native delivery modes remain pending", async () => {
+test("a stale connection cannot drop the next library's held token", async () => {
   jest.useFakeTimers();
-  const host = rig({ pending: true });
+  const host = rig();
   host.answers.push(token("native"));
   await host.controller.start();
-  expect(host.connections).toEqual([]);
-  host.answers.push(token("legacy"));
-  jest.advanceTimersByTime(30_000);
+  const previous = host.tokens;
+  const moved = host.trade(0, token("legacy"));
   await turn();
-  expect(host.connections.map(({ path }) => path)).toEqual(["relay"]);
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
-  await host.close();
-});
-
-test("a held relay answer supersedes pending native and ends its retry before modes arrive", async () => {
-  jest.useFakeTimers();
-  const host = rig({ pending: true });
-  host.answers.push(token("legacy"));
-  await host.controller.start();
-  const waiting = host.trade(0, token("native"));
-  await turn();
-  host.connections[0]?.input.connection(false);
-  const latest = token("legacy");
-  host.held = latest;
-  expect(host.tokens.held("ses_current")).toBe(latest);
-  host.connections[0]?.input.connection(true);
-  const requests = host.requests;
+  await expect(moved.work).rejects.toThrow();
+  const next = token("native");
+  host.answers.push(next);
   await pass(30_000);
-  expect(host.requests).toBe(requests);
-  await host.controller.setDeliveryModes({ kind: "known", takes: ["aside"] });
-  expect(host.events).toEqual(["start relay"]);
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
-  waiting.end();
-  await expect(waiting.work).rejects.toThrow();
+  previous.drop(next);
+  expect(host.tokens.held("ses_current")).toBe(next);
+  expect(host.controller.status()).toEqual({ kind: "connected" });
   await host.close();
 });
 
@@ -1057,13 +835,13 @@ test("closing an active transport starts no new silence", async () => {
   await host.close();
   await pass(180_000);
   expect(host.notices).toEqual([]);
-  expect(host.events).toEqual(["start native", "close native", "closed native"]);
+  expect(host.events).toEqual(["start", "close", "closed"]);
 });
 
 test("failure waits grow and reset after a connection stands", async () => {
   jest.useFakeTimers();
   const host = rig();
-  host.answers.push(token("legacy"));
+  host.answers.push(token("native"));
   host.startError = new Error("dial failed");
   await host.controller.start();
   let starts = 1;
@@ -1079,10 +857,12 @@ test("failure waits grow and reset after a connection stands", async () => {
   host.startError = undefined;
   jest.advanceTimersByTime(10_000);
   await turn();
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
-  host.startError = new Error("native dial failed");
-  const changed = host.trade(0, token("native"));
+  expect(host.controller.status()).toEqual({ kind: "connected" });
+  host.startError = new Error("dial failed again");
+  const changed = host.trade(0, token("legacy"));
   await turn();
+  host.answers.push(token("native"));
+  await pass(30_000);
   const beforeRetry = host.events.length;
   host.startError = undefined;
   jest.advanceTimersByTime(1_999);
@@ -1090,7 +870,7 @@ test("failure waits grow and reset after a connection stands", async () => {
   expect(host.events).toHaveLength(beforeRetry);
   jest.advanceTimersByTime(1);
   await turn();
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  expect(host.controller.status()).toEqual({ kind: "connected" });
   await expect(changed.work).rejects.toThrow();
   await host.close();
 });

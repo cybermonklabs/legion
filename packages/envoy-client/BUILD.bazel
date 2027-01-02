@@ -14,7 +14,6 @@ _TEST_SUPPORT = glob(
     exclude = [
         "**/*.test.ts",
         "test/nats-wss.integration.ts",
-        "test/session-stall.ts",
     ],
 )
 
@@ -56,7 +55,6 @@ _RUNTIME_READS = {
     ":ci_report_fixtures": "src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts",
     "test/candidate-start.ts": "test/dispatch-stack-ready.test.ts",
     "test/ci-results-stack.ts": "test/dispatch-stack-ready.test.ts",
-    "test/fixtures/standalone-nkey.conf": "src/__tests__/standalone-nkey.test.ts",
     "test/gated-cli.ts": "test/gated-step.ts",
     ":kind_at_cut_recordings": "test/kind-at-cut/recordings.ts",
     "//scripts/e2e/lib:dispatch-log-line.ts": "test/ci-results-stack.ts",
@@ -95,7 +93,6 @@ _LONG = [
 ]
 
 _NATS_LIVE = [
-    "src/__tests__/gap-purge-nats.test.ts",
     "src/__tests__/nats-auth.test.ts",
     "src/__tests__/nats-outage.test.ts",
     "src/__tests__/session-reply-grant.test.ts",
@@ -104,8 +101,6 @@ _NATS_LIVE = [
 _STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
     "src/__tests__/dispatch-keyed-resend-live.test.ts",
     "src/__tests__/nats-stall.test.ts",
-    "src/__tests__/newer-subject-delivery.test.ts",
-    "src/__tests__/standalone-nkey.test.ts",
     "test/dispatch-stack-ready.test.ts",
 ]
 
@@ -158,11 +153,6 @@ _CONNECTION_TESTS = glob(
 ) + ["src/token-file-credential.test.ts"]
 
 _DELIVERY_TESTS = [
-    "src/__tests__/consumer-delivery-admission.test.ts",
-    "src/__tests__/consumer-delivery-follows.test.ts",
-    "src/__tests__/consumer-delivery-gap.test.ts",
-    "src/__tests__/consumer-delivery-retell.test.ts",
-    "src/__tests__/consumer-delivery.test.ts",
     "src/__tests__/delivery.test.ts",
 ]
 
@@ -549,7 +539,6 @@ bun_script_test(
         "bin/**/*.ts",
     ]) + [
         "test/nats-wss.integration.ts",
-        "test/session-stall.ts",
         "//packages/contracts:api_documents",
     ],
     tools = ["node"],
@@ -582,17 +571,6 @@ envoy_bun_test(
     env = _STALL_ENV,
     reads = _RUNTIME_READS,
     script = "test:stall:nats",
-)
-
-envoy_bun_test(
-    name = "bun_test_session_stall",
-    size = "small",
-    srcs = ["test/session-stall.ts"],
-    candidates = _TEST_SUPPORT,
-    data = _STALL_DATA,
-    env = _STALL_ENV,
-    reads = _RUNTIME_READS,
-    script = "test:stall:session",
 )
 
 [
@@ -696,33 +674,6 @@ bun_test(
         ("bun_test_ci_report_long_output", "src/__tests__/ci-report-long-output.live.test.ts", []),
     ]
 ]
-
-envoy_bun_test(
-    name = "bun_test_newer_subject_delivery",
-    size = "small",
-    srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
-    candidates = _TEST_SUPPORT,
-    data = _STALL_DATA,
-    env = _STALL_ENV,
-    reads = _RUNTIME_READS,
-    script = "test:newer-subject",
-)
-
-envoy_bun_test(
-    name = "bun_test_standalone_nkey",
-    size = "small",
-    srcs = ["src/__tests__/standalone-nkey.test.ts"],
-    bun_args = [
-        "--timeout",
-        "45000",
-        "src/__tests__/standalone-nkey.test.ts",
-    ],
-    candidates = _TEST_SUPPORT,
-    data = _STALL_DATA,
-    env = _STALL_ENV,
-    reads = _RUNTIME_READS,
-    script = None,
-)
 
 [
     envoy_bun_test(

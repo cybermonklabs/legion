@@ -54,7 +54,7 @@ const cardAttempts = (journal: ConfirmedJournal): unknown[] =>
   });
 
 async function queueMessage(host: RecordedTestHost, sequence: number, raw: string) {
-  const inbox = host.relay(sequence, raw);
+  const inbox = host.give(sequence, raw);
   await until(
     "the host to queue the message",
     rowProbe(() => host.queued(RECORDED_MESSAGE))
@@ -91,7 +91,7 @@ async function comesBack(
   order: readonly (1 | 2)[]
 ): Promise<void> {
   for (const attempt of order) {
-    const inbox = host.relay(attempt, mails[attempt], { delivered: 2 });
+    const inbox = host.give(attempt, mails[attempt], { givenAgain: true });
     await settlement(host, inbox);
     expect(host.settled(inbox)).toEqual(["done"]);
   }
@@ -117,7 +117,7 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
         await host.startTurn();
         await queueAnotherFirst(host);
         const first = await queueMessage(host, 1, mails[1]);
-        const retry = host.relay(2, mails[2]);
+        const retry = host.give(2, mails[2]);
         await giveCardAtStep(host);
         await settlement(host, retry);
         await host.endTurn();
@@ -158,14 +158,14 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
         const retried = holdRequest(dispatch, "/deliveries/2/");
         const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch });
         await queueBehindTurn(host, 1, mails[1]);
-        host.relay(2, mails[2]);
+        host.give(2, mails[2]);
         await until("the Retry to reach Dispatch", rowProbe(retried.isAsked));
         const kept = await dieAtTheLine(host);
 
         const later = new RecordedDispatch(dispatch);
         later.silent = true;
         const back = await bootRecordedHost(`${label}-back`, kept, { dispatch: later });
-        const unanswered = back.relay(order[0], mails[order[0]], { delivered: 2 });
+        const unanswered = back.give(order[0], mails[order[0]], { givenAgain: true });
         await settlement(back, unanswered);
         expect(back.settled(unanswered)).toEqual(["nak"]);
         expect(back.shownBesideWakes()).toEqual([]);
@@ -216,7 +216,7 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
         const retried = holdRequest(dispatch, "/deliveries/2/");
         const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch });
         await queueBehindTurn(host, 1, mails[1]);
-        host.relay(2, mails[2]);
+        host.give(2, mails[2]);
         await until("the Retry to reach Dispatch", rowProbe(retried.isAsked));
         const kept = await dieAtTheLine(host);
 
@@ -239,7 +239,7 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("line-recorded", journal, { dispatch });
       const first = await queueBehindTurn(host, 1, mails[1]);
-      host.relay(2, mails[2]);
+      host.give(2, mails[2]);
       await until("the Retry to reach Dispatch", rowProbe(retried.isAsked));
       await host.endTurn();
       await settlement(host, first);
@@ -259,7 +259,7 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
     const accept = holdRequest(unasked, "/deliveries/1/");
     const journal = new ConfirmedJournal();
     const host = await bootRecordedHost(label, journal, { dispatch: unasked });
-    host.relay(1, mails[1]);
+    host.give(1, mails[1]);
     await until("the message to reach Dispatch", rowProbe(accept.isAsked));
     const begun = journal.reopened("all");
     journal.leave();
@@ -344,7 +344,7 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
           },
         });
         const inboxes = ([1, 2] as const).map((attempt) =>
-          back.relay(attempt, mails[attempt], { delivered: 2 })
+          back.give(attempt, mails[attempt], { givenAgain: true })
         );
         await listed(inboxes[1] ?? "");
 
@@ -376,7 +376,7 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
         dispatch,
       });
       await queueBehindTurn(host, 1, mails[1]);
-      host.relay(2, mails[2]);
+      host.give(2, mails[2]);
       await until("the Retry to reach Dispatch", rowProbe(retried.isAsked));
       const kept = await dieAtTheLine(host);
 

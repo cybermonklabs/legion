@@ -62,6 +62,15 @@ export class StandInLibrary implements SessionMail {
     this.changes.push(...changes);
   }
 
+  followed(): ReadonlySet<string> {
+    const followed = new Set<string>();
+    for (const { kind, topic } of this.changes) {
+      if (kind === "follow") followed.add(topic);
+      else followed.delete(topic);
+    }
+    return followed;
+  }
+
   status() {
     return { nothingMissingAt: new Map<string, number>() };
   }

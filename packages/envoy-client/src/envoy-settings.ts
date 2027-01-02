@@ -32,6 +32,15 @@ const MAX_INTERVAL_MS = 2_147_483_647;
 
 export const SHUTDOWN_SETTLE_MS = 250;
 
+export const HEARTBEAT_RETRY_MIN_MS = 20_000;
+export const HEARTBEAT_RETRY_MAX_MS = 40_000;
+
+export function heartbeatRetryDelayMs(draw: () => number = Math.random): number {
+  return Math.round(
+    HEARTBEAT_RETRY_MIN_MS + draw() * (HEARTBEAT_RETRY_MAX_MS - HEARTBEAT_RETRY_MIN_MS)
+  );
+}
+
 function namedInterval(raw: string | undefined): number | undefined {
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
@@ -64,7 +73,7 @@ export interface NatsSeed {
   readonly source: string;
 }
 
-const NO_NATIVE_SERVER =
+export const NO_NATIVE_SERVER =
   "this session has no server for Envoy's native path (envoy.nativeNatsUrls, ENVOY_NATIVE_NATS_URL), the only path on which this version receives messages";
 const TOKEN_FROM_FILE =
   "this session's broker token comes from a file, and Envoy's native path takes only a token that the session trades itself";

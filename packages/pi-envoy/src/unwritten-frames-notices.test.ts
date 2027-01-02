@@ -37,15 +37,12 @@ function createHost(overrides: Partial<UnwrittenFramesHost> = {}): UnwrittenFram
     cardOf: () => undefined,
     matchTurn: () => undefined,
     written: async () => ({ kind: "passed-over" as const, shown: false, reason: "test" }),
-    tellStopped: async () => ({ kind: "passed-over" as const, shown: false, reason: "test" }),
-    tellUnreadStopped: async () => {},
     takesCardsBack: () => false,
     cardTag: () => undefined,
     withdraw: () => "gone",
     linesUnder: () => [],
     turnWithdrawn: () => {},
     handBackFailed: () => {},
-    tellStoppedFailed: () => {},
     handNoticeFailed: (error) => {
       failures.push(error);
     },

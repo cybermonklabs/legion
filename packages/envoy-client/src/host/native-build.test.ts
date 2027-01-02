@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { SESSION } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
-import { PATH_SERVERS, pathToken } from "../../test/native/path-token";
+import { NATIVE_SERVERS, pathToken } from "../../test/native/path-token";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { OtherPathError } from "../native/mail-path";
 import { signInOnDemand } from "./native-build";
@@ -15,7 +15,7 @@ test("a sign-in that loads on demand hears what its connection is for", async ()
     env: {},
     session: SESSION,
     tokens: { trade: async () => token, held: () => token, drop: () => undefined },
-    servers: PATH_SERVERS.native,
+    servers: NATIVE_SERVERS,
     connectionName: "host",
     warn: () => undefined,
     dial: async () => {

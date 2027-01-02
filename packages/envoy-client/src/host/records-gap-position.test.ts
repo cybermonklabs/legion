@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   type Binding,
   decodeHostRecord,
-  type HostRecord,
   hostRecord,
   projectRecords,
 } from "./records";

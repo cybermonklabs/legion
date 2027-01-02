@@ -124,6 +124,22 @@ test("a role's mail around a /clear shows once, and a session that keeps asking 
   expect(await shown(ELSEWHERE)).toEqual([0, 1, 1])
 })
 
+test("a session whose process starts again keeps its role, and the role's mail from between shows once", async () => {
+  const run = await startWithRoles()
+  const { envoy, machine, process, service, during, reach } = run
+  await takeRole(run)
+  await process.kill()
+  service.mail("between")
+  const next = await during(
+    "the next process to start",
+    startSession({ envoy, machine, client: recordingClient([]) }),
+  )
+  await reach("the next process to hold the role", () => next.process.session.role() === "held")
+  await reach("the next process to handle the role's mail", () => service.waiting() === 0)
+  expect(service.holder).toBe(SESSION)
+  expect(await machine.shown(wordsOf("between"))).toBe(1)
+})
+
 test("a role's message that comes before the session after a /clear is open shows in that session alone", async () => {
   const run = await startWithRoles()
   const { process, service, reach, pastMs } = run

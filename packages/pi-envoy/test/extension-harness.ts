@@ -14,11 +14,8 @@ import { Socket, type TcpSocketConnectOpts } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential";
-import type {
-  DeliveryLedgerHost,
-  DeliveryLedgerOptions,
-} from "@legion/envoy-client/delivery-ledger";
 import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
+import type { NativeBuild } from "@legion/envoy-client/host/native-build";
 import type { TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
@@ -26,6 +23,7 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdRefusedPort, type RefusedPort } from "@legion/test-fixtures/refused-port";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -46,6 +44,7 @@ import {
   stillOn,
 } from "./listener-stand-in";
 import { holdPlainTimers, letPlainTimersRun, plainIntervals } from "./plain-timers";
+import { StandInEnvoy } from "./stand-in-envoy";
 import {
   createStandInHost,
   type EventHandler,
@@ -90,22 +89,18 @@ mock.module("@legion/envoy-client/tmux-place", () => ({
     return tmuxPlaceState.reading(env, exec);
   },
 }));
-const realDeliveryLedger = await import("@legion/envoy-client/delivery-ledger");
-const realCreateDeliveryLedger = realDeliveryLedger.createDeliveryLedger;
-export const ledgerSeam: { beforeFailureNotice?: (addressed: string) => Promise<void> } = {};
-mock.module("@legion/envoy-client/delivery-ledger", () => ({
-  ...realDeliveryLedger,
-  createDeliveryLedger: (options: DeliveryLedgerOptions) => {
-    const host: DeliveryLedgerHost = {
-      ...options.host,
-      showFailureNotice: async (addressed, notice) => {
-        await ledgerSeam.beforeFailureNotice?.(addressed);
-        const outcome = await options.host.showFailureNotice(addressed, notice);
-        return outcome === "queued" ? "queued" : "shown";
-      },
-    };
-    return realCreateDeliveryLedger({ ...options, host });
-  },
+const nativeBuild = await import("@legion/envoy-client/host/native-build");
+const { releasedNative } = nativeBuild;
+export const rowEnvoy: { current: StandInEnvoy | undefined } = { current: undefined };
+mock.module("@legion/envoy-client/host/native-build", () => ({
+  ...nativeBuild,
+  releasedNative: {
+    removalRequestsAndReports: releasedNative.removalRequestsAndReports,
+    broker: (...asked: Parameters<NativeBuild["broker"]>) =>
+      (rowEnvoy.current?.nativePath ?? releasedNative).broker(...asked),
+    openSessionMail: (...asked: Parameters<NativeBuild["openSessionMail"]>) =>
+      (rowEnvoy.current?.nativePath ?? releasedNative).openSessionMail(...asked),
+  } satisfies NativeBuild,
 }));
 
 const originalAbortTimeout = AbortSignal.timeout;
@@ -199,7 +194,7 @@ function setUpRow(): void {
   resetEnvoyPluginInterfaceForTests();
   resetEnvoySessionsForTests();
   testAgentRoster().splice(0);
-  process.env.ENVOY_NATS_URL = "nats://nats-under-test:4222";
+  delete process.env.ENVOY_NATS_URL;
   process.env.ENVOY_URL = "http://envoy.test";
   globalThis.fetch = (async (input, init) =>
     responseWithRegistration(input, init, [])) as typeof fetch;
@@ -224,6 +219,19 @@ function setUpRow(): void {
   configDirectory = mkdtempSync(join(tmpdir(), "envoy-config-"));
   process.env.ENVOY_CONFIG_FILE = join(configDirectory, "envoy.json");
   writeFileSync(process.env.ENVOY_CONFIG_FILE, EMPTY_ENVOY_JSON);
+  nameNativePath();
+  rowEnvoy.current = new StandInEnvoy();
+}
+
+function nameNativePath(): void {
+  const tokenFile = join(configDirectory, "projected-token");
+  writeFileSync(tokenFile, `${fixtureSecret("machine")}\n`);
+  process.env.ENVOY_NATIVE_NATS_URL = "nats://native-under-test:4222";
+  process.env.NATS_AUTH = "broker";
+  process.env.AGENT_SECRETS_URL = "http://broker.test";
+  process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
+  process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = tokenFile;
+  process.env.ENVOY_TOKEN = fixtureSecret("envoy");
 }
 
 const rowStops = new Set<() => unknown>();
@@ -320,7 +328,7 @@ function resetFileState(): void {
   for (const name of rowSetVariables) delete process.env[name];
   resetNatsStandIn();
   hostBuiltins.length = 0;
-  ledgerSeam.beforeFailureNotice = undefined;
+  rowEnvoy.current = undefined;
 }
 
 async function tearDownRow(): Promise<void> {

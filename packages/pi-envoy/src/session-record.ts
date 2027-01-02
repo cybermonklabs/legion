@@ -1,9 +1,8 @@
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { wasNative } from "@legion/envoy-client/host/records-native";
 import type { OpenRecord } from "@legion/envoy-client/host/session-mail-host";
 import { stringField } from "@legion/pi-shared/read-once";
-import { createEntryRecords, type JournalManager } from "./host-records";
+import { createEntryRecords } from "./host-records";
 
 const readOnly = (): never => {
   throw new Error("the journal of an earlier session is only read");

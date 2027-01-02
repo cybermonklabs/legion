@@ -14,15 +14,13 @@ import {
   subagentMessage,
 } from "./ended-subagent-mail";
 
-const FRAME = { streamID: "stream-1", streamSeq: 7 };
-
 function messageOf(envelope: Parameters<typeof subagentMessage>[0]) {
   const rendered = renderInbound(
     JSON.stringify(envelope),
     "ses_parent",
     "notifications.agent.ses_parent"
   );
-  return subagentMessage(envelope, frameIdentity("ses_parent", rendered, FRAME));
+  return subagentMessage(envelope, frameIdentity("ses_parent", rendered));
 }
 
 function mail(texts: readonly string[], from = "ses_peer", title?: string): SubagentMessage[] {

@@ -28,7 +28,7 @@ for (const end of ["close", "/new"] as const) {
         )
       );
       const raw = sessionMail("line-before-close");
-      const inbox = host.relay(1, raw);
+      const inbox = host.give(1, raw);
       await until(
         "the completion to wait for its store",
         rowProbe(() => journal.waiting().some((row) => row.type === "custom"))
@@ -54,7 +54,7 @@ for (const end of ["close", "/new"] as const) {
         await host.switchTo(stored, "resume");
       }
       const shownBefore = resumed.shown("words line-before-close").length;
-      const again = resumed.relay(1, raw, { delivered: 2 });
+      const again = resumed.give(1, raw, { givenAgain: true });
       await until(
         "redelivery to find the saved conversation line",
         rowProbe(() => resumed.settled(again).length > 0)
@@ -127,7 +127,7 @@ test(
         Bun.deepMatch({ kind: "completion" }, record)
       )
     );
-    const inbox = host.relay(1, sessionMail("passing-refusal"));
+    const inbox = host.give(1, sessionMail("passing-refusal"));
     await until(
       "the refused save to be asked again",
       rowProbe(() => journal.refusals() >= 2 || host.settled(inbox).length > 0)

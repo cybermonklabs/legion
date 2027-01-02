@@ -1,8 +1,4 @@
-import { beforeEach } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import {
   bootRecordedHost,
@@ -11,29 +7,11 @@ import {
   RECORDED_MESSAGE,
   type RecordedHostOptions,
 } from "./confirmed-host";
-import { configDirectory, rowProbe, settle } from "./extension-harness";
-import { type RecordedTestHost, useRecordedRows } from "./recorded-rows";
+import { rowProbe, settle } from "./extension-harness";
+import type { RecordedTestHost } from "./recorded-rows";
 import { StandInEnvoy } from "./stand-in-envoy";
 
 export const NEXT_SESSION = "ses_next";
-
-export function useNativeRows(): void {
-  useRecordedRows();
-  useNativePath();
-}
-
-export function useNativePath(): void {
-  beforeEach(() => {
-    const tokenFile = join(configDirectory, "projected-token");
-    writeFileSync(tokenFile, `${fixtureSecret("machine")}\n`);
-    process.env.ENVOY_NATIVE_NATS_URL = "nats://native-under-test:4222";
-    process.env.NATS_AUTH = "broker";
-    process.env.AGENT_SECRETS_URL = "http://broker.test";
-    process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
-    process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = tokenFile;
-    process.env.ENVOY_TOKEN = fixtureSecret("envoy");
-  });
-}
 
 export async function start(
   label: string,

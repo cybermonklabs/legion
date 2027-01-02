@@ -11,19 +11,12 @@ import {
 } from "../test/confirmed-host";
 import { onPassClock, rowLogSink, rowProbe, settle, settleUntil } from "../test/extension-harness";
 import { inRow, natsState, pushNatsStatus } from "../test/listener-stand-in";
-import {
-  NEXT_SESSION,
-  queuedInATurn,
-  start,
-  startAgain,
-  told,
-  useNativeRows,
-} from "../test/native-rows";
-import { reached, recorded, settlement } from "../test/recorded-rows";
+import { NEXT_SESSION, queuedInATurn, start, startAgain, told } from "../test/native-rows";
+import { reached, recorded, settlement, useRecordedRows } from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
 import { withdrawnIn } from "../test/stored-records";
 
-useNativeRows();
+useRecordedRows();
 
 describe("the live view on the native path", () => {
   test(
@@ -35,7 +28,6 @@ describe("the live view on the native path", () => {
       expect(host.aborts()).toBe(1);
       await host.abortTurn();
       expect(host.stopAnswers().map(({ outcome }) => outcome)).toEqual(["stopped"]);
-      expect(natsState.published).toEqual([]);
     })
   );
 
@@ -321,80 +313,16 @@ describe("a person's message at a Stop on the native path", () => {
   );
 
   test(
-    "one that is taken back while the session moves to the relay stays away, and its person is told once",
-    inRow(async () => {
-      const { host, envoy, raw } = await queuedInATurn("stop-to-the-relay");
-      const journal = host.journal();
-      journal.hold((row) => withdrawnIn([row]).length > 0);
-      await host.pressStop();
-      const moved = envoy.moveToRelay();
-      await settle();
-      journal.release();
-      await moved;
-      await host.abortTurn();
-      await until(
-        "the registration at the listener",
-        rowProbe(() => host.registrations.length > 0)
-      );
-      const inbox = host.relay(1, raw);
-      await settlement(host, inbox);
-      await until("the person to be told", async () => {
-        await host.beat();
-        return host.dispatch.replies.length > 0;
-      });
-      await host.beat();
-      expect(host.settled(inbox)).toEqual(["done"]);
-      expect(reached(host)).toBe(0);
-      expect(told(host)).toEqual([[1, STOP_NOT_SAVED]]);
-    })
-  );
-
-  test(
-    "one that the run had taken as the session moved to the relay is taken back by a later Stop",
-    inRow(async () => {
-      const { host, envoy, raw } = await queuedInATurn("stop-after-the-move");
-      host.takeIntoRun(RECORDED_MESSAGE);
-      await envoy.moveToRelay();
-      await until(
-        "the registration at the listener",
-        rowProbe(() => host.registrations.length > 0)
-      );
-      const inbox = host.relay(1, raw);
-      await settle();
-      const withdrawn = await host.pressStop();
-      await host.abortTurn();
-      await until(
-        "the Stop's answer",
-        rowProbe(() => host.stopAnswers().length > 0)
-      );
-      await settlement(host, inbox);
-      expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
-      expect(recorded(host.journal())).toBe("withdrawn");
-      expect(host.settled(inbox)).toEqual(["done"]);
-      expect(reached(host)).toBe(0);
-      expect(told(host)).toEqual([]);
-    })
-  );
-
-  test.each(["the relay", "the native path"] as const)(
-    "one whose Retry the agent has had on %s is not named by a Stop, and its person is told",
-    async (path) =>
+    "one whose Retry the agent has had is not named by a Stop, and its person is told",
+    async () =>
       await inRow(async () => {
-        const { host, envoy, raw } = await queuedInATurn(`stop-retry-${path.length}`, {
+        const { host, envoy } = await queuedInATurn("stop-retry", {
           runEphemeralTurn: async () => ({ replyText: "the side answer" }),
         });
         const retry = personMail({ attempt: 2, mode: "btw" });
         host.dispatch.stores(retry);
         host.takeIntoRun(RECORDED_MESSAGE);
-        if (path === "the relay") {
-          await envoy.moveToRelay();
-          await until(
-            "the registration at the listener",
-            rowProbe(() => host.registrations.length > 0)
-          );
-          host.relay(1, raw);
-          host.relay(2, retry);
-        } else void envoy.library.give("m-2", retry);
+        void envoy.library.give("m-2", retry);
         await until(
           "the answer to the Retry",
           rowProbe(() => host.dispatch.replies.length > 0)
@@ -412,79 +340,6 @@ describe("a person's message at a Stop on the native path", () => {
           [1, STOP_WITHDREW],
         ]);
       })()
-  );
-
-  test(
-    "one that a later Stop takes back too late for its answer has its person told once",
-    inRow(async () => {
-      const { host, envoy, raw } = await queuedInATurn("stop-slow-after-the-move");
-      host.takeIntoRun(RECORDED_MESSAGE);
-      await envoy.moveToRelay();
-      await until(
-        "the registration at the listener",
-        rowProbe(() => host.registrations.length > 0)
-      );
-      const inbox = host.relay(1, raw);
-      await settle();
-      const journal = host.journal();
-      journal.hold((row) => withdrawnIn([row]).length > 0);
-      const withdrawn = await onPassClock(async (clock) => {
-        const named = await host.pressStop();
-        await host.abortTurn();
-        await clock.steppingUntil(
-          "the Stop's answer",
-          () => host.stopAnswers().length > 0,
-          30_000,
-          500
-        );
-        return named;
-      });
-      expect(withdrawn()).toEqual([]);
-      journal.release();
-      await settlement(host, inbox);
-      await until("the person to be told", async () => {
-        await host.beat();
-        return host.dispatch.replies.length > 0;
-      });
-      await host.beat();
-      expect(reached(host)).toBe(0);
-      expect(told(host)).toEqual([[1, STOP_NOT_SAVED]]);
-    })
-  );
-
-  test(
-    "one that is taken back while the session moves to the native path stays away, and its person is told once",
-    inRow(async () => {
-      const envoy = new StandInEnvoy("legacy");
-      const { host } = await start("stop-from-the-relay", envoy);
-      const raw = personMail();
-      await host.startTurn();
-      host.relay(1, raw);
-      await until(
-        "Oh My Pi to queue the message",
-        rowProbe(() => host.queued(RECORDED_MESSAGE))
-      );
-      const journal = host.journal();
-      journal.hold((row) => withdrawnIn([row]).length > 0);
-      await host.pressStop();
-      const moved = envoy.moveToNative();
-      await settle();
-      journal.release();
-      await moved;
-      await host.abortTurn();
-      await until(
-        "the session to open its mail",
-        rowProbe(() => envoy.libraries.length > 0)
-      );
-      await until("the person to be told", async () => {
-        await host.beat();
-        return host.dispatch.replies.length > 0;
-      });
-      await host.beat();
-      expect(await envoy.library.give("m-1", raw)).toBe("handled-before");
-      expect(reached(host)).toBe(0);
-      expect(told(host)).toEqual([[1, STOP_NOT_SAVED]]);
-    })
   );
 });
 

@@ -1,4 +1,3 @@
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type {
   RegisteredTool as HostRegisteredTool,
   SessionContext as HostSessionContext,
@@ -286,15 +285,6 @@ export function standInListenerFetch(
       typeof init?.body === "string" ? JSON.parse(init.body) : {};
     const routed = await route(pathname, body, input, init);
     if (routed !== undefined) return routed;
-    if (pathname === "/v1/interests/subscribe") {
-      return Response.json({
-        session_id: body.session_id,
-        machine_id: "test",
-        dir: body.dir,
-        topics: body.topics,
-        delivery: consumerDelivery(String(body.session_id)),
-      });
-    }
     if (pathname.startsWith("/v1/roles/")) {
       return Response.json({ error: "no holder" }, { status: 404 });
     }

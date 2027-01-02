@@ -1555,19 +1555,13 @@ WebSocket; see
 servers of Envoy's native path (`envoy.nativeNatsUrls`, `ENVOY_NATIVE_NATS_URL`). With
 `NATS_AUTH=broker` and no seed the NATS connection presents the session's own broker token, which
 a hub's NATS auth service admits to that session's subjects alone, and a `/clear` moves it to the
-new id's token before the new id's relay subject is subscribed. With `ENVOY_INBOUND=listener` (or
-`"inbound": "listener"`), a Claude Code or Codex session takes its inbound messages through the
-listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`, over HTTPS alone, with the session's
-own broker token, rather than over NATS, and a `/clear` or `/new` opens the socket again for the
-new id; it is refused beside a NATS server of either path, naming both settings, with a bearer for
-the listener, with no broker route, and for a process that names no session. With the setting, a
-listener at a plain http address of another machine turns Envoy off as a whole, its tools
-included, a NATS server named or not (the token would cross the network unencrypted; a conflict
-with a NATS server is named first; this machine's own listener may be plain http, and a session
-not set to `listener` keeps plain http). The
-socket carries no agent stream, so neither live view
-takes its control subject and the Agents page shows nothing of the session's turns, which the
-start notice says. The `open-asks` hook
+new id's token. Envoy's native path is the only one on which a Claude Code or Codex session of this
+plugin receives messages, so it receives none without a server of that path, without that broker
+token, or with a token for the old path. It then says why, and its Envoy tools still work.
+`ENVOY_INBOUND` (or `"inbound"`) takes `nats`, the default, and `off`, where Envoy's own program
+`envoy-agent` beside the agent receives the messages; any other value, `listener` too, turns
+receiving off. A Claude Code or Codex that Legion starts receives nothing through this plugin;
+`envoy-agent` brings its messages where it runs beside the agent. The `open-asks` hook
 hands the file on to the session's Bash as `ENVOY_CONFIG_FILE` beside `DISPATCH_HOST=claude`, and
 the `dispatch` command reads the file `ENVOY_CONFIG_FILE` names whenever `DISPATCH_HOST` is set
 (but for `dispatch login`, and for `dispatch proxy` without `DISPATCH_TOKEN_BROKER=1`); a

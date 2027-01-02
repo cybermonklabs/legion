@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type FollowPayload, hostRecord } from "./records";
-import { savedFollows, takeFollowsOfEnvoyAgent } from "./saved-follows";
+import { releasedOnResume, savedFollows, takeFollowsOfEnvoyAgent } from "./saved-follows";
 
 const KEPT = "notifications.team.kept";
 const LEFT = "notifications.team.left";
@@ -372,5 +372,34 @@ describe("the time of the agent's last ask for a topic", () => {
       undefined,
       undefined,
     ]);
+  });
+});
+
+describe("what a resume takes off the session's list", () => {
+  const ISSUE = "notifications.dispatch.issue.DSP-1.>";
+  const ROLE = "notifications.role.reviewer";
+
+  test("is named once in its full form, whichever spelling the unfollow was saved in", () => {
+    const short = "team.deploys";
+    const full = "notifications.team.deploys";
+    const state = { topics: [INBOX], unfollowed: [short] };
+    expect(releasedOnResume([short, full], state)).toEqual([full]);
+    expect(releasedOnResume([short, full], state, [short])).toEqual([]);
+  });
+
+  test("is only a topic whose saved unfollow is later than its last follow", () => {
+    const unfollowed = "notifications.dispatch.issue.DSP-2";
+    const followedAgain = "notifications.dispatch.issue.DSP-3";
+    const notSaved = "notifications.dispatch.issue.DSP-4";
+    const derived = "notifications.dispatch.issue.DSP-1";
+    const elsewhere = "notifications.team.other";
+    const entry = [INBOX, ISSUE, unfollowed, followedAgain, notSaved, derived, elsewhere, ROLE];
+    const state = {
+      topics: [INBOX, ISSUE],
+      unfollowed: [unfollowed, followedAgain, ISSUE, INBOX, ROLE],
+    };
+    expect(releasedOnResume(entry, state, [followedAgain])).toEqual([unfollowed]);
+    expect(releasedOnResume(entry, { topics: [INBOX] })).toEqual([]);
+    expect(releasedOnResume(entry, undefined)).toEqual([]);
   });
 });

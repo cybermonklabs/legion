@@ -38,26 +38,16 @@ default port is 443. WSS and TCP addresses cannot be mixed in one server list. W
 the configured addresses, not server-advertised addresses, so a private load balancer remains the
 route after a hub restart.
 
-Each of a session's two paths to Envoy has servers of its own, since a NATS client may use any server of its list.
-`envoy.natsUrls` in `envoy.json`, or `ENVOY_NATS_URL`, names those of the relay.
-`envoy.nativeNatsUrls`, or `ENVOY_NATIVE_NATS_URL`, names those of the native path, in the same form.
-Where one set of servers carries both paths, name it in both settings.
-A session without a server for the native path asks only for the relay, and never dials the relay's servers for the native path.
+`envoy.nativeNatsUrls` in `envoy.json`, or `ENVOY_NATIVE_NATS_URL`, names the servers on which a session receives its messages.
+A session never dials the servers of `envoy.natsUrls` or `ENVOY_NATS_URL` for them.
+A session without a server for the native path receives no messages and says so; sending and the lookups still work.
 Where the file alone asks for the broker's token (`natsAuth`), that token goes only to the servers that the file names.
-If `ENVOY_NATIVE_NATS_URL` names others, the session leaves that list out, says so in its start notice and stays on the relay.
-If `ENVOY_NATS_URL` names others, the session takes no inbound messages.
+If `ENVOY_NATIVE_NATS_URL` names others, the session receives no messages and says so.
 
-This package's two stall files run from this directory
-through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
-(`src/__tests__/nats-stall.test.ts`) and `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`
-(`test/session-stall.ts`, whose name `bun test` does not discover).
-The newer-subject delivery rows and the live held-frame and written-frame repeat rows
-(`src/__tests__/newer-subject-delivery.test.ts`) run through
-`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`.
-In Bazel, run
-`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall`, or
-`:bun_test_newer_subject_delivery` without setting that variable. Each target sets it
-and starts the toolchain it declares. `:bun_test_nats_auth` also starts a declared
+This package's stall file, `src/__tests__/nats-stall.test.ts`, runs from this directory through
+`LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`.
+In Bazel, run `//packages/envoy-client:bun_test_nats_stall` without setting that variable.
+The target sets it and starts the toolchain it declares. `:bun_test_nats_auth` also starts a declared
 NATS binary for the session authentication and reply grant tests.
 
 The local client tests run in separate small Bazel targets: `:bun_test_connections` covers broker,
@@ -89,13 +79,6 @@ go build -o <dir>/agent-secrets ./cmd/cipher
 
 The Bazel targets start their own `//packages/envoy:envoy_stack_binaries` runfile.
 They do not inherit a path from the CI job or build binaries during the test.
-
-## The listener's relay socket
-
-A session whose settings say `ENVOY_INBOUND=listener` takes its inbound messages through the
-listener's relay socket rather than NATS, so an agent on a machine outside the deployment's network
-reaches Envoy over HTTPS alone.
-The socket carries neither the connection probe nor the agent stream, so a host opens no live view over it, and the start notice says so.
 
 ## Messages through Envoy's program
 

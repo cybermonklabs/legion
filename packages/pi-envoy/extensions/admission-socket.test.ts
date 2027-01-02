@@ -22,7 +22,7 @@ import {
   natsState,
   pushNatsStatus,
 } from "../test/listener-stand-in";
-import { start, useNativePath } from "../test/native-rows";
+import { start } from "../test/native-rows";
 import { holdRequest, settlement } from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
 
@@ -696,8 +696,6 @@ test(
 );
 
 describe("on Envoy's native path", () => {
-  useNativePath();
-
   const startAdmitted = (label: string) =>
     start(`admission-${label}`, new StandInEnvoy(), { pendingWork: idleWork });
   const isAttached = async (socket: string): Promise<boolean> =>
@@ -789,7 +787,7 @@ describe("on Envoy's native path", () => {
       await envoy.moveToRelay();
       expect(await settled("the word at the move", word)).toBe("not-now");
       await until("the relay's mailbox to be attached", () => isAttached(socket));
-      const inbox = host.relay(1, raw);
+      const inbox = host.give(1, raw);
       await settle();
       expect(host.replies(inbox)).toEqual([]);
       expect((await request(socket, "status")).turn_running).toBe(false);

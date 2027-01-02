@@ -11,7 +11,7 @@ import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, type NatsConnection } from "@nats-io/nats-core";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
-import { NATIVE_CAPABLE, PATH_SERVERS } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, NATIVE_SERVERS } from "../../test/native/path-token";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { brokerCredential, heldTokenFor } from "../broker-credential";
 import { messageFor } from "../errors";
@@ -545,7 +545,7 @@ async function pathHost(tokens?: NatsTokenFunctions) {
   const controller = createTransportPath({
     context: {},
     capabilities: NATIVE_CAPABLE,
-    servers: PATH_SERVERS,
+    servers: NATIVE_SERVERS,
     firstConnectionStands: true,
     deliveryModes: { kind: "known", takes: [] },
     broker: {
