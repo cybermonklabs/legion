@@ -395,7 +395,8 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 			}
 			return
 		}
-		data, by = opened, opener
+		data, by = opened, a.keys[0]
+		_ = opener
 	}
 	claims, err := jwt.DecodeAuthorizationRequestClaims(string(data))
 	if err != nil {
@@ -415,12 +416,6 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
 	}
 	kind := credentialKind(req)
-	if serverXKey != "" && slices.ContainsFunc(a.keys, func(own loginKeys) bool { return own.user == claims.ConnectOptions.Nkey }) {
-		refused := refuse(labelOwnKey, "the hub does not know this key of the auth service")
-		a.send(msg, req, nil, refused, by, serverXKey)
-		a.deps.Metrics.record(kind, refused, a.clock.Now().Sub(received.at))
-		return
-	}
 	var decision Decision
 	var refused *Refusal
 	switch {
