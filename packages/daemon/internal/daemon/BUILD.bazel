@@ -122,6 +122,7 @@ go_library(
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
         "//packages/envoy/pgdsn",
+        "//packages/envoy/publish",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
         "//packages/envoy/subjectforms",

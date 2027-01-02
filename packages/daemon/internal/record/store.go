@@ -687,6 +687,8 @@ var lifecycleKindInList = builtSQL(func() string {
 
 var stateKindNames = kindNames(laneKinds[LaneState])
 
+var noncedKindNames = kindNames(slices.Concat(laneKinds[LaneState], laneKinds[LaneWorker]))
+
 var dueRowsWhere builtSQL = ` where outbox.project = $6
 		and (cardinality($7::text[]) = 0 or outbox.kind = any($7::text[]))
 		and ` + outboxClaimable
@@ -703,7 +705,8 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 
 // claimRowSQL takes the row's lease. It writes no first attempt: a claim asks no one, and the first
 // publish of the row writes that (StampFirstAttempt).
-var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8
+var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8,
+		publish_nonce = case when outbox.kind = any($9::text[]) then coalesce(outbox.publish_nonce, $10) end
 		where outbox.id = $6 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 

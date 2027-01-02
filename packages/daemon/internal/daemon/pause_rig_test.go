@@ -421,18 +421,6 @@ func (e *pauseEnvoy) publishedTo(token claim.Token) []pauseEnvoyPublish {
 	return to
 }
 
-func (e *pauseEnvoy) acceptedOn(topic string) []listenerPublish {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var accepted []listenerPublish
-	for _, sent := range e.sent {
-		if sent.Topic == topic {
-			accepted = append(accepted, sent.listenerPublish)
-		}
-	}
-	return accepted
-}
-
 type pauseDaemonRig struct {
 	t       *testing.T
 	ctx     context.Context

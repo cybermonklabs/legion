@@ -136,9 +136,9 @@ func TestDirectUpgradePreservesThePendingQuietTreeNotice(t *testing.T) {
 		admissionTimerNoticesDroppedVersion, quietTreeNoticeRecoveryVersion); !reflect.DeepEqual(got, []string{"1"}) {
 		t.Errorf("the preserving upgrade recorded retirement and recovery in %v transactions, want one", got)
 	}
-	// The upgrade also adds the outbox's first-attempt column, null on every row it finds; the notice
-	// is otherwise the row the older release wrote.
-	wantNotice := rowsAsText(t, store, `select ($1::jsonb || '{"first_attempt_at": null}'::jsonb)::text`, originalNotice[0])
+	// The upgrade also adds the outbox's first-attempt and publish-nonce columns, null on every row it
+	// finds; the notice is otherwise the row the older release wrote.
+	wantNotice := rowsAsText(t, store, `select ($1::jsonb || '{"first_attempt_at": null, "publish_nonce": null}'::jsonb)::text`, originalNotice[0])
 	if got := notice(); !reflect.DeepEqual(got, wantNotice) {
 		t.Errorf("pending quiet-tree outbox row after the direct upgrade = %v, want %v", got, wantNotice)
 	}

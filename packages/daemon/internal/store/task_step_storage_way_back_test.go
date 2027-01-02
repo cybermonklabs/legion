@@ -260,11 +260,11 @@ func TestTaskCutoverRecapturesOtherProjectBeforeRepack(t *testing.T) {
 	if got := rowsAsText(t, st, title); !slices.Equal(got, []string{"Before retry"}) {
 		t.Fatalf("second project kept the stale capture: %v", got)
 	}
-	// The capture holds each row as the cutover read it. The outbox's first-attempt column comes in a
-	// later migration, so the row as it stands now is compared without it.
+	// The capture holds each row as the cutover read it. The outbox's first-attempt and publish-nonce
+	// columns come in later migrations, so the row as it stands now is compared without them.
 	if got := rowsAsText(t, st, `select i.legacy->'runs'->0->'declared_wait'->>'id' from task_workflow_imports i
 		join outbox o on o.issue = i.issue and o.kind = 'supervise' and o.first_reading is null and o.task_check_failure is null
-		where i.issue = 'OTHER-1' and i.legacy->'outbox' @> jsonb_build_array(to_jsonb(o) - array['first_reading', 'task_check_failure', 'first_attempt_at'])`); !slices.Equal(got, []string{"new-wait"}) {
+		where i.issue = 'OTHER-1' and i.legacy->'outbox' @> jsonb_build_array(to_jsonb(o) - array['first_reading', 'task_check_failure', 'first_attempt_at', 'publish_nonce'])`); !slices.Equal(got, []string{"new-wait"}) {
 		t.Fatalf("the final capture did not include the other writer's wait and exact owed start: %v", got)
 	}
 }
