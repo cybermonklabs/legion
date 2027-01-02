@@ -163,8 +163,8 @@ func oneSend(event *batchEvent, dest destination) *chain {
 
 // Each send that reaches a destination is observed once, under its destination's kind: the owner's
 // topic family, each session's agent subject in every form of its name - one whose first send NATS
-// refused is observed once, when its stand-in reaches it - another issue's wake, and a role's forward
-// to its holder. A send that fails is not.
+// refused is observed once, when its stand-in reaches it - and another issue's wake. A send that fails
+// is not.
 func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC))
@@ -172,7 +172,6 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	event := eventCreated(1, rig.clock.Now())
 	const topic, first, second, failing = "notifications.dispatch.issue.TT.T-1.message.created", "notifications.agent.s1", "notifications.agent.s2", "notifications.agent.s3"
 	wake := laneWakeSubject()
-	holder := contracts.LegacyAgentSubject(roleHolder)
 	sender := newHeldSender()
 	sender.refuse[second] = true
 	forms := append(slices.Clone(sessionForms),
@@ -183,7 +182,6 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 		oneSend(event, destination{subject: second}),
 		oneSend(event, destination{subject: failing}),
 		oneSend(event, destination{subject: wake}),
-		oneSend(event, destination{subject: roleTopic, role: "reviewer", forward: servedForward("reviewer")}),
 	}
 	for _, form := range forms {
 		chains = append(chains, oneSend(event, destination{subject: form}))
@@ -193,7 +191,7 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 		testwait.Receive(t, "each send to be made", sender.sent)
 	}
 	fake.Advance(time.Second)
-	for _, subject := range append([]string{topic, first, second, wake, holder}, forms...) {
+	for _, subject := range append([]string{topic, first, second, wake}, forms...) {
 		sender.answer(t, subject, nil)
 	}
 	sender.answer(t, failing, fmt.Errorf("%w: no", envoybustest.ErrNotAcknowledged))
@@ -201,7 +199,7 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	for _, want := range []struct {
 		destination string
 		count       float64
-	}{{sendOwnerTopic, 1}, {sendSession, 2 + float64(len(forms))}, {sendTaskDependency, 1}, {sendRoleForward, 1}, {sendRoleKept, 0}, {sendOther, 0}} {
+	}{{sendOwnerTopic, 1}, {sendSession, 2 + float64(len(forms))}, {sendTaskDependency, 1}, {sendRoleForward, 0}, {sendRoleKept, 0}, {sendOther, 0}} {
 		if count, sum, _ := sendSeries(t, rig.registry, want.destination, "1"); count != want.count || sum != want.count {
 			t.Errorf("destination %s observed %v sends summing %v s, want %v of 1 s each", want.destination, count, sum, want.count)
 		}

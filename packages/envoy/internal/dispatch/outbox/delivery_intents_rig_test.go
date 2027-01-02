@@ -887,13 +887,17 @@ func (l *standInListener) sendToRole(ctx context.Context, request rolesend.Reque
 		return rolesend.Answer{Outcome: rolesend.Unavailable}
 	case holder == "" && request.ConnectedOnly:
 		return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.SessionStopped}
-	case holder == "" || answer == answersModeRefused:
+	case holder == "":
 		taken.answered = sendKeptPrefix + request.Role
 		record(taken)
 		return rolesend.Answer{Outcome: rolesend.Stored, EventID: envelope}
 	}
 	taken.session = holder
 	switch answer {
+	case answersModeRefused:
+		taken.answered = sendModeRefused
+		record(taken)
+		return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.ForbiddenMode}
 	case answersOutage:
 		taken.answered = sendOutage
 		record(taken)
