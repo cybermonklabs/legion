@@ -95,8 +95,6 @@ def tracked_paths():
         print(f"{tracked}: {len(paths)} paths, sha256 {hashlib.sha256(text).hexdigest()}", file=sys.stderr)
         if not paths:
             raise AssertionError(f"no file listed in {tracked}: the packages repository found no git checkout")
-        # The list answers for the files the test reads from its checkout, so it must hold them all: each
-        # file under .github and the root package.json and BUILD.bazel.
         read = [path.relative_to(ROOT).as_posix() for path in (ROOT / ".github").rglob("*")
                 if path.is_file() and "__pycache__" not in path.parts]
         read += [name for name in ("package.json", "BUILD.bazel") if (ROOT / name).is_file()]
@@ -279,12 +277,8 @@ def pull_request_paths(test):
     return patterns
 
 
-# The build-input test runs the steps that build and check the CLI packages: each step of the build and
-# ship_check jobs of release-legion-cli.yaml and of the local actions they use (ActionsRun).
 CLI_WORKFLOW = ".github/workflows/release-legion-cli.yaml"
 CLI_JOBS = ("build", "ship_check")
-# The files those steps open that no CLI release is built from, each with the reason: a change to one
-# releases nothing. The test fails when no step opens one of them any more.
 NOT_RELEASE_INPUTS = {
     ".github/scripts/release-push.sh": "the no-credential tripwire, which reads no build input and writes no file",
     ".github/scripts/ci-tools.sh": "setup-bun's digest check of the Bun that .bun-version pins, which installs "
@@ -292,9 +286,6 @@ NOT_RELEASE_INPUTS = {
     ".github/ci-tools.yaml": "the digest row that script checks the Bun that .bun-version pins against: the Bun is "
                              "the same whatever this file says",
 }
-# The actions those steps use that the test has no copy of, by their pinned reference: the with: keys whose
-# values name files of the checkout that the action reads, and its other with: keys. ActionsRun.unrun stands
-# in for each; any other action, or another key, fails the run.
 UNRUN_ACTIONS = {
     "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1": ((), ("persist-credentials",)),
     "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5": (("go-version-file", "cache-dependency-path"),
@@ -303,22 +294,14 @@ UNRUN_ACTIONS = {
     "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9": ((), ("name", "path", "if-no-files-found")),
     "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333": ((), ("name", "path")),
 }
-# The value of each expression in those steps that no step's output gives: a release run on main, of the
-# version the stand-in go stamps into the program it builds.
 DECLARED_EXPRESSIONS = {"inputs.version || '0.0.0-ci'": "1.2.3", "github.ref != 'refs/heads/main'": "false"}
-# The one step condition the jobs hold: the run lists a binary (the test's list names one).
 LISTED_CONDITION = "steps.config.outputs.targets != '[]'"
-# The programs a setup step puts on PATH. Until one does, each name refuses to run.
 SETUP_PROGRAMS = ("go", "gofmt", "bun", "bunx", "legion-cli-release")
 
 TRACE_CONTROL_STEP = "the trace's control step"
 TRACE_CONTROL = {"package.json": "cat package.json >/dev/null 2>&1 || true", "bun.lock": "[ -f bun.lock ] || true"}
 STRACE_EVENTS = "trace=%file,fchdir,clone,clone3,fork,vfork"
 
-# The stand-in for go that actions/setup-go puts on PATH: it logs each call and answers the calls the steps
-# and the release tool make. `go -C tools build` of the release tool gives the Bazel-built tool; a `go build`
-# of a listed program gives a program that prints its name and the version stamped with -X; `go -C <module>
-# build` of go-licenses needs the module's go.mod and go.sum and gives a program that exits 0.
 STAND_IN_GO = """
 import os, pathlib, shutil, sys
 arguments = sys.argv[1:]
@@ -698,8 +681,6 @@ class ActionsRun:
 
 class ReleasePathsTest(unittest.TestCase):
     def test_covered_reads_paths_as_git_does(self):
-        # release-bump.sh hands a family's paths to `git log --`, so covered() must answer as git does:
-        # for every family's lists, and for an exact file excluded.
         lists = [entries for family in FAMILIES.values() if isinstance(family, dict)
                  for key in ("paths", "patch_paths") if (entries := family.get(key))]
         lists.append(["tools/", ":(exclude)tools/go.mod"])
@@ -758,8 +739,6 @@ class ReleasePathsTest(unittest.TestCase):
         self.assertEqual(missed_by_git(sources, FAMILIES["legion_cli"]["paths"]), [])
 
     def test_cli_npm_packages_are_the_ones_the_release_builds(self):
-        # The names come from legion-cli-release build itself, over the listed targets, with a stand-in
-        # go; the release planner and the publisher read the names from release-version-args.json.
         producer = runfile("LEGION_CLI_RELEASE_TEST_BINARY", "legion-cli-release")
         fake_go = runfile("LEGION_CLI_GO_TEST_BINARY", None)
         targets = json.loads((SCRIPTS.parent / "legion-cli.json").read_text())["targets"]
@@ -781,10 +760,6 @@ class ReleasePathsTest(unittest.TestCase):
         self.assertCountEqual(FAMILIES["legion_cli"]["npm"], built)
 
     def test_cli_pull_requests_check_every_release_path(self):
-        # GitHub starts the workflow for a pull request event of a listed type that changes a file an
-        # on.pull_request.paths pattern matches. Each file that either legion_cli list covers, and each
-        # source file of the release tool and of the CLI programs, is checked against the trigger as the
-        # file it is, whatever way the lists spell its directory.
         patterns = pull_request_paths(self)
         lists = [FAMILIES["legion_cli"][key] for key in ("paths", "patch_paths")]
         release = sorted(path for path in tracked_paths() if any(covered(path, entries) for entries in lists))
@@ -831,10 +806,6 @@ class ReleasePathsTest(unittest.TestCase):
                     print(f"legion_cli {key}: {strace} traced {run.count} steps, {len(run.traced)} names", file=sys.stderr)
 
     def test_no_exclude_cancels_a_path_its_list_names(self):
-        # release-bump.sh hands each list to `git log --`, so git answers, over a scratch index, whether a
-        # file that each named entry stands for survives the whole list, the exclusions included, in every
-        # spelling git reads (exact, a wildcard, a parent directory, :! and :^, magic words): the named file
-        # itself, or a file directly in a named directory (a tracked directory, or an entry ending in /).
         directories = tracked_directories()
         lists = {(family, key): entry.get(key, []) for family, entry in FAMILIES.items() if isinstance(entry, dict)
                  for key in ("paths", "patch_paths")}

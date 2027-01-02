@@ -56,9 +56,6 @@ class Scanner:
         self.started = False
         self.at_word_start = True
         self.redirect_target = False
-        # The open `$(`, `<(`, `(`, compound assignments and backticks, innermost last, each with
-        # the quote it interrupted: inside, an unquoted command of its own starts (an assignment's
-        # elements are no command's words); at the close, the string resumes.
         self.open_subs: list[tuple[str, str | None]] = []
 
     def in_array(self) -> bool:

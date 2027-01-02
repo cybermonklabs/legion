@@ -151,7 +151,6 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         workflow, selected = world.source_sha, world.base_sha
         jobs = ("image_source", "daemon_rollback", "worker_image_test", "envoy_image_test", "merge_window_docker",
                 "intake_receiver_docker", "nats_hub_build", "postgres_fixture_test", "loadtest_image_build", "dist_build")
-        # The envoy, merge window, intake receiver and loadtest images build one archive for each architecture.
         required = {"worker-oci", *both_arches("envoy-image-oci"), *both_arches("merge-window-image-oci"),
                     *both_arches("intake-receiver-image-oci"), "nats-hub-oci"}
         optional = {
@@ -201,11 +200,9 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 for row in images:
                     self.assertEqual(row[2:4], (selected, selected))
                     self.assertIn(f"LEGION_COMMIT={selected}", row)
-                # intake_receiver_docker and loadtest_image_build run once for each architecture.
                 judges = [("judge", "intake", workflow), ("judge", "receiver", f"legion-intake-receiver:{selected}")]
                 loadtest = [] if missing else [("judge", "loadtest", workflow, "legion-loadtest:smoke")]
                 self.assertEqual(run.ledger("judge"), judges * 2 + loadtest * 2)
-                # In each leg the receiver's smoke image comes before both judges, and its export after them.
                 receiver = ["judge" if row in judges else "image" for row in rows
                             if row in judges or row in images and row[1] == "intake_receiver_docker"]
                 self.assertEqual(receiver, ["image", "judge", "judge", "image"] * 2)

@@ -37,23 +37,14 @@ FAMILIES = {
     "envoy_infra": ("envoy-infra-v", "66.7.8", "65.6.7", False, False),
 }
 CLI_FAMILY = ("legion-cli-v", "88.9.10", "87.8.9", True, True)
-# The checked-in list: each simulated checkout holds it, with only `binaries` set for the case.
 CLI_LIST = SCRIPTS.parent / "legion-cli.json"
 CLI_TARGETS = json.loads(CLI_LIST.read_text())["targets"]
-# The host programs a simulated step finds on PATH after the seed's fakes and the directories the
-# job's own steps add: the shell and the general tools that the workflows, the production scripts
-# and the fakes call. No tool that a release job installs (Bun, changie, Pulumi, the Legion CLI
-# release tool) is one of them, so a job has such a tool only where one of its own steps puts it
-# on PATH, whatever the test host holds.
 HOST_TOOLS = (
     "awk", "base64", "basename", "bash", "cat", "chmod", "cmp", "comm", "cp", "cut", "date", "diff", "dirname",
     "env", "expr", "find", "git", "grep", "gzip", "head", "id", "jq", "ln", "ls", "mkdir", "mktemp", "mv", "od",
     "paste", "python3", "readlink", "realpath", "rm", "rmdir", "sed", "seq", "sh", "sha256sum", "sleep", "sort",
     "stat", "tail", "tar", "tee", "touch", "tr", "uname", "uniq", "wc", "xargs",
 )
-# The answers the fakes give where a production script asks a program the simulation does not run:
-# the daemon API contract scripts/daemon-contract.sh prints, and the Bun version in the checkout's
-# .bun-version, which the fake oven-sh/setup-bun installs.
 DAEMON_CONTRACT = 7
 BUN_VERSION = "1.2.3"
 CLI_PUBLISHED_SUMS = "".join(f"{'a' * 64}  legion-cli-{target.replace('/', '-')}.tar.gz\n" for target in CLI_TARGETS)
@@ -97,78 +88,47 @@ def _integer(low, high):
     return lambda value, ctx: isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
 
 
-# The `with:` inputs of each action a step may use, other than a local composite action, whose own
-# action.yml declares its inputs and whose steps the simulator runs (WorkflowRun.run_composite). An
-# input maps to None when the action's model below (WorkflowRun.run_step) reads it, or to a check of
-# the one value (or form) the simulator accepts for an input whose effect lies outside one simulated
-# run. A step that gives an action an input outside its set, or a value its check refuses, or that
-# uses an action outside this table, fails the run and names itself: the simulator does not know
-# what that input or action does.
 ACTION_INPUTS = {
     "actions/checkout": dict.fromkeys(
         ("ref", "path", "fetch-depth", "filter", "persist-credentials", "sparse-checkout", "sparse-checkout-cone-mode")),
     "actions/upload-artifact": {
         "name": None, "path": None,
-        # The model fails the run on an upload with no file, as "error" does.
         "if-no-files-found": _exactly("error"),
-        # How long GitHub keeps the artifact and how hard it compresses it: no job of one run sees either.
         "retention-days": _integer(1, 90), "compression-level": _integer(0, 9),
     },
-    # Artifacts of this run only, by name or pattern: `run-id`, `github-token` and `repository` would
-    # read another run's or repository's artifacts, which the simulator does not hold.
     "actions/download-artifact": dict.fromkeys(("name", "pattern", "path", "merge-multiple")),
     "actions/attest-build-provenance": dict.fromkeys(("subject-name", "subject-digest", "subject-path")),
     "actions/setup-go": {
         "go-version-file": None, "go-version": None,
-        # A module and build cache lives between runs, and the files that key it are read by nothing
-        # one run does. No token and Go's own download site.
         "cache": _exactly(False, "false", True, "true"), "cache-dependency-path": lambda value, ctx: isinstance(value, str),
         "token": _exactly(""), "go-download-base-url": _exactly("https://go.dev/dl"),
     },
-    # Bun at the version the named file pins, installed in ~/.bun/bin; whether it comes from the
-    # Actions cache lives between runs.
     "oven-sh/setup-bun": {"bun-version-file": None, "no-cache": _exactly(False, True, "false", "true")},
     "docker/build-push-action": {
         **dict.fromkeys(("context", "file", "build-args", "labels", "tags", "build-contexts", "load", "outputs", "target")),
-        # One Linux platform per build, and provenance the registry stores beside the image, not in it.
         "platforms": _exactly("linux/amd64", "linux/arm64"), "provenance": _exactly(False, "false", "mode=min"),
     },
-    # Builds run on the builder the runner starts; keeping it (cleanup false) and its driver options
-    # change no byte the simulated build writes, and no later step reads the builder.
     "docker/setup-buildx-action": {
         "cleanup": _exactly(False, "false"),
         "driver-opts": lambda value, ctx: all(re.fullmatch(r"[a-z-]+=\S+", line) for line in value.splitlines()),
     },
-    # The job's own token for ghcr.io. No simulated push authenticates, so no later step reads the login.
     "docker/login-action": {
         "registry": _exactly("ghcr.io"),
         "username": lambda value, ctx: value == ctx["github"]["actor"],
         "password": lambda value, ctx: value == ctx["github"]["token"],
     },
-    # Node for npm, and an .npmrc for the registry the simulated npm stands for. The npm fakes read neither.
     "actions/setup-node": {
         "node-version": lambda value, ctx: re.fullmatch(r"[1-9][0-9]*", str(value)) is not None,
         "package-manager-cache": _exactly(False, "false"), "registry-url": _exactly("https://registry.npmjs.org"),
     },
-    # A local composite action the simulator models and does not run: its steps build with Bazel over
-    # the real sources. check_worker_notice_recipes and check_worker_notice_bazel run them.
     "./.github/actions/worker-notice-sources": {
         "source-directory": None,
-        # The repository cache lives between runs.
         "save-repository-cache": _exactly(False, "false"),
     },
 }
-# Local composite actions the simulator runs as no step at all. Each stays a stub only because a
-# real check runs it on every pull request that changes it: the named workflow fails when it breaks.
-# Every other local composite action, outside ACTION_INPUTS, runs its own steps.
 LOCAL_STUBS = {
     "./.github/actions/setup-bazel": ({"restore-repository-cache": _exactly(False, "false")}, "ci.yaml (every pull request)"),
 }
-# The run steps the simulator does not run, by (workflow, job, step), each with the first 16 hex
-# digits of the sha256 of its exact `run:` text, the effect the simulation assumes in its place and
-# why it cannot run. Each returns success and no output, and writes nothing: no later step reads
-# what it would write, and no test compares it. A step whose text changed fails the run until its
-# row is re-checked; every other run step runs.
 _GO_MODULE = "it compiles and runs the real Go module with the real toolchain; the simulated checkout holds neither"
 UNRUNNABLE = {
     **{("aws-provider.yaml", job, "Free disk space"): (
@@ -1104,9 +1064,6 @@ class ReleaseFixtures:
         dist_archive = self.seed / "repo/bazel/images/legion-dist/archive.sh"
         dist_archive.parent.mkdir(parents=True)
         (self.seed / "repo/scripts").mkdir()
-        # The fakes: scripts of the checkout a simulated step calls, programs every step finds on
-        # PATH, and programs a step finds only where an earlier step of its job installs them (Bun
-        # through oven-sh/setup-bun, the release tool through its `go build`).
         for path in [scripts / f"release-{name}.sh" for name in (
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "codex-envoy-version", "claude-envoy-check-packed",
             "codex-envoy-check-packed", "build-agent-secrets", "build-envoy-follow", "build-envoy-infra", "smoke-envoy-infra", "publish-index",
@@ -1138,7 +1095,6 @@ class ReleaseFixtures:
         (provider.parent / "go.mod").touch()
         (self.seed / "repo/go.work").touch()
         (self.seed / "repo/.omp-pin").write_text("omp@1.2.3\n")
-        # Each plugin's committed manifest holds no release version: the job's version step writes it.
         for path, package in (
             ("packages/pi-envoy", "pi-envoy"), ("packages/pi-legion", "pi-legion"), ("plugins/pi-dispatch", "pi-dispatch"),
             ("packages/claude-envoy", "claude-envoy"), ("packages/claude-envoy/codex", "codex-envoy"),
@@ -1171,9 +1127,6 @@ class ReleaseFixtures:
             target = repo / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("fixture\n")
-        # The functions of .github/scripts/ci-tools.sh that simulated steps call, with no network and
-        # no digest: a fetch writes a tarball of the row's tool, a stand-in that answers nothing, and
-        # a verification takes the bytes as the pinned ones.
         (scripts / "ci-tools.sh").write_text('''ci_tools_field() {
   [ "$2" = primary ] || return 2
   printf 'https://fixture.invalid/%s.tar.gz\\n' "$1"
@@ -1199,7 +1152,6 @@ ci_tools_fetch() {
 ci_tools_fetch_fallback() { return 2; }
 ci_tools_verify() { [ "$#" = 3 ] && [ -x "$2" ]; }
 ''')
-        # Each local action a workflow uses, as committed.
         for workflow in WORKFLOWS.glob("*.yaml"):
             for name in re.findall(r"\./\.github/actions/([a-z0-9-]+)", workflow.read_text()):
                 action = repo / ".github/actions" / name
@@ -1369,8 +1321,6 @@ class WorkflowRun:
         replies = {families[family][0] + families[family][1]: (0, "state=deferred") for family in deferred} | (answers or {})
         self.base = {key: value for key, value in os.environ.items()
                      if not re.match(r"(GIT|GH|GITHUB|OMP|PI|JJ|LEGION|SSH|ACTIONS|DEPLOY)_", key)} | {
-            # Steps find the fakes, then the host's tools by name (HOST_TOOLS), then what earlier steps
-            # of their job put on GITHUB_PATH: nothing else the host holds.
             "PATH": f"{world.seed / 'bin'}:{world.seed / 'host'}", "EVENTS": str(self.events),
             "ORIGIN_GIT": str(world.origin), "RELEASES": str(world.releases), "FIXTURE_PLANS": "\n".join(rows),
             "FIXTURE_ANSWERS": "\n".join(f"{tag}|{status}|{answer}" for tag, (status, answer) in replies.items()),
@@ -1392,7 +1342,6 @@ class WorkflowRun:
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
         }
         if binary := os.environ.get("LEGION_CLI_RELEASE_TEST_BINARY"):
-            # Bazel gives a runfiles path (rlocationpath); a direct run may give any path.
             runfiles = os.environ.get("TEST_SRCDIR")
             self.base["REAL_LEGION_CLI_RELEASE"] = str((Path(runfiles) / binary) if runfiles else Path(binary).resolve())
         self.results = self.run_document(workflow_name, self.inputs, "")
@@ -1700,7 +1649,6 @@ class WorkflowRun:
             if ("go-version-file" in options) == ("go-version" in options):
                 raise AssertionError(f"{where}: gives actions/setup-go {sorted(options)}; the simulator models one of go-version-file and go-version")
             if "go-version" in options:
-                # The version an earlier step read; the simulated go takes any.
                 if not re.fullmatch(r"[0-9]+\.[0-9]+(\.[0-9]+)?", string(options["go-version"])):
                     self.record("failure", scoped, key, f"no Go version given: {options['go-version']!r}")
                     return False, {}
@@ -1711,9 +1659,6 @@ class WorkflowRun:
                 return False, {}
             self.record("toolchain", job_id, self.revision(version))
         elif action == "oven-sh/setup-bun":
-            # The install the action makes: Bun, of the version the named file pins, at
-            # ~/.bun/bin/bun with bunx beside it, and that directory on the job's PATH. Every
-            # install is a download (no cache hit): the Actions cache lives between runs.
             version = repo / options["bun-version-file"]
             if not version.is_file():
                 self.record("failure", scoped, key, f"missing Bun version file {version}")
@@ -1777,8 +1722,6 @@ class WorkflowRun:
             github_path = temp / "github-path"
             github_path.write_text("")
             path = ":".join([*reversed(self.job_path), self.base["PATH"]])
-            # Each job's own home, as each job has its own runner: an install there (Bun's, in
-            # ~/.bun/bin) is seen by the later steps of its job alone.
             home = repo.parent / "home"
             home.mkdir(exist_ok=True)
             proc = subprocess.run([*shell, "-c", step["run"]],
@@ -1789,8 +1732,6 @@ class WorkflowRun:
                                                    "FIXTURE_RUNNER": string(rendered(job.get("runs-on"), ctx))} | values)
             self.job_path += [line for line in github_path.read_text().splitlines() if line]
             if proc.returncode:
-                # What the failed step reports: the ::error:: workflow commands it printed, which GitHub reads
-                # from standard output, and its standard error.
                 errors = "".join(line + "\n" for line in proc.stdout.splitlines() if line.startswith("::error"))
                 self.record("failure", scoped, key, repr(errors + proc.stderr))
             result = proc.returncode == 0, dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
@@ -1837,8 +1778,6 @@ class WorkflowRun:
                 self.record("template-error", scoped, f"{key}/{inner_key}", template_error)
                 outcome, failed = "failure", True
             elif self.met(inner_step, inner, not failed):
-                # The runner substitutes expressions in a composite's run text, and gives its steps the
-                # action's own directory.
                 runnable = inner_step | {"env": (inner_step.get("env") or {}) | {"GITHUB_ACTION_PATH": str(directory)}}
                 if "run" in inner_step:
                     runnable["run"] = rendered(inner_step["run"], inner)
@@ -1859,8 +1798,6 @@ class WorkflowRun:
             raise AssertionError(f"{self.name}: missing={wanted - seen} unexpected={seen - wanted} failures={self.ledger('failure')}")
         if self.ledger("exposed"):
             raise AssertionError(f"{self.name}: credential exposed: {self.ledger('exposed')}")
-        # Each published manifest names its package and version, as the job's version step wrote
-        # them; the two the daemon reads also name the daemon API contract of the tree.
         for _, package, version, manifest in self.ledger("npm"):
             actual = json.loads(manifest)
             if (actual.get("name"), actual.get("version")) != (package, version):
@@ -3213,7 +3150,6 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
 
     def test_aws_provider_build_finish_refusal_schema_cancellation_and_identity(self):
         stages = ["prepare", "build", "verify", "record"]
-        # build and verify run once for each target that the targets job reads.
         legs = len(json.loads((SCRIPTS.parent / "envoy-infra-targets.json").read_text())["envoy-infra"])
         legs = {"build": legs, "verify": legs}
         for name, options, reserved, reached, groups in (

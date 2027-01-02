@@ -141,7 +141,6 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                 self.assertCountEqual(run.ledger("cli-carry"),
                                       [("cli-carry", plugin, "88.9.10", built) for plugin in plugins or ()])
                 self.assertEqual(run.ledger("cli-sums"), [])
-                # Each native check runs on its target's runner, with the tool built for that target.
                 self.assertCountEqual(run.ledger("cli-ship"), [("cli-ship", runner, target, target, "88.9.10")
                                                                for target, runner in CLI_TARGETS.items()]
                                       if plugins is not None else [])
@@ -221,9 +220,6 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
         self.assertEqual(run.ledger("reserve"), [])
 
     def test_cli_image_takes_only_packages_the_release_attested(self):
-        # SHA256SUMS keeps the release's own attestation, so the plan resolves the release and each case
-        # reaches image-assets in both image jobs. Each package is verified with the release's policy;
-        # gh's answer is the case's.
         for name, verified in (("verified", True), ("refused", False)):
             with self.subTest(name=name):
                 world = self.world(f"image-{name}")
@@ -277,8 +273,6 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
         self.assertNotIn("codex-envoy-tarball", run.artifacts)
 
     def test_cli_missing_npm_or_failed_ship_check_withholds_only_dependents(self):
-        # The native check of one target fails (the case declares it: the ship check itself is the Go
-        # tool's, which its own tests run).
         leg = list(CLI_TARGETS).index("darwin/arm64")
         ship = f"legion_cli_build/ship_check{f'.{leg}' if leg else ''}:#3"
         for name, options in (
@@ -305,8 +299,6 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
         swapped = {}
 
         def swap_one_package(files):
-            # A consistent swap: one package replaced and its SHA256SUMS line rewritten to match, so
-            # that only the build job's own sums tell the artifact apart from what the build made.
             if not swapped:
                 name = min(path for path in files if path.endswith(".tgz"))
                 with tarfile.open(fileobj=io.BytesIO(files[name])) as archive:
@@ -355,8 +347,6 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
                 self.assertEqual(set(run.artifacts.get("legion-cli-ship-tools", {})),
                                  {target.replace("/", "-") + "/legion-cli-release" for target in CLI_TARGETS}
                                  if name == "listed" else set())
-                # The build job sets Go up through the release tool's composite action; a ship check
-                # runs the tool the build job built for its target, and neither sets Go up nor runs it.
                 self.assertEqual([row[1] for row in run.ledger("toolchain")], ["build"] if name == "listed" else [])
                 ship_steps = yaml.safe_load((WORKFLOWS / "release-legion-cli.yaml").read_text())["jobs"]["ship_check"]["steps"]
                 self.assertFalse([step for step in ship_steps if re.search(r"(^|\s)go\s", step.get("run", ""))])
