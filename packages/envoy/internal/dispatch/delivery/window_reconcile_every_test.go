@@ -124,3 +124,142 @@ func TestABotRepositorysPassReadsAnUnapprovedPullRequestNoEventReached(t *testin
 		})
 	}
 }
+
+func TestVerificationBootReadsAChangedHeadBeyondTheLinkedReadLimit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestUnapprovedPull(7, "main", "head-7")}
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("seed the previous complete read: %v", err)
+	}
+	var previous string
+	if err := r.pool.QueryRow(ctx, `select complete_read_at::text from merge_window_repositories where repo = $1`, repo).Scan(&previous); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, state)
+		select $1, n, 'merged-' || n, 'merged' from generate_series(100, 119) n`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_link_reads (repo, number, generation, due_at)
+		select $1, number, nextval('pull_request_link_read_generations'),
+			case when number = 7 then '2000-01-02'::timestamptz else '2000-01-01'::timestamptz end
+		from pull_request_heads where repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestUnapprovedPull(7, "main", "head-7b")}
+	fake.rest[7] = windowRESTPullAt(7, "The moved head", "main", "head-7b")
+	fake.mu.Unlock()
+	r.WithEventFeed(caughtUpFeed()).WithOpenHeadRecovery([]string{repo})
+	pending := map[string]bool{repo: true}
+	if _, err := r.sweep(ctx, false, pending); err != nil {
+		t.Fatalf("read the repository on warm boot: %v", err)
+	}
+	var advanced bool
+	if err := r.pool.QueryRow(ctx, `select complete_read_at > $2::timestamptz from merge_window_repositories where repo = $1`,
+		repo, previous).Scan(&advanced); err != nil {
+		t.Fatal(err)
+	}
+	if held := readHead(t, ctx, r.pool, repo, 7); !advanced || pending[repo] || held.HeadSHA != "head-7b" {
+		t.Fatalf("warm boot advanced the census=%t, still owes recovery=%t, and holds #%d at %s; want a completed census at head-7b",
+			advanced, pending[repo], 7, held.HeadSHA)
+	}
+}
+
+func TestVerificationHeadRecoveryKeepsAnUnapprovedBaseOutOfTheWindow(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	top := windowTestPull(7, "branch-9")
+	top["stack"] = map[string]any{"number": 3, "baseRefName": "main", "size": 2}
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestUnapprovedPull(9, "main", "head-9"), top}
+	fake.rest[7] = windowRESTPullAt(7, "The approved upper pull request", "branch-9", "head-7")
+	fake.rest[9] = windowRESTPullAt(9, "The unapproved base pull request", "main", "head-9")
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("read the window before verification head recovery: %v", err)
+	}
+	selected := func() []int {
+		t.Helper()
+		read, err := ReadWindow(ctx, r.pool, repo)
+		if err != nil {
+			t.Fatalf("ReadWindow: %v", err)
+		}
+		numbers := make([]int, 0, len(read.PullRequests))
+		for _, pull := range read.PullRequests {
+			numbers = append(numbers, pull.Head.Number)
+		}
+		return numbers
+	}
+	if got := selected(); !slices.Equal(got, []int{7}) {
+		t.Fatalf("before recovery the window selects %v; want the approved upper pull request alone", got)
+	}
+	r.WithOpenHeadRecovery([]string{repo})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("read the window with verification head recovery enabled: %v", err)
+	}
+	if held := readHead(t, ctx, r.pool, repo, 9); held.HeadSHA != "head-9" {
+		t.Fatalf("verification recovered #%d at %s; want head-9", 9, held.HeadSHA)
+	}
+	if got := selected(); !slices.Equal(got, []int{7}) {
+		t.Fatalf("after verification recovered the unapproved base, the window selects %v; want the approved upper pull request alone", got)
+	}
+	every, err := readWindow(ctx, r.pool, windowPullRequests, repo, mergewindow.ApprovalCheck{}, true)
+	if err != nil {
+		t.Fatalf("read the same stack in a merge-bot window: %v", err)
+	}
+	if !slices.ContainsFunc(every.PullRequests, func(p WindowPullRequest) bool {
+		return p.Head.Number == 9 && p.SelectedLayer
+	}) {
+		t.Fatalf("the merge-bot window has no stack layer for its recovered base #9: %+v", every.PullRequests)
+	}
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPull(9, "main"), top}
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("read the now-approved base through the ordinary window: %v", err)
+	}
+	if base := windowFactsOf(t, r, 9); !base.SelectedLayer || base.Head.recoveredForVerification {
+		t.Fatalf("after reading the base's approval, selected layer=%t and recovered for verification=%t; want an ordinary window layer",
+			base.SelectedLayer, base.Head.recoveredForVerification)
+	}
+}
+
+func TestPullRequestEventClearsItsVerificationRecoveryFlag(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, _ := deliveryTestPool(t)
+	head := PullRequestHead{Repo: "acme/widgets", Number: 9, HeadSHA: "head-9", HeadRef: "branch-9", BaseRef: "main",
+		State: "open", recoveredForVerification: true}
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	recovered := func() bool {
+		t.Helper()
+		var flagged bool
+		if err := pool.QueryRow(ctx, `select recovered_for_verification from pull_request_heads where repo = $1 and number = $2`,
+			head.Repo, head.Number).Scan(&flagged); err != nil {
+			t.Fatal(err)
+		}
+		return flagged
+	}
+	if !recovered() {
+		t.Fatal("the recovered head was not flagged")
+	}
+	head.recoveredForVerification = false
+	head.FromEvent, head.EventAt = true, new(windowTestStart)
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	if recovered() {
+		t.Fatal("the pull request event left its head flagged as recovered for verification")
+	}
+}

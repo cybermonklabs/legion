@@ -11,11 +11,11 @@ import (
 )
 
 const (
-	textRepo = "acme/app"
-	textHead = "1111111111111111111111111111111111111111"
+	textRepo   = "acme/app"
+	textHead   = "1111111111111111111111111111111111111111"
+	textOrigin = "https://dispatch.example.test"
 )
 
-// textRecords is n counted records of kind.
 func textRecords(kind string, n int) []Record {
 	records := make([]Record, n)
 	for i := range records {
@@ -24,8 +24,6 @@ func textRecords(kind string, n int) []Record {
 	return records
 }
 
-// textCounted is a decision's counted records: checks check results, attestations attestations and
-// acceptances acceptance records.
 func textCounted(checks, attestations, acceptances int) []Record {
 	return slices.Concat(textRecords(KindCheck, checks), textRecords(KindAttestation, attestations), textRecords(KindAcceptance, acceptances))
 }
@@ -43,10 +41,10 @@ func textFail(legion bool, counted []Record, missing ...Missing) Decision {
 }
 
 func textRead(number int, revision int64) string {
-	return fmt.Sprintf("Read the decision: dispatch verification --repo %s --pr %d --revision %d", textRepo, number, revision)
+	return fmt.Sprintf("Read the decision: [%[1]s#%[2]d at revision %[3]d](%[4]s/api/v2/verification?repo=acme%%2Fapp&number=%[2]d&revision=%[3]d), "+
+		"or dispatch verification --repo %[1]s --pr %[2]d --revision %[3]d", textRepo, number, revision, textOrigin)
 }
 
-// textLines is the summary's lines, blank lines left out.
 func textLines(summary string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(summary, "\n") {
@@ -99,7 +97,7 @@ func TestTheCheckRunSummarizesItsCountedRecords(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			_, _, summary := CheckRunText([]DecidedPR{row.pr})
+			_, _, summary := CheckRunText(textOrigin, []DecidedPR{row.pr})
 			wantTextLines(t, summary, row.want...)
 		})
 	}
@@ -131,7 +129,7 @@ func TestTheCheckRunTellsWhoAcceptsAPullRequestOffLegion(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			conclusion, title, summary := CheckRunText([]DecidedPR{row.pr})
+			conclusion, title, summary := CheckRunText(textOrigin, []DecidedPR{row.pr})
 			wantTextRun(t, conclusion, title, "failure", row.title)
 			wantTextLines(t, summary, row.want...)
 		})
@@ -172,7 +170,7 @@ func TestTheWriterNamesNothingOfAPrivateProjectOnTheCheck(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			conclusion, title, summary := CheckRunText(row.prs)
+			conclusion, title, summary := CheckRunText(textOrigin, row.prs)
 			wantTextRun(t, conclusion, title, row.conclusion, row.title)
 			wantTextLines(t, summary, row.want...)
 			for field, value := range map[string]string{"title": title, "summary": summary} {
@@ -199,7 +197,7 @@ func TestTheCheckRunTitleOfASuccessSaysWhetherAnyPullRequestIsALegionPR(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			conclusion, title, _ := CheckRunText(row.prs)
+			conclusion, title, _ := CheckRunText(textOrigin, row.prs)
 			wantTextRun(t, conclusion, title, "success", row.title)
 		})
 	}
@@ -219,7 +217,7 @@ func TestTheCheckRunClipsAFailureTitleTo255Bytes(t *testing.T) {
 			t.Parallel()
 			pr := textPR(12, "ACME-1", 41, textFail(true, textCounted(1, 1, 1),
 				Missing{Kind: KindCheck, Detail: row.detail}, Missing{Kind: KindCheck, Detail: "k9 has no state at 1111111111"}))
-			conclusion, title, summary := CheckRunText([]DecidedPR{pr})
+			conclusion, title, summary := CheckRunText(textOrigin, []DecidedPR{pr})
 			wantTextRun(t, conclusion, title, "failure", row.title)
 			if len(title) > 255 || !utf8.ValidString(title) {
 				t.Errorf("the title holds %d bytes (valid UTF-8: %t), want at most 255 of valid UTF-8", len(title), utf8.ValidString(title))
@@ -233,8 +231,6 @@ func TestTheCheckRunClipsAFailureTitleTo255Bytes(t *testing.T) {
 
 func TestTheCheckRunOfAPullRequestWithNoIssueIsNeverASuccess(t *testing.T) {
 	t.Parallel()
-	// No issue owns #12, so no decision of it is stored; its Decision says it passes, and the run
-	// still gets no success.
 	orphan := DecidedPR{Repo: textRepo, Number: 12, Decision: Decision{Pass: true, Counted: []Record{}, Missing: []Missing{}}}
 	passing := textPR(13, "ACME-1", 42, textPass(false, textCounted(1, 0, 1)))
 	for _, row := range []struct {
@@ -249,7 +245,7 @@ func TestTheCheckRunOfAPullRequestWithNoIssueIsNeverASuccess(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			conclusion, title, summary := CheckRunText(row.prs)
+			conclusion, title, summary := CheckRunText(textOrigin, row.prs)
 			wantTextRun(t, conclusion, title, "failure", "Missing for #12: #12 has no issue")
 			wantTextLines(t, summary, row.want...)
 		})
@@ -288,7 +284,7 @@ func TestTheCheckRunOfTwoPullRequestsAtOneHeadPassesOnlyWhenBothPass(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			given := slices.Clone(row.prs)
-			conclusion, title, summary := CheckRunText(row.prs)
+			conclusion, title, summary := CheckRunText(textOrigin, row.prs)
 			wantTextRun(t, conclusion, title, row.conclusion, row.title)
 			wantTextLines(t, summary, row.want...)
 			if !slices.EqualFunc(row.prs, given, func(a, b DecidedPR) bool { return a.Number == b.Number && a.Revision == b.Revision }) {
@@ -300,8 +296,6 @@ func TestTheCheckRunOfTwoPullRequestsAtOneHeadPassesOnlyWhenBothPass(t *testing.
 
 func TestTheCheckRunSummaryStaysWithinItsBoundAndKeepsItsReadLines(t *testing.T) {
 	t.Parallel()
-	// #1 misses one item longer than the whole bound, and each of the 99 others misses 1,000 bytes,
-	// so no summary holds every line.
 	var prs []DecidedPR
 	var reads []string
 	whole := map[string]bool{}
@@ -317,7 +311,7 @@ func TestTheCheckRunSummaryStaysWithinItsBoundAndKeepsItsReadLines(t *testing.T)
 		whole[fmt.Sprintf("#%d (ACME-1, not Legion), decision %d: counted 1 check results, 0 attestations, 0 acceptance records; missing check: %s; missing acceptance: no acceptance names #%d", n, revision, detail, n)] = true
 		whole[fmt.Sprintf("ACME-1's assignee accepts #%d: dispatch accept --issue ACME-1 --pull-request acme/app#%d, or Accept in the Acceptance row of ACME-1's page.", n, n)] = true
 	}
-	conclusion, title, summary := CheckRunText(prs)
+	conclusion, title, summary := CheckRunText(textOrigin, prs)
 	if conclusion != "failure" || len(title) > 255 {
 		t.Errorf("the run is %q with a title of %d bytes, want failure within 255", conclusion, len(title))
 	}
@@ -350,7 +344,7 @@ func TestTheCheckRunSummaryStaysWithinItsBoundAndKeepsItsReadLines(t *testing.T)
 
 func TestTheCheckRunOfNoPullRequestIsNoSuccess(t *testing.T) {
 	t.Parallel()
-	conclusion, title, summary := CheckRunText(nil)
+	conclusion, title, summary := CheckRunText(textOrigin, nil)
 	wantTextRun(t, conclusion, title, "failure", "No pull request decides this commit")
 	if summary != "" {
 		t.Errorf("the summary is %q, want none", summary)

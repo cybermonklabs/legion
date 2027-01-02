@@ -1,11 +1,13 @@
 package verification
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -15,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The owed-mark tests write the inputs of a decision by hand, as their writers do, and read which
-// issues the write marks owed. Each case names its own repository, so the pull requests of another
-// case mark nothing in it.
 const (
 	owedHeadA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	owedHeadB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -29,10 +28,8 @@ type owedRig struct {
 	db *store.Store
 }
 
-// newOwedRig opens a database with the issues OWE-1 to OWE-4 of the project OWE.
 func newOwedRig(t *testing.T) *owedRig {
 	t.Helper()
-	t.Parallel()
 	r := &owedRig{db: storetest.Open(t)}
 	r.exec(t, `insert into projects (key, name, default_assignee) values ('OWE', 'Owe', 'alice')`)
 	r.exec(t, `insert into issues (key, project_key, number, title, status, created_by, rank)
@@ -43,8 +40,6 @@ func newOwedRig(t *testing.T) *owedRig {
 
 var owedCaseName = regexp.MustCompile(`[^a-z0-9]+`)
 
-// forCase gives the words of sql with {repo} the case's own repository, {branch} a name of the
-// case's own, and {a}, {b}, {c} and {at} two heads, a third and an event time.
 func forCase(t *testing.T, sql string) string {
 	slug := strings.Trim(owedCaseName.ReplaceAllString(strings.ToLower(t.Name()), "-"), "-")
 	slug = slug[max(0, len(slug)-60):]
@@ -59,7 +54,6 @@ func (r *owedRig) exec(t *testing.T, sql string) {
 	}
 }
 
-// owedBy clears every mark, runs write and answers the issues that it marked, each once, in order.
 func (r *owedRig) owedBy(t *testing.T, write string) []string {
 	t.Helper()
 	r.exec(t, `delete from verification_owed`)
@@ -75,6 +69,155 @@ func (r *owedRig) owedBy(t *testing.T, write string) []string {
 	return owed
 }
 
+func TestOverlappingInputTransactionsBothMarkTheIssue(t *testing.T) {
+	t.Parallel()
+	r := newOwedRig(t)
+	ctx := t.Context()
+	r.exec(t, `select verification_owe('OWE-1')`)
+	before := markOn(t, r.db.Pool, "OWE-1")
+	first, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Rollback(ctx)
+	second, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Rollback(ctx)
+	if _, err := second.Exec(ctx, `set local lock_timeout = '500ms'`); err != nil {
+		t.Fatal(err)
+	}
+	inputWrite(t, first, "OWE-1", "first")
+	inputWrite(t, second, "OWE-1", "second")
+	if err := second.Commit(ctx); err != nil {
+		t.Fatalf("commit the second input while the first remains open: %v", err)
+	}
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := markOn(t, r.db.Pool, "OWE-1"); got.rows != 1 || got.gen != before.gen+2 {
+		t.Fatalf("both input commits left %+v, want one mark at generation %d", got, before.gen+2)
+	}
+}
+
+func TestSharedHeadInputsCommitWithoutDeadlock(t *testing.T) {
+	t.Parallel()
+	r := newOwedRig(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	r.exec(t, owedOpenPull)
+	r.exec(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+		values ('{repo}', 11, '{a}', 'feature/eleven', 'main', 'open', 'OWE-2')`)
+	r.exec(t, `create function test_gate_owed() returns trigger language plpgsql as $$
+		begin
+			if current_setting('verification_test.gate_issue', true) = new.issue_key then
+				perform pg_advisory_xact_lock_shared(1801, 1802);
+			end if;
+			return new;
+		end $$`)
+	r.exec(t, `create trigger test_gate_owed before insert on verification_owed
+		for each row execute function test_gate_owed()`)
+	gate, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(t.Context())
+	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(1801, 1802)`); err != nil {
+		t.Fatal(err)
+	}
+	type gatedWrite struct {
+		number int
+		waitOn string
+	}
+	results := make(chan error, 2)
+	for _, write := range []gatedWrite{{10, "OWE-2"}, {11, "OWE-1"}} {
+		go func() {
+			err := pgx.BeginFunc(ctx, r.db.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `select set_config('verification_test.gate_issue', $1, true)`, write.waitOn); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, forCase(t, `update pull_request_heads set base_ref = 'release'
+					where repo = '{repo}' and number = $1`), write.number)
+				return err
+			})
+			results <- err
+		}()
+	}
+	for {
+		var waiting int
+		if err := gate.QueryRow(ctx, `select count(*) from pg_locks
+			where locktype = 'advisory' and classid = 1801 and objid = 1802 and not granted`).Scan(&waiting); err != nil {
+			t.Fatalf("wait for both issue writes at the advisory lock: %v", err)
+		}
+		if waiting == 2 {
+			break
+		}
+		select {
+		case err := <-results:
+			t.Fatalf("a write ended before both reached the advisory lock: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Errorf("commit an input at the shared head: %v", err)
+		}
+	}
+}
+
+func TestDeferredMarkFlushMovesEachIssueOncePerTransaction(t *testing.T) {
+	t.Parallel()
+	r := newOwedRig(t)
+	r.exec(t, `select verification_owe('OWE-1')`)
+	before := markOn(t, r.db.Pool, "OWE-1")
+	r.exec(t, `create function test_mark_another_issue() returns trigger language plpgsql as $$
+		begin
+			perform verification_owe(case new.issue_key when 'OWE-1' then 'OWE-2' else 'OWE-1' end);
+			return null;
+		end $$`)
+	r.exec(t, `create trigger test_mark_another_issue after insert or update on verification_owed
+		for each row execute function test_mark_another_issue()`)
+	r.exec(t, `begin;
+		select verification_owe('OWE-1'), verification_owe('OWE-1');
+		commit`)
+	if got := markOn(t, r.db.Pool, "OWE-1"); got.gen != before.gen+1 {
+		t.Fatalf("duplicate and deferred marks moved OWE-1 from generation %d to %d, want one advance", before.gen, got.gen)
+	}
+	if got := markOn(t, r.db.Pool, "OWE-2"); got.rows != 1 {
+		t.Fatalf("the deferred mark of OWE-2 was lost: %+v", got)
+	}
+}
+
+func TestUnchangedSHAHeadChangesMarkTheAffectedIssues(t *testing.T) {
+	t.Parallel()
+	r := newOwedRig(t)
+	linked := []string{
+		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+			values ('{repo}', 11, '{a}', 'feature/eleven', 'main', 'open')`,
+		`insert into issue_external_links (issue_key, url, kind)
+			values ('OWE-3', 'https://github.com/{repo}/pull/11', 'pull_request')`,
+	}
+	r.run(t, []owedCase{
+		{name: "head branch", given: []string{owedOpenPull},
+			write: `update pull_request_heads set head_ref = 'legion/OWE-1' where repo = '{repo}' and number = 10`,
+			want:  []string{"OWE-1"}},
+		{name: "link ownership removed", given: linked,
+			write: `update pull_request_heads set read_via = 'example/other' where repo = '{repo}' and number = 11`,
+			want:  []string{"OWE-3"}},
+		{name: "link ownership restored", given: append(slices.Clone(linked),
+			`update pull_request_heads set read_via = 'example/other' where repo = '{repo}' and number = 11`),
+			write: `update pull_request_heads set read_via = null where repo = '{repo}' and number = 11`,
+			want:  []string{"OWE-3"}},
+		{name: "stacked base closes", given: []string{owedOpenPull, owedStackedPull},
+			write: `update pull_request_heads set state = 'closed' where repo = '{repo}' and number = 10`,
+			want:  []string{"OWE-1", "OWE-2"}},
+	})
+}
+
 func (r *owedRig) inRepo(t *testing.T, number int) bool {
 	t.Helper()
 	var in bool
@@ -84,8 +227,6 @@ func (r *owedRig) inRepo(t *testing.T, number int) bool {
 	return in
 }
 
-// An owedCase is one input write: the rows that stand before it, a check of them, the write, and
-// the issues it marks.
 type owedCase struct {
 	name   string
 	given  []string
@@ -111,8 +252,6 @@ func (r *owedRig) run(t *testing.T, cases []owedCase) {
 	}
 }
 
-// owedProofStands fails the case unless the stored repository proof of pull request 10's head
-// (workflowstore's task-pull rule, as the trigger functions read it) is positive.
 func owedProofStands(t *testing.T, r *owedRig) {
 	t.Helper()
 	var proof *bool
@@ -145,9 +284,10 @@ func owedNode(kind string) string {
 			'{"issue": "OWE-1", "verdict": "fail"}', now(), '{"kind":"system","id":"test"}', 0)`
 }
 
-// TestAnInputWriteMarksTheIssueOwed writes each input that a decision reads, and reads the issue
-// marked owed in the write's transaction. A title-only update of a head row marks nothing.
+// TestAnInputWriteMarksTheIssueOwed checks the committed marks of the writer's input triggers.
+// A title-only update of a head row marks nothing.
 func TestAnInputWriteMarksTheIssueOwed(t *testing.T) {
+	t.Parallel()
 	r := newOwedRig(t)
 	r.run(t, []owedCase{
 		{name: "a check state is inserted",
@@ -203,6 +343,12 @@ func TestAnInputWriteMarksTheIssueOwed(t *testing.T) {
 			write: `insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks)
 				values ('OWE-1', md5('{repo}')::uuid, 1, 'done', 'pass', '{a}', '{}')`,
 			want: []string{"OWE-1"}},
+		{name: "a task report's waiting decision passes",
+			given: []string{owedLaunch, `insert into workflow_run_reports
+				(issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
+				values ('OWE-1', md5('{repo}')::uuid, 1, 'done', 'pass', '{a}', '{}', 'waiting')`},
+			write: `update workflow_run_reports set task_decision = 'pass' where issue_key = 'OWE-1' and run_id = md5('{repo}')::uuid`,
+			want:  []string{"OWE-1"}},
 		{name: "a task slot", write: `insert into workflow_task_slots (issue_key, task_key, task_id) values ('OWE-1', '{branch}', 't-{branch}')`,
 			want: []string{"OWE-1"}},
 		{name: "a task's pull request binding",
@@ -226,6 +372,7 @@ const (
 // the window's cross_repository changed, each at an unchanged head, marks the pull request's issue
 // where pull_request_head_in_repo answers otherwise; a write that leaves the answer marks nothing.
 func TestASameHeadChangeOfTheForkFactMarksTheIssue(t *testing.T) {
+	t.Parallel()
 	r := newOwedRig(t)
 	t.Run("claim", func(t *testing.T) {
 		r.run(t, []owedCase{
@@ -275,6 +422,7 @@ const (
 // pull_request_head_in_repo stays true, and a push that moves or deletes the base branch's tip marks
 // it while the stored proof stays positive.
 func TestAStackedBaseProofMarksTheStackedPullRequest(t *testing.T) {
+	t.Parallel()
 	r := newOwedRig(t)
 	t.Run("a claim's head_in_repo for the base's head", func(t *testing.T) {
 		r.exec(t, owedBasePull)
@@ -321,12 +469,14 @@ func TestAStackedBaseProofMarksTheStackedPullRequest(t *testing.T) {
 // TestTheStoredDecisionsAreAppendOnly: an update or a delete of a stored decision is refused and
 // leaves it as it was; a changed decision is a new row with a higher revision.
 func TestTheStoredDecisionsAreAppendOnly(t *testing.T) {
+	t.Parallel()
 	r := newOwedRig(t)
 	storeDecision := func(pass bool) int64 {
 		t.Helper()
 		var revision int64
 		if err := r.db.Pool.QueryRow(t.Context(), `insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
-			values ('acme/widgets', 10, $1, 'OWE-1', $2, false, '[]', '[]') returning revision`, owedHeadA, pass).Scan(&revision); err != nil {
+			values ('acme/widgets', 10, $1, 'OWE-1', $2, false, '[]',
+				case when $2 then '[]' else '[{"kind":"check","detail":"k1 reads no"}]' end::jsonb) returning revision`, owedHeadA, pass).Scan(&revision); err != nil {
 			t.Fatal(err)
 		}
 		return revision
@@ -353,5 +503,42 @@ func TestTheStoredDecisionsAreAppendOnly(t *testing.T) {
 	}
 	if second := storeDecision(true); second <= first {
 		t.Fatalf("the changed decision has revision %d, want one above %d", second, first)
+	}
+}
+
+// TestAStoredDecisionHoldsArraysAndPassesWhenNothingIsMissing: counted and missing of a stored
+// decision are JSON arrays, as the route reads them, and it passes exactly where missing is empty.
+// Each refused row breaks one rule alone, and the refusal names that rule's constraint.
+func TestAStoredDecisionHoldsArraysAndPassesWhenNothingIsMissing(t *testing.T) {
+	t.Parallel()
+	r := newOwedRig(t)
+	const insert = `insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
+		values ('acme/widgets', 10, $1, 'OWE-1', $2, false, $3::text::jsonb, $4::text::jsonb)`
+	const item = `[{"kind":"check","detail":"k1 reads no"}]`
+	for _, c := range []struct {
+		pass             bool
+		counted, missing string
+		constraint       string
+	}{
+		{false, `null`, item, "verification_decisions_counted_array"},
+		{false, `{}`, item, "verification_decisions_counted_array"},
+		{false, `[]`, `null`, "verification_decisions_missing_array"},
+		{false, `[]`, `"none"`, "verification_decisions_missing_array"},
+		{true, `[]`, item, "verification_decisions_pass_when_nothing_missing"},
+		{false, `[]`, `[]`, "verification_decisions_pass_when_nothing_missing"},
+	} {
+		_, err := r.db.Pool.Exec(t.Context(), insert, owedHeadA, c.pass, c.counted, c.missing)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.CheckViolation || pgErr.ConstraintName != c.constraint {
+			t.Errorf("pass %t, counted %s, missing %s: %v, want a refusal by %s (%s)", c.pass, c.counted, c.missing, err, c.constraint, pgerrcode.CheckViolation)
+		}
+	}
+	for _, c := range []struct {
+		pass    bool
+		missing string
+	}{{false, item}, {true, `[]`}} {
+		if _, err := r.db.Pool.Exec(t.Context(), insert, owedHeadA, c.pass, `[]`, c.missing); err != nil {
+			t.Errorf("pass %t, missing %s: %v, want the decision stored", c.pass, c.missing, err)
+		}
 	}
 }

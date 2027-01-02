@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,7 +25,7 @@ type groupMark struct {
 
 type groupWork struct {
 	groupMark
-	changed    bool
+	post       mergewindow.HeadPost
 	superseded bool
 	failed     bool
 	again      bool
@@ -53,8 +53,7 @@ const readGroupSQL = `
 		select p.member, p.number, p.issue,
 			coalesce((select pr.visibility = 'private' from issues i join projects pr on pr.key = i.project_key
 				where i.key = p.issue), false) as private,
-			exists (select 1 from verification_owed o
-				where o.issue_key = p.issue and (o.app_id is null or o.app_id = $3)) as owed
+			exists (select 1 from verification_owed o where o.issue_key = p.issue) as owed
 		from pulls p
 		where p.in_repo or not p.has_in_repo)
 	select live.live, m.number, m.member_head, m.position, m.current_head,
@@ -68,8 +67,8 @@ const readGroupSQL = `
 		order by v.revision desc limit 1) v on true
 	order by m.position, m.number, d.number`
 
-func readGroup(ctx context.Context, q store.Queryer, appID int64, repo, head string) (GroupDecision, error) {
-	rows, err := q.Query(ctx, readGroupSQL, repo, head, appID)
+func readGroup(ctx context.Context, q store.Queryer, repo, head string) (GroupDecision, error) {
+	rows, err := q.Query(ctx, readGroupSQL, repo, head)
 	if err != nil {
 		return GroupDecision{}, fmt.Errorf("read the merge group %s: %w", head, err)
 	}
@@ -147,7 +146,7 @@ func storeGroupDecision(ctx context.Context, q store.Queryer, repo, head string,
 	return revision, nil
 }
 
-func groupCurrent(appID int64, repo, head string, revision int64, pass bool) func(context.Context, store.Queryer) (bool, error) {
+func groupCurrent(repo, head string, revision int64, pass bool) func(context.Context, store.Queryer) (bool, error) {
 	return func(ctx context.Context, q store.Queryer) (bool, error) {
 		var newest int64
 		var members []byte
@@ -162,7 +161,7 @@ func groupCurrent(appID int64, repo, head string, revision int64, pass bool) fun
 		if newest != revision {
 			return false, nil
 		}
-		again, err := readGroup(ctx, q, appID, repo, head)
+		again, err := readGroup(ctx, q, repo, head)
 		if err != nil {
 			return false, err
 		}
@@ -187,7 +186,7 @@ func jsonEqual(a, b any) bool {
 	return errA == nil && errB == nil && string(left) == string(right)
 }
 
-func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, error) {
+func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn, blocked map[openHead]bool) (bool, error) {
 	if len(w.Repos) == 0 {
 		return false, nil
 	}
@@ -216,11 +215,10 @@ func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, er
 		return false, nil
 	}
 	var order []string
-	planned := map[string][]headPost{}
 	works := map[string][]*groupWork{}
 	var ended []int64
 	for _, m := range marks {
-		decided, err := readGroup(ctx, lease, w.AppID, m.repo, m.head)
+		decided, err := readGroup(ctx, lease, m.repo, m.head)
 		if err != nil {
 			return false, err
 		}
@@ -233,56 +231,36 @@ func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, er
 			ended = append(ended, m.mark)
 			continue
 		}
+		work := &groupWork{groupMark: m}
+		if _, seen := works[m.repo]; !seen {
+			order = append(order, m.repo)
+		}
+		works[m.repo] = append(works[m.repo], work)
+		if blocked[openHead{repo: strings.ToLower(m.repo), head: m.head}] {
+			work.failed = true
+			if work.retryAt.Before(w.retryReceiptsAt) {
+				work.retryAt = w.retryReceiptsAt
+			}
+			continue
+		}
 		revision, err := storeGroupDecision(ctx, lease, m.repo, m.head, decided)
 		if err != nil {
 			return false, err
 		}
-		work := &groupWork{groupMark: m}
-		check := groupCurrent(w.AppID, m.repo, m.head, revision, decided.Pass)
-		post := mergewindow.HeadPost{Head: m.head, Conclusion: decided.Conclusion(), Title: decided.Title(), Summary: decided.Summary(),
+		check := groupCurrent(m.repo, m.head, revision, decided.Pass)
+		work.post = mergewindow.HeadPost{Head: m.head, Conclusion: decided.Conclusion(), Title: decided.Title(), Summary: decided.Summary(),
 			Revision: revision, Current: func(ctx context.Context, q store.Queryer) (bool, error) {
 				ok, err := check(ctx, q)
 				work.superseded = !ok && err == nil
 				return ok, err
 			}}
-		unchanged, err := w.posted(ctx, lease, m.repo, post)
-		if err != nil {
-			return false, err
-		}
-		work.changed = !unchanged
-		if _, seen := works[m.repo]; !seen {
-			order = append(order, m.repo)
-		}
-		planned[m.repo] = append(planned[m.repo], headPost{HeadPost: post})
-		works[m.repo] = append(works[m.repo], work)
 	}
 	var again []*groupWork
 	for _, repo := range order {
-		var posts []headPost
-		for i, work := range works[repo] {
-			if work.changed {
-				posts = append(posts, planned[repo][i])
-			}
+		if err := w.publishGroups(ctx, lease, repo, works[repo]); err != nil {
+			return false, err
 		}
-		out, err := w.publish(ctx, lease, repo, posts)
-		if err != nil {
-			w.log().Warn("dispatch: verification: publish the merge groups", "repository", repo, "error", err)
-		}
-		failed := err != nil || !out.Complete || !out.RetryAt.IsZero()
 		for _, work := range works[repo] {
-			switch {
-			case !work.changed:
-			case work.superseded && out.Superseded > 0:
-				work.again = true
-			case failed:
-				work.failed, work.retryAt = true, out.RetryAt
-			}
-		}
-		unlogged := w.logPosted(ctx, lease, repo, planned[repo])
-		for _, work := range works[repo] {
-			if slices.Contains(unlogged, work.head) {
-				work.failed = true
-			}
 			switch {
 			case work.again:
 				again = append(again, work)
@@ -295,6 +273,70 @@ func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, er
 		return false, err
 	}
 	return len(marks) == groupsPerRound, nil
+}
+
+func (w *Writer) publishGroups(ctx context.Context, lease *pgxpool.Conn, repo string, works []*groupWork) error {
+	var heads []string
+	for _, work := range works {
+		if !work.failed {
+			heads = append(heads, work.head)
+		}
+	}
+	published, err := readPublishedRuns(ctx, lease, repo, heads)
+	if err != nil {
+		return err
+	}
+	var posts []headPost
+	var handed []*groupWork
+	for _, work := range works {
+		if work.failed {
+			continue
+		}
+		run := published[work.head]
+		if err := w.logPosted(ctx, lease, repo, work.head, run); err != nil {
+			w.log().Warn("dispatch: verification: record the merge group's earlier run", "repository", repo, "head", work.head, "error", err)
+			work.failed = true
+			continue
+		}
+		if run.carries(w.AppID, work.post) {
+			continue
+		}
+		posts = append(posts, headPost{HeadPost: work.post, PRs: []pullRevision{}})
+		handed = append(handed, work)
+	}
+	if len(posts) == 0 {
+		return nil
+	}
+	out, publishErr := w.publish(ctx, lease, repo, posts)
+	if publishErr != nil {
+		w.log().Warn("dispatch: verification: publish the merge groups", "repository", repo, "error", publishErr)
+	}
+	handedHeads := make([]string, len(handed))
+	for i, work := range handed {
+		handedHeads[i] = work.head
+	}
+	var confirmed map[string]loggedRun
+	err = w.logReadFault()
+	if err == nil {
+		confirmed, err = readPublishedRuns(ctx, lease, repo, handedHeads)
+	}
+	if err != nil {
+		w.log().Warn("dispatch: verification: read the merge groups' posted runs", "repository", repo, "error", err)
+	}
+	for _, work := range handed {
+		run := confirmed[work.head]
+		logErr := w.logPosted(ctx, lease, repo, work.head, run)
+		if logErr != nil {
+			w.log().Warn("dispatch: verification: record the merge group's posted run", "repository", repo, "head", work.head, "error", logErr)
+		}
+		switch {
+		case work.superseded && out.Superseded > 0:
+			work.again = true
+		case !run.carries(w.AppID, work.post) || logErr != nil:
+			work.failed, work.retryAt = true, out.RetryAt
+		}
+	}
+	return nil
 }
 
 func (w *Writer) settleGroups(ctx context.Context, q *pgxpool.Conn, ended []int64, works map[string][]*groupWork, again []*groupWork) error {
@@ -337,10 +379,12 @@ func (w *Writer) catchUpGroups(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func (w *Writer) oweMemberGroups(ctx context.Context, lease *pgxpool.Conn, works []*issueWork) error {
+func (w *Writer) oweMemberGroups(ctx context.Context, lease *pgxpool.Conn, works []*owedWork) error {
 	issues := make([]string, 0, len(works))
 	for _, work := range works {
-		issues = append(issues, work.issue)
+		if work.issue != "" {
+			issues = append(issues, work.issue)
+		}
 	}
 	if len(issues) == 0 || len(w.Repos) == 0 {
 		return nil

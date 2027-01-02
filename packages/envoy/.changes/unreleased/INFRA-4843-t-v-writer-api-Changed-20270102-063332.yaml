@@ -8,8 +8,9 @@ body: |-
   returns `400 INVALID_QUERY`. A stored decision is redacted by its own issue's project.
   A worker process with `DISPATCH_VERIFICATION` on and an entry in `DISPATCH_VERIFICATION_REPOS`
   starts the verification writer on the merge window's primary App client (`DISPATCH_APP_ID`): it
-  catches up, retrying until a catch-up succeeds, and then runs under the lease
-  `verification-writer`, woken by `dispatch_verification_owed`. It logs `dispatch: verification
+  runs under the lease `verification-writer`, woken by `dispatch_verification_owed`, and each pass
+  catches up first; a pass whose catch-up fails logs `dispatch: verification writer catch-up failed`
+  and the next pass runs 5 seconds later. It logs `dispatch: verification
   writer on`, or `dispatch: verification writer off: <reason>` where the App key or id is missing.
   The worker's lease pool grows to 51 connections for the writer's caller, and a process of every
   role opens at most 143 connections.

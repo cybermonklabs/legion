@@ -7,7 +7,6 @@ go_library(
     srcs = [
         "decide.go",
         "group.go",
-        "published.go",
         "repos.go",
         "task_evidence.go",
         "writer.go",
@@ -48,7 +47,9 @@ go_test(
         "repos_test.go",
         "writer_groups_test.go",
         "writer_guard_test.go",
+        "writer_link_test.go",
         "writer_log_test.go",
+        "writer_marks_test.go",
         "writer_test.go",
         "writer_text_test.go",
     ],

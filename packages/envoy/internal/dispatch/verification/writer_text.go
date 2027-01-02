@@ -3,23 +3,24 @@ package verification
 import (
 	"cmp"
 	"fmt"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// checkRunTitleBytes bounds the run's title, which GitHub shows on one line.
 const checkRunTitleBytes = 255
 
 // DecidedPR is one deciding pull request at a head, as the check run names it.
 type DecidedPR struct {
-	Repo     string // owner/name, lower case
+	Repo     string
 	Number   int
-	Issue    string // "" where no issue owns the pull request
-	Private  bool   // the issue's project is private (projects.visibility = 'private')
-	Revision int64  // its stored decision's revision
+	Issue    string
+	Private  bool
+	Revision int64
 	Decision Decision
 }
 
@@ -28,15 +29,19 @@ type DecidedPR struct {
 // pull request decides the head and each has an issue and a decision that passes. The summary has,
 // for each pull request in number order, its line, the line that tells the assignee to accept it
 // where it is not a Legion pull request and misses its acceptance, and the line that reads its
-// stored decision. It names no issue key, check, task or detail of an issue of a private project.
-func CheckRunText(prs []DecidedPR) (conclusion, title, summary string) {
+// stored decision. origin is Dispatch's canonical origin (DISPATCH_SERVER_URL): that last line
+// links the stored decision there (decisionLink) and names the command that prints it. Where origin
+// is "", it names the command alone, since GitHub would read a link with no origin as one of its
+// own pages. It names no issue key, check, task or detail of an issue of a private project, and
+// neither does the link.
+func CheckRunText(origin string, prs []DecidedPR) (conclusion, title, summary string) {
 	prs = slices.Clone(prs)
 	slices.SortStableFunc(prs, func(a, b DecidedPR) int {
 		return cmp.Or(cmp.Compare(a.Number, b.Number), strings.Compare(a.Repo, b.Repo))
 	})
 	var lines []checkRunLine
 	for _, pr := range prs {
-		lines = append(lines, pr.lines()...)
+		lines = append(lines, pr.lines(origin)...)
 	}
 	summary = checkRunSummary(lines)
 	if len(prs) == 0 {
@@ -60,7 +65,6 @@ func (pr DecidedPR) passes() bool {
 	return pr.Issue != "" && pr.Decision.Pass
 }
 
-// firstMissing is what the title of a run that pr fails names after "Missing for #<n>: ".
 func (pr DecidedPR) firstMissing() string {
 	switch {
 	case pr.Issue == "":
@@ -77,15 +81,12 @@ func (pr DecidedPR) noIssue() string {
 	return fmt.Sprintf("#%d has no issue", pr.Number)
 }
 
-// checkRunLine is one line of a run's summary. read marks the line that reads a stored decision,
-// which the summary keeps whatever it leaves out.
 type checkRunLine struct {
 	text string
 	read bool
 }
 
-// lines is pr's lines of the summary. A pull request with no issue has no stored decision to read.
-func (pr DecidedPR) lines() []checkRunLine {
+func (pr DecidedPR) lines(origin string) []checkRunLine {
 	if pr.Issue == "" {
 		return []checkRunLine{{text: pr.noIssue()}}
 	}
@@ -117,7 +118,20 @@ func (pr DecidedPR) lines() []checkRunLine {
 		lines = append(lines, checkRunLine{text: fmt.Sprintf("%[1]s's assignee accepts #%[2]d: dispatch accept --issue %[1]s --pull-request %[3]s#%[2]d, or Accept in the Acceptance row of %[1]s's page.",
 			pr.Issue, pr.Number, pr.Repo)})
 	}
-	return append(lines, checkRunLine{text: fmt.Sprintf("Read the decision: dispatch verification --repo %s --pr %d --revision %d", pr.Repo, pr.Number, pr.Revision), read: true})
+	return append(lines, checkRunLine{text: pr.readLine(origin), read: true})
+}
+
+func (pr DecidedPR) readLine(origin string) string {
+	command := fmt.Sprintf("dispatch verification --repo %s --pr %d --revision %d", pr.Repo, pr.Number, pr.Revision)
+	if origin == "" {
+		return "Read the decision: " + command
+	}
+	return fmt.Sprintf("Read the decision: [%s#%d at revision %d](%s), or %s", pr.Repo, pr.Number, pr.Revision, pr.decisionLink(origin), command)
+}
+
+func (pr DecidedPR) decisionLink(origin string) string {
+	return strings.TrimSuffix(origin, "/") + "/api/v2/verification?repo=" + url.QueryEscape(pr.Repo) +
+		"&number=" + strconv.Itoa(pr.Number) + "&revision=" + strconv.FormatInt(pr.Revision, 10)
 }
 
 func countOfKind(records []Record, kind string) int {
@@ -130,12 +144,8 @@ func countOfKind(records []Record, kind string) int {
 	return n
 }
 
-// checkRunSeparator parts the lines of a summary, which GitHub renders as Markdown, into paragraphs.
 const checkRunSeparator = "\n\n"
 
-// checkRunSummary joins lines within mergewindow.MaxSummaryBytes. Where they do not all fit, it keeps
-// every line that reads a decision and each other line that fits whole, in order, and ends with how
-// many lines it left out.
 func checkRunSummary(lines []checkRunLine) string {
 	texts := make([]string, len(lines))
 	for i, line := range lines {
@@ -144,8 +154,6 @@ func checkRunSummary(lines []checkRunLine) string {
 	if whole := strings.Join(texts, checkRunSeparator); len(whole) <= mergewindow.MaxSummaryBytes {
 		return whole
 	}
-	// The budget holds the Read lines and the longest note this summary can end with; each line
-	// costs its separator.
 	used := len(checkRunLeftOut(len(lines)))
 	for _, line := range lines {
 		if line.read {

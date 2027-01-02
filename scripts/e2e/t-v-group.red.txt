@@ -44,3 +44,4 @@ go packages/envoy/internal/dispatch/verification ^TestAWaitingGroupIsDecidedAgai
 go packages/envoy/internal/dispatch/verification ^TestTheSummarySaysAnUndecidedMemberIsNotDecidedYet$ packages/envoy/internal/dispatch/verification/group_test.go
 go packages/envoy/internal/dispatch/store/integration ^TestAQueueReadAndAHeadWriteOpenAtOnceBindTheGroup$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
 go packages/envoy/internal/dispatch/store/integration ^TestAGroupMarkTakesItsGroupsInCommitOrder$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/verification ^TestAGroupDestroyedBeforeItsPostGetsNoFailure$ packages/envoy/internal/dispatch/verification/writer_groups_test.go packages/envoy/internal/dispatch/verification/writer_test.go packages/envoy/internal/dispatch/verification/main_test.go

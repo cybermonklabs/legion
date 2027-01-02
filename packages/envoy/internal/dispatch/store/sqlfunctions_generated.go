@@ -276,6 +276,8 @@ var writingSQLFunctions = map[string]struct{}{
 	"verification_bind_group_on_merge_window_merge_groups":  {},
 	"verification_bind_groups":                              {},
 	"verification_bind_stored_groups":                       {},
+	"verification_flush_owed":                               {},
+	"verification_group_lock":                               {},
 	"verification_owe":                                      {},
 	"verification_owe_group":                                {},
 	"verification_owe_group_on_merge_window_merge_groups":   {},

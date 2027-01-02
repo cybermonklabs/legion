@@ -1,11 +1,14 @@
 package verification
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -530,5 +533,28 @@ func TestAWaitingGroupIsDecidedAgainWhenAMemberLosesItsIssue(t *testing.T) {
 	r.drain()
 	if conclusion, title, summary := r.run(groupOne); conclusion != "failure" || !strings.Contains(summary, "#7 has no issue") {
 		t.Fatalf("group one after #7 lost its issue = %q %q\n%s\nwant a failure that says #7 has no issue", conclusion, title, summary)
+	}
+}
+
+// A group destroyed after the writer decided it and before the publisher posts gets no run: the
+// publisher asks whether the group's decision still stands before a failure too.
+func TestAGroupDestroyedBeforeItsPostGetsNoFailure(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.reader.failCheck(issue1, 7, head1)
+	r.drain()
+	r.recordGroup(groupOne)
+	r.publisher.before = func(ctx context.Context, lease *pgxpool.Conn) {
+		if _, err := lease.Exec(ctx, `update merge_window_merge_groups set destroyed_at = now() where repo = $1 and head_sha = $2`, wRepo, groupOne); err != nil {
+			t.Error(err)
+		}
+	}
+	r.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
+	r.drain()
+	if len(r.publisher.handed()) == 0 {
+		t.Fatal("setup: the writer handed the publisher no post")
+	}
+	if conclusion, title, _ := r.run(groupOne); conclusion != "" {
+		t.Fatalf("a group destroyed before its post got %q %q, want no run", conclusion, title)
 	}
 }
