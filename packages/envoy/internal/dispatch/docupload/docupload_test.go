@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -59,7 +60,7 @@ func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, rea
 		t.Fatalf("the text of the document: %v", err)
 	}
 	if want := laidOut(t, got.Tree); want.Markdown == got.Markdown {
-		if !slices.Equal(got.Offsets, want.Offsets) {
+		if !reflect.DeepEqual(got.Offsets, want.Offsets) {
 			t.Errorf("the blocks of %q stand at\n%v\nwant\n%v", got.Markdown, got.Offsets, want.Offsets)
 		}
 		if codec.Writer() == doctext.Go().Writer() && got.Layout.Reading() != want.Layout.Reading() {
