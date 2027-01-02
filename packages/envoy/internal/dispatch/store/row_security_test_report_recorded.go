@@ -25,10 +25,11 @@ func beforeTestReports(classes RowSecurityList) RowSecurityList {
 	return beforeEventTypes(classes, testReportRecordedEventType)
 }
 
-// contentBeforeTestReports is what every file before this migration installs: the newest registry, whose stamp of
+// contentBeforeTestReports is what every file before this migration installs: the registry that
+// 20270102002800_comment_act_tables renders, each table that leaves the key fill later still in it, whose stamp of
 // events judges the comment acts and not test_report.recorded.
 func contentBeforeTestReports() RowSecurityList {
-	classes := contentNewestRegistry()
+	classes := contentLeftThrough(RowSecurityClasses, "20270102002800_comment_act_tables")
 	events := classes["events"]
 	events.EveryProjectWhen = commentActsEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
 		return kind == testReportRecordedEventType
@@ -39,7 +40,7 @@ func contentBeforeTestReports() RowSecurityList {
 
 // RowSecurityTestReportRecordedSQL replaces the stamp of events by one that judges test_report.recorded.
 func RowSecurityTestReportRecordedSQL() (string, error) {
-	return eventsStampSQL(testReportRecordedKeysHead, contentNewestRegistry())
+	return eventsStampSQL(testReportRecordedKeysHead, contentLeftThrough(RowSecurityClasses, testReportRecordedEventsMigration))
 }
 
 // RowSecurityTestReportRecordedDownSQL puts back the stamp of events that the comment act migration made.
